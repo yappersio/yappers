@@ -277,10 +277,18 @@ impl Store {
         let mut late = RoomScopedIndexDelta::for_room(room_id);
         if clear_late {
             let (start, end) = late_unread_range(local_account_id, room_id, channel_id);
-            let table = write.open_table(RoomScopedIndexTable::LateUnread.definition())?;
-            for row in table.range::<&[u8]>(start.as_slice()..=end.as_slice())? {
+            let physical = RoomScopedIndexTable::LateUnread.physical();
+            let table = write.open_table(physical.definition())?;
+            for row in physical.range(
+                &table,
+                std::ops::Bound::Included(start.as_slice()),
+                std::ops::Bound::Included(end.as_slice()),
+            )? {
                 let (key, _) = row?;
-                late.delete(RoomScopedIndexTable::LateUnread, key.value());
+                late.delete(
+                    RoomScopedIndexTable::LateUnread,
+                    &physical.logical(key.value()),
+                );
             }
         }
         if !late.is_empty() {

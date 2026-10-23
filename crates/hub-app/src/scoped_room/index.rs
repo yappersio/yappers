@@ -596,7 +596,7 @@ impl ContentStanding {
 }
 
 /// One stored writer-lane operation as the index keeps it (design section 3.3,
-/// `room_scoped_content`).
+/// `RoomScopedIndexTable::Content`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ContentRow {
     chain: IndexChain,
@@ -671,8 +671,8 @@ impl ContentRow {
     }
 }
 
-/// One create's message row (design section 3.3, `room_scoped_messages`): where it
-/// lies, who wrote it, its standing, how many tombstones with effect name
+/// One create's message row (design section 3.3, `RoomScopedIndexTable::Messages`): where
+/// it lies, who wrote it, its standing, how many tombstones with effect name
 /// it, and its winning edit -- the greatest `(created_at, op)` of the edits
 /// with effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5605,7 +5605,7 @@ impl<'a> IndexBatch<'a> {
             .rows
             .get(
                 Table::UnreadCounters,
-                &unread_counters_key(account_id, topic),
+                &unread_counters_key(topic, account_id),
             )?
             .and_then(|raw| UnreadCounter::decode(&raw))
             .filter(|counter| counter.basis == *basis)
@@ -5633,7 +5633,7 @@ impl<'a> IndexBatch<'a> {
         let cap = projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT;
         for (channel_id, change) in changes {
             let topic = channel_topic(self.room_id, channel_id)?;
-            let key = unread_counters_key(account_id, topic);
+            let key = unread_counters_key(topic, account_id);
             let history = state.channel_history(account_id, channel_id);
             let (CounterChange::Appended(creates), Some(history)) = (change, history) else {
                 if self.rows.get(Table::UnreadCounters, &key)?.is_some() {
@@ -8837,8 +8837,8 @@ impl IndexBatch<'_> {
 /// "1,024 scanned" bound.
 const UNREAD_BADGE_SCAN_ROWS: usize = 1_024;
 
-/// The position a `room_scoped_timeline` key names: its `created_at_ms` and operation id, after
-/// the leading topic.
+/// The position a `RoomScopedIndexTable::Timeline` key names: its `created_at_ms` and operation
+/// id, after the leading topic.
 fn timeline_position(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
     let mut input = RowReader(key);
     input.take(32)?;

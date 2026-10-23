@@ -25,12 +25,8 @@ pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENT_INDEX: TableDefinition<&[u8], &[u8
     TableDefinition::new("room_scoped_durable_document_index");
 pub(crate) const ROOM_SCOPED_ADMISSION_SCOPES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_scopes");
-pub(crate) const ROOM_SCOPED_ADMISSION_HEADS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_admission_heads");
 pub(crate) const ROOM_SCOPED_ADMISSION_OBJECTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_admission_objects");
-pub(crate) const ROOM_SCOPED_ADMISSION_REVISION: TableDefinition<&[u8], u64> =
-    TableDefinition::new("room_scoped_admission_revision");
 pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_read_markers");
 // ADR 0055 plan slice M07e1, owner decision 57: the highest author sequence of
@@ -38,10 +34,6 @@ pub(crate) const ROOM_SCOPED_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
 // hold (schema 67).
 pub(crate) const ROOM_SCOPED_DELIVERY_WATERMARKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_delivery_watermarks");
-// ADR 0055 plan slice P3: the highest admitted operation of each author chain,
-// by room, scope, author account, device and device generation (schema 68).
-pub(crate) const ROOM_SCOPED_AUTHOR_CHAIN_TIPS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_author_chain_tips");
 // ADR 0055 plan slice S25b1, owner decision 23: the device-local pending
 // join-request book (schema 58).
 pub(crate) const ROOM_SCOPED_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
@@ -75,27 +67,13 @@ pub(crate) const PROFILE_CARD_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
 // deferred to a later slice (orchestrator decision: compaction and
 // authored statements move to after the MVP). See `room_scoped_index` for
 // each table's key encoding.
-pub(crate) const ROOM_SCOPED_CHAIN_POSITIONS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::CHAIN_POSITIONS;
-pub(crate) const ROOM_SCOPED_CONTENT: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::CONTENT;
-pub(crate) const ROOM_SCOPED_CHAINS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::CHAINS;
 pub(crate) const ROOM_SCOPED_HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::HELD_CHAINS;
 pub(crate) const ROOM_SCOPED_LANES: TableDefinition<&[u8], &[u8]> = crate::room_scoped_index::LANES;
-pub(crate) const ROOM_SCOPED_TIMELINE: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::TIMELINE;
-pub(crate) const ROOM_SCOPED_MESSAGES: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::MESSAGES;
 pub(crate) const ROOM_SCOPED_TOUCHES: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::TOUCHES;
 pub(crate) const ROOM_SCOPED_CHAIN_TOUCHES: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::CHAIN_TOUCHES;
-pub(crate) const ROOM_SCOPED_MESSAGE_IDS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::MESSAGE_IDS;
-pub(crate) const ROOM_SCOPED_EPOCH_CONTENT: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::EPOCH_CONTENT;
 pub(crate) const ROOM_SCOPED_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::KEY_GRANTS;
 pub(crate) const ROOM_SCOPED_SEAL_RECIPIENTS: TableDefinition<&[u8], &[u8]> =
@@ -144,11 +122,21 @@ pub(crate) const ROOM_SCOPED_ATTACHMENT_REFS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::MESSAGE_PAYLOAD_REFS;
 // P2.1 (schema 88, ADR 0057 D10): the mentions this device's decrypt worker
-// found, and each local account's unread count per channel.
+// found.
 pub(crate) const ROOM_SCOPED_MENTIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::MENTIONS;
-pub(crate) const ROOM_SCOPED_UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
-    crate::room_scoped_index::UNREAD_COUNTERS;
+// Schema 131 (store consolidation): the consolidated index tables. Content and
+// messages by operation; the timeline, unread counters and message ids by topic,
+// and epoch content by epoch (`room_scoped_index::physical`).
+pub(crate) const ROOM_SCOPED_OP_ROWS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::physical::OP_ROWS;
+pub(crate) const ROOM_SCOPED_POSTINGS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::physical::POSTINGS;
+// Schema 131: each lane's chain positions and states, each scope's admission heads and author
+// chain tips (ADR 0055 plan slice P3), and each room's admission revision
+// (`room_scoped_index::physical`).
+pub(crate) const ROOM_SCOPED_CHAIN_ROWS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::physical::CHAIN_ROWS;
 // ADR 0055 plan slice S46g (schema 72): the publications this device stores
 // without their channel objects, by room, topic and creation time.
 pub(crate) const ROOM_SCOPED_OBJECTLESS: TableDefinition<&[u8], &[u8]> =
@@ -481,7 +469,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
@@ -489,7 +477,6 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
     ROOM_SCOPED_CHECKPOINT_ACCEPTED,
     ROOM_SCOPED_CHECKPOINT_TIPS,
     ROOM_SCOPED_ADMISSION_SCOPES,
-    ROOM_SCOPED_ADMISSION_HEADS,
     ROOM_SCOPED_ADMISSION_OBJECTS,
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,

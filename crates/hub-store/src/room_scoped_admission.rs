@@ -98,7 +98,9 @@ use std::{
 use crate::{
     Store, StoreError, room_scoped_durable, room_scoped_held_from,
     room_scoped_index::{
-        RoomScopedIndexDelta, RoomScopedIndexTable, apply_index_delta_in_write, gov_stubs_key,
+        RoomScopedIndexDelta, RoomScopedIndexTable, apply_index_delta_in_write,
+        apply_index_delta_with_chain_rows, gov_stubs_key,
+        physical::{AUTHOR_TIP_ROWS, HEAD_ROWS, REVISION_ROWS},
     },
     room_scoped_lane_floor, schema,
 };
@@ -145,26 +147,25 @@ fn scope_registry_key(room_id: RoomId, scope_id: RoomScopeId) -> [u8; 64] {
     key
 }
 
-/// One [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] key's length (ADR 0055 plan
-/// slice P3): room, scope, author account and author device, then the device
-/// generation.
-const AUTHOR_CHAIN_TIP_KEY_BYTES: usize = 4 * 32 + 4;
-/// One [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] value's length: the tip's
-/// `author_seq`, then its operation id.
+/// One author chain tip key's length (ADR 0055 plan slice P3, schema 131):
+/// scope, author account and author device, then the device generation. The
+/// room is left out: the scope id is derived from its room.
+const AUTHOR_CHAIN_TIP_KEY_BYTES: usize = 3 * 32 + 4;
+/// One author chain tip value's length: the tip's `author_seq`, then its
+/// operation id.
 const AUTHOR_CHAIN_TIP_VALUE_BYTES: usize = 8 + 32;
 
-/// `room_id(32) ++ scope_id(32) ++ author_account_id(32) ++
-/// author_device_id(32) ++ author_device_generation(4, big-endian)`: one
-/// [`schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS`] row (ADR 0055 plan slice P3).
+/// `scope_id(32) ++ author_account_id(32) ++ author_device_id(32) ++
+/// author_device_generation(4, big-endian)`: one [`AUTHOR_TIP_ROWS`] row (ADR
+/// 0055 plan slice P3), stored beside its scope's heads.
 pub(crate) fn author_chain_tip_key(
     chain: &RoomScopedAuthorChain,
 ) -> [u8; AUTHOR_CHAIN_TIP_KEY_BYTES] {
     let mut key = [0_u8; AUTHOR_CHAIN_TIP_KEY_BYTES];
-    key[..32].copy_from_slice(chain.room_id.as_bytes());
-    key[32..64].copy_from_slice(chain.scope_id.as_bytes());
-    key[64..96].copy_from_slice(chain.author_account_id.as_bytes());
-    key[96..128].copy_from_slice(chain.author_device_id.as_bytes());
-    key[128..].copy_from_slice(&chain.author_device_generation.to_be_bytes());
+    key[..32].copy_from_slice(chain.scope_id.as_bytes());
+    key[32..64].copy_from_slice(chain.author_account_id.as_bytes());
+    key[64..96].copy_from_slice(chain.author_device_id.as_bytes());
+    key[96..].copy_from_slice(&chain.author_device_generation.to_be_bytes());
     key
 }
 
@@ -340,29 +341,29 @@ fn decode_heads_row(bytes: &[u8]) -> Result<Vec<RoomOperationId>, RoomScopedAdmi
     Ok(heads)
 }
 
-fn read_heads_in_write(
-    write: &redb::WriteTransaction,
+/// One scope generation's heads in `chain_rows`, the open
+/// [`schema::ROOM_SCOPED_CHAIN_ROWS`]; empty before its first admission.
+fn read_heads(
+    chain_rows: &impl ReadableTable<&'static [u8], &'static [u8]>,
     scope_id: RoomScopeId,
     generation_id: RoomScopeGenerationId,
 ) -> Result<Vec<RoomOperationId>, RoomScopedAdmissionError> {
     let key = heads_key(scope_id, generation_id);
-    let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)?;
-    let Some(raw) = table.get(key.as_slice())? else {
+    let Some(raw) = HEAD_ROWS.get(chain_rows, &key)? else {
         return Ok(Vec::new());
     };
     decode_heads_row(raw.value())
 }
 
 fn write_heads_row(
-    write: &redb::WriteTransaction,
+    chain_rows: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     scope_id: RoomScopeId,
     generation_id: RoomScopeGenerationId,
     heads: &[RoomOperationId],
 ) -> Result<(), RoomScopedAdmissionError> {
     let key = heads_key(scope_id, generation_id);
     let encoded = encode_heads_row(heads)?;
-    let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)?;
-    table.insert(key.as_slice(), encoded.as_slice())?;
+    HEAD_ROWS.insert(chain_rows, &key, &encoded)?;
     Ok(())
 }
 
@@ -394,25 +395,27 @@ fn register_scope_in_write(
     }
 }
 
-fn read_revision_in_write(
-    write: &redb::WriteTransaction,
+/// The room's admission revision in `chain_rows`, the open
+/// [`schema::ROOM_SCOPED_CHAIN_ROWS`]; `0` before its first admission.
+pub(crate) fn room_revision(
+    chain_rows: &impl ReadableTable<&'static [u8], &'static [u8]>,
     room_id: RoomId,
-) -> Result<u64, RoomScopedAdmissionError> {
-    let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-    Ok(table
-        .get(room_id.as_bytes().as_slice())?
-        .map(|value| value.value())
-        .unwrap_or(0))
+) -> Result<u64, StoreError> {
+    let Some(raw) = REVISION_ROWS.get(chain_rows, room_id.as_bytes())? else {
+        return Ok(0);
+    };
+    let bytes = <[u8; 8]>::try_from(raw.value()).map_err(|_| corrupt())?;
+    Ok(u64::from_be_bytes(bytes))
 }
 
-fn write_revision_in_write(
-    write: &redb::WriteTransaction,
+/// Sets the room's admission revision in `chain_rows`, the open
+/// [`schema::ROOM_SCOPED_CHAIN_ROWS`].
+pub(crate) fn set_room_revision(
+    chain_rows: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     room_id: RoomId,
     revision: u64,
-) -> Result<(), RoomScopedAdmissionError> {
-    let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-    table.insert(room_id.as_bytes().as_slice(), revision)?;
-    Ok(())
+) -> Result<(), StoreError> {
+    REVISION_ROWS.insert(chain_rows, room_id.as_bytes(), &revision.to_be_bytes())
 }
 
 /// How many relayed admission commits may wait for the disk before the
@@ -1263,24 +1266,22 @@ impl Store {
         scope_id: RoomScopeId,
         generation_id: RoomScopeGenerationId,
     ) -> Result<Vec<RoomOperationId>, RoomScopedAdmissionError> {
-        let key = heads_key(scope_id, generation_id);
         let read = self.database().begin_read()?;
-        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_HEADS)?;
-        let Some(raw) = table.get(key.as_slice())? else {
-            return Ok(Vec::new());
-        };
-        decode_heads_row(raw.value())
+        read_heads(
+            &read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            scope_id,
+            generation_id,
+        )
     }
 
     /// The room's current scoped revision, or `0` if nothing has ever been
     /// admitted for it.
     pub fn room_scoped_revision(&self, room_id: RoomId) -> Result<u64, RoomScopedAdmissionError> {
         let read = self.database().begin_read()?;
-        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)?;
-        Ok(table
-            .get(room_id.as_bytes().as_slice())?
-            .map(|value| value.value())
-            .unwrap_or(0))
+        Ok(room_revision(
+            &read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
+            room_id,
+        )?)
     }
 
     /// When the oldest relayed admission this store has not put on disk yet
@@ -1400,9 +1401,9 @@ impl Store {
     ) -> Result<Option<RoomScopedAuthorChainTip>, RoomScopedAdmissionError> {
         let key = author_chain_tip_key(chain);
         let read = self.database().begin_read()?;
-        let table = read.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
-        let tip = table
-            .get(key.as_slice())?
+        let table = read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?;
+        let tip = AUTHOR_TIP_ROWS
+            .get(&table, &key)?
             .map(|value| decode_author_chain_tip(value.value()))
             .transpose()?;
         Ok(tip)
@@ -1852,6 +1853,9 @@ fn commit_batch_in_transaction(
     }
     let mirror_before =
         crate::mirror_bookkeeping::governance_fence::capture_in_write(write, batch.room_id).ok();
+    // Heads, tips, chain index rows and the revision share one physical
+    // table, opened once for the whole batch.
+    let mut chain_rows = write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?;
     let mut changed = false;
     let mut operation_outcomes = Vec::with_capacity(batch.operations.len());
     let mut heads_cache: BTreeMap<(RoomScopeId, RoomScopeGenerationId), BTreeSet<RoomOperationId>> =
@@ -1902,7 +1906,7 @@ fn commit_batch_in_transaction(
         if let std::collections::btree_map::Entry::Vacant(entry) =
             heads_cache.entry((scope_id, generation_id))
         {
-            let loaded = read_heads_in_write(write, scope_id, generation_id)?;
+            let loaded = read_heads(&chain_rows, scope_id, generation_id)?;
             entry.insert(loaded.into_iter().collect());
         }
 
@@ -1970,14 +1974,14 @@ fn commit_batch_in_transaction(
     let mut outcome_heads = Vec::with_capacity(heads_cache.len());
     for ((scope_id, generation_id), set) in &heads_cache {
         let heads_vec: Vec<RoomOperationId> = set.iter().copied().collect();
-        write_heads_row(write, *scope_id, *generation_id, &heads_vec)?;
+        write_heads_row(&mut chain_rows, *scope_id, *generation_id, &heads_vec)?;
         outcome_heads.push(RoomScopedAdmissionScopeHeads {
             scope_id: *scope_id,
             generation_id: *generation_id,
             heads: heads_vec,
         });
     }
-    raise_author_chain_tips_in_write(write, &tips)?;
+    raise_author_chain_tips(&mut chain_rows, &tips)?;
 
     let mut object_outcomes = Vec::with_capacity(batch.objects.len());
     for object in batch.objects.as_slice() {
@@ -2027,16 +2031,17 @@ fn commit_batch_in_transaction(
         }
     }
 
-    apply_index_delta_in_write(write, &batch.index)?;
+    apply_index_delta_with_chain_rows(write, &batch.index, &mut chain_rows)?;
 
-    let current_revision = read_revision_in_write(write, batch.room_id)?;
+    let current_revision = room_revision(&chain_rows, batch.room_id)?;
     let revision = if changed {
         let next = current_revision.checked_add(1).ok_or_else(corrupt)?;
-        write_revision_in_write(write, batch.room_id, next)?;
+        set_room_revision(&mut chain_rows, batch.room_id, next)?;
         next
     } else {
         current_revision
     };
+    drop(chain_rows);
 
     let mirror_after =
         crate::mirror_bookkeeping::governance_fence::capture_in_write(write, batch.room_id).ok();
@@ -2085,24 +2090,20 @@ fn retire_batch_dependencies(
 /// is greater, so a tip never goes down, whatever order its chain's
 /// operations are admitted in (ADR 0055 plan slice P3). One point read per
 /// chain the batch extends.
-fn raise_author_chain_tips_in_write(
-    write: &redb::WriteTransaction,
+fn raise_author_chain_tips(
+    chain_rows: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     tips: &BTreeMap<RoomScopedAuthorChain, RoomScopedAuthorChainTip>,
 ) -> Result<(), RoomScopedAdmissionError> {
-    if tips.is_empty() {
-        return Ok(());
-    }
-    let mut table = write.open_table(schema::ROOM_SCOPED_AUTHOR_CHAIN_TIPS)?;
     for (chain, tip) in tips {
         let key = author_chain_tip_key(chain);
-        let current = table
-            .get(key.as_slice())?
+        let current = AUTHOR_TIP_ROWS
+            .get(&*chain_rows, &key)?
             .map(|value| decode_author_chain_tip(value.value()))
             .transpose()?;
         if current.is_some_and(|current| current >= *tip) {
             continue;
         }
-        table.insert(key.as_slice(), encode_author_chain_tip(*tip).as_slice())?;
+        AUTHOR_TIP_ROWS.insert(chain_rows, &key, &encode_author_chain_tip(*tip))?;
     }
     Ok(())
 }
@@ -3246,8 +3247,9 @@ mod tests {
     }
 
     /// ADR 0055 plan slice P3: a tip is kept per chain -- the same device's
-    /// next generation, another device, account, scope or room each have
-    /// their own -- and never goes down: by `author_seq` first, then by
+    /// next generation, another device, account or scope each have their own
+    /// (a scope id is derived from its room, so the scope tells rooms apart)
+    /// -- and never goes down: by `author_seq` first, then by
     /// operation id among equal sequences.
     #[test]
     fn author_chain_tips_are_kept_per_chain_and_never_lowered() {
@@ -3277,10 +3279,6 @@ mod tests {
                 scope_id: RoomScopeId::from_bytes([6; 32]),
                 ..chain
             },
-            RoomScopedAuthorChain {
-                room_id: RoomId::from_bytes([7; 32]),
-                ..chain
-            },
         ];
         let tip = |author_seq: u64, marker: u8| RoomScopedAuthorChainTip {
             author_seq,
@@ -3288,7 +3286,11 @@ mod tests {
         };
         let raise = |tips: BTreeMap<RoomScopedAuthorChain, RoomScopedAuthorChainTip>| {
             let write = store.database().begin_write().unwrap();
-            raise_author_chain_tips_in_write(&write, &tips).unwrap();
+            raise_author_chain_tips(
+                &mut write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS).unwrap(),
+                &tips,
+            )
+            .unwrap();
             write.commit().unwrap();
         };
 
@@ -3320,6 +3322,109 @@ mod tests {
             next_generation,
             Some(tip(1, 1)),
             "a device's next generation starts its own chain"
+        );
+    }
+
+    /// Schema 131: an admission's heads, author tip and revision are rows of
+    /// the one chain-rows table, each at its own tag after its owner -- the
+    /// scope for heads and tips, the room for the revision -- beside a chain
+    /// position the same batch indexes under that scope, and every one reads
+    /// back through its own reader.
+    #[test]
+    fn heads_tip_and_revision_are_chain_rows_under_their_owners() {
+        use crate::room_scoped_index::physical::{
+            CHAIN_AUTHOR_TIP, CHAIN_HEADS, CHAIN_POSITION, CHAIN_REVISION,
+        };
+        let (_dir, store, account) = heads_fixture();
+        let operations = message_chain(&account, 2);
+        let chain = scope_log_chain(&account);
+        let position = crate::chain_positions_key(
+            chain.scope_id,
+            chain.author_device_id,
+            chain.author_device_generation,
+            1,
+            operations[0].unsigned.operation_id,
+        );
+        let mut batch = batch_of(&account, ROOM, operations.clone());
+        let mut index = RoomScopedIndexDelta::for_room(ROOM);
+        index.put(RoomScopedIndexTable::ChainPositions, &position, b"position");
+        batch.index = index;
+        let outcome = store.commit_room_scoped_admission(&batch, 64).unwrap();
+
+        let stored = |tag: u8, rest: &[&[u8]]| {
+            let mut key = chain.scope_id.as_bytes().to_vec();
+            key.push(tag);
+            for part in rest {
+                key.extend_from_slice(part);
+            }
+            key
+        };
+        let generation = room_scoped_durable::genesis_generation_id(chain.scope_id).unwrap();
+        let read = store.database().begin_read().unwrap();
+        let rows = read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS).unwrap();
+        let raw = |key: &[u8]| rows.get(key).unwrap().map(|value| value.value().to_vec());
+
+        let heads = raw(&stored(CHAIN_HEADS, &[generation.as_bytes().as_slice()])).unwrap();
+        assert_eq!(decode_heads_row(&heads).unwrap(), scope_log_heads(&store));
+        assert_eq!(
+            scope_log_heads(&store),
+            vec![operations[1].unsigned.operation_id]
+        );
+
+        let tip = raw(&stored(
+            CHAIN_AUTHOR_TIP,
+            &[
+                chain.author_account_id.as_bytes().as_slice(),
+                chain.author_device_id.as_bytes().as_slice(),
+                chain.author_device_generation.to_be_bytes().as_slice(),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            decode_author_chain_tip(&tip).unwrap(),
+            tip_of(&operations[1])
+        );
+        assert_eq!(
+            store.room_scoped_author_chain_tip(&chain).unwrap(),
+            Some(tip_of(&operations[1]))
+        );
+
+        let mut revision_at = ROOM.as_bytes().to_vec();
+        revision_at.push(CHAIN_REVISION);
+        assert_eq!(
+            raw(&revision_at),
+            Some(outcome.revision.to_be_bytes().to_vec())
+        );
+        assert_eq!(store.room_scoped_revision(ROOM).unwrap(), outcome.revision);
+
+        assert_eq!(
+            raw(&stored(CHAIN_POSITION, &[&position[32..]])),
+            Some(b"position".to_vec())
+        );
+        let mut scope_end = chain.scope_id.as_bytes().to_vec();
+        scope_end.extend_from_slice(&[u8::MAX; 76]);
+        assert_eq!(
+            store
+                .room_scoped_index_range(
+                    RoomScopedIndexTable::ChainPositions,
+                    chain.scope_id.as_bytes(),
+                    &scope_end,
+                    usize::MAX,
+                )
+                .unwrap(),
+            vec![(position.to_vec(), b"position".to_vec())],
+            "the scope's heads and tip never read as its positions"
+        );
+        assert!(
+            store
+                .room_scoped_index_range(
+                    RoomScopedIndexTable::Chains,
+                    chain.scope_id.as_bytes(),
+                    &scope_end,
+                    usize::MAX,
+                )
+                .unwrap()
+                .is_empty()
         );
     }
 
@@ -3579,7 +3684,12 @@ mod tests {
         let store = Store::open(Some(dir.path())).unwrap();
         let account = Account::new(FIRST_MNEMONIC, 1, 1);
         let write = store.database().begin_write().unwrap();
-        write_revision_in_write(&write, ROOM, u64::MAX).unwrap();
+        set_room_revision(
+            &mut write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS).unwrap(),
+            ROOM,
+            u64::MAX,
+        )
+        .unwrap();
         write.commit().unwrap();
         let operation = account.message(ROOM, 1, None, 5);
         let mut batch = batch_of(&account, ROOM, vec![operation.clone()]);

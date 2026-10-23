@@ -67,10 +67,13 @@ fn sources(store: &Store) {
             Vec::new(),
         ),
     ] {
-        write
-            .open_table(kind.definition())
-            .unwrap()
-            .insert(key.as_slice(), value.as_slice())
+        let physical = kind.physical();
+        physical
+            .insert(
+                &mut write.open_table(physical.definition()).unwrap(),
+                &key,
+                &value,
+            )
             .unwrap();
     }
     write.commit().unwrap();
@@ -100,11 +103,11 @@ fn revision(store: &Store) -> u64 {
 /// The room's admission revision, which a fence bootstrap compares.
 fn admission_revision(store: &Store) -> u64 {
     let read = store.database().begin_read().unwrap();
-    read.open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .unwrap()
-        .get(target().room_id.as_bytes().as_slice())
-        .unwrap()
-        .map_or(0, |revision| revision.value())
+    crate::room_scoped_admission::room_revision(
+        &read.open_table(schema::ROOM_SCOPED_CHAIN_ROWS).unwrap(),
+        target().room_id,
+    )
+    .unwrap()
 }
 /// Bootstraps the room's fences as the cached worker does at an epoch start.
 fn bootstrap(store: &Store, progress: &MirrorRoomProgress) -> Result<(), MirrorBookkeepingError> {
@@ -147,10 +150,13 @@ fn source_capture_is_not_a_grant_and_each_exact_derived_row_is_rechecked() {
             .clone();
         // Deliberately bypass the index hook to prove exact-row CAS independently.
         let write = store.database().begin_write().unwrap();
-        write
-            .open_table(kind.definition())
-            .unwrap()
-            .insert(row.key.as_slice(), b"changed".as_slice())
+        let physical = kind.physical();
+        physical
+            .insert(
+                &mut write.open_table(physical.definition()).unwrap(),
+                &row.key,
+                b"changed",
+            )
             .unwrap();
         write.commit().unwrap();
         assert!(matches!(
@@ -323,14 +329,12 @@ fn current_room_revision_is_checked_inside_the_final_writer() {
     let (_dir, store, epoch) = fixture();
     let before = snapshot(&store);
     let write = store.database().begin_write().unwrap();
-    write
-        .open_table(schema::ROOM_SCOPED_ADMISSION_REVISION)
-        .unwrap()
-        .insert(
-            target().room_id.as_bytes().as_slice(),
-            before.room_revision + 1,
-        )
-        .unwrap();
+    crate::room_scoped_admission::set_room_revision(
+        &mut write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS).unwrap(),
+        target().room_id,
+        before.room_revision + 1,
+    )
+    .unwrap();
     write.commit().unwrap();
     assert!(matches!(
         store.promote_cached_mirror_interest_guarded(

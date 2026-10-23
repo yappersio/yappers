@@ -2344,7 +2344,7 @@ fn an_unread_badge_reads_its_counter_row_and_recounts_past_a_new_marker() {
         .store()
         .room_scoped_index_get(
             RoomScopedIndexTable::UnreadCounters,
-            &hub_store::unread_counters_key(member_id, topic),
+            &hub_store::unread_counters_key(topic, member_id),
         )
         .expect("read the counter");
     assert!(

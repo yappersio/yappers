@@ -24,6 +24,15 @@
 //! keys a table by operation or chain alone, the room or topic comes first
 //! here, so a room's records and a topic's chains are each one range.
 //!
+//! **Physical tables (schema 131).** The tables above are logical: each
+//! [`RoomScopedIndexTable`] names where its rows are stored
+//! ([`RoomScopedIndexTable::physical`]). The rows one received message writes
+//! together share a consolidated physical table, tagged by logical table
+//! after their 32-byte owner -- content and messages by operation, the
+//! timeline, unread counters and message ids by topic, epoch content by
+//! epoch -- so they share its leaves and its branch path ([`physical`]).
+//! Logical keys and values are the same in either place.
+//!
 //! Keys are fixed-width, integers big-endian, ids 32 bytes (matching every
 //! existing scoped table's convention, see `room_scoped_admission`'s own key
 //! helpers). A *topic* is a channel authority scope id or the Space scope id
@@ -35,13 +44,13 @@
 //! acceptance, the touched create, the seal operation itself -- since that is
 //! exactly how the design's own text identifies each of them.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Bound};
 
 use hub_core::ids::{
     AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomId, RoomMessageId,
     RoomOperationId, RoomScopeId,
 };
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
 
 use crate::{
     Store, StoreError,
@@ -50,6 +59,9 @@ use crate::{
         configure_deferred_write, configure_durable_write,
     },
 };
+
+pub(crate) mod physical;
+pub(crate) use physical::PhysicalTable;
 
 /// One lane chain component's length: lane scope(32) ++ device(32) ++
 /// generation(4).
@@ -89,9 +101,8 @@ pub fn lane_chain_key(
 // governance (design doc section 3.3).
 // ---------------------------------------------------------------------
 
-pub(crate) const CHAIN_POSITIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_chain_positions");
-/// One [`CHAIN_POSITIONS`] key's length: lane chain(68) ++ seq(8) ++ op(32).
+/// One [`RoomScopedIndexTable::ChainPositions`] key's length: lane
+/// chain(68) ++ seq(8) ++ op(32).
 /// Written for every stored lane operation; read for chain ranges, WantOps,
 /// pulls and rebuild.
 pub const CHAIN_POSITIONS_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 8 + 32;
@@ -117,16 +128,14 @@ pub fn chain_positions_key(
 pub(crate) const LANE_ANCHORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_lane_anchors");
 
-pub(crate) const CONTENT: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_content");
-/// One [`CONTENT`] key's length: the content operation's own id.
+/// One [`RoomScopedIndexTable::Content`] key's length: the content
+/// operation's own id.
 pub const CONTENT_KEY_BYTES: usize = 32;
 /// `op(32)`.
 pub fn content_key(op: RoomOperationId) -> [u8; CONTENT_KEY_BYTES] {
     *op.as_bytes()
 }
 
-pub(crate) const CHAINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_scoped_chains");
 pub(crate) const HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_held_chains");
 /// One [`HELD_CHAINS`] key's length: room(32) ++ topic(32) ++ chain(68).
@@ -162,9 +171,8 @@ pub fn lanes_key(
     concat_key(&[topic.as_bytes(), account.as_bytes(), incarnation.as_bytes()])
 }
 
-pub(crate) const TIMELINE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_timeline");
-/// One [`TIMELINE`] key's length: topic(32) ++ created_at(8) ++ op(32).
+/// One [`RoomScopedIndexTable::Timeline`] key's length: topic(32) ++
+/// created_at(8) ++ op(32).
 pub const TIMELINE_KEY_BYTES: usize = 32 + 8 + 32;
 /// `topic(32) ++ created_at_ms(8, big-endian) ++ op(32)`. Written for a
 /// create that is Effective or Held(EpochUnknown); read for pages, badges
@@ -181,9 +189,8 @@ pub fn timeline_key(
     ])
 }
 
-pub(crate) const MESSAGES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_messages");
-/// One [`MESSAGES`] key's length: the create operation's own id.
+/// One [`RoomScopedIndexTable::Messages`] key's length: the create
+/// operation's own id.
 pub const MESSAGES_KEY_BYTES: usize = 32;
 /// `create op(32)`. Written for creates and their touches; read for pages
 /// and read marks.
@@ -233,10 +240,8 @@ pub fn chain_touches_key(
     ])
 }
 
-pub(crate) const MESSAGE_IDS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_message_ids");
-/// One [`MESSAGE_IDS`] key's length: topic(32) ++ message_id(32) ++
-/// created_at(8) ++ op(32).
+/// One [`RoomScopedIndexTable::MessageIds`] key's length: topic(32) ++
+/// message_id(32) ++ created_at(8) ++ op(32).
 pub const MESSAGE_IDS_KEY_BYTES: usize = 32 + 32 + 8 + 32;
 /// `topic(32) ++ message_id(32, the message's own id) ++ created_at_ms(8,
 /// big-endian) ++ op(32)`. Written for creates; read for reactions and pins
@@ -255,9 +260,8 @@ pub fn message_ids_key(
     ])
 }
 
-pub(crate) const EPOCH_CONTENT: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_epoch_content");
-/// One [`EPOCH_CONTENT`] key's length: epoch(32) ++ op(32).
+/// One [`RoomScopedIndexTable::EpochContent`] key's length: epoch(32) ++
+/// op(32).
 pub const EPOCH_CONTENT_KEY_BYTES: usize = 32 + 32;
 /// `epoch(32) ++ op(32)`. Written for publications, reactions and seals;
 /// read for epoch release and flips.
@@ -570,19 +574,19 @@ pub fn mentions_key(
     ])
 }
 
-pub(crate) const UNREAD_COUNTERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_unread_counters");
-/// One [`UNREAD_COUNTERS`] key's length: account(32) ++ topic(32).
+/// One [`RoomScopedIndexTable::UnreadCounters`] key's length: topic(32) ++
+/// account(32).
 pub const UNREAD_COUNTERS_KEY_BYTES: usize = 32 + 32;
-/// `account(32) ++ topic(32)` (P2.1, ADR 0057 D10): one local account's
+/// `topic(32) ++ account(32)` (P2.1, ADR 0057 D10): one local account's
 /// unread count of one channel, with the read marker and history it counts
-/// from. Written by the content index as creates are stored; read for
-/// unread badges.
+/// from. The topic leads (schema 131), so the counter is stored beside the
+/// topic's newest timeline rows. Written by the content index as creates
+/// are stored; read for unread badges.
 pub fn unread_counters_key(
-    account: AccountId,
     topic: RoomScopeId,
+    account: AccountId,
 ) -> [u8; UNREAD_COUNTERS_KEY_BYTES] {
-    concat_key(&[account.as_bytes(), topic.as_bytes()])
+    concat_key(&[topic.as_bytes(), account.as_bytes()])
 }
 
 // ---------------------------------------------------------------------
@@ -811,7 +815,7 @@ pub enum RoomScopedIndexTable {
     ReactionChips,
     AttachmentRefs,
     MessagePayloadRefs,
-    /// P2.1 (schema 88): [`MENTIONS`] and [`UNREAD_COUNTERS`].
+    /// P2.1 (schema 88): [`MENTIONS`] and the unread counters.
     Mentions,
     UnreadCounters,
     Objectless,
@@ -833,49 +837,57 @@ pub enum RoomScopedIndexTable {
 }
 
 impl RoomScopedIndexTable {
-    pub(crate) fn definition(self) -> TableDefinition<'static, &'static [u8], &'static [u8]> {
+    /// Where this table's rows are stored (schema 131, see [`physical`]):
+    /// its own physical table, or its tag in a consolidated one. Every read
+    /// and write of its rows goes through the returned [`PhysicalTable`].
+    pub(crate) fn physical(self) -> PhysicalTable {
+        use physical::{
+            CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, OP_CONTENT, OP_MESSAGES, OP_ROWS,
+            POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE, POSTING_UNREAD_COUNTERS,
+            POSTINGS,
+        };
         match self {
-            Self::ChainPositions => CHAIN_POSITIONS,
-            Self::LaneAnchors => LANE_ANCHORS,
-            Self::Content => CONTENT,
-            Self::Chains => CHAINS,
-            Self::HeldChains => HELD_CHAINS,
-            Self::Lanes => LANES,
-            Self::Timeline => TIMELINE,
-            Self::Messages => MESSAGES,
-            Self::Touches => TOUCHES,
-            Self::ChainTouches => CHAIN_TOUCHES,
-            Self::MessageIds => MESSAGE_IDS,
-            Self::EpochContent => EPOCH_CONTENT,
-            Self::KeyGrants => KEY_GRANTS,
-            Self::SealRecipients => SEAL_RECIPIENTS,
-            Self::KeyHistoryGrants => KEY_HISTORY_GRANTS,
-            Self::SealHolders => SEAL_HOLDERS,
-            Self::Fingerprints => FINGERPRINTS,
-            Self::Fallout => FALLOUT,
-            Self::IndexMeta => INDEX_META,
-            Self::LossSnapshots => LOSS_SNAPSHOTS,
-            Self::Refusals => REFUSALS,
-            Self::LateUnread => LATE_UNREAD,
-            Self::DecryptQueue => DECRYPT_QUEUE,
-            Self::ReactionStates => REACTION_STATES,
-            Self::ReactionReactors => REACTION_REACTORS,
-            Self::ReactionChips => REACTION_CHIPS,
-            Self::AttachmentRefs => ATTACHMENT_REFS,
-            Self::MessagePayloadRefs => MESSAGE_PAYLOAD_REFS,
-            Self::Mentions => MENTIONS,
-            Self::UnreadCounters => UNREAD_COUNTERS,
-            Self::Objectless => OBJECTLESS,
-            Self::GovRecords => GOV_RECORDS,
-            Self::GovPositions => GOV_POSITIONS,
-            Self::GovSubjects => GOV_SUBJECTS,
-            Self::GovDependents => GOV_DEPENDENTS,
-            Self::GovFrontiers => GOV_FRONTIERS,
-            Self::GovChains => GOV_CHAINS,
-            Self::GovCheckpoints => GOV_CHECKPOINTS,
-            Self::GovMemberCounts => GOV_MEMBER_COUNTS,
-            Self::GovAttestations => GOV_ATTESTATIONS,
-            Self::GovStubs => GOV_STUBS,
+            Self::Content => PhysicalTable::tagged(OP_ROWS, OP_CONTENT),
+            Self::Messages => PhysicalTable::tagged(OP_ROWS, OP_MESSAGES),
+            Self::Timeline => PhysicalTable::tagged(POSTINGS, POSTING_TIMELINE),
+            Self::UnreadCounters => PhysicalTable::tagged(POSTINGS, POSTING_UNREAD_COUNTERS),
+            Self::MessageIds => PhysicalTable::tagged(POSTINGS, POSTING_MESSAGE_IDS),
+            Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
+            Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),
+            Self::Chains => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_STATE),
+            Self::LaneAnchors => PhysicalTable::alone(LANE_ANCHORS),
+            Self::HeldChains => PhysicalTable::alone(HELD_CHAINS),
+            Self::Lanes => PhysicalTable::alone(LANES),
+            Self::Touches => PhysicalTable::alone(TOUCHES),
+            Self::ChainTouches => PhysicalTable::alone(CHAIN_TOUCHES),
+            Self::KeyGrants => PhysicalTable::alone(KEY_GRANTS),
+            Self::SealRecipients => PhysicalTable::alone(SEAL_RECIPIENTS),
+            Self::KeyHistoryGrants => PhysicalTable::alone(KEY_HISTORY_GRANTS),
+            Self::SealHolders => PhysicalTable::alone(SEAL_HOLDERS),
+            Self::Fingerprints => PhysicalTable::alone(FINGERPRINTS),
+            Self::Fallout => PhysicalTable::alone(FALLOUT),
+            Self::IndexMeta => PhysicalTable::alone(INDEX_META),
+            Self::LossSnapshots => PhysicalTable::alone(LOSS_SNAPSHOTS),
+            Self::Refusals => PhysicalTable::alone(REFUSALS),
+            Self::LateUnread => PhysicalTable::alone(LATE_UNREAD),
+            Self::DecryptQueue => PhysicalTable::alone(DECRYPT_QUEUE),
+            Self::ReactionStates => PhysicalTable::alone(REACTION_STATES),
+            Self::ReactionReactors => PhysicalTable::alone(REACTION_REACTORS),
+            Self::ReactionChips => PhysicalTable::alone(REACTION_CHIPS),
+            Self::AttachmentRefs => PhysicalTable::alone(ATTACHMENT_REFS),
+            Self::MessagePayloadRefs => PhysicalTable::alone(MESSAGE_PAYLOAD_REFS),
+            Self::Mentions => PhysicalTable::alone(MENTIONS),
+            Self::Objectless => PhysicalTable::alone(OBJECTLESS),
+            Self::GovRecords => PhysicalTable::alone(GOV_RECORDS),
+            Self::GovPositions => PhysicalTable::alone(GOV_POSITIONS),
+            Self::GovSubjects => PhysicalTable::alone(GOV_SUBJECTS),
+            Self::GovDependents => PhysicalTable::alone(GOV_DEPENDENTS),
+            Self::GovFrontiers => PhysicalTable::alone(GOV_FRONTIERS),
+            Self::GovChains => PhysicalTable::alone(GOV_CHAINS),
+            Self::GovCheckpoints => PhysicalTable::alone(GOV_CHECKPOINTS),
+            Self::GovMemberCounts => PhysicalTable::alone(GOV_MEMBER_COUNTS),
+            Self::GovAttestations => PhysicalTable::alone(GOV_ATTESTATIONS),
+            Self::GovStubs => PhysicalTable::alone(GOV_STUBS),
         }
     }
 }
@@ -970,6 +982,25 @@ pub(crate) fn apply_index_delta_in_write(
     write: &redb::WriteTransaction,
     delta: &RoomScopedIndexDelta,
 ) -> Result<(), RoomScopedAdmissionError> {
+    apply_index_delta(write, delta, None)
+}
+
+/// [`apply_index_delta_in_write`] for a writer that holds
+/// [`physical::CHAIN_ROWS`] open already (the admission transaction): the
+/// delta's chain rows go through `chain_rows` instead of a second open.
+pub(crate) fn apply_index_delta_with_chain_rows<'w>(
+    write: &'w redb::WriteTransaction,
+    delta: &RoomScopedIndexDelta,
+    chain_rows: &mut redb::Table<'w, &'static [u8], &'static [u8]>,
+) -> Result<(), RoomScopedAdmissionError> {
+    apply_index_delta(write, delta, Some(chain_rows))
+}
+
+fn apply_index_delta<'w>(
+    write: &'w redb::WriteTransaction,
+    delta: &RoomScopedIndexDelta,
+    mut chain_rows: Option<&mut redb::Table<'w, &'static [u8], &'static [u8]>>,
+) -> Result<(), RoomScopedAdmissionError> {
     if !delta.is_empty() {
         crate::mirror_bookkeeping::custody_guard::note_index_write_in_write(write, delta)?;
         crate::mirror_bookkeeping::governance_fence::note_governance_index_write_in_write(
@@ -985,49 +1016,77 @@ pub(crate) fn apply_index_delta_in_write(
         .flat_map(|rows| rows.iter())
         .filter_map(|(key, value)| (value.is_some() && key.len() == 64).then(|| &key[32..]))
         .collect();
-    for (table, rows) in &delta.tables {
-        let mut open = write.open_table(table.definition())?;
-        for (key, value) in rows {
-            match value {
-                Some(value) => {
-                    if *table == RoomScopedIndexTable::GovMemberCounts {
-                        if key.len() != GOV_MEMBER_COUNTS_KEY_BYTES
-                            || value.len() != GOV_MEMBER_COUNT_CACHE_BYTES
+    // Each physical table is opened once, for every logical table it holds.
+    let mut physical_tables: Vec<TableDefinition<'static, &'static [u8], &'static [u8]>> =
+        Vec::new();
+    for table in delta.tables.keys() {
+        let definition = table.physical().definition();
+        if !physical_tables
+            .iter()
+            .any(|known| known.name() == definition.name())
+        {
+            physical_tables.push(definition);
+        }
+    }
+    for definition in physical_tables {
+        let mut opened;
+        let open = match chain_rows.as_deref_mut() {
+            Some(chain_rows) if definition.name() == physical::CHAIN_ROWS.name() => chain_rows,
+            _ => {
+                opened = write.open_table(definition)?;
+                &mut opened
+            }
+        };
+        for (table, rows) in delta
+            .tables
+            .iter()
+            .filter(|(table, _)| table.physical().definition().name() == definition.name())
+        {
+            let physical = table.physical();
+            for (key, value) in rows {
+                match value {
+                    Some(value) => {
+                        if *table == RoomScopedIndexTable::GovMemberCounts {
+                            if key.len() != GOV_MEMBER_COUNTS_KEY_BYTES
+                                || value.len() != GOV_MEMBER_COUNT_CACHE_BYTES
+                            {
+                                continue;
+                            }
+                            let existing = physical.get(&*open, key)?.is_some();
+                            let records_at = RoomScopedIndexTable::GovRecords.physical();
+                            let records = write.open_table(records_at.definition())?;
+                            let retained_record = records_at.get(&records, key)?.is_some();
+                            if !retained_record && !stubbed.contains(&key[32..]) && !existing {
+                                continue;
+                            }
+                            // The count cache is stored alone: its physical
+                            // table's length is its own row count.
+                            if !existing && open.len()? >= GOV_MEMBER_COUNT_CACHE_MAX_ROWS as u64 {
+                                continue;
+                            }
+                        }
+                        physical.insert(open, key, value)?;
+                    }
+                    None => {
+                        let stub_count_key = if *table == RoomScopedIndexTable::GovStubs {
+                            physical
+                                .get(&*open, key)?
+                                .and_then(|old| stub_member_count_key(key, old.value()))
+                        } else {
+                            None
+                        };
+                        physical.remove(open, key)?;
+                        let counts = RoomScopedIndexTable::GovMemberCounts.physical();
+                        if *table == RoomScopedIndexTable::GovRecords
+                            && key.len() == 64
+                            && !stubbed.contains(&key[32..])
                         {
-                            continue;
+                            counts.remove(&mut write.open_table(counts.definition())?, key)?;
                         }
-                        let existing = open.get(key.as_slice())?.is_some();
-                        let records = write.open_table(GOV_RECORDS)?;
-                        let retained_record = records.get(key.as_slice())?.is_some();
-                        if !retained_record && !stubbed.contains(&key[32..]) && !existing {
-                            continue;
+                        if let Some(count_key) = stub_count_key {
+                            counts
+                                .remove(&mut write.open_table(counts.definition())?, &count_key)?;
                         }
-                        if !existing && open.len()? >= GOV_MEMBER_COUNT_CACHE_MAX_ROWS as u64 {
-                            continue;
-                        }
-                    }
-                    open.insert(key.as_slice(), value.as_slice())?;
-                }
-                None => {
-                    let stub_count_key = if *table == RoomScopedIndexTable::GovStubs {
-                        open.get(key.as_slice())?
-                            .and_then(|old| stub_member_count_key(key, old.value()))
-                    } else {
-                        None
-                    };
-                    open.remove(key.as_slice())?;
-                    if *table == RoomScopedIndexTable::GovRecords
-                        && key.len() == 64
-                        && !stubbed.contains(&key[32..])
-                    {
-                        write
-                            .open_table(GOV_MEMBER_COUNTS)?
-                            .remove(key.as_slice())?;
-                    }
-                    if let Some(count_key) = stub_count_key {
-                        write
-                            .open_table(GOV_MEMBER_COUNTS)?
-                            .remove(count_key.as_slice())?;
                     }
                 }
             }
@@ -1104,9 +1163,12 @@ impl Store {
         table: RoomScopedIndexTable,
         key: &[u8],
     ) -> Result<Option<Vec<u8>>, RoomScopedAdmissionError> {
+        let physical = table.physical();
         let read = self.database().begin_read()?;
-        let rows = read.open_table(table.definition())?;
-        Ok(rows.get(key)?.map(|value| value.value().to_vec()))
+        let rows = read.open_table(physical.definition())?;
+        Ok(physical
+            .get(&rows, key)?
+            .map(|value| value.value().to_vec()))
     }
 
     /// A raw prefix page with at most65 rows and a cumulative authority-input
@@ -1126,25 +1188,25 @@ impl Store {
         let limit = limit.min(65);
         let byte_budget = byte_budget
             .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES);
+        let physical = table.physical();
         let read = self.database().begin_read()?;
-        let rows = read.open_table(table.definition())?;
+        let rows = read.open_table(physical.definition())?;
         let mut found = Vec::new();
         let mut used = 0usize;
-        for entry in rows.range(prefix..)?.take(limit) {
+        for entry in physical.prefix(&rows, prefix)?.take(limit) {
             let (key, value) = entry?;
-            if !key.value().starts_with(prefix) {
-                break;
-            }
-            used = key
-                .value()
-                .len()
+            used = physical
+                .logical_len(key.value())
                 .checked_add(value.value().len())
                 .and_then(|bytes| used.checked_add(bytes))
                 .filter(|bytes| *bytes <= byte_budget)
                 .ok_or(StoreError::Corrupt(
                     "scoped index prefix exceeds read budget",
                 ))?;
-            found.push((key.value().to_vec(), value.value().to_vec()));
+            found.push((
+                physical.logical(key.value()).into_owned(),
+                value.value().to_vec(),
+            ));
         }
         Ok(found)
     }
@@ -1177,20 +1239,7 @@ impl Store {
         end: &[u8],
         limit: usize,
     ) -> Result<IndexRows, RoomScopedAdmissionError> {
-        if limit == 0 || start > end {
-            return Ok(Vec::new());
-        }
-        let read = self.database().begin_read()?;
-        let rows = read.open_table(table.definition())?;
-        let mut found = Vec::new();
-        for entry in rows.range(start..=end)? {
-            let (key, value) = entry?;
-            found.push((key.value().to_vec(), value.value().to_vec()));
-            if found.len() == limit {
-                break;
-            }
-        }
-        Ok(found)
+        self.room_scoped_index_scan(table, start, end, limit, false)
     }
 
     /// An inclusive raw range with both row and cumulative key/value byte
@@ -1211,22 +1260,28 @@ impl Store {
         let limit = limit.min(65);
         let byte_budget = byte_budget
             .min(hub_core::peer_governance_exchange::MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES);
+        let physical = table.physical();
         let read = self.database().begin_read()?;
-        let rows = read.open_table(table.definition())?;
+        let rows = read.open_table(physical.definition())?;
         let mut found = Vec::new();
         let mut used = 0usize;
-        for entry in rows.range(start..=end)?.take(limit) {
+        for entry in physical
+            .range(&rows, Bound::Included(start), Bound::Included(end))?
+            .take(limit)
+        {
             let (key, value) = entry?;
-            used = key
-                .value()
-                .len()
+            used = physical
+                .logical_len(key.value())
                 .checked_add(value.value().len())
                 .and_then(|bytes| used.checked_add(bytes))
                 .filter(|bytes| *bytes <= byte_budget)
                 .ok_or(StoreError::Corrupt(
                     "scoped index range exceeds raw byte budget",
                 ))?;
-            found.push((key.value().to_vec(), value.value().to_vec()));
+            found.push((
+                physical.logical(key.value()).into_owned(),
+                value.value().to_vec(),
+            ));
         }
         Ok(found)
     }
@@ -1243,18 +1298,40 @@ impl Store {
         end: &[u8],
         limit: usize,
     ) -> Result<IndexRows, RoomScopedAdmissionError> {
+        self.room_scoped_index_scan(table, start, end, limit, true)
+    }
+
+    /// [`Self::room_scoped_index_range`], descending when `reverse`.
+    fn room_scoped_index_scan(
+        &self,
+        table: RoomScopedIndexTable,
+        start: &[u8],
+        end: &[u8],
+        limit: usize,
+        reverse: bool,
+    ) -> Result<IndexRows, RoomScopedAdmissionError> {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }
+        let physical = table.physical();
         let read = self.database().begin_read()?;
-        let rows = read.open_table(table.definition())?;
+        let rows = read.open_table(physical.definition())?;
+        let mut range = physical.range(&rows, Bound::Included(start), Bound::Included(end))?;
         let mut found = Vec::new();
-        for entry in rows.range(start..=end)?.rev() {
-            let (key, value) = entry?;
-            found.push((key.value().to_vec(), value.value().to_vec()));
-            if found.len() == limit {
+        while found.len() < limit {
+            let next = if reverse {
+                range.next_back()
+            } else {
+                range.next()
+            };
+            let Some(entry) = next else {
                 break;
-            }
+            };
+            let (key, value) = entry?;
+            found.push((
+                physical.logical(key.value()).into_owned(),
+                value.value().to_vec(),
+            ));
         }
         Ok(found)
     }
@@ -1330,6 +1407,7 @@ impl Store {
     /// crash may lose because they are derived again -- the decrypt
     /// worker's, whose queue rows a lost commit removed come back with it,
     /// in commit order.
+    #[cfg_attr(feature = "swarm-hooks", track_caller)]
     pub fn commit_room_scoped_index_deferred(
         &self,
         delta: &RoomScopedIndexDelta,
@@ -1353,7 +1431,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use redb::TableHandle;
 
     const ROOM: RoomId = RoomId::from_bytes([1; 32]);
     const TOPIC: RoomScopeId = RoomScopeId::from_bytes([2; 32]);
@@ -1806,7 +1883,7 @@ mod tests {
         assert_eq!(&key[64..], lane_chain_key(LANE, DEVICE, GENERATION));
     }
 
-    /// [`CHAIN_POSITIONS`] keys are read back in `author_seq` order by a
+    /// Chain position keys are read back in `author_seq` order by a
     /// plain byte-range scan: increasing sequence must strictly increase
     /// the key, and every key for one chain must share that chain's exact
     /// byte prefix so a scan can be bounded to it (design doc section 3.3's
@@ -1827,7 +1904,7 @@ mod tests {
         assert!(!other_chain.starts_with(&prefix));
     }
 
-    /// [`TIMELINE`] keys are read back in `created_at_ms` order within one
+    /// Timeline keys are read back in `created_at_ms` order within one
     /// topic, and one topic's rows share its exact byte prefix (design doc
     /// section 3.3's "pages, badges, search").
     #[test]
@@ -1889,18 +1966,19 @@ mod tests {
 
     /// P2.1: [`MENTIONS`] keys share a timeline key's layout, so a channel's
     /// mentions past a read marker are one range read from the marker's
-    /// timeline position; [`UNREAD_COUNTERS`] keys are one per account and
-    /// topic.
+    /// timeline position; unread counter keys are one per topic and account,
+    /// the topic first (schema 131), so the topic owns them as it owns its
+    /// timeline.
     #[test]
-    fn mentions_keys_order_like_the_timeline_and_counters_key_by_account_and_topic() {
+    fn mentions_keys_order_like_the_timeline_and_counters_key_by_topic_and_account() {
         let earlier = mentions_key(TOPIC, 10, OP2);
         let later = mentions_key(TOPIC, 11, OP);
         assert!(earlier < later);
         assert_eq!(earlier, timeline_key(TOPIC, 10, OP2));
         assert!(earlier.starts_with(TOPIC.as_bytes()));
-        let counter = unread_counters_key(ACCOUNT, TOPIC);
-        assert!(counter.starts_with(ACCOUNT.as_bytes()));
-        assert!(counter.ends_with(TOPIC.as_bytes()));
+        let counter = unread_counters_key(TOPIC, ACCOUNT);
+        assert!(counter.starts_with(TOPIC.as_bytes()));
+        assert!(counter.ends_with(ACCOUNT.as_bytes()));
     }
 
     /// [`CHAIN_TOUCHES`] keys are read back over a chain's sequence range
@@ -1975,18 +2053,11 @@ mod tests {
     #[test]
     fn table_names_are_unique() {
         let names: Vec<String> = vec![
-            CHAIN_POSITIONS.name().to_owned(),
             LANE_ANCHORS.name().to_owned(),
-            CONTENT.name().to_owned(),
-            CHAINS.name().to_owned(),
             HELD_CHAINS.name().to_owned(),
             LANES.name().to_owned(),
-            TIMELINE.name().to_owned(),
-            MESSAGES.name().to_owned(),
             TOUCHES.name().to_owned(),
             CHAIN_TOUCHES.name().to_owned(),
-            MESSAGE_IDS.name().to_owned(),
-            EPOCH_CONTENT.name().to_owned(),
             KEY_GRANTS.name().to_owned(),
             SEAL_RECIPIENTS.name().to_owned(),
             KEY_HISTORY_GRANTS.name().to_owned(),
@@ -2004,7 +2075,6 @@ mod tests {
             ATTACHMENT_REFS.name().to_owned(),
             MESSAGE_PAYLOAD_REFS.name().to_owned(),
             MENTIONS.name().to_owned(),
-            UNREAD_COUNTERS.name().to_owned(),
             OBJECTLESS.name().to_owned(),
             GOV_RECORDS.name().to_owned(),
             GOV_POSITIONS.name().to_owned(),
@@ -2016,6 +2086,9 @@ mod tests {
             GOV_MEMBER_COUNTS.name().to_owned(),
             GOV_ATTESTATIONS.name().to_owned(),
             GOV_STUBS.name().to_owned(),
+            physical::OP_ROWS.name().to_owned(),
+            physical::POSTINGS.name().to_owned(),
+            physical::CHAIN_ROWS.name().to_owned(),
         ];
         let unique: std::collections::BTreeSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len());
