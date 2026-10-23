@@ -584,12 +584,10 @@ async fn invitee_cannot_send_ops_before_joining() {
     let owner_session = acc.expect("owner accepts the handshake");
     assert_eq!(owner_session.visibility, ScopedSessionVisibility::Invitee);
 
-    // Drive the owner's real join-phase driver concurrently with a
-    // hand-fed "member" that sends a frame the join exchange never allows
-    // as its first move -- `WantOps`, ordinary sync traffic a non-member
-    // must never get to send.
+    // The real driver defers ordinary sync without supplying local Space data.
+    // A genuine non-member never becomes a member merely by asking for an operation.
     let (owner_result, _) = tokio::join!(
-        join::establish_and_join_scoped_session(
+        join::establish_and_join_scoped_session_outcome(
             Arc::clone(&owner.app),
             acceptor_link,
             owner_session,
@@ -598,7 +596,7 @@ async fn invitee_cannot_send_ops_before_joining() {
             2_100,
         ),
         async move {
-            let (mut member_send, _member_recv) = dialer_link
+            let (mut member_send, mut member_recv) = dialer_link
                 .open_bi()
                 .await
                 .expect("member opens the second stream");
@@ -620,13 +618,36 @@ async fn invitee_cannot_send_ops_before_joining() {
             )
             .await
             .expect("write bogus frame");
+            let raw = hub_net::read_frame_generic(
+                &mut member_recv,
+                &[MessageType::RoomScoped],
+                Duration::from_secs(20),
+            )
+            .await
+            .unwrap();
+            let frame: RoomScopedFrame =
+                hub_core::codec::decode_canonical_body(raw.body()).unwrap();
+            assert!(matches!(
+                frame.kind,
+                RoomScopedFrameKind::Close {
+                    code: RoomScopedCloseCode::BUSY,
+                    retry_after_ms: Some(5_000)
+                }
+            ));
+            tokio::io::AsyncWriteExt::shutdown(&mut member_send)
+                .await
+                .unwrap();
         },
     );
 
-    let owner_error = owner_result.expect_err("owner refuses a non-join frame before membership");
+    assert!(matches!(
+        owner_result,
+        Ok(join::ScopedJoinLinkAnswer::Ended)
+    ));
     assert!(
-        matches!(owner_error, join::ScopedJoinError::Protocol(_)),
-        "expected Protocol, got {owner_error:?}"
+        !governance::state(&owner.app, room_id)
+            .unwrap()
+            .is_member(member_account)
     );
 }
 

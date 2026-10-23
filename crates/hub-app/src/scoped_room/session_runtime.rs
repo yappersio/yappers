@@ -5200,7 +5200,9 @@ async fn reap_finished_sessions(
                 continue;
             }
             let mut floor = end.floor(key.1.is_sibling());
-            if !dials_first(local_account_id, local_device_id, key.1) {
+            if !dials_first(local_account_id, local_device_id, key.1)
+                && !matches!(end, SessionEnd::Busy(delay) if delay <= Duration::from_millis(500))
+            {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
             }
             tracing::info!(
@@ -7014,20 +7016,27 @@ async fn run_inbound_accept_inner(
             }
         };
     }
-    let handle =
-        match establish_and_join_scoped_session(app, link, session, device, None, now_ms).await {
-            Ok(handle) => handle,
-            Err(error) => {
-                tracing::warn!(
-                    account = ?local_account_id,
-                    room = ?room_id,
-                    peer = ?peer_account_id,
-                    ?error,
-                    "scoped session runtime: establishing an accepted session failed"
-                );
-                return None;
-            }
-        };
+    let handle = match super::join::establish_and_join_scoped_session_outcome(
+        app, link, session, device, None, now_ms,
+    )
+    .await
+    {
+        Ok(ScopedJoinLinkAnswer::Joined(handle)) => handle,
+        Ok(ScopedJoinLinkAnswer::Ended) => {
+            pending.served(RoomScopedCloseCode::DONE, b"join finished");
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(
+                account = ?local_account_id,
+                room = ?room_id,
+                peer = ?peer_account_id,
+                ?error,
+                "scoped session runtime: establishing an accepted session failed"
+            );
+            return None;
+        }
+    };
     Some(InboundEstablished {
         room_id,
         peer_account_id,

@@ -342,6 +342,32 @@ pub async fn establish_and_join_scoped_session(
     invite_ticket: Option<&ScopedInviteTicket>,
     now_ms: u64,
 ) -> Result<ScopedSyncHandle, ScopedJoinError> {
+    match establish_and_join_scoped_session_outcome(
+        app,
+        link,
+        session,
+        device,
+        invite_ticket,
+        now_ms,
+    )
+    .await?
+    {
+        ScopedJoinLinkAnswer::Joined(handle) => Ok(handle),
+        ScopedJoinLinkAnswer::Ended => Err(ScopedJoinError::ClosedByPeer {
+            code: RoomScopedCloseCode::BUSY.code(),
+            retry_after_ms: Some(5_000),
+        }),
+    }
+}
+
+pub(super) async fn establish_and_join_scoped_session_outcome(
+    app: Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    session: EstablishedScopedSession,
+    device: Arc<DeviceKeyBundle>,
+    invite_ticket: Option<&ScopedInviteTicket>,
+    now_ms: u64,
+) -> Result<ScopedJoinLinkAnswer, ScopedJoinError> {
     let room_id = session.room_id;
     let peer_account_id = session.peer_account_id;
     let local_role = session.local_role;
@@ -360,16 +386,21 @@ pub async fn establish_and_join_scoped_session(
     }
     let is_invitee = visibility == ScopedSessionVisibility::Invitee;
     if local_role == RoomScopedSessionRole::RESPONDER && is_invitee {
-        run_issuer_join(
-            &app,
-            &mut send,
-            &mut recv,
-            room_id,
-            peer_account_id,
-            &device,
-            now_ms,
-        )
-        .await?;
+        if matches!(
+            run_issuer_join(
+                &app,
+                &mut send,
+                &mut recv,
+                room_id,
+                peer_account_id,
+                &device,
+                now_ms,
+            )
+            .await?,
+            LinkIssuerOutcome::Ended
+        ) {
+            return Ok(ScopedJoinLinkAnswer::Ended);
+        }
     } else if local_role == RoomScopedSessionRole::INITIATOR
         && (is_invitee || invite_ticket.is_some())
     {
@@ -381,15 +412,17 @@ pub async fn establish_and_join_scoped_session(
     // Otherwise neither side is joining: no join exchange to run, exactly
     // `spawn_scoped_sync`'s own existing behaviour.
 
-    Ok(sync::spawn_from_established_stream(
-        app,
-        link,
-        room_id,
-        peer_account_id,
-        peer_device,
-        send,
-        recv,
-        device,
+    Ok(ScopedJoinLinkAnswer::Joined(
+        sync::spawn_from_established_stream(
+            app,
+            link,
+            room_id,
+            peer_account_id,
+            peer_device,
+            send,
+            recv,
+            device,
+        ),
     ))
 }
 
@@ -762,7 +795,7 @@ async fn run_issuer_join(
     peer_account_id: AccountId,
     device: &DeviceKeyBundle,
     now_ms: u64,
-) -> Result<(), ScopedJoinError> {
+) -> Result<LinkIssuerOutcome, ScopedJoinError> {
     let request_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
     let (request, invite_operation_id) = match request_frame.kind {
         RoomScopedFrameKind::JoinRequest(request, invite_operation_id) => {
@@ -832,6 +865,19 @@ async fn run_issuer_join(
             run_removal_notice(app, send, recv, room_id, peer_account_id, opening).await?;
             return Err(ScopedJoinError::Unauthorized);
         }
+        _ if super::join_catch_up::member_opening(&request_frame) => {
+            recover_member_opening(
+                app,
+                send,
+                recv,
+                room_id,
+                peer_account_id,
+                request_frame,
+                now_ms,
+            )
+            .await?;
+            return Ok(LinkIssuerOutcome::Ended);
+        }
         _ => {
             return Err(abort(
                 send,
@@ -854,7 +900,8 @@ async fn run_issuer_join(
         invite_operation_id,
         now_ms,
     )
-    .await
+    .await?;
+    Ok(LinkIssuerOutcome::Joined)
 }
 
 /// The join exchange's shared tail once `(request, invite_operation_id)` is
@@ -1292,6 +1339,19 @@ async fn run_link_issuer_join(
             run_removal_notice(app, send, recv, room_id, peer_account_id, opening).await?;
             return Ok(LinkIssuerOutcome::Ended);
         }
+        _ if super::join_catch_up::member_opening(&first_frame) => {
+            recover_member_opening(
+                app,
+                send,
+                recv,
+                room_id,
+                peer_account_id,
+                first_frame,
+                now_ms,
+            )
+            .await?;
+            return Ok(LinkIssuerOutcome::Ended);
+        }
         _ => {
             return Err(ScopedJoinError::Protocol(
                 "expected a join-link request as the first frame from a requester peer",
@@ -1463,6 +1523,28 @@ async fn run_link_issuer_join(
     )
     .await?;
     Ok(LinkIssuerOutcome::Joined)
+}
+
+/// A returning member learns the admission, or defers this non-member without a protocol penalty.
+#[allow(clippy::too_many_arguments)]
+async fn recover_member_opening(
+    app: &Arc<HubApp>,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+    room: RoomId,
+    peer: AccountId,
+    opening: RoomScopedFrame,
+    now_ms: u64,
+) -> Result<(), ScopedJoinError> {
+    let member = super::join_catch_up::recover(app, room, peer, send, recv, opening, now_ms).await;
+    write_close_retry(
+        send,
+        RoomScopedCloseCode::BUSY,
+        if member { 500 } else { 5_000 },
+    )
+    .await?;
+    linger(recv).await;
+    Ok(())
 }
 
 /// The typed refusal a join-link request answers `error` with, `None` for a

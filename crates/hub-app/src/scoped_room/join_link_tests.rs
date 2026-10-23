@@ -2107,3 +2107,6 @@ async fn p8_expired_relay_entries_do_not_resurrect_or_block_a_fresh_request() {
             .is_some()
     );
 }
+
+#[path = "join_catch_up_tests.rs"]
+mod catch_up_tests;

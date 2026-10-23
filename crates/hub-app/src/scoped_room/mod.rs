@@ -177,6 +177,7 @@ mod index_tests;
 mod introduction_tests;
 mod join;
 // 6e E2 and E3: the work and surge mode of joins through this device's links.
+mod join_catch_up;
 mod join_guard;
 // ADR 0055 plan slice S25b2, owner decision 23: creating a join link;
 // the session exchange itself lives in `join` and `session_runtime`.
@@ -4222,6 +4223,11 @@ impl ScopedRoomUseCases {
         self.app
             .scoped_room_runtime
             .registered(room_id, account_id)
+            .or_else(|| {
+                self.app
+                    .scoped_room_runtime
+                    .held_unadmitted(room_id, account_id)
+            })
             .ok_or(ScopedRoomError::AuthorityUnavailable {
                 room_id,
                 account_id,
