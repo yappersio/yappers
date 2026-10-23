@@ -178,7 +178,6 @@ mod connection_privacy;
 use connection_privacy::DesktopConnectionPrivacy;
 pub use connection_privacy::{ConnectionPrivacy, ConnectionPrivacyResponse};
 mod last_resort_rebind;
-#[cfg(any(target_os = "android", test))]
 pub(crate) mod network_change;
 mod relay_settings;
 use relay_settings::DesktopRelaySettings;

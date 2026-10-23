@@ -283,6 +283,14 @@ impl AccountSyncRuntime {
             .await?)
     }
 
+    /// A trusted local connectivity/resume event, never a peer or account mutation wake.
+    pub(crate) async fn reprobe_parked(&self) -> Result<(), AccountSyncRuntimeError> {
+        self.actor
+            .request(|reply| RuntimeCommand::ReprobeParked { reply })
+            .await?;
+        Ok(())
+    }
+
     pub async fn shutdown(mut self) -> Result<(), AccountSyncRuntimeError> {
         self.observation_actor.retire();
         Ok(self
@@ -317,6 +325,9 @@ impl From<RouteIndexError> for AccountSyncRuntimeError {
 }
 
 pub(super) enum RuntimeCommand {
+    ReprobeParked {
+        reply: oneshot::Sender<()>,
+    },
     Upsert {
         route: Box<AccountSyncRoute>,
         reply: oneshot::Sender<Result<(), AccountSyncRuntimeError>>,

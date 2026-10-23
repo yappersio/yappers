@@ -1098,7 +1098,6 @@ impl DesktopNetwork {
 
     /// Tells the running account endpoint that the device's network may have changed
     /// (`AccountNetworkSupervisor::network_change`); `false` while none runs.
-    #[cfg(any(target_os = "android", test))]
     pub(crate) async fn network_change(&self) -> bool {
         match self.full_supervisor() {
             Some(supervisor) => supervisor.network_change().await,

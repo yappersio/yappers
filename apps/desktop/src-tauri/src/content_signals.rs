@@ -51,10 +51,27 @@ enum Watch {
 pub(crate) fn spawn(app: AppHandle) {
     let watch = platform::watch();
     tauri::async_runtime::spawn(async move {
+        let mut previously_connected = false;
         loop {
-            if let Ok(signals) = tokio::task::spawn_blocking(read).await {
+            if let Ok((signals, connected)) = tokio::task::spawn_blocking(|| {
+                let signals = read();
+                #[cfg(windows)]
+                let connected = platform::connected();
+                #[cfg(not(windows))]
+                let connected = signals.network != hub_app::ContentResourceCondition::Unknown;
+                (signals, connected)
+            })
+            .await
+            {
+                let restored = !previously_connected && connected;
+                previously_connected = connected;
                 app.state::<DesktopState>()
                     .set_content_resource_signals(signals);
+                if restored {
+                    let state = app.state::<DesktopState>();
+                    let generation = state.network_change_generation();
+                    state.notify_network_change(generation).await;
+                }
             }
             match &watch {
                 // A change while the read ran left a permit: it is never missed.
@@ -228,6 +245,14 @@ mod platform {
             Ok(()) => super::windows_power_condition(status.ACLineStatus, status.BatteryFlag),
             Err(_) => ContentResourceCondition::Unknown,
         }
+    }
+
+    pub(super) fn connected() -> bool {
+        NetworkInformation::GetInternetConnectionProfile()
+            .and_then(|profile| profile.GetNetworkConnectivityLevel())
+            .is_ok_and(|level| {
+                level == windows::Networking::Connectivity::NetworkConnectivityLevel::InternetAccess
+            })
     }
 
     /// No internet connection profile (offline) reads as unknown.

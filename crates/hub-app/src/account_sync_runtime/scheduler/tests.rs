@@ -561,6 +561,68 @@ async fn shutdown_cancels_an_unreachable_in_flight_sync() {
     endpoint.close().await;
 }
 
+/// Local recovery grants one probe without changing normal parked-route wake policy.
+#[tokio::test(start_paused = true)]
+async fn local_recovery_grants_one_probe_with_backoff_and_existing_concurrency() {
+    let routes = initial_route_map((1..=6).map(route).collect()).unwrap();
+    let mut pending = PendingRoutes::default();
+    for key in routes.keys().copied() {
+        pending.park(key);
+    }
+    pending.reprobe_parked(&BTreeSet::new());
+    pending.reprobe_parked(&BTreeSet::new()); // A burst does not duplicate pending probes.
+    assert!(take(&mut pending, &routes, &BTreeSet::new()).is_empty());
+    tokio::time::advance(FAILURE_RETRY_CAP).await;
+    let first = take(&mut pending, &routes, &BTreeSet::new());
+    assert_eq!(first.len(), 4);
+    let active = first.iter().map(AccountSyncRoute::key).collect();
+    assert!(take(&mut pending, &routes, &active).is_empty());
+    for route in &first {
+        pending.park(route.key());
+    }
+    assert_eq!(take(&mut pending, &routes, &BTreeSet::new()).len(), 2);
+    tokio::time::advance(FAILURE_RETRY_CAP).await;
+    assert!(
+        take(&mut pending, &routes, &BTreeSet::new()).is_empty(),
+        "failed inactive probes stay parked"
+    );
+    pending.reprobe_parked(&BTreeSet::new());
+    let key = first[0].key();
+    assert_eq!(
+        pending.failures[&key].0, 2,
+        "local signals retain consecutive failures"
+    );
+    let generation = pending.activity_generation(key);
+    pending.completed(key, generation, false, Duration::from_secs(30));
+    assert!(!pending.parked_retry_at.contains_key(&key));
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_recovery_during_an_older_failed_attempt_is_not_lost_or_repeated() {
+    let key = route(1).key();
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let mut pending = PendingRoutes::default();
+    pending.queue([key]);
+    assert_eq!(
+        take(&mut pending, &routes, &BTreeSet::new()),
+        vec![route(1)]
+    );
+    pending.reprobe_parked(&BTreeSet::from([key]));
+    pending.reprobe_parked(&BTreeSet::from([key]));
+    pending.park(key); // The pre-recovery attempt finishes after the local signal.
+    assert!(!pending.parked.contains(&key));
+    assert!(take(&mut pending, &routes, &BTreeSet::new()).is_empty());
+    tokio::time::advance(FAILURE_RETRY_CAP).await;
+    assert_eq!(
+        take(&mut pending, &routes, &BTreeSet::new()),
+        vec![route(1)]
+    );
+    pending.park(key);
+    tokio::time::advance(FAILURE_RETRY_CAP).await;
+    assert!(pending.parked.contains(&key));
+    assert!(take(&mut pending, &routes, &BTreeSet::new()).is_empty());
+}
+
 /// #34: a failed pass to an inactive sibling parks its route: no retry, wake, prompt or
 /// anti-entropy queues it until the sibling is seen again.
 #[test]

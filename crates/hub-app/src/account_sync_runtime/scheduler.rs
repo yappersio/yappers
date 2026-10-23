@@ -157,8 +157,12 @@ struct PendingRoutes {
     last_sibling_started: BTreeMap<RouteKey, Instant>,
     activity_generations: BTreeMap<RouteKey, u64>,
     /// #34: routes to inactive siblings (`own_devices`) whose pass failed: no retries and no
-    /// wakes until the sibling is seen again or the network restarts.
+    /// wakes until the sibling is seen again or a trusted local recovery grants a probe.
     parked: BTreeSet<RouteKey>,
+    /// Retained across parking so repeated local signals still respect failure backoff.
+    parked_retry_at: BTreeMap<RouteKey, (u8, Instant)>,
+    /// A recovery seen during an older attempt grants one probe if that attempt fails.
+    reprobe_on_failure: BTreeSet<RouteKey>,
 }
 
 impl PendingRoutes {
@@ -172,6 +176,8 @@ impl PendingRoutes {
 
     fn remove(&mut self, key: RouteKey) {
         self.parked.remove(&key);
+        self.parked_retry_at.remove(&key);
+        self.reprobe_on_failure.remove(&key);
         self.membership.remove(&key);
         self.failures.remove(&key);
         self.idle_until.remove(&key);
@@ -183,6 +189,8 @@ impl PendingRoutes {
 
     /// The route's destination changed: nothing it waited for still applies.
     fn succeeded(&mut self, key: RouteKey) {
+        self.parked_retry_at.remove(&key);
+        self.reprobe_on_failure.remove(&key);
         self.failures.remove(&key);
         self.woken.remove(&key);
         self.reset_idle(key);
@@ -247,6 +255,8 @@ impl PendingRoutes {
 
     fn completed(&mut self, key: RouteKey, generation: u64, idle: bool, interval: Duration) {
         self.failures.remove(&key);
+        self.parked_retry_at.remove(&key);
+        self.reprobe_on_failure.remove(&key);
         // A mutation/upsert queued in flight belongs to a newer activity
         // generation. Its rerun must not inherit the old pass's idle delay.
         if self.activity_generation(key) != generation {
@@ -289,13 +299,41 @@ impl PendingRoutes {
     }
 
     /// A failed pass to an inactive sibling: the route waits, without retries, for
-    /// [`Self::unpark`].
+    /// [`Self::unpark`] or an explicit local recovery.
     fn park(&mut self, key: RouteKey) {
         self.membership.remove(&key);
+        let previous = self
+            .parked_retry_at
+            .get(&key)
+            .map_or(0, |(attempts, _)| *attempts);
+        let attempts = previous.saturating_add(1);
+        self.parked_retry_at.insert(
+            key,
+            (attempts, Instant::now() + failure_retry_delay(attempts)),
+        );
         self.failures.remove(&key);
         self.idle_until.remove(&key);
         self.woken.remove(&key);
         self.parked.insert(key);
+        if self.reprobe_on_failure.remove(&key) {
+            self.reprobe_key(key);
+        }
+    }
+
+    fn reprobe_key(&mut self, key: RouteKey) {
+        self.parked.remove(&key);
+        if let Some(backoff) = self.parked_retry_at.get(&key) {
+            self.failures.insert(key, *backoff);
+        }
+        self.queue([key]);
+    }
+
+    fn reprobe_parked(&mut self, active: &BTreeSet<RouteKey>) {
+        self.reprobe_on_failure.extend(active.iter().copied());
+        for key in std::mem::take(&mut self.parked) {
+            // Queue directly: mutation wakes must not shorten this failure backoff.
+            self.reprobe_key(key);
+        }
     }
 
     /// Takes back the parked routes `still_inactive` no longer holds.
@@ -308,6 +346,7 @@ impl PendingRoutes {
             .collect::<Vec<_>>();
         for key in returned {
             self.parked.remove(&key);
+            self.parked_retry_at.remove(&key);
         }
     }
 
@@ -421,6 +460,11 @@ async fn run_runtime(
         let retry_deadline = pending.retry_deadline();
         tokio::select! {
             command = command_rx.recv() => match command {
+                Some(RuntimeCommand::ReprobeParked { reply }) => {
+                    pending.reprobe_parked(&active_routes);
+                    spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
+                    let _ = reply.send(());
+                }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
                     let key = route.key();
                     if !routes.contains_key(&key) && routes.len() >= MAX_ACCOUNT_SYNC_ROUTES {
@@ -556,10 +600,11 @@ async fn run_runtime(
                                 if sibling_inactive(&app, completion.key) {
                                     tracing::info!(
                                         peer = %short_device(completion.key.1),
-                                        "account sync: an inactive sibling is not retried until it is seen"
+                                        "account sync: an inactive sibling waits for contact or local recovery"
                                     );
                                     pending.park(completion.key);
                                 } else {
+                                    pending.reprobe_on_failure.remove(&completion.key);
                                     pending.failed(completion.key);
                                     pending.queue([completion.key]);
                                 }

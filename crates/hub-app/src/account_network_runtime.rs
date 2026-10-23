@@ -845,6 +845,16 @@ impl AccountNetworkRuntime {
         self.server.endpoint()
     }
 
+    /// One bounded re-probe after a trusted local network/resume event.
+    pub(crate) async fn reprobe_siblings(&self) -> Result<(), AccountNetworkRuntimeError> {
+        self.account_sync.reprobe_parked().await?;
+        let live = self.manifest_refresh.armed_routes().await?;
+        for route in route_build::sibling_refresh_routes_to_reprobe(&live, &self.manifest_routes) {
+            self.manifest_refresh.upsert_route(route).await?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub(crate) fn transport_is_active(&self) -> bool {
         self.server.transport_is_active()
@@ -2413,6 +2423,33 @@ mod tests {
         );
         let resolved = BTreeMap::from([(sibling_key, sibling)]);
         assert!(manifest_refresh_routes_to_arm(&routes, &resolved).is_empty());
+    }
+
+    #[test]
+    fn local_recovery_uses_worker_routes_instead_of_the_stale_owner_snapshot() {
+        let local = AccountId::from_bytes([0xe1; 32]);
+        let peer = AccountId::from_bytes([0xe2; 32]);
+        let (key, sibling) = sibling_route(local, 0xe3, 4_004);
+        let contact = ManifestRefreshRetryRoute::new_for_contact(
+            local,
+            peer,
+            key.1,
+            1,
+            IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[0xe3; 32]).public()),
+        );
+        let known = BTreeMap::from([(key, sibling.clone()), ((peer, key.1, 1), contact)]);
+        assert!(
+            manifest_refresh_routes_to_arm(&known, &BTreeMap::from([(key, sibling.clone())]))
+                .is_empty()
+        );
+        assert!(
+            route_build::sibling_refresh_routes_to_reprobe(&BTreeSet::from([key]), &known)
+                .is_empty()
+        );
+        assert_eq!(
+            route_build::sibling_refresh_routes_to_reprobe(&BTreeSet::new(), &known),
+            vec![sibling]
+        );
     }
 
     #[tokio::test]

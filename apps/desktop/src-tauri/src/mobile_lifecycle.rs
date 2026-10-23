@@ -11,6 +11,25 @@ pub fn install(_app: &mut App) -> tauri::Result<()> {
 }
 
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if matches!(
+        &event,
+        RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Resumed,
+            ..
+        }
+    ) {
+        let Some(state) = app.try_state::<DesktopState>() else {
+            return;
+        };
+        let generation = state.network_change_generation();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            app.state::<DesktopState>()
+                .notify_network_change(generation)
+                .await;
+        });
+    }
     // While the window is away the webview is paused and Rust tells of news (#3).
     #[cfg(target_os = "android")]
     if let RunEvent::WindowEvent { event, .. } = &event {

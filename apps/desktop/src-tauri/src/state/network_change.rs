@@ -9,10 +9,12 @@
 //! straight to Rust (`android_network`), never through the webview, which is paused in the
 //! background.
 //!
-//! ## Rules ([`NetworkChangeBurst`])
+//! Desktop connectivity restoration and mobile resume use the same generation guard.
+//!
+//! ## Android callback burst rules
 //!
 //! - A switch of networks arrives as several callbacks. One burst tells the endpoints once,
-//!   [`QUIET`] after its last callback and at most [`MAX_DELAY`] after its first, so a network
+//!   `QUIET` after its last callback and at most `MAX_DELAY` after its first, so a network
 //!   that keeps changing is still told.
 //! - A burst carries the newest network generation its callbacks saw. The account endpoint is
 //!   told only while that generation still runs: a network started since bound after the
@@ -20,17 +22,23 @@
 //!   since is never told of a change from before it ran. The embedded mailbox is told
 //!   whichever service runs at the time; a replaced one is never reached.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::sync::atomic::Ordering;
 
+#[cfg(any(target_os = "android", test))]
+use std::time::Duration;
+#[cfg(any(target_os = "android", test))]
 use tokio::time::Instant;
 
 use super::DesktopState;
 
 /// How long a burst waits after its last callback.
+#[cfg(any(target_os = "android", test))]
 pub(crate) const QUIET: Duration = Duration::from_millis(1_500);
 /// How long a burst waits after its first callback at most.
+#[cfg(any(target_os = "android", test))]
 pub(crate) const MAX_DELAY: Duration = Duration::from_secs(4);
 
+#[cfg(any(target_os = "android", test))]
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     first: Instant,
@@ -40,11 +48,13 @@ struct Pending {
 
 /// The callbacks not yet told (see the module doc). Pure: the caller feeds it the clock and
 /// the network generation.
+#[cfg(any(target_os = "android", test))]
 #[derive(Debug)]
 pub(crate) struct NetworkChangeBurst {
     pending: Option<Pending>,
 }
 
+#[cfg(any(target_os = "android", test))]
 impl NetworkChangeBurst {
     pub(crate) const fn new() -> Self {
         Self { pending: None }

@@ -192,6 +192,9 @@ async fn run_runtime(
         let due = next_due(&routes, &backoffs);
         tokio::select! {
             command = command_rx.recv() => match command {
+                Some(RuntimeCommand::ArmedRoutes { reply }) => {
+                    let _ = reply.send(routes.keys().copied().collect());
+                }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
                     let changed = routes.get(&route.key()) != Some(route.as_ref());
                     let result = if !routes.contains_key(&route.key())

@@ -293,6 +293,12 @@ impl AccountNetworkSupervisor {
             return false;
         };
         runtime.endpoint().network_change().await;
+        if let Err(error) = runtime.reprobe_siblings().await {
+            tracing::warn!(
+                ?error,
+                "local network recovery could not rearm sibling probes"
+            );
+        }
         true
     }
 
