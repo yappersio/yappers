@@ -19,6 +19,7 @@ import {
   memberStickyHead,
   memberTally,
   memberViews,
+  mergeMemberSearch,
   peersPending,
 } from "./memberSections";
 import type { ScopedAuthorNaming } from "./scopedTimelineAdapter";
@@ -549,5 +550,21 @@ describe("lastSeenAgo", () => {
     expect(lastSeenAgo(now, now - 20 * 60_000)).toEqual({ value: 20, unit: "minute" });
     expect(lastSeenAgo(now, now - 2 * 3_600_000)).toEqual({ value: 2, unit: "hour" });
     expect(lastSeenAgo(now, now - 3 * 24 * 3_600_000)).toEqual({ value: 3, unit: "day" });
+  });
+});
+
+
+describe("member search merge", () => {
+  it("keeps shown-name substring, accents and Turkish i matches alongside deduplicated indexed pages", () => {
+    const naming = { ...NAMING, contacts: [friend(FRIEND, "Joanne Aydın İlker")] };
+    const loaded = memberViews(MEMBERS, null, naming, ROLES);
+    const local = loaded.find(view => view.accountId === FRIEND)!;
+    const remote = { ...local, accountId: "f".repeat(64), name: "Remote card" };
+    for (const query of ["ann", "aydin", "ilker", "İLK"]) {
+      const results = mergeMemberSearch(loaded, [remote, remote, { ...local, name: "card alias" }], query);
+      expect(results.map(view => view.accountId)).toEqual([remote.accountId, FRIEND]);
+      expect(results.find(view => view.accountId === FRIEND)?.name).toBe("Joanne Aydın İlker");
+    }
+    expect(mergeMemberSearch(loaded, [], "absent")).toEqual([]);
   });
 });

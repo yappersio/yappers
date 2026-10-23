@@ -39,6 +39,7 @@ import { ScopedRoleBadge, useRoleColor } from "./ScopedRoleName";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,
+  mergeMemberSearch,
   MEMBER_METRICS,
   memberListItems,
   memberSections,
@@ -63,6 +64,8 @@ import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
 import { useMemberSearch } from "./useMemberSearch";
+
+import { useScopedMemberPaging } from "./scopedMemberPaging";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 // The role line contains 48px touch controls; the virtualized row geometry must reserve it.
@@ -172,8 +175,10 @@ export function ScopedMemberPanel({
   const data = entry?.kind === "members" ? entry : null;
   const searching = (mobile || finding) && query.trim() !== "";
   const search = useMemberSearch(accountId, spaceId, searching ? query : "", text.searchMembersFailed);
-  const members = searching ? search.members : data?.members ?? NO_MEMBERS;
-  const phase = searching ? (search.loading && members.length === 0 ? "loading" : "ready") : scopedListPhase(entry, members.length);
+  const loadedMembers = data?.members ?? NO_MEMBERS;
+  const paging = useScopedMemberPaging(spaceId);
+  const members = useMemo(() => searching ? [...new Map([...loadedMembers, ...search.members]
+    .map(member => [member.accountId, member])).values()] : loadedMembers, [loadedMembers, searching, search.members]);
   const onShown = useCallback(
     (accountIds: string[], nearEnd: boolean) => {
       const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
@@ -225,13 +230,20 @@ export function ScopedMemberPanel({
   const viewsOf = useMemo(() => createMemberViewCache(), []);
   const personPresenceOf = usePersonPresenceLookup(accountId);
   const projectPeoplePresence = useMemo(() => createMemberPersonPresenceProjection(), []);
-  const views = useMemo(
+  const allViews = useMemo(
     () =>
       projectPeoplePresence(viewsOf(members, presence, naming, roles), peer => personPresenceOf(peer).presence),
     [members, naming, presence, roles, viewsOf, personPresenceOf, projectPeoplePresence],
   );
-  const tally = useMemo(() => memberTally(views), [views]);
-  const showPeersNote = usePeersPending(views);
+  const loadedIds = useMemo(() => new Set(loadedMembers.map(member => member.accountId)), [loadedMembers]);
+  const indexedIds = useMemo(() => new Set(search.members.map(member => member.accountId)), [search.members]);
+  const fullViews = useMemo(() => allViews.filter(view => loadedIds.has(view.accountId)), [allViews, loadedIds]);
+  const views = useMemo(() => searching ? mergeMemberSearch(fullViews,
+    allViews.filter(view => indexedIds.has(view.accountId)), query) : fullViews, [allViews, fullViews, indexedIds, query, searching]);
+  const normalPhase = scopedListPhase(entry, loadedMembers.length);
+  const phase = searching ? (search.loading && views.length === 0 ? "loading" : "ready") : normalPhase;
+  const tally = useMemo(() => ({ ...memberTally(fullViews), total: paging?.total ?? fullViews.length }), [fullViews, paging?.total]);
+  const showPeersNote = usePeersPending(fullViews);
   const collapsed = dialect.collapsible && !expanded && tally.online !== null;
   const items = useMemo(() => {
     const sections = memberSections(
@@ -338,7 +350,7 @@ export function ScopedMemberPanel({
           >
             {title}
           </h2>
-          {phase === "ready" && <MembersCount experience={experience} tally={tally} />}
+          {normalPhase === "ready" && <MembersCount experience={experience} tally={tally} />}
         </div>
         {action === "invite" && (
           <InviteButton
@@ -384,8 +396,8 @@ export function ScopedMemberPanel({
         </div>
       )}
 
-      {dialect.kind === "peers" && phase === "ready" && tally.online !== null && (
-        <PeersMap views={views} tally={tally} />
+      {dialect.kind === "peers" && normalPhase === "ready" && tally.online !== null && (
+        <PeersMap views={fullViews} tally={tally} />
       )}
 
       {experience === "relay" && phase === "ready" && showPeersNote && (
@@ -486,11 +498,11 @@ export function ScopedMemberPanel({
         />
       )}
 
-      {phase === "ready" && (
+      {normalPhase === "ready" && (
         <MembersFoot
           dialect={dialect}
           spaceId={spaceId}
-          views={views}
+          views={fullViews}
           tally={tally}
           collapsed={collapsed}
           onToggle={dialect.collapsible && tally.online !== null ? () => setExpanded((open) => !open) : null}

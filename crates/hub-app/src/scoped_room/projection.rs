@@ -1530,7 +1530,7 @@ impl ScopedRoomUseCases {
             }
             .into());
         }
-        let query = query.trim().to_lowercase();
+        let query = member_profiles::fold_name(query);
         if query.len() > SPACE_MEMBER_SEARCH_QUERY_BYTES {
             return Err(invalid());
         }
