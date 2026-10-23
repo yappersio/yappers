@@ -183,6 +183,8 @@ impl<'app> FriendPacketAuthoring<'app> {
         // #37: a new DM sorts after the newest one this conversation shows here.
         let created_at_ms = if archive_text && !changes_dm {
             crate::message_clock::dm_stamp(self.app, local_account, peer_account, created_at_ms)
+        } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_EDIT_CONTENT_TYPE {
+            crate::message_clock::dm_edit_stamp(self.app, local_account, payload, created_at_ms)
         } else {
             created_at_ms
         };
