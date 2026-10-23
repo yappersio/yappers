@@ -1,7 +1,7 @@
 use hub_core::ids::{AccountId, DeviceId};
 use iroh::{EndpointAddr, SecretKey};
 
-use super::{AccountBackoffs, select_due_routes};
+use super::{AccountBackoffs, Recovery, select_due_routes};
 use super::{RefreshCompletion, finish_completion, initial_route_map, select_routes};
 use crate::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
@@ -66,6 +66,7 @@ fn success_retires_every_pending_route_for_the_refreshed_account() {
         &mut AccountBackoffs::default(),
         std::time::Duration::from_secs(60),
         &snapshots,
+        &mut Recovery::default(),
         RefreshCompletion {
             trigger: ManifestRefreshRetryTrigger::Interval,
             report: ManifestRefreshRetryReport {
@@ -98,6 +99,7 @@ fn in_flight_success_cannot_retire_a_newer_upsert() {
         &mut AccountBackoffs::default(),
         std::time::Duration::from_secs(60),
         &snapshots,
+        &mut Recovery::default(),
         RefreshCompletion {
             trigger: ManifestRefreshRetryTrigger::Interval,
             report: ManifestRefreshRetryReport {
@@ -144,6 +146,7 @@ async fn account_refresh_backoff_survives_equal_rearms_and_does_not_block_other_
         &mut backoffs,
         std::time::Duration::from_secs(60),
         &snapshots,
+        &mut Recovery::default(),
         failure(),
     );
     let mut cursor = 0;
@@ -165,6 +168,7 @@ async fn account_refresh_backoff_survives_equal_rearms_and_does_not_block_other_
         &mut backoffs,
         std::time::Duration::from_secs(60),
         &snapshots,
+        &mut Recovery::default(),
         failure(),
     );
     tokio::time::advance(std::time::Duration::from_secs(59)).await;
@@ -193,6 +197,7 @@ async fn failure_of_an_old_locator_cannot_delay_a_changed_locator() {
         &mut backoffs,
         std::time::Duration::from_secs(60),
         &snapshots,
+        &mut Recovery::default(),
         RefreshCompletion {
             trigger: ManifestRefreshRetryTrigger::Interval,
             report: ManifestRefreshRetryReport {
@@ -244,6 +249,7 @@ async fn refresh_routes_end_on_a_terminal_error_or_after_their_attempts() {
         &mut backoffs,
         base,
         &snapshots,
+        &mut Recovery::default(),
         completion(Vec::new(), vec![gone]),
     );
     assert!(routes.is_empty());
@@ -265,6 +271,7 @@ async fn refresh_routes_end_on_a_terminal_error_or_after_their_attempts() {
             &mut backoffs,
             base,
             &snapshots,
+            &mut Recovery::default(),
             completion(vec![failing.clone()], Vec::new()),
         );
         if attempt < MAX_REFRESH_ATTEMPTS {
@@ -272,6 +279,118 @@ async fn refresh_routes_end_on_a_terminal_error_or_after_their_attempts() {
         }
     }
     assert!(routes.is_empty());
-    assert!(backoffs.0.is_empty());
+    assert_eq!(backoffs.0[&failing.account_id].0, MAX_REFRESH_ATTEMPTS);
     assert_eq!(next_due(&routes, &backoffs), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_rearms_only_exhaustion_once_and_keeps_the_account_backoff() {
+    use super::{MAX_REFRESH_ATTEMPTS, next_due};
+    use std::time::Duration;
+    let first = route(1);
+    let second = route(2);
+    let account = first.account_id;
+    let mut routes = initial_route_map(vec![first.clone(), second.clone()]).unwrap();
+    let mut revisions = [(account, 1)].into_iter().collect();
+    let mut backoffs = AccountBackoffs::default();
+    let mut recovery = Recovery::default();
+    let (snapshots, _) = tokio::sync::watch::channel(None);
+    for _ in 0..MAX_REFRESH_ATTEMPTS {
+        finish_completion(
+            &mut routes,
+            &mut revisions,
+            &mut backoffs,
+            Duration::from_secs(1),
+            &snapshots,
+            &mut recovery,
+            completion(vec![first.clone()], Vec::new()),
+        );
+    }
+    assert!(routes.is_empty());
+    assert_eq!(recovery.exhausted.len(), 2);
+    let budget = backoffs.0[&account];
+    assert!(recovery.rearm(&mut routes));
+    assert_eq!(routes.len(), 1, "one signal permits one manifest attempt");
+    assert_eq!(backoffs.0[&account], budget);
+    assert_eq!(next_due(&routes, &backoffs), Some(budget.1));
+    let probe = routes.values().next().unwrap().clone();
+    finish_completion(
+        &mut routes,
+        &mut revisions,
+        &mut backoffs,
+        Duration::from_secs(1),
+        &snapshots,
+        &mut recovery,
+        completion(vec![probe], Vec::new()),
+    );
+    assert!(routes.is_empty());
+    assert_eq!(recovery.exhausted.len(), 2);
+    assert_eq!(backoffs.0[&account].0, MAX_REFRESH_ATTEMPTS + 1);
+    assert_eq!(
+        next_due(&routes, &backoffs),
+        None,
+        "no fresh twelve-attempt series"
+    );
+    assert!(recovery.rearm(&mut routes));
+    assert!(
+        routes.contains_key(&second.key()),
+        "recovery rotates sibling candidates"
+    );
+    finish_completion(
+        &mut routes,
+        &mut revisions,
+        &mut backoffs,
+        Duration::from_secs(1),
+        &snapshots,
+        &mut recovery,
+        RefreshCompletion {
+            trigger: ManifestRefreshRetryTrigger::Interval,
+            report: ManifestRefreshRetryReport {
+                succeeded: 1,
+                ..Default::default()
+            },
+            successful_account: Some((account, 1)),
+            failed_routes: vec![],
+            terminal_routes: vec![],
+            reply: None,
+        },
+    );
+    assert!(routes.is_empty());
+    assert!(backoffs.0.is_empty());
+    assert!(
+        !recovery.rearm(&mut routes),
+        "success is retired, never rearmed by recovery"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn sibling_recovery_does_not_change_contact_exhaustion() {
+    let same = route(1);
+    let contact = ManifestRefreshRetryRoute::new_for_contact(
+        AccountId::from_bytes([9; 32]),
+        same.account_id,
+        same.responder_device_id,
+        1,
+        same.destination,
+    );
+    let mut routes = initial_route_map(vec![contact.clone()]).unwrap();
+    let mut revisions = [(contact.account_id, 1)].into_iter().collect();
+    let mut backoffs = AccountBackoffs::default();
+    let mut recovery = Recovery::default();
+    let (snapshots, _) = tokio::sync::watch::channel(None);
+    for _ in 0..super::MAX_REFRESH_ATTEMPTS {
+        finish_completion(
+            &mut routes,
+            &mut revisions,
+            &mut backoffs,
+            std::time::Duration::from_secs(1),
+            &snapshots,
+            &mut recovery,
+            completion(vec![contact.clone()], vec![]),
+        );
+    }
+    assert!(routes.is_empty());
+    assert!(backoffs.0.is_empty());
+    assert!(recovery.exhausted.is_empty());
+    assert!(!recovery.rearm(&mut routes));
 }

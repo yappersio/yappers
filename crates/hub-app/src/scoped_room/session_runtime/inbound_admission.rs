@@ -175,6 +175,13 @@ impl PendingInboundAccept {
         self.first_stream_deadline
     }
 
+    pub(super) fn served(&mut self, code: RoomScopedCloseCode, reason: &'static [u8]) {
+        self.guard.served(code, reason);
+    }
+    pub(super) fn finish(&mut self) {
+        self.guard.finish();
+    }
+
     pub(super) fn established(&mut self) {
         self.guard.established();
     }
@@ -661,5 +668,30 @@ mod tests {
                 .is_err()
         );
         established_link.close(0, b"test complete");
+    }
+    #[tokio::test]
+    async fn pending_guard_distinguishes_early_cancellation_served_refusal_and_completion() {
+        let pool = InboundAcceptPool::default();
+        for state in 0..3 {
+            let (client, mut pending) = pending_link(&pool).await;
+            if state == 1 {
+                pending.served(RoomScopedCloseCode::UNAUTHORIZED, b"removed from room");
+            }
+            if state == 2 {
+                pending.finish();
+            }
+            drop(pending);
+            let closed = tokio::time::timeout(Duration::from_secs(1), client.closed())
+                .await
+                .unwrap();
+            let (code, reason): (_, &[u8]) = match state {
+                0 => (RoomScopedCloseCode::PROTOCOL, b"session not established"),
+                1 => (RoomScopedCloseCode::UNAUTHORIZED, b"removed from room"),
+                _ => (RoomScopedCloseCode::PROTOCOL, b"session refused"),
+            };
+            assert_eq!(closed.code, u32::from(code.code()));
+            assert_eq!(closed.reason, reason);
+            assert_eq!(pool.counts.lock().unwrap().total, 0);
+        }
     }
 }

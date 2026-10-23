@@ -391,6 +391,96 @@ async fn open_policy_joins_on_the_first_redemption() {
     let _ = requester_runtime.shutdown().await;
 }
 
+/// A fresh link can be redeemed before the owner's listener is ready.
+#[tokio::test(start_paused = true)]
+async fn redemption_recovers_when_owner_listener_starts_during_backoff() {
+    let owner = TestAccount::create("late-owner").await;
+    let requester = TestAccount::create("late-requester").await;
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let network = MemoryNetwork::new();
+    let requester_runtime = spawn_runtime(&requester, &network);
+    let (result, owner_runtime) = tokio::join!(
+        requester_runtime.redeem_join_link(link, None, None),
+        async {
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            spawn_runtime(&owner, &network)
+        }
+    );
+    assert_eq!(result.unwrap(), ScopedJoinLinkRedemption::Joined(room_id));
+    let _ = requester_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+}
+
+/// A live listener can explicitly refuse BUSY until the owner is ready.
+#[tokio::test(start_paused = true)]
+async fn explicit_not_ready_busy_retries_then_joins_when_the_owner_starts() {
+    let scenario = async {
+        use hub_core::room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind};
+        use hub_core::{codec::encode_canonical_body, message::MessageType, wire::WireVersion};
+        use hub_net::{read_frame_generic, write_frame_generic};
+        let owner = TestAccount::create("busy-owner").await;
+        let requester = TestAccount::create("busy-requester").await;
+        let (room, _, link) = owner_creates_space_with_history_and_join_link(
+            &owner,
+            RoomScopedJoinPolicy::OPEN,
+            test_now_ms(),
+        );
+        let network = MemoryNetwork::new();
+        let listener = network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN);
+        let requester_runtime = spawn_runtime(&requester, &network);
+        let started = tokio::time::Instant::now();
+        let (result, owner_runtime) = tokio::join!(
+            requester_runtime.redeem_join_link(link, None, None),
+            async {
+                let transport = listener.accept().await.unwrap();
+                let (mut send, mut recv) = transport.accept_bi().await.unwrap();
+                read_frame_generic(
+                    &mut recv,
+                    &[MessageType::RoomScoped],
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+                let frame = RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::Close {
+                        code: RoomScopedCloseCode::BUSY,
+                        retry_after_ms: Some(500),
+                    },
+                };
+                write_frame_generic(
+                    &mut send,
+                    MessageType::RoomScoped,
+                    &encode_canonical_body(&frame).unwrap(),
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
+                // Drain the requester's close/EOF, just as the real refusal path lingers.
+                let _ = read_frame_generic(
+                    &mut recv,
+                    &[MessageType::RoomScoped],
+                    Duration::from_secs(5),
+                )
+                .await;
+                drop((send, recv, listener));
+                spawn_runtime(&owner, &network)
+            }
+        );
+        assert_eq!(result.unwrap(), ScopedJoinLinkRedemption::Joined(room));
+        assert!(started.elapsed() >= Duration::from_millis(500));
+        requester_runtime.shutdown().await.unwrap();
+        owner_runtime.shutdown().await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(120), scenario)
+        .await
+        .expect("startup scenario must end");
+}
+
 /// Requirement 3: a link whose Space has since switched back to
 /// `INVITE_ONLY` (owner decision 23: "switching the policy back to
 /// invite-only disables every link at once") is refused at the handshake

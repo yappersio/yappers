@@ -12,6 +12,7 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useGroupSearch } from "./useGroupSearch";
 import { useChatRows } from "./useChatRows";
+import { useDmSummaryVisibility } from "../messages/useDmSummaries";
 import { orderedChats, chatRoute, badgeLabel, archivedChats } from "./chatModel";
 import { useChatPreferences, toggleChatFlag } from "./chatPreferences";
 import { useGroups } from "./groupData";
@@ -39,6 +40,8 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
   const [origin,setOrigin]=useState(0), [,rebind]=useState(0);
   const virtual=shown.length>60;
   const list=useVirtualizer({enabled:virtual,count:shown.length,getScrollElement:()=>scroll.current,getItemKey:i=>shown[i].key,estimateSize:()=>100,overscan:6,scrollMargin:origin,initialRect:{width:360,height:640}});
+  useDmSummaryVisibility(accountId, (virtual ? list.getVirtualItems().map(item => shown[item.index]!) : shown)
+    .filter(row => row.key.startsWith("dm:")).map(row => row.key.slice(3)));
   useEffect(()=>{if(!virtual || !body.current)return;const owner=root.current?.closest<HTMLElement>(".mobile-main-list,.mobile-nav-body,[data-region=nav]");if(!owner)return;scroll.current=owner;rebind(n=>n+1);const measure=()=>setOrigin(body.current!.getBoundingClientRect().top-owner.getBoundingClientRect().top+owner.scrollTop);measure();const observer=new ResizeObserver(measure);observer.observe(owner);return()=>{observer.disconnect();scroll.current=null;};},[virtual]);
   const archivedBadge=badgeLabel({count:archivedRows.reduce((n,r)=>n+(r.unread ?? 0),0),partial:archivedRows.some(r=>r.partial||r.unread===null)},localeTag);
   const newItems=[{id:"direct",label:copy.newChat,onSelect:()=>void navigate("/people",{state:productLocationState(accountId)})},{id:"group",label:copy.create,onSelect:()=>setCreate(true)},

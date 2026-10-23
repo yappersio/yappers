@@ -187,6 +187,14 @@ impl ManifestRefreshRetryRuntime {
             .await?)
     }
 
+    /// Grants one attempt to an exhausted sibling; its existing failure budget still applies.
+    pub(crate) async fn reprobe_exhausted(&self) -> Result<(), ManifestRefreshRetryRuntimeError> {
+        self.actor
+            .request(|reply| RuntimeCommand::ReprobeExhausted { reply })
+            .await?;
+        Ok(())
+    }
+
     pub async fn shutdown(mut self) -> Result<(), ManifestRefreshRetryRuntimeError> {
         Ok(self
             .actor
@@ -215,6 +223,9 @@ impl From<RouteIndexError> for ManifestRefreshRetryRuntimeError {
 }
 
 pub(super) enum RuntimeCommand {
+    ReprobeExhausted {
+        reply: oneshot::Sender<()>,
+    },
     Upsert {
         route: Box<ManifestRefreshRetryRoute>,
         reply: oneshot::Sender<Result<(), ManifestRefreshRetryRuntimeError>>,

@@ -645,7 +645,7 @@ pub(super) async fn scoped_session_accept_within(
         pending.established();
     } else if let Err(error) = &result
         && let Some(code) = close_code_for(error)
-        && let Some(link) = pending.0.take()
+        && let Some(link) = pending.link.take()
     {
         link.close(u32::from(code.code()), b"session refused");
     }
@@ -653,25 +653,39 @@ pub(super) async fn scoped_session_accept_within(
 }
 
 /// Closing on drop also covers timeout, task cancellation and an early `?`.
-pub(super) struct PendingScopedLink(Option<Arc<dyn ScopedLink>>);
-
+pub(super) struct PendingScopedLink {
+    link: Option<Arc<dyn ScopedLink>>,
+    served_close: Option<(RoomScopedCloseCode, &'static [u8])>,
+}
 impl PendingScopedLink {
     pub(super) fn new(link: Arc<dyn ScopedLink>) -> Self {
-        Self(Some(link))
+        Self {
+            link: Some(link),
+            served_close: None,
+        }
     }
-
     pub(super) fn established(&mut self) {
-        self.0 = None;
+        self.link = None;
+    }
+    pub(super) fn served(&mut self, code: RoomScopedCloseCode, reason: &'static [u8]) {
+        self.served_close = Some((code, reason));
+    }
+    pub(super) fn finish(&mut self) {
+        if let Some(link) = self.link.take() {
+            let (code, reason) = self
+                .served_close
+                .unwrap_or((RoomScopedCloseCode::PROTOCOL, b"session refused"));
+            link.close(u32::from(code.code()), reason);
+        }
     }
 }
-
 impl Drop for PendingScopedLink {
     fn drop(&mut self) {
-        if let Some(link) = &self.0 {
-            link.close(
-                u32::from(RoomScopedCloseCode::PROTOCOL.code()),
-                b"session not established",
-            );
+        if let Some(link) = &self.link {
+            let (code, reason) = self
+                .served_close
+                .unwrap_or((RoomScopedCloseCode::PROTOCOL, b"session not established"));
+            link.close(u32::from(code.code()), reason);
         }
     }
 }
@@ -692,15 +706,45 @@ async fn scoped_session_accept_inner(
         .await
         .map_err(|_| timed_out())??;
 
+    let result = accept_on_stream(
+        app,
+        link,
+        device,
+        now_ms,
+        hello_deadline,
+        allowance,
+        &mut send,
+        &mut recv,
+    )
+    .await;
+    match result {
+        Err(error) if close_code_for(&error).is_some() => {
+            Err(refuse_busy(&mut send, &mut recv, error).await)
+        }
+        other => other,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn accept_on_stream(
+    app: &Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+    hello_deadline: tokio::time::Instant,
+    allowance: &AuthorityAllowance,
+    send: &mut ScopedSendStream,
+    recv: &mut ScopedRecvStream,
+) -> Result<EstablishedScopedSession, ScopedSessionError> {
     let initiator_hello: RoomScopedHello = match tokio::time::timeout_at(
         hello_deadline,
-        read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT),
+        read_expected(recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT),
     )
     .await
     {
         Ok(Ok(value)) => value,
-        Ok(Err(error)) => return Err(abort(&mut send, error).await),
-        Err(_) => return Err(abort(&mut send, timed_out()).await),
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err(ScopedSessionError::Frame(GenericFrameIoError::ReadTimeout)),
     };
     let room_id = initiator_hello.room_id;
 
@@ -714,7 +758,7 @@ async fn scoped_session_accept_inner(
         now_ms,
     ) {
         Ok(visibility) => visibility,
-        Err(error) => return Err(abort(&mut send, error).await),
+        Err(error) => return Err(error),
     };
     // Plan slice S40: a device of an account the local account blocked is
     // refused exactly as a stranger to the Space is -- the same close, at the
@@ -722,11 +766,22 @@ async fn scoped_session_accept_inner(
     // anything of itself -- so the session layer tells it nothing a stranger
     // does not learn (`super::blocks`).
     if !from_own_device && super::blocks::is_blocked(app, initiator_hello.account_id) {
-        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+        return Err(ScopedSessionError::Unauthorized);
     }
 
     let use_cases = app.scoped_rooms();
-    let local_authority = use_cases.local_account_authority(room_id)?;
+    let local_authority =
+        use_cases
+            .local_account_authority(room_id)
+            .map_err(|error| match error {
+                ScopedRoomError::AccountAuthorityUnavailable
+                | ScopedRoomError::AuthorityUnavailable { .. } => {
+                    ScopedSessionError::AuthorityBusy {
+                        retry_after_ms: 500,
+                    }
+                }
+                other => other.into(),
+            })?;
     let local_account_id = local_authority.account_id();
     let local_manifest_id = local_authority.current_manifest().manifest_id;
     let responder_hello =
@@ -739,20 +794,20 @@ async fn scoped_session_accept_inner(
     };
     if transcript.validate_shape().is_err() {
         let error = ScopedSessionError::Protocol("invalid scoped session transcript");
-        return Err(abort(&mut send, error).await);
+        return Err(error);
     }
 
     write_body(
-        &mut send,
+        send,
         &responder_hello,
         SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
     )
     .await?;
 
     let initiator_proof: SignedRoomScopedProof =
-        match read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
+        match read_expected(recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
             Ok(value) => value,
-            Err(error) => return Err(abort(&mut send, error).await),
+            Err(error) => return Err(error),
         };
 
     let exporter = derive_exporter(&link, &transcript)?;
@@ -765,7 +820,7 @@ async fn scoped_session_accept_inner(
     )
     .is_err()
     {
-        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+        return Err(ScopedSessionError::Unauthorized);
     }
 
     let own_proof = sign_room_scoped_proof(
@@ -774,19 +829,14 @@ async fn scoped_session_accept_inner(
         RoomScopedSessionRole::RESPONDER,
         &exporter,
     )?;
-    write_body(
-        &mut send,
-        &own_proof,
-        SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
-    )
-    .await?;
+    write_body(send, &own_proof, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT).await?;
 
     // Audit NET-01: the responder reads the initiator's whole closure, and
     // checks it, before it writes a byte of its own (module doc "Handshake
     // transcript"); the initiator is writing it meanwhile and reads only
     // once it is done.
     let (peer_commitment, peer_envelopes, _reception) = match read_authority_pages(
-        &mut recv,
+        recv,
         SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
         allowance,
         app,
@@ -796,15 +846,15 @@ async fn scoped_session_accept_inner(
     {
         Ok(value) => value,
         Err(error @ ScopedSessionError::AuthorityBusy { .. }) => {
-            return Err(refuse_busy(&mut send, &mut recv, error).await);
+            return Err(error);
         }
-        Err(error) => return Err(abort(&mut send, error).await),
+        Err(error) => return Err(error),
     };
     if peer_commitment.account_id != initiator_hello.account_id {
         let error = ScopedSessionError::Protocol(
             "authority page commitment account does not match the peer hello",
         );
-        return Err(abort(&mut send, error).await);
+        return Err(error);
     }
 
     let peer_authority = match AcceptedRoomAccountAuthority::new(
@@ -815,14 +865,14 @@ async fn scoped_session_accept_inner(
         Vec::new(),
     ) {
         Ok(authority) => authority,
-        Err(error) => return Err(abort(&mut send, ScopedSessionError::Authority(error)).await),
+        Err(error) => return Err(ScopedSessionError::Authority(error)),
     };
     let remote = link.remote().endpoint_id();
     if let Err(error) = verify_peer_device(app, &peer_authority, &initiator_hello, remote) {
-        return Err(abort(&mut send, error).await);
+        return Err(error);
     }
     write_authority_pages(
-        &mut send,
+        send,
         local_authority.commitment(),
         local_authority.governance_envelopes(),
         allowance,
@@ -844,7 +894,7 @@ async fn scoped_session_accept_inner(
         version: WireVersion::new(),
         transcript_digest: derive_room_scoped_session_transcript_digest(&transcript)?,
     };
-    write_body(&mut send, &ready, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT).await?;
+    write_body(send, &ready, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT).await?;
 
     Ok(EstablishedScopedSession {
         room_id,
@@ -1200,7 +1250,13 @@ fn close_code_for(error: &ScopedSessionError) -> Option<RoomScopedCloseCode> {
             Some(RoomScopedCloseCode::PROTOCOL)
         }
         ScopedSessionError::AuthorityBusy { .. } => Some(RoomScopedCloseCode::BUSY),
-        _ => None,
+        ScopedSessionError::Link(_)
+        | ScopedSessionError::Frame(
+            GenericFrameIoError::Io(_)
+            | GenericFrameIoError::ReadTimeout
+            | GenericFrameIoError::WriteTimeout,
+        ) => None,
+        _ => Some(RoomScopedCloseCode::PROTOCOL),
     }
 }
 

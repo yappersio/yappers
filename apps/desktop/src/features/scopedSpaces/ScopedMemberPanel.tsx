@@ -39,7 +39,7 @@ import { ScopedRoleBadge, useRoleColor } from "./ScopedRoleName";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,
-  filterMemberViews,
+  mergeMemberSearch,
   MEMBER_METRICS,
   memberListItems,
   memberSections,
@@ -63,6 +63,9 @@ import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
+import { useMemberSearch } from "./useMemberSearch";
+
+import { useScopedMemberPaging } from "./scopedMemberPaging";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 // The role line contains 48px touch controls; the virtualized row geometry must reserve it.
@@ -163,6 +166,19 @@ export function ScopedMemberPanel({
   useEffect(() => {
     askedCards.current = new Set();
   }, [spaceId]);
+  const [expanded, setExpanded] = useState(false);
+  const [meshOpen, setMeshOpen] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [query, setQuery] = useState("");
+  const [mobileInviteOpen, setMobileInviteOpen] = useState(false);
+
+  const data = entry?.kind === "members" ? entry : null;
+  const searching = (mobile || finding) && query.trim() !== "";
+  const search = useMemberSearch(accountId, spaceId, searching ? query : "", text.searchMembersFailed);
+  const loadedMembers = data?.members ?? NO_MEMBERS;
+  const paging = useScopedMemberPaging(spaceId);
+  const members = useMemo(() => searching ? [...new Map([...loadedMembers, ...search.members]
+    .map(member => [member.accountId, member])).values()] : loadedMembers, [loadedMembers, searching, search.members]);
   const onShown = useCallback(
     (accountIds: string[], nearEnd: boolean) => {
       const wanted = accountIds.filter((id) => id !== accountId && !askedCards.current.has(id));
@@ -173,19 +189,13 @@ export function ScopedMemberPanel({
           for (const id of chunk) askedCards.current.delete(id);
         });
       }
-      if (nearEnd) void loadMoreScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
+      if (nearEnd) {
+        if (searching) search.more();
+        else void loadMoreScopedSpaceMembers(scopedSpaceQueryStore, spaceId);
+      }
     },
-    [accountId, spaceId],
+    [accountId, spaceId, searching, search.more],
   );
-  const [expanded, setExpanded] = useState(false);
-  const [meshOpen, setMeshOpen] = useState(false);
-  const [finding, setFinding] = useState(false);
-  const [query, setQuery] = useState("");
-  const [mobileInviteOpen, setMobileInviteOpen] = useState(false);
-
-  const data = entry?.kind === "members" ? entry : null;
-  const members = data?.members ?? NO_MEMBERS;
-  const phase = scopedListPhase(entry, members.length);
   const moderationData = moderationEntry?.kind === "moderation" ? moderationEntry : null;
   // The standing the backend reports, held to the permissions this view acts on: a Space that
   // needs an update offers none of its management (`usableScopedPermissions`).
@@ -220,17 +230,24 @@ export function ScopedMemberPanel({
   const viewsOf = useMemo(() => createMemberViewCache(), []);
   const personPresenceOf = usePersonPresenceLookup(accountId);
   const projectPeoplePresence = useMemo(() => createMemberPersonPresenceProjection(), []);
-  const views = useMemo(
+  const allViews = useMemo(
     () =>
       projectPeoplePresence(viewsOf(members, presence, naming, roles), peer => personPresenceOf(peer).presence),
     [members, naming, presence, roles, viewsOf, personPresenceOf, projectPeoplePresence],
   );
-  const tally = useMemo(() => memberTally(views), [views]);
-  const showPeersNote = usePeersPending(views);
+  const loadedIds = useMemo(() => new Set(loadedMembers.map(member => member.accountId)), [loadedMembers]);
+  const indexedIds = useMemo(() => new Set(search.members.map(member => member.accountId)), [search.members]);
+  const fullViews = useMemo(() => allViews.filter(view => loadedIds.has(view.accountId)), [allViews, loadedIds]);
+  const views = useMemo(() => searching ? mergeMemberSearch(fullViews,
+    allViews.filter(view => indexedIds.has(view.accountId)), query) : fullViews, [allViews, fullViews, indexedIds, query, searching]);
+  const normalPhase = scopedListPhase(entry, loadedMembers.length);
+  const phase = searching ? (search.loading && views.length === 0 ? "loading" : "ready") : normalPhase;
+  const tally = useMemo(() => ({ ...memberTally(fullViews), total: paging?.total ?? fullViews.length }), [fullViews, paging?.total]);
+  const showPeersNote = usePeersPending(fullViews);
   const collapsed = dialect.collapsible && !expanded && tally.online !== null;
   const items = useMemo(() => {
     const sections = memberSections(
-      filterMemberViews(views, finding ? query : ""),
+      views,
       dialect.grouping,
       localeTag,
       roles,
@@ -243,7 +260,7 @@ export function ScopedMemberPanel({
 
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMemo(() => Date.now(), [presence, personPresenceOf]);
-  const localAdmin = members.some((member) => member.isLocal && member.isAdmin);
+  const localAdmin = data?.members.some((member) => member.isLocal && member.isAdmin) ?? false;
   const standing = useMemo<ScopedLocalStanding>(
     () => ({ isOwner, isAdmin: localAdmin, permissions }),
     [isOwner, localAdmin, permissions],
@@ -292,10 +309,11 @@ export function ScopedMemberPanel({
       ? "close"
       : dialect.action;
 
-  const mobileItems = useMemo(() => memberListItems(memberSections(filterMemberViews(views, query), "presence", localeTag, roles))
+  const mobileItems = useMemo(() => memberListItems(memberSections(views, "presence", localeTag, roles))
     .filter(item => item.kind !== "head" || item.section !== "all"), [views, query, localeTag, roles]);
   if (mobile) return <>
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
+      searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
       bans={moderation?.canUnban ? moderation.bans.map(ban => { const author = scopedAuthor(ban.accountId, naming); return {
@@ -307,7 +325,8 @@ export function ScopedMemberPanel({
         {relation.failure && <HubCallout tone="danger" title={messages.shortCodes.memberRequestFailed(relation.failure.name)}
           actions={<HubButton variant="quiet" onClick={relation.dismissFailure}>{messages.shortCodes.dismiss}</HubButton>}>
           {messages.people.error(relation.failure.errorCode)}</HubCallout>}</>}
-      after={!query.trim() && members.length === 1 ? <p>{admin.onlyYou}</p> : undefined} />
+      after={<>{!query.trim() && members.length === 1 && <p>{admin.onlyYou}</p>}
+        {searching && search.hasMore && <HubButton disabled={search.loading} onClick={search.more}>{text.searchShowMore}</HubButton>}</>} />
     <ScopedInviteDialog spaceId={spaceId} spaceName={spaceName} contacts={contacts} open={mobileInviteOpen} onClose={() => setMobileInviteOpen(false)} />
     {transfer.dialog}
   </>;
@@ -331,7 +350,7 @@ export function ScopedMemberPanel({
           >
             {title}
           </h2>
-          {phase === "ready" && <MembersCount experience={experience} tally={tally} />}
+          {normalPhase === "ready" && <MembersCount experience={experience} tally={tally} />}
         </div>
         {action === "invite" && (
           <InviteButton
@@ -377,8 +396,8 @@ export function ScopedMemberPanel({
         </div>
       )}
 
-      {dialect.kind === "peers" && phase === "ready" && tally.online !== null && (
-        <PeersMap views={views} tally={tally} />
+      {dialect.kind === "peers" && normalPhase === "ready" && tally.online !== null && (
+        <PeersMap views={fullViews} tally={tally} />
       )}
 
       {experience === "relay" && phase === "ready" && showPeersNote && (
@@ -455,11 +474,12 @@ export function ScopedMemberPanel({
           onShown={onShown}
           after={
             <>
-              {finding && items.length === 0 && (
+              {searching && search.complete && items.length === 0 && (
                 <p data-scope="space-members" data-part="alone" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-alone">
                   {admin.findNone}
                 </p>
               )}
+              {searching && search.hasMore && <HubButton disabled={search.loading} onClick={search.more}>{text.searchShowMore}</HubButton>}
               {!finding && members.length === 1 && (
                 <p data-scope="space-members" data-part="alone" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-alone">
                   {admin.onlyYou}
@@ -478,11 +498,11 @@ export function ScopedMemberPanel({
         />
       )}
 
-      {phase === "ready" && (
+      {normalPhase === "ready" && (
         <MembersFoot
           dialect={dialect}
           spaceId={spaceId}
-          views={views}
+          views={fullViews}
           tally={tally}
           collapsed={collapsed}
           onToggle={dialect.collapsible && tally.online !== null ? () => setExpanded((open) => !open) : null}

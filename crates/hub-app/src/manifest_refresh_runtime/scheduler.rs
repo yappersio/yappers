@@ -54,6 +54,49 @@ impl AccountBackoffs {
     }
 }
 
+/// Exhaustion is retained separately from successful/terminal retirement.
+#[derive(Default)]
+struct Recovery {
+    exhausted: BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
+    probe_only: BTreeSet<RouteKey>,
+    pending: bool,
+    last: Option<RouteKey>,
+}
+impl Recovery {
+    fn rearm(&mut self, routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>) -> bool {
+        self.pending = false;
+        let eligible = || {
+            self.exhausted
+                .iter()
+                .filter(|(_, route)| !route.is_contact())
+        };
+        let key = eligible()
+            .find(|(key, _)| self.last.is_none_or(|last| **key > last))
+            .or_else(|| eligible().next())
+            .map(|(key, _)| *key);
+        let Some(key) = key else {
+            return false;
+        };
+        routes.insert(key, self.exhausted.remove(&key).unwrap());
+        self.probe_only.insert(key);
+        self.last = Some(key);
+        true
+    }
+    fn park(&mut self, routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>, key: RouteKey) {
+        self.probe_only.remove(&key);
+        if let Some(route) = routes.remove(&key) {
+            // Contact reconciliation keeps its existing retirement/re-arm policy.
+            if !route.is_contact() {
+                self.exhausted.insert(key, route);
+            }
+        }
+    }
+    fn forget_account(&mut self, account: hub_core::ids::AccountId) {
+        self.exhausted.retain(|key, _| key.0 != account);
+        self.probe_only.retain(|key| key.0 != account);
+    }
+}
+
 /// The routes of one account, found by range rather than a scan of every route.
 fn account_routes(
     routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
@@ -156,6 +199,7 @@ async fn run_runtime(
         .collect::<BTreeMap<_, _>>();
     let mut cursor = 0_usize;
     let mut backoffs = AccountBackoffs::default();
+    let mut recovery = Recovery::default();
     let mut refreshes = JoinSet::<RefreshCompletion>::new();
     let mut active_accounts = BTreeSet::new();
     let mut interval_pending = false;
@@ -192,14 +236,29 @@ async fn run_runtime(
         let due = next_due(&routes, &backoffs);
         tokio::select! {
             command = command_rx.recv() => match command {
+                Some(RuntimeCommand::ReprobeExhausted { reply }) => {
+                    recovery.pending = true;
+                    if refreshes.is_empty() {
+                        interval_pending |= recovery.rearm(&mut routes);
+                        spawn_pending!();
+                    }
+                    let _ = reply.send(());
+                }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
-                    let changed = routes.get(&route.key()) != Some(route.as_ref());
-                    let result = if !routes.contains_key(&route.key())
-                        && routes.len() >= MAX_MANIFEST_REFRESH_RETRY_ROUTES
+                    let prior = routes.get(&route.key()).or_else(|| recovery.exhausted.get(&route.key()));
+                    let changed = prior != Some(route.as_ref());
+                    if !changed && recovery.exhausted.contains_key(&route.key()) {
+                        let _ = reply.send(Ok(()));
+                        continue;
+                    }
+                    let result = if prior.is_none()
+                        && routes.len() + recovery.exhausted.len() >= MAX_MANIFEST_REFRESH_RETRY_ROUTES
                     {
                         Err(ManifestRefreshRetryRuntimeError::RouteCapacityExceeded)
                     } else {
                         if changed {
+                            recovery.exhausted.remove(&route.key());
+                            recovery.probe_only.remove(&route.key());
                             backoffs.0.remove(&route.account_id);
                         }
                         account_revisions
@@ -223,10 +282,12 @@ async fn run_runtime(
                     }
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
-                    let removed = routes.remove(&key).is_some();
+                    let removed = routes.remove(&key).is_some() | recovery.exhausted.remove(&key).is_some();
+                    recovery.probe_only.remove(&key);
                     if removed
                         && !active_accounts.contains(&key.0)
                         && account_routes(&routes, key.0).next().is_none()
+                        && account_routes(&recovery.exhausted, key.0).next().is_none()
                     {
                         account_revisions.remove(&key.0);
                         backoffs.0.remove(&key.0);
@@ -242,6 +303,7 @@ async fn run_runtime(
                                 &mut backoffs,
                                 config.interval,
                                 &snapshots,
+                                &mut recovery,
                                 completion,
                             );
                         }
@@ -270,9 +332,11 @@ async fn run_runtime(
                         &mut backoffs,
                         config.interval,
                         &snapshots,
+                        &mut recovery,
                         completion,
                     );
                 }
+                if recovery.pending { interval_pending |= recovery.rearm(&mut routes); }
                 spawn_pending!();
             },
         }
@@ -409,12 +473,15 @@ fn finish_completion(
     backoffs: &mut AccountBackoffs,
     base: Duration,
     snapshots: &watch::Sender<Option<ManifestRefreshRetrySnapshot>>,
+    recovery: &mut Recovery,
     completion: RefreshCompletion,
 ) {
     let mut touched = BTreeSet::new();
     for route in &completion.terminal_routes {
         if routes.get(&route.key()) == Some(route) {
             routes.remove(&route.key());
+            recovery.exhausted.remove(&route.key());
+            recovery.probe_only.remove(&route.key());
             touched.insert(route.account_id);
         }
     }
@@ -433,12 +500,18 @@ fn finish_completion(
                 "manifest authority refresh: giving up until the contact's route changes"
             );
             for key in account_routes(routes, account).collect::<Vec<_>>() {
-                routes.remove(&key);
+                recovery.park(routes, key);
             }
+        }
+    }
+    for route in &completion.failed_routes {
+        if recovery.probe_only.contains(&route.key()) && routes.get(&route.key()) == Some(route) {
+            recovery.park(routes, route.key());
         }
     }
     if let Some((account, _)) = completion.successful_account {
         touched.insert(account);
+        recovery.forget_account(account);
         backoffs.0.remove(&account);
     }
     if let Some((account_id, observed_revision)) = completion.successful_account
@@ -450,7 +523,11 @@ fn finish_completion(
     }
     // Only the accounts this completion touched can have lost their last route.
     for account in touched {
-        if account_routes(routes, account).next().is_none() {
+        if account_routes(routes, account).next().is_none()
+            && account_routes(&recovery.exhausted, account)
+                .next()
+                .is_none()
+        {
             account_revisions.remove(&account);
             backoffs.0.remove(&account);
         }

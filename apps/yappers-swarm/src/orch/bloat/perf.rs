@@ -64,6 +64,7 @@ pub struct ChurnRow {
 #[serde(rename_all = "camelCase")]
 pub struct BusyRow {
     pub calls: u64,
+    /// Calling-thread CPU on Windows; wall busy time on other platforms.
     pub busy_ns: u64,
     pub max_ns: u64,
 }
@@ -656,6 +657,11 @@ fn ms(nanos: u64) -> f64 {
     nanos as f64 / 1e6
 }
 
+fn product_cpu_ms(process_ms: Option<u64>, harness_ms: [u64; 3]) -> Option<u64> {
+    let harness = harness_ms.into_iter().fold(0_u64, u64::saturating_add);
+    process_ms.map(|cpu| cpu.saturating_sub(harness))
+}
+
 /// The section from the samples at the window's start and after its
 /// drain, the messages sent in it, and the devices' last store samples.
 #[must_use]
@@ -683,9 +689,7 @@ pub fn analyze(
         let watcher_ms = window.busy_ms(&["watcher"]);
         let measurement_ms = window.measurement_ms();
         let files_ms = window.busy_ms(&FILES_WORK);
-        let product_ms = window
-            .cpu_ms
-            .map(|cpu| cpu.saturating_sub(watcher_ms + measurement_ms + files_ms));
+        let product_ms = product_cpu_ms(window.cpu_ms, [watcher_ms, measurement_ms, files_ms]);
         report.process_ms += window.cpu_ms.unwrap_or(0);
         report.watcher_ms += watcher_ms;
         report.measurement_ms += measurement_ms;
@@ -1099,6 +1103,7 @@ impl PerfReport {
             optional(self.process_percent, "%"),
             optional(self.product_percent, "%"),
         );
+        md.push_str("Harness timers use calling-thread CPU time on Windows and wall busy time on other platforms. Windows GetThreadTimes advances in approximately 15.6 ms ticks: short calls and per-call maxima may be zero or whole ticks, and short-window CPU splits are quantized.\n\n");
         let _ = writeln!(
             md,
             "CPU by path: elapsed time inside each path over every device; paths nest (`admit_batch` holds the admission phases, `history_receive` its page's admission), so the shares overlap. `gossip_forward` and `account_sync_pass` are elapsed time across `.await`s, not CPU.\n\n| path | calls | total | mean | max | of product CPU |\n|---|---|---|---|---|---|"
@@ -1479,6 +1484,15 @@ mod tests {
         assert!(report.markdown().contains("| admit_batch | 14 |"));
         assert!(report.markdown().contains("| commit_admission | 14 | 42 |"));
         assert!(report.markdown().contains("| 420 | 30.0 |"));
+        assert!(report.markdown().contains("15.6 ms ticks"));
+    }
+
+    #[test]
+    fn cpu_split_subtracts_cpu_counters_and_preserves_missing_process_samples() {
+        assert_eq!(product_cpu_ms(Some(1_000), [100, 50, 25]), Some(825));
+        assert_eq!(product_cpu_ms(Some(100), [100, 50, 25]), Some(0));
+        assert_eq!(product_cpu_ms(Some(100), [u64::MAX, 1, 1]), Some(0));
+        assert_eq!(product_cpu_ms(None, [100, 50, 25]), None);
     }
 
     #[test]

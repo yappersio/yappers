@@ -267,6 +267,11 @@ export function filterMemberViews(views: readonly MemberView[], query: string): 
   return views.filter((view) => foldName(view.name).includes(needle));
 }
 
+/** Preserve shown-name substring matches locally, plus every indexed page, once per account. */
+export function mergeMemberSearch(loaded: readonly MemberView[], indexed: readonly MemberView[], query: string): readonly MemberView[] {
+  return [...new Map([...indexed, ...filterMemberViews(loaded, query)].map(view => [view.accountId, view])).values()];
+}
+
 function foldName(text: string): string {
   return text
     .normalize("NFD")

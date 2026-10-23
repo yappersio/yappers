@@ -218,7 +218,23 @@ impl ChildShutdowns {
     }
 }
 
+#[derive(Default)]
+struct LocalRecoveryGate(Option<Instant>);
+impl LocalRecoveryGate {
+    fn admit(&mut self, now: Instant) -> bool {
+        if self
+            .0
+            .is_some_and(|last| now < last + Duration::from_secs(2))
+        {
+            return false;
+        }
+        self.0 = Some(now);
+        true
+    }
+}
+
 pub struct AccountNetworkRuntime {
+    local_recovery: std::sync::Mutex<LocalRecoveryGate>,
     app: Arc<HubApp>,
     mode: EndpointMode,
     authority_manifest_id: ManifestId,
@@ -567,6 +583,7 @@ impl AccountNetworkRuntime {
             ScopedRoomSessionClient::clone(&backgrounds.scoped_room_sessions),
         );
         Ok(Self {
+            local_recovery: std::sync::Mutex::default(),
             sibling_wake,
             app,
             mode,
@@ -843,6 +860,21 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn endpoint(&self) -> &IrohEndpoint {
         self.server.endpoint()
+    }
+
+    /// One bounded re-probe after a trusted local network/resume event.
+    pub(crate) async fn reprobe_siblings(&self) -> Result<(), AccountNetworkRuntimeError> {
+        if !self
+            .local_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(Instant::now())
+        {
+            return Ok(());
+        }
+        self.account_sync.reprobe_parked().await?;
+        self.manifest_refresh.reprobe_exhausted().await?;
+        Ok(())
     }
 
     #[must_use]
@@ -2413,6 +2445,17 @@ mod tests {
         );
         let resolved = BTreeMap::from([(sibling_key, sibling)]);
         assert!(manifest_refresh_routes_to_arm(&routes, &resolved).is_empty());
+    }
+
+    #[test]
+    fn local_recovery_coalesces_signals_without_restarting_its_window() {
+        let mut gate = LocalRecoveryGate::default();
+        let now = Instant::now();
+        assert!(gate.admit(now));
+        assert!(!gate.admit(now + Duration::from_millis(500)));
+        assert!(!gate.admit(now + Duration::from_millis(1_999)));
+        assert!(gate.admit(now + Duration::from_secs(2)));
+        assert!(!gate.admit(now + Duration::from_millis(2_500)));
     }
 
     #[tokio::test]

@@ -521,12 +521,21 @@ fn scoped_join_link_redemption_error_kind(
     error: &ScopedJoinLinkRedemptionError,
 ) -> ScopedErrorKind {
     use ScopedJoinLinkRedemptionError as E;
+    if error.is_transient() {
+        return ScopedErrorKind::NetworkUnavailable;
+    }
     match error {
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         E::DialFailed(hub_net::ScopedLinkError::PeerLacksProtocol(_)) => {
             ScopedErrorKind::PeerNeedsUpdate
         }
+        E::HandshakeFailed(hub_app::ScopedSessionError::ClosedByPeer { code, .. })
+            if *code != hub_core::room_scoped_session::RoomScopedCloseCode::BUSY.code() =>
+        {
+            ScopedErrorKind::Rejected
+        }
+        E::HandshakeFailed(hub_app::ScopedSessionError::Unauthorized) => ScopedErrorKind::Rejected,
         E::DialFailed(_) | E::HandshakeFailed(_) | E::TimedOut | E::RuntimeShuttingDown => {
             ScopedErrorKind::NetworkUnavailable
         }
@@ -1523,6 +1532,35 @@ mod tests {
 
     const SHORT_WAIT: Duration = Duration::from_secs(5);
     const COMMAND_WAIT: Duration = Duration::from_secs(15);
+
+    #[test]
+    fn join_setup_retry_keeps_transient_failures_separate_from_definitive_refusals() {
+        let transient =
+            ScopedJoinLinkRedemptionError::DialFailed(hub_net::ScopedLinkError::Unreachable);
+        let kind = scoped_join_link_redemption_error_kind(&transient);
+        assert_eq!(kind, ScopedErrorKind::NetworkUnavailable);
+        assert_eq!(kind.code(), "scoped_network_unavailable");
+        let refused = hub_app::ScopedJoinError::LinkRefused(
+            hub_core::room_scoped_session::RoomScopedJoinLinkRefusal::POLICY_CLOSED,
+        )
+        .into();
+        assert_eq!(
+            scoped_join_link_redemption_error_kind(&refused),
+            ScopedErrorKind::Rejected
+        );
+        assert!(transient.is_transient());
+        assert!(!refused.is_transient());
+        let banned = ScopedJoinLinkRedemptionError::HandshakeFailed(
+            hub_app::ScopedSessionError::ClosedByPeer {
+                code: hub_core::room_scoped_session::RoomScopedCloseCode::UNAUTHORIZED.code(),
+                retry_after_ms: None,
+            },
+        );
+        assert_eq!(
+            scoped_join_link_redemption_error_kind(&banned),
+            ScopedErrorKind::Rejected
+        );
+    }
 
     /// Mirrors `scoped_spaces.rs`'s own `ready_state` test-harness
     /// convention: a fresh account, no network. The returned directory owns

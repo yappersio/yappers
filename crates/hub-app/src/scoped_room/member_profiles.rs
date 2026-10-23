@@ -233,10 +233,20 @@ struct HeldNames {
 /// #52: the most word starts of one name the index keeps.
 pub(super) const NAME_INDEX_WORDS: usize = 8;
 
-/// #52: `name` lowercased from each of its word starts on (a letter or
-/// digit after anything else), at most [`NAME_INDEX_WORDS`].
+/// Case and accent folding shared by names and queries, including Turkish dotless i.
+pub(super) fn fold_name(name: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    name.trim()
+        .nfd()
+        .filter(|ch| !is_combining_mark(*ch))
+        .flat_map(char::to_lowercase)
+        .map(|ch| if ch == 'ı' { 'i' } else { ch })
+        .collect()
+}
+
+/// A folded name from each word start, at most NAME_INDEX_WORDS entries.
 pub(super) fn name_words(name: &str) -> Vec<String> {
-    let name = name.trim().to_lowercase();
+    let name = fold_name(name);
     let mut words = Vec::new();
     let mut previous: Option<char> = None;
     for (offset, character) in name.char_indices() {
@@ -253,9 +263,10 @@ pub(super) fn name_words(name: &str) -> Vec<String> {
 
 /// #52: the first of `name`'s word starts `query` (lowercased) begins.
 pub(super) fn name_match(name: &str, query: &str) -> Option<String> {
+    let query = fold_name(query);
     name_words(name)
         .into_iter()
-        .find(|word| word.starts_with(query))
+        .find(|word| word.starts_with(&query))
 }
 
 /// #52: what one search read of a Space's names found: the accounts in
@@ -277,6 +288,8 @@ impl HeldNames {
         budget: usize,
     ) -> NameSearch {
         use std::ops::Bound;
+        let folded = fold_name(query);
+        let query = folded.as_str();
         let start = match after {
             Some(after) => Bound::Excluded(after.clone()),
             None => Bound::Included((query.to_owned(), AccountId::from_bytes([0; 32]))),
@@ -1501,5 +1514,27 @@ mod tests {
         assert_eq!(names.search("mac", None, 10, 40).accounts, vec![account(1)]);
         assert_eq!(names.search("ze", None, 10, 40).accounts, vec![account(3)]);
         assert_eq!(names.by_word.len(), 4);
+    }
+    #[test]
+    fn member_names_fold_diacritics_turkish_i_and_combining_marks() {
+        for (name, query) in [
+            ("Aydın", "aydin"),
+            ("İlker", "ilker"),
+            ("I\u{307}lker", "İLK"),
+            ("José Éclair", "eclair"),
+        ] {
+            assert!(name_match(name, query).is_some(), "{name} / {query}");
+        }
+        let mut names = HeldNames::default();
+        names.insert(RoomScopedMemberName {
+            account_id: account(1),
+            profile_revision: 1,
+            display_name: "Aydın İlker".into(),
+            photo: None,
+        });
+        assert_eq!(names.search("AYDIN", None, 1, 4).accounts, vec![account(1)]);
+        assert_eq!(names.search("İLK", None, 1, 4).accounts, vec![account(1)]);
+        names.remove(account(1));
+        assert!(names.search("aydin", None, 1, 4).accounts.is_empty());
     }
 }
