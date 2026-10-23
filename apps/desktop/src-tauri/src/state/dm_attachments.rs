@@ -1054,7 +1054,7 @@ impl DesktopState {
             return Err(DesktopStateError::StateUnavailable);
         }
         let local_account = device.identity().account_id();
-        let result = async {
+        let destination = (|| {
             let attachment = direct_message_attachment(
                 &self.app,
                 device.signing_device(),
@@ -1083,8 +1083,15 @@ impl DesktopState {
                 }
             };
             let file_name = sanitize_export_file_name(&metadata.file_name);
-            let destination = unused_export_destination(&destination_parent, &file_name)
-                .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?;
+            unused_export_destination(&destination_parent, &file_name)
+                .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))
+        })();
+        // Pass-3 D2-03: the whole-file decrypt and write runs without the global operations
+        // lock, under the content operation guard; the result is published only when the state
+        // it was bound to is still current.
+        drop(_operation);
+        let result = async {
+            let destination = destination?;
             let (protect, protection_failed) =
                 crate::received_file_safety::export_protection_hook();
             export_direct_message_attachment_with_protection(
@@ -1107,8 +1114,16 @@ impl DesktopState {
             })
         }
         .await;
+        let _operation = self.operations.lock().await;
+        let current = self.device_binding_is_current(&binding, &device)
+            && expected_context
+                .as_ref()
+                .is_none_or(|context| self.received_attachment_export_context_is_current(context));
         device.lock();
         let outcome = result?;
+        if !current {
+            return Err(DesktopStateError::StateUnavailable);
+        }
         crate::received_file_safety::record_saved_attachment(local_account, &outcome.destination)?;
         Ok(DmExportAttachmentResponse {
             destination: outcome.destination.to_string_lossy().into_owned(),
@@ -1237,16 +1252,20 @@ impl DesktopState {
             return Err(DesktopStateError::StateUnavailable);
         }
         let local = device.identity().account_id();
+        let resolved = direct_message_attachment(
+            &self.app,
+            device.signing_device(),
+            local,
+            peer,
+            delivery,
+            content,
+        )
+        .map_err(|error| dm_error(dm_attachment_error_kind(&error)));
+        // Pass-3 D2-03: the prefix inspection authenticates the whole file, so it runs without
+        // the global operations lock; the result is checked again under it.
+        drop(_operation);
         let result = async {
-            let attachment = direct_message_attachment(
-                &self.app,
-                device.signing_device(),
-                local,
-                peer,
-                delivery,
-                content,
-            )
-            .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+            let attachment = resolved?;
             if !attachment.available {
                 return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
             }
@@ -1267,6 +1286,7 @@ impl DesktopState {
                 .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
                 &captured
             };
+            let _operation = self.operations.lock().await;
             let current = direct_message_attachment(
                 &self.app,
                 device.signing_device(),
@@ -1348,6 +1368,9 @@ impl DesktopState {
             }
             return Ok(Vec::new());
         }
+        // Pass-3 D2-03: the preview authenticates the whole file without the global operations
+        // lock; its bytes are returned only while the state it was bound to is current.
+        drop(_operation);
         let result = preview_direct_message_attachment(
             &self.app,
             device.signing_device(),
@@ -1359,8 +1382,14 @@ impl DesktopState {
             max_bytes,
         )
         .await;
+        let _operation = self.operations.lock().await;
+        let current = self.device_binding_is_current(&binding, &device);
         device.lock();
-        result.map_err(|error| dm_error(dm_attachment_error_kind(&error)))
+        let bytes = result.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
+        if !current {
+            return Err(DesktopStateError::StateUnavailable);
+        }
+        Ok(bytes)
     }
 
     /// One page of the media (`kind` `media`), files (`files`) or links

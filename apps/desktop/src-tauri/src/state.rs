@@ -459,6 +459,19 @@ struct EmbeddedMailboxConfig {
 
 const CONTENT_GC_BATCH_LIMIT: usize = 8;
 
+/// What the GC loop does after one of its runs (BE-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentGcFollowUp {
+    /// Nothing before the next regular maintenance.
+    Idle,
+    /// A collection gave way to content in use: the collection is retried soon, a bounded
+    /// number of times.
+    GaveWay,
+    /// A collection filled its whole batch, so more blobs may be collectable now: the
+    /// collection continues after a short pause, one bounded batch at a time (pass-3 D2-04).
+    Backlog,
+}
+
 #[derive(Clone, Copy)]
 enum StartupAccount {
     Uninitialized,
@@ -1128,9 +1141,8 @@ pub enum DesktopContentInitializationError {
 pub(crate) struct ContentStorageInitializationReport {
     content_pins: ContentPinReconciliationReport,
     gc_deferred: bool,
-    /// A collection gave way to content in use: the GC loop tries it again
-    /// soon (BE-02).
-    collection_gave_way: bool,
+    /// Whether the GC loop runs the collection again soon (BE-02).
+    follow_up: ContentGcFollowUp,
 }
 
 impl ContentStorageInitializationReport {
@@ -1910,12 +1922,16 @@ impl DesktopState {
         // reclaims them once their grace ends. A copy not released now is
         // tried again on the next pass.
         let _ = hub_app::enforce_content_custody(&self.app, now_ms).await;
-        let (collection_deferred, collection_gave_way) =
+        let (collection_deferred, collection_follow_up) =
             Self::collect_content_gc(&self.app, blobs, now_ms).await?;
         Ok(ContentStorageInitializationReport {
             content_pins: report,
             gc_deferred: gc_deferred || collection_deferred,
-            collection_gave_way: recovery_gave_way || collection_gave_way,
+            follow_up: if recovery_gave_way {
+                ContentGcFollowUp::GaveWay
+            } else {
+                collection_follow_up
+            },
         })
     }
 
@@ -1948,26 +1964,32 @@ impl DesktopState {
     }
 
     /// One bounded collection pass (BE-02): whether it stopped for a reason
-    /// other than content in use, and whether it gave way to content in use.
+    /// other than content in use, and what the GC loop does next: retry soon
+    /// when it gave way to content in use, continue when it filled its batch.
     async fn collect_content_gc(
         app: &HubApp,
         blobs: &FilesystemBlobStore,
         now_ms: u64,
-    ) -> Result<(bool, bool), ContentPinReconciliationError> {
+    ) -> Result<(bool, ContentGcFollowUp), ContentPinReconciliationError> {
         let pass = collect_content_gc_pass(app, blobs, now_ms, CONTENT_GC_BATCH_LIMIT).await;
         match pass.stopped {
             Some(error) if error.is_terminal() => Err(error.into()),
-            Some(error) if error.is_deferred_by_use() => Ok((false, true)),
-            Some(_) => Ok((true, false)),
-            None => Ok((false, false)),
+            Some(error) if error.is_deferred_by_use() => Ok((false, ContentGcFollowUp::GaveWay)),
+            Some(_) => Ok((true, ContentGcFollowUp::Idle)),
+            None if pass.completed.len() >= CONTENT_GC_BATCH_LIMIT => {
+                Ok((false, ContentGcFollowUp::Backlog))
+            }
+            None => Ok((false, ContentGcFollowUp::Idle)),
         }
     }
 
-    /// One maintenance pass; `Ok(true)` when a collection gave way to content
-    /// in use, so the GC loop retries the collection soon (BE-02).
-    pub async fn run_content_gc_maintenance(&self) -> Result<bool, ContentPinReconciliationError> {
+    /// One maintenance pass, and whether the GC loop runs the collection
+    /// again soon (BE-02).
+    pub async fn run_content_gc_maintenance(
+        &self,
+    ) -> Result<ContentGcFollowUp, ContentPinReconciliationError> {
         if self.shutting_down.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(ContentGcFollowUp::Idle);
         }
         let now_ms = match now_ms() {
             Ok(now_ms) => now_ms,
@@ -1978,24 +2000,26 @@ impl DesktopState {
         };
         let content_blobs = self.content_blobs.lock().await;
         let Some(blobs) = content_blobs.as_ref() else {
-            return Ok(false);
+            return Ok(ContentGcFollowUp::Idle);
         };
         let result = self.initialize_open_content_storage(blobs, now_ms).await;
         self.set_content_storage_degraded_if_active(
             result.as_ref().map_or(true, |report| report.degraded()),
         );
-        result.map(|report| report.collection_gave_way)
+        result.map(|report| report.follow_up)
     }
 
     /// The collection alone, again (BE-02): the claims a pass left and one
     /// bounded collection pass, without the whole-store reconciliation of a
     /// maintenance pass. Run by the GC loop a few times after a pass whose
     /// collection gave way to content in use, so a device that is always
-    /// serving still collects within minutes. `Ok(true)` when it gave way
-    /// again.
-    pub async fn retry_content_gc_collection(&self) -> Result<bool, ContentPinReconciliationError> {
+    /// serving still collects within minutes, and after each pass that filled
+    /// its batch while one still does (pass-3 D2-04).
+    pub async fn retry_content_gc_collection(
+        &self,
+    ) -> Result<ContentGcFollowUp, ContentPinReconciliationError> {
         if self.shutting_down.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(ContentGcFollowUp::Idle);
         }
         let now_ms = match now_ms() {
             Ok(now_ms) => now_ms,
@@ -2006,23 +2030,27 @@ impl DesktopState {
         };
         let content_blobs = self.content_blobs.lock().await;
         let Some(blobs) = content_blobs.as_ref() else {
-            return Ok(false);
+            return Ok(ContentGcFollowUp::Idle);
         };
         let result = async {
             let (recovery_deferred, recovery_gave_way) =
                 Self::recover_content_gc(&self.app, blobs, now_ms).await?;
-            let (collection_deferred, collection_gave_way) =
+            let (collection_deferred, collection_follow_up) =
                 Self::collect_content_gc(&self.app, blobs, now_ms).await?;
             Ok::<_, ContentPinReconciliationError>((
                 recovery_deferred || collection_deferred,
-                recovery_gave_way || collection_gave_way,
+                if recovery_gave_way {
+                    ContentGcFollowUp::GaveWay
+                } else {
+                    collection_follow_up
+                },
             ))
         }
         .await;
         self.set_content_storage_degraded_if_active(
             result.as_ref().map_or(true, |(deferred, _)| *deferred),
         );
-        result.map(|(_, gave_way)| gave_way)
+        result.map(|(_, follow_up)| follow_up)
     }
 
     #[must_use]
