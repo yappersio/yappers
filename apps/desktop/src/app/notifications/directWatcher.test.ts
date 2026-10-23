@@ -210,3 +210,124 @@ describe("a direct message", () => {
     expect(harness.notifier.show).not.toHaveBeenCalled();
   });
 });
+
+describe("a full invalidation", () => {
+  /** A full notice names no conversation: the backend lost track of what changed. */
+  async function full(harness: Harness) {
+    await harness.emit([], { full: true });
+  }
+
+  it("tells of a message that came in a burst the backend reported as full", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    harness.world.directPages.set(ALICE, [newMessage(6, "two"), newMessage(5, "one")]);
+    await full(harness);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(2);
+    expect(harness.notifier.show).toHaveBeenLastCalledWith({ title: "Alice", body: "two" });
+  });
+
+  it("does not tell again of what was told or already read", async () => {
+    const harness = createHarness({ contacts: [contact({ accountId: ALICE }), contact({ accountId: BOB })] });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "told")]);
+    await arrive(harness, [newMessage(4, "old", { peerAccountId: BOB })], null, BOB);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(2);
+    harness.world.directPages.set(BOB, [newMessage(9, "read elsewhere", { peerAccountId: BOB }), newMessage(4, "old", { peerAccountId: BOB })]);
+    harness.world.directRead.set(BOB, "9");
+    await full(harness);
+    await full(harness);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks at the conversations it watches, not at every friend", async () => {
+    const harness = createHarness({ contacts: [contact({ accountId: ALICE }), contact({ accountId: BOB })] });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    harness.refreshConversation.mockClear();
+    harness.world.directPages.set(BOB, [newMessage(7, "from a friend not looked at yet", { peerAccountId: BOB })]);
+    await full(harness);
+    expect(harness.refreshConversation.mock.calls.map(([, peer]) => peer)).toEqual([ALICE]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("also looks at a conversation the reader opened, which the watcher never saw an event of", async () => {
+    const bobby = { displayName: "Bobby", about: null, status: null, hasAvatar: false, banner: null, revision: 1 };
+    const harness = createHarness({ contacts: [contact({ accountId: ALICE }), contact({ accountId: BOB, profile: bobby })] });
+    await harness.start();
+    harness.world.focused = false;
+    harness.world.directPages.set(BOB, []);
+    await harness.refreshConversation(ME, BOB);
+    harness.world.directPages.set(BOB, [newMessage(7, "while away", { peerAccountId: BOB })]);
+    await full(harness);
+    expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({ title: "Bobby", body: "while away" });
+  });
+
+  it("ignores a friend who is no longer one", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "one")]);
+    harness.acceptContacts([contact({ accountId: ALICE, state: "blocked" })]);
+    harness.refreshConversation.mockClear();
+    harness.world.directPages.set(ALICE, [newMessage(6, "two"), newMessage(5, "one")]);
+    await full(harness);
+    expect(harness.refreshConversation).not.toHaveBeenCalled();
+  });
+
+  describe("with many conversations", () => {
+    const FRIENDS = Array.from({ length: 6 }, (_, index) => String(index + 5).repeat(64));
+
+    /** Every friend watched, the later ones with the newer last message; reads then stay open. */
+    async function watchAll() {
+      const harness = createHarness({ contacts: FRIENDS.map((accountId) => contact({ accountId })) });
+      await harness.start();
+      harness.world.focused = false;
+      for (const [index, peer] of FRIENDS.entries()) {
+        await arrive(harness, [newMessage(10, "first", { peerAccountId: peer, createdAtMs: NOW + index })], null, peer);
+      }
+      const started: string[] = [];
+      const open = new Map<string, () => void>();
+      let active = 0;
+      let peak = 0;
+      const bridge = harness.refreshConversation.getMockImplementation()!;
+      harness.refreshConversation.mockImplementation((accountId, peer) => {
+        started.push(peer);
+        peak = Math.max(peak, ++active);
+        return new Promise<boolean>((resolve) => {
+          open.set(peer, () => {
+            --active;
+            void bridge(accountId, peer).then(resolve);
+          });
+        });
+      });
+      return { harness, started, open, peak: () => peak };
+    }
+
+    it("looks at them two at a time, the one with the newest message first", async () => {
+      const { harness, started, open, peak } = await watchAll();
+      await harness.emit([], { full: true });
+      expect(started).toEqual([FRIENDS[5], FRIENDS[4]]);
+      for (let step = 0; step < FRIENDS.length; step++) {
+        open.get(started[step])!();
+        await harness.settle();
+      }
+      expect(started).toEqual([...FRIENDS].reverse());
+      expect(peak()).toBe(2);
+    });
+
+    it("looks at one once when it is asked for twice, and not at all after the run stopped", async () => {
+      const { harness, started, open } = await watchAll();
+      await harness.emit([], { full: true });
+      await harness.emit([], { full: true });
+      expect(started).toHaveLength(2);
+      harness.engine.stop();
+      for (const peer of [...started]) open.get(peer)!();
+      await harness.settle();
+      expect(started).toHaveLength(2);
+    });
+  });
+});

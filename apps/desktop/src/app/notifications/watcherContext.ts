@@ -62,6 +62,8 @@ export interface NotificationEngineDeps {
 export interface Watcher {
   /** Looks at the scopes of an invalidation of the account. */
   scopes?(scopes: readonly InvalidationScope[]): void;
+  /** Looks again at what it watches after a full invalidation, which names no scope. */
+  full?(): void;
   /** Starts watching; returns the stop. */
   start(): () => void;
 }

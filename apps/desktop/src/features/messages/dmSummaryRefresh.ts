@@ -1,4 +1,4 @@
-/** Summary reads that run at once. A full notice queues every cached DM; they wait their turn. */
+/** DM reads that run at once. A full notice queues every DM to look at again; the rest wait. */
 export const SUMMARY_READS = 2;
 
 /**
@@ -55,9 +55,10 @@ export class SummaryFreshness {
 }
 
 /**
- * The summary reads waiting for a turn. At most `limit` run at once, a DM waiting twice is read
- * once, and the best-ranked waiting DM goes first (equal ranks keep the order they were added).
- * Nothing starts while the queue is closed, and closing drops what waits.
+ * The DM reads waiting for a turn (the summary cache's, and the notification watcher's after a
+ * full notice). At most `limit` run at once, a DM waiting twice is read once, and the best-ranked
+ * waiting DM goes first (equal ranks keep the order they were added). Nothing starts while the
+ * queue is closed, and closing drops what waits.
  */
 export class SummaryReadQueue {
   private readonly waiting = new Set<string>();
