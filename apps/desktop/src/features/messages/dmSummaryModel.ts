@@ -12,6 +12,15 @@ export interface DmSummary {
   errorCode: string | null;
   revision: number;
 }
+/** Compact list metadata for every accepted peer; detailed message pages live elsewhere. */
+export function acceptDmSummary(
+  entries: Readonly<Record<string, DmSummary>>, peerAccountId: string, page: ConversationPageResponse,
+): Readonly<Record<string, DmSummary>> {
+  const held = entries[peerAccountId];
+  if (held && (held.revision > page.revision || (held.revision === page.revision && held.status === "ready"))) return entries;
+  return { ...entries, [peerAccountId]: dmSummaryOf(peerAccountId, page) };
+}
+
 /** Only the newest authenticated page is summarized. A partial page never claims a total. */
 export function dmSummaryOf(peerAccountId: string, page: ConversationPageResponse): DmSummary {
   const newest = page.messages[0];
