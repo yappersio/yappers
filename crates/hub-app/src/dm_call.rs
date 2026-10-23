@@ -324,7 +324,7 @@ impl DmCallTransport {
             }
             #[cfg(test)]
             (Self::Memory(memory), RingTarget::Memory(device_id)) => {
-                memory.dial(call_id, device_id)
+                memory.dial(call_id, device_id).await
             }
             #[cfg(test)]
             _ => Err(RingDialFailure::Unreachable),
@@ -1115,7 +1115,15 @@ impl Call {
                 self.lost_ring_authority = true;
                 return;
             }
-            self.add_link(session);
+            let link = self.add_link(session);
+            // Another device answered while this one was still dialed: it rings
+            // already, so it hears that the call was answered elsewhere.
+            if self.winner.is_some() {
+                if let Some(commands) = self.links.remove(&link) {
+                    let _ = commands.send(LinkCommand::Signal(CallSignal::AnsweredElsewhere));
+                }
+                self.link_authorities.remove(&link);
+            }
         }
     }
 

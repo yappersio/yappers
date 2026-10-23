@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use hub_core::ids::{AccountId, AudioSessionId, DeviceId};
 use hub_net::live_audio::CallSignal;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use super::{
     DmCallTransport, RingDialFailure, RingTarget,
@@ -56,6 +56,8 @@ struct MemoryDevice {
     online: bool,
     /// The device runs a build without the call protocol (D7).
     lacks_call_protocol: bool,
+    /// Holds the caller's side of a ring to this device back until notified.
+    held_dial: Option<Arc<Notify>>,
 }
 
 impl MemoryNetwork {
@@ -74,6 +76,7 @@ impl MemoryNetwork {
             app: Arc::downgrade(app),
             online: true,
             lacks_call_protocol: false,
+            held_dial: None,
         });
         app.dm_calls()
             .attach(DmCallTransport::Memory(MemoryTransport {
@@ -112,6 +115,19 @@ impl MemoryNetwork {
         }
     }
 
+    /// Makes every later ring to `device_id` ring it at once while its
+    /// caller learns of the ring only once the returned notify fires: a slow
+    /// handshake on the caller's side.
+    pub(crate) fn hold_dials(&self, device_id: DeviceId) -> Arc<Notify> {
+        let held = Arc::new(Notify::new());
+        for device in self.devices().iter_mut() {
+            if device.device_id == device_id {
+                device.held_dial = Some(Arc::clone(&held));
+            }
+        }
+        held
+    }
+
     fn devices(&self) -> std::sync::MutexGuard<'_, Vec<MemoryDevice>> {
         self.devices
             .lock()
@@ -146,12 +162,12 @@ impl MemoryTransport {
 
     /// Rings `device_id`: its application gets the other side of a fresh
     /// ring, `None` while it is offline.
-    pub(super) fn dial(
+    pub(super) async fn dial(
         &self,
         call_id: AudioSessionId,
         device_id: DeviceId,
     ) -> Result<RingSession, RingDialFailure> {
-        let app = {
+        let (app, held_dial) = {
             let devices = self.network.devices();
             let device = devices
                 .iter()
@@ -160,10 +176,14 @@ impl MemoryTransport {
             if device.lacks_call_protocol {
                 return Err(RingDialFailure::PeerLacksProtocol);
             }
-            device.app.upgrade().ok_or(RingDialFailure::Unreachable)?
+            let app = device.app.upgrade().ok_or(RingDialFailure::Unreachable)?;
+            (app, device.held_dial.clone())
         };
         let (caller, callee) = MemoryRing::pair();
         super::incoming_ring(&app, RingSession::Memory(callee), self.account_id, call_id);
+        if let Some(held_dial) = held_dial {
+            held_dial.notified().await;
+        }
         Ok(RingSession::Memory(caller))
     }
 }
