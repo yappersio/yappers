@@ -34,8 +34,9 @@ import {
   type ReactNode,
 } from "react";
 
+import { recentPress } from "../motion/morphOrigin";
 import { layerStack, useLayer } from "./layerStack";
-import { useOverlayPresence } from "./useHubFloating";
+import { playFrameMorph, useOverlayPresence } from "./useHubFloating";
 import { getLayerRoots, useLayerRoot } from "./useLayerRoot";
 
 export type SheetPresentation = "docked" | "overlay";
@@ -101,9 +102,11 @@ export interface HubSheetProps {
   /** Overlay: further nodes that count as inside for light dismiss (the toggle that opened it). */
   inside?(target: Node): boolean;
   /** The title (the built-in header); leave it out when `header` draws its own. */
-  title?: string;
+  title?: ReactNode;
   /** The built-in header's start, before the title (a content's Back). */
   leading?: ReactNode;
+  /** The built-in header's end, before the close button (a content's own header controls). */
+  trailing?: ReactNode;
   description?: string;
   /** A header of the caller's own instead of the title row (then name the sheet with `labelledBy`); `null`: none. */
   header?: ReactNode;
@@ -141,11 +144,12 @@ function SheetHeader({
   titleId,
   title,
   leading,
+  trailing,
   description,
   header,
   closeLabel,
   onClose,
-}: Pick<HubSheetProps, "title" | "leading" | "description" | "header" | "closeLabel" | "onClose"> & {
+}: Pick<HubSheetProps, "title" | "leading" | "trailing" | "description" | "header" | "closeLabel" | "onClose"> & {
   titleId: string;
 }) {
   if (header === null) return null;
@@ -169,6 +173,7 @@ function SheetHeader({
           </p>
         )}
       </div>
+      {trailing}
       {closeLabel !== undefined && (
         <button type="button" aria-label={closeLabel} data-scope="sheet" data-part="close" onClick={onClose} className="hub-has-scope hub-scope-sheet hub-has-part hub-part-close">
           {isMobileRuntime() ? <ArrowLeft aria-hidden="true" size={18} /> : <CloseIcon aria-hidden="true" size={18} />}
@@ -344,6 +349,7 @@ function OverlaySheetLayer({
   inside,
   title,
   leading,
+  trailing,
   description,
   header,
   labelledBy,
@@ -383,20 +389,39 @@ function OverlaySheetLayer({
   });
 
   // React attaches refs child first: when the frame attaches the content
-  // exists, the stack re-reads the modal element, and focus moves to the
-  // title (one opening).
+  // exists, the stack re-reads the modal element, the sheet grows out of the
+  // control the reader pressed to open it (else it slides in from its edge),
+  // and focus moves to the title (one opening).
   const focused = useRef(false);
+  const morphFrom = useRef<DOMRect | null>(null);
   const attachFrame = useCallback(
     (frame: HTMLDivElement | null) => {
       frameRef.current = frame;
       layerStack.refresh();
       const content = frame?.querySelector<HTMLElement>('[data-scope="sheet"][data-part="content"]') ?? null;
-      if (content === null || focused.current) return;
+      if (frame === null || content === null || focused.current) return;
       focused.current = true;
+      const origin = recentPress((element) => !frame.contains(element));
+      if (origin !== null && document.documentElement.dataset.hubMotion !== "reduced") {
+        morphFrom.current = origin.getBoundingClientRect();
+        content.dataset.morph = "";
+        playFrameMorph(content, morphFrom.current, "in");
+      }
       focusTitle(content);
     },
     [frameRef],
   );
+
+  // A sheet that grew out of its control closes back into it.
+  useLayoutEffect(() => {
+    const from = morphFrom.current;
+    const content = frameRef.current?.querySelector<HTMLElement>('[data-scope="sheet"][data-part="content"]') ?? null;
+    if (!closing || from === null || content === null) return undefined;
+    const animations = playFrameMorph(content, from, "out");
+    return () => {
+      for (const animation of animations) animation.cancel();
+    };
+  }, [closing, frameRef]);
 
   return (
     <FloatingPortal root={root} preserveTabOrder={!modal}>
@@ -451,6 +476,7 @@ function OverlaySheetLayer({
             titleId={titleId}
             title={title}
             leading={leading}
+            trailing={trailing}
             description={description}
             header={header}
             closeLabel={closeLabel}
