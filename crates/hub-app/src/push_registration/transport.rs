@@ -39,6 +39,21 @@ pub struct PushWakeOutcome {
 /// The longest a MESSAGE wake keeps its native caller's push thread.
 pub(crate) const MESSAGE_WAKE_CAP: Duration = Duration::from_secs(8);
 
+/// Only the mailbox's own answer that it takes no registration is sticky. A transport
+/// failure (stream reset, read/write error, timeout) says nothing about push support: it
+/// retries with the bounded backoff, and a network change re-arms it.
+pub(crate) fn register_outcome(
+    result: Result<MailboxOutcome, MailboxClientError>,
+) -> Result<(), PushAttemptError> {
+    match result {
+        Ok(MailboxOutcome::ACCEPTED) => Ok(()),
+        Ok(MailboxOutcome::RETRY_LATER) => Err(PushAttemptError::Unsupported(
+            PushUnsupported::MailboxNoPush,
+        )),
+        Ok(_) | Err(_) => Err(PushAttemptError::Retry),
+    }
+}
+
 pub(crate) fn wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -187,29 +202,11 @@ impl PushNetwork {
         let result = MailboxClient::new()
             .push_register(&self.endpoint, self.destination.clone(), &request)
             .await;
-        match result {
-            Ok(response) if response.outcome == MailboxOutcome::ACCEPTED => {
-                Ok(registered.map(|mut r| {
-                    r.at_ms = wall_ms();
-                    r
-                }))
-            }
-            Ok(response) if response.outcome == MailboxOutcome::RETRY_LATER => Err(
-                PushAttemptError::Unsupported(PushUnsupported::MailboxNoPush),
-            ),
-            Ok(_) => Err(PushAttemptError::Retry),
-            Err(
-                MailboxClientError::Connect(_)
-                | MailboxClientError::Timeout
-                | MailboxClientError::Frame(
-                    hub_net::FrameIoError::ReadTimeout | hub_net::FrameIoError::WriteTimeout,
-                ),
-            ) => Err(PushAttemptError::Retry),
-            // A reachable old mailbox closes/refuses op 17's request. No ext/key negotiation exists.
-            Err(_) => Err(PushAttemptError::Unsupported(
-                PushUnsupported::MailboxNoPush,
-            )),
-        }
+        register_outcome(result.map(|response| response.outcome))?;
+        Ok(registered.map(|mut r| {
+            r.at_ms = wall_ms();
+            r
+        }))
     }
 
     /// One request to the existing fetch/ingress owner; no second fetch loop. A CALL returns

@@ -564,3 +564,55 @@ async fn runtime_cancels_an_in_flight_unregister_when_enabled_again() {
     driver.abort();
     assert!(driver.await.unwrap_err().is_cancelled());
 }
+
+#[test]
+fn transport_failure_retries_and_recovers_after_network_change() {
+    use hub_core::wire::MailboxOutcome;
+    use hub_net::{FrameIoError, HubStreamError, MailboxClientError};
+    // Only the mailbox's own "no push here" answer is sticky.
+    assert_eq!(
+        transport::register_outcome(Ok(MailboxOutcome::RETRY_LATER)),
+        Err(PushAttemptError::Unsupported(
+            PushUnsupported::MailboxNoPush
+        ))
+    );
+    assert_eq!(
+        transport::register_outcome(Ok(MailboxOutcome::ACCEPTED)),
+        Ok(())
+    );
+    for error in [
+        MailboxClientError::Stream(HubStreamError::PeerStoppedResponse),
+        MailboxClientError::Stream(HubStreamError::FinishTimeout),
+        MailboxClientError::Frame(FrameIoError::ReadTimeout),
+        MailboxClientError::InvalidResponse,
+        MailboxClientError::Timeout,
+    ] {
+        assert_eq!(
+            transport::register_outcome(Err(error)),
+            Err(PushAttemptError::Retry)
+        );
+    }
+    // A reset stream retries with the backoff, and the network coming back registers.
+    let (_, push) = fixture(true, false);
+    let (generation, Action::Enable) = next(&push, Instant::now()).unwrap() else {
+        panic!()
+    };
+    push.native_completed(generation, true, Ok(()), Instant::now())
+        .unwrap();
+    push.token_updated(tokens(1)).unwrap();
+    let (generation, Action::Register(Some(_), _)) = next(&push, Instant::now()).unwrap() else {
+        panic!()
+    };
+    let reset = transport::register_outcome(Err(MailboxClientError::Stream(
+        HubStreamError::PeerStoppedResponse,
+    )))
+    .map(|()| None);
+    push.completed(generation, reset, Instant::now()).unwrap();
+    assert_eq!(push.snapshot().state, PushState::Pending);
+    assert!(push.deadline().is_some());
+    push.network_changed(false).unwrap();
+    assert!(matches!(
+        next(&push, Instant::now()),
+        Some((_, Action::Register(Some(_), _)))
+    ));
+}
