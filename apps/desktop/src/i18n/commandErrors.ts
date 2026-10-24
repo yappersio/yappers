@@ -129,6 +129,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_change_too_large", "This change affects too many members. Wait for an app update before trying it again.", "Bu değişiklik çok fazla üyeyi etkiliyor. Bir uygulama güncellemesini bekle."],
   ["scoped_update_required", "This Space needs a newer app. Update Yappers before managing it.", "Bu Space daha yeni bir Yappers istiyor. Yönetmek için güncelle."],
   ["scoped_send_paced", "Messages are being sent too fast. Wait before sending again.", "Çok hızlı mesaj gönderiyorsun. Biraz bekle."],
+  ["scoped_busy", "This Space is still updating. Try again in a moment.", "Bu Space hâlâ güncelleniyor. Birazdan tekrar dene."],
   ["scoped_newcomer_probation", "New members can't send links, files or 3+ mentions on day one. Remove them or wait.", "İlk gün yeni üyeler bağlantı, dosya ya da çok bahsetme gönderemez. Kaldır ya da bekle."],
   ["scoped_mirror_not_permitted", "Your role doesn't allow mirroring this Space. Ask the owner or an admin.", "Rolün bu Space'i aynalamaya izin vermiyor. Sahipten ya da bir yöneticiden iste."],
   ["scoped_voice_call_full", "This call has 75 people. Wait for someone to leave.", "Burada 75 kişi var. Birinin çıkmasını bekle."],

@@ -22,6 +22,10 @@
 // row written meanwhile. Submitting still keeps and queues at once, so the
 // composer clears as always.
 //
+// A failure the backend calls `transient` (the Space is still applying a
+// permission change) is tried again a few times after a short wait, the row
+// showing as sending meanwhile, before it fails like any other.
+//
 // Pure of React: a zustand vanilla store per queue, module-level in its
 // owners, so it outlives the composer and the timeline that show it.
 
@@ -90,6 +94,10 @@ export interface SendQueueDependencies<Target, Result> {
   /** A send was confirmed (refresh the page, report delivery). */
   onSent(target: Target, result: Result): void;
   errorCodeOf(error: unknown): string;
+  /** Whether a failure with this code goes away by itself, so the send is tried again. */
+  transient?(errorCode: string): boolean;
+  /** Waits `ms` before such a retry (tests pass their own). */
+  wait?(ms: number): Promise<void>;
   now(): number;
   newLocalId(): string;
   /** Trace hooks (latency instrumentation); no-ops unless tracing. */
@@ -131,6 +139,13 @@ export const SEND_ALIASES = 500;
 
 const NO_ROWS: readonly never[] = [];
 
+/** The waits before each retry of a transient failure; after the last, the row fails. */
+export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [500, 1_000, 2_000];
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function emptySendQueueState<Target>(): SendQueueState<Target> {
   return { rows: {}, status: {}, aliases: new Map() };
 }
@@ -140,6 +155,8 @@ export function createSendQueue<Target, Result>(
 ): SendQueue<Target> {
   const store = createStore<SendQueueState<Target>>()(() => emptySendQueueState<Target>());
   const draining = new Set<string>();
+  // Transient retries a row has had, by local id; cleared once it is sent or fails.
+  const transientRetries = new Map<string, number>();
   let held = dependencies.heldAtStart === true;
 
   function setStatus(localId: string, status: SendStatus) {
@@ -232,6 +249,18 @@ export function createSendQueue<Target, Result>(
         } catch (error) {
           const errorCode = dependencies.errorCodeOf(error);
           dependencies.trace?.("send.failed", { key, localId: next.localId, errorCode });
+          const retries = transientRetries.get(next.localId) ?? 0;
+          const wait = TRANSIENT_RETRY_DELAYS_MS[retries];
+          if (wait !== undefined && dependencies.transient?.(errorCode) === true) {
+            transientRetries.set(next.localId, retries + 1);
+            await (dependencies.wait ?? delay)(wait);
+            // A row discarded meanwhile is gone; the loop goes on with the next.
+            if (store.getState().status[next.localId]?.state === "sending") {
+              setStatus(next.localId, { state: "queued", errorCode: null, confirmationId: null });
+            }
+            continue;
+          }
+          transientRetries.delete(next.localId);
           if (store.getState().status[next.localId] !== undefined) {
             setStatus(next.localId, { state: "failed", errorCode, confirmationId: null });
             keep((durability) => durability.mark(next.requestId ?? "", true, errorCode), next);
@@ -240,6 +269,7 @@ export function createSendQueue<Target, Result>(
         }
         // SP-5: the backend answered, so the message is committed. Nothing after this point marks
         // the row failed -- a Retry would send it a second time.
+        transientRetries.delete(next.localId);
         confirmSent(next, started, result);
       }
     } finally {
