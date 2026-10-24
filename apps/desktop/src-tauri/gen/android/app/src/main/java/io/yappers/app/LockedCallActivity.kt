@@ -45,6 +45,10 @@ class LockedCallActivity : ComponentActivity() {
     fun endFor(callId: String) { current?.get()?.let { screen -> screen.runOnUiThread { if (screen.callId == callId && !screen.answered) screen.close() } } }
     /** The call `callId` is over: an answered screen goes too. */
     fun callEnded(callId: String) { current?.get()?.let { screen -> screen.runOnUiThread { if (screen.callId == callId) screen.close() } } }
+    /** Rust's answer to Accept here: the call's controls show only once it was accepted. */
+    fun answerResult(callId: String, ok: Boolean) { current?.get()?.let { screen -> screen.runOnUiThread {
+      if (screen.callId == callId && screen.answered && screen.answering) { if (ok) screen.showCall() else screen.answerFailed() }
+    } } }
     /** Rust's Lock setting "Ask to unlock for incoming calls" (mirrored here; default on). */
     fun setCallsRequireUnlock(context: Context, value: Boolean) {
       context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("callsRequireUnlock", value).apply()
@@ -67,6 +71,10 @@ class LockedCallActivity : ComponentActivity() {
   private var unlocking = false
   /** Answered here, without the phone's unlock (the Lock setting allows it). */
   @Volatile private var answered = false
+  /** Accept was sent and Rust has not answered yet: the ring's buttons wait. */
+  private var answering = false
+  private var ringButtons: List<Button> = emptyList()
+  private var status: TextView? = null
   @Volatile private var inFront = false
   private var muted = false
   private var speaker = false
@@ -100,16 +108,19 @@ class LockedCallActivity : ComponentActivity() {
       this.text = text; textSize = size; setTextColor(Color.WHITE); gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(8))
     }
     root.addView(line(if (cold) strings.getString(R.string.locked_call_title) else intent.getStringExtra(TITLE)?.take(120) ?: strings.getString(R.string.locked_call_title), 24f))
-    if (!cold) root.addView(line(intent.getStringExtra(BODY)?.take(240) ?: "", 16f))
+    if (!cold) root.addView(line(intent.getStringExtra(BODY)?.take(240) ?: "", 16f).also { status = it })
     val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(32), 0, 0) }
-    buttons.addView(Button(this).apply {
+    val declineButton = Button(this).apply {
       text = strings.getString(R.string.locked_call_decline); minimumHeight = dp(56); minimumWidth = dp(140)
       setOnClickListener { decline() }
-    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-    buttons.addView(Button(this).apply {
+    }
+    buttons.addView(declineButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+    val answerButton = Button(this).apply {
       text = strings.getString(R.string.locked_call_answer); minimumHeight = dp(56); minimumWidth = dp(140)
       setOnClickListener { answer() }
-    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+    }
+    buttons.addView(answerButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+    ringButtons = listOf(declineButton, answerButton)
     root.addView(buttons)
     setContentView(root)
     if (cold) {
@@ -164,10 +175,32 @@ class LockedCallActivity : ComponentActivity() {
     close()
   }
 
+  /**
+   * Sends Accept and waits on the ring screen for Rust's answer (`answerResult`): a refused accept
+   * (an old call that could not be left, a ring that ended) never shows a call. `answered` is set
+   * first, so the call's audio may start while it is accepted.
+   */
   private fun answerHere() {
+    if (answering) return
     if (!AndroidNotificationEngine.ringStillValid(this, token, callId)) { close(); return }
     answered = true
-    try { nativeAccept(callId) } catch (_: Throwable) { answered = false; close(); return }
+    answering = true
+    ringButtons.forEach { it.isEnabled = false }
+    try { nativeAccept(callId) } catch (_: Throwable) { answering = false; answered = false; close(); return }
+  }
+
+  /** The accept failed: the ring screen stays, says so, and can be answered again or declined. */
+  private fun answerFailed() {
+    answering = false
+    answered = false
+    if (!AndroidNotificationEngine.ringStillValid(this, token, callId)) { close(); return }
+    status?.text = localized().getString(R.string.locked_call_answer_failed)
+    ringButtons.forEach { it.isEnabled = true }
+  }
+
+  /** The call was accepted here: only its controls show. */
+  private fun showCall() {
+    answering = false
     val strings = localized()
     val root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.rgb(16, 22, 34))

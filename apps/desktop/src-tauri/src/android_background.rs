@@ -47,7 +47,15 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
                         return;
                     };
                     let result = match action {
-                        CallAction::Accept => state.dm_call_accept_ringing(&call_id).await,
+                        CallAction::Accept => {
+                            let result = state.dm_call_accept_ringing(&call_id).await;
+                            // The call screen shows the call's controls only once it was accepted.
+                            send(
+                                "answerResult",
+                                json!({ "callId": call_id, "ok": result.is_ok() }),
+                            );
+                            result
+                        }
                         CallAction::Decline => state.dm_call_decline_ringing(&call_id).await,
                         CallAction::HangUp => state.dm_call_hang_up_own(&call_id).await,
                         CallAction::Mute(muted) => state.dm_call_mute_own(&call_id, muted).await,
