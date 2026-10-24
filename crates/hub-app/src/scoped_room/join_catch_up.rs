@@ -42,9 +42,11 @@ const FRONTIER_ANCESTORS: usize = 64;
 const COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_PAIRS_PER_ROOM: usize = 1024;
 const MAX_PER_ROOM: usize = 4;
-/// How many `Proven` ends in a row, with no progress, a pair gets before the next is refused:
-/// a peer whose genuine operation never becomes admissible cannot hold a slot for good.
-const MAX_PROVEN_IN_A_ROW: u8 = 3;
+/// How many soon-again ends in a row -- `Proven` or `Transient`, with no progress between -- a
+/// pair gets before the next is refused: a peer whose genuine operation never becomes admissible
+/// cannot hold a slot for good, nor a lasting local fault have every member redial twice a
+/// second.
+const MAX_SOON_IN_A_ROW: u8 = 3;
 
 #[derive(Default)]
 pub(super) struct CatchUps(Mutex<Book>);
@@ -56,12 +58,29 @@ struct Book {
 struct RoomBook {
     failed: BTreeMap<AccountId, tokio::time::Instant>,
     active: BTreeSet<AccountId>,
-    /// `Proven` ends in a row with no progress, by peer.
-    proven: BTreeMap<AccountId, u8>,
+    /// Soon-again ends in a row with no progress, by peer, with the last one's time: pruned
+    /// like `failed`.
+    soon: BTreeMap<AccountId, (u8, tokio::time::Instant)>,
 }
 impl RoomBook {
     fn is_empty(&self) -> bool {
-        self.active.is_empty() && self.failed.is_empty() && self.proven.is_empty()
+        self.active.is_empty() && self.failed.is_empty() && self.soon.is_empty()
+    }
+    fn pairs(&self) -> usize {
+        self.failed.len() + self.active.len() + self.soon.len()
+    }
+    /// Frees one pair's place: the oldest failure, else the oldest soon-again run.
+    fn evict_oldest(&mut self) -> bool {
+        let failed = self.failed.iter().min_by_key(|(_, at)| **at);
+        let soon = self.soon.iter().min_by_key(|(_, (_, at))| *at);
+        match (
+            failed.map(|(peer, at)| (*peer, *at)),
+            soon.map(|(peer, (_, at))| (*peer, *at)),
+        ) {
+            (Some((peer, _)), _) => self.failed.remove(&peer).is_some(),
+            (None, Some((peer, _))) => self.soon.remove(&peer).is_some(),
+            (None, None) => false,
+        }
     }
 }
 struct Permit<'a> {
@@ -77,38 +96,31 @@ impl CatchUps {
     fn begin(&self, room: RoomId, peer: AccountId) -> Result<Permit<'_>, &'static str> {
         let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = tokio::time::Instant::now();
+        // A room whose last entry expired goes with it: unknown rooms never pile up.
         book.rooms.retain(|_, room| {
             room.failed
                 .retain(|_, at| now.saturating_duration_since(*at) < COOLDOWN);
+            room.soon
+                .retain(|_, (_, at)| now.saturating_duration_since(*at) < COOLDOWN);
             !room.is_empty()
         });
         let room_book = book.rooms.entry(room).or_default();
-        if room_book.failed.contains_key(&peer) {
-            return Err("pair_cooldown");
-        }
-        if room_book.active.contains(&peer) {
-            return Err("pair_in_flight");
-        }
-        if room_book.active.len() >= MAX_PER_ROOM {
-            return Err("room_concurrency");
+        let refusal = if room_book.failed.contains_key(&peer) {
+            Some("pair_cooldown")
+        } else if room_book.active.contains(&peer) {
+            Some("pair_in_flight")
+        } else if room_book.active.len() >= MAX_PER_ROOM {
+            Some("room_concurrency")
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            return Err(refusal);
         }
         // The cap bounds memory, never a new attempt: the oldest failures go first, then the
-        // proven runs. Space is reserved for the active attempts too, since cancellation may
-        // record a failure.
-        while room_book.failed.len() + room_book.active.len() + room_book.proven.len()
-            >= MAX_PAIRS_PER_ROOM
-        {
-            let oldest = room_book
-                .failed
-                .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(peer, _)| *peer);
-            if let Some(oldest) = oldest {
-                room_book.failed.remove(&oldest);
-            } else if room_book.proven.pop_first().is_none() {
-                break;
-            }
-        }
+        // oldest soon-again runs. Space is reserved for the active attempts too, since
+        // cancellation may record a failure.
+        while room_book.pairs() >= MAX_PAIRS_PER_ROOM && room_book.evict_oldest() {}
         room_book.active.insert(peer);
         Ok(Permit {
             book: self,
@@ -119,31 +131,41 @@ impl CatchUps {
             proven: false,
         })
     }
-}
-impl Permit<'_> {
-    /// `recovered`, as the pair's run of `Proven` ends lets it stand: past
-    /// [`MAX_PROVEN_IN_A_ROW`] with no progress between, a `Proven` end is refused. Progress
-    /// or membership ends the run, and so does a refusal, whose cooldown follows.
-    fn settle(&self, recovered: Recovered) -> Recovered {
-        let mut book = self.book.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(room) = book.rooms.get_mut(&self.room) else {
-            return recovered;
-        };
-        match recovered {
-            Recovered::Proven(reason) => {
-                let run = room.proven.entry(self.peer).or_default();
-                if *run >= MAX_PROVEN_IN_A_ROW {
-                    room.proven.remove(&self.peer);
-                    return Recovered::Refused(reason);
+
+    /// `recovered`, as the pair's run of soon-again ends lets it stand: past
+    /// [`MAX_SOON_IN_A_ROW`] with no progress between, a `Proven` or `Transient` end is refused.
+    /// Progress or membership ends the run, and so does a refusal, whose cooldown follows.
+    fn settle(&self, room: RoomId, peer: AccountId, recovered: Recovered) -> Recovered {
+        let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = tokio::time::Instant::now();
+        let room_book = book.rooms.entry(room).or_default();
+        let settled = match recovered {
+            Recovered::Proven(_) | Recovered::Transient => {
+                let fresh = !room_book.soon.contains_key(&peer);
+                if fresh {
+                    while room_book.pairs() >= MAX_PAIRS_PER_ROOM && room_book.evict_oldest() {}
                 }
-                *run += 1;
+                let run = room_book.soon.entry(peer).or_insert((0, now));
+                if run.0 >= MAX_SOON_IN_A_ROW {
+                    room_book.soon.remove(&peer);
+                    match recovered {
+                        Recovered::Proven(reason) => Recovered::Refused(reason),
+                        _ => Recovered::Refused("transient_run"),
+                    }
+                } else {
+                    *run = (run.0 + 1, now);
+                    recovered
+                }
             }
             Recovered::Member | Recovered::Progress | Recovered::Refused(_) => {
-                room.proven.remove(&self.peer);
+                room_book.soon.remove(&peer);
+                recovered
             }
-            Recovered::Transient => {}
+        };
+        if room_book.is_empty() {
+            book.rooms.remove(&room);
         }
-        recovered
+        settled
     }
 }
 impl Drop for Permit<'_> {
@@ -275,15 +297,15 @@ pub(super) async fn recover(
         }
         Err(_) => refused(room, peer, "deadline"),
     };
-    match permit.as_mut() {
-        Some(permit) => {
-            let recovered = permit.settle(recovered);
-            permit.completed = true;
-            permit.cool_down = matches!(recovered, Recovered::Refused(_));
-            recovered
-        }
-        None => recovered,
+    let recovered = app
+        .scoped_room_runtime
+        .join_catch_ups
+        .settle(room, peer, recovered);
+    if let Some(permit) = permit.as_mut() {
+        permit.completed = true;
+        permit.cool_down = matches!(recovered, Recovered::Refused(_));
     }
+    recovered
 }
 
 async fn write(
@@ -510,9 +532,12 @@ async fn pull<'a>(
     // heads.
     let state = crate::run_store_work(|| governance::state(app, room))?;
     let now_ms = super::session_runtime::current_time_ms().unwrap_or_default();
-    let standing = |author: AccountId| {
-        state.has_joined(author) || state.open_invites_to(author, now_ms).next().is_some()
-    };
+    let invited = |author: AccountId| state.open_invites_to(author, now_ms).next().is_some();
+    // Ever joined, or invited now: enough for a held historical operation to unlock heads.
+    let standing = |author: AccountId| state.has_joined(author) || invited(author);
+    // A current member, or invited now: only that keeps a slot. A removed or banned account
+    // still signs operations that verify and are new, and governance rejects them.
+    let current = |author: AccountId| state.is_member(author) || invited(author);
     // The one resolver of this catch-up, the handshake's held authority included; it never
     // reads the pending buffer.
     let scoped = app.scoped_rooms().for_catch_up(held_authority.clone());
@@ -689,7 +714,7 @@ async fn pull<'a>(
                         if !verifies(space, &op, &authority) {
                             return Ok((Some(Stop::Refuse("unverified_operation")), unknown));
                         }
-                        if standing(author) && !is_invite(&op) {
+                        if current(author) && !is_invite(&op) {
                             (kept, unlocked) = (true, true);
                         }
                         if let Some(stop) = pulled.stage(op, &input, &held)? {

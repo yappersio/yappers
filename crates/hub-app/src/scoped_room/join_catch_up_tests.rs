@@ -1209,6 +1209,118 @@ async fn a_strangers_self_signed_operations_keep_no_slot() {
     runtime.shutdown().await.unwrap();
 }
 
+/// SF-2: a banned account still signs Space governance that verifies and is new to this device,
+/// but it is no current member: a stranger relaying it keeps no slot past the first-operation
+/// window and never gets a likely member's answer.
+#[tokio::test(start_paused = true)]
+async fn a_banned_accounts_operations_keep_no_slot() {
+    use hub_core::room_permissions::RoomPermissions;
+    let owner = TestAccount::create("sf2-owner").await;
+    let banned = TestAccount::create("sf2-banned").await;
+    let stranger = TestAccount::create("sf2-stranger").await;
+    let network = MemoryNetwork::new();
+    let (room, _) = joined_then_offline(&owner, &banned, &network).await;
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            &owner.device,
+            room,
+            "Stewards",
+            RoomPermissions::MANAGE_ROLES,
+            Default::default(),
+            test_now_ms(),
+        )
+        .unwrap();
+    rooms
+        .assign_role(
+            &owner.device,
+            room,
+            role,
+            banned.account_id(),
+            test_now_ms(),
+        )
+        .unwrap();
+    // The banned account learns its role, then signs two roles of its own the owner never sees.
+    banned
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room,
+            authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
+                .unwrap(),
+            Vec::new(),
+        )
+        .unwrap();
+    for name in ["First", "Second"] {
+        banned
+            .app
+            .scoped_rooms()
+            .define_role(
+                &banned.device,
+                room,
+                name,
+                RoomPermissions::NONE,
+                Default::default(),
+                test_now_ms(),
+            )
+            .unwrap();
+    }
+    rooms
+        .ban_member(
+            &owner.device,
+            room,
+            banned.account_id(),
+            None,
+            test_now_ms(),
+        )
+        .unwrap();
+    let held = space_ops(&owner, room);
+    let newest =
+        authoring::fetch_scope_operations(banned.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .into_iter()
+            .filter(|op| {
+                op.unsigned.id_body.author_account_id == banned.account_id()
+                    && !held.contains(&op.unsigned.operation_id)
+            })
+            .max_by_key(|op| op.unsigned.id_body.author_seq)
+            .unwrap();
+    let runtime = spawn_runtime(&owner, &network);
+    let (_link, mut send, mut recv) = stranger_stream(&stranger, &owner, &network, room).await;
+    write(&mut send, voice(room)).await.unwrap();
+    write(&mut send, heads(room, vec![newest.unsigned.operation_id]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_past_heads(room, &mut recv).await,
+        RoomScopedFrameKind::WantOps { .. }
+    ));
+    // Its parent, the banned account's other role, never comes.
+    write(&mut send, push(vec![newest])).await.unwrap();
+    let end = loop {
+        match read_past_heads(room, &mut recv).await {
+            RoomScopedFrameKind::WantOps { .. } => {}
+            other => break other,
+        }
+    };
+    assert!(matches!(
+        end,
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::BUSY,
+            retry_after_ms: Some(5_000)
+        }
+    ));
+    assert_eq!(
+        ended_with(&owner, stranger.account_id()),
+        vec![(Recovered::Refused("no_verified_operation"), 5_000)]
+    );
+    send.shutdown().await.unwrap();
+    settle().await;
+    assert_eq!(space_ops(&owner, room), held);
+    assert!(cooling_down(&owner, room, stranger.account_id()));
+    runtime.shutdown().await.unwrap();
+}
+
 /// G3-04: an invite-only stranger learns nothing of this device's frontier or holdings from
 /// heads alone. A head this device holds is asked for as an unknown one is, in a known Space as
 /// in an unknown room; a replayed invite -- every ticket carries one -- unlocks nothing; a held
@@ -1444,7 +1556,7 @@ async fn invite_only_strangers_reach_only_the_catch_up() {
 
 /// A slot-holding peer that delivers one genuine new operation and then nothing more is cut
 /// off at the catch-up deadline. Its proof makes it a likely member: BUSY 500, no cooldown,
-/// until it ended so [`MAX_PROVEN_IN_A_ROW`] times with no progress.
+/// until it ended so [`MAX_SOON_IN_A_ROW`] times with no progress.
 #[tokio::test(start_paused = true)]
 async fn a_slow_drip_peer_is_proven_three_times_then_cooled_down() {
     let owner = TestAccount::create("17f-drip-owner").await;
@@ -1479,8 +1591,8 @@ async fn a_slow_drip_peer_is_proven_three_times_then_cooled_down() {
     let runtime = spawn_runtime(&member, &network);
     // Three such ends in a row are a likely member's, BUSY 500 without a cooldown; the fourth
     // without progress is refused, BUSY 5000 with the cooldown.
-    for attempt in 0..=MAX_PROVEN_IN_A_ROW {
-        let refused = attempt == MAX_PROVEN_IN_A_ROW;
+    for attempt in 0..=MAX_SOON_IN_A_ROW {
+        let refused = attempt == MAX_SOON_IN_A_ROW;
         let (_link, mut send, mut recv) = stranger_stream(&stranger, &member, &network, room).await;
         write(&mut send, voice(room)).await.unwrap();
         write(&mut send, heads(room, vec![newest.unsigned.operation_id]))
@@ -1863,6 +1975,54 @@ async fn a_held_handshake_authority_does_not_change_normal_resolution() {
     assert!(
         Arc::ptr_eq(&resolved, &known),
         "explicit peer authority must never replace existing local knowledge"
+    );
+}
+
+/// SF-1: a lasting local fault answers a pair BUSY 500 only for a few attempts in a row, then
+/// BUSY 5000 with the cooldown; progress or membership starts the run afresh, and the run
+/// expires with the cooldown's span.
+#[tokio::test(start_paused = true)]
+async fn soon_again_ends_are_refused_past_a_few_in_a_row() {
+    let book = CatchUps::default();
+    let room = RoomId::from_bytes([1; 32]);
+    let peer = AccountId::from_bytes([2; 32]);
+    for _ in 0..MAX_SOON_IN_A_ROW {
+        assert_eq!(
+            book.settle(room, peer, Recovered::Transient),
+            Recovered::Transient
+        );
+    }
+    assert_eq!(
+        book.settle(room, peer, Recovered::Transient),
+        Recovered::Refused("transient_run")
+    );
+    // The refusal ended the run.
+    assert_eq!(
+        book.settle(room, peer, Recovered::Transient),
+        Recovered::Transient
+    );
+    assert_eq!(
+        book.settle(room, peer, Recovered::Proven("deadline")),
+        Recovered::Proven("deadline")
+    );
+    assert_eq!(
+        book.settle(room, peer, Recovered::Progress),
+        Recovered::Progress
+    );
+    assert!(
+        book.0.lock().unwrap().rooms.is_empty(),
+        "nothing is kept for a fresh run"
+    );
+    for _ in 0..MAX_SOON_IN_A_ROW {
+        book.settle(room, peer, Recovered::Transient);
+    }
+    // A run older than the cooldown's span is gone at the next attempt.
+    tokio::time::advance(COOLDOWN).await;
+    drop(book.begin(RoomId::from_bytes([3; 32]), peer).unwrap());
+    assert!(!book.0.lock().unwrap().rooms.contains_key(&room));
+    assert_eq!(
+        book.settle(room, peer, Recovered::Transient),
+        Recovered::Transient
     );
 }
 
