@@ -549,12 +549,14 @@ async fn finish_removal_notice(
 /// The notice already wrote its terminal frame. Never send its error through the
 /// join-link caller's generic refusal writer a second time.
 fn link_removal_outcome(outcome: Result<(), ScopedJoinError>) -> LinkIssuerOutcome {
+    let mut retry_after_ms = None;
     if let Err(error) = outcome {
         tracing::debug!(?error, "scoped join removal notice ended");
+        if close_code_for(&error) == Some(RoomScopedCloseCode::BUSY) {
+            retry_after_ms = Some(JOIN_NOT_READY_RETRY_AFTER_MS);
+        }
     }
-    LinkIssuerOutcome::Ended {
-        retry_after_ms: None,
-    }
+    LinkIssuerOutcome::Ended { retry_after_ms }
 }
 
 /// How [`serve_notice`] ended.
@@ -879,16 +881,9 @@ async fn run_issuer_join(
             return Err(ScopedJoinError::Unauthorized);
         }
         _ if super::join_catch_up::member_opening(&request_frame) => {
-            let retry_after_ms = recover_member_opening(
-                app,
-                send,
-                recv,
-                room_id,
-                peer_account_id,
-                request_frame,
-                now_ms,
-            )
-            .await?;
+            let retry_after_ms =
+                recover_member_opening(app, send, recv, room_id, peer_account_id, request_frame)
+                    .await?;
             return Ok(LinkIssuerOutcome::Ended {
                 retry_after_ms: Some(retry_after_ms),
             });
@@ -1375,16 +1370,9 @@ async fn run_link_issuer_join(
             ));
         }
         _ if super::join_catch_up::member_opening(&first_frame) => {
-            let retry_after_ms = recover_member_opening(
-                app,
-                send,
-                recv,
-                room_id,
-                peer_account_id,
-                first_frame,
-                now_ms,
-            )
-            .await?;
+            let retry_after_ms =
+                recover_member_opening(app, send, recv, room_id, peer_account_id, first_frame)
+                    .await?;
             return Ok(LinkIssuerOutcome::Ended {
                 retry_after_ms: Some(retry_after_ms),
             });
@@ -1586,14 +1574,13 @@ async fn recover_member_opening(
     room: RoomId,
     peer: AccountId,
     opening: RoomScopedFrame,
-    now_ms: u64,
 ) -> Result<u32, ScopedJoinError> {
-    let member = super::join_catch_up::recover(app, room, peer, send, recv, opening, now_ms).await;
-    let retry_after_ms = if member {
-        JOIN_NOT_READY_RETRY_AFTER_MS
-    } else {
-        JOIN_WORK_BUSY_RETRY_AFTER_MS
-    };
+    use super::join_catch_up::Recovered;
+    let retry_after_ms =
+        match super::join_catch_up::recover(app, room, peer, send, recv, opening).await {
+            Recovered::Member | Recovered::Transient => JOIN_NOT_READY_RETRY_AFTER_MS,
+            Recovered::Refused => JOIN_WORK_BUSY_RETRY_AFTER_MS,
+        };
     write_close_retry(send, RoomScopedCloseCode::BUSY, retry_after_ms).await?;
     linger(recv).await;
     Ok(retry_after_ms)
@@ -2099,7 +2086,7 @@ async fn write_close(
 }
 
 /// Local readiness and storage I/O failures, never an authorization verdict or corrupt data.
-fn transient_join_error(error: &ScopedJoinError) -> bool {
+pub(super) fn transient_join_error(error: &ScopedJoinError) -> bool {
     use hub_store::{
         GovernanceStoreError, ManifestStoreError, PeerGovernanceStoreError,
         RoomScopedAdmissionError, RoomScopedDurableStoreError, RoomScopedJoinRequestError,
@@ -2351,7 +2338,9 @@ mod refusal_tests {
                     );
                 }
             );
-            assert!(matches!(outcome, LinkIssuerOutcome::Ended { .. }));
+            assert!(
+                matches!(outcome, LinkIssuerOutcome::Ended { retry_after_ms } if retry_after_ms == retry)
+            );
         }
     }
 
