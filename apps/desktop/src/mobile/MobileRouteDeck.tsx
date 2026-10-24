@@ -2,6 +2,7 @@ import { Activity, Profiler, useContext, useLayoutEffect, useRef, useState, type
 import { UNSAFE_LocationContext, useLocation, useOutlet } from "react-router";
 import { RegionHostsContext, ScenePlacementContext, type RegionHosts } from "../app/shell/RegionSlots";
 import { activeMobileMotion } from "../shared/theme/mobileKit";
+import { contentLayers } from "../shared/ui/motion/contentLayers";
 import { mobileTabPaths } from "./useMobileLayer";
 
 type Entry = { key: string; outlet: ReactNode; location: React.ContextType<typeof UNSAFE_LocationContext>; hosts: RegionHosts };
@@ -34,12 +35,13 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
   const previous = useRef<string | null>(null);
   const scrolls = useRef(new Map<string, number>());
   const pop = useRef(false);
-  const animation = useRef<Animation | null>(null);
-  useLayoutEffect(() => { scrolls.current.clear(); previous.current = null; animation.current?.cancel(); }, [accountId]);
+  const animations = useRef<Animation[]>([]);
+  const cancel = () => { for (const animation of animations.current.splice(0)) animation.cancel(); };
+  useLayoutEffect(() => { scrolls.current.clear(); previous.current = null; cancel(); }, [accountId]);
   useLayoutEffect(() => {
     const markPop = () => { pop.current = true; };
     window.addEventListener("hub:mobile-pop", markPop);
-    return () => { window.removeEventListener("hub:mobile-pop", markPop); animation.current?.cancel(); };
+    return () => { window.removeEventListener("hub:mobile-pop", markPop); cancel(); };
   }, []);
   useLayoutEffect(() => {
     if (!parent) return;
@@ -48,16 +50,19 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
     // recorded, so the next one enters with its motion. This is the only route entrance.
     const stage = placement?.stage.current;
     if (previous.current !== path) {
-      animation.current?.cancel();
+      cancel();
       if (stage) {
         stage.scrollTop = scrolls.current.get(scrollKey) ?? 0;
         const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
         if (previous.current && !reduced) {
-          // The applied look's mobile motion: a tab settles in place, a page pushes or pops.
+          // The applied look's mobile motion: a tab settles in place, a page pushes or pops. A tab's
+          // settle plays on its content only: its cards and paper are there at once, as at rest, so
+          // a fade never shows the look's backdrop through them (contentLayers.ts).
           const motion = activeMobileMotion();
           const tab = mobileTabPaths.has(path);
-          animation.current = stage.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push,
-            { duration: tab ? motion.durations.tab : motion.durations.route, easing: motion.easing });
+          const timing = { duration: tab ? motion.durations.tab : motion.durations.route, easing: motion.easing };
+          const targets = tab ? contentLayers(stage).map((layer) => layer.node) : [stage];
+          animations.current = targets.map((target) => target.animate(tab ? motion.tab : pop.current ? motion.pop : motion.push, timing));
         }
       }
       previous.current = path; pop.current = false;

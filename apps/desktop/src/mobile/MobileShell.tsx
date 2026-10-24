@@ -9,7 +9,7 @@ import { useLocation, useNavigate } from "react-router";
 import type { AppSnapshot, ProfileSnapshot } from "../bridge/backend";
 import type { ScopedSpaceSummary } from "../bridge/scopedSpacesBridge";
 import { buildMessagesClassicRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
-import { ContextColumnContext, DEFAULT_OPT_INS, RegionHostsContext, ScenePlacementContext, ShellDrawerContext, ShellMetricsContext, useContextColumnSuspended, useSlotLabel, type RegionHosts } from "../app/shell/RegionSlots";
+import { ContextColumnContext, DEFAULT_OPT_INS, RegionHostsContext, ScenePlacementContext, ShellDrawerContext, ShellMetricsContext, useContextColumnSuspended, useSlotLabel, useSlotUserText, type RegionHosts } from "../app/shell/RegionSlots";
 import { mountHost } from "../app/shell/NavColumn";
 import { NavFooter } from "../app/shell/NavFooter";
 import { useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
@@ -35,6 +35,7 @@ import { MobileTabContext, type MobileTab } from "./MobileTabHeader";
 import { homePlace, placeOfSpace, spaceIdOfPath } from "../app/shell/spaceTravel";
 import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
 import { UnusedDevicesStrip } from "../app/shell/UnusedDevicesStrip";
+import { withUserText } from "../shared/ui/primitive/withUserText";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
@@ -67,6 +68,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   } }), []);
   const suspended = useContextColumnSuspended();
   const contextLabel = useSlotLabel("context");
+  const contextName = useSlotUserText("context");
   const navLabel = useSlotLabel("nav");
   const [featureTitle, setFeatureTitle] = useState<{ text: string; lang?: string } | null>(null);
   const [primaryVisible, setPrimaryVisible] = useState(false);
@@ -100,6 +102,10 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const kit = useMobileKit();
   const Backdrop = useMobileSlot("MobileBackdrop");
   const backdrop = Backdrop !== null && (kit.backdrop === "stage" || homeOpen || spacesList);
+  // Once shown, the backdrop stays mounted and fades in and out with its pages, so coming back to
+  // Home or the Spaces list never paints the picture again from cold (a late fade of the light).
+  const [backdropKept, setBackdropKept] = useState(backdrop);
+  if (backdrop && !backdropKept) setBackdropKept(true);
   const stageSpace = spaceIdOfPath(path);
   // Pushed pages: Back on the left, no bottom navigation. Home (the logo) and Activity (a Settings row) are pages.
   const page = (path.startsWith("/settings") && !settingsRoot) || path.startsWith("/devices") || (path.startsWith("/people") && !peopleRoot)
@@ -234,7 +240,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
           {/* #34: above every page, the chat list included (the stage notice host follows the route deck). */}
           <UnusedDevicesStrip accountId={accountId} inline />
           <main className="hub-scope-shell hub-part-stage mobile-stage" data-scope="shell" data-part="stage" data-region="stage">
-            {backdrop && Backdrop !== null && <div className="mobile-backdrop" aria-hidden="true"><Backdrop place={stageSpace ? placeOfSpace(stageSpace) : homePlace()} /></div>}
+            {backdropKept && Backdrop !== null && <div className="mobile-backdrop" data-shown={backdrop ? "" : undefined} aria-hidden="true"><Backdrop place={stageSpace ? placeOfSpace(stageSpace) : homePlace()} /></div>}
             {/* The reading paper over the backdrop stays still while a page enters, so the picture never shows through. */}
             {backdrop && <div className="mobile-stage-paper" aria-hidden="true" />}
             <div ref={list} className="mobile-main-list" hidden={!messagesList} inert={!messagesList || undefined}
@@ -266,7 +272,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         </div>
         <div ref={drawer.rightRef} className="mobile-drawer mobile-drawer-right" data-side="right" inert={drawer.side !== "right" || undefined}
           role="dialog" aria-modal={drawer.side === "right" || undefined} aria-label={contextLabel ?? copy.members}>
-          <div className="mobile-drawer-heading"><span className="mobile-drawer-title">{contextLabel ?? copy.members}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
+          <div className="mobile-drawer-heading"><span className="mobile-drawer-title">{contextLabel === null ? copy.members : withUserText(contextLabel, contextName)}</span><HubIconButton label={copy.close} icon={<CloseIcon size={22} />} onClick={() => drawer.setSide(null)} /></div>
           <div ref={mountHost(hosts.mobileActions ?? null)} className="mobile-context-tools" />
           <div ref={mountHost(hosts.context)} className="mobile-context-body hub-scope-shell hub-part-context-content" />
         </div>

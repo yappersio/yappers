@@ -45,6 +45,11 @@
   .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
   /* A look's still backdrop (its mobile kit) behind Home and the Spaces list. */
   .mobile-backdrop { position: absolute; inset: 0; z-index: var(--hub-layer-local-base); overflow: hidden; pointer-events: none; contain: strict; }
+  /* Kept once shown: it fades with the pages that show it (Home, the Spaces list), never cold. */
+  .mobile-backdrop { transition: opacity var(--hub-motion-control) var(--hub-ease-standard), visibility 0s linear var(--hub-motion-control); }
+  .mobile-backdrop[data-shown] { transition: opacity var(--hub-motion-control) var(--hub-ease-standard), visibility 0s; }
+  .mobile-backdrop:not([data-shown]) { opacity: 0; visibility: hidden; }
+  :root[data-hub-motion="reduced"] .mobile-backdrop { transition: none; }
   /* A look's reading paper over its backdrop: a still layer, so a page's entrance (which fades the
      stage content) shows the paper, never the bare picture. */
   .mobile-stage-paper { position: absolute; inset: 0; z-index: var(--hub-layer-local-base); pointer-events: none; }

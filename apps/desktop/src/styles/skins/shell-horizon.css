@@ -342,12 +342,6 @@
     opacity: 0;
   }
 
-  /* During a crossfade the incoming slot shows its world and frost only, so the glass never doubles. */
-  .hub-scope-world.hub-part-slot[data-crossfade]
-    .hub-scope-horizon-world.hub-part-pane {
-    visibility: hidden;
-  }
-
   .hub-scope-horizon-world:is(.hub-part-window, .hub-part-roll) {
     position: absolute;
     inset: 0;
