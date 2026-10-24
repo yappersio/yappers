@@ -36,6 +36,16 @@ describe("place references", () => {
     expect(onboardingPlace("night-dark")).toEqual({ kind: "catalog", id: "night-copenhagen" });
     expect(onboardingPlace("lens-light")).toEqual({ kind: "catalog", id: "sky-copenhagen" });
   });
+  it("gives Open Sky's Spaces, onboarding and lock its abstract default in each scheme, never a city", () => {
+    for (const spaceId of ["268cd13e278cd2d1248cce18258ccfab2a8cd78a2b8cd91d288cd464298cd5f7", "space-1", "s"]) {
+      expect(defaultSpacePlace(spaceId, "sky-light")).toEqual({ kind: "catalog", id: "sky-abstract-01" });
+      expect(defaultSpacePlace(spaceId, "sky-dark")).toEqual({ kind: "catalog", id: "sky-abstract-03" });
+    }
+    expect(onboardingPlace("sky-light")).toEqual({ kind: "catalog", id: "sky-abstract-01" });
+    expect(onboardingPlace("sky-dark")).toEqual({ kind: "catalog", id: "sky-abstract-03" });
+    const chosen = { kind: "catalog", id: "sky-istanbul" } as const;
+    expect(placeForLook(chosen, "s", "sky-light")).toBe(chosen);
+  });
   it("drops a removed generated scene, a retired id and anything malformed, so the default shows", () => {
     expect(parsePlaceRef({ kind: "artwork", id: "istanbul" })).toBeNull();
     expect(parsePlaceRef({ kind: "catalog", id: "unknown" })).toBeNull();

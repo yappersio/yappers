@@ -24,14 +24,22 @@ export function lookDefaultPlace(look: LookId): PlaceRef {
   return { kind: "catalog", id: LOOK_DEFAULT_IMAGE[look] };
 }
 
-/** Onboarding and the lock screen: Copenhagen in the look's own set (Open Sky's for a set without cities). */
+/**
+ * Onboarding and the lock screen: Open Sky's own abstract default (owner, 2026-10-24); another
+ * look, Copenhagen in its own set (Open Sky's for a set without cities).
+ */
 export function onboardingPlace(look: LookId): PlaceRef {
+  if (lookSet(look) === "sky") return lookDefaultPlace(look);
   const id = `${lookSet(look)}-copenhagen`;
   return { kind: "catalog", id: isCatalogImageId(id) ? id : "sky-copenhagen" };
 }
 
-/** A stable image from the current look's own set. */
+/**
+ * A Space without a chosen place: Open Sky's own abstract default (owner, 2026-10-24); another
+ * look, a stable image from its own set.
+ */
 export function defaultSpacePlace(spaceId: string, look: LookId = "sky-light"): PlaceRef {
+  if (lookSet(look) === "sky") return lookDefaultPlace(look);
   return { kind: "catalog", id: seededCatalogImage(spaceId, look) };
 }
 
