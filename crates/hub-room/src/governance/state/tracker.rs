@@ -78,6 +78,10 @@ enum Part {
     Category(RoomCategoryId),
     Channel(RoomChannelId),
     Account(AccountId),
+    /// Every word-filter record's place among its part's (R5-D-02): last,
+    /// once the records it ranks are in, and only when one of them came,
+    /// went or changed, or a record its ranking read did.
+    WordFilter,
 }
 
 /// What a part read: the evaluator's records and buckets, or what the
@@ -167,7 +171,7 @@ pub(crate) struct StateTracker {
 #[derive(Default)]
 struct Book {
     #[cfg(test)]
-    permission_work: [usize; 4],
+    permission_work: [usize; 5],
     /// The parts to compute again.
     dirty: BTreeSet<Part>,
     /// Each thing a part read, to the parts that read it.
@@ -253,7 +257,7 @@ impl StateTracker {
     }
 
     #[cfg(test)]
-    pub(crate) fn permission_work(&self) -> [usize; 4] {
+    pub(crate) fn permission_work(&self) -> [usize; 5] {
         self.book.permission_work
     }
 
@@ -349,7 +353,7 @@ impl Book {
     fn apply(&mut self, state: &mut GovernanceState, graph: &Graph, cuts: &Cuts, now_ms: u64) {
         #[cfg(test)]
         {
-            self.permission_work = [0; 4];
+            self.permission_work = [0; 5];
         }
         self.space(state, &Ctx::new(graph, cuts, now_ms));
         while let Some(part) = self.dirty.pop_first() {
@@ -360,6 +364,7 @@ impl Book {
                     Part::Everyone => 1,
                     Part::Channel(_) | Part::Category(_) => 2,
                     Part::Account(_) => 3,
+                    Part::WordFilter => 4,
                 };
                 self.permission_work[slot] += 1;
             }
@@ -371,19 +376,16 @@ impl Book {
                 Part::Category(category_id) => self.category(state, &ctx, category_id),
                 Part::Channel(channel_id) => self.channel(state, &ctx, channel_id),
                 Part::Account(account_id) => self.account(state, &ctx, account_id, &mut deps),
+                Part::WordFilter => {
+                    if resolve_word_filter(&ctx, &mut self.word_filter) {
+                        self.word_filter_changed = true;
+                    }
+                }
             }
             deps.extend(ctx.into_reads().into_iter().map(Dep::Graph));
             deps.sort_unstable();
             deps.dedup();
             self.replace_reads(part, deps);
-        }
-        // A record's place among its part's moves with its successors and
-        // with the authority it names, so it is judged again each time, as
-        // the current one is.
-        if !self.word_filter.is_empty()
-            && resolve_word_filter(&Ctx::new(graph, cuts, now_ms), &mut self.word_filter)
-        {
-            self.word_filter_changed = true;
         }
         if self.word_filter_changed {
             self.word_filter_changed = false;
@@ -746,6 +748,7 @@ impl Book {
                 let key = (version.created_at_ms, id);
                 keep(&mut self.word_filter, key, version.clone(), add);
                 self.word_filter_changed = true;
+                self.dirty.insert(Part::WordFilter);
             }
             Contribution::Moderation(record) => {
                 keep(&mut self.moderation, id, record.clone(), add);

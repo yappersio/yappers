@@ -230,6 +230,60 @@ fn pair(topic: RoomScopeId, target: RoomOperationId) -> Vec<u8> {
     prefix
 }
 
+/// R5-A-01: each chip of a target once more, keyed in the order a read
+/// chooses the shown ones -- the most counted, then the earliest reacted,
+/// then the emoji's bytes -- so a read takes the first
+/// [`super::MAX_SCOPED_REACTION_CHIPS`] and no more. The key is the target's
+/// pair, a hash of all `0xff` (past every chip's), then `!count`, `first`
+/// and the emoji; the value is the chip. Kept beside the chip in the same
+/// table by [`write_chip`].
+fn chip_rank_key(topic: RoomScopeId, target: RoomOperationId, chip: &Chip) -> Vec<u8> {
+    let mut key = pair(topic, target);
+    key.extend_from_slice(&[u8::MAX; EMOJI_HASH_BYTES]);
+    key.extend_from_slice(&(!chip.count).to_be_bytes());
+    key.extend_from_slice(&chip.first.0.to_be_bytes());
+    key.extend_from_slice(&chip.first.1);
+    key.extend_from_slice(chip.emoji.as_bytes());
+    key
+}
+
+/// The range of `target`'s rank rows ([`chip_rank_key`]): a counted chip's
+/// `!count` is never all `0xff`.
+fn chip_rank_range(topic: RoomScopeId, target: RoomOperationId) -> (Vec<u8>, Vec<u8>) {
+    let mut start = pair(topic, target);
+    start.extend_from_slice(&[u8::MAX; EMOJI_HASH_BYTES]);
+    let mut end = start.clone();
+    end.extend_from_slice(&[u8::MAX; 4]);
+    (start, end)
+}
+
+/// Replaces the chip `key` of `target`, `held` before, with `chip`, or
+/// drops it, keeping its rank row ([`chip_rank_key`]) alongside.
+fn write_chip(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    key: &[u8],
+    held: Option<&Chip>,
+    chip: Option<&Chip>,
+) {
+    if let Some(held) = held {
+        rows.delete(Table::ReactionChips, &chip_rank_key(topic, target, held));
+    }
+    match chip {
+        Some(chip) => {
+            let value = chip.encode();
+            rows.put(
+                Table::ReactionChips,
+                &chip_rank_key(topic, target, chip),
+                value.clone(),
+            );
+            rows.put(Table::ReactionChips, key, value);
+        }
+        None => rows.delete(Table::ReactionChips, key),
+    }
+}
+
 fn id_at(bytes: &[u8], at: usize) -> Result<[u8; 32], ScopedRoomError> {
     bytes
         .get(at..at + 32)
@@ -584,7 +638,7 @@ pub(super) fn count(
             continue;
         };
         if chip.count <= 1 {
-            rows.delete(Table::ReactionChips, &key);
+            write_chip(rows, topic, target, &key, Some(&chip), None);
             continue;
         }
         let earliest = if chip.first == first(*at) {
@@ -592,16 +646,12 @@ pub(super) fn count(
         } else {
             chip.first
         };
-        rows.put(
-            Table::ReactionChips,
-            &key,
-            Chip {
-                count: chip.count - 1,
-                first: earliest,
-                emoji: chip.emoji,
-            }
-            .encode(),
-        );
+        let next = Chip {
+            count: chip.count - 1,
+            first: earliest,
+            emoji: chip.emoji.clone(),
+        };
+        write_chip(rows, topic, target, &key, Some(&chip), Some(&next));
     }
     let mut mask = 0_u32;
     for (index, (emoji, at)) in set.iter().enumerate() {
@@ -617,11 +667,11 @@ pub(super) fn count(
             mask |= 1 << index;
             continue;
         }
-        let chip = match held {
+        let chip = match &held {
             Some(chip) => Chip {
                 count: chip.count.saturating_add(1),
                 first: chip.first.min(first(*at)),
-                emoji: chip.emoji,
+                emoji: chip.emoji.clone(),
             },
             None => Chip {
                 count: 1,
@@ -629,7 +679,7 @@ pub(super) fn count(
                 emoji: emoji.clone(),
             },
         };
-        rows.put(Table::ReactionChips, &key, chip.encode());
+        write_chip(rows, topic, target, &key, held.as_ref(), Some(&chip));
         mask |= 1 << index;
     }
     Ok(mask)
@@ -669,9 +719,13 @@ pub(super) fn forget_target(
     target: RoomOperationId,
     deleted: bool,
 ) -> Result<(), ScopedRoomError> {
-    let (start, end) = prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES);
-    for (key, _) in rows.range(Table::ReactionChips, &start, &end, usize::MAX)? {
-        rows.delete(Table::ReactionChips, &key);
+    for (start, end) in [
+        prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES),
+        chip_rank_range(topic, target),
+    ] {
+        for (key, _) in rows.range(Table::ReactionChips, &start, &end, usize::MAX)? {
+            rows.delete(Table::ReactionChips, &key);
+        }
     }
     let (start, end) = prefix_range(&pair(topic, target), REACTION_STATES_KEY_BYTES);
     for (key, value) in rows.range(Table::ReactionStates, &start, &end, usize::MAX)? {
@@ -747,26 +801,22 @@ pub(super) fn chips(
     account_id: AccountId,
     limit: usize,
 ) -> Result<Vec<ScopedReactionSummary>, ScopedRoomError> {
-    let (start, end) = prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES);
+    // Which chips show is a function of the counted states alone, never of
+    // the order they came in: the rank rows hold them most counted first,
+    // then earliest reacted, then by the emoji's bytes ([`chip_rank_key`]),
+    // so the first `limit` are read and no more. Those shown keep the order
+    // each was first reacted with.
+    let (start, end) = chip_rank_range(topic, target);
     let mut chips = store
-        .room_scoped_index_range(Table::ReactionChips, &start, &end, usize::MAX)?
+        .room_scoped_index_range(Table::ReactionChips, &start, &end, limit.saturating_add(1))?
         .into_iter()
+        .filter(|(key, _)| key.len() > REACTION_CHIPS_KEY_BYTES)
+        .take(limit)
         .map(|(_, value)| Chip::decode(&value))
         .collect::<Result<Vec<_>, _>>()?;
     if chips.is_empty() {
         return Ok(Vec::new());
     }
-    // Which chips show is a function of the counted states alone, never of
-    // the order they came in: the most counted first, then the earliest
-    // reacted, then the emoji's bytes. Those shown keep the order each was
-    // first reacted with.
-    chips.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then(a.first.cmp(&b.first))
-            .then(a.emoji.as_bytes().cmp(b.emoji.as_bytes()))
-    });
-    chips.truncate(limit);
     chips.sort_by(|a, b| {
         a.first
             .cmp(&b.first)

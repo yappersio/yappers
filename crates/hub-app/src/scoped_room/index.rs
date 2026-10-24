@@ -3539,13 +3539,17 @@ impl<'a> IndexBatch<'a> {
         let create = self
             .content(target)?
             .filter(|create| create.kind == ContentKind::Create);
-        let (joined, effect) = match create {
+        let (joined, effect, shown) = match create {
             Some(create) => {
                 let joined = self.join(operation_id, row, target, &create)?;
                 let message = self.message(target, &create)?;
-                (joined, self.touch_effect(row, joined, &message))
+                (
+                    joined,
+                    self.touch_effect(row, joined, &message),
+                    derives(create.standing, message.tombstones),
+                )
             }
-            None => (Join::Unknown, false),
+            None => (Join::Unknown, false, false),
         };
         let key = touches_key(target, row.kind.code(), row.created_at_ms, operation_id);
         // An edit or tombstone stored again moves its message row only by what its own effect
@@ -3564,7 +3568,9 @@ impl<'a> IndexBatch<'a> {
             &key,
             TouchRow { joined, effect }.encode(row),
         );
-        if row.kind == ContentKind::Edit {
+        // R5-D-01: an edit's time row stands while its message shows
+        // ([`IndexBatch::derive_message`] keeps it so after).
+        if row.kind == ContentKind::Edit && shown {
             self.rows.put(
                 Table::IndexMeta,
                 &edit_time_key(
@@ -5676,6 +5682,13 @@ impl<'a> IndexBatch<'a> {
         if now == before {
             return Ok(());
         }
+        edit_times(
+            &mut self.rows,
+            self.room_id,
+            create.chain.lane.channel_id,
+            target,
+            now,
+        )?;
         if self.permission_reconciling {
             return self.defer_derived(derived::PermissionDerivedTask::new(target, None));
         }
@@ -6775,6 +6788,34 @@ fn edit_time_key(
     key.extend(created_at_ms.to_be_bytes());
     key.extend(operation_id.as_bytes());
     key
+}
+
+/// R5-D-01: puts, when `shown`, or deletes the time rows ([`edit_time_key`])
+/// of every edit of `target`, a create of `channel_id`, this device stores:
+/// they stand while the message shows, so a deleted, lost or purged
+/// message's edits never take the review queue's reads.
+pub(super) fn edit_times(
+    rows: &mut Rows<'_>,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    target: RoomOperationId,
+    shown: bool,
+) -> Result<(), ScopedRoomError> {
+    let kind = ContentKind::Edit.code();
+    let (start, end) = (
+        touches_key(target, kind, 0, RoomOperationId::from_bytes(ZERO_ID)),
+        touches_key(target, kind, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+    );
+    for (key, _) in rows.range(Table::Touches, &start, &end, usize::MAX)? {
+        let (_, created_at_ms, edit) = touch_of(&key)?;
+        let row = edit_time_key(room_id, channel_id, created_at_ms, edit);
+        if shown {
+            rows.put(Table::IndexMeta, &row, target.as_bytes().to_vec());
+        } else {
+            rows.delete(Table::IndexMeta, &row);
+        }
+    }
+    Ok(())
 }
 
 /// R5-D-01: the creates whose edits in `channel_id` this device stores signed
