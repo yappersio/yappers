@@ -114,7 +114,7 @@ use hub_crypto::{
     open_permanent_ticket, open_short_ticket, seal_permanent_ticket, seal_short_ticket,
     short_ticket_chunk_count,
 };
-use hub_net::short_code_registry::{ShortCodeRegistry, ShortCodeRegistryError};
+use hub_net::short_code_registry::{ShortCodeRegistry, ShortCodeRegistryError, publish_all};
 use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -1199,7 +1199,7 @@ async fn fetch_chunks(
 }
 
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most
-/// [`SHORT_CODE_MAX_CHUNKS`], so a slow relay's wait is not paid once per chunk
+/// [`SHORT_CODE_MAX_CHUNKS`], so a silent relay's timeout is not paid once per chunk
 /// (R3-A-01). The first failure ends the publish, as before.
 async fn publish_chunks(
     registry: &dyn ShortCodeRegistry,
@@ -1213,38 +1213,19 @@ async fn publish_chunks(
         .map(|index| u8::try_from(index).map(&seed_of))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| ShortCodeUseError::TooLarge)?;
-    let mut publishes: Vec<_> = seeds
+    let records: Vec<(&[u8; 32], &[u8])> = seeds
         .iter()
         .zip(chunks)
-        .map(|(seed, chunk)| Some(registry.publish(seed, chunk)))
+        .map(|(seed, chunk)| (&**seed, chunk.as_slice()))
         .collect();
-    std::future::poll_fn(|cx| {
-        let mut pending = false;
-        for slot in &mut publishes {
-            let Some(publish) = slot else {
-                continue;
-            };
-            match publish.as_mut().poll(cx) {
-                std::task::Poll::Ready(Ok(published)) => {
-                    *slot = None;
-                    if !published.failed_relays.is_empty() {
-                        tracing::warn!(
-                            relays = ?published.failed_relays,
-                            "short codes: a relay did not take a record"
-                        );
-                    }
-                }
-                std::task::Poll::Ready(Err(error)) => return std::task::Poll::Ready(Err(error)),
-                std::task::Poll::Pending => pending = true,
-            }
+    for published in publish_all(registry, &records).await? {
+        if !published.failed_relays.is_empty() {
+            tracing::warn!(
+                relays = ?published.failed_relays,
+                "short codes: a relay did not take a record"
+            );
         }
-        if pending {
-            std::task::Poll::Pending
-        } else {
-            std::task::Poll::Ready(Ok(()))
-        }
-    })
-    .await?;
+    }
     Ok(())
 }
 

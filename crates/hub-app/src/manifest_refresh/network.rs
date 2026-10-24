@@ -708,16 +708,29 @@ impl Drop for ManifestRefreshAccountGuard {
     }
 }
 
-async fn acquire_manifest_refresh_blocking_permit()
--> Result<tokio::sync::OwnedSemaphorePermit, ManifestRefreshNetworkError> {
+fn manifest_refresh_blocking_jobs() -> Arc<tokio::sync::Semaphore> {
     Arc::clone(MANIFEST_REFRESH_BLOCKING_JOBS.get_or_init(|| {
         Arc::new(tokio::sync::Semaphore::new(
             MAX_MANIFEST_REFRESH_BLOCKING_JOBS,
         ))
     }))
-    .acquire_owned()
-    .await
-    .map_err(|_| ManifestRefreshNetworkError::Unavailable)
+}
+
+pub(crate) async fn acquire_manifest_refresh_blocking_permit()
+-> Result<tokio::sync::OwnedSemaphorePermit, ManifestRefreshNetworkError> {
+    manifest_refresh_blocking_jobs()
+        .acquire_owned()
+        .await
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)
+}
+
+/// Waits until no refresh's blocking store job runs. A cancelled refresh drops only
+/// its `spawn_blocking` handle; the job holds its permit until its write ends, so
+/// taking every permit once waits that write out. The jobs are short store work.
+pub(crate) async fn drain_manifest_refresh_blocking_jobs() {
+    let jobs = manifest_refresh_blocking_jobs();
+    let all = u32::try_from(MAX_MANIFEST_REFRESH_BLOCKING_JOBS).unwrap_or(u32::MAX);
+    let _ = jobs.acquire_many(all).await;
 }
 
 async fn acquire_manifest_refresh_responder_permit()

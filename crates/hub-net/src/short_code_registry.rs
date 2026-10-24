@@ -508,6 +508,24 @@ impl RegistryRelay {
     }
 }
 
+/// Publishes every record in `records`, each a seed and its payload, side by side;
+/// the first failure ends the publish. A code's chunks go this way, so a silent
+/// relay's timeout is paid once rather than once per chunk.
+pub async fn publish_all(
+    registry: &dyn ShortCodeRegistry,
+    records: &[(&[u8; 32], &[u8])],
+) -> Result<Vec<ShortCodePublishReport>, ShortCodeRegistryError> {
+    let mut publishes: FuturesUnordered<_> = records
+        .iter()
+        .map(|(seed, payload)| registry.publish(seed, payload))
+        .collect();
+    let mut reports = Vec::with_capacity(records.len());
+    while let Some(report) = publishes.next().await {
+        reports.push(report?);
+    }
+    Ok(reports)
+}
+
 /// Short codes on pkarr relays, the operator's (see the module doc).
 #[derive(Clone, Debug)]
 pub struct PkarrShortCodeRegistry {

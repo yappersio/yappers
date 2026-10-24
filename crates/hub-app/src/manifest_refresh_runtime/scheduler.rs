@@ -347,9 +347,10 @@ async fn run_runtime(
 
 /// Shutdown cancels the in-flight refresh instead of draining it: one refresh can dial
 /// several unreachable devices in turn, and the endpoint closes only after this returns. A
-/// cancelled refresh stops at an await point, exactly as its per-device timeout drops it;
-/// its store work runs inline between awaits, so no write is cut in half. Refreshes that
-/// already finished are still returned.
+/// cancelled refresh stops at an await point, exactly as its per-device timeout drops it.
+/// Its store work runs in `spawn_blocking` jobs, which an abort does not stop: shutdown
+/// waits those out, so no write lands after it replied. Refreshes that already finished
+/// are still returned.
 async fn cancel_refreshes(refreshes: &mut JoinSet<RefreshCompletion>) -> Vec<RefreshCompletion> {
     refreshes.abort_all();
     let mut finished = Vec::new();
@@ -358,6 +359,7 @@ async fn cancel_refreshes(refreshes: &mut JoinSet<RefreshCompletion>) -> Vec<Ref
             finished.push(completion);
         }
     }
+    crate::manifest_refresh::drain_manifest_refresh_blocking_jobs().await;
     finished
 }
 

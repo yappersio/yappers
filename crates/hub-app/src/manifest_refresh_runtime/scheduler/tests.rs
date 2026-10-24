@@ -430,3 +430,38 @@ async fn shutdown_cancels_an_in_flight_refresh_instead_of_draining_it() {
     assert_eq!(finished[0].failed_routes, vec![route(1)]);
     assert!(refreshes.is_empty());
 }
+
+/// Review of R3-B-01: an abort drops a refresh's `spawn_blocking` handle but not its job;
+/// a store write in flight at shutdown has ended when shutdown returns.
+#[tokio::test]
+async fn shutdown_waits_out_a_blocking_store_write_in_flight() {
+    use super::cancel_refreshes;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let written = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut refreshes = tokio::task::JoinSet::new();
+    let flag = Arc::clone(&written);
+    refreshes.spawn(async move {
+        let permit = crate::manifest_refresh::acquire_manifest_refresh_blocking_permit()
+            .await
+            .unwrap();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _ = started_tx.send(());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            flag.store(true, Ordering::SeqCst);
+        })
+        .await;
+        completion(Vec::new(), Vec::new())
+    });
+    started_rx.await.unwrap();
+    let finished = cancel_refreshes(&mut refreshes).await;
+    assert!(finished.is_empty(), "the refresh itself was cancelled");
+    assert!(
+        written.load(Ordering::SeqCst),
+        "its blocking write ended first"
+    );
+}
