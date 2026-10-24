@@ -25,22 +25,20 @@ export function lookDefaultPlace(look: LookId): PlaceRef {
 }
 
 /**
- * Onboarding and the lock screen: Open Sky's own abstract default (owner, 2026-10-24); another
- * look, Copenhagen in its own set (Open Sky's for a set without cities).
+ * Onboarding and the lock screen: Copenhagen in the look's own set; Open Sky, and a set without
+ * cities (Aperture, Horizon), its own default picture (owner, 2026-10-24: each look's own art).
  */
 export function onboardingPlace(look: LookId): PlaceRef {
-  if (lookSet(look) === "sky") return lookDefaultPlace(look);
   const id = `${lookSet(look)}-copenhagen`;
-  return { kind: "catalog", id: isCatalogImageId(id) ? id : "sky-copenhagen" };
+  return lookSet(look) !== "sky" && isCatalogImageId(id) ? { kind: "catalog", id } : lookDefaultPlace(look);
 }
 
 /**
- * A Space without a chosen place: Open Sky's own abstract default (owner, 2026-10-24); another
- * look, a stable image from its own set.
+ * A Space without a chosen place: a stable image from the look's own set; Open Sky's, one of its
+ * abstracts (owner, 2026-10-24: never its city photographs).
  */
 export function defaultSpacePlace(spaceId: string, look: LookId = "sky-light"): PlaceRef {
-  if (lookSet(look) === "sky") return lookDefaultPlace(look);
-  return { kind: "catalog", id: seededCatalogImage(spaceId, look) };
+  return { kind: "catalog", id: seededCatalogImage(spaceId, look, lookSet(look) === "sky" ? "abstract" : undefined) };
 }
 
 /** The chosen place, any image in any look; without one, the look's default. */
