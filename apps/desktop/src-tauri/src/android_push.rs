@@ -1,6 +1,6 @@
 //! FCM's native adapter. A wake never opens a window or unlocks an account.
 use crate::push_commands::{NativePushAdapter, NativePushProvider};
-use hub_app::push_registration::{PushFuture, PushUnsupported};
+use hub_app::push_registration::{PushAttemptError, PushFuture, PushUnsupported};
 use hub_core::push::PushWakeClass;
 use serde::Deserialize;
 use std::{
@@ -41,8 +41,12 @@ impl Provider {
     }
 }
 impl NativePushProvider for Provider {
-    fn enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
-        Box::pin(self.call("enable"))
+    fn enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
+        Box::pin(async move {
+            self.call("enable")
+                .await
+                .map_err(PushAttemptError::Unsupported)
+        })
     }
     fn disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
         Box::pin(self.call("disable"))
