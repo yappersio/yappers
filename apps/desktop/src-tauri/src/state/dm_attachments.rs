@@ -665,11 +665,15 @@ impl DesktopState {
         let staging_directory = self
             .scoped_content_staging_directory()
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        // Held until the files are staged: photos go from their clean copies.
+        let sources =
+            super::outgoing_photos::outgoing_sources(&lease.files, &staging_directory).await;
         let outgoing = lease
             .files
             .iter()
-            .map(|file| DirectMessageOutgoingAttachment {
-                source_path: file.source_path.clone(),
+            .zip(&sources.paths)
+            .map(|(file, source_path)| DirectMessageOutgoingAttachment {
+                source_path: source_path.clone(),
                 file_name: file.file_name.clone(),
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
@@ -1191,6 +1195,27 @@ impl DesktopState {
         let account = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
+        let key = super::clean_images::attachment_key(
+            account,
+            "viewer",
+            &["dm", &peer_account_id, &delivery_id, &content_id],
+        );
+        if let Some(cached) = super::clean_images::cached(&key) {
+            self.dm_preview_attachment_within(
+                peer_account_id,
+                delivery_id,
+                content_id,
+                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+                true,
+            )
+            .await?;
+            if self.event_account_id() != Some(account) {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            return cached
+                .map(|image| image.bytes.clone())
+                .map_err(|_| dm_error(DmAttachmentErrorKind::PreviewUnsupported));
+        }
         let bytes = self
             .dm_preview_attachment_within(
                 peer_account_id.clone(),
@@ -1216,6 +1241,16 @@ impl DesktopState {
         {
             return Err(dm_error(DmAttachmentErrorKind::PreviewUnsupported));
         }
+        // The viewer is handed a clean copy of a raster image, never the peer's bytes.
+        let bytes = if matches!(report.detected_type, "png" | "jpeg" | "webp") {
+            super::clean_images::clean_and_cache(key, bytes, hub_app::CLEAN_IMAGE_VIEWER_EDGE)
+                .await
+                .map_err(|_| dm_error(DmAttachmentErrorKind::PreviewUnsupported))?
+                .bytes
+                .clone()
+        } else {
+            bytes
+        };
         if self.event_account_id() != Some(account) {
             return Err(DesktopStateError::StateUnavailable);
         }

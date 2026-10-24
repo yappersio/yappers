@@ -127,6 +127,8 @@ pub(crate) mod attachment_image_previews;
 pub(crate) mod attachment_safety;
 mod attachment_selections;
 pub(crate) mod attachment_thumbnails;
+pub(crate) mod clean_images;
+mod outgoing_photos;
 use attachment_selections::AttachmentSelectionRegistry;
 pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,

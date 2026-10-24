@@ -199,6 +199,7 @@ pub async fn scoped_space_avatar_image(
     state
         .scoped_space_avatar_image(space_id)
         .await
+        .map(|response| response.into_clean())
         .map_err(Into::into)
 }
 

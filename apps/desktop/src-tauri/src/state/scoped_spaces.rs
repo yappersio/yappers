@@ -70,6 +70,9 @@ pub(crate) enum ScopedErrorKind {
     AttachmentNoConnectedPeer,
     AttachmentPeersRefused,
     AttachmentTransfersFailed,
+    /// A risky file from a newcomer on probation is held back for now
+    /// (`hub_app::ScopedRoomUseCases::newcomer_holds_files`).
+    AttachmentNewcomerHeld,
     /// The peer a dial reached runs a build without the protocol (D7,
     /// `PeerLacksProtocol`): the other side needs to update.
     PeerNeedsUpdate,
@@ -128,6 +131,7 @@ impl ScopedErrorKind {
             Self::AttachmentContentUnavailable => "scoped_attachment_content_unavailable",
             Self::AttachmentNoConnectedPeer => "scoped_attachment_no_connected_peer",
             Self::AttachmentPeersRefused => "scoped_attachment_peers_refused",
+            Self::AttachmentNewcomerHeld => "scoped_attachment_newcomer_held",
             Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",

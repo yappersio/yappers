@@ -35,6 +35,43 @@ const INLINE_IMAGE_BUDGET: ImagePreviewBudget = ImagePreviewBudget {
 
 pub const DANGEROUS_ATTACHMENT_EXTENSIONS: &str = "exe msi msp bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget";
 
+/// Archive types a newcomer's file is held back for, besides the dangerous
+/// list (which already holds the disk images).
+const NEWCOMER_ARCHIVE_EXTENSIONS: &str =
+    "zip rar 7z tar gz tgz bz2 tbz2 xz txz zst lz lzh lha arj ace cab cpio z";
+
+/// File safety, newcomer rule: whether a newcomer's file is of a kind held
+/// back while its author is on probation -- a dangerous or disguised name,
+/// an archive, a script page or a program, by the declared name and type
+/// before download and by `detected_type`, the authenticated bytes, after.
+pub fn newcomer_risky_file(file_name: &str, media_type: &str, detected_type: Option<&str>) -> bool {
+    let extension = extension(file_name);
+    let declared = media_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    attachment_safety(b"", file_name, "").dangerous
+        || NEWCOMER_ARCHIVE_EXTENSIONS
+            .split_whitespace()
+            .any(|candidate| candidate == extension)
+        || expected_type(&extension)
+            .is_some_and(|kind| matches!(kind, "archive" | "executable" | "html"))
+        || mime_type(&declared).is_some_and(|kind| matches!(kind, "archive" | "html"))
+        || [
+            "zip",
+            "compressed",
+            "x-tar",
+            "gzip",
+            "executable",
+            "msdownload",
+        ]
+        .iter()
+        .any(|part| declared.contains(part))
+        || detected_type.is_some_and(|kind| matches!(kind, "archive" | "executable" | "html"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentSafety {
     pub detected_type: &'static str,
@@ -721,6 +758,44 @@ pub(crate) fn publish_attachment(
 mod tests {
     use super::*;
     use image::ImageEncoder;
+
+    #[test]
+    fn newcomer_rule_holds_dangerous_names_archives_and_risky_detected_bytes() {
+        for (name, media_type) in [
+            ("setup.exe", "application/octet-stream"),
+            ("photo.jpg.scr", "image/jpeg"),
+            ("photo\u{202e}gpj.exe", "image/jpeg"),
+            ("bundle.zip", "application/octet-stream"),
+            ("bundle.7z", "application/octet-stream"),
+            ("files.tar.gz", "application/gzip"),
+            ("disk.iso", "application/octet-stream"),
+            ("page.html", "text/html"),
+            ("report.docm", "application/octet-stream"),
+            ("archive", "application/zip"),
+            ("archive", "application/x-7z-compressed"),
+        ] {
+            assert!(newcomer_risky_file(name, media_type, None), "{name}");
+        }
+        for (name, media_type) in [
+            ("photo.jpg", "image/jpeg"),
+            ("notes.txt", "text/plain"),
+            ("song.mp3", "audio/mpeg"),
+            ("report.pdf", "application/pdf"),
+        ] {
+            assert!(!newcomer_risky_file(name, media_type, None), "{name}");
+            assert!(
+                !newcomer_risky_file(name, media_type, Some("text")),
+                "{name}"
+            );
+            // A harmless name over a program's or an archive's bytes is held once downloaded.
+            for detected in ["executable", "archive", "html"] {
+                assert!(
+                    newcomer_risky_file(name, media_type, Some(detected)),
+                    "{name} {detected}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn disguised_executables_and_macro_names_are_never_previewed() {

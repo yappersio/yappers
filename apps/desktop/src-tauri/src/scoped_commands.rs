@@ -249,7 +249,10 @@ pub async fn scoped_member_photo(
     state: State<'_, DesktopState>,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let bytes = state.scoped_member_photo(space_id, account_id).await?;
-    Ok(tauri::ipc::Response::new(bytes))
+    // Only a clean re-encoding of the peer's photo reaches the webview.
+    Ok(tauri::ipc::Response::new(
+        crate::state::clean_images::clean_photo_bytes(&bytes),
+    ))
 }
 
 /// P-PRESENCE-SCALE section 5 and D2: what the window shows -- a Space and

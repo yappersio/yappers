@@ -1,5 +1,8 @@
-//! Original GIF/static WebP bytes after native framing and tighter image bounds.
-//! Picked files and authorized local attachments share the existing thumbnail pool.
+//! Inline GIF/WebP images: a WebP is decoded and re-encoded natively
+//! (`hub_app::clean_image`), so only its clean copy reaches the webview; a GIF,
+//! which no native decoder here reads, keeps its original bytes after native
+//! framing and tighter image bounds. Picked files and authorized local
+//! attachments share the existing thumbnail pool.
 
 use super::{
     DesktopState, DesktopStateError,
@@ -8,14 +11,25 @@ use super::{
         AttachmentThumbnailTarget, StoredAttachmentThumbnailTarget, THUMBNAIL_WORKERS,
         selected_preview_bytes,
     },
+    clean_images,
     dm_attachments::DmAttachmentErrorKind,
     now_ms,
     scoped_spaces::ScopedErrorKind,
 };
-use hub_app::attachment_inline_image_is_bounded;
+use hub_app::{CLEAN_IMAGE_INLINE_EDGE, attachment_inline_image_is_bounded};
 
+/// The tighter inline bounds first, so an inline decode stays small; then a
+/// WebP's clean copy, or a GIF's original bytes.
 fn bounded_image(bytes: Vec<u8>) -> Option<Vec<u8>> {
-    attachment_inline_image_is_bounded(&bytes).then_some(bytes)
+    if !attachment_inline_image_is_bounded(&bytes) {
+        return None;
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some(bytes);
+    }
+    hub_app::clean_image(&bytes, CLEAN_IMAGE_INLINE_EDGE)
+        .ok()
+        .map(|clean| clean.bytes)
 }
 
 impl DesktopState {
@@ -127,6 +141,19 @@ impl DesktopState {
                 return Err(DesktopStateError::StateUnavailable);
             }
         }
+        let key = clean_images::attachment_key(account, "inline", &target.cache_parts());
+        if let Some(cached) = clean_images::cached(&key) {
+            drop(permit);
+            // The attachment is immutable; its authority is not: check it again.
+            self.stored_thumbnail_plaintext(target, true).await?;
+            let _operation = self.operations.lock().await;
+            if !self.device_unlock_binding_is_current(&binding)
+                || self.event_account_id() != Some(account)
+            {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            return Ok(cached.ok().map(|image| image.bytes.clone()));
+        }
         let bytes = match self.stored_thumbnail_plaintext(target.clone(), false).await {
             Ok(bytes) => bytes,
             Err(DesktopStateError::Scoped(ScopedErrorKind::AttachmentPreviewTooLarge))
@@ -135,14 +162,18 @@ impl DesktopState {
             }
             Err(error) => return Err(error),
         };
-        let (bytes, _permit) =
-            match tokio::task::spawn_blocking(move || (bounded_image(bytes), permit)).await {
-                Ok(result) => result,
-                Err(_) => return Ok(None),
-            };
+        let (bytes, _permit) = match tokio::task::spawn_blocking(move || {
+            let image = bounded_image(bytes.clone());
+            (image.map(|image| (bytes, image)), permit)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => return Ok(None),
+        };
         // Only current metadata/authority is read again. These safety helpers
-        // inspect Some(bytes), so no second original-file decrypt is performed.
-        if let Some(bytes) = &bytes {
+        // inspect the original Some(bytes), so no second decrypt is performed.
+        if let Some((bytes, _)) = &bytes {
             let safety = match target.clone() {
                 StoredAttachmentThumbnailTarget::DirectMessage {
                     peer_account_id,
@@ -169,10 +200,15 @@ impl DesktopState {
                 }
             };
             if !safety.preview_allowed || safety.mismatch {
+                clean_images::remember_failure(key);
                 return Ok(None);
             }
         } else {
             self.stored_thumbnail_plaintext(target, true).await?;
+        }
+        match &bytes {
+            Some((_, image)) => clean_images::remember(key, image.clone(), 0, 0),
+            None => clean_images::remember_failure(key),
         }
         let _operation = self.operations.lock().await;
         if !self.device_unlock_binding_is_current(&binding)
@@ -180,7 +216,7 @@ impl DesktopState {
         {
             return Err(DesktopStateError::StateUnavailable);
         }
-        Ok(bytes)
+        Ok(bytes.map(|(_, image)| image))
     }
 }
 

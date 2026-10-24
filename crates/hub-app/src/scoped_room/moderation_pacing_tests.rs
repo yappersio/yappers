@@ -1039,6 +1039,79 @@ fn newcomer_probation_holds_for_a_day_after_the_join() {
     );
 }
 
+/// File safety, newcomer rule: a reader holds back a newcomer's files while
+/// its author is still on probation, and lets them go the day after its join;
+/// the owner's messages, and the newcomer's once settled, hold nothing back.
+#[test]
+fn readers_hold_a_newcomers_files_only_while_it_is_on_probation() {
+    let owner = TestAccount::create("fs-newcomer-owner");
+    let member = TestAccount::create("fs-newcomer-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_new_member_wait(owner.device(), room_id, 10, 1_100)
+        .expect("set the new-member wait");
+    sync_governance(&owner, &member, room_id, channel_id);
+    let state = governance::state(&owner.app, room_id).expect("read the Space's governance");
+    let membership = state.membership(member.account_id()).expect("a member");
+    let joined_at_ms = state.joined_at(membership).expect("the member joined");
+    let at = joined_at_ms + 600_000;
+    let next_day = joined_at_ms + NEWCOMER_PROBATION_MS;
+    member.send(room_id, channel_id, "from a newcomer", at);
+    owner.send(room_id, channel_id, "from the owner", at + 1);
+    import_scope(
+        &member,
+        &owner,
+        room_id,
+        lane_of(&member, room_id, channel_id, member.account_id()),
+    );
+    let views = rooms
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 50,
+            },
+        )
+        .expect("read the channel's messages")
+        .messages;
+    let view = |author: AccountId| {
+        views
+            .iter()
+            .find(|view| view.author_account_id == author)
+            .expect("the author's message")
+    };
+    let newcomer = view(member.account_id());
+    assert!(newcomer.newcomer);
+    assert!(
+        rooms
+            .newcomer_holds_files_at(room_id, newcomer, at + 2)
+            .unwrap()
+    );
+    assert!(
+        !rooms
+            .newcomer_holds_files_at(room_id, newcomer, next_day)
+            .unwrap()
+    );
+    assert!(
+        !rooms
+            .newcomer_holds_files_at(room_id, view(owner.account_id()), at + 2)
+            .unwrap()
+    );
+    assert!(crate::newcomer_risky_file(
+        "tool.zip",
+        "application/zip",
+        None
+    ));
+    assert!(!crate::newcomer_risky_file(
+        "photo.jpg",
+        "image/jpeg",
+        Some("jpeg")
+    ));
+}
+
 /// #56: an explicitly assigned role that gives `attach_files` vouches for a
 /// newcomer from its assignment on: messages anchored before it stay a
 /// newcomer's, those after it do not, and a later removal neither strips

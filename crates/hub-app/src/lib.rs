@@ -48,6 +48,7 @@ mod audio_control_authoring;
 mod audio_runtime;
 mod backoff;
 mod biometric_unlock;
+mod clean_image;
 mod content_blocking;
 mod content_contact;
 mod content_gc;
@@ -119,6 +120,7 @@ mod pairing_service;
 mod pairing_session;
 mod parked_replay;
 mod peer_governance;
+mod photo_metadata;
 mod profile_authoring;
 mod profile_avatar;
 mod profile_photo;
@@ -166,10 +168,17 @@ pub use attachment_safety::{
     ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,
     AttachmentExportProtection, AttachmentSafety, DANGEROUS_ATTACHMENT_EXTENSIONS,
     attachment_inline_image_is_bounded, attachment_preview_image_is_bounded, attachment_safety,
+    newcomer_risky_file,
 };
 pub use attachment_thumbnail::{
     ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, AttachmentThumbnail, attachment_thumbnail,
 };
+pub use clean_image::{
+    CLEAN_IMAGE_INLINE_EDGE, CLEAN_IMAGE_MAX_PIXELS, CLEAN_IMAGE_VIEWER_EDGE, CleanImage,
+    CleanImageCache, CleanImageError, CleanImageResult, clean_image, clean_image_cache,
+    clean_image_cache_key,
+};
+pub use photo_metadata::strip_photo_metadata;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

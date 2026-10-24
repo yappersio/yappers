@@ -1070,7 +1070,10 @@ pub async fn profile_avatar(
     state: State<'_, DesktopState>,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let bytes = state.profile_avatar(account_id)?;
-    Ok(tauri::ipc::Response::new(bytes))
+    // Only a clean re-encoding of the peer's photo reaches the webview.
+    Ok(tauri::ipc::Response::new(
+        crate::state::clean_images::clean_photo_bytes(&bytes),
+    ))
 }
 
 #[tauri::command]
