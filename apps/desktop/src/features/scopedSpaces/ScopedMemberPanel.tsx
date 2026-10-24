@@ -6,8 +6,10 @@ import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceSt
 import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, Zap } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 
+import { useContextTrailingHost } from "../../app/shell/contextLeading";
 import { useSpacePresence } from "../../app/shell/spacePresence";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
@@ -174,6 +176,7 @@ export function ScopedMemberPanel({
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
   const [mobileInviteOpen, setMobileInviteOpen] = useState(false);
+  const trailing = useContextTrailingHost();
 
   const data = entry?.kind === "members" ? entry : null;
   const searching = (mobile || finding) && query.trim() !== "";
@@ -333,6 +336,33 @@ export function ScopedMemberPanel({
     {transfer.dialog}
   </>;
 
+  // The header's one control (invite, find or close). In the overlay sheet, whose header row titles
+  // the panel and closes it, invite and find move to that row's end and this header steps aside.
+  const actionControl =
+    action === "invite" ? (
+      <InviteButton spaceId={spaceId} spaceName={spaceName} contacts={contacts} />
+    ) : action === "find" ? (
+      <HubIconButton
+        label={finding ? admin.findClose : admin.findMember}
+        size="sm"
+        pressed={finding}
+        data-member-part="find"
+        icon={<Search aria-hidden="true" size={16} />}
+        onClick={() => {
+          setFinding((open) => !open);
+          setQuery("");
+        }}
+      />
+    ) : action === "close" ? (
+      <HubIconButton
+        label={text.closePanel}
+        size="sm"
+        data-member-part="close"
+        icon={<CloseIcon aria-hidden="true" size={18} />}
+        onClick={onClose}
+      />
+    ) : null;
+
   return (
     <section
       data-scope="space-members"
@@ -344,46 +374,14 @@ export function ScopedMemberPanel({
       <header data-scope="space-members" data-part="header" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-header">
         <div data-scope="space-members" data-part="heading" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-heading">
           {experience === "relay" && spaceName !== "" && <SpaceKicker name={spaceName} />}
-          {/* The overlay sheet already titles itself "Members": the echo steps aside there. */}
-          <h2
-            data-scope="space-members"
-            data-part="title"
-            data-echo={title === text.memberPanelTitle ? "" : undefined} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-title"
-          >
+          <h2 data-scope="space-members" data-part="title" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-title">
             {title}
           </h2>
           {normalPhase === "ready" && <MembersCount experience={experience} tally={tally} />}
         </div>
-        {action === "invite" && (
-          <InviteButton
-            spaceId={spaceId}
-            spaceName={spaceName}
-            contacts={contacts}
-          />
-        )}
-        {action === "find" && (
-          <HubIconButton
-            label={finding ? admin.findClose : admin.findMember}
-            size="sm"
-            pressed={finding}
-            data-member-part="find"
-            icon={<Search aria-hidden="true" size={16} />}
-            onClick={() => {
-              setFinding((open) => !open);
-              setQuery("");
-            }}
-          />
-        )}
-        {action === "close" && (
-          <HubIconButton
-            label={text.closePanel}
-            size="sm"
-            data-member-part="close"
-            icon={<CloseIcon aria-hidden="true" size={18} />}
-            onClick={onClose}
-          />
-        )}
+        {trailing === null && actionControl}
       </header>
+      {trailing !== null && action !== "close" && createPortal(actionControl, trailing)}
       <ScopedJoinRequestsNotice spaceId={spaceId} />
 
       {finding && (

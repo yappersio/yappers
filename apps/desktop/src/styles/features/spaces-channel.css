@@ -781,6 +781,13 @@
   padding: 0 var(--hub-space-2-5) 0 var(--hub-space-4);
 }
 
+/* A sheet that titles the panel and closes it (the overlay context sheet, the phone's details
+   drawer) is its one header row: the results panel's own header steps aside there, as the
+   members panel's does (spaces-admin.css). */
+:is(#hub-shell-context-overlay, .mobile-context-body) .hub-scope-space-search.hub-part-header {
+  display: none;
+}
+
 .hub-scope-space-search.hub-part-title {
   flex: 1;
   min-width: 0;

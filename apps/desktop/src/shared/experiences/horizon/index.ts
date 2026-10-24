@@ -8,7 +8,6 @@ import { HORIZON_MOTION } from "./motionProfile";
 import { HORIZON_PALETTES } from "./palettes";
 import { PhonePreviewArt } from "./PhonePreviewArt";
 import { PreviewArt } from "./PreviewArt";
-import { loadHorizonDockMotion } from "./decor/loadDockMotion";
 
 async function loadArt(): Promise<ArtKit> {
   const [avatar, empty] = await Promise.all([
@@ -44,9 +43,7 @@ export const horizonPack = definePack({
   palettes: HORIZON_PALETTES,
   motion: HORIZON_MOTION,
   art: loadArt,
-  decor: (): Promise<DecorKit> => Promise.all([
-    import("./decor"), loadHorizonDockMotion(),
-  ]).then(([module]) => module.horizonDecorKit),
+  decor: (): Promise<DecorKit> => import("./decor").then((module) => module.horizonDecorKit),
   portals: loadPortals,
   previewArt: PreviewArt,
   phonePreviewArt: PhonePreviewArt,

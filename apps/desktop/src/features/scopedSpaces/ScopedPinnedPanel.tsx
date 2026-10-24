@@ -9,6 +9,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { withUserText } from "../../shared/ui/primitive/withUserText";
 
 import { useDelayed } from "./ScopedChannelView";
 import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
@@ -164,7 +165,7 @@ export function ScopedPinnedPanel({
         <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title"
           className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title"
         >
-          {text.pinnedPanelTitle(channelName)}
+          {withUserText(text.pinnedPanelTitle(channelName), channelName)}
         </h2>
         <HubIconButton label={text.pinnedClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
       </header>

@@ -36,8 +36,9 @@ import { MirrorRevokedToast } from "../../features/scopedSpaces/ScopedMirrorCont
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { loadHorizonDockMotion } from "../../shared/experiences/horizon/decor/loadDockMotion";
-import { HorizonDockMotionContext, type DockMotion } from "./dockMotionContext";
+import { trackMorphPresses } from "../../shared/ui/motion/morphOrigin";
+import { DockMotionContext, type DockMotion } from "./dockMotionContext";
+import { loadContextDockMotion } from "./loadDockMotion";
 import { isShort, widthClass } from "../../shared/theme/breakpoints";
 import { registerDefaultDecor, useDecor, type DeviceState } from "../../shared/theme/decorSlots";
 import type { WorldHandle } from "../../shared/theme/themePack";
@@ -79,6 +80,7 @@ import {
   STAGE_MIN_WITH_CONTEXT,
   useContextColumnSuspended,
   useSlotLabel,
+  useSlotUserText,
   type ContextColumnControl,
   type RegionHosts,
   type ShellDrawer,
@@ -537,8 +539,8 @@ interface DrawerState {
 
 const DRAWER_CLOSED: DrawerState = { open: false, focusVoice: false, opener: null };
 
-const LazyHorizonDockMotionOwner = lazy(() => loadHorizonDockMotion().then((module) => ({
-  default: module.HorizonDockMotionOwner,
+const LazyContextDockMotionOwner = lazy(() => loadContextDockMotion().then((module) => ({
+  default: module.ContextDockMotionOwner,
 })));
 
 // ---------------------------------------------------------------------------
@@ -554,7 +556,6 @@ export interface ShellFrameProps {
 
 export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: ShellFrameProps) {
   const { messages } = useI18n();
-  const horizonDockMotion = useStore(appliedAppearanceStore, (state) => state.effective.experience === "horizon");
   const [dockMotion, setDockMotion] = useState<DockMotion | null>(null);
   const location = useLocation();
   const route = shellRouteOf(location.pathname);
@@ -643,6 +644,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
 
   // -- context column -------------------------------------------------------------
   const contextTitle = useSlotLabel("context");
+  const contextTitleName = useSlotUserText("context");
   const [dockedHidden, setDockedHidden] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const contextMode: ContextMode = contextTitle === null ? "none" : measured.dockContext ? "docked" : "overlay";
@@ -719,10 +721,14 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   const spaceOrder = useMemo(() => switcherSpaceOrder(switcher.items), [switcher.items]);
   useShellShortcuts({ accountId, spaces: spaceOrder, currentSpaceId });
   useEffect(() => trackRegionFocus(document), []);
+  // Side panels, sheets and dialogs grow out of the control the reader pressed (morphOrigin.ts).
+  useEffect(() => trackMorphPresses(document), []);
 
   const keyboard = useKeyboardModality();
   const routeKey = `${route}:${currentSpaceId ?? ""}`;
-  useRouteTransition(route, stageContent, nav.content);
+  // A page switch's entrance plays in the stage and the nav column's header and content.
+  const pageRegions = useMemo(() => [stage, nav.header, nav.content], []);
+  useRouteTransition(routeKey, pageRegions);
   const lastRouteKey = useRef(routeKey);
   useLayoutEffect(() => {
     if (lastRouteKey.current === routeKey) return;
@@ -777,6 +783,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
     <ContextColumn
       mode={contextMode}
       title={contextTitle}
+      titleName={contextTitleName}
       host={hosts?.context ?? null}
       shown={contextShown}
       onShownChange={(shown) => (contextMode === "docked" ? setDockedHidden(!shown) : setOverlayOpen(shown))}
@@ -792,11 +799,9 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
         <ShellDrawerContext.Provider value={drawer}>
           <RegionHostsContext.Provider value={hosts}>
             <ScenePlacementContext.Provider value={scenePlacement}>
-            <HorizonDockMotionContext.Provider value={horizonDockMotion ? dockMotion : null}>
+            <DockMotionContext.Provider value={dockMotion}>
               <Suspense fallback={null}>
-                {horizonDockMotion && (
-                  <LazyHorizonDockMotionOwner root={root} onMotion={setDockMotion} />
-                )}
+                <LazyContextDockMotionOwner root={root} onMotion={setDockMotion} />
               </Suspense>
             <div ref={root} {...anatomyProps("div", {
         "data-scope": "shell",
@@ -866,7 +871,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 </>
               )}
             </div>
-            </HorizonDockMotionContext.Provider>
+            </DockMotionContext.Provider>
             <ShortcutsDialog />
             <CommandSurface />
             <RelayStatusToast />

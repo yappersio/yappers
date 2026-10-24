@@ -15,9 +15,10 @@
 /* Open Sky: the floating "Here now" card                                                     */
 
 .hub-exp-sky {
-  /* .side-head: 56 px, 0 10 0 18; Monda 700 15; the count in ink-3 12 */
+  /* .side-head: 56 px, 0 10 0 18; Monda 700 15; the count in ink-3 12. The row is the channel
+     header's (--hub-layout-header-h), so both headers share one row. */
   .hub-scope-space-members.hub-part-header {
-    min-height: 56px;
+    min-height: var(--hub-layout-header-h);
     padding: 0 10px 0 18px;
   }
 
@@ -128,7 +129,7 @@
 .hub-exp-lens {
   /* .aside__head: 68, gap 8, 0 12 0 20; 600 14/20 ink-1; the count 13/20 ink-3 */
   .hub-scope-space-members.hub-part-header {
-    min-height: 68px;
+    min-height: var(--hub-layout-header-h);
     gap: 8px;
     padding: 0 12px 0 20px;
   }
@@ -235,14 +236,9 @@
 .hub-exp-horizon {
   /* .pr-head: 64, gap 10, 0 10 0 18; title 650 15/20 display; sub 12 text-3 */
   .hub-scope-space-members.hub-part-header {
-    min-height: 64px;
+    min-height: var(--hub-layout-header-h);
     gap: 10px;
     padding: 0 10px 0 18px;
-  }
-
-  /* Under the overlay sheet's own "Members" title the header keeps only the count and invite. */
-  #hub-shell-context-overlay .hub-scope-space-members.hub-part-header:has([data-echo]) {
-    min-height: 44px;
   }
 
   .hub-scope-space-members.hub-part-heading {
@@ -396,7 +392,7 @@
 .hub-exp-pixel {
   /* .phead: 56, gap 8, 0 12 0 18, a 2 px line-soft rule below; Monda 700 15/20; count 12 */
   .hub-scope-space-members.hub-part-header {
-    min-height: 56px;
+    min-height: var(--hub-layout-header-h);
     gap: 8px;
     padding: 0 12px 0 18px;
     border-bottom: calc(var(--hub-px) * 2) solid var(--pixel-line-warm, var(--hub-line-default));
@@ -524,7 +520,7 @@
 
   /* .peers__head: 56, gap 10, 0 10 0 16, a hairline below; the title 600 16 caps 0.12em */
   .hub-scope-space-members.hub-part-header {
-    min-height: 56px;
+    min-height: var(--hub-layout-header-h);
     gap: 10px;
     padding: 0 10px 0 16px;
     border-bottom: var(--hub-line-width) solid var(--hub-line-subtle);
@@ -660,7 +656,7 @@
 .hub-exp-relay {
   /* .pp-hd: header-h 64, 0 16, a line below; kicker micro, PEERS 700 22 at 87.5 %, count right */
   .hub-scope-space-members.hub-part-header {
-    min-height: 64px;
+    min-height: var(--hub-layout-header-h);
     padding: 0 16px;
     border-bottom: var(--hub-line-width) solid var(--hub-line-subtle);
   }

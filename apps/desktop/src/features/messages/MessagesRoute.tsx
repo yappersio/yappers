@@ -493,7 +493,7 @@ function SharedContext({
   const { messages } = useI18n();
   const name = contact.profile?.displayName ?? shortId(contact.accountId);
   return (
-    <ContextSlot title={messages.sharedContent.titleDm(name)}>
+    <ContextSlot title={messages.sharedContent.titleDm(name)} titleName={name}>
       <DmSharedContent accountId={accountId} peerAccountId={contact.accountId} peerName={name} onBack={onBack} />
     </ContextSlot>
   );

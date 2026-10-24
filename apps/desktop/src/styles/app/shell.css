@@ -1156,10 +1156,41 @@
   min-width: 0;
 }
 
-/* Space channel headers span both columns; panel content starts below that shared row. */
-.hub-scope-shell.hub-part-root[data-channel-header-span]
-  .hub-scope-shell.hub-part-context[data-state="docked"] {
-  margin-block-start: var(--hub-channel-header-offset, 0px);
+/* The context column's overlay sheet is the docked column over the stage: it starts at the stage's
+   top, and its one header row (title, the content's controls, close) is the stage header's height,
+   so the panel's header shares the channel header's row as the docked column's does. */
+#hub-shell-context-overlay {
+  inset-block-start: var(--hub-stage-top, var(--hub-layout-topbar-height, 0px));
+}
+
+#hub-shell-context-overlay > header.hub-scope-sheet.hub-part-header {
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-block-size: var(--hub-layout-header-h);
+  padding-block: 0;
+  padding-inline-end: var(--hub-space-2-5);
+}
+
+#hub-shell-context-overlay > header > .hub-scope-sheet.hub-part-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+/* One row: a long title (Turkish "#general kanalında paylaşılanlar") ends in an ellipsis. */
+#hub-shell-context-overlay > header .hub-scope-sheet.hub-part-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hub-scope-sheet.hub-part-trailing {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.hub-scope-sheet.hub-part-trailing:empty {
+  display: none;
 }
 
 .hub-scope-shell.hub-part-stage-header-end {

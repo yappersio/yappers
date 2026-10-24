@@ -8,46 +8,11 @@ import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart } from "../../test/markup";
 
-import { contextDuringMembersExit, resolveScenePanel, SpaceScene, stepChannel, type HeldMembersPresentation, type MembersPresentationIdentity } from "./SpaceScene";
+import { resolveScenePanel, SpaceScene, stepChannel } from "./SpaceScene";
 import { landingChannel, rememberChannel } from "./spaceLanding";
-import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { SceneActivity, ScenePresentation } from "./SceneActivity";
 
 const SPACE_ID = "a".repeat(64);
-
-describe("Members exit presentation authority", () => {
-  const entry:ScopedQueryEntry={kind:"members",spaceId:SPACE_ID,status:"ready",requestGeneration:1,errorCode:null,members:[]};
-  const channels:ScopedQueryEntry={kind:"channels",spaceId:SPACE_ID,status:"ready",requestGeneration:1,errorCode:null,channels:[],categories:[]};
-  const identity:MembersPresentationIdentity={accountId:"account-A",spaceId:SPACE_ID,channelId:"channel-A",authority:"same-current-grants",channels,members:entry,roles:null,moderation:null};
-  const held:HeldMembersPresentation={identity,context:{title:"Members",node:<p>Committed member rows</p>}};
-  it("keeps the same opaque React node only during its inaccessible owned exit", () => {
-    const shown=contextDuringMembersExit(null,held,identity,"none",true,false);
-    expect(shown.closing).toBe(true);expect(shown.context).toBe(held.context);
-    expect(shown.context?.node).toBe(held.context.node);
-  });
-  it("fresh current content wins on reopen even when the held authority is obsolete", () => {
-    const fresh={title:"Fresh Members",node:<p>Current query rows</p>};
-    expect(contextDuringMembersExit(fresh,held,{...identity,authority:"new-grants"},"members",true,false)).toEqual({context:fresh,closing:false});
-  });
-  it("owned finite completion releases the held body", () => {
-    expect(contextDuringMembersExit(null,held,identity,"none",false,false)).toEqual({context:null,closing:false});
-  });
-  it("reduced motion releases immediately", () => {
-    expect(contextDuringMembersExit(null,held,identity,"none",true,true)).toEqual({context:null,closing:false});
-  });
-  it("unknown, departed, inactive or denied current authority fails closed", () => {
-    expect(contextDuringMembersExit(null,held,null,"none",true,false)).toEqual({context:null,closing:false});
-  });
-  it.each(["accountId","spaceId","channelId","authority"] as const)("a changed %s cannot retain prior rows", (key) => {
-    expect(contextDuringMembersExit(null,held,{...identity,[key]:"different-current-scope"},"none",true,false)).toEqual({context:null,closing:false});
-  });
-  it.each(["channels","members","roles","moderation"] as const)("a changed %s snapshot cannot retain stale props", (key) => {
-    expect(contextDuringMembersExit(null,held,{...identity,[key]:{...entry,requestGeneration:2}},"none",true,false)).toEqual({context:null,closing:false});
-  });
-  it.each(["members","settings","search","pins","shared","voice"] as const)("does not substitute held Members for current %s intent", (resolved) => {
-    expect(contextDuringMembersExit(null,held,identity,resolved,true,false)).toEqual({context:null,closing:false});
-  });
-});
 
 describe("scene Activity boundary without the shell", () => {
   it("keeps the shell-free visible fallback accessible and adds no parking owner", () => {

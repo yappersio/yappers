@@ -17,14 +17,12 @@
 
 import { FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus } from "lucide-react";
 import {
-  Activity,
   lazy,
   memo,
   Suspense,
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -50,8 +48,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { leaveSpaceMenuEntry } from "./leaveSpaceMenuEntry";
 import { useDecor } from "../../shared/theme/decorSlots";
-import { HorizonDockMotionContext } from "../../app/shell/dockMotionContext";
-import { useHubMotion } from "../../shared/ui/motion/useHubMotion";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -107,7 +103,7 @@ import {
   scopedModerationKey,
   scopedRolesKey,
 } from "./scopedSpaceQueryRuntime";
-import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
 import { landingChannel, rememberChannel, rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
@@ -136,27 +132,7 @@ export type ScenePanel =
 
 export type ResolvedPanel = "none" | "members" | "settings" | "search" | "pins" | "shared" | "voice";
 
-export interface SceneContextPresentation { title:string; node:ReactNode }
-export interface MembersPresentationIdentity {
-  accountId:string; spaceId:string; channelId:string; authority:string;
-  channels:ScopedQueryEntry; members:ScopedQueryEntry; roles:ScopedQueryEntry|null; moderation:ScopedQueryEntry|null;
-}
-export interface HeldMembersPresentation { identity:MembersPresentationIdentity; context:SceneContextPresentation }
-
-/** Retain only the exact committed presentation while its finite, inaccessible dock exit owns it. */
-export function contextDuringMembersExit(
-  context:SceneContextPresentation|null, held:HeldMembersPresentation|null, identity:MembersPresentationIdentity|null,
-  resolved:ResolvedPanel, mounted:boolean, reduced:boolean,
-): {context:SceneContextPresentation|null; closing:boolean} {
-  if (context !== null) return {context,closing:false};
-  if (resolved !== "none" || reduced || !mounted || held === null || identity === null) return {context:null,closing:false};
-  const previous = held.identity;
-  const same = previous.accountId===identity.accountId && previous.spaceId===identity.spaceId &&
-    previous.channelId===identity.channelId && previous.authority===identity.authority &&
-    previous.channels===identity.channels && previous.members===identity.members &&
-    previous.roles===identity.roles && previous.moderation===identity.moderation;
-  return same ? {context:held.context,closing:true} : {context:null,closing:false};
-}
+export interface SceneContextPresentation { title:string; titleName?:string; node:ReactNode }
 
 /**
  * What the context column shows for a panel state on a channel of a type
@@ -322,8 +298,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // or hide it there; every look shares the wiring, which also clears a
   // column left hidden by an earlier, unrelated visit.
   const contextColumn = useContextColumn();
-  const dockMotion = useContext(HorizonDockMotionContext);
-  const {reduced} = useHubMotion();
   const membersShown = resolved === "members" && contextColumn.shown;
 
   // A search belongs to its channel; channel settings close once their channel leaves the list.
@@ -345,38 +319,42 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     }
   }, [channels, channelsPhase, settingsChannel]);
 
+  // Closing a side panel closes the column, as the header button that opened it does (one panel
+  // at a time): the panel stays chosen under the hidden column, so the column closes with its
+  // content in it and the next header button chooses again.
+  const closePanel = useCallback(() => contextColumn.hide(), [contextColumn]);
+
   const toggleMembers = useCallback(() => {
     if (membersShown) {
-      setPanel({ kind: "none" });
-      contextColumn.hide();
+      closePanel();
     } else {
       setPanel({ kind: "members" });
       contextColumn.reveal();
     }
-  }, [contextColumn, membersShown]);
+  }, [closePanel, contextColumn, membersShown]);
 
   const pinsShown = panel.kind === "pins" && panel.channelId === shownId && contextColumn.shown;
   const togglePins = useCallback(() => {
-    if (pinsShown || shownId === null) {
-      setPanel({ kind: "auto" });
+    if (shownId === null) return;
+    if (pinsShown) {
+      closePanel();
       return;
     }
     setPanel({ kind: "pins", channelId: shownId });
     contextColumn.reveal();
-  }, [contextColumn, pinsShown, shownId]);
+  }, [closePanel, contextColumn, pinsShown, shownId]);
 
   // The channel's media, files and links (test round 1, T23), opened by the header's button or Ctrl+Shift+F.
   const sharedShown = panel.kind === "shared" && panel.channelId === shownId && contextColumn.shown;
   const toggleShared = useCallback(() => {
     if (shownId === null) return;
     if (sharedShown) {
-      setPanel({ kind: "none" });
-      contextColumn.hide();
+      closePanel();
       return;
     }
     setPanel({ kind: "shared", channelId: shownId });
     contextColumn.reveal();
-  }, [contextColumn, sharedShown, shownId]);
+  }, [closePanel, contextColumn, sharedShown, shownId]);
   const sharedSignal = useMemo(
     () => scopedSharedSignal(messagesEntry?.kind === "messages" ? messagesEntry.messages : []),
     [messagesEntry],
@@ -857,7 +835,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             rolesEntry={rolesEntry}
             contacts={contacts}
             onSnapshot={onSnapshot}
-            onClose={() => setPanel({ kind: "none" })}
+            onClose={closePanel}
           />
         ),
       };
@@ -889,6 +867,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       if (textChannel !== null) {
         context = {
           title: text.searchResultsTitle(textChannel.name),
+          titleName: textChannel.name,
           node: (
             <ScopedChannelSearchPanel
               spaceId={spaceId}
@@ -907,6 +886,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       if (textChannel !== null) {
         context = {
           title: text.pinnedPanelTitle(textChannel.name),
+          titleName: textChannel.name,
           node: (
             <ScopedPinnedPanel
               key={textChannel.channelId}
@@ -915,7 +895,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               channelName={textChannel.name}
               pinnedCount={textChannel.pinnedCount}
               naming={naming}
-              onClose={() => setPanel({ kind: "auto" })}
+              onClose={closePanel}
               onJump={jumpToMessage}
             />
           ),
@@ -926,6 +906,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       if (textChannel !== null) {
         context = {
           title: messages.sharedContent.titleChannel(textChannel.name),
+          titleName: textChannel.name,
           node: (
             <ScopedSharedContent
               key={textChannel.channelId}
@@ -945,28 +926,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     case "none":
       break;
   }
-
-  // This cache is only a committed React presentation, never a second copy of query data.
-  let membersIdentity:MembersPresentationIdentity|null = null;
-  if (active && hosts !== null && dockMotion !== null && !reduced && space !== null &&
-      space.spaceId===spaceId && space.isMember && !space.archived && textChannel !== null &&
-      channelsEntry?.kind==="channels" && channelsEntry.spaceId===spaceId && channelsEntry.errorCode===null &&
-      membersEntry?.kind==="members" && membersEntry.spaceId===spaceId && membersEntry.errorCode===null &&
-      (membersEntry.status==="ready" || membersEntry.status==="refreshing") &&
-      (rolesEntry===null || rolesEntry.errorCode===null) && (moderationEntry===null || moderationEntry.errorCode===null)) {
-    membersIdentity = {accountId,spaceId,channelId:textChannel.channelId,
-      authority:[space.ownerAccountId??"",isOwner,space.isAdmin,permissions.join(","),textChannel.mode,textChannel.isPrivate].join(":"),
-      channels:channelsEntry,members:membersEntry,roles:rolesEntry,moderation:moderationEntry};
-  }
-  const heldMembers = useRef<HeldMembersPresentation|null>(null);
-  const presentation = contextDuringMembersExit(context,heldMembers.current,membersIdentity,resolved,dockMotion?.mounted===true,reduced);
-  // Activity disconnects this effect synchronously on route hide even if its hidden render is deferred.
-  useLayoutEffect(() => () => {heldMembers.current=null;}, []);
-  useLayoutEffect(() => {
-    if (resolved==="members" && context!==null && membersIdentity!==null && contextColumn.mode==="docked" && contextColumn.shown) {
-      heldMembers.current={identity:membersIdentity,context};
-    } else if (!presentation.closing) heldMembers.current=null;
-  }, [context,membersIdentity,resolved,contextColumn.mode,contextColumn.shown,presentation.closing]);
 
   const settingsTarget = settingsChannelId === null ? undefined : channels.find((candidate) => candidate.channelId === settingsChannelId);
   const dialogs = (
@@ -1040,7 +999,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         </NavSlot>
         <StageHeaderSlot>{stageHeader}</StageHeaderSlot>
         {stage}
-        {context !== null && <ContextSlot title={context.title}>{context.node}</ContextSlot>}
+        {context !== null && <ContextSlot title={context.title} titleName={context.titleName}>{context.node}</ContextSlot>}
         {voiceSession}
         {dialogs}
       </div>
@@ -1062,8 +1021,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           </StageHeaderSlot>
           {sceneOwner?.stage !== null && sceneOwner?.stage !== undefined &&
             createPortal(<Adopt region="stage" />, sceneOwner.stage)}
-          {presentation.context !== null && (
-            <ContextSlot title={presentation.context.title} present={context!==null}>
+          {context !== null && (
+            <ContextSlot title={context.title} titleName={context.titleName}>
               <Adopt region="context" />
             </ContextSlot>
           )}
@@ -1073,11 +1032,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       {createPortal(nav, hosts.nav)}
       {createPortal(stageHeader, hosts.stageHeader)}
       {createPortal(stage, hosts.stage)}
-      <Activity mode={presentation.closing ? "hidden" : "visible"}>
-        <ScenePresentation>
-          {presentation.context !== null && createPortal(presentation.context.node, hosts.context)}
-        </ScenePresentation>
-      </Activity>
+      {context !== null && createPortal(context.node, hosts.context)}
       </ScenePresentation>
       {active && voiceSession}
       {active && dialogs}

@@ -676,18 +676,6 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(open).toContain(">End-to-end encrypted<");
   });
 
-  it("marks only a panel titled Members as the overlay sheet's echo", () => {
-    stub.presence = presence;
-    for (const experience of ["horizon", "lens", "pixel"] as const) {
-      stub.experience = experience;
-      expect(render(false), experience).toMatch(/<h2(?=[^>]*data-part="title")(?=[^>]*data-echo="")[^>]*>Members<\/h2>/);
-    }
-    stub.experience = "night";
-    expect(render(false)).toMatch(/<h2(?=[^>]*data-part="title")(?![^>]*data-echo)[^>]*>Connections<\/h2>/);
-    stub.experience = "sky";
-    expect(render(false)).toMatch(/<h2(?=[^>]*data-part="title")(?![^>]*data-echo)[^>]*>Here now<\/h2>/);
-  });
-
   it("collapses Open Sky's card to who is here once presence answers, with Show all", () => {
     stub.presence = presence;
     const html = render(false);

@@ -26,7 +26,9 @@ describe("the shared-content panel of a DM conversation (test round 1, T23)", ()
         />
       </I18nProvider>,
     );
-    expect(html).toContain("Shared with Kenji Sato");
+    // The person's name is drawn as typed inside the title's copy.
+    expect(byRole(html, "heading", "Shared with Kenji Sato")).not.toBeNull();
+    expect(html).toContain('<span data-user-text="">Kenji Sato</span>');
     expect(countRole(html, "tab")).toBe(3);
     expect(byRole(html, "button", "Back to profile")).not.toBeNull();
     expect(html).toContain("Search file names");
@@ -43,7 +45,7 @@ describe("the shared-content panel of a DM conversation (test round 1, T23)", ()
         />
       </I18nProvider>,
     );
-    expect(html).toContain("Kenji Sato ile payla\u{15f}\u{131}lanlar");
+    expect(byRole(html, "heading", "Kenji Sato ile payla\u{15f}\u{131}lanlar")).not.toBeNull();
   });
 });
 
@@ -68,7 +70,8 @@ describe("the shared-content panel of a Space channel", () => {
         />
       </I18nProvider>,
     );
-    expect(html).toContain("Shared in #general");
+    expect(byRole(html, "heading", "Shared in #general")).not.toBeNull();
+    expect(html).toContain('<span data-user-text="">general</span>');
     expect(html).toContain('data-shared-scope="channel"');
     expect(byRole(html, "button", "Back to members")).not.toBeNull();
     expect(countRole(html, "tab")).toBe(3);

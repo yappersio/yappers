@@ -1,0 +1,231 @@
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {portalStore} from "../../shared/ui/portal/portalStore";
+import {dockExitStyle, dockFlip, dockPanePublished, ContextDockController, type DockBox} from "./contextDockMotion";
+
+class Effect { constructor(readonly target:Element) {} }
+class Matrix {
+  a=1; d=1; e=0; f=0;
+  constructor(value:string) {
+    const matrix = /matrix\(([^)]+)\)/.exec(value);
+    if (matrix) { const values=matrix[1].split(",").map(Number); [this.a,this.d,this.e,this.f]=[values[0],values[3],values[4],values[5]]; return; }
+    const scale=/scale\(([^,]+),\s*([^)]+)\)/.exec(value);
+    const translate=/translate\(([^p]+)px,\s*([^p]+)px\)/.exec(value);
+    if (scale) { this.a=Number(scale[1]); this.d=Number(scale[2]); }
+    if (translate) { this.e=Number(translate[1]); this.f=Number(translate[2]); }
+  }
+}
+class Node {
+  readonly dataset:Record<string,string>={};
+  readonly style={left:"100px",top:"124px",width:"1000px",height:"700px"};
+  readonly animations:Handle[]=[];
+  readonly listeners=new Map<string,EventListener>();
+  isConnected=true; hidden=false; transform="none"; opacity="1"; zoom="1"; reads=0;
+  readonly focus=vi.fn();
+  constructor(readonly name:string, public box:DockBox, readonly selectors:Map<string,Node>) {}
+  get offsetWidth() {return this.box.width;}
+  get offsetHeight() {return this.box.height;}
+  getBoundingClientRect() {this.reads++;return this.box;}
+  querySelector(selector:string) {return this.selectors.get(selector) ?? null;}
+  closest() {return this.selectors.get("root") ?? null;}
+  contains(node:Node) {return node===this;}
+  matches(selector:string) {return selector.includes(`data-part="${this.name}"`);}
+  addEventListener(name:string,listener:EventListener) {this.listeners.set(name,listener);}
+  removeEventListener(name:string) {this.listeners.delete(name);}
+  animate(frames:Keyframe[], options:KeyframeAnimationOptions) {const handle=new Handle(this,frames,options);this.animations.push(handle);return handle;}
+}
+class Handle {
+  readonly effect:Effect;
+  playState="paused"; startTime:number|null=null;
+  readonly finished:Promise<void>;
+  private resolve!:()=>void;
+  readonly cancel=vi.fn(() => {this.playState="idle";this.node.transform="none";this.node.opacity="1";this.resolve();});
+  constructor(readonly node:Node,readonly frames:Keyframe[],readonly options:KeyframeAnimationOptions) {
+    this.effect=new Effect(node as unknown as Element);
+    this.finished=new Promise<void>((resolve)=>{this.resolve=resolve;});
+  }
+  pause() {this.playState="paused";this.node.transform=String(this.frames[0].transform ?? "none");this.node.opacity=String(this.frames[0].opacity ?? 1);}
+  play() {this.playState="running";}
+  finish() {this.playState="finished";this.node.transform=String(this.frames.at(-1)?.transform ?? "none");this.resolve();}
+}
+const frames=new Map<number,FrameRequestCallback>();
+let frameId=0;
+const observers:{callback:(entries:{target:Element;contentRect:{width:number}}[])=>void;observed:Set<Element>;unobserved:Element[]}[]=[];
+const mutations:{callback:(entries:{target:Node;type:string}[])=>void}[]=[];
+const controllers = new Set<ContextDockController>();
+function tick() {const entry=frames.entries().next().value as [number,FrameRequestCallback]|undefined;if(entry){frames.delete(entry[0]);entry[1](100);}}
+async function drain() {for(let i=0;i<12;i++)await Promise.resolve();}
+function fixture(mode = "docked") {
+  const nodes=new Map<string,Node>();
+  const root=new Node("root",{left:0,top:0,width:1200,height:900},nodes);
+  const stage=new Node("stage",{left:100,top:124,width:1000,height:700},nodes);
+  const header=new Node("stage-header",{left:100,top:124,width:1000,height:42},nodes);
+  const context=new Node("context",{left:812,top:124,width:290,height:700},nodes);
+  nodes.set("root",root);
+  nodes.set('[data-scope="shell"][data-part="stage"]',stage);
+  const controller=new ContextDockController();
+  controllers.add(controller);
+  controller.update(root as unknown as HTMLElement,mode,false,false);
+  tick(); // The first record waits a frame (the shell's leaf runs before the column's effect).
+  function open() {
+    controller.mode="docked";
+    stage.box.width=700;header.box.width=700;
+    nodes.set('[data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"]',context);
+    controller.onDockLayout(context as unknown as HTMLElement,true);
+  }
+  return {nodes,root,stage,header,context,controller,open};
+}
+beforeEach(() => {
+  frames.clear();observers.length=0;mutations.length=0;portalStore.setState({phase:"idle"});
+  vi.stubGlobal("Element",Node);vi.stubGlobal("HTMLElement",Node);vi.stubGlobal("KeyframeEffect",Effect);vi.stubGlobal("DOMMatrixReadOnly",Matrix);
+  vi.stubGlobal("requestAnimationFrame",(callback:FrameRequestCallback)=>{frames.set(++frameId,callback);return frameId;});
+  vi.stubGlobal("cancelAnimationFrame",(id:number)=>frames.delete(id));
+  vi.stubGlobal("ResizeObserver",class {
+    readonly observed=new Set<Element>();readonly unobserved:Element[]=[];
+    constructor(callback:(entries:{target:Element;contentRect:{width:number}}[])=>void){observers.push({callback,observed:this.observed,unobserved:this.unobserved});}
+    observe(node:Element){this.observed.add(node);}
+    unobserve(node:Element){this.observed.delete(node);this.unobserved.push(node);}
+    disconnect(){this.observed.clear();}
+  });
+  vi.stubGlobal("MutationObserver",class {constructor(callback:(entries:{target:Node;type:string}[])=>void){mutations.push({callback});}observe(){}disconnect(){}});
+  vi.stubGlobal("window",{addEventListener:vi.fn(),removeEventListener:vi.fn()});
+  vi.stubGlobal("document",{activeElement:null,body:null,documentElement:new Node("html",{left:0,top:0,width:1200,height:900},new Map()),timeline:{currentTime:100}});
+  vi.stubGlobal("getComputedStyle",(node:Node)=>({transform:node.transform,opacity:node.opacity,zoom:node.zoom,getPropertyValue:(name:string)=>
+    name==="--hub-ease-standard"?"linear":name==="--hub-motion-utility"?"260ms":"180ms"}));
+});
+afterEach(()=>{
+  for (const controller of controllers) controller.dispose();
+  controllers.clear();
+  portalStore.setState({phase:"idle"});
+  vi.unstubAllGlobals();
+});
+
+describe("Context dock cohort",()=>{
+  it("unobserves repeatedly retired dock and stage nodes while preserving root/current targets, then releases all on disposal", () => {
+    const f=fixture();f.controller.reduced=true;f.open();
+    const observer=observers[0];
+    const dockSelector='[data-scope="shell"][data-part="context"] > [data-scope="sheet"][data-part="content"]';
+    let previous=f.context;
+    for(let i=0;i<3;i++){
+      const next=new Node("context",{...f.context.box},f.nodes);
+      f.nodes.set(dockSelector,next);f.controller.onDockLayout(next as unknown as HTMLElement,true);
+      expect(observer.observed.has(previous as unknown as Element)).toBe(false);
+      expect(observer.unobserved.includes(previous as unknown as Element)).toBe(true);
+      expect(observer.observed.has(next as unknown as Element)).toBe(true);
+      expect(observer.observed.has(f.root as unknown as Element)).toBe(true);
+      previous=next;
+    }
+    f.nodes.delete(dockSelector);previous.isConnected=false;
+    const stage=new Node("stage",{...f.stage.box},f.nodes);
+    f.nodes.set('[data-scope="shell"][data-part="stage"]',stage);
+    f.controller.update(f.root as unknown as HTMLElement,"none",false,false);
+    tick();
+    expect(observer.unobserved.includes(previous as unknown as Element)).toBe(true);
+    expect(observer.unobserved.includes(f.stage as unknown as Element)).toBe(true);
+    expect(observer.unobserved.includes(f.root as unknown as Element)).toBe(false);
+    expect(observer.observed.size).toBe(2);
+    expect(observer.observed.has(f.root as unknown as Element)).toBe(true);
+    expect(observer.observed.has(stage as unknown as Element)).toBe(true);
+    f.controller.dispose();expect(observer.observed.size).toBe(0);
+  });
+  it("animates the real absent ContextSlot none→docked path and preserves the cohort through parent layout and no-op root publications", () => {
+    const f=fixture("none");
+    f.open();
+    f.controller.update(f.root as unknown as HTMLElement,"docked",true,false);
+    mutations[0].callback([{target:document.documentElement as unknown as Node,type:"attributes"}]);
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    tick();tick();
+    expect(f.stage.animations.at(-1)?.playState).toBe("running");
+    expect(f.context.animations.at(-1)?.playState).toBe("running");
+    expect(f.header.animations).toHaveLength(0); // Header is inside the stage, not a second moving surface.
+    f.controller.dispose();
+  });
+  it("retains owned exit handles when removing the ContextSlot changes docked→none", () => {
+    const f=fixture("none");f.open();tick();tick();
+    f.stage.box.width=1000;f.header.box.width=1000;
+    f.controller.mode="none";
+    f.controller.onDockLayout(f.context as unknown as HTMLElement,false);
+    f.controller.update(f.root as unknown as HTMLElement,"none",false,false);
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    expect(f.controller.ownedExit()).toHaveLength(1);
+    tick();tick();
+    expect(f.stage.animations.at(-1)?.playState).toBe("running");
+    expect(f.context.animations.at(-1)?.playState).toBe("running");
+    expect(f.context.animations.at(-1)?.frames.at(-1)?.opacity).toBe(0);
+    f.controller.dispose();
+  });
+  it("cancels on a real document zoom change while no-op appearance publication preserves native motion", () => {
+    const f=fixture("none");f.open();tick();tick();
+    const html=document.documentElement as unknown as Node;
+    html.zoom="1.25";
+    mutations[0].callback([{target:html,type:"attributes"}]);
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(f.stage.animations[0].cancel).toHaveBeenCalledTimes(1);
+    expect(f.context.animations[0].cancel).toHaveBeenCalledTimes(1);
+    f.controller.dispose();
+  });
+  it("holds pane endpoint beyond two frames until actual native geometry publishes",async()=>{
+    const f=fixture();
+    const slot=new Node("slot",{left:0,top:0,width:1200,height:900},f.nodes);
+    const pane=new Node("glass",{left:100,top:124,width:1000,height:700},f.nodes);
+    f.nodes.set('[data-scope="world"][data-part="slot"][data-world-slot="front"]',slot);
+    f.nodes.set('[data-scope="horizon-world"][data-part="glass"][data-pane="stage"]',pane);
+    f.open();tick();tick();
+    const held=pane.animations[0];
+    [...f.stage.animations,...f.header.animations,...f.context.animations,pane.animations[0]].forEach((a)=>a.finish());
+    await drain();tick();tick();tick();tick();
+    expect(held.cancel).not.toHaveBeenCalled();
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    expect(dockPanePublished(pane.style,{left:100,top:124,width:700,height:700},f.root.box)).toBe(false);
+    pane.style.width="700px";
+    mutations[0].callback([{target:pane,type:"attributes"}]);
+    expect(held.cancel).toHaveBeenCalledTimes(1);
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    f.controller.dispose();
+  });
+  it("projects inverse and exit bounds in root zoom coordinates",()=>{
+    expect(dockFlip({left:10,top:20,width:200,height:100},{left:20,top:30,width:100,height:100},2)).toBe("translate(-5px, -5px) scale(2, 1)");
+    expect(dockExitStyle({left:100,top:248,width:580,height:1400},{left:0,top:0,width:2400,height:1800},2))
+      .toEqual({position:"absolute",left:50,top:124,width:290,height:700});
+  });
+  it("expected grid RO does not cancel its own motion; mid handles stay active without frame reads",()=>{
+    const f=fixture();f.open();
+    observers[0].callback([{target:f.stage as unknown as Element,contentRect:{width:700}}]);
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    tick();tick();
+    expect(f.stage.animations.at(-1)?.playState).toBe("running");
+    expect(f.context.animations.at(-1)?.playState).toBe("running");
+    expect(f.context.animations.at(-1)?.frames[0].transform).toBe("translateX(300px)");
+    const reads=f.stage.reads+f.header.reads+f.context.reads;
+    tick();tick();
+    expect(f.stage.reads+f.header.reads+f.context.reads).toBe(reads);
+    expect(f.controller.ownedExit()).toHaveLength(1);
+    f.controller.dispose();
+  });
+  it("open→close reversal starts from current presentation and stale completion cannot end the new run",async()=>{
+    const f=fixture();f.open();tick();tick();
+    const old=[...f.stage.animations,...f.header.animations,...f.context.animations];
+    f.stage.transform="matrix(1.2,0,0,1,0,0)";f.context.opacity="0.4";
+    f.stage.box.width=1000;f.header.box.width=1000;
+    f.controller.onDockLayout(f.context as unknown as HTMLElement,false);
+    expect(f.stage.animations.at(-1)?.frames[0].transform).toBe("translate(0px, 0px) scale(0.84, 1)");
+    expect(f.context.animations.at(-1)?.frames[0].opacity).toBe(0.4);
+    old.forEach((handle)=>handle.finish());await drain();
+    expect(f.root.dataset.contextMotion).toBe("busy");
+    tick();tick();
+    expect(f.context.animations.at(-1)?.playState).toBe("running");
+    f.controller.dispose();
+  });
+  it("reduced motion takes the target immediately and never marks bounds busy",()=>{
+    const f=fixture();f.controller.update(f.root as unknown as HTMLElement,"docked",false,true);f.open();
+    expect(f.stage.animations).toHaveLength(0);expect(f.context.animations).toHaveLength(0);
+    expect(f.root.dataset.contextMotion).toBeUndefined();f.controller.dispose();
+  });
+  it("real root resize and dock→overlay cancel only owned handles and release the busy marker",()=>{
+    const f=fixture();f.open();tick();tick();
+    observers[0].callback([{target:f.root as unknown as Element,contentRect:{width:900}}]);
+    expect(f.root.dataset.contextMotion).toBeUndefined();
+    expect(f.stage.animations[0].cancel).toHaveBeenCalled();
+    f.controller.update(f.root as unknown as HTMLElement,"overlay",false,false);
+    expect(f.controller.ownedExit()).toHaveLength(0);f.controller.dispose();
+  });
+});
