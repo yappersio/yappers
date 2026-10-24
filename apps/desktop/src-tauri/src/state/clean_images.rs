@@ -71,42 +71,48 @@ pub(crate) async fn clean_and_cache(
     result
 }
 
-/// A received photo's clean copy, cached by its bytes; empty for none or for
-/// one that does not decode. Photos are small (`hub_core::profile_avatar`),
-/// so this runs inline.
-pub(crate) fn clean_photo(bytes: &[u8]) -> Option<Arc<CleanImage>> {
+/// A received photo's clean copy, cached by its bytes; `None` for none or for
+/// one that does not decode. A photo is at most [`PHOTO_EDGE`] a side
+/// (`hub_core`'s avatar bounds): a larger one is refused from its header,
+/// before any pixel is decoded. The decode itself runs as every other does,
+/// one at a time off the executor ([`clean_and_cache`]).
+pub(crate) async fn clean_photo(bytes: Vec<u8>) -> Option<Arc<CleanImage>> {
     if bytes.is_empty() {
         return None;
     }
-    let key = clean_image_cache_key(&[b"photo", bytes]);
-    let result = clean_image_cache().get(&key).unwrap_or_else(|| {
-        let result = clean_image(bytes, PHOTO_EDGE).map(Arc::new);
-        clean_image_cache().insert(key, result.clone());
-        result
-    });
-    result.ok()
+    let key = clean_image_cache_key(&[b"photo", &bytes]);
+    if let Some(result) = cached(&key) {
+        return result.ok();
+    }
+    if !hub_app::image_dimensions(&bytes)
+        .is_some_and(|(width, height)| width <= PHOTO_EDGE && height <= PHOTO_EDGE)
+    {
+        remember_failure(key);
+        return None;
+    }
+    clean_and_cache(key, bytes, PHOTO_EDGE).await.ok()
 }
 
 /// [`clean_photo`]'s bytes, empty when there is no clean copy.
-pub(crate) fn clean_photo_bytes(bytes: &[u8]) -> Vec<u8> {
-    clean_photo(bytes).map_or_else(Vec::new, |image| image.bytes.clone())
+pub(crate) async fn clean_photo_bytes(bytes: Vec<u8>) -> Vec<u8> {
+    clean_photo(bytes)
+        .await
+        .map_or_else(Vec::new, |image| image.bytes.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn photos_are_reencoded_and_bad_or_empty_ones_give_nothing() {
-        let icon = include_bytes!("../../icons/icon.png");
-        let clean = clean_photo_bytes(icon);
+    #[tokio::test]
+    async fn photos_are_reencoded_and_bad_empty_or_oversized_ones_give_nothing() {
+        let icon = include_bytes!("../../icons/icon.png").to_vec();
+        let clean = clean_photo_bytes(icon.clone()).await;
         // The icon has alpha, so its clean copy is a fresh PNG.
-        assert!(
-            clean.starts_with(&[0x89, b'P', b'N', b'G']) && clean.as_slice() != icon.as_slice()
-        );
-        assert_eq!(clean_photo_bytes(icon), clean);
-        assert!(clean_photo_bytes(b"not a photo").is_empty());
-        assert!(clean_photo_bytes(&[]).is_empty());
+        assert!(clean.starts_with(&[0x89, b'P', b'N', b'G']) && clean != icon);
+        assert_eq!(clean_photo_bytes(icon).await, clean);
+        assert!(clean_photo_bytes(b"not a photo".to_vec()).await.is_empty());
+        assert!(clean_photo_bytes(Vec::new()).await.is_empty());
     }
 
     #[tokio::test]

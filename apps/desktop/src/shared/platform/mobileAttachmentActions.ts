@@ -43,15 +43,17 @@ export async function saveMobileExport<T extends ExportReceipt>(exportFile: () =
   } finally { await discard(prepared.requestId, staged?.destination); }
 }
 
+/** `mime` is the type the other app is handed: the inspected one (`attachmentHandoffMime`), never
+ * the sender's claim alone. */
 export async function viewMobileExport(exportFile: () => Promise<ExportReceipt | null>, expected: ExpectedAttachmentMetadata,
-  isCurrent: () => boolean): Promise<void> {
-  if (!isIosRuntime()) return viewOnAndroid(exportFile, expected, isCurrent);
+  isCurrent: () => boolean, mime: string): Promise<void> {
+  if (!isIosRuntime()) return viewOnAndroid(exportFile, expected, isCurrent, mime);
   const current = currentTarget(isCurrent);
   if (!current()) throw changed();
   const staged = await exportFile();
   if (!staged) return;
   try {
     if (!current()) throw changed();
-    await requestAndroidNative("files.view", { path: staged.destination, mime: expected.mediaType });
+    await requestAndroidNative("files.view", { path: staged.destination, mime });
   } catch (error) { await discard(null, staged.destination); throw error; }
 }

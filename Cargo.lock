@@ -2944,6 +2944,7 @@ dependencies = [
  "image",
  "iroh",
  "iroh-blobs",
+ "png 0.18.1",
  "postcard",
  "redb",
  "serde",

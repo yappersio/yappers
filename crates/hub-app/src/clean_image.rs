@@ -17,9 +17,10 @@ use image::{
     DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, Limits,
     codecs::{
         jpeg::{JpegDecoder, JpegEncoder},
-        png::{CompressionType, FilterType, PngDecoder, PngEncoder},
+        png::{CompressionType, FilterType, PngEncoder},
         webp::WebPDecoder,
     },
+    metadata::Orientation,
 };
 
 /// No received image larger than this is decoded (40 MP, the viewer's bound).
@@ -66,55 +67,146 @@ fn malformed(_: image::ImageError) -> CleanImageError {
     CleanImageError::Malformed
 }
 
-/// Decodes `decoder` after its declared size passed the limits, with its
-/// orientation applied to the pixels.
-pub(crate) fn decode_bounded(
-    mut decoder: impl ImageDecoder,
-) -> Result<DynamicImage, CleanImageError> {
-    let (width, height) = decoder.dimensions();
+fn dimensions_allowed(width: u32, height: u32) -> Result<(), CleanImageError> {
     if width == 0 || height == 0 {
         return Err(CleanImageError::Malformed);
     }
     if width > CLEAN_IMAGE_MAX_DIMENSION
         || height > CLEAN_IMAGE_MAX_DIMENSION
         || u64::from(width) * u64::from(height) > CLEAN_IMAGE_MAX_PIXELS
-        || decoder.total_bytes() > CLEAN_IMAGE_MAX_DECODE_BYTES
     {
+        return Err(CleanImageError::TooLarge);
+    }
+    Ok(())
+}
+
+/// Decodes `decoder` after its declared size passed the limits. The
+/// orientation it asks for is returned, not applied: a caller that scales the
+/// image down applies it after, on the smaller frame.
+pub(crate) fn decode_bounded(
+    mut decoder: impl ImageDecoder,
+) -> Result<(DynamicImage, Orientation), CleanImageError> {
+    let (width, height) = decoder.dimensions();
+    dimensions_allowed(width, height)?;
+    if decoder.total_bytes() > CLEAN_IMAGE_MAX_DECODE_BYTES {
         return Err(CleanImageError::TooLarge);
     }
     decoder
         .set_limits(limits())
         .map_err(|_| CleanImageError::TooLarge)?;
     let orientation = decoder.orientation().map_err(malformed)?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(malformed)?;
-    image.apply_orientation(orientation);
-    Ok(image)
+    let image = DynamicImage::from_decoder(decoder).map_err(malformed)?;
+    Ok((image, orientation))
 }
 
-/// The decoded first frame of `bytes`, oriented, and whether it was animated.
-pub(crate) fn decode_received(bytes: &[u8]) -> Result<(DynamicImage, bool), CleanImageError> {
+/// A PNG decoded to 8 bits a channel (a 16-bit one is reduced as it is
+/// decoded, so a large one stays within the byte budget), its orientation,
+/// its colour profile, and whether it is animated (its default image is
+/// what comes back).
+pub(crate) struct DecodedPng {
+    pub(crate) image: DynamicImage,
+    pub(crate) orientation: Orientation,
+    pub(crate) icc_profile: Option<Vec<u8>>,
+    pub(crate) animated: bool,
+}
+
+pub(crate) fn decode_png_8bit(bytes: &[u8]) -> Result<DecodedPng, CleanImageError> {
+    let budget = usize::try_from(CLEAN_IMAGE_MAX_DECODE_BYTES).unwrap_or(usize::MAX);
+    let mut decoder =
+        png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: budget });
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|error| match error {
+        png::DecodingError::LimitsExceeded => CleanImageError::TooLarge,
+        _ => CleanImageError::Malformed,
+    })?;
+    let info = reader.info();
+    dimensions_allowed(info.width, info.height)?;
+    let animated = info.animation_control.is_some();
+    let orientation = info
+        .exif_metadata
+        .as_deref()
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms);
+    let icc_profile = info.icc_profile.as_deref().map(<[u8]>::to_vec);
+    let (width, height) = (info.width, info.height);
+    let size = reader
+        .output_buffer_size()
+        .ok_or(CleanImageError::TooLarge)?;
+    if size as u64 > CLEAN_IMAGE_MAX_DECODE_BYTES {
+        return Err(CleanImageError::TooLarge);
+    }
+    let mut pixels = vec![0; size];
+    let frame = reader
+        .next_frame(&mut pixels)
+        .map_err(|_| CleanImageError::Malformed)?;
+    pixels.truncate(frame.buffer_size());
+    let malformed = || CleanImageError::Malformed;
+    let image = match reader.output_color_type() {
+        (png::ColorType::Grayscale, png::BitDepth::Eight) => DynamicImage::ImageLuma8(
+            image::ImageBuffer::from_raw(width, height, pixels).ok_or_else(malformed)?,
+        ),
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => DynamicImage::ImageLumaA8(
+            image::ImageBuffer::from_raw(width, height, pixels).ok_or_else(malformed)?,
+        ),
+        (png::ColorType::Rgb, png::BitDepth::Eight) => DynamicImage::ImageRgb8(
+            image::ImageBuffer::from_raw(width, height, pixels).ok_or_else(malformed)?,
+        ),
+        (png::ColorType::Rgba, png::BitDepth::Eight) => DynamicImage::ImageRgba8(
+            image::ImageBuffer::from_raw(width, height, pixels).ok_or_else(malformed)?,
+        ),
+        _ => return Err(CleanImageError::Malformed),
+    };
+    Ok(DecodedPng {
+        image,
+        orientation,
+        icc_profile,
+        animated,
+    })
+}
+
+/// The decoded first frame of `bytes`, the orientation it asks for (not yet
+/// applied), and whether it was animated.
+pub(crate) fn decode_received(
+    bytes: &[u8],
+) -> Result<(DynamicImage, Orientation, bool), CleanImageError> {
     let format = image::guess_format(bytes).map_err(|_| CleanImageError::Unsupported)?;
     let cursor = Cursor::new(bytes);
     match format {
         ImageFormat::Png => {
-            let decoder =
-                PngDecoder::with_limits(cursor, limits()).map_err(|error| match error {
-                    image::ImageError::Limits(_) => CleanImageError::TooLarge,
-                    _ => CleanImageError::Malformed,
-                })?;
-            let animated = decoder.is_apng().map_err(malformed)?;
-            Ok((decode_bounded(decoder)?, animated))
+            let decoded = decode_png_8bit(bytes)?;
+            Ok((decoded.image, decoded.orientation, decoded.animated))
         }
-        ImageFormat::Jpeg => Ok((
-            decode_bounded(JpegDecoder::new(cursor).map_err(malformed)?)?,
-            false,
-        )),
+        ImageFormat::Jpeg => {
+            let (image, orientation) =
+                decode_bounded(JpegDecoder::new(cursor).map_err(malformed)?)?;
+            Ok((image, orientation, false))
+        }
         ImageFormat::WebP => {
             let decoder = WebPDecoder::new(cursor).map_err(malformed)?;
             let animated = decoder.has_animation();
-            Ok((decode_bounded(decoder)?, animated))
+            let (image, orientation) = decode_bounded(decoder)?;
+            Ok((image, orientation, animated))
         }
         _ => Err(CleanImageError::Unsupported),
+    }
+}
+
+/// The width and height a PNG, JPEG or WebP declares, read from its header
+/// without decoding a pixel; `None` for anything else.
+pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let cursor = Cursor::new(bytes);
+    match image::guess_format(bytes).ok()? {
+        ImageFormat::Png => {
+            let reader = png::Decoder::new(cursor).read_info().ok()?;
+            Some((reader.info().width, reader.info().height))
+        }
+        ImageFormat::Jpeg => JpegDecoder::new(cursor)
+            .ok()
+            .map(|decoder| decoder.dimensions()),
+        ImageFormat::WebP => WebPDecoder::new(cursor)
+            .ok()
+            .map(|decoder| decoder.dimensions()),
+        _ => None,
     }
 }
 
@@ -144,11 +236,13 @@ pub(crate) fn encode_clean(
 /// scaled down to at most `max_edge` pixels a side. Blocking: call it off
 /// the async executor.
 pub fn clean_image(bytes: &[u8], max_edge: u32) -> Result<CleanImage, CleanImageError> {
-    let (mut image, first_frame_only) = decode_received(bytes)?;
+    let (mut image, orientation, first_frame_only) = decode_received(bytes)?;
     if image.width() > max_edge || image.height() > max_edge {
         // The integer box filter, not `resize`: no float frame of the source.
+        // Rotating would hold a second frame: it waits for the smaller one.
         image = image.thumbnail(max_edge, max_edge);
     }
+    image.apply_orientation(orientation);
     let (bytes, mime_type) = encode_clean(&image)?;
     Ok(CleanImage {
         bytes,
@@ -309,6 +403,21 @@ mod tests {
         let clean = clean_image(&webp, CLEAN_IMAGE_INLINE_EDGE).unwrap();
         assert_eq!((clean.width, clean.height), (1, 1));
         assert!(!clean.bytes.starts_with(b"RIFF"));
+    }
+
+    #[test]
+    fn dimensions_come_from_the_header_and_sixteen_bit_pngs_decode_to_eight_bits() {
+        assert_eq!(image_dimensions(&png(30, 20, false)), Some((30, 20)));
+        assert_eq!(image_dimensions(&jpeg(7, 5)), Some((7, 5)));
+        assert_eq!(image_dimensions(b"not an image"), None);
+        let mut deep = Vec::new();
+        PngEncoder::new(&mut deep)
+            .write_image(&[0x7f; 8 * 6 * 8], 8, 6, ExtendedColorType::Rgba16)
+            .unwrap();
+        let decoded = decode_png_8bit(&deep).unwrap();
+        assert_eq!(decoded.image.color(), image::ColorType::Rgba8);
+        let clean = clean_image(&deep, CLEAN_IMAGE_VIEWER_EDGE).unwrap();
+        assert_eq!((clean.width, clean.height), (8, 6));
     }
 
     #[test]

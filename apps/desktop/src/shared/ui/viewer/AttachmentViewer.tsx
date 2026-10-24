@@ -15,7 +15,7 @@ import { formatBytes } from "../../../i18n/format";
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../../i18n/types";
 import { detectFileKind, type FileKindInfo } from "../../files/fileKind";
-import { attachmentMetadataKey, attachmentPreviewInfo, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
+import { attachmentHandoffMime, attachmentMetadataKey, attachmentPreviewInfo, inspectedAttachmentDangerous, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 import { toast } from "../overlay/toast";
 import { useConfirm } from "../overlay/useConfirm";
 import { HubDialog } from "../overlay/HubDialog";
@@ -50,7 +50,8 @@ export interface AttachmentViewerProps {
    */
   onSave?(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult>;
   /** Fresh authenticated export to the native handler, never preview bytes. */
-  onSystemOpen?(expected: ExpectedAttachmentMetadata): Promise<void>;
+  /** `mime`: the type the other app is handed, from the inspected bytes (G6). */
+  onSystemOpen?(expected: ExpectedAttachmentMetadata, mime: string): Promise<void>;
   /** Where focus goes when the opener is gone. */
   focusFallback?(): HTMLElement | null;
 }
@@ -91,7 +92,7 @@ export function ViewerBody({
   const size = formatBytes(source.sizeBytes, localeTag, messages.common.units);
   const fileName = visibleAttachmentName(source.fileName);
   const safety: AttachmentSafety | undefined = state.status === "loading" ? undefined : state.safety;
-  const dangerous = dangerousAttachmentName(source.fileName) || safety?.dangerous === true;
+  const dangerous = inspectedAttachmentDangerous(source.fileName, safety ?? null);
   const card = (message: string, tone: "neutral" | "danger", canSave = true, retry = false) => (
     <OtherView
       fileName={fileName}
@@ -282,10 +283,10 @@ export function AttachmentViewer({
     busy.current = true;
     const mine = ++generation.current;
     setSaving(true); setNote(null);
-    const result = await saveAttachmentSafely({ source, confirm, target, previewUnavailable: true,
+    const result = await saveAttachmentSafely({ source, confirm, target, previewUnavailable: true, handoff: true,
       text: { ...text.safety, saveTitle: text.openSystemTitle, confirmSave: text.openSystem },
-      save: async (expected) => {
-        try { await onSystemOpen(expected); return { ok: true, destination: null }; }
+      save: async (expected, inspected) => {
+        try { await onSystemOpen(expected, attachmentHandoffMime(expected.mediaType, inspected)); return { ok: true, destination: null }; }
         catch { return { ok: false, message: text.openSystemFailed }; }
       },
     });
@@ -296,7 +297,7 @@ export function AttachmentViewer({
 
   const size = formatBytes(source.sizeBytes, localeTag, messages.common.units);
   const safety = state.status === "loading" ? null : state.safety ?? null;
-  const dangerous = dangerousAttachmentName(source.fileName) || safety?.dangerous === true;
+  const dangerous = inspectedAttachmentDangerous(source.fileName, safety);
   const saveable = !(state.status === "failed" && state.failure === "not_downloaded");
   const line =
     note !== null

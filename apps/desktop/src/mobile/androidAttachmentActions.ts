@@ -57,16 +57,18 @@ export async function openViaAndroidPicker(): Promise<string | null> {
   return typeof opened.path === "string" && opened.path.length > 0 ? opened.path : null;
 }
 
-/** Only called after the same received-file trust confirmation as Save. No preview.load path. */
-export async function viewAndroidExport(exportFile: () => Promise<ExportReceipt | null>, expected: ExpectedAttachmentMetadata,
-  isCurrent: () => boolean): Promise<void> {
+/** Only called after the same received-file trust confirmation as Save. No preview.load path.
+ * `mime` is the inspected type; `application/octet-stream` is handed as it is, never re-derived
+ * from the file's extension. */
+export async function viewAndroidExport(exportFile: () => Promise<ExportReceipt | null>, _expected: ExpectedAttachmentMetadata,
+  isCurrent: () => boolean, mime: string): Promise<void> {
   const current = currentTarget(isCurrent);
   if (!androidAttachmentRuntime() || !current()) throw changed();
   const staged = await exportFile();
   if (!staged) return;
   try {
     if (!current()) throw changed();
-    await requestAndroidNative("files.view", { path: staged.destination, mime: expected.mediaType });
+    await requestAndroidNative("files.view", { path: staged.destination, mime });
   } catch (error) { await discard(null, staged.destination); throw error; }
   // Native retains the granted source until external activity return or its bounded TTL.
 }

@@ -2,12 +2,17 @@
 //! XMP, IPTC, comments, maker notes and embedded extra pictures, from a
 //! JPEG, PNG or WebP. The pixels stay as they are, bit for bit, unless the
 //! photo asks to be shown rotated or flipped: then that orientation is
-//! applied to the pixels first and the photo re-encoded (JPEG at quality 90,
-//! PNG losslessly), so dropping the tag never turns a photo on its side.
+//! applied to the pixels first and the photo re-encoded (a JPEG at quality
+//! 90; a PNG at 8 bits a channel with alpha, exact for an 8-bit PNG, while a
+//! 16-bit one is reduced to 8 bits), so dropping the tag never turns a photo
+//! on its side.
 //!
-//! A WebP's orientation tag is dropped without rotating: no camera writes
-//! one. A photo of another type, or one these walks cannot read, is left
-//! alone.
+//! A photo these walks cannot read is decoded and re-encoded whole, which
+//! leaves every piece of metadata behind (a WebP as a lossless WebP). One
+//! that cannot be decoded either, and the phone formats nothing here decodes
+//! (HEIC/HEIF, AVIF, TIFF), are [`PhotoStrip::CannotStrip`]: the sender
+//! decides whether it goes as it is. A WebP's orientation tag is dropped
+//! without rotating: no camera writes one.
 
 use std::io::Cursor;
 
@@ -15,25 +20,80 @@ use image::{
     ExtendedColorType, ImageDecoder, ImageEncoder,
     codecs::{
         jpeg::{JpegDecoder, JpegEncoder},
-        png::{CompressionType, FilterType, PngDecoder, PngEncoder},
+        png::{CompressionType, FilterType, PngEncoder},
+        webp::{WebPDecoder, WebPEncoder},
     },
 };
 
-use crate::clean_image::decode_bounded;
+use crate::clean_image::{decode_bounded, decode_png_8bit};
 
 const JPEG_QUALITY: u8 = 90;
 
-/// `bytes` without metadata, or `None` when there is none to strip or the
-/// type is not handled here. Blocking: call it off the async executor.
-pub fn strip_photo_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        strip_jpeg(bytes)
+/// What [`strip_photo_metadata`] made of a file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PhotoStrip {
+    /// The photo without its metadata.
+    Stripped(Vec<u8>),
+    /// No metadata to strip, or no photo: the file goes as it is.
+    AlreadyClean,
+    /// A photo whose metadata could not be removed: it may carry its
+    /// location, so it is not sent unless the sender agrees.
+    CannotStrip,
+}
+
+/// Whether `bytes` opens a photo format that can carry a location but has
+/// no decoder here: HEIC/HEIF, AVIF or TIFF.
+pub fn undecodable_photo(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"II*\0")
+        || bytes.starts_with(b"MM\0*")
+        || (bytes.get(4..8) == Some(b"ftyp")
+            && matches!(
+                bytes.get(8..12),
+                Some(
+                    b"heic"
+                        | b"heix"
+                        | b"hevc"
+                        | b"hevx"
+                        | b"heim"
+                        | b"heis"
+                        | b"hevm"
+                        | b"hevs"
+                        | b"mif1"
+                        | b"msf1"
+                        | b"avif"
+                        | b"avis"
+                )
+            ))
+}
+
+/// Whether `bytes` opens a photo: one [`strip_photo_metadata`] cleans, or
+/// one of the [`undecodable_photo`] formats.
+pub fn is_photo(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP")
+        || undecodable_photo(bytes)
+}
+
+/// `bytes` without metadata (see [`PhotoStrip`]). Blocking: call it off the
+/// async executor.
+pub fn strip_photo_metadata(bytes: &[u8]) -> PhotoStrip {
+    let (walked, format) = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        (strip_jpeg(bytes), Format::Jpeg)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        strip_png(bytes)
+        (strip_png(bytes), Format::Png)
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        strip_webp(bytes)
+        (strip_webp(bytes), Format::WebP)
+    } else if undecodable_photo(bytes) {
+        return PhotoStrip::CannotStrip;
     } else {
-        None
+        return PhotoStrip::AlreadyClean;
+    };
+    match walked {
+        Some(Some(clean)) => PhotoStrip::Stripped(clean),
+        Some(None) => PhotoStrip::AlreadyClean,
+        // Unreadable to the walk: a whole re-encode keeps only the pixels.
+        None => reencode(bytes, format).map_or(PhotoStrip::CannotStrip, PhotoStrip::Stripped),
     }
 }
 
@@ -78,7 +138,9 @@ fn rotates(orientation: Option<u16>) -> bool {
     orientation.is_some_and(|value| (2..=8).contains(&value))
 }
 
-fn strip_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+/// `None` when the walk cannot read `bytes`; `Some(None)` when there is
+/// nothing to strip.
+fn strip_jpeg(bytes: &[u8]) -> Option<Option<Vec<u8>>> {
     let mut clean = vec![0xff, 0xd8];
     let mut position = 2;
     let mut stripped = false;
@@ -150,12 +212,14 @@ fn strip_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     if rotates(orientation) {
         // Too large to decode here: the metadata still goes, unrotated.
-        return reencode(bytes, Format::Jpeg).or(Some(clean));
+        return Some(Some(reencode(bytes, Format::Jpeg).unwrap_or(clean)));
     }
-    stripped.then_some(clean)
+    Some(stripped.then_some(clean))
 }
 
-fn strip_png(bytes: &[u8]) -> Option<Vec<u8>> {
+/// `None` when the walk cannot read `bytes`; `Some(None)` when there is
+/// nothing to strip.
+fn strip_png(bytes: &[u8]) -> Option<Option<Vec<u8>>> {
     let mut clean = bytes[..8].to_vec();
     let mut position = 8;
     let mut stripped = false;
@@ -187,12 +251,14 @@ fn strip_png(bytes: &[u8]) -> Option<Vec<u8>> {
         }
     }
     if rotates(orientation) && !animated {
-        return reencode(bytes, Format::Png).or(stripped.then_some(clean));
+        return Some(reencode(bytes, Format::Png).or(stripped.then_some(clean)));
     }
-    stripped.then_some(clean)
+    Some(stripped.then_some(clean))
 }
 
-fn strip_webp(bytes: &[u8]) -> Option<Vec<u8>> {
+/// `None` when the walk cannot read `bytes`; `Some(None)` when there is
+/// nothing to strip.
+fn strip_webp(bytes: &[u8]) -> Option<Option<Vec<u8>>> {
     let declared = usize::try_from(u32::from_le_bytes(bytes[4..8].try_into().ok()?)).ok()?;
     let body = bytes.get(12..declared.checked_add(8)?)?;
     let mut clean = Vec::with_capacity(bytes.len());
@@ -227,24 +293,28 @@ fn strip_webp(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let size = u32::try_from(clean.len() - 8).ok()?;
     clean[4..8].copy_from_slice(&size.to_le_bytes());
-    stripped.then_some(clean)
+    Some(stripped.then_some(clean))
 }
 
 #[derive(Clone, Copy)]
 enum Format {
     Jpeg,
     Png,
+    WebP,
 }
 
 /// Decodes `original` within the limits, applies its orientation and
-/// re-encodes it without metadata, keeping a colour profile it carries.
+/// re-encodes it in its own format without metadata, keeping a colour
+/// profile a JPEG or PNG carries.
 fn reencode(original: &[u8], format: Format) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     match format {
         Format::Jpeg => {
             let mut decoder = JpegDecoder::new(Cursor::new(original)).ok()?;
             let icc = decoder.icc_profile().ok().flatten();
-            let image = decode_bounded(decoder).ok()?.to_rgb8();
+            let (mut image, orientation) = decode_bounded(decoder).ok()?;
+            image.apply_orientation(orientation);
+            let image = image.to_rgb8();
             let mut encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
             if let Some(icc) = icc {
                 let _ = encoder.set_icc_profile(icc);
@@ -259,18 +329,32 @@ fn reencode(original: &[u8], format: Format) -> Option<Vec<u8>> {
                 .ok()?;
         }
         Format::Png => {
-            let mut decoder = PngDecoder::new(Cursor::new(original)).ok()?;
-            let icc = decoder.icc_profile().ok().flatten();
-            let image = decode_bounded(decoder).ok()?.to_rgba8();
+            let decoded = decode_png_8bit(original).ok()?;
+            let mut image = decoded.image;
+            image.apply_orientation(decoded.orientation);
+            let image = image.to_rgba8();
             let mut encoder = PngEncoder::new_with_quality(
                 &mut bytes,
                 CompressionType::Default,
                 FilterType::Adaptive,
             );
-            if let Some(icc) = icc {
+            if let Some(icc) = decoded.icc_profile {
                 let _ = encoder.set_icc_profile(icc);
             }
             encoder
+                .write_image(
+                    image.as_raw(),
+                    image.width(),
+                    image.height(),
+                    ExtendedColorType::Rgba8,
+                )
+                .ok()?;
+        }
+        Format::WebP => {
+            let decoder = WebPDecoder::new(Cursor::new(original)).ok()?;
+            let (image, _) = decode_bounded(decoder).ok()?;
+            let image = image.to_rgba8();
+            WebPEncoder::new_lossless(&mut bytes)
                 .write_image(
                     image.as_raw(),
                     image.width(),
@@ -346,18 +430,22 @@ mod tests {
         let source = jpeg(16, 8);
         let tagged = with_metadata(&source, 1);
         assert!(holds_secret(&tagged));
-        let clean = strip_photo_metadata(&tagged).unwrap();
+        let clean = stripped(&tagged);
         assert!(!holds_secret(&clean));
         // Lossless: the very bitstream the encoder wrote.
         assert_eq!(clean, source);
         assert_eq!(decoded(&clean).to_rgb8(), decoded(&source).to_rgb8());
-        assert_eq!(strip_photo_metadata(&source), None, "nothing to strip");
+        assert_eq!(
+            strip_photo_metadata(&source),
+            PhotoStrip::AlreadyClean,
+            "nothing to strip"
+        );
     }
 
     #[test]
     fn a_rotated_jpeg_is_turned_upright_before_its_tag_goes() {
         let tagged = with_metadata(&jpeg(16, 8), 6);
-        let clean = strip_photo_metadata(&tagged).unwrap();
+        let clean = stripped(&tagged);
         assert!(!holds_secret(&clean));
         let image = decoded(&clean);
         assert_eq!((image.width(), image.height()), (8, 16));
@@ -402,11 +490,11 @@ mod tests {
     #[test]
     fn png_loses_text_and_exif_chunks_and_applies_its_orientation() {
         let (source, tagged) = png(6, 4, Some(1));
-        let clean = strip_photo_metadata(&tagged).unwrap();
+        let clean = stripped(&tagged);
         assert_eq!(clean, source);
         assert!(!holds_secret(&clean));
         let (_, rotated) = png(6, 4, Some(6));
-        let clean = strip_photo_metadata(&rotated).unwrap();
+        let clean = stripped(&rotated);
         assert!(!holds_secret(&clean));
         let image = decoded(&clean);
         assert_eq!((image.width(), image.height()), (4, 6));
@@ -431,23 +519,64 @@ mod tests {
         tagged.extend_from_slice(&u32::try_from(body.len() + 4).unwrap().to_le_bytes());
         tagged.extend_from_slice(b"WEBP");
         tagged.extend_from_slice(&body);
-        let clean = strip_photo_metadata(&tagged).unwrap();
+        let clean = stripped(&tagged);
         assert!(!holds_secret(&clean));
         assert_eq!(clean[20] & 0x0c, 0, "the EXIF and XMP flags are cleared");
         let size = u32::from_le_bytes(clean[4..8].try_into().unwrap()) as usize;
         assert_eq!(size + 8, clean.len());
-        assert_eq!(strip_photo_metadata(&image), None);
+        assert_eq!(strip_photo_metadata(&image), PhotoStrip::AlreadyClean);
     }
 
     #[test]
-    fn other_or_unreadable_files_are_left_alone() {
+    fn other_files_go_as_they_are_and_unreadable_photos_never_silently() {
+        for bytes in [b"GIF89a".as_slice(), b"plain text"] {
+            assert_eq!(strip_photo_metadata(bytes), PhotoStrip::AlreadyClean);
+        }
+        // Unreadable to the walk and to the decoder, or a phone format with
+        // no decoder here: the sender is asked.
         for bytes in [
-            b"GIF89a".as_slice(),
-            b"plain text",
-            &[0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff],
+            [0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff].as_slice(),
             b"\x89PNG\r\n\x1a\n\0\0",
+            b"\0\0\0\x18ftypheic\0\0\0\0",
+            b"\0\0\0\x1cftypavif\0\0\0\0",
+            b"II*\0\x08\0\0\0",
         ] {
-            assert_eq!(strip_photo_metadata(bytes), None);
+            assert_eq!(strip_photo_metadata(bytes), PhotoStrip::CannotStrip);
+            assert!(is_photo(bytes));
+        }
+    }
+
+    #[test]
+    fn a_photo_the_walk_cannot_read_is_reencoded_without_its_metadata() {
+        // Junk between the segments breaks the walk, not the decoder.
+        let mut broken = with_metadata(&jpeg(16, 8), 1);
+        broken.truncate(broken.len() - SECRET.len() - 2);
+        // Right after the EXIF segment, before the XMP one.
+        let at = 2 + 4 + exif(1).len();
+        broken.insert(at, 0x00);
+        let clean = stripped(&broken);
+        assert!(!holds_secret(&clean));
+        assert_eq!(decoded(&clean).width(), 16);
+    }
+
+    #[test]
+    fn a_sixteen_bit_png_is_reduced_to_eight_bits_when_turned_upright() {
+        let mut source = Vec::new();
+        PngEncoder::new(&mut source)
+            .write_image(&vec![0x40; 6 * 4 * 6], 6, 4, ExtendedColorType::Rgb16)
+            .unwrap();
+        let mut tagged = source[..33].to_vec();
+        tagged.extend(png_chunk(b"eXIf", &exif(6)[6..]));
+        tagged.extend_from_slice(&source[33..]);
+        let image = decoded(&stripped(&tagged));
+        assert_eq!((image.width(), image.height()), (4, 6));
+        assert_eq!(image.color(), image::ColorType::Rgba8);
+    }
+
+    fn stripped(bytes: &[u8]) -> Vec<u8> {
+        match strip_photo_metadata(bytes) {
+            PhotoStrip::Stripped(clean) => clean,
+            other => panic!("not stripped: {other:?}"),
         }
     }
 }

@@ -118,13 +118,18 @@ export async function sendScopedAttachmentsAction(
   selection: SpaceAttachmentSelection,
   replyTo: string | null = null,
   mentions: readonly string[] = [],
+  allowUnstrippedPhotos = false,
 ): Promise<ScopedSendAttachmentsResult> {
   try {
     await scopedSendAttachments(
       spaceId,
       channelId,
       text,
-      { selectionToken: selection.selectionToken, generation: selection.generation },
+      {
+        selectionToken: selection.selectionToken,
+        generation: selection.generation,
+        ...(allowUnstrippedPhotos ? { allowUnstrippedPhotos: true as const } : {}),
+      },
       replyTo,
       mentions,
     );

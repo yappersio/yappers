@@ -114,6 +114,9 @@ const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 32] = [
 pub struct ScopedAttachmentSelectionRef {
     selection_token: String,
     generation: u32,
+    /// The sender agreed to send photos whose metadata cannot be removed.
+    #[serde(default)]
+    allow_unstripped_photos: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -641,7 +644,15 @@ impl DesktopState {
             .map_err(map_scoped_attachment_selection_error)?;
 
         let result = self
-            .author_scoped_attachment_message(room_id, channel_id, &text, reply_to, &lease, now)
+            .author_scoped_attachment_message(
+                room_id,
+                channel_id,
+                &text,
+                reply_to,
+                &lease,
+                attachment_selection.allow_unstripped_photos,
+                now,
+            )
             .await;
         // BE-03: a committed message consumes the selection, so a retry can
         // never author it again, and nothing after the commit reports it as
@@ -686,6 +697,7 @@ impl DesktopState {
         text: &str,
         reply_to: Option<RoomOperationId>,
         lease: &AttachmentSelectionLease,
+        allow_unstripped_photos: bool,
         now: u64,
     ) -> Result<ScopedMessageSent, DesktopStateError> {
         // Lease first, matching `scoped_set_space_avatar`'s own order
@@ -710,8 +722,12 @@ impl DesktopState {
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let staging_directory = self.scoped_content_staging_directory()?;
         // Held until the files are staged: photos go from their clean copies.
-        let sources =
-            super::outgoing_photos::outgoing_sources(&lease.files, &staging_directory).await;
+        let sources = super::outgoing_photos::outgoing_sources(
+            &lease.files,
+            &staging_directory,
+            allow_unstripped_photos,
+        )
+        .await?;
         let outgoing: Vec<ScopedOutgoingAttachment> = lease
             .files
             .iter()
@@ -1545,8 +1561,13 @@ impl DesktopState {
         let result = async {
             let (reference, view) = resolved?;
             let captured;
-            let (bytes, actual_file_bytes) = if let Some(prefix) = prefix {
-                (prefix, prefix.len() as u64)
+            let (bytes, actual_file_bytes, archive_risky) = if let Some(file) = prefix {
+                // A preview hands in the whole file.
+                (
+                    file,
+                    file.len() as u64,
+                    hub_app::archive_bytes_have_risky_entries(file),
+                )
             } else {
                 let inspected = scoped
                     .inspect_scoped_attachment_prefix(
@@ -1559,8 +1580,9 @@ impl DesktopState {
                     .await
                     .map_err(map_scoped_room_error)?;
                 let file_bytes = inspected.file_bytes;
+                let archive_risky = inspected.archive_risky;
                 captured = inspected.prefix;
-                (captured.as_slice(), file_bytes)
+                (captured.as_slice(), file_bytes, archive_risky)
             };
             let _operation = self.operations.lock().await;
             let (current, _) = resolve()?;
@@ -1573,6 +1595,7 @@ impl DesktopState {
                 actual_file_bytes,
                 SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
             );
+            safety.archive_risky = archive_risky;
             // Every preview, open and save inspects first: none reaches a
             // newcomer's held file.
             self.require_scoped_newcomer_release(
@@ -1918,6 +1941,7 @@ mod tests {
         ScopedAttachmentSelectionRef {
             selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
             generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
+            allow_unstripped_photos: false,
         }
     }
 
@@ -2092,6 +2116,7 @@ mod tests {
         let retry = ScopedAttachmentSelectionRef {
             selection_token: selection.selection_token.clone(),
             generation: selection.generation,
+            allow_unstripped_photos: false,
         };
 
         // "é" is two UTF-8 bytes: one over the (odd) bound, then exactly at it.
@@ -2160,6 +2185,7 @@ mod tests {
         let retry = ScopedAttachmentSelectionRef {
             selection_token: selection.selection_token.clone(),
             generation: selection.generation,
+            allow_unstripped_photos: false,
         };
         let own_account = encode_id(state.event_account_id().unwrap().as_bytes());
 
@@ -2269,6 +2295,7 @@ mod tests {
             let retry = ScopedAttachmentSelectionRef {
                 selection_token: second.selection_token.clone(),
                 generation: second.generation,
+                allow_unstripped_photos: false,
             };
             let gate = DesktopAsyncContentTestGate::default();
             state
@@ -3063,6 +3090,7 @@ mod tests {
         let bogus = ScopedAttachmentSelectionRef {
             selection_token: "not-a-real-token".to_owned(),
             generation: 0,
+            allow_unstripped_photos: false,
         };
         assert!(matches!(
             state

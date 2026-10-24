@@ -196,11 +196,8 @@ pub async fn scoped_space_avatar_image(
     space_id: String,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedSpaceAvatarImageResponse, CommandError> {
-    state
-        .scoped_space_avatar_image(space_id)
-        .await
-        .map(|response| response.into_clean())
-        .map_err(Into::into)
+    let response = state.scoped_space_avatar_image(space_id).await?;
+    Ok(response.into_clean().await)
 }
 
 #[tauri::command]

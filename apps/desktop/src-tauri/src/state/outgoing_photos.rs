@@ -1,8 +1,14 @@
 //! A send's photos leave without their metadata (`hub_app::strip_photo_metadata`):
 //! no camera, time or location. A picked file is never changed; a photo that
 //! carries metadata is sent from a clean copy in a folder of its own beside
-//! the content staging, removed when the send is done. Anything else, or a
-//! photo that cannot be read, is sent as it is.
+//! the content staging, removed when the send is done.
+//!
+//! The strip fails closed. A photo whose metadata cannot be removed -- one
+//! nothing here decodes (HEIC/HEIF, AVIF, TIFF), one too large or too broken
+//! to read, or one whose clean copy cannot be written -- refuses the send as
+//! `photo_metadata_unremovable` unless the sender agreed to send it as it is
+//! (`allow_unstripped`). The composer asks first
+//! ([`DesktopState::attachment_selection_unstrippable_photos`]).
 
 use std::{
     io::Read,
@@ -10,10 +16,18 @@ use std::{
 };
 
 use data_encoding::HEXLOWER;
+use hub_app::PhotoStrip;
 
-use super::attachment_selections::{SelectedAttachment, random_nonzero_secret};
+use super::{
+    DesktopState, DesktopStateError,
+    attachment_selections::{
+        SelectedAttachment, map_attachment_selection_error, random_nonzero_secret,
+    },
+    attachment_thumbnails::{AttachmentThumbnailTarget, THUMBNAIL_WORKERS},
+    now_ms,
+};
 
-/// Larger files are sent as they are: no camera writes a photo this big.
+/// Larger photos are not read: no camera writes one this big.
 const STRIP_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The paths a send reads its files from, in selection order, and the
@@ -31,66 +45,175 @@ impl Drop for OutgoingSources {
     }
 }
 
-fn is_photo(path: &Path) -> Option<u64> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > STRIP_MAX_BYTES {
-        return None;
-    }
-    let mut head = [0_u8; 12];
-    file.read_exact(&mut head).ok()?;
-    let photo = head.starts_with(&[0xff, 0xd8, 0xff])
-        || head.starts_with(b"\x89PNG\r\n\x1a\n")
-        || (head.starts_with(b"RIFF") && &head[8..12] == b"WEBP");
-    photo.then_some(metadata.len())
+/// What a send does with one picked file.
+enum Prepared {
+    /// Not a photo, or one with nothing to strip.
+    AsIs,
+    /// The photo without its metadata.
+    Clean(Vec<u8>),
+    /// A photo whose metadata cannot be removed.
+    Unstrippable,
 }
 
-fn clean_sources(files: Vec<PathBuf>, staging: &Path) -> OutgoingSources {
+fn prepare(path: &Path) -> Prepared {
+    // An unreadable file is no photo here: staging refuses it on its own.
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Prepared::AsIs;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return Prepared::AsIs;
+    };
+    let mut head = Vec::with_capacity(16);
+    if !metadata.is_file() || (&mut file).take(16).read_to_end(&mut head).is_err() {
+        return Prepared::AsIs;
+    }
+    if !hub_app::is_photo(&head) {
+        return Prepared::AsIs;
+    }
+    if metadata.len() > STRIP_MAX_BYTES {
+        return Prepared::Unstrippable;
+    }
+    let mut bytes = head;
+    if file.read_to_end(&mut bytes).is_err() {
+        return Prepared::Unstrippable;
+    }
+    match hub_app::strip_photo_metadata(&bytes) {
+        PhotoStrip::Stripped(clean) => Prepared::Clean(clean),
+        PhotoStrip::AlreadyClean => Prepared::AsIs,
+        PhotoStrip::CannotStrip => Prepared::Unstrippable,
+    }
+}
+
+/// The indexes of `files` that are photos whose metadata cannot be removed.
+fn unstrippable(files: &[PathBuf]) -> Vec<u32> {
+    (0_u32..)
+        .zip(files)
+        .filter(|(_, path)| matches!(prepare(path), Prepared::Unstrippable))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The sources for `files`, photos stripped; `Err` when a photo's metadata
+/// cannot be removed and `allow_unstripped` is false.
+fn clean_sources(
+    files: Vec<PathBuf>,
+    staging: &Path,
+    allow_unstripped: bool,
+) -> Result<OutgoingSources, DesktopStateError> {
     let mut sources = OutgoingSources {
         folder: None,
         paths: Vec::with_capacity(files.len()),
     };
     for (index, path) in files.into_iter().enumerate() {
-        let clean = is_photo(&path)
-            .and_then(|_| std::fs::read(&path).ok())
-            .and_then(|bytes| hub_app::strip_photo_metadata(&bytes))
-            .and_then(|bytes| {
-                let folder = match &sources.folder {
-                    Some(folder) => folder.clone(),
-                    None => {
-                        let secret = random_nonzero_secret().ok()?;
-                        let folder = staging.join(format!(
-                            "outgoing-photos-{}",
-                            HEXLOWER.encode(&secret[..16])
-                        ));
-                        std::fs::create_dir_all(&folder).ok()?;
-                        sources.folder = Some(folder.clone());
-                        folder
-                    }
-                };
-                let copy = folder.join(index.to_string());
-                std::fs::write(&copy, bytes).ok()?;
-                Some(copy)
-            });
-        sources.paths.push(clean.unwrap_or(path));
+        let written = match prepare(&path) {
+            Prepared::AsIs => Some(path.clone()),
+            Prepared::Clean(bytes) => write_copy(&mut sources, staging, index, &bytes),
+            Prepared::Unstrippable => None,
+        };
+        match written {
+            Some(source) => sources.paths.push(source),
+            None if allow_unstripped => sources.paths.push(path),
+            None => return Err(DesktopStateError::PhotoMetadataUnremovable),
+        }
     }
-    sources
+    Ok(sources)
 }
 
-/// The sources for `files`, photos stripped, off the async executor.
+fn write_copy(
+    sources: &mut OutgoingSources,
+    staging: &Path,
+    index: usize,
+    bytes: &[u8],
+) -> Option<PathBuf> {
+    let folder = match &sources.folder {
+        Some(folder) => folder.clone(),
+        None => {
+            let secret = random_nonzero_secret().ok()?;
+            let folder = staging.join(format!(
+                "outgoing-photos-{}",
+                HEXLOWER.encode(&secret[..16])
+            ));
+            std::fs::create_dir_all(&folder).ok()?;
+            sources.folder = Some(folder.clone());
+            folder
+        }
+    };
+    let copy = folder.join(index.to_string());
+    std::fs::write(&copy, bytes).ok()?;
+    Some(copy)
+}
+
+/// The sources for `files`, photos stripped, off the async executor. A
+/// photo that cannot be stripped -- or a strip that could not run at all --
+/// refuses the send unless `allow_unstripped`.
 pub(super) async fn outgoing_sources(
     files: &[SelectedAttachment],
     staging: &Path,
-) -> OutgoingSources {
+    allow_unstripped: bool,
+) -> Result<OutgoingSources, DesktopStateError> {
     let originals: Vec<PathBuf> = files.iter().map(|file| file.source_path.clone()).collect();
     let staging = staging.to_path_buf();
     let fallback = originals.clone();
-    tokio::task::spawn_blocking(move || clean_sources(originals, &staging))
+    match tokio::task::spawn_blocking(move || clean_sources(originals, &staging, allow_unstripped))
         .await
-        .unwrap_or(OutgoingSources {
+    {
+        Ok(result) => result,
+        Err(_) if allow_unstripped => Ok(OutgoingSources {
             folder: None,
             paths: fallback,
-        })
+        }),
+        Err(_) => Err(DesktopStateError::PhotoMetadataUnremovable),
+    }
+}
+
+impl DesktopState {
+    /// The indexes of the first `file_count` files of a selection that are
+    /// photos whose metadata cannot be removed, so the composer can ask the
+    /// sender before a send that would otherwise be refused. Reads the files
+    /// without acquiring or consuming the selection.
+    pub(crate) async fn attachment_selection_unstrippable_photos(
+        &self,
+        target: AttachmentThumbnailTarget,
+        selection_token: String,
+        generation: u32,
+        file_count: u32,
+    ) -> Result<Vec<u32>, DesktopStateError> {
+        let target = target.resolve()?;
+        let account = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let now = now_ms()?;
+        let paths = {
+            let selections = self
+                .attachment_selections
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            (0..file_count)
+                .map(|index| {
+                    selections
+                        .thumbnail_file(
+                            &selection_token,
+                            account,
+                            self.session_id,
+                            target,
+                            generation,
+                            index,
+                            now,
+                        )
+                        .map(|file| file.source_path)
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(map_attachment_selection_error)?
+        };
+        // The thumbnail pool bounds how many of these reads run at once.
+        let _permit = THUMBNAIL_WORKERS
+            .acquire()
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        tokio::task::spawn_blocking(move || unstrippable(&paths))
+            .await
+            .map_err(|_| DesktopStateError::StateUnavailable)
+    }
 }
 
 #[cfg(test)]
@@ -112,7 +235,12 @@ mod tests {
         std::fs::write(&png, include_bytes!("../../icons/icon.png")).unwrap();
         let text = directory.path().join("notes.txt");
         std::fs::write(&text, b"plain").unwrap();
-        let sources = clean_sources(vec![picked.clone(), png.clone(), text.clone()], &staging);
+        let sources = clean_sources(
+            vec![picked.clone(), png.clone(), text.clone()],
+            &staging,
+            false,
+        )
+        .unwrap();
         assert_ne!(sources.paths[0], picked);
         assert_eq!(
             std::fs::read(&sources.paths[0]).unwrap(),
@@ -129,5 +257,27 @@ mod tests {
         drop(sources);
         assert!(!folder.exists());
         assert!(picked.exists() && png.exists() && text.exists());
+    }
+
+    #[test]
+    fn a_photo_whose_metadata_cannot_go_is_never_sent_silently() {
+        let directory = tempfile::tempdir().unwrap();
+        let staging = directory.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let heic = directory.path().join("IMG_0001.HEIC");
+        std::fs::write(&heic, b"\0\0\0\x18ftypheic\0\0\0\0mif1heic").unwrap();
+        let broken = directory.path().join("broken.jpg");
+        std::fs::write(&broken, [0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff]).unwrap();
+        let text = directory.path().join("notes.txt");
+        std::fs::write(&text, b"plain").unwrap();
+        let files = vec![text.clone(), heic.clone(), broken.clone()];
+        assert_eq!(unstrippable(&files), vec![1, 2]);
+        assert!(matches!(
+            clean_sources(files.clone(), &staging, false),
+            Err(DesktopStateError::PhotoMetadataUnremovable)
+        ));
+        // Agreed to: they go as they are.
+        let sources = clean_sources(files, &staging, true).unwrap();
+        assert_eq!(sources.paths, vec![text, heic, broken]);
     }
 }

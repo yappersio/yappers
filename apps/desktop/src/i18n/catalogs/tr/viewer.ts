@@ -12,6 +12,7 @@ export const viewerMessages = {
   retry: "Tekrar dene",
   safety: {
     dangerous: "Riskli olabilecek dosya",
+    archiveRisky: "Program çalıştırabilen dosyalar içeriyor",
     mismatchLabel: "Dosya bilgileri eşleşmiyor",
     mismatch: "Dosyanın adı, türü ya da boyutu içeriğiyle uyuşmuyor. Başka yerde açmak için kaydet.",
     trust: "Yalnızca güvendiğin kişilerden gelen dosyaları aç.",

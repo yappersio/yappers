@@ -33,7 +33,7 @@ describe("received attachment confirmation boundary", () => {
     ]) {
       const asked = confirmer(true);
       const result = await saveAttachmentSafely({ source: { ...source, ...file,
-        inspectSafety: async () => ({ detectedType: file.detectedType, dangerous: false, mismatch: false, previewAllowed: true }) },
+        inspectSafety: async () => ({ detectedType: file.detectedType, dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }) },
         confirm: asked.confirm, text: messages.viewer.safety,
         save: async () => ({ ok: true, destination: `/saved/${file.fileName}` }) });
       expect(asked.requests).toHaveLength(0);
@@ -64,8 +64,8 @@ describe("received attachment confirmation boundary", () => {
   });
   it("SVG/native recognition and failed media decode still require the no-preview save question", async () => {
     const asked = confirmer(false); const save = vi.fn(async () => ({ ok: true as const, destination: null }));
-    await saveAttachmentSafely({ source: { ...source, fileName: "a.svg", mediaType: "image/svg+xml", inspectSafety: async () => ({ detectedType: "svg", dangerous: false, mismatch: false, previewAllowed: true }) }, confirm: asked.confirm, text: enCatalog.viewer.safety, save });
-    await saveAttachmentSafely({ source: { ...source, fileName: "a.png", mediaType: "image/png", inspectSafety: async () => ({ detectedType: "png", dangerous: false, mismatch: false, previewAllowed: true }) }, previewUnavailable: true, confirm: asked.confirm, text: enCatalog.viewer.safety, save });
+    await saveAttachmentSafely({ source: { ...source, fileName: "a.svg", mediaType: "image/svg+xml", inspectSafety: async () => ({ detectedType: "svg", dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }) }, confirm: asked.confirm, text: enCatalog.viewer.safety, save });
+    await saveAttachmentSafely({ source: { ...source, fileName: "a.png", mediaType: "image/png", inspectSafety: async () => ({ detectedType: "png", dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }) }, previewUnavailable: true, confirm: asked.confirm, text: enCatalog.viewer.safety, save });
     expect(asked.requests).toHaveLength(2);
     expect(save).not.toHaveBeenCalled();
   });
@@ -79,7 +79,7 @@ describe("received attachment confirmation boundary", () => {
       const save = vi.fn(async () => ({ ok: true as const, destination: "/tmp/a" }));
       const load = vi.fn(async () => new ArrayBuffer(0));
       await saveAttachmentSafely({ source: { ...source, ...media, load,
-        inspectSafety: async () => ({ detectedType: media.detectedType, dangerous: false, mismatch: false, previewAllowed: true }) },
+        inspectSafety: async () => ({ detectedType: media.detectedType, dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }) },
         confirm: asked.confirm, text: messages.viewer.safety, save });
       expect(asked.requests).toHaveLength(1);
       expect(asked.requests[0]?.title).toBe(messages.viewer.safety.saveTitle(media.fileName, "Sam"));
@@ -91,7 +91,7 @@ describe("received attachment confirmation boundary", () => {
   });
   it("uses the viewer cap boundary and permits an oversized native-valid file only after approval", async () => {
     const imageSource = { ...source, fileName: "large.png", mediaType: "image/png", sizeBytes: PREVIEW_MAX_BYTES,
-      inspectSafety: async () => ({ detectedType: "png" as const, dangerous: false, mismatch: false, previewAllowed: true }) };
+      inspectSafety: async () => ({ detectedType: "png" as const, dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }) };
     const asked = confirmer(true);
     const save = vi.fn(async () => ({ ok: true as const, destination: "/tmp/large.png" }));
     await saveAttachmentSafely({ source: imageSource, confirm: asked.confirm, text: enCatalog.viewer.safety, save });
@@ -116,7 +116,7 @@ describe("received attachment confirmation boundary", () => {
     const original = { ...source, fileName: "notes\u061c.js", mediaType: "application/javascript", sizeBytes: 12 };
     const save = vi.fn(async (_expected: { fileName: string; mediaType: string; plaintextBytes: number }) => ({ ok: true as const, destination: "/tmp/notes.js" }));
     await saveAttachmentSafely({ source: original, confirm: confirmer(true).confirm, text: enCatalog.viewer.safety, save });
-    expect(save).toHaveBeenCalledWith({ fileName: "notes\u061c.js", mediaType: "application/javascript", plaintextBytes: 12 });
+    expect(save).toHaveBeenCalledWith({ fileName: "notes\u061c.js", mediaType: "application/javascript", plaintextBytes: 12 }, null);
     expect(Object.isFrozen(save.mock.calls[0]?.[0])).toBe(true);
   });
   it.each(["inspection", "confirmation"] as const)("refuses a same-ID descriptor change during %s", async (stage) => {
@@ -124,7 +124,7 @@ describe("received attachment confirmation boundary", () => {
       const current: ViewerSource = { ...source };
       const change = () => { if (field === "sizeBytes") current.sizeBytes += 1;
         else current[field] = field === "fileName" ? "notes.js" : "application/javascript"; };
-      if (stage === "inspection") current.inspectSafety = async () => { change(); return { detectedType: "text", dangerous: false, mismatch: false, previewAllowed: true }; };
+      if (stage === "inspection") current.inspectSafety = async () => { change(); return { detectedType: "text", dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }; };
       const asked = confirmer(true, stage === "confirmation" ? change : () => {});
       const save = vi.fn(async () => ({ ok: true as const, destination: "/tmp/a" }));
       expect(await saveAttachmentSafely({ source: current, confirm: asked.confirm, text: enCatalog.viewer.safety, save })).toEqual({ ok: false, message: enCatalog.viewer.safety.targetChanged });
@@ -133,7 +133,7 @@ describe("received attachment confirmation boundary", () => {
   });
   it("drops a late export success after same-ID metadata changes and keeps the native intent unchanged", async () => {
     const current: ViewerSource = { ...source, fileName: "notes.txt", mediaType: "text/plain", sizeBytes: 12,
-      inspectSafety: async () => ({ detectedType: "text", dangerous: false, mismatch: false, previewAllowed: true }) };
+      inspectSafety: async () => ({ detectedType: "text", dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false }) };
     const save = vi.fn(async (expected: { fileName: string; mediaType: string; plaintextBytes: number }) => {
       current.fileName = "notes.js";
       current.mediaType = "application/javascript";
@@ -148,7 +148,7 @@ describe("received attachment confirmation boundary", () => {
     const asked = confirmer(false);
     const save = vi.fn(async () => ({ ok: true as const, destination: null }));
     await saveAttachmentSafely({ source: { ...source, fileName: "photo.png", mediaType: "image/png", sizeBytes: 1,
-      inspectSafety: async () => ({ detectedType: "png", dangerous: false, mismatch: true, previewAllowed: false }) },
+      inspectSafety: async () => ({ detectedType: "png", dangerous: false, mismatch: true, previewAllowed: false, archiveRisky: false }) },
       confirm: asked.confirm, text: messages.viewer.safety, save });
     expect(asked.requests[0]?.description).toContain(messages.viewer.safety.mismatch);
     expect(messages.viewer.safety.mismatch).toContain(messages === enCatalog ? "size" : "boyutu");

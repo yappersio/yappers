@@ -129,19 +129,24 @@ struct ScopedSpaceAvatarImageDto {
 impl ScopedSpaceAvatarImageResponse {
     /// What the webview is handed: a clean re-encoding of the peer's image
     /// (`super::clean_images`), or no image when it does not decode.
-    pub(crate) fn into_clean(self) -> Self {
-        let image = self.image.and_then(|image| {
-            let encoded = data_encoding::BASE64
+    pub(crate) async fn into_clean(self) -> Self {
+        let Some(encoded) = self.image.and_then(|image| {
+            data_encoding::BASE64
                 .decode(image.data_base64.as_bytes())
-                .ok()?;
-            let clean = super::clean_images::clean_photo(&encoded)?;
-            Some(ScopedSpaceAvatarImageDto {
-                media_type: clean.mime_type.to_owned(),
-                pixel_width: u16::try_from(clean.width).ok()?,
-                pixel_height: u16::try_from(clean.height).ok()?,
-                data_base64: data_encoding::BASE64.encode(&clean.bytes),
-            })
-        });
+                .ok()
+        }) else {
+            return Self { image: None };
+        };
+        let image = super::clean_images::clean_photo(encoded)
+            .await
+            .and_then(|clean| {
+                Some(ScopedSpaceAvatarImageDto {
+                    media_type: clean.mime_type.to_owned(),
+                    pixel_width: u16::try_from(clean.width).ok()?,
+                    pixel_height: u16::try_from(clean.height).ok()?,
+                    data_base64: data_encoding::BASE64.encode(&clean.bytes),
+                })
+            });
         Self { image }
     }
 }

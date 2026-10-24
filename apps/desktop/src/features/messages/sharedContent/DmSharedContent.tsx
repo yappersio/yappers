@@ -156,9 +156,9 @@ export function DmSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
-          onSystemOpen={mobileAttachmentRuntime() ? (expected) => viewMobileExport(() => dmExportAttachment(
+          onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(() => dmExportAttachment(
             peerAccountId, viewing.row.origin.deliveryId, viewing.row.origin.attachment.contentId, expected),
-            expected, () => viewerSource.actionTarget?.isCurrent() !== false) : undefined}
+            expected, () => viewerSource.actionTarget?.isCurrent() !== false, mime) : undefined}
           received={viewing.row.origin.direction === "incoming"}
           onSave={async (expected) => {
             const outcome = await dmTransfers.save({

@@ -251,7 +251,7 @@ pub async fn scoped_member_photo(
     let bytes = state.scoped_member_photo(space_id, account_id).await?;
     // Only a clean re-encoding of the peer's photo reaches the webview.
     Ok(tauri::ipc::Response::new(
-        crate::state::clean_images::clean_photo_bytes(&bytes),
+        crate::state::clean_images::clean_photo_bytes(bytes).await,
     ))
 }
 

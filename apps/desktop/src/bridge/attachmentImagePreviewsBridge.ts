@@ -45,6 +45,26 @@ export async function attachmentSelectionImagePreview(
   }));
 }
 
+/** File safety: the indexes of a selection's first `fileCount` files that are photos whose
+ * metadata (their location among it) cannot be removed before they are sent. */
+export async function attachmentSelectionUnstrippablePhotos(
+  target: AttachmentThumbnailTarget,
+  selection: { selectionToken: string; generation: number },
+  fileCount: number,
+): Promise<number[]> {
+  validateAttachmentThumbnailTarget(target);
+  assertSpaceAttachmentSelectionToken(selection.selectionToken);
+  assertSafeCount(selection.generation, "generation", U32_MAX);
+  assertSafeCount(fileCount, "fileCount", U32_MAX);
+  const value = await invoke<unknown>("attachment_selection_unstrippable_photos", {
+    target, selectionToken: selection.selectionToken, generation: selection.generation, fileCount,
+  });
+  if (!Array.isArray(value) || value.some((index) => !Number.isSafeInteger(index) || index < 0 || index >= fileCount)) {
+    throw new BridgeValidationError("Unstrippable photos response is invalid");
+  }
+  return value as number[];
+}
+
 export async function storedAttachmentImagePreview(
   target: StoredAttachmentThumbnailTarget,
 ): Promise<BoundedImageBytes | null> {

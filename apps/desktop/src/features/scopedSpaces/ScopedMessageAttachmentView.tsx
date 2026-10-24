@@ -315,8 +315,8 @@ export function ScopedMessageAttachmentView({
           source={viewerSource}
           received={received}
           onSave={saveFromViewer}
-          onSystemOpen={mobileAttachmentRuntime() ? (expected) => viewMobileExport(
-            () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent) : undefined}
+          onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(
+            () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent, mime) : undefined}
           focusFallback={() => openRef.current}
         />
       )}

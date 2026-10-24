@@ -182,6 +182,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentSelectionInvalid => {
                 "space_attachment_selection_invalid"
             }
+            DesktopStateError::PhotoMetadataUnremovable => "photo_metadata_unremovable",
             DesktopStateError::SpaceAttachmentSelectionExpired => {
                 "space_attachment_selection_expired"
             }
@@ -1072,7 +1073,7 @@ pub async fn profile_avatar(
     let bytes = state.profile_avatar(account_id)?;
     // Only a clean re-encoding of the peer's photo reaches the webview.
     Ok(tauri::ipc::Response::new(
-        crate::state::clean_images::clean_photo_bytes(&bytes),
+        crate::state::clean_images::clean_photo_bytes(bytes).await,
     ))
 }
 
@@ -1964,6 +1965,10 @@ mod tests {
             (
                 DesktopStateError::SpaceAttachmentSelectionInvalid,
                 "space_attachment_selection_invalid",
+            ),
+            (
+                DesktopStateError::PhotoMetadataUnremovable,
+                "photo_metadata_unremovable",
             ),
             (
                 DesktopStateError::SpaceAttachmentSelectionExpired,

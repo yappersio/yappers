@@ -280,8 +280,8 @@ export function DmAttachmentView({
           source={viewerSource}
           received={received}
           onSave={saveFromViewer}
-          onSystemOpen={mobileAttachmentRuntime() ? (expected) => viewMobileExport(
-            () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, expected), expected, actionTarget.isCurrent) : undefined}
+          onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(
+            () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, expected), expected, actionTarget.isCurrent, mime) : undefined}
           focusFallback={() => openRef.current}
         />
       )}

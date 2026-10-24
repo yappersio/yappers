@@ -796,6 +796,9 @@ pub enum DesktopStateError {
     InvalidSpaceChannelId,
     SpaceAuthorityUnavailable,
     SpaceAttachmentSelectionInvalid,
+    /// File safety: a photo of the send keeps its metadata (it may carry a
+    /// location) and the sender did not agree to send it as it is.
+    PhotoMetadataUnremovable,
     SpaceAttachmentSelectionExpired,
     SpaceAttachmentSelectionInUse,
     SpaceAttachmentSelectionCapacity,

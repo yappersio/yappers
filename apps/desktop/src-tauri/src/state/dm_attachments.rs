@@ -251,6 +251,9 @@ impl DmAttachmentTransfers {
 pub struct DmAttachmentSelectionRef {
     selection_token: String,
     generation: u32,
+    /// The sender agreed to send photos whose metadata cannot be removed.
+    #[serde(default)]
+    allow_unstripped_photos: bool,
 }
 
 /// One file a DM carries, as its conversation message and the shared
@@ -624,7 +627,15 @@ impl DesktopState {
             )
             .map_err(map_dm_selection_error)?;
         let result = self
-            .author_dm_attachments(peer_account_id, peer_account, &text, reply_to, &lease, now)
+            .author_dm_attachments(
+                peer_account_id,
+                peer_account,
+                &text,
+                reply_to,
+                &lease,
+                attachment_selection.allow_unstripped_photos,
+                now,
+            )
             .await;
         // A queued DM consumes the selection and is never reported as failed
         // afterwards, not even for a poisoned registry lock (BE-03).
@@ -646,6 +657,7 @@ impl DesktopState {
         text: &str,
         reply_to: Option<DeliveryId>,
         lease: &AttachmentSelectionLease,
+        allow_unstripped_photos: bool,
         now: u64,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let _content_operation = self
@@ -666,8 +678,12 @@ impl DesktopState {
             .scoped_content_staging_directory()
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
         // Held until the files are staged: photos go from their clean copies.
-        let sources =
-            super::outgoing_photos::outgoing_sources(&lease.files, &staging_directory).await;
+        let sources = super::outgoing_photos::outgoing_sources(
+            &lease.files,
+            &staging_directory,
+            allow_unstripped_photos,
+        )
+        .await?;
         let outgoing = lease
             .files
             .iter()
@@ -1305,8 +1321,9 @@ impl DesktopState {
                 return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
             }
             let captured;
-            let bytes = if let Some(prefix) = prefix {
-                prefix
+            let (bytes, archive_risky) = if let Some(file) = prefix {
+                // A preview hands in the whole file.
+                (file, hub_app::archive_bytes_have_risky_entries(file))
             } else {
                 captured = hub_app::inspect_direct_message_attachment_prefix(
                     &self.app,
@@ -1319,7 +1336,7 @@ impl DesktopState {
                 )
                 .await
                 .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
-                &captured
+                (captured.prefix.as_slice(), captured.archive_risky)
             };
             let _operation = self.operations.lock().await;
             let current = direct_message_attachment(
@@ -1343,6 +1360,7 @@ impl DesktopState {
                 &attachment.file_name,
                 &attachment.media_type,
             );
+            safety.archive_risky = archive_risky;
             if attachment.plaintext_bytes > SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES
                 || (safety.detected_type == "svg" && attachment.plaintext_bytes > 1024 * 1024)
             {
@@ -1863,6 +1881,7 @@ mod tests {
             DmAttachmentSelectionRef {
                 selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
                 generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
+                allow_unstripped_photos: false,
             }
         }
 
