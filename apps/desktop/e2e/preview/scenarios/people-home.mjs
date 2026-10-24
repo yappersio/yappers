@@ -20,6 +20,28 @@ export const PEOPLE_HOME_SCENARIOS = [
       { kind: "wait", ms: 900 },
     ],
   },
+  // A request from a newer account under a friend's exact name.
+  {
+    id: "identity-friend-impostor",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "people.pending" },
+      { kind: "click-named", role: "listitem", name: "Aiko Tanaka", scope: "person-row" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-friend-impostor-phone",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "people.pending" },
+      { kind: "wait", ms: 500 },
+      { kind: "click-named", role: "button", name: "Aiko Tanaka" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
   {
     id: "identity-friend-list-phone",
     world: "default",

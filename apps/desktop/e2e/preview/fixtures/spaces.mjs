@@ -230,7 +230,9 @@ const FILM_CLUB = {
   avatar: null,
   joinPolicy: "approval",
   historyPolicy: "all_retained",
-  members: ["lina", "deniz", "sofia", "mert"],
+  // "lina-copy" is not Lina: a newer account that signed her exact name for this Space.
+  members: ["lina", "deniz", "sofia", "mert", "lina-copy"],
+  memberNames: { "lina-copy": "Lina Haddad" },
   roles: [],
   bans: [],
   joinRequests: [],

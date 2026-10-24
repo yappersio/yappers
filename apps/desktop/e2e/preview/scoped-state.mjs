@@ -271,6 +271,8 @@ export function buildSpaceState(spec, localKey) {
     })),
     members: spec.members.map((person) => ({
       accountId: accountId(person),
+      // The name a member signed for this Space, where a fixture gives one (`memberNames`).
+      ...(spec.memberNames?.[person] === undefined ? {} : { searchName: spec.memberNames[person] }),
       membershipOperationId: membershipId(key, person),
       isAdmin: spec.admins.includes(person),
       roleIds: spec.roles

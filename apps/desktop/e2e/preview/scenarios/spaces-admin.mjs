@@ -3,7 +3,7 @@
 // P4 extends this to the full list (roles, categories, join requests,
 // channel access, and so on) once it rebuilds these screens.
 
-import { spaceId } from "../ids.mjs";
+import { channelId, spaceId } from "../ids.mjs";
 
 const tokyo = `/spaces/${spaceId("tokyo")}`;
 
@@ -56,6 +56,13 @@ export const SPACES_ADMIN_SCENARIOS = [
       { kind: "scroll", role: "heading", nameKey: "scopedSpaces.bannedHeading" },
       { kind: "wait", ms: 600 },
     ],
+  },
+  // Film Club's #reviews: a member under a friend's exact name, marked in the timeline and the list.
+  {
+    id: "identity-timeline-impostor",
+    world: "default",
+    route: `/spaces/${spaceId("film-club")}/channels/${channelId("film-club", "reviews")}`,
+    steps: [{ kind: "wait", ms: 900 }],
   },
   {
     id: "identity-bans",
