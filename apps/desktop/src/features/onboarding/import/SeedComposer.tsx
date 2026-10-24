@@ -4,9 +4,10 @@
 // one Show words toggle reveals them all (the fields' own reveal buttons are
 // not used here), copy and cut are refused, a pasted phrase splits across
 // the fields, and Arrow, Space, Enter and Backspace move between them. A
-// field whose word cannot be a BIP39 word is marked with `aria-invalid`. The
-// 12/24 choice sets the number of fields for typing from paper (G8-01); it
-// keeps the typed words, and 12 is off while words 13-24 hold any.
+// field the owner names (a word that cannot be a BIP39 word, once typed) is
+// marked with `aria-invalid`. The 12/24 choice sets the number of fields for
+// typing from paper (G8-01); it keeps the typed words, and 12 is off while
+// words 13-24 hold any.
 
 import { useRef, type ClipboardEvent, type KeyboardEvent } from "react";
 
@@ -24,6 +25,7 @@ export function SeedComposer({
   invalidWordIndexes,
   describedBy,
   onWordsChange,
+  onWordLeave,
   onPhrasePaste,
   onLengthChange,
 }: {
@@ -32,7 +34,10 @@ export function SeedComposer({
   invalidWordIndexes: readonly number[];
   /** The ids of the word count hint and the feedback area. */
   describedBy: string;
-  onWordsChange(words: string[]): void;
+  /** The person typed in field `index`. */
+  onWordsChange(words: string[], index: number): void;
+  /** Field `index` lost focus: its word is complete. */
+  onWordLeave(index: number): void;
   onPhrasePaste(value: string): void;
   /** The person picked 12 or 24 fields. */
   onLengthChange(count: number): void;
@@ -52,7 +57,7 @@ export function SeedComposer({
     }
     const next = [...words];
     next[index] = boundedValue.trim().toLocaleLowerCase("en");
-    onWordsChange(next);
+    onWordsChange(next, index);
   }
 
   function paste(event: ClipboardEvent<HTMLInputElement>) {
@@ -148,6 +153,7 @@ export function SeedComposer({
               onChange={(event) => updateWord(index, event.target.value)}
               onPaste={paste}
               onKeyDown={(event) => navigate(event, index)}
+              onBlur={() => onWordLeave(index)}
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}

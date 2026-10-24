@@ -13,6 +13,7 @@ function render(words: readonly string[], visible: boolean, invalid: readonly nu
         invalidWordIndexes={invalid}
         describedBy="hint"
         onWordsChange={() => {}}
+        onWordLeave={() => {}}
         onPhrasePaste={() => {}}
         onLengthChange={() => {}}
       />

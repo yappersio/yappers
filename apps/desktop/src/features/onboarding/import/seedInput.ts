@@ -57,6 +57,32 @@ export function resizeSeedWords(words: readonly string[], count: number): string
   return [...words.slice(0, count), ...Array.from({ length: Math.max(0, count - words.length) }, () => "")];
 }
 
+/**
+ * What the import screen flags while words go in (F03: typing is progress, not a mistake):
+ * a word that cannot be a recovery word once its field is left (never the one being typed), and
+ * the 12-or-24 rule once Continue is pressed or a phrase is pasted (`countChecked`), or at once
+ * when a paste brought more words than the fields hold.
+ */
+export function seedEntryFeedback(input: {
+  words: readonly string[];
+  typingIndex: number | null;
+  countChecked: boolean;
+  overflowWordCount: number;
+}): { invalidWordIndexes: number[]; countRule: boolean; wordRule: boolean } {
+  const invalidWordIndexes = input.words.flatMap((word, index) =>
+    word.length > 0 && index !== input.typingIndex && !/^[a-z]+$/u.test(word) ? [index] : [],
+  );
+  const typed = input.words.filter((word) => word.trim().length > 0).length;
+  return {
+    invalidWordIndexes,
+    countRule:
+      typed > 0 &&
+      (input.overflowWordCount > 0 ||
+        (input.countChecked && !(SEED_WORD_COUNTS as readonly number[]).includes(typed))),
+    wordRule: invalidWordIndexes.length > 0,
+  };
+}
+
 export function eraseSeedRef(seedRef: { current: string }): void {
   seedRef.current = "";
 }
