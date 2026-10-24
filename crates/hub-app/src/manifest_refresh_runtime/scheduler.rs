@@ -292,18 +292,16 @@ async fn run_runtime(
                     let _ = reply.send(removed);
                 }
                 Some(RuntimeCommand::Shutdown { reply }) => {
-                    while let Some(completion) = refreshes.join_next().await {
-                        if let Ok(completion) = completion {
-                            finish_completion(
-                                &mut routes,
-                                &mut account_revisions,
-                                &mut backoffs,
-                                config.interval,
-                                &snapshots,
-                                &mut recovery,
-                                completion,
-                            );
-                        }
+                    for completion in cancel_refreshes(&mut refreshes).await {
+                        finish_completion(
+                            &mut routes,
+                            &mut account_revisions,
+                            &mut backoffs,
+                            config.interval,
+                            &snapshots,
+                            &mut recovery,
+                            completion,
+                        );
                     }
                     active_accounts.clear();
                     let _ = reply.send(());
@@ -345,6 +343,24 @@ async fn run_runtime(
             },
         }
     }
+}
+
+/// Shutdown cancels the in-flight refresh instead of draining it: one refresh can dial
+/// several unreachable devices in turn, and the endpoint closes only after this returns. A
+/// cancelled refresh stops at an await point, exactly as its per-device timeout drops it.
+/// Its store work runs in `spawn_blocking` jobs, which an abort does not stop: shutdown
+/// waits those out, so no write lands after it replied. Refreshes that already finished
+/// are still returned.
+async fn cancel_refreshes(refreshes: &mut JoinSet<RefreshCompletion>) -> Vec<RefreshCompletion> {
+    refreshes.abort_all();
+    let mut finished = Vec::new();
+    while let Some(completion) = refreshes.join_next().await {
+        if let Ok(completion) = completion {
+            finished.push(completion);
+        }
+    }
+    crate::manifest_refresh::drain_manifest_refresh_blocking_jobs().await;
+    finished
 }
 
 fn select_routes(

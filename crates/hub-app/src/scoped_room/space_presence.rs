@@ -444,6 +444,11 @@ struct RoomBook {
     /// The supersession floor each device's expired state left, while it
     /// stays ([`FLOOR_KEEP_MS`]).
     floors: BTreeMap<(AccountId, DeviceId), Floor>,
+    /// Every held state's expiry and every floor's keep, by time: the next
+    /// deadline is the first entry, and expiry visits only the due ones, so an
+    /// event never walks the whole book (R3-C-01).
+    expiries: BTreeSet<(u64, (AccountId, DeviceId))>,
+    floor_keeps: BTreeSet<(u64, (AccountId, DeviceId))>,
     /// Each account's last-seen evidence -- its newest valid state, with its
     /// clamped creation time -- which is its tombstone when `HIDDEN`.
     last_seen: BTreeMap<AccountId, RoomScopedLastSeen>,
@@ -588,6 +593,8 @@ impl HeldPresence {
     }
 
     fn expires_at_ms(&self) -> u64 {
+        #[cfg(test)]
+        tests::EXPIRY_READS.with(|reads| reads.set(reads.get() + 1));
         self.clamped_ms()
             .saturating_add(self.state.unsigned.expiry_ms())
     }
@@ -963,11 +970,16 @@ impl RoomBook {
             gossip_id,
         };
         let clamped_ms = held.clamped_ms();
+        let expires_at_ms = held.expires_at_ms();
         if let Some(replaced) = self.held.insert(key, held) {
             self.ids.remove(&replaced.gossip_id);
+            self.expiries.remove(&(replaced.expires_at_ms(), key));
         }
+        self.expiries.insert((expires_at_ms, key));
         self.ids.insert(gossip_id, key);
-        self.floors.remove(&key);
+        if let Some(floor) = self.floors.remove(&key) {
+            self.floor_keeps.remove(&(floor.keep_until_ms, key));
+        }
         let seen_changed = self.note_seen(state, clamped_ms, change);
         self.refresh(account_id, now_ms, seen_changed, change);
         Some((gossip_id, true))
@@ -1042,15 +1054,22 @@ impl RoomBook {
     }
 
     /// Drops every floor past its keep and every state that expired at
-    /// `now_ms`, each of those leaving its device's floor.
+    /// `now_ms`, each of those leaving its device's floor; only the due
+    /// entries are visited.
     fn expire(&mut self, now_ms: u64, change: &mut RoomChange) {
-        self.floors.retain(|_, floor| now_ms < floor.keep_until_ms);
-        let expired: Vec<(AccountId, DeviceId)> = self
-            .held
-            .iter()
-            .filter(|(_, held)| now_ms >= held.expires_at_ms())
-            .map(|(key, _)| *key)
-            .collect();
+        while let Some(&(at, key)) = self.floor_keeps.first()
+            && at <= now_ms
+        {
+            self.floor_keeps.pop_first();
+            self.floors.remove(&key);
+        }
+        let mut expired = Vec::new();
+        while let Some(&(at, key)) = self.expiries.first()
+            && at <= now_ms
+        {
+            self.expiries.pop_first();
+            expired.push(key);
+        }
         let accounts: BTreeSet<AccountId> =
             expired.iter().map(|(account_id, _)| *account_id).collect();
         for key in &expired {
@@ -1059,13 +1078,14 @@ impl RoomBook {
                 let unsigned = held.state.unsigned;
                 let keep_until_ms = unsigned.created_at_ms.saturating_add(FLOOR_KEEP_MS);
                 if now_ms < keep_until_ms {
-                    self.floors.insert(
-                        *key,
-                        Floor {
-                            unsigned,
-                            keep_until_ms,
-                        },
-                    );
+                    let floor = Floor {
+                        unsigned,
+                        keep_until_ms,
+                    };
+                    if let Some(old) = self.floors.insert(*key, floor) {
+                        self.floor_keeps.remove(&(old.keep_until_ms, *key));
+                    }
+                    self.floor_keeps.insert((keep_until_ms, *key));
                 }
             }
         }
@@ -1105,6 +1125,10 @@ impl RoomBook {
             .retain(|(account_id, _), _| !lost.contains(account_id));
         self.floors
             .retain(|(account_id, _), _| !lost.contains(account_id));
+        self.expiries
+            .retain(|(_, (account_id, _))| !lost.contains(account_id));
+        self.floor_keeps
+            .retain(|(_, (account_id, _))| !lost.contains(account_id));
         self.ids
             .retain(|_, (account_id, _)| !lost.contains(account_id));
         for account_id in lost {
@@ -2318,8 +2342,8 @@ impl ScopedSpacePresence {
     fn next_due_ms(&self, room_id: RoomId) -> Option<u64> {
         let book = self.state();
         let room = book.rooms.get(&room_id)?;
-        let expiries = room.held.values().map(HeldPresence::expires_at_ms);
-        let floors = room.floors.values().map(|floor| floor.keep_until_ms);
+        let expiries = room.expiries.first().map(|(at, _)| *at).into_iter();
+        let floors = room.floor_keeps.first().map(|(at, _)| *at);
         let publish = room
             .published_at_ms
             .filter(|_| room.publish_due)
@@ -4057,6 +4081,73 @@ mod tests {
             .filter(|(room_id, to, _)| *room_id == room() && *to == peer)
             .map(|(_, _, frame)| frame.kind.clone())
             .collect()
+    }
+
+    thread_local! {
+        /// How many held states' expiries this thread read.
+        pub(super) static EXPIRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// R3-C-01: with 5,000 member devices held, finding the next
+    /// deadline and expiring nothing due read no held state, and an expiry
+    /// reads only the due ones; the deadline still follows the book.
+    #[test]
+    fn deadlines_come_from_the_index_not_a_walk_of_every_held_state() {
+        let presence = ScopedSpacePresence::default();
+        for account_byte in 1..=250_u8 {
+            let states = (1..=20_u8)
+                .map(|device| {
+                    let created = NOW - u64::from(account_byte) * 100 - u64::from(device);
+                    state(
+                        account_byte,
+                        device,
+                        device,
+                        1,
+                        PresenceFlags::NONE,
+                        created,
+                    )
+                })
+                .collect();
+            presence.admit(room(), states, Vec::new(), NOW);
+        }
+        let brute_min = |presence: &ScopedSpacePresence| {
+            let book = presence.state();
+            let room = &book.rooms[&room()];
+            assert_eq!(room.expiries.len(), room.held.len());
+            room.held.values().map(HeldPresence::expires_at_ms).min()
+        };
+        assert_eq!(presence.state().rooms[&room()].held.len(), 5_000);
+        let soonest = brute_min(&presence).unwrap();
+
+        EXPIRY_READS.with(|reads| reads.set(0));
+        let due = presence.next_due_ms(room());
+        {
+            let mut book = presence.state();
+            let room = book.rooms.get_mut(&room()).unwrap();
+            room.expire(soonest - 1, &mut RoomChange::default());
+        }
+        assert_eq!(
+            EXPIRY_READS.with(std::cell::Cell::get),
+            0,
+            "no held state read"
+        );
+        assert!(due.is_some_and(|due| due <= soonest));
+
+        // The soonest is account 250's device 20; expiring it reads only it.
+        {
+            let mut book = presence.state();
+            let room = book.rooms.get_mut(&room()).unwrap();
+            room.expire(soonest, &mut RoomChange::default());
+            assert_eq!(room.held.len(), 4_999);
+            assert_eq!(room.floors.len(), 1);
+        }
+        // The expired account's own devices are reread to show it; never the book.
+        assert!(EXPIRY_READS.with(std::cell::Cell::get) <= 20 * 8);
+        let next = brute_min(&presence).unwrap();
+        assert!(next > soonest);
+        let book = presence.state();
+        let room = &book.rooms[&room()];
+        assert_eq!(room.expiries.first().map(|(at, _)| *at), Some(next));
     }
 
     #[test]

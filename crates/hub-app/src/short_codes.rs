@@ -108,12 +108,13 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, OsEntropy, PERMANENT_CODE_PREFIX, PermanentCode, SHORT_CODE_CHARS,
-    SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_LIFETIME_MS, SHORT_CODE_MAX_TICKET_BYTES,
-    SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodeError, ShortCodePublisher, ShortCodeSecret,
-    ShortTicket, ShortTicketKind, generate_code_secret, open_permanent_ticket, open_short_ticket,
-    seal_permanent_ticket, seal_short_ticket, short_ticket_chunk_count,
+    SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_LIFETIME_MS,
+    SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodeError,
+    ShortCodePublisher, ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret,
+    open_permanent_ticket, open_short_ticket, seal_permanent_ticket, seal_short_ticket,
+    short_ticket_chunk_count,
 };
-use hub_net::short_code_registry::{ShortCodeRegistry, ShortCodeRegistryError};
+use hub_net::short_code_registry::{ShortCodeRegistry, ShortCodeRegistryError, publish_all};
 use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -1197,15 +1198,27 @@ async fn fetch_chunks(
     Ok(chunks)
 }
 
-/// Publishes `chunks` as the records `seed_of` names.
+/// Publishes `chunks` as the records `seed_of` names, side by side: at most
+/// [`SHORT_CODE_MAX_CHUNKS`], so a silent relay's timeout is not paid once per chunk
+/// (R3-A-01). The first failure ends the publish, as before.
 async fn publish_chunks(
     registry: &dyn ShortCodeRegistry,
     seed_of: impl Fn(u8) -> Zeroizing<[u8; 32]>,
     chunks: &[Vec<u8>],
 ) -> Result<(), ShortCodeUseError> {
-    for (index, chunk) in chunks.iter().enumerate() {
-        let index = u8::try_from(index).map_err(|_| ShortCodeUseError::TooLarge)?;
-        let published = registry.publish(&seed_of(index), chunk).await?;
+    if chunks.len() > SHORT_CODE_MAX_CHUNKS {
+        return Err(ShortCodeUseError::TooLarge);
+    }
+    let seeds = (0..chunks.len())
+        .map(|index| u8::try_from(index).map(&seed_of))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ShortCodeUseError::TooLarge)?;
+    let records: Vec<(&[u8; 32], &[u8])> = seeds
+        .iter()
+        .zip(chunks)
+        .map(|(seed, chunk)| (&**seed, chunk.as_slice()))
+        .collect();
+    for published in publish_all(registry, &records).await? {
         if !published.failed_relays.is_empty() {
             tracing::warn!(
                 relays = ?published.failed_relays,

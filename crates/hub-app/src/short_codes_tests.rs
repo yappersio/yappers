@@ -1763,3 +1763,62 @@ async fn the_asked_for_friend_code_goes_out_first_and_alone() {
     );
     assert_eq!(relay.taken().len(), 2 * (permanent_records + short_records));
 }
+
+/// A registry whose every publish takes one slow relay's ten seconds.
+struct SlowRegistry {
+    inner: MemoryShortCodeRegistry,
+}
+
+impl ShortCodeRegistry for SlowRegistry {
+    fn publish<'a>(
+        &'a self,
+        seed: &'a [u8; 32],
+        payload: &'a [u8],
+    ) -> ShortCodeRegistryFuture<'a, Result<ShortCodePublishReport, ShortCodeRegistryError>> {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            self.inner.publish(seed, payload).await
+        })
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        seed: &'a [u8; 32],
+    ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>> {
+        self.inner.resolve(seed)
+    }
+}
+
+/// R3-A-01: a code's chunks publish side by side, so a slow relay's
+/// wait is paid once, not once per chunk.
+#[tokio::test(start_paused = true)]
+async fn a_codes_chunks_publish_side_by_side() {
+    let registry = SlowRegistry {
+        inner: MemoryShortCodeRegistry::default(),
+    };
+    let chunks: Vec<Vec<u8>> = (0..SHORT_CODE_MAX_CHUNKS)
+        .map(|index| vec![u8::try_from(index).unwrap(); 8])
+        .collect();
+    let seed_of = |index: u8| zeroize::Zeroizing::new([index.wrapping_add(1); 32]);
+    let started = tokio::time::Instant::now();
+    super::publish_chunks(&registry, seed_of, &chunks)
+        .await
+        .unwrap();
+    assert_eq!(started.elapsed(), std::time::Duration::from_secs(10));
+    for index in 0..SHORT_CODE_MAX_CHUNKS {
+        let index = u8::try_from(index).unwrap();
+        assert!(
+            registry
+                .inner
+                .resolve(&seed_of(index))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    let too_many = vec![vec![0_u8; 8]; SHORT_CODE_MAX_CHUNKS + 1];
+    assert!(matches!(
+        super::publish_chunks(&registry, seed_of, &too_many).await,
+        Err(ShortCodeUseError::TooLarge)
+    ));
+}

@@ -14,6 +14,9 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use crate::{AccountRebuildError, HubApp, SyncAuthorityStateError, rebuild::load_governance};
 
 mod network;
+#[cfg(test)]
+pub(crate) use network::acquire_manifest_refresh_blocking_permit;
+pub(crate) use network::drain_manifest_refresh_blocking_jobs;
 
 pub use network::{
     ManifestRefreshIngress, ManifestRefreshNetworkError, ManifestRefreshRoute,

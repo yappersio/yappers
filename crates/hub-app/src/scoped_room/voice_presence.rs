@@ -246,6 +246,9 @@ struct RoomPresence {
     /// The latest valid state of each account, a leaving one included until
     /// it expires.
     held: BTreeMap<AccountId, HeldState>,
+    /// Every held state's expiry, by time: the next deadline is the first
+    /// entry, so a wake never walks the whole book (R3-C-01).
+    expiries: BTreeSet<(u64, AccountId)>,
     /// The Space's live sessions, oldest first.
     sessions: Vec<VoiceSession>,
     /// Wakes the Space's task once it runs ([`run_room`]).
@@ -443,7 +446,30 @@ impl RoomPresence {
             changed.extend(before.map(|(channel_id, ..)| channel_id));
             changed.extend(after.map(|(channel_id, ..)| channel_id));
         }
+        self.remove_held(account_id);
+        self.expiries.insert((held.expires_at_ms(), account_id));
         self.held.insert(account_id, held);
+    }
+
+    /// Drops what the book holds of `account_id`, with its expiry.
+    fn remove_held(&mut self, account_id: AccountId) -> Option<HeldState> {
+        let held = self.held.remove(&account_id)?;
+        self.expiries.remove(&(held.expires_at_ms(), account_id));
+        Some(held)
+    }
+
+    /// The soonest expiry of a held state but this device's own live one
+    /// (`own_join`), which never expires while it runs: at most that one
+    /// entry is skipped.
+    fn next_expiry_ms(&self, own_join: Option<VoiceJoinId>) -> Option<u64> {
+        self.expiries
+            .iter()
+            .find(|(_, account_id)| {
+                self.held
+                    .get(account_id)
+                    .is_none_or(|held| own_join != Some(held.state.unsigned.join_id))
+            })
+            .map(|(at, _)| *at)
     }
 
     /// The writer queue of every live session whose peer may read `topic`.
@@ -889,14 +915,22 @@ impl ScopedVoicePresence {
             .as_ref()
             .filter(|join| join.room_id == room_id)
             .map(|join| join.state.unsigned.join_id);
-        room.held.retain(|_, held| {
-            let own = own_join == Some(held.state.unsigned.join_id);
-            let kept = own || now_ms < held.expires_at_ms();
-            if !kept {
+        // Only the due entries are visited; this device's own live state stays.
+        let due: Vec<(u64, AccountId)> = room
+            .expiries
+            .iter()
+            .take_while(|(at, _)| *at <= now_ms)
+            .copied()
+            .collect();
+        for (_, account_id) in due {
+            let own = room
+                .held
+                .get(&account_id)
+                .is_some_and(|held| own_join == Some(held.state.unsigned.join_id));
+            if !own && let Some(held) = room.remove_held(account_id) {
                 changed.extend(held.shown().map(|(channel_id, ..)| channel_id));
             }
-            kept
-        });
+        }
 
         let mut unsignable = false;
         if let Some(join) = local.as_mut().filter(|join| join.room_id == room_id) {
@@ -928,7 +962,7 @@ impl ScopedVoicePresence {
                              leaves its voice channel"
                         );
                         changed.insert(join.state.unsigned.channel_id);
-                        room.held.remove(&join.state.unsigned.account_id);
+                        room.remove_held(join.state.unsigned.account_id);
                         unsignable = true;
                     }
                 }
@@ -952,12 +986,8 @@ impl ScopedVoicePresence {
             .as_ref()
             .filter(|join| join.room_id == room_id);
         let expiries = room
-            .held
-            .values()
-            .filter(|held| {
-                own.is_none_or(|join| join.state.unsigned.join_id != held.state.unsigned.join_id)
-            })
-            .map(HeldState::expires_at_ms);
+            .next_expiry_ms(own.map(|join| join.state.unsigned.join_id))
+            .into_iter();
         let local = own.map(|join| {
             let interval = if join.pending.is_some() {
                 VOICE_CHANGE_INTERVAL_MS
@@ -1190,7 +1220,7 @@ impl ScopedVoicePresence {
             if !still_held {
                 continue;
             }
-            if let Some(held) = room.held.remove(account_id) {
+            if let Some(held) = room.remove_held(*account_id) {
                 changed.extend(held.shown().map(|(channel_id, ..)| channel_id));
             }
             let own = local.as_ref().is_some_and(|join| {

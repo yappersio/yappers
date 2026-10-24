@@ -78,7 +78,7 @@ use iroh::{
     address_lookup::{PkarrError, PkarrRelayClient},
 };
 use iroh_dns::pkarr::SignedPacket;
-use n0_future::{FuturesUnordered, StreamExt, join_all};
+use n0_future::{FuturesUnordered, StreamExt};
 use tokio::time::Instant;
 use url::Url;
 
@@ -508,6 +508,24 @@ impl RegistryRelay {
     }
 }
 
+/// Publishes every record in `records`, each a seed and its payload, side by side;
+/// the first failure ends the publish. A code's chunks go this way, so a silent
+/// relay's timeout is paid once rather than once per chunk.
+pub async fn publish_all(
+    registry: &dyn ShortCodeRegistry,
+    records: &[(&[u8; 32], &[u8])],
+) -> Result<Vec<ShortCodePublishReport>, ShortCodeRegistryError> {
+    let mut publishes: FuturesUnordered<_> = records
+        .iter()
+        .map(|(seed, payload)| registry.publish(seed, payload))
+        .collect();
+    let mut reports = Vec::with_capacity(records.len());
+    while let Some(report) = publishes.next().await {
+        reports.push(report?);
+    }
+    Ok(reports)
+}
+
 /// Short codes on pkarr relays, the operator's (see the module doc).
 #[derive(Clone, Debug)]
 pub struct PkarrShortCodeRegistry {
@@ -516,24 +534,55 @@ pub struct PkarrShortCodeRegistry {
 }
 
 impl PkarrShortCodeRegistry {
-    /// Sends `packet` to every relay at once, as a short code's record goes.
+    /// Sends `packet` to every relay at once, as a short code's record goes,
+    /// and returns once one took it: a slow relay's answer is not waited for
+    /// (R3-A-01). The relays still answering finish in the background,
+    /// each bounded by its timeout and its line's patience; the report names
+    /// the relays that failed by then.
     async fn publish_signed(
         &self,
         packet: &SignedPacket,
     ) -> Result<ShortCodePublishReport, ShortCodeRegistryError> {
-        let answers = join_all(self.relays.iter().map(|relay| relay.publish(packet))).await;
+        let mut answers: FuturesUnordered<_> = self
+            .relays
+            .iter()
+            .cloned()
+            .map(|relay| {
+                let packet = packet.clone();
+                async move {
+                    let answer = relay.publish(&packet).await;
+                    (relay.url, answer)
+                }
+            })
+            .collect();
         let mut taken = false;
         let mut failed_relays = Vec::new();
         let mut lines = FuturesUnordered::new();
-        for (relay, answer) in self.relays.iter().zip(answers) {
-            match answer {
-                FirstAnswer::Taken => taken = true,
-                FirstAnswer::Refused => failed_relays.push(relay.url.clone()),
-                FirstAnswer::Retrying(result) => {
-                    let url = relay.url.clone();
-                    lines.push(async move { (url, result.await.unwrap_or(false)) });
-                }
+        let mut note = |(url, answer): (String, FirstAnswer), taken: &mut bool| match answer {
+            FirstAnswer::Taken => *taken = true,
+            FirstAnswer::Refused => failed_relays.push(url),
+            FirstAnswer::Retrying(result) => {
+                lines.push(async move { (url, result.await.unwrap_or(false)) });
             }
+        };
+        while !taken {
+            match answers.next().await {
+                Some(answer) => note(answer, &mut taken),
+                None => break,
+            }
+        }
+        // The answers already in count too; the rest go on in the background.
+        while let Some(Some(answer)) = n0_future::future::poll_once(answers.next()).await {
+            note(answer, &mut taken);
+        }
+        if !answers.is_empty() {
+            tokio::spawn(async move {
+                while let Some((url, answer)) = answers.next().await {
+                    if matches!(answer, FirstAnswer::Refused) {
+                        tracing::debug!(relay = %url, "short codes: a slow relay did not take a record");
+                    }
+                }
+            });
         }
         // A relay that took the record makes the code usable; the
         // rate-limited ones finish in the background. Without one, the
@@ -1123,6 +1172,7 @@ mod tests {
         test_support::{Health, SimulatedRelay as FakeRelay},
         *,
     };
+    use n0_future::join_all;
 
     /// A restore locator lives under the words-derived locator key, never the
     /// account id: looking the account id up finds nothing, and the record
@@ -1475,10 +1525,17 @@ mod tests {
             started.elapsed()
         );
 
+        // R3-A-01: the publish returns once the healthy relay took the
+        // record, not after the silent one's timeout, which runs out in the
+        // background.
         let started = tokio::time::Instant::now();
         let report = registry.publish(&seed(9), b"fresh").await.unwrap();
-        assert_eq!(report.failed_relays, vec!["relay 0".to_owned()]);
-        assert!(is_one_timeout(started.elapsed()));
+        assert_eq!(report, ShortCodePublishReport::default());
+        assert_eq!(
+            started.elapsed(),
+            Duration::ZERO,
+            "no simulated time waited"
+        );
         assert_eq!(
             short_code_payload(&theirs.holds(&seed(9)).unwrap()).unwrap(),
             b"fresh"
@@ -1756,10 +1813,18 @@ mod tests {
         .await
         .unwrap();
 
-        // Both live servers take the record; the dead one is named.
+        // A live server takes the record. The publish returns at once then, so
+        // the dead one is named only if it failed by that time, and never a
+        // live one.
         let registry = PkarrShortCodeRegistry::with_relays(&endpoint, &relays).unwrap();
         let report = registry.publish(&seed(10), b"over http").await.unwrap();
-        assert_eq!(report.failed_relays, vec![dead.to_string()]);
+        assert!(
+            report
+                .failed_relays
+                .iter()
+                .all(|url| *url == dead.to_string()),
+            "{report:?}"
+        );
 
         // Iroh's PUT-only fixture answers GET with 405, an unavailable read,
         // rather than the registry's missing-record 404. Do not mask outages.
