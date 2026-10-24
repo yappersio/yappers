@@ -84,6 +84,7 @@ export function DmAttachmentView({
   attachment,
   senderName,
   received = true,
+  friend = true,
 }: {
   accountId: string;
   peerAccountId: string;
@@ -92,6 +93,8 @@ export function DmAttachmentView({
   senderName?: string;
   /** Message direction distinguishes another account's file from our own upload. */
   received?: boolean;
+  /** Whether the peer is a friend: a stranger's photos wait for a tap unless the reader allows everyone. */
+  friend?: boolean;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.dmFiles;
@@ -225,7 +228,7 @@ export function DmAttachmentView({
 
   return (
     <InlineAttachmentMedia identity={`${accountId}:${peerAccountId}:${deliveryId}:${attachment.contentId}`}
-      automaticDownloadId={`dm:${attachment.contentId}`}
+      automaticDownloadId={`dm:${attachment.contentId}`} trustedSender={friend}
       source={viewerSource} available={shown.state === "available"} downloadable={shown.state === "not_downloaded"}
       download={async (purpose, metadata) => (await dmTransfers.download(target, purpose, metadata)).kind === "done"} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "directMessage", peerAccountId,

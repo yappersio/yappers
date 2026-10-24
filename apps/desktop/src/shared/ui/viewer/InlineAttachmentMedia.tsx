@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { canAutomaticallyDownloadMedia, subscribeMobileMediaPolicy } from "../../../mobile/mobileMediaPolicy";
+import { canAutomaticallyDownloadPhoto, subscribeAutoDownloadPolicy } from "../../files/autoDownloadPolicy";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { displayFileName } from "../../files/fileKind";
@@ -67,10 +67,12 @@ export function InlineAttachmentBody({ source, kind, preview, failed, requested,
   );
 }
 
-export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownloadId, source, available, downloadable, download, thumbnail, onOpen, children }: {
+export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownloadId, source, available, downloadable, download, thumbnail, onOpen, trustedSender = true, children }: {
   /** Account and attachment identity; another account cannot inherit the old media URL. */
   identity: string;
   automaticDownloadId: string;
+  /** A friend, or a member of a Space the reader is in: the photo policy's "Friends and my Spaces". */
+  trustedSender?: boolean;
   source: ViewerSource;
   available: boolean;
   downloadable: boolean;
@@ -83,8 +85,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   const downloadSession = useCurrentSession();
   const { reduced } = useAppearance();
   const kind = inlineAttachmentKind(source);
-  const mediaKind = kind === "image" ? "image" : "media";
-  const automaticDownloads = useSyncExternalStore(subscribeMobileMediaPolicy, () => canAutomaticallyDownloadMedia(mediaKind), () => false);
+  const automaticDownloads = useSyncExternalStore(subscribeAutoDownloadPolicy, () => canAutomaticallyDownloadPhoto(trustedSender), () => false);
   const eligibleForAutomaticPreview = kind !== "image" || available || automaticDownloads;
   const imageReducedMotion = kind === "image" && gifImage(source) && reduced.motion;
   const root = useRef<HTMLDivElement>(null);
@@ -142,7 +143,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
     const networkState = network.current;
     const epoch = networkState.epoch;
     const fetch = networkState.available ? undefined : async (purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata) => {
-      if (purpose === "automatic" && (!canAutomaticallyDownloadMedia(mediaKind) ||
+      if (purpose === "automatic" && (kind !== "image" || !canAutomaticallyDownloadPhoto(trustedSender) ||
         !permitsAutomaticDownload(downloadSession, automaticDownloadId))) return false;
       if (networkState.pending !== null) return networkState.pending;
       if (!current.downloadable || networkState.attempted) return false;
@@ -174,7 +175,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       releaseInlinePreview(held);
       setPreview(null);
     };
-  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId]);
+  }, [visible, identity, kind, requested, available, downloadable, imageReducedMotion, eligibleForAutomaticPreview, downloadSession, automaticDownloadId, trustedSender]);
 
   if (kind === null) return <>{children}</>;
   return (

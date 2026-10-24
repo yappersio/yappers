@@ -48,6 +48,26 @@ export function dangerousAttachmentName(fileName: string): boolean {
   return DANGEROUS_ATTACHMENT_EXTENSIONS.has(extension) || /[\p{Cc}\p{Cf}]/u.test(fileName);
 }
 
+// Kept in step with native `newcomer_risky_file` (attachment_safety.rs): archives, programs and
+// pages, besides the dangerous names. Native enforces the rule; this only words the card.
+const NEWCOMER_RISKY_EXTENSIONS = new Set((
+  "zip rar 7z tar gz tgz bz2 tbz2 xz txz zst lz lzh lha arj ace cab cpio z " +
+  "jar docx xlsx pptx docm xlsm pptm odt ods odp exe dll scr com cpl lnk html htm xhtml"
+).split(" "));
+
+/** Whether a file from a newcomer on probation is held back, by its declared name and type. */
+export function newcomerRiskyFile(fileName: string, mediaType: string): boolean {
+  const name = assessmentFileName(fileName);
+  const dot = name.lastIndexOf(".");
+  const type = mediaType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return dangerousAttachmentName(fileName) || (dot >= 0 && NEWCOMER_RISKY_EXTENSIONS.has(name.slice(dot + 1))) ||
+    type === "text/html" || type === "application/xhtml+xml" ||
+    ["zip", "compressed", "x-tar", "gzip", "executable", "msdownload"].some((part) => type.includes(part));
+}
+
+/** A newcomer's message holds its risky files for at most a day: probation ends a day after the join. */
+export const NEWCOMER_HOLD_MS = 24 * 60 * 60 * 1000;
+
 /** Claims never override a contradictory signature or the native preview bound. */
 export function attachmentPreviewInfo(fileName: string, mediaType: string, safety: AttachmentSafety | null): FileKindInfo {
   const claimed = detectFileKind(fileName, mediaType);
@@ -55,8 +75,10 @@ export function attachmentPreviewInfo(fileName: string, mediaType: string, safet
   if (safety.mismatch || safety.detectedType === "executable") return { kind: "other", icon: "file", language: null };
   if (!safety.previewAllowed) return { kind: "other", icon: claimed.icon, language: null };
   switch (safety.detectedType) {
-    case "png": case "jpeg": case "gif": case "webp": case "svg":
+    case "png": case "jpeg": case "gif": case "webp":
       return { kind: "image", icon: "image", language: null };
+    // Untrusted SVG is markup: it shows as escaped source, never as an image.
+    case "svg": return { kind: "code", icon: "code", language: "html" };
     case "audio": case "video":
       return claimed.kind === "audio" || claimed.kind === "video" ? claimed : { kind: safety.detectedType, icon: safety.detectedType, language: null };
     case "html": return { kind: "code", icon: "code", language: "html" };

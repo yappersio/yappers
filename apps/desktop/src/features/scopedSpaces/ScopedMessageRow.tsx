@@ -396,6 +396,7 @@ export function ScopedMessageRow({
         attachment={attachment}
         received={!own}
         automatic={message.newcomer !== true}
+        newcomerSentAtMs={message.newcomer === true ? message.createdAtMs : undefined}
         senderName={scopedAuthor(message.authorAccountId, naming).name}
       />
     ),

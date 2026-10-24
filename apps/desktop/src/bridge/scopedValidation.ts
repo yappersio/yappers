@@ -56,6 +56,7 @@ export type ScopedErrorCode =
   | "scoped_update_required"
   | "scoped_send_paced"
   | "scoped_newcomer_probation"
+  | "scoped_attachment_newcomer_held"
   | "scoped_mirror_not_permitted"
   | "scoped_internal";
 

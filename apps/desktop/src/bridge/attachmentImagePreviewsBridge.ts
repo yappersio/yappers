@@ -8,9 +8,10 @@ import {
 } from "./attachmentThumbnailsBridge";
 
 export const BOUNDED_IMAGE_MAX_BYTES = 8 * 1_048_576;
-export type BoundedImageBytes = { bytes: ArrayBuffer; mimeType: "image/gif" | "image/webp" };
+export type BoundedImageBytes = { bytes: ArrayBuffer; mimeType: "image/gif" | "image/png" | "image/jpeg" };
 
-/** Native has validated every frame/chunk and the complete decoded budget. */
+/** Native has validated every frame/chunk and the complete decoded budget: a GIF's own bytes,
+ * or the clean PNG/JPEG copy native made of a WebP. */
 export function parseBoundedImageBytes(value: unknown): BoundedImageBytes | null {
   if (value === null) return null;
   if (!(value instanceof ArrayBuffer) || value.byteLength === 0 ||
@@ -23,8 +24,9 @@ export function parseBoundedImageBytes(value: unknown): BoundedImageBytes | null
   if (bytes.length >= 13 && ["GIF87a", "GIF89a"].includes(ascii(0, 6))) {
     return { bytes: value, mimeType: "image/gif" };
   }
-  if (bytes.length >= 20 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") {
-    return { bytes: value, mimeType: "image/webp" };
+  if (bytes.length >= 8 && bytes[0] === 0x89 && ascii(1, 3) === "PNG") return { bytes: value, mimeType: "image/png" };
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { bytes: value, mimeType: "image/jpeg" };
   }
   throw new BridgeValidationError("Bounded image signature is invalid");
 }

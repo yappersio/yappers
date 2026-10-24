@@ -9,7 +9,7 @@ import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { displayFileName } from "../../shared/files/fileKind";
-import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
+import { attachmentMetadataSnapshot, newcomerRiskyFile, NEWCOMER_HOLD_MS, type AttachmentFetchPurpose, type ExpectedAttachmentMetadata } from "../../shared/files/attachmentSafety";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubAttachmentCard } from "../../shared/ui/composite/HubAttachmentCard";
@@ -98,6 +98,7 @@ export function ScopedMessageAttachmentView({
   senderName,
   received = true,
   automatic = true,
+  newcomerSentAtMs,
 }: {
   accountId: string;
   spaceId: string;
@@ -109,6 +110,8 @@ export function ScopedMessageAttachmentView({
   received?: boolean;
   /** Whether the file may load on its own; a newcomer's on probation loads only when asked (6e E3). */
   automatic?: boolean;
+  /** When a newcomer on probation sent the message: its risky files are held back for a while. */
+  newcomerSentAtMs?: number;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -186,8 +189,20 @@ export function ScopedMessageAttachmentView({
       : { ok: false, message: attachmentSaveError(result.errorCode, text.errorMessage(result.errorCode), messages.viewer.safety) };
   }
 
+  // The native fetch, preview and save refuse a held file; the card says so instead of offering it.
+  const held = newcomerSentAtMs !== undefined && Date.now() < newcomerSentAtMs + NEWCOMER_HOLD_MS &&
+    attachment.state !== "available" && newcomerRiskyFile(attachment.fileName, attachment.mediaType);
   let action: ReactNode;
-  switch (attachment.state) {
+  switch (held ? "held" : attachment.state) {
+    case "held":
+      action = (
+        <span data-scope="space-attachment" data-part="state" data-type="meta"
+          className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-state"
+        >
+          {text.attachmentHeld}
+        </span>
+      );
+      break;
     case "available":
     case "not_downloaded": {
       const exporting = attachment.state === "available";
@@ -278,7 +293,8 @@ export function ScopedMessageAttachmentView({
         size={meta}
         state={scopedAttachmentCardState(attachment.state)}
         action={action}
-        message={attachment.state === "waiting" ? { tone: "neutral", text: text.attachmentWaitingHolder } : note}
+        message={held ? { tone: "neutral", text: text.attachmentNewcomerHeld }
+          : attachment.state === "waiting" ? { tone: "neutral", text: text.attachmentWaitingHolder } : note}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}

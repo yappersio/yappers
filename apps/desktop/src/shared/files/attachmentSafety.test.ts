@@ -1,6 +1,6 @@
 import nativeSafetySource from "../../../../../crates/hub-app/src/attachment_safety.rs?raw";
 import { describe, expect, it } from "vitest";
-import { DANGEROUS_ATTACHMENT_EXTENSIONS, assessmentFileName, attachmentNeedsSaveConfirm, attachmentPreviewInfo, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety } from "./attachmentSafety";
+import { DANGEROUS_ATTACHMENT_EXTENSIONS, assessmentFileName, attachmentNeedsSaveConfirm, attachmentPreviewInfo, dangerousAttachmentName, newcomerRiskyFile, visibleAttachmentName, type AttachmentSafety } from "./attachmentSafety";
 
 const safe: AttachmentSafety = { detectedType: "text", dangerous: false, mismatch: false, previewAllowed: true };
 describe("received attachment assessment", () => {
@@ -36,5 +36,15 @@ describe("received attachment assessment", () => {
     expect(attachmentNeedsSaveConfirm("a.mp4", "video/mp4", { ...safe, detectedType: "video" })).toBe(true);
     expect(attachmentPreviewInfo("a.weba", "audio/webm", { ...safe, detectedType: "video" }).kind).toBe("audio");
     expect(attachmentPreviewInfo("a.ogv", "video/ogg", { ...safe, detectedType: "audio" }).kind).toBe("video");
+  });
+  it("shows SVG as source and holds a newcomer's archives, programs and pages, as native does", () => {
+    expect(attachmentPreviewInfo("a.svg", "image/svg+xml", { ...safe, detectedType: "svg" })).toEqual({ kind: "code", icon: "code", language: "html" });
+    for (const [name, type] of [["setup.exe", "application/octet-stream"], ["a.zip", "application/octet-stream"], ["a.tar.gz", "application/gzip"],
+      ["a.7z", ""], ["page.htm", "text/html"], ["archive", "application/zip"], ["photo.jpg‮.exe", "image/jpeg"], ["notes.docx", ""]]) {
+      expect(newcomerRiskyFile(name!, type!)).toBe(true);
+    }
+    for (const [name, type] of [["photo.jpg", "image/jpeg"], ["notes.txt", "text/plain"], ["song.mp3", "audio/mpeg"], ["report.pdf", "application/pdf"]]) {
+      expect(newcomerRiskyFile(name!, type!)).toBe(false);
+    }
   });
 });

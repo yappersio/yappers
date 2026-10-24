@@ -12,7 +12,6 @@ import {
 } from "../../files/fileKind";
 import { attachmentPreviewInfo, type AttachmentSafety } from "../../files/attachmentSafety";
 import type { AttachmentActionTarget } from "./attachmentActions";
-import { safeSvgPreview } from "./svgPreview";
 import { MANUAL_STATIC_IMAGE_MAX_AXIS, prepareImageUrl } from "./imagePreview";
 
 /** Never request an attachment over this many bytes: the Save card shows instead (100 MiB). */
@@ -134,7 +133,6 @@ export async function loadPreview(source: ViewerSource,
   }
   if (!live()) return { ok: false, failure: "not_downloaded" };
   if (buffer.byteLength > PREVIEW_MAX_BYTES) return { ok: true, content: { kind: "other", reason: "too_large" }, ...inspected };
-  if (safety?.detectedType === "svg" && !safeSvgPreview(new Uint8Array(buffer))) return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
   switch (info.kind) {
     case "text":
     case "code": {
@@ -151,8 +149,9 @@ export async function loadPreview(source: ViewerSource,
       };
     }
     default: {
-      const realMime: Partial<Record<AttachmentSafety["detectedType"], string>> = { png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
-      const type = (safety === undefined ? undefined : realMime[safety.detectedType]) ?? previewBlobType(source.fileName, source.mediaType, info.kind);
+      // Native hands a received PNG/JPEG/WebP over as a clean PNG or JPEG copy: type it by its bytes.
+      const type = (info.kind === "image" ? cleanImageType(new Uint8Array(buffer)) : null) ??
+        (safety?.detectedType === "gif" ? "image/gif" : previewBlobType(source.fileName, source.mediaType, info.kind));
       const gif = info.kind === "image" && type === "image/gif";
       if (gif) options.onGif?.();
       const reducedMotion = typeof options.reducedMotion === "function" ? options.reducedMotion() : options.reducedMotion;
@@ -167,6 +166,13 @@ export async function loadPreview(source: ViewerSource,
       return { ok: true, content: { kind: info.kind, url, ...(gif ? { gif: true } : {}) }, ...inspected };
     }
   }
+}
+
+/** The type of a clean native image copy (PNG or JPEG) by its signature; null for anything else. */
+export function cleanImageType(bytes: Uint8Array): "image/png" | "image/jpeg" | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  return null;
 }
 
 /** Frees what a loaded preview holds (a media view's object URL). */

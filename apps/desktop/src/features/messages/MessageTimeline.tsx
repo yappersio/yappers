@@ -124,7 +124,8 @@ export interface MessageTimelineProps {
   accountId: string;
   /** The reader's own name, as their messages are signed. */
   selfName: string;
-  peer: { accountId: string; name: string };
+  /** `friend`: the peer is an accepted friend (the photo auto-download policy). */
+  peer: { accountId: string; name: string; friend?: boolean };
   /** Newest first, as the conversation store holds them. */
   messages: readonly ConversationMessageSnapshot[];
   /** The reader's sends the conversation does not hold yet, oldest first (`pendingDirectMessage`). */
@@ -326,6 +327,7 @@ export function MessageTimeline({
                 message={message}
                 selfName={selfName}
                 peerName={peer.name}
+                peerFriend={peer.friend !== false}
                 timeLabel={timeFormat.format(message.createdAtMs)}
                 highlighted={info.highlightedKey === directMessageKey(message)}
                 metaPlacement={metaPlacement}
@@ -556,6 +558,7 @@ interface DirectMessageRowProps {
   message: ConversationMessageSnapshot;
   selfName: string;
   peerName: string;
+  peerFriend: boolean;
   timeLabel: string;
   highlighted: boolean;
   metaPlacement: "end" | "inline";
@@ -581,6 +584,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   message,
   selfName,
   peerName,
+  peerFriend,
   timeLabel,
   highlighted,
   metaPlacement,
@@ -871,6 +875,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
               deliveryId={message.deliveryId}
               attachment={file}
               received={message.direction === "incoming"}
+              friend={peerFriend}
               senderName={message.direction === "outgoing" ? selfName : peerName}
             />
           ))}

@@ -136,13 +136,13 @@ describe("bounded attachment image loading", () => {
       expect.objectContaining({ still: true, maxAxis: 1024 }));
     expect(storedAttachmentThumbnail).not.toHaveBeenCalled();
   });
-  it("uses static 256px frame for selected GIF/WebP and binds its selection index", async () => {
-    vi.mocked(attachmentSelectionImagePreview).mockResolvedValue({ bytes: new ArrayBuffer(16), mimeType: "image/webp" });
+  it("uses a static 256px frame of the clean copy native made of a selected WebP and binds its selection index", async () => {
+    vi.mocked(attachmentSelectionImagePreview).mockResolvedValue({ bytes: new ArrayBuffer(16), mimeType: "image/png" });
     vi.mocked(prepareImageUrl).mockResolvedValue("blob:static");
     expect(await loadSelectionAttachmentImage({ fileName: "photo.webp", mediaType: "" },
       selected, selection, 2, () => true)).toBe("blob:static");
     expect(attachmentSelectionImagePreview).toHaveBeenCalledWith(selected, selection, 2);
-    expect(prepareImageUrl).toHaveBeenCalledWith(expect.any(ArrayBuffer), "image/webp",
+    expect(prepareImageUrl).toHaveBeenCalledWith(expect.any(ArrayBuffer), "image/png",
       expect.objectContaining({ still: true, maxAxis: 256 }));
     expect(attachmentSelectionThumbnail).not.toHaveBeenCalled();
   });

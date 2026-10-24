@@ -152,6 +152,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["dm_attachment_transfer_failed scoped_attachment_transfers_failed", "The file transfer was interrupted. Download the file again.", "Dosya aktarımı kesildi. Tekrar indir."],
   ["dm_attachment_corrupt", "The file could not be verified. Ask the sender to share it again.", "Dosya doğrulanamadı. Gönderenden tekrar paylaşmasını iste."],
   ["scoped_attachment_no_connected_peer", "Connected members cannot provide this file. Retry when a member with the file is online.", "Bağlı üyelerde bu dosya yok. Dosyası olan biri çevrimiçiyken tekrar dene."],
+  ["scoped_attachment_newcomer_held", "Files like this from new members are held back for a while.", "Yeni üyelerin bu tür dosyaları bir süre gösterilmez."],
   ["scoped_attachment_peers_refused", "Members refused this file request. Ask someone to share the file again.", "Üyeler bu dosya isteğini reddetti. Birinden tekrar paylaşmasını iste."],
   ["space_attachment_selection_invalid space_attachment_selection_expired", "The attachment selection is no longer valid. Select the files again.", "Seçilen ekler artık geçerli değil. Dosyaları tekrar seç."],
   ["space_attachment_selection_in_use", "These attachments are being used by another send. Wait for it to finish.", "Bu ekler başka bir gönderimde kullanılıyor. Bitmesini bekle."],

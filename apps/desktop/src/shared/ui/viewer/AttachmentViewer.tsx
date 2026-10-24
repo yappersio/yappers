@@ -334,7 +334,7 @@ export function AttachmentViewer({
             {text.save}
           </HubButton>}
           {!isMobileRuntime() && savedDestination !== null && <HubButton variant="secondary" size="sm" icon={<FolderOpen aria-hidden="true" />}
-            onClick={() => { void revealAttachmentSafely({ source, destination: savedDestination, confirm, text: text.safety, dangerous, target, locale,
+            onClick={() => { void revealAttachmentSafely({ source, destination: savedDestination, confirm, text: text.safety, dangerous: dangerous || safety?.mismatch === true, target, locale,
               onFailure: (message) => { if (target.isCurrent()) setNote({ tone: "danger", text: message }); } }); }}>
             {text.safety.reveal}
           </HubButton>}
