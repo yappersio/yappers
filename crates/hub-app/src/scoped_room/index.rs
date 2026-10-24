@@ -8325,7 +8325,10 @@ impl<'a> ModerationLogReader<'a> {
 
 /// Makes at most one durable upgrade/permission chunk under the owner.
 /// Authority reads stay Pending until their target scope is fresh.
-pub(super) fn ensure_index_ready(app: &HubApp, room_id: RoomId) -> Result<(), ScopedRoomError> {
+pub(super) fn ensure_index_ready(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+) -> Result<(), ScopedRoomError> {
     let (permission_start, permission_end) = permission_marker_range(room_id);
     let permission_pending = !app
         .store()
@@ -8345,7 +8348,7 @@ pub(super) fn ensure_index_ready(app: &HubApp, room_id: RoomId) -> Result<(), Sc
 }
 
 pub(super) fn ensure_index_ready_held(
-    app: &HubApp,
+    app: &Arc<HubApp>,
     room_id: RoomId,
 ) -> Result<(), ScopedRoomError> {
     if !reconcile_index_upgrade_chunk(app, room_id)? {
@@ -8359,6 +8362,14 @@ pub(super) fn ensure_index_ready_held(
         .index_room_ready(app, room_id);
     let chunk = reconcile_permission_chunk(app, room_id)?;
     derived::publish_channels(app, room_id, &chunk.channels);
+    // R6-I-02: whoever clears the room's last marker -- this read, the
+    // worker or a write -- has the pending buffer swept at once, since
+    // nothing else comes back for it. One task a room; the room lock before
+    // the registry's, as `ScopedRoomUseCases::settle_permissions_held` takes
+    // them.
+    if chunk.settled {
+        super::admission::arm_trailing_sweep(app, room_id);
+    }
     // Dirty channel A does not block an otherwise fresh channel B. Every
     // target read applies its own marker guard. Global bootstrap waits.
     if chunk.pending {
