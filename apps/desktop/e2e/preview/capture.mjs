@@ -17,7 +17,8 @@
 //     [--delay ms] (existing preview read-latency control)
 //     [--keyboard] [--forced-colors] [--reduced-motion] [--material solid]
 //     [--zoom 2] [--browser-keys] [--layout-shift] [--mobile] [--chat-mode lite|spaces]
-//     [--overflow-report] [--wrap-report] [--placeholder-report] [--flex-wrap-report] [--target-report]
+//     [--overflow-report] [--wrap-report] [--placeholder-report] [--clip-report] [--flex-wrap-report]
+//     [--target-report]
 //     [--resize-viewports] [--no-screenshots] [--list]
 //
 // `--scenario` accepts committed world names, scenario-catalogue ids
@@ -35,6 +36,9 @@
 // `--target-report` the controls under the phone's 44 px hit target (`target-list.txt`); none of
 // these counts as a defect. `--placeholder-report` reports empty fields whose placeholder wraps,
 // breaks inside a word or is clipped without an ellipsis (`placeholder-report.txt`, and in
+// `layout-defects.jsonl` and `defect-list.txt`). `--clip-report` (ink-clip.mjs) reports text
+// whose glyphs a box clips on the block axis, such as a descender under a tight line height in a
+// truncating part (`clip-report.txt`, with the glyphs, font and clipping box of each entry, and in
 // `layout-defects.jsonl` and `defect-list.txt`).
 // `--resize-viewports` loads each page once and resizes it through `--viewport`'s list;
 // `--no-screenshots` measures without shooting.
@@ -48,6 +52,7 @@ import { chromium, webkit } from "playwright-core";
 
 import { launchBundledChromium } from "../visual/compare.mjs";
 import { buildContactSheet } from "./contact-sheet.mjs";
+import { collectClippedInk } from "./ink-clip.mjs";
 import {
   catalogueIdsForPackage,
   PREVIEW_SCENARIO_NAMES,
@@ -197,6 +202,7 @@ function parseArgs(argv) {
     flexWrapReport: false,
     targetReport: false,
     placeholderReport: false,
+    clipReport: false,
     resizeViewports: false,
     screenshots: true,
     chatMode: null,
@@ -217,6 +223,7 @@ function parseArgs(argv) {
     "--flex-wrap-report": () => (options.flexWrapReport = true),
     "--target-report": () => (options.targetReport = true),
     "--placeholder-report": () => (options.placeholderReport = true),
+    "--clip-report": () => (options.clipReport = true),
     "--resize-viewports": () => (options.resizeViewports = true),
     "--no-screenshots": () => (options.screenshots = false),
     "--browser-keys": () => (options.browserKeys = true),
@@ -773,6 +780,9 @@ async function capture(browser, group, options, defects, notes) {
       if (options.placeholderReport) {
         for (const defect of await page.evaluate(collectPlaceholders)) defects.push({ case: testCase.name, ...defect });
       }
+      if (options.clipReport) {
+        for (const defect of await page.evaluate(collectClippedInk)) defects.push({ case: testCase.name, ...defect });
+      }
       if (options.flexWrapReport) {
         for (const note of await page.evaluate(collectWrappedRows)) notes.push({ case: testCase.name, ...note });
       }
@@ -829,15 +839,17 @@ try {
     [options.overflowReport, "overflow-report", ["overflow", "offscreen", "layout", "alignment", "clipped-step"]],
     [options.wrapReport, "wrap-report", ["wrap", "row-drop", "cut"]],
     [options.placeholderReport, "placeholder-report", ["placeholder"]],
+    [options.clipReport, "clip-report", ["ink-clip"]],
   ];
   for (const [wanted, name, kinds] of reports) {
     if (!wanted) continue;
     const entries = defects.filter((entry) => kinds.includes(entry.kind));
     await write(`${name}.txt`, entries.map((entry) =>
-      `${entry.case}\t${entry.kind}/${entry.category} ${entry.size}\t${entry.component}\t${entry.selector}\t${entry.text}`));
+      `${entry.case}\t${entry.kind}/${entry.category} ${entry.size}\t${entry.component}\t${entry.selector}\t${entry.text}${
+        entry.glyphs === undefined ? "" : `\t${entry.glyphs}\t${entry.font}\t${entry.box}`}`));
     process.stdout.write(`${name}: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}\n`);
   }
-  if (options.overflowReport || options.wrapReport || options.placeholderReport) {
+  if (options.overflowReport || options.wrapReport || options.placeholderReport || options.clipReport) {
     await write("layout-defects.jsonl", defects.map((entry) => JSON.stringify(entry)));
     await writeFile(path.join(outDir, "defect-list.txt"),
       `${JSON.stringify(countByCategory(defects))}\n\n${formatDefectList(groupDefects(defects))}`);
