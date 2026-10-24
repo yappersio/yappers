@@ -111,6 +111,8 @@ import {
   type DirectMessageGroup,
 } from "./messagesTimelineAdapter";
 import { MessageInfoDialog } from "./MessageInfoDialog";
+import { mobileMenuRowOrigin, MobileEmojiSheet, type MobileSheetOrigin } from "../../mobile/MobileEmojiSheet";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 const NO_REACTIONS: readonly ScopedReaction[] = [];
 const NO_PENDING: ReadonlyMap<string, PendingReaction> = new Map();
@@ -630,6 +632,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
 
   const reactable = pendingId === null;
   const [pickerOpen, setPickerOpen] = useState(false);
+  /** The phone's reaction sheet, opened by the menu's Add reaction (a phone row has no toolbar). */
+  const [phonePicker, setPhonePicker] = useState<MobileSheetOrigin | null>(null);
   // #37: when it was sent, and when this device received it.
   const [infoOpen, setInfoOpen] = useState(false);
   const [reactionBusy, setReactionBusy] = useState(false);
@@ -684,6 +688,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     setReactionBusy(false);
     setPendingReactions(NO_PENDING);
     setPickerOpen(false);
+    setPhonePicker(null);
     return () => {
       // Leaving the row sends what it holds at once rather than dropping it.
       if (flushTimer.current !== null) {
@@ -708,6 +713,10 @@ const DirectMessageRow = memo(function DirectMessageRow({
       onOpenChange={setPickerOpen} />,
   }] : [];
   const openReactionPicker = useCallback(() => {
+    if (isMobileRuntime()) {
+      setPhonePicker(mobileMenuRowOrigin(rowRef.current, "react"));
+      return;
+    }
     window.requestAnimationFrame(() => rowRef.current?.querySelector<HTMLButtonElement>('[data-action="react"]')?.click());
   }, []);
 
@@ -1003,7 +1012,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
           </HubTooltip>
         ) : undefined}
         editing={editing}
-        actionsOpen={menu !== null || pickerOpen}
+        actionsOpen={menu !== null || pickerOpen || phonePicker !== null}
         reply={reply}
         own={own}
         time={time}
@@ -1059,6 +1068,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
       )}
       {infoOpen && <MessageInfoDialog open onClose={() => setInfoOpen(false)} sentAtMs={message.createdAtMs}
         receivedAtMs={own ? null : message.admittedAtMs} />}
+      {phonePicker !== null && reactable && (
+        <MobileEmojiSheet
+          opener={phonePicker.opener}
+          from={phonePicker.from}
+          label={messages.scopedSpaces.reactionPickerLabel}
+          onClose={() => setPhonePicker(null)}
+          onPick={(emoji) => toggleReaction(emoji, true)}
+        />
+      )}
     </>
   );
 });
