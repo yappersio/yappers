@@ -1651,7 +1651,7 @@ async fn recover_member_opening(
     )
     .await;
     let retry_after_ms = match recovered {
-        Recovered::Member | Recovered::Progress | Recovered::Transient => {
+        Recovered::Member | Recovered::Progress | Recovered::Transient | Recovered::Proven(_) => {
             JOIN_NOT_READY_RETRY_AFTER_MS
         }
         Recovered::Refused(_) => JOIN_WORK_BUSY_RETRY_AFTER_MS,

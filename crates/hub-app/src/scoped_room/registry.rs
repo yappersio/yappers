@@ -491,6 +491,8 @@ pub(crate) struct ScopedRoomRuntime {
     pub(super) catch_up_sent: Mutex<Vec<hub_core::room_scoped_session::RoomScopedFrameKind>>,
     #[cfg(test)]
     pub(super) catch_up_transient: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) catch_up_reception_full: std::sync::atomic::AtomicBool,
     /// Each catch-up's end: its peer, outcome and the BUSY delay its close named.
     #[cfg(test)]
     pub(super) catch_up_ended: Mutex<Vec<(AccountId, super::join_catch_up::Recovered, u32)>>,

@@ -60,6 +60,8 @@ struct Permit<'a> {
     peer: AccountId,
     cool_down: bool,
     completed: bool,
+    /// Whether the attempt had a kept proof: a likely member, never cooled down.
+    proven: bool,
 }
 impl CatchUps {
     fn begin(&self, room: RoomId, peer: AccountId) -> Result<Permit<'_>, &'static str> {
@@ -100,6 +102,7 @@ impl CatchUps {
             peer,
             cool_down: true,
             completed: false,
+            proven: false,
         })
     }
 }
@@ -132,12 +135,21 @@ pub(super) enum Recovered {
     Progress,
     /// A local, transient fault: the peer retries soon, with no cooldown recorded.
     Transient,
+    /// The peer proved genuine Space history -- a kept proof -- but the attempt ended short of
+    /// its admission for the reason named (its deadline, an author it could not vouch for):
+    /// a likely member, which retries soon, with no cooldown recorded.
+    Proven(&'static str),
     /// Not a member, or the attempt failed, for the reason named.
     Refused(&'static str),
 }
 
 fn log_failure(room: RoomId, peer: AccountId, reason: &'static str) {
     tracing::debug!(?room, ?peer, reason, "scoped governance catch-up failed");
+}
+
+fn proven(room: RoomId, peer: AccountId, reason: &'static str) -> Recovered {
+    log_failure(room, peer, reason);
+    Recovered::Proven(reason)
 }
 
 fn refused(room: RoomId, peer: AccountId, reason: &'static str) -> Recovered {
@@ -218,6 +230,9 @@ pub(super) async fn recover(
             );
             Recovered::Refused("validation_or_store_error")
         }
+        Err(_) if permit.as_ref().is_some_and(|permit| permit.proven) => {
+            proven(room, peer, "deadline")
+        }
         Err(_) => refused(room, peer, "deadline"),
     };
     if let Some(permit) = permit.as_mut() {
@@ -268,6 +283,12 @@ mod hooks {
             .unwrap()
             .push((peer, recovered, retry_after_ms));
     }
+    /// Once armed, the next relayed authority finds the reception budget full.
+    pub(super) fn reception_full(app: &HubApp) -> bool {
+        app.scoped_room_runtime
+            .catch_up_reception_full
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
     pub(super) fn fault(app: &HubApp) -> Result<(), super::super::ScopedRoomError> {
         let fault = &app.scoped_room_runtime.catch_up_transient;
         if fault.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -283,6 +304,9 @@ mod hooks {
 
     pub(super) fn opening(_: &HubApp, _: &RoomScopedFrameKind) {}
     pub(super) fn sent(_: &HubApp, _: RoomScopedFrameKind) {}
+    pub(super) fn reception_full(_: &HubApp) -> bool {
+        false
+    }
     pub(super) fn ended(_: &HubApp, _: hub_core::ids::AccountId, _: super::Recovered, _: u32) {}
     pub(super) fn fault(_: &HubApp) -> Result<(), super::super::ScopedRoomError> {
         Ok(())
@@ -654,7 +678,10 @@ async fn pull<'a>(
                 if pending.reservation.is_none() {
                     let declared = u64::from(page.commitment.aggregate_closure_byte_count);
                     let reception = app.scoped_room_runtime.authority_reception();
-                    match reception.try_reserve(endpoint, declared) {
+                    let reserved = (!hooks::reception_full(app))
+                        .then(|| reception.try_reserve(endpoint, declared))
+                        .flatten();
+                    match reserved {
                         Some(reservation) => pending.reservation = Some(reservation),
                         None => {
                             pulled.give_up(account_id);
@@ -720,6 +747,9 @@ async fn pull<'a>(
                 pulled.authors_asked += 1;
             }
         }
+        if kept && let Some(permit) = permit.as_mut() {
+            permit.proven = true;
+        }
         if bytes > MAX_BYTES {
             break 'pull Stop::Finish("byte_limit");
         }
@@ -777,6 +807,9 @@ async fn pull<'a>(
             "complete" => "unknown_author",
             other => other,
         };
+        if kept {
+            return Ok(proven(room, peer, reason));
+        }
         return Ok(refused(room, peer, reason));
     }
     let new: BTreeSet<RoomOperationId> = batch.iter().map(|op| op.unsigned.operation_id).collect();
@@ -821,6 +854,8 @@ async fn pull<'a>(
     );
     Ok(if progress {
         Recovered::Progress
+    } else if kept {
+        Recovered::Proven("admission_not_member")
     } else {
         Recovered::Refused("admission_not_member")
     })

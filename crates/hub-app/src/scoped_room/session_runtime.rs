@@ -496,6 +496,8 @@ const LONG_BUSY_STREAK: u32 = 3;
 /// How far apart two [`LONG_BUSY`] ends must be to count twice: the ends inside one catch-up
 /// cooldown (30 s, `super::join_catch_up`) count once.
 const LONG_BUSY_SPACING: Duration = Duration::from_secs(35);
+/// A catch-up BUSY's redial waits its hint plus up to this fraction of it more.
+const CATCH_UP_BUSY_JITTER_DIVISOR: u32 = 10;
 /// The floor of the first grown [`LONG_BUSY`] end, doubled for each further one.
 const LONG_BUSY_FLOOR_BASE: Duration = Duration::from_secs(5);
 /// SYNC-ROBUST: the most outbound attempts this device runs at once,
@@ -6155,6 +6157,24 @@ fn retry_after_end(
     };
     if healthy {
         retries.remove(&key);
+    }
+    // A governance catch-up's BUSY names when to come back: the pair redials then, with a
+    // little jitter, and its general backoff neither grows nor counts the attempt. Only the
+    // long BUSY run above lengthens repeated long ones.
+    if let SessionEnd::Busy(hint) = end
+        && (hint == SHORT_BUSY || hint == LONG_BUSY)
+    {
+        let attempts = retries.get(&key).map_or(0, |retry| retry.attempts);
+        let base = floor.unwrap_or(hint);
+        retries.insert(
+            key,
+            RetryState {
+                attempts,
+                next_attempt_at: now + base + full_jitter(base / CATCH_UP_BUSY_JITTER_DIVISOR),
+                long_busy: run,
+            },
+        );
+        return;
     }
     schedule_retry(retries, key, now, floor);
     if let Some(mut state) = retries.get(&key).copied() {

@@ -767,6 +767,51 @@ mod tests {
         end(&mut book, long, true, 560);
         assert_eq!(book.get(&key).unwrap().long_busy, Default::default());
     }
+
+    /// A catch-up's BUSY, short or long, has the pair redial at its hint, with a little jitter,
+    /// and never grows its general backoff; any other end still does.
+    #[test]
+    fn a_catch_up_busy_redials_at_its_hint_without_growing_the_backoff() {
+        use super::super::{LONG_BUSY, SHORT_BUSY, SessionEnd, retry_after_end};
+        let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
+        let now = Instant::now();
+        let mut book = RetryBook::default();
+        for _ in 0..20 {
+            for hint in [SHORT_BUSY, LONG_BUSY] {
+                retry_after_end(
+                    &mut book,
+                    key,
+                    SessionEnd::Busy(hint),
+                    false,
+                    Some(hint),
+                    now,
+                );
+                let retry = *book.get(&key).unwrap();
+                assert_eq!(retry.attempts, 0, "the backoff never grows");
+                let wait = retry.next_attempt_at - now;
+                assert!(wait >= hint && wait <= hint + hint / 10, "{wait:?}");
+            }
+        }
+        // Other ends keep the general backoff: a protocol close, a transport failure.
+        for (n, end) in [SessionEnd::Protocol, SessionEnd::Transport]
+            .into_iter()
+            .enumerate()
+        {
+            retry_after_end(&mut book, key, end, false, None, now);
+            assert_eq!(book.get(&key).unwrap().attempts, n as u32 + 1);
+        }
+        // A BUSY of another length is no catch-up's: it backs off as before.
+        let other = SessionEnd::Busy(Duration::from_secs(1));
+        retry_after_end(
+            &mut book,
+            key,
+            other,
+            false,
+            Some(Duration::from_secs(1)),
+            now,
+        );
+        assert_eq!(book.get(&key).unwrap().attempts, 3);
+    }
     #[test]
     fn p8_failed_pairs_park_without_timers_and_only_meaningful_changes_rearm() {
         let mut book = RetryBook::default();

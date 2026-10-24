@@ -178,6 +178,10 @@ struct Scenario {
     invite_only: bool,
     /// N starts in X's 30 s catch-up cooldown, as after one refused attempt.
     cooled_down: bool,
+    /// M, invited while X is online, accepts while X is offline, and the owner then defines
+    /// a role resting on it: X's first attempt proves N genuine with that role, but finds the
+    /// authority budget full for M, so everything new rests on what it cannot verify.
+    proven_first: bool,
 }
 
 /// The returning member X learns the newcomer N from N alone.
@@ -196,6 +200,7 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         intermediate,
         invite_only,
         cooled_down,
+        proven_first,
     } = case;
     let owner = TestAccount::create(&format!("{tag}-owner")).await;
     let first = TestAccount::create(&format!("{tag}-returning")).await;
@@ -275,12 +280,47 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         })
         .await;
     }
+    let invited = if proven_first {
+        let invited = TestAccount::create(&format!("{tag}-invited")).await;
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room, invited.account_id(), test_now_ms())
+            .unwrap();
+        let invite = ticket.invite_operation.unsigned.operation_id;
+        wait_for(|| space_ops(&returning, room).contains(&invite)).await;
+        Some((invited, ticket))
+    } else {
+        None
+    };
     old.shutdown().await.unwrap(); // X is offline before N is admitted.
     if offline_op {
         author_invites(&returning, room, 1, 0x5a); // A head of X's that N lacks.
     }
     author_invites(&owner, room, missed, 0xb6);
-    let earlier = if intermediate {
+    let earlier = if let Some((invited, ticket)) = invited {
+        let runtime = spawn_runtime(&invited, &network);
+        let ticket = crate::ScopedInviteTicket {
+            issuer_endpoint_hint: Some(loopback_endpoint_hint(owner.endpoint_id())),
+            ..ticket
+        };
+        assert_eq!(runtime.redeem_invite(ticket).await.unwrap(), room);
+        wait_for(|| has_message_text(&invited, room, channel, "before you joined")).await;
+        runtime.shutdown().await.unwrap(); // M is offline before N is admitted.
+        owner
+            .app
+            .scoped_rooms()
+            .define_role(
+                &owner.device,
+                room,
+                "Proof",
+                hub_core::room_permissions::RoomPermissions::INVITE,
+                Default::default(),
+                test_now_ms(),
+            )
+            .unwrap();
+        Some(invited)
+    } else if intermediate {
         let earlier = TestAccount::create(&format!("{tag}-earlier")).await;
         let runtime = spawn_runtime(&earlier, &network);
         runtime
@@ -453,6 +493,11 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         version: WireVersion::new(),
         kind: voice(room),
     });
+    returning
+        .app
+        .scoped_room_runtime
+        .catch_up_reception_full
+        .store(proven_first, std::sync::atomic::Ordering::SeqCst);
     if cooled_down {
         let mut book = returning
             .app
@@ -482,10 +527,10 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
             cooled_down || !cooling_down(&returning, room, newcomer.account_id()),
             "a newcomer's attempt must not end in a cooldown"
         );
-        // A cooldown already running is waited out, then the dialer's own backoff, which
-        // grows to a minute: well under the 600 s floor a long BUSY run would reach.
+        // A cooldown already running is waited out, then one BUSY hint: catch-up BUSY answers
+        // never grow the dialer's general backoff.
         let bound = if cooled_down {
-            Duration::from_secs(300)
+            COOLDOWN + Duration::from_secs(15)
         } else {
             COOLDOWN - Duration::from_secs(5)
         };
@@ -502,12 +547,14 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
             let cooldown = cooled_down
                 && *recovered == Recovered::Refused("pair_cooldown")
                 && *retry_after_ms == 5_000;
+            let proven = proven_first && *recovered == Recovered::Proven("unknown_author");
             cooldown
                 || *retry_after_ms == 500
-                    && matches!(
-                        recovered,
-                        Recovered::Member | Recovered::Progress | Recovered::Transient
-                    )
+                    && (proven
+                        || matches!(
+                            recovered,
+                            Recovered::Member | Recovered::Progress | Recovered::Transient
+                        ))
         }),
         "every attempt of N's asks a redial in 500 ms: {ends:?}"
     );
@@ -567,8 +614,18 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
             other => panic!("the catch-up sent more than Space heads and WantOps: {other:?}"),
         }
     }
-    // Only an author X never met is asked about, once.
-    let unknown: Vec<_> = earlier.iter().map(TestAccount::account_id).collect();
+    // Only an author X never met is asked about, once an attempt.
+    let mut unknown: Vec<_> = earlier.iter().map(TestAccount::account_id).collect();
+    if proven_first {
+        unknown.extend(unknown.clone());
+        assert_eq!(
+            ends.iter()
+                .filter(|(recovered, _)| matches!(recovered, Recovered::Proven(_)))
+                .count(),
+            1,
+            "{ends:?}"
+        );
+    }
     assert_eq!(authorities, unknown);
     eprintln!(
         "{tag}: {} Space ops, member session after {elapsed:?}: {heads} Space heads frames, \
@@ -1005,6 +1062,25 @@ async fn unknown_author_operations_are_refused_and_never_buffered() {
     runtime.shutdown().await.unwrap();
 }
 
+/// A first attempt that proved N genuine but could not finish -- the authority budget was
+/// full for the author everything new rests on -- records no cooldown and asks BUSY 500: the
+/// second attempt makes N a member at once.
+#[tokio::test(start_paused = true)]
+async fn a_proven_newcomer_whose_attempt_fails_retries_at_once() {
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        returning_member_scenario(
+            "proven-first",
+            Scenario {
+                proven_first: true,
+                ..Scenario::default()
+            },
+        ),
+    )
+    .await
+    .expect("bounded proven-first scenario");
+}
+
 /// SF-A: a newcomer already in X's cooldown is turned away until it ends, its long BUSY ends
 /// counted once, and reaches X just after it, never held off by a long floor.
 #[tokio::test(start_paused = true)]
@@ -1366,10 +1442,10 @@ async fn invite_only_strangers_reach_only_the_catch_up() {
     }
 }
 
-/// A slot-holding peer that delivers one verified operation and then nothing more is cut off
-/// at the catch-up deadline, as Refused with the pair's cooldown.
+/// A slot-holding peer that delivers one genuine new operation and then nothing more is cut
+/// off at the catch-up deadline. Its proof makes it a likely member: BUSY 500, no cooldown.
 #[tokio::test(start_paused = true)]
-async fn a_slow_drip_peer_ends_at_the_deadline_with_a_cooldown() {
+async fn a_slow_drip_peer_with_genuine_governance_ends_at_the_deadline_without_a_cooldown() {
     let owner = TestAccount::create("17f-drip-owner").await;
     let member = TestAccount::create("17f-drip-member").await;
     let stranger = TestAccount::create("17f-drip-stranger").await;
@@ -1423,18 +1499,18 @@ async fn a_slow_drip_peer_ends_at_the_deadline_with_a_cooldown() {
         end,
         RoomScopedFrameKind::Close {
             code: RoomScopedCloseCode::BUSY,
-            retry_after_ms: Some(5_000)
+            retry_after_ms: Some(500)
         }
     ));
     assert!(start.elapsed() >= DEADLINE - Duration::from_secs(1));
     assert_eq!(
         ended_with(&member, stranger.account_id()),
-        vec![(Recovered::Refused("deadline"), 5_000)]
+        vec![(Recovered::Proven("deadline"), 500)]
     );
     send.shutdown().await.unwrap();
     settle().await;
     assert_eq!(space_ops(&member, room), before);
-    assert!(cooling_down(&member, room, stranger.account_id()));
+    assert!(!cooling_down(&member, room, stranger.account_id()));
     runtime.shutdown().await.unwrap();
 }
 
