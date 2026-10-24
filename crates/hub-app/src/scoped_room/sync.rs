@@ -3436,7 +3436,8 @@ pub(super) fn request_authority_if_needed(
     Ok(())
 }
 
-fn fresh_authority_request_nonce() -> Result<RoomScopedAuthorityRequestNonce, ScopedSyncError> {
+pub(super) fn fresh_authority_request_nonce()
+-> Result<RoomScopedAuthorityRequestNonce, ScopedSyncError> {
     let mut bytes = [0_u8; 32];
     OsEntropy
         .fill(&mut bytes)
@@ -3586,33 +3587,15 @@ pub(super) fn handle_authority_response_page(
             }
         }
     }
-    // Audit NET-02: held to the scoped authority contract page by page, the
-    // same assembly the handshake reads its peer's closure with.
-    let assembled = pending
-        .assembly
-        .push_page(
-            page.commitment,
-            page.envelopes.into_inner(),
-            page.page_index,
-            page.last,
-        )
-        .map_err(|_| {
-            ScopedSyncError::Protocol("authority response page breaks the authority contract")
-        })?;
-    let Some((commitment, envelopes)) = assembled else {
+    // Every page has arrived once this returns one. `pending` is never put
+    // back from then on, error or success: a forged or invalid response must
+    // not leave a half-built entry a later, legitimately different response
+    // for the same account could get confused with.
+    let Some(authority) = assemble_relayed_authority(room_id, account_id, &mut pending, page)?
+    else {
         authority_relay.requests.insert(account_id, pending);
         return Ok(false);
     };
-
-    // Every page has arrived. `pending` is never put back from here on,
-    // error or success: a forged or invalid response must not leave a
-    // half-built entry a later, legitimately different response for the
-    // same account could get confused with.
-    let authority =
-        AcceptedRoomAccountAuthority::new(room_id, account_id, commitment, envelopes, Vec::new())
-            .map_err(|_invalid| {
-            ScopedSyncError::Protocol("relayed account authority failed validation")
-        })?;
 
     app.scoped_rooms()
         .persist_peer_account_authority(&authority)
@@ -3627,6 +3610,42 @@ pub(super) fn handle_authority_response_page(
     // one run here would wait on this session's worker for the room's lock,
     // which a group's admission holds off them.
     Ok(true)
+}
+
+/// ADR 0055 plan slice S27a: adds one page of a relayed authority answer to
+/// `pending` and, with the last page, returns `account_id`'s authority,
+/// validated exactly as the S11a handshake validates its peer's
+/// (`AcceptedRoomAccountAuthority::new`) minus the device-key binding; `None`
+/// while pages remain. Shared by the member session
+/// ([`handle_authority_response_page`]) and the governance catch-up
+/// (`super::join_catch_up`).
+pub(super) fn assemble_relayed_authority(
+    room_id: RoomId,
+    account_id: AccountId,
+    pending: &mut PendingAuthorityRequest,
+    page: RoomScopedAuthorityResponsePage,
+) -> Result<Option<AcceptedRoomAccountAuthority>, ScopedSyncError> {
+    // Audit NET-02: held to the scoped authority contract page by page, the
+    // same assembly the handshake reads its peer's closure with.
+    let assembled = pending
+        .assembly
+        .push_page(
+            page.commitment,
+            page.envelopes.into_inner(),
+            page.page_index,
+            page.last,
+        )
+        .map_err(|_| {
+            ScopedSyncError::Protocol("authority response page breaks the authority contract")
+        })?;
+    let Some((commitment, envelopes)) = assembled else {
+        return Ok(None);
+    };
+    AcceptedRoomAccountAuthority::new(room_id, account_id, commitment, envelopes, Vec::new())
+        .map(Some)
+        .map_err(|_invalid| {
+            ScopedSyncError::Protocol("relayed account authority failed validation")
+        })
 }
 
 /// PB-A: the re-admission a relayed authority starts
@@ -4269,7 +4288,7 @@ pub(super) fn heads_frames(
 }
 
 /// [`heads_frames`] with up to `ancestors` of the heads' same-scope ancestors besides,
-/// the nearest ones: ids only, so a peer that lacks a head this device
+/// each head's nearest ones in turn: ids only, so a peer that lacks a head this device
 /// authored alone still finds, among them, a frontier it holds
 /// ([`PeerKnowledge::heads_closure`]). For the governance catch-up (`super::join_catch_up`).
 pub(super) fn frontier_frames(
@@ -4283,22 +4302,38 @@ pub(super) fn frontier_frames(
     let mut heads = store
         .room_scoped_heads(scope_id, generation_id)
         .map_err(ScopedRoomError::from)?;
-    let limit = heads.len().saturating_add(ancestors);
-    let mut named: BTreeSet<RoomOperationId> = heads.iter().copied().collect();
-    let mut next = 0;
-    while next < heads.len() && heads.len() < limit {
-        if let Some(operation) = store
-            .room_scoped_durable_operation(scope_id, heads[next])
+    let parents = |operation_id| -> Result<Vec<RoomOperationId>, ScopedSyncError> {
+        Ok(store
+            .room_scoped_durable_operation(scope_id, operation_id)
             .map_err(ScopedRoomError::from)?
-        {
-            for parent in same_scope_parents(&operation) {
-                if heads.len() < limit && named.insert(parent) {
-                    heads.push(parent);
+            .map(|operation| same_scope_parents(&operation))
+            .unwrap_or_default())
+    };
+    // Each head walks its own ancestors breadth-first, the heads taking turns, so one head
+    // this device alone holds keeps its nearest ancestors however many heads there are.
+    let mut walks = Vec::new();
+    if ancestors > 0 {
+        for head in &heads {
+            walks.push(VecDeque::from(parents(*head)?));
+        }
+    }
+    let mut named: BTreeSet<RoomOperationId> = heads.iter().copied().collect();
+    let mut found = Vec::new();
+    while found.len() < ancestors && walks.iter().any(|walk| !walk.is_empty()) {
+        for walk in &mut walks {
+            if found.len() >= ancestors {
+                break;
+            }
+            while let Some(operation_id) = walk.pop_front() {
+                if named.insert(operation_id) {
+                    found.push(operation_id);
+                    walk.extend(parents(operation_id)?);
+                    break;
                 }
             }
         }
-        next += 1;
     }
+    heads.extend(found);
     heads.sort_unstable(); // A heads page names its ids in ascending order.
 
     if heads.is_empty() {

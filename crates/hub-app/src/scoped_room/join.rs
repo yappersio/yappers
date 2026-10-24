@@ -184,7 +184,7 @@ use std::{
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::{DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope},
-    ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, DeviceId, IrohEndpointId, RoomId, RoomOperationId, RoomScopeId},
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS},
     message::MessageType,
     room_join_link::{
@@ -372,6 +372,46 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
         run_removal_notice(&app, &mut send, &mut recv, room_id, peer_account_id, None).await?;
         return Err(ScopedJoinError::Unauthorized);
     }
+    // G3-04: a peer admitted to the governance catch-up alone opens as a member, or is
+    // refused; it never reaches a join exchange or the sync loop.
+    if local_role == RoomScopedSessionRole::RESPONDER
+        && visibility == ScopedSessionVisibility::CatchUp
+    {
+        let opening = read_frame(&mut recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+        if let RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms,
+        } = opening.kind
+        {
+            return Err(ScopedJoinError::ClosedByPeer {
+                code: code.code(),
+                retry_after_ms,
+            });
+        }
+        if !super::join_catch_up::member_opening(&opening) {
+            let error = ScopedJoinError::Unauthorized;
+            refuse_join_error(&mut send, &mut recv, &error).await;
+            link.close(
+                u32::from(RoomScopedCloseCode::UNAUTHORIZED.code()),
+                b"join refused",
+            );
+            return Err(error);
+        }
+        let retry_after_ms = recover_member_opening(
+            &app,
+            &mut send,
+            &mut recv,
+            room_id,
+            peer_account_id,
+            link.remote().endpoint_id(),
+            opening,
+            true,
+        )
+        .await?;
+        return Ok(ScopedJoinLinkAnswer::Ended {
+            retry_after_ms: Some(retry_after_ms),
+        });
+    }
     let is_invitee = visibility == ScopedSessionVisibility::Invitee;
     if local_role == RoomScopedSessionRole::RESPONDER && is_invitee {
         if let LinkIssuerOutcome::Ended { retry_after_ms } = run_issuer_join(
@@ -380,6 +420,7 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             &mut recv,
             room_id,
             peer_account_id,
+            link.remote().endpoint_id(),
             &device,
             now_ms,
         )
@@ -802,12 +843,14 @@ fn removed_from_space(
 /// reconnecting through the same link with no ticket of its own to build one
 /// from) and hands off to [`finish_ticket_join`] for the shared tail once it
 /// holds `(request, invite_operation_id)` either way.
+#[allow(clippy::too_many_arguments)]
 async fn run_issuer_join(
     app: &Arc<HubApp>,
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
     room_id: RoomId,
     peer_account_id: AccountId,
+    peer_endpoint: IrohEndpointId,
     device: &DeviceKeyBundle,
     now_ms: u64,
 ) -> Result<LinkIssuerOutcome, ScopedJoinError> {
@@ -881,9 +924,17 @@ async fn run_issuer_join(
             return Err(ScopedJoinError::Unauthorized);
         }
         _ if super::join_catch_up::member_opening(&request_frame) => {
-            let retry_after_ms =
-                recover_member_opening(app, send, recv, room_id, peer_account_id, request_frame)
-                    .await?;
+            let retry_after_ms = recover_member_opening(
+                app,
+                send,
+                recv,
+                room_id,
+                peer_account_id,
+                peer_endpoint,
+                request_frame,
+                false,
+            )
+            .await?;
             return Ok(LinkIssuerOutcome::Ended {
                 retry_after_ms: Some(retry_after_ms),
             });
@@ -1250,6 +1301,7 @@ pub(super) async fn establish_and_answer_join_link(
         LinkPeer {
             room_id,
             peer_account_id,
+            peer_endpoint: link.remote().endpoint_id(),
             peer_device,
             transcript_digest,
         },
@@ -1302,6 +1354,8 @@ enum LinkIssuerOutcome {
 struct LinkPeer {
     room_id: RoomId,
     peer_account_id: AccountId,
+    /// The endpoint the session's peer dialed from.
+    peer_endpoint: IrohEndpointId,
     /// The session's authenticated device: its id and generation.
     peer_device: (DeviceId, u32),
     transcript_digest: RoomScopedSessionTranscriptDigest,
@@ -1346,6 +1400,7 @@ async fn run_link_issuer_join(
     let LinkPeer {
         room_id,
         peer_account_id,
+        peer_endpoint,
         peer_device,
         transcript_digest,
     } = peer;
@@ -1370,9 +1425,17 @@ async fn run_link_issuer_join(
             ));
         }
         _ if super::join_catch_up::member_opening(&first_frame) => {
-            let retry_after_ms =
-                recover_member_opening(app, send, recv, room_id, peer_account_id, first_frame)
-                    .await?;
+            let retry_after_ms = recover_member_opening(
+                app,
+                send,
+                recv,
+                room_id,
+                peer_account_id,
+                peer_endpoint,
+                first_frame,
+                false,
+            )
+            .await?;
             return Ok(LinkIssuerOutcome::Ended {
                 retry_after_ms: Some(retry_after_ms),
             });
@@ -1573,14 +1636,26 @@ async fn recover_member_opening(
     recv: &mut ScopedRecvStream,
     room: RoomId,
     peer: AccountId,
+    peer_endpoint: IrohEndpointId,
     opening: RoomScopedFrame,
+    prove_first: bool,
 ) -> Result<u32, ScopedJoinError> {
     use super::join_catch_up::Recovered;
-    let retry_after_ms =
-        match super::join_catch_up::recover(app, room, peer, send, recv, opening).await {
-            Recovered::Member | Recovered::Transient => JOIN_NOT_READY_RETRY_AFTER_MS,
-            Recovered::Refused => JOIN_WORK_BUSY_RETRY_AFTER_MS,
-        };
+    let recovered = super::join_catch_up::recover(
+        app,
+        (room, peer, peer_endpoint),
+        send,
+        recv,
+        opening,
+        prove_first,
+    )
+    .await;
+    let retry_after_ms = match recovered {
+        Recovered::Member | Recovered::Progress | Recovered::Transient => {
+            JOIN_NOT_READY_RETRY_AFTER_MS
+        }
+        Recovered::Refused => JOIN_WORK_BUSY_RETRY_AFTER_MS,
+    };
     write_close_retry(send, RoomScopedCloseCode::BUSY, retry_after_ms).await?;
     linger(recv).await;
     Ok(retry_after_ms)

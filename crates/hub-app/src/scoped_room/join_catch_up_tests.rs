@@ -1,6 +1,6 @@
 use super::super::join_link_tests::{
-    TestAccount, has_message_text, owner_creates_space_with_history_and_join_link, settle,
-    spawn_runtime, test_now_ms, wait_for,
+    TestAccount, has_message_text, loopback_endpoint_hint,
+    owner_creates_space_with_history_and_join_link, settle, spawn_runtime, test_now_ms, wait_for,
 };
 use super::super::{ScopedJoinLinkRedemption, ScopedRoomSessionRuntime};
 use super::*;
@@ -169,6 +169,13 @@ struct Scenario {
     transient: bool,
     /// X authors a governance operation while offline, which N never receives.
     offline_op: bool,
+    /// Owner invites authored while X is offline, before N joins: X lacks them all.
+    missed: usize,
+    /// Another newcomer M joins while X is offline, before N, and is offline after: X must
+    /// learn M's authority from N.
+    intermediate: bool,
+    /// The Space turns invite-only before X goes offline, and N joins by a target invite.
+    invite_only: bool,
 }
 
 /// The returning member X learns the newcomer N from N alone.
@@ -183,6 +190,9 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         fake,
         transient,
         offline_op,
+        missed,
+        intermediate,
+        invite_only,
     } = case;
     let owner = TestAccount::create(&format!("{tag}-owner")).await;
     let first = TestAccount::create(&format!("{tag}-returning")).await;
@@ -243,25 +253,73 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         })
         .await;
     }
+    if invite_only {
+        owner
+            .app
+            .scoped_rooms()
+            .set_join_policy(
+                &owner.device,
+                room,
+                RoomScopedJoinPolicy::INVITE_ONLY,
+                test_now_ms(),
+            )
+            .unwrap();
+        wait_for(|| {
+            governance::state(&returning.app, room)
+                .unwrap()
+                .join_policy()
+                == RoomScopedJoinPolicy::INVITE_ONLY
+        })
+        .await;
+    }
     old.shutdown().await.unwrap(); // X is offline before N is admitted.
     if offline_op {
         author_invites(&returning, room, 1, 0x5a); // A head of X's that N lacks.
     }
-    let new_runtime = spawn_runtime(&newcomer, &network);
-    assert_eq!(
-        new_runtime
+    author_invites(&owner, room, missed, 0xb6);
+    let earlier = if intermediate {
+        let earlier = TestAccount::create(&format!("{tag}-earlier")).await;
+        let runtime = spawn_runtime(&earlier, &network);
+        runtime
             .redeem_join_link(ScopedJoinLink::parse(&text).unwrap(), None, None)
             .await
-            .unwrap(),
-        ScopedJoinLinkRedemption::Joined(room)
-    );
+            .unwrap();
+        wait_for(|| has_message_text(&earlier, room, channel, "before you joined")).await;
+        runtime.shutdown().await.unwrap(); // M is offline before N is admitted.
+        Some(earlier)
+    } else {
+        None
+    };
+    let new_runtime = spawn_runtime(&newcomer, &network);
+    if invite_only {
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(&owner.device, room, newcomer.account_id(), test_now_ms())
+            .unwrap();
+        let ticket = crate::ScopedInviteTicket {
+            issuer_endpoint_hint: Some(loopback_endpoint_hint(owner.endpoint_id())),
+            ..ticket
+        };
+        assert_eq!(new_runtime.redeem_invite(ticket).await.unwrap(), room);
+    } else {
+        assert_eq!(
+            new_runtime
+                .redeem_join_link(ScopedJoinLink::parse(&text).unwrap(), None, None)
+                .await
+                .unwrap(),
+            ScopedJoinLinkRedemption::Joined(room)
+        );
+    }
     wait_for(|| {
+        let rooms = newcomer.app.scoped_rooms();
         has_message_text(&newcomer, room, channel, "before you joined")
-            && newcomer
-                .app
-                .scoped_rooms()
+            && rooms
                 .resolve_authority(room, returning.account_id())
                 .is_ok()
+            && earlier
+                .as_ref()
+                .is_none_or(|earlier| rooms.resolve_authority(room, earlier.account_id()).is_ok())
     })
     .await;
     new_runtime.shutdown().await.unwrap();
@@ -357,7 +415,8 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
             );
             assert!(book.rooms[&room].active.is_empty());
         }
-        assert!(start.elapsed() <= FIRST_OPS_DEADLINE + Duration::from_millis(100));
+        // The first-operation window ended them, not the catch-up's deadline.
+        assert!(start.elapsed() < DEADLINE);
         settle().await;
     }
     returning
@@ -398,11 +457,16 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         {
             break;
         }
-        // A transient fault costs one more BUSY 500 round.
-        let bound = if transient { 3 } else { 2 };
+        // Every attempt ends BUSY 500, never in a cooldown. The paused clock jumps ahead while
+        // a loaded gate keeps the runtime busy, so the time bound only proves no 30 s cooldown
+        // was waited out; the book proves none was recorded.
         assert!(
-            start.elapsed() < Duration::from_secs(bound),
-            "a member must redial after BUSY 500, without a protocol/yield floor"
+            !cooling_down(&returning, room, newcomer.account_id()),
+            "a newcomer's attempt must not end in a cooldown"
+        );
+        assert!(
+            start.elapsed() < COOLDOWN - Duration::from_secs(5),
+            "a member must redial after BUSY 500, without waiting out a cooldown"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -416,7 +480,7 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         .unwrap()
         .clone();
     let space = authoring::space_scope(room);
-    let (mut heads, mut wants, mut wanted) = (0, 0, 0);
+    let (mut heads, mut wants, mut wanted, mut authorities) = (0, 0, 0, Vec::new());
     for kind in &sent {
         match kind {
             RoomScopedFrameKind::Heads { scope, .. } if *scope == space => heads += 1,
@@ -424,22 +488,46 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
                 wants += 1;
                 wanted += operation_ids.as_slice().len();
             }
+            RoomScopedFrameKind::AuthorityRequest { account_id, .. } => {
+                authorities.push(*account_id);
+            }
             other => panic!("the catch-up sent more than Space heads and WantOps: {other:?}"),
         }
     }
+    // Only an author X never met is asked about, once.
+    let unknown: Vec<_> = earlier.iter().map(TestAccount::account_id).collect();
+    assert_eq!(authorities, unknown);
     eprintln!(
         "{tag}: {} Space ops, member session after {elapsed:?}: {heads} Space heads frames, \
          {wants} WantOps rounds naming {wanted} ids, {gained} ops admitted",
         space_ops(&owner, room).len()
     );
     assert!(
-        heads >= 1 && (1..=3).contains(&wants),
+        // An invite-only Space sends its heads only after the newcomer's proof, which a
+        // single answer may complete the catch-up with.
+        heads >= usize::from(!invite_only) && (wants >= 1 && (missed > 0 || wants <= 3)),
         "{wants} WantOps rounds"
     );
     assert!(
-        gained < 16,
-        "only N's admission is new to X, not the history: {gained}"
+        gained >= missed && gained < missed + 16,
+        "only the missed operations and N's admission are new to X, not the history: {gained}"
     );
+    if let Some(earlier) = &earlier {
+        // M became a member at X, so the authority fetched for it is kept.
+        assert!(
+            governance::state(&returning.app, room)
+                .unwrap()
+                .is_member(earlier.account_id())
+        );
+        assert!(
+            returning
+                .app
+                .store()
+                .peer_account_authority_stamp(returning.account_id(), earlier.account_id())
+                .unwrap()
+                .has_governance()
+        );
+    }
     assert!(
         !returning
             .app
@@ -566,9 +654,10 @@ async fn idle_strangers_and_a_transient_fault_do_not_block_the_newcomer() {
 }
 
 /// A stranger advertising X's real missing Space heads gets Space heads and WantOps only, then
-/// BUSY 5000. A small answer lands as the genuine governance it is; a large one lands nothing.
+/// BUSY 500 once genuine governance landed. Past the bound an attempt lands the oldest,
+/// causally complete part, and the next attempt the rest (G3-01).
 #[tokio::test(start_paused = true)]
-async fn a_stranger_with_real_heads_gets_only_want_ops_and_more_than_the_bound_lands_nothing() {
+async fn a_stranger_with_real_heads_gets_only_want_ops_and_lands_the_gap_in_bounded_parts() {
     for new in [5, MAX_OPS + 44] {
         let owner = TestAccount::create("17f-heads-owner").await;
         let member = TestAccount::create("17f-heads-member").await;
@@ -594,49 +683,86 @@ async fn a_stranger_with_real_heads_gets_only_want_ops_and_more_than_the_bound_l
         issuer.shutdown().await.unwrap();
         author_invites(&owner, room, new, 0xa5);
         let before = space_ops(&member, room);
-        let lacking: Vec<_> =
+        let mut lacking: Vec<_> =
             authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
                 .unwrap()
                 .into_iter()
                 .filter(|op| !before.contains(&op.unsigned.operation_id))
                 .collect();
         assert_eq!(lacking.len(), new);
+        // Oldest first, as a member answers.
+        lacking.sort_by_key(|op| op.unsigned.id_body.author_seq);
         let runtime = spawn_runtime(&member, &network);
-        let (_link, mut send, mut recv) = stranger_stream(&stranger, &member, &network, room).await;
-        write(&mut send, voice(room)).await.unwrap();
-        for frame in
-            crate::scoped_room::sync::heads_frames(owner.app.store(), authoring::space_scope(room))
-                .unwrap()
-        {
-            write(&mut send, frame.kind).await.unwrap();
-        }
-        assert!(matches!(
-            read_past_heads(room, &mut recv).await,
-            RoomScopedFrameKind::WantOps { .. }
-        ));
-        for ops in lacking.chunks(32) {
-            if write(&mut send, push(ops.to_vec())).await.is_err() {
+        for attempt in 0..2 {
+            let (_link, mut send, mut recv) =
+                stranger_stream(&stranger, &member, &network, room).await;
+            write(&mut send, voice(room)).await.unwrap();
+            for frame in crate::scoped_room::sync::heads_frames(
+                owner.app.store(),
+                authoring::space_scope(room),
+            )
+            .unwrap()
+            {
+                write(&mut send, frame.kind).await.unwrap();
+            }
+            assert!(matches!(
+                read_past_heads(room, &mut recv).await,
+                RoomScopedFrameKind::WantOps { .. }
+            ));
+            let held = space_ops(&member, room);
+            let rest: Vec<_> = lacking
+                .iter()
+                .filter(|op| !held.contains(&op.unsigned.operation_id))
+                .cloned()
+                .collect();
+            for ops in rest.chunks(32) {
+                if write(&mut send, push(ops.to_vec())).await.is_err() {
+                    break;
+                }
+            }
+            loop {
+                match read_past_heads(room, &mut recv).await {
+                    RoomScopedFrameKind::WantOps { .. } => {}
+                    RoomScopedFrameKind::Close {
+                        code: RoomScopedCloseCode::BUSY,
+                        retry_after_ms: Some(500),
+                    } => break,
+                    other => panic!("{new}/{attempt}: X sent a stranger {other:?}"),
+                }
+            }
+            send.shutdown().await.unwrap();
+            settle().await;
+            let after = space_ops(&member, room);
+            let expected: BTreeSet<_> = rest
+                .iter()
+                .take(MAX_OPS)
+                .map(|op| op.unsigned.operation_id)
+                .collect();
+            // What landed of the stranger's is the oldest part, whole; the member may add its
+            // own on admitting it.
+            let landed: BTreeSet<_> = after.difference(&held).copied().collect();
+            let offered: BTreeSet<_> = rest.iter().map(|op| op.unsigned.operation_id).collect();
+            assert_eq!(
+                landed
+                    .intersection(&offered)
+                    .copied()
+                    .collect::<BTreeSet<_>>(),
+                expected,
+                "{new}/{attempt}"
+            );
+            assert!(
+                !cooling_down(&member, room, stranger.account_id()),
+                "progress records no cooldown"
+            );
+            if space_ops(&owner, room).is_subset(&after) {
                 break;
             }
         }
-        loop {
-            match read_past_heads(room, &mut recv).await {
-                RoomScopedFrameKind::WantOps { .. } => {}
-                RoomScopedFrameKind::Close {
-                    code: RoomScopedCloseCode::BUSY,
-                    retry_after_ms: Some(5_000),
-                } => break,
-                other => panic!("{new}: X sent a stranger {other:?}"),
-            }
-        }
-        send.shutdown().await.unwrap();
-        settle().await;
-        let after = space_ops(&member, room);
-        if new <= MAX_OPS {
-            assert_eq!(after, space_ops(&owner, room), "genuine governance lands");
-        } else {
-            assert_eq!(after, before, "past the bound nothing lands");
-        }
+        assert!(
+            space_ops(&owner, room).is_subset(&space_ops(&member, room)),
+            "{new}: the whole gap landed"
+        );
+        assert!(member.app.scoped_room_runtime.pending_ids(room).is_empty());
         assert!(
             !governance::state(&member.app, room)
                 .unwrap()
@@ -693,9 +819,10 @@ async fn joined_then_offline(
     (room, text)
 }
 
-/// M1: a stranger relaying operations whose author this device cannot resolve -- genuine here,
-/// a forgery is no different -- gets BUSY 5000, and none of them waits in the pending buffer,
-/// lands in the store or has a session ask for its author.
+/// M1 and G3-03: a stranger relaying operations whose author this device cannot resolve --
+/// genuine here, a forgery is no different -- is asked that author's authority, once; when it
+/// has none, those operations are rejected: none waits in the pending buffer or lands in the
+/// store, and no authority is kept. What it brought by known authors still lands.
 #[tokio::test(start_paused = true)]
 async fn unknown_author_operations_are_refused_and_never_buffered() {
     let owner = TestAccount::create("17f-m1-owner").await;
@@ -720,11 +847,12 @@ async fn unknown_author_operations_are_refused_and_never_buffered() {
             .into_iter()
             .filter(|op| !before.contains(&op.unsigned.operation_id))
             .collect();
-    assert!(
-        lacking
-            .iter()
-            .any(|op| op.unsigned.id_body.author_account_id == author.account_id())
-    );
+    let by_author: BTreeSet<_> = lacking
+        .iter()
+        .filter(|op| op.unsigned.id_body.author_account_id == author.account_id())
+        .map(|op| op.unsigned.operation_id)
+        .collect();
+    assert!(!by_author.is_empty());
     let runtime = spawn_runtime(&member, &network);
     let (_link, mut send, mut recv) = stranger_stream(&stranger, &member, &network, room).await;
     write(&mut send, voice(room)).await.unwrap();
@@ -739,17 +867,34 @@ async fn unknown_author_operations_are_refused_and_never_buffered() {
         RoomScopedFrameKind::WantOps { .. }
     ));
     write(&mut send, push(lacking)).await.unwrap();
+    let mut asked = 0;
+    let end = loop {
+        match read_past_heads(room, &mut recv).await {
+            RoomScopedFrameKind::WantOps { .. } => {}
+            RoomScopedFrameKind::AuthorityRequest { account_id, nonce } => {
+                assert_eq!(account_id, author.account_id());
+                asked += 1;
+                let unavailable = RoomScopedFrameKind::AuthorityUnavailable { account_id, nonce };
+                write(&mut send, unavailable).await.unwrap();
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(asked, 1);
     assert!(matches!(
-        read_past_heads(room, &mut recv).await,
+        end,
         RoomScopedFrameKind::Close {
             code: RoomScopedCloseCode::BUSY,
-            retry_after_ms: Some(5_000)
+            ..
         }
     ));
     send.shutdown().await.unwrap();
     settle().await;
     assert!(member.app.scoped_room_runtime.pending_ids(room).is_empty());
-    assert_eq!(space_ops(&member, room), before);
+    assert!(
+        space_ops(&member, room).is_disjoint(&by_author),
+        "no operation of the unknown author lands"
+    );
     assert!(
         member
             .app
@@ -757,8 +902,291 @@ async fn unknown_author_operations_are_refused_and_never_buffered() {
             .resolve_authority(room, author.account_id())
             .is_err()
     );
-    assert!(cooling_down(&member, room, stranger.account_id()));
+    assert!(
+        !member
+            .app
+            .store()
+            .peer_account_authority_stamp(member.account_id(), author.account_id())
+            .unwrap()
+            .has_governance()
+    );
     runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_member_crosses_a_missed_gap_longer_than_one_attempt() {
+    tokio::time::timeout(
+        Duration::from_secs(600),
+        returning_member_scenario(
+            "g3-01-gap",
+            Scenario {
+                missed: MAX_OPS + 50,
+                ..Scenario::default()
+            },
+        ),
+    )
+    .await
+    .expect("bounded long-gap scenario");
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_member_learns_an_offline_intermediate_newcomers_authority_from_the_newcomer() {
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        returning_member_scenario(
+            "g3-03-intermediate",
+            Scenario {
+                intermediate: true,
+                ..Scenario::default()
+            },
+        ),
+    )
+    .await
+    .expect("bounded intermediate-newcomer scenario");
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_member_learns_an_invited_newcomer_in_an_invite_only_space() {
+    tokio::time::timeout(
+        Duration::from_secs(120),
+        returning_member_scenario(
+            "g3-04-invite-only",
+            Scenario {
+                invite_only: true,
+                ..Scenario::default()
+            },
+        ),
+    )
+    .await
+    .expect("bounded invite-only scenario");
+}
+
+/// SF1: operations a stranger signed itself verify, but their author has no standing in the
+/// Space this device knows of it -- here one the stranger made up, which this device does not
+/// know at all -- so they keep no catch-up slot: the first-operation window ends the attempt.
+#[tokio::test(start_paused = true)]
+async fn a_strangers_self_signed_operations_keep_no_slot() {
+    let owner = TestAccount::create("sf1-owner").await;
+    let stranger = TestAccount::create("sf1-stranger").await;
+    let network = MemoryNetwork::new();
+    owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let (room, _, _) = owner_creates_space_with_history_and_join_link(
+        &stranger,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    author_invites(&stranger, room, 2, 0x5b);
+    // The newest rests on an older one, which the owner is never sent.
+    let newest =
+        authoring::fetch_scope_operations(stranger.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .into_iter()
+            .max_by_key(|op| op.unsigned.id_body.author_seq)
+            .unwrap();
+    let runtime = spawn_runtime(&owner, &network);
+    let (_link, mut send, mut recv) = stranger_stream(&stranger, &owner, &network, room).await;
+    write(&mut send, voice(room)).await.unwrap();
+    let start = tokio::time::Instant::now();
+    write(&mut send, heads(room, vec![newest.unsigned.operation_id]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read(&mut recv).await,
+        RoomScopedFrameKind::WantOps { .. }
+    ));
+    write(&mut send, push(vec![newest])).await.unwrap();
+    let end = loop {
+        match read(&mut recv).await {
+            RoomScopedFrameKind::WantOps { .. } => {}
+            other => break other,
+        }
+    };
+    assert!(matches!(
+        end,
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::BUSY,
+            retry_after_ms: Some(5_000)
+        }
+    ));
+    assert!(
+        start.elapsed() < DEADLINE,
+        "the first-operation window, not the deadline, ended it"
+    );
+    send.shutdown().await.unwrap();
+    settle().await;
+    assert!(space_ops(&owner, room).is_empty());
+    assert!(cooling_down(&owner, room, stranger.account_id()));
+    runtime.shutdown().await.unwrap();
+}
+
+/// G3-04: an invite-only stranger learns nothing of this device's frontier from heads alone.
+/// One naming a head this device lacks gets WantOps, never a Heads frame, then BUSY 5000;
+/// one that pushes genuine Space governance this device verifies gets the frontier round.
+#[tokio::test(start_paused = true)]
+async fn an_invite_only_stranger_gets_heads_only_after_pushing_genuine_governance() {
+    for (genuine, unknown_room) in [(false, false), (true, false), (false, true)] {
+        let owner = TestAccount::create("g3-04-prove-owner").await;
+        let stranger = TestAccount::create("g3-04-prove-stranger").await;
+        let network = MemoryNetwork::new();
+        let (room, _, _) = owner_creates_space_with_history_and_join_link(
+            &owner,
+            RoomScopedJoinPolicy::OPEN,
+            test_now_ms(),
+        );
+        owner
+            .app
+            .scoped_rooms()
+            .set_join_policy(
+                &owner.device,
+                room,
+                RoomScopedJoinPolicy::INVITE_ONLY,
+                test_now_ms(),
+            )
+            .unwrap();
+        let before = space_ops(&owner, room);
+        let runtime = spawn_runtime(&owner, &network);
+        let dialed = if unknown_room {
+            RoomId::from_bytes([0x5e; 32])
+        } else {
+            room
+        };
+        let (_link, mut send, mut recv) =
+            stranger_stream(&stranger, &owner, &network, dialed).await;
+        write(&mut send, voice(dialed)).await.unwrap();
+        let fake_head = RoomOperationId::from_bytes([0x71; 32]);
+        let start = tokio::time::Instant::now();
+        write(&mut send, heads(dialed, vec![fake_head]))
+            .await
+            .unwrap();
+        let mut frontier = 0;
+        let end = loop {
+            match read(&mut recv).await {
+                RoomScopedFrameKind::WantOps { .. } => {
+                    if genuine && frontier == 0 {
+                        let genesis = authoring::fetch_scope_operations(
+                            owner.app.store(),
+                            authoring::space_scope(room),
+                        )
+                        .unwrap()
+                        .into_iter()
+                        .min_by_key(|op| op.unsigned.id_body.author_seq)
+                        .unwrap();
+                        write(&mut send, push(vec![genesis])).await.unwrap();
+                    }
+                }
+                RoomScopedFrameKind::Heads { scope, .. } => {
+                    assert!(
+                        genuine,
+                        "X sent its heads before any proof ({unknown_room})"
+                    );
+                    assert_eq!(scope, authoring::space_scope(room));
+                    frontier += 1;
+                }
+                other => break other,
+            }
+        };
+        assert_eq!(genuine, frontier > 0, "genuine: {genuine}");
+        if !genuine {
+            // The first-operation window ends it, the same for a known and an unknown room.
+            assert!(start.elapsed() < DEADLINE, "{unknown_room}");
+        }
+        assert!(matches!(
+            end,
+            RoomScopedFrameKind::Close {
+                code: RoomScopedCloseCode::BUSY,
+                retry_after_ms: Some(5_000)
+            }
+        ));
+        send.shutdown().await.unwrap();
+        settle().await;
+        assert_eq!(space_ops(&owner, room), before);
+        assert!(cooling_down(&owner, dialed, stranger.account_id()));
+        runtime.shutdown().await.unwrap();
+    }
+}
+
+/// G3-04: in an invite-only Space, an account that never joined passes the handshake into
+/// the catch-up alone: a join-link request is refused UNAUTHORIZED, a member opening with no
+/// new heads gets BUSY 5000, and neither leaves a record.
+#[tokio::test(start_paused = true)]
+async fn invite_only_strangers_reach_only_the_catch_up() {
+    for (join_link, unknown_room) in [(true, false), (false, false), (true, true), (false, true)] {
+        let owner = TestAccount::create("g3-04-owner").await;
+        let stranger = TestAccount::create("g3-04-stranger").await;
+        let network = MemoryNetwork::new();
+        let (room, _, _) = owner_creates_space_with_history_and_join_link(
+            &owner,
+            RoomScopedJoinPolicy::OPEN,
+            test_now_ms(),
+        );
+        owner
+            .app
+            .scoped_rooms()
+            .set_join_policy(
+                &owner.device,
+                room,
+                RoomScopedJoinPolicy::INVITE_ONLY,
+                test_now_ms(),
+            )
+            .unwrap();
+        let before = space_ops(&owner, room);
+        let runtime = spawn_runtime(&owner, &network);
+        // A Space the owner does not know answers exactly as its invite-only one.
+        let dialed = if unknown_room {
+            RoomId::from_bytes([0x5d; 32])
+        } else {
+            room
+        };
+        let (_link, mut send, mut recv) =
+            stranger_stream(&stranger, &owner, &network, dialed).await;
+        let expected = if join_link {
+            let request = RoomScopedFrameKind::JoinLinkRequest {
+                display_name: None,
+                ext: Default::default(),
+            };
+            write(&mut send, request).await.unwrap();
+            (RoomScopedCloseCode::UNAUTHORIZED, None)
+        } else {
+            write(&mut send, voice(dialed)).await.unwrap();
+            write(&mut send, heads(dialed, vec![])).await.unwrap();
+            (RoomScopedCloseCode::BUSY, Some(5_000))
+        };
+        match read(&mut recv).await {
+            RoomScopedFrameKind::Close {
+                code,
+                retry_after_ms,
+            } => assert_eq!(
+                (code, retry_after_ms),
+                expected,
+                "join link: {join_link}, unknown room: {unknown_room}"
+            ),
+            other => panic!("X sent an invite-only stranger {other:?}"),
+        }
+        send.shutdown().await.unwrap();
+        settle().await;
+        assert_eq!(space_ops(&owner, room), before);
+        assert!(
+            owner
+                .app
+                .scoped_rooms()
+                .pending_join_requests(room, test_now_ms())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !owner
+                .app
+                .store()
+                .peer_account_authority_stamp(owner.account_id(), stranger.account_id())
+                .unwrap()
+                .has_governance()
+        );
+        runtime.shutdown().await.unwrap();
+    }
 }
 
 /// A slot-holding peer that delivers one verified operation and then nothing more is cut off
@@ -809,7 +1237,7 @@ async fn a_slow_drip_peer_ends_at_the_deadline_with_a_cooldown() {
     ));
     let elapsed = start.elapsed();
     assert!(
-        elapsed >= Duration::from_secs(9) && elapsed <= Duration::from_secs(11),
+        elapsed >= DEADLINE - Duration::from_secs(1) && elapsed < DEADLINE + ADMISSION_GRACE,
         "{elapsed:?}"
     );
     send.shutdown().await.unwrap();
@@ -817,6 +1245,67 @@ async fn a_slow_drip_peer_ends_at_the_deadline_with_a_cooldown() {
     assert_eq!(space_ops(&member, room), before);
     assert!(cooling_down(&member, room, stranger.account_id()));
     runtime.shutdown().await.unwrap();
+}
+
+/// The admission backstop: what a catch-up hands in and cannot settle at once is rejected,
+/// never buffered, while a member's buffered operation waiting on it keeps waiting.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_admission_rejects_what_it_cannot_settle_and_keeps_others_waiting() {
+    let owner = TestAccount::create("17f-backstop-owner").await;
+    let member = TestAccount::create("17f-backstop-member").await;
+    let network = MemoryNetwork::new();
+    let (room, _) = joined_then_offline(&owner, &member, &network).await;
+    author_invites(&owner, room, 3, 0xa5);
+    let before = space_ops(&member, room);
+    let mut chain: Vec<_> =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .into_iter()
+            .filter(|op| !before.contains(&op.unsigned.operation_id))
+            .collect();
+    chain.sort_by_key(|op| op.unsigned.id_body.author_seq);
+    let [_parent, settled_later, waiting] = <[_; 3]>::try_from(chain).unwrap();
+    let rooms = member.app.scoped_rooms();
+    // Y: a member's buffered entry, waiting on A.
+    let report = rooms
+        .import_operations(room, vec![waiting.clone()], Vec::new())
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    let y = waiting.unsigned.operation_id;
+    assert_eq!(
+        member.app.scoped_room_runtime.pending_ids(room),
+        BTreeSet::from([y])
+    );
+    // A: handed by a catch-up while its own parent is missing.
+    let a = settled_later.unsigned.operation_id;
+    let report = rooms
+        .for_catch_up(None)
+        .admit_catch_up(room, owner.account_id(), vec![settled_later])
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    // The admission judged the whole buffer again: Y is still reported waiting, A is not.
+    let reported: Vec<_> = report
+        .pending
+        .iter()
+        .map(|pending| pending.operation_id)
+        .collect();
+    assert_eq!(reported, vec![y]);
+    assert!(report.rejected.iter().any(|rejection| {
+        rejection.operation_id == a
+            && rejection.reason
+                == crate::scoped_room::admission::ScopedAdmissionRejectReason::CatchUpUnsettled
+    }));
+    assert!(
+        !report
+            .rejected
+            .iter()
+            .any(|rejection| rejection.operation_id == y)
+    );
+    assert_eq!(
+        member.app.scoped_room_runtime.pending_ids(room),
+        BTreeSet::from([y])
+    );
+    assert_eq!(space_ops(&member, room), before);
 }
 
 #[tokio::test(start_paused = true)]
@@ -998,7 +1487,8 @@ async fn invalid_signatures_byte_bounds_and_missing_heads_leave_no_records() {
             "{mode}"
         );
         if mode == "no_first_heads" {
-            assert!(start.elapsed() <= FIRST_HEADS_DEADLINE + Duration::from_millis(100));
+            // The first-heads window ended it, not the catch-up's deadline.
+            assert!(start.elapsed() < DEADLINE);
         }
         send.shutdown().await.unwrap();
         settle().await;
@@ -1083,7 +1573,7 @@ async fn a_held_handshake_authority_does_not_change_normal_resolution() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
+async fn catch_up_failures_are_bounded_per_room_by_eviction_and_success_has_no_cooldown() {
     let book = CatchUps::default();
     let room = RoomId::from_bytes([1; 32]);
     let other = RoomId::from_bytes([2; 32]);
@@ -1111,15 +1601,23 @@ async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
         success.cool_down = false;
     }
     assert_eq!(book.0.lock().unwrap().rooms[&room].failed.len(), 5);
-    for n in 0..MAX_PAIRS_PER_ROOM - 5 {
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let filler = |n: usize| {
         let mut id = [9; 32];
         id[..8].copy_from_slice(&(n as u64).to_le_bytes());
-        drop(book.begin(room, AccountId::from_bytes(id)).unwrap());
+        AccountId::from_bytes(id)
+    };
+    for n in 0..MAX_PAIRS_PER_ROOM - 5 {
+        drop(book.begin(room, filler(n)).unwrap());
     }
-    assert!(matches!(
-        book.begin(room, AccountId::from_bytes([6; 32])),
-        Err("room_pair_cap")
-    ));
+    // A full book still admits a new peer: the oldest failure makes room.
+    let newcomer = book.begin(room, AccountId::from_bytes([6; 32])).unwrap();
+    assert!(
+        !book.0.lock().unwrap().rooms[&room]
+            .failed
+            .contains_key(&AccountId::from_bytes([1; 32]))
+    );
+    drop(newcomer);
     assert_eq!(
         book.0.lock().unwrap().rooms[&room].failed.len(),
         MAX_PAIRS_PER_ROOM
@@ -1129,12 +1627,9 @@ async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
     drop(other_success);
     assert!(!book.0.lock().unwrap().rooms.contains_key(&other));
     tokio::time::advance(COOLDOWN - Duration::from_millis(1)).await;
-    assert!(matches!(
-        book.begin(room, AccountId::from_bytes([1; 32])),
-        Err("pair_cooldown")
-    ));
+    assert!(matches!(book.begin(room, filler(0)), Err("pair_cooldown")));
     tokio::time::advance(Duration::from_millis(1)).await;
-    let mut success = book.begin(room, AccountId::from_bytes([1; 32])).unwrap();
+    let mut success = book.begin(room, filler(0)).unwrap();
     success.cool_down = false;
     drop(success);
     assert!(book.0.lock().unwrap().rooms.is_empty());

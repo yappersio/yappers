@@ -1968,18 +1968,23 @@ impl ScopedRoomUseCases {
             .map(|operation| operation.unsigned.operation_id)
             .filter(|operation_id| catch_up_own.contains(operation_id))
             .collect();
+        // Not dropped: what the buffer held that waits on one of them keeps waiting.
         if !unsettled.is_empty() {
             report
                 .pending
                 .retain(|pending| !catch_up_own.contains(&pending.operation_id));
-            for operation_id in unsettled {
-                dropped.insert(operation_id);
-                report.rejected.push(ScopedAdmissionRejection {
-                    operation_id,
-                    reason: ScopedAdmissionRejectReason::CatchUpUnsettled,
-                });
-            }
-            drop_dependents(&mut report, &mut pending_operations, &mut dropped);
+            pending_operations
+                .retain(|operation| !catch_up_own.contains(&operation.unsigned.operation_id));
+            report
+                .rejected
+                .extend(
+                    unsettled
+                        .into_iter()
+                        .map(|operation_id| ScopedAdmissionRejection {
+                            operation_id,
+                            reason: ScopedAdmissionRejectReason::CatchUpUnsettled,
+                        }),
+                );
         }
         // SR-A1: what the pending buffer's bound drops, with what rests on it,
         // is repaired once this call commits (`super::repair`), so an overflow

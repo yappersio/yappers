@@ -578,8 +578,12 @@ async fn a_device_key_from_a_foreign_endpoint_is_refused() {
     );
 }
 
+/// Review G3-04: an account that never joined a known invite-only Space
+/// completes the handshake classified for the governance catch-up alone, and
+/// so does one dialing for a Space this device does not know: the handshake
+/// shows a stranger nothing of which Spaces this device is in.
 #[tokio::test(start_paused = true)]
-async fn non_member_is_closed_unauthorized() {
+async fn non_member_and_unknown_room_both_reach_only_the_catch_up() {
     let owner = TestAccount::create("s11a-owner-3");
     let outsider = TestAccount::create("s11a-outsider-3");
 
@@ -588,41 +592,29 @@ async fn non_member_is_closed_unauthorized() {
         .scoped_rooms()
         .create_space(owner.device(), "S11a Space", 1_000)
         .expect("create space");
-    let room_id = space.room_id;
 
-    let network = MemoryNetwork::new();
-    let (dialer_link, acceptor_link) =
-        dial_between(&network, outsider.endpoint_id(), owner.endpoint_id()).await;
-
-    let (initiate_result, accept_result) = tokio::join!(
-        scoped_session_initiate(
-            &outsider.app,
-            Arc::clone(&dialer_link),
-            room_id,
-            outsider.device(),
-            2_000
-        ),
-        scoped_session_accept(&owner.app, acceptor_link, owner.device(), 2_000),
-    );
-
-    assert!(matches!(
-        accept_result,
-        Err(ScopedSessionError::Unauthorized)
-    ));
-    let closed = tokio::time::timeout(TEST_TIMEOUT, dialer_link.closed())
-        .await
-        .expect("a refused hello closes the transport");
-    assert_eq!(
-        closed.code,
-        u32::from(RoomScopedCloseCode::UNAUTHORIZED.code())
-    );
-    assert!(matches!(
-        initiate_result,
-        Err(ScopedSessionError::ClosedByPeer {
-            code: 2,
-            retry_after_ms: None,
-        })
-    ));
+    for room_id in [space.room_id, RoomId::from_bytes([0x5c; 32])] {
+        let network = MemoryNetwork::new();
+        let (dialer_link, acceptor_link) =
+            dial_between(&network, outsider.endpoint_id(), owner.endpoint_id()).await;
+        let (initiate_result, accept_result) = tokio::join!(
+            scoped_session_initiate(
+                &outsider.app,
+                Arc::clone(&dialer_link),
+                room_id,
+                outsider.device(),
+                2_000
+            ),
+            scoped_session_accept(&owner.app, acceptor_link, owner.device(), 2_000),
+        );
+        initiate_result.expect("the outsider's handshake completes");
+        assert_eq!(
+            accept_result
+                .expect("the outsider is classified")
+                .visibility,
+            ScopedSessionVisibility::CatchUp
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

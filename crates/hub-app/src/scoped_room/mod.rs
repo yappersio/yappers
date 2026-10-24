@@ -1310,7 +1310,7 @@ pub enum ScopedRoomError {
 pub struct ScopedRoomUseCases {
     app: Arc<HubApp>,
     // Set only on the private, short-lived value used by one catch-up admission.
-    admission_peer_authority: Option<Arc<AcceptedRoomAccountAuthority>>,
+    admission_peer_authorities: Vec<Arc<AcceptedRoomAccountAuthority>>,
     // Set with it: that admission refuses what it was handed and cannot settle at once.
     catch_up: bool,
 }
@@ -1319,7 +1319,7 @@ impl ScopedRoomUseCases {
     pub(crate) fn new(app: Arc<HubApp>) -> Self {
         Self {
             app,
-            admission_peer_authority: None,
+            admission_peer_authorities: Vec::new(),
             catch_up: false,
         }
     }
@@ -4227,9 +4227,9 @@ impl ScopedRoomUseCases {
             .scoped_room_runtime
             .registered(room_id, account_id)
             .or_else(|| {
-                self.admission_peer_authority
-                    .as_ref()
-                    .filter(|authority| {
+                self.admission_peer_authorities
+                    .iter()
+                    .find(|authority| {
                         (authority.room_id(), authority.account_id()) == (room_id, account_id)
                     })
                     .map(Arc::clone)
@@ -4446,16 +4446,24 @@ impl ScopedRoomUseCases {
             .hold_unadmitted(Arc::new(authority));
     }
 
+    /// [`Self::hold_unadmitted_peer_authority`] for a `CatchUp` peer, in a book of its own.
+    pub(super) fn hold_catch_up_peer_authority(&self, authority: AcceptedRoomAccountAuthority) {
+        self.app
+            .scoped_room_runtime
+            .hold_catch_up_unadmitted(Arc::new(authority));
+    }
+
     /// The one resolver and admission of one governance catch-up: verified, memory-only
-    /// handshake `authority` resolves its own account, and the admission keeps nothing it was
-    /// handed pending. Ordinary use-case values and authority relay never consult the held book.
+    /// `authorities` -- the handshake's held one, and those the catch-up fetched of its peer --
+    /// resolve their own accounts where nothing else does, and the admission keeps nothing it
+    /// was handed pending. Ordinary use-case values and authority relay never consult them.
     pub(super) fn for_catch_up(
         &self,
-        authority: Option<Arc<AcceptedRoomAccountAuthority>>,
+        authorities: impl IntoIterator<Item = Arc<AcceptedRoomAccountAuthority>>,
     ) -> Self {
         Self {
             app: Arc::clone(&self.app),
-            admission_peer_authority: authority,
+            admission_peer_authorities: authorities.into_iter().collect(),
             catch_up: true,
         }
     }
