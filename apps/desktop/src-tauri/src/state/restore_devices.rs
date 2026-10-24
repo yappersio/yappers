@@ -38,6 +38,8 @@ pub enum RestoreBackupSearchResponse {
         version: String,
         contacts: usize,
         spaces: usize,
+        /// Signed records and lanes that stay out until a friend or device syncs them.
+        records_left: usize,
         /// The installed copy's ciphertext hash, for `finish_account_backup_import`.
         ciphertext_hash: Option<String>,
         /// The webview's documents and the settings that did not apply, once.
@@ -123,6 +125,7 @@ impl DesktopState {
                 version,
                 contacts,
                 spaces,
+                records_left,
             }) => {
                 let (ciphertext_hash, preferences, settings_skipped) =
                     self.deliver_restore_preferences().await;
@@ -130,6 +133,7 @@ impl DesktopState {
                     version: version.to_string(),
                     contacts,
                     spaces,
+                    records_left,
                     ciphertext_hash: ciphertext_hash.map(|hash| encode_id(&hash)),
                     preferences,
                     settings_skipped,

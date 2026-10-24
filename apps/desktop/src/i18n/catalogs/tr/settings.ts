@@ -27,6 +27,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupImported: (contacts: number, spaces: number, blocks: number) => `Yedek içe aktarıldı: ${contacts} arkadaş, ${spaces} Space, ${blocks} engel.`,
   accountBackupImportLeft: "Bazı öğeler arkadaşların ya da cihazların eşitlendikçe görünür.",
   accountBackupImportOlder: "Bu kopya en yeni yedeğinden eski; ayarların korundu.",
+  accountBackupSettingsSkipped: "Bazı ayarlar uygulanamadı. Ayarlar'dan yeniden ayarla.",
   accountBackupImportRestart: "Yeniden başlat",
   accountBackupImportFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Bir yedeğin içe aktarılması bekleniyor.",

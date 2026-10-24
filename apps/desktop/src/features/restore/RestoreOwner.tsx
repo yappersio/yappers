@@ -36,6 +36,14 @@ import { completeRestoreBackupInstall } from "../settings/accountStateExport";
 
 import { coalescedReads, preselectedDevices, restorePollMs, restoreStepHolds, type RestorePhase } from "./restoreModel";
 
+/** The installed copy's omissions, kept across the reload that applies its settings. */
+const OMISSIONS_KEY = "hub.restore.omissions.v1";
+
+interface RestoreOmissions {
+  skipped: boolean;
+  left: boolean;
+}
+
 export function RestoreOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const [phase, setPhase] = useState<RestorePhase>("idle");
@@ -67,6 +75,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
         completed.current = true;
         try {
           reload.current = await completeRestoreBackupInstall(accountId, next);
+          announceRestoreOmissions(next, reload.current);
         } catch {
           // The import resumes at the next start (`resume_account_backup_import`).
         }
@@ -91,6 +100,46 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     const timer = window.setInterval(() => void readStatus(), pollMs);
     return () => window.clearInterval(timer);
   }, [pollMs, readStatus]);
+
+  // What the installed copy could not bring back yet: settings that did not apply, and signed
+  // records that wait for a friend or device to sync them. Before a reload, it waits in
+  // sessionStorage and shows once after it.
+  function showRestoreOmissions(omissions: RestoreOmissions) {
+    if (omissions.skipped) {
+      toast.show({ tone: "warning", title: messages.settings.accountBackupSettingsSkipped, dedupeKey: "restore-settings-skipped" });
+    }
+    if (omissions.left) {
+      toast.show({ tone: "info", title: messages.settings.accountBackupImportLeft, dedupeKey: "restore-records-left" });
+    }
+  }
+  function announceRestoreOmissions(installed: Extract<RestoreBackupSearch, { kind: "installed" }>, reloads: boolean) {
+    const omissions = { skipped: installed.settingsSkipped.length > 0, left: installed.recordsLeft > 0 };
+    if (!omissions.skipped && !omissions.left) return;
+    if (!reloads) { showRestoreOmissions(omissions); return; }
+    try {
+      window.sessionStorage.setItem(OMISSIONS_KEY, JSON.stringify(omissions));
+    } catch {
+      showRestoreOmissions(omissions);
+    }
+  }
+  const showOmissions = useRef(showRestoreOmissions);
+  showOmissions.current = showRestoreOmissions;
+  useEffect(() => {
+    let saved: string | null = null;
+    try {
+      saved = window.sessionStorage.getItem(OMISSIONS_KEY);
+      window.sessionStorage.removeItem(OMISSIONS_KEY);
+    } catch {
+      return;
+    }
+    if (saved === null) return;
+    try {
+      const omissions = JSON.parse(saved) as Partial<RestoreOmissions>;
+      showOmissions.current({ skipped: omissions.skipped === true, left: omissions.left === true });
+    } catch {
+      // An unreadable note shows nothing.
+    }
+  }, []);
 
   async function toDevices() {
     setPhase("devices");
@@ -120,7 +169,9 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
         setStatus(next);
         if (next.kind === "installed" && !completed.current) {
           completed.current = true;
-          if (await completeRestoreBackupInstall(accountId, next)) window.location.reload();
+          const reloadNow = await completeRestoreBackupInstall(accountId, next);
+          announceRestoreOmissions(next, reloadNow);
+          if (reloadNow) window.location.reload();
         }
       } catch (error) {
         toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-confirm" });

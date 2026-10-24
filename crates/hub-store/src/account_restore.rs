@@ -254,6 +254,75 @@ fn append_restore_activation(
     Ok(())
 }
 
+/// The earlier manifests of the account whose verified history is `complete`, derived from
+/// that history and trusted under its current manifest, already in `catalog`. Records the
+/// account signed under an earlier device roster (a profile, a backup's account records)
+/// verify against these on a device that never held them. A manifest that does not validate
+/// is left out; it never blocks the restore. Mirrors `install_peer_history` in hub-app's
+/// `device_catalog.rs`.
+fn derived_manifest_history(
+    catalog: &mut hub_viewbase::ManifestCatalog,
+    complete: &hub_viewbase::CompleteGovernance,
+    operations: &[hub_core::governance::GovernanceEnvelope],
+    current: hub_core::ids::ManifestId,
+) -> Vec<hub_viewbase::ValidatedManifest> {
+    let Ok(anchor) = catalog.trusted_manifest_anchor(current) else {
+        return Vec::new();
+    };
+    hub_viewbase::historical_manifests(complete, operations)
+        .iter()
+        .filter_map(|manifest| {
+            catalog
+                .validate_and_insert_from_trusted_anchor_token(manifest, &anchor)
+                .ok()?;
+            catalog.validated_manifest(manifest.manifest_id)
+        })
+        .collect()
+}
+
+/// [`derived_manifest_history`] of the account whose history is `operations` (any order,
+/// repeats allowed) then `child`; nothing when that history is not complete.
+fn derived_manifest_history_of(
+    account: hub_core::ids::AccountId,
+    operations: impl IntoIterator<Item = hub_core::governance::GovernanceEnvelope>,
+    child: &hub_core::governance::GovernanceEnvelope,
+) -> Vec<hub_viewbase::ValidatedManifest> {
+    let union: std::collections::BTreeMap<_, _> = operations
+        .into_iter()
+        .map(|op| (op.unsigned.governance_op_id, op))
+        .collect();
+    let mut operations: Vec<_> = union.into_values().collect();
+    operations.push(child.clone());
+    let Ok(complete) = hub_viewbase::validate_complete_governance(account, &operations) else {
+        return Vec::new();
+    };
+    let Ok(authority) = complete.authority_snapshot() else {
+        return Vec::new();
+    };
+    let manifest = authority.manifest().clone();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    if catalog.validate_and_insert(&manifest, &operations).is_err() {
+        return Vec::new();
+    }
+    derived_manifest_history(&mut catalog, &complete, &operations, manifest.manifest_id)
+}
+
+/// Trusts each derived earlier manifest in `write`. One the store refuses (a quota, a
+/// collision) is left out: preparing reads only, so the restore goes on without it.
+fn install_derived_manifests_in_write(
+    write: &redb::WriteTransaction,
+    earlier: &[hub_viewbase::ValidatedManifest],
+) -> StoreResult<()> {
+    for validated in earlier {
+        let Ok(prepared) = crate::manifest::prepare_trusted_in_write(write, validated) else {
+            continue;
+        };
+        crate::manifest::apply_prepared_trusted_in_write(write, &prepared)
+            .map_err(|_| StoreError::IdentityInitCorrupt("restored earlier manifest commit"))?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Establishes local usability without claiming a successful remote exchange.
     /// The durable journal remains Activating/Incomplete, never Ready.
@@ -588,9 +657,39 @@ impl Store {
                 "root reconciliation credential mismatch",
             ));
         }
+        // The earlier manifests are derived from a read snapshot, outside the write lock; they
+        // are kept only if the write sees the same local history.
+        let read_local = {
+            let read = self.database().begin_read()?;
+            crate::governance::snapshot_in_read(&read, account).ok()
+        };
+        let read_ids: Option<Vec<_>> = read_local.as_ref().map(|local| {
+            local
+                .operations
+                .iter()
+                .map(|op| op.unsigned.governance_op_id)
+                .collect()
+        });
+        let derived = read_local.map_or_else(Vec::new, |local| {
+            derived_manifest_history_of(
+                account,
+                local
+                    .operations
+                    .into_iter()
+                    .chain(history.governance.iter().cloned()),
+                authorization,
+            )
+        });
         let write = crate::durable_write(&self.database())?;
         let local = crate::governance::snapshot_in_write(&write, account)
             .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation local history"))?;
+        let unchanged = read_ids.is_some_and(|ids| {
+            ids.iter().copied().eq(local
+                .operations
+                .iter()
+                .map(|op| op.unsigned.governance_op_id))
+        });
+        let earlier = if unchanged { derived } else { Vec::new() };
         let mut union = std::collections::BTreeMap::new();
         for op in local.operations.iter().chain(history.governance.iter()) {
             if let Some(old) = union.insert(op.unsigned.governance_op_id, op.clone()) {
@@ -684,6 +783,7 @@ impl Store {
                 StoreError::IdentityInitCorrupt("root reconciliation manifest commit")
             })?;
         }
+        install_derived_manifests_in_write(&write, &earlier)?;
         crate::hub_card::local_route::seed_recovery_route_floor_in_write(
             &write,
             &history.manifest,
@@ -886,6 +986,8 @@ impl Store {
         let trusted = catalog
             .validated_manifest(manifest.manifest_id)
             .ok_or(StoreError::IdentityInitCorrupt("restored trusted manifest"))?;
+        let earlier =
+            derived_manifest_history(&mut catalog, &complete, &operations, manifest.manifest_id);
         let write = crate::durable_write(&self.database())?;
         crate::governance::merge_closure_in_write(
             &write,
@@ -899,6 +1001,7 @@ impl Store {
             crate::manifest::apply_prepared_trusted_in_write(&write, &prepared)
                 .map_err(|_| StoreError::IdentityInitCorrupt("restored manifest commit"))?;
         }
+        install_derived_manifests_in_write(&write, &earlier)?;
         crate::hub_card::local_route::seed_restored_route_in_write(
             &write,
             &history.manifest,

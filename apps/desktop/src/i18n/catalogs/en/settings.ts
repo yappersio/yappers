@@ -26,6 +26,7 @@ export const settingsMessages = {
   accountBackupImported: (contacts: number, spaces: number, blocks: number) => `Backup imported: ${contacts} friends, ${spaces} Spaces, ${blocks} blocks.`,
   accountBackupImportLeft: "Some items appear once your friends or devices sync.",
   accountBackupImportOlder: "This copy is older than your newest backup, so your settings were kept.",
+  accountBackupSettingsSkipped: "Some settings did not apply. Set them again in Settings.",
   accountBackupImportRestart: "Restart to apply",
   accountBackupImportFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "A backup import is waiting to finish.",

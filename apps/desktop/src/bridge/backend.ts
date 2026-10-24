@@ -628,6 +628,7 @@ export type RestoreBackupSearch =
       version: string;
       contacts: number;
       spaces: number;
+      recordsLeft: number;
       ciphertextHash: string | null;
       preferences: unknown;
       settingsSkipped: string[];
