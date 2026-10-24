@@ -819,7 +819,11 @@ export function ScopedVoiceStageView({
               <span data-scope="voice-stage" data-part="meta-count"
                 className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-count"
               >
-                {loaded ? text.stageMeta(view.counts.connected) : text.stageMetaLoading}
+                {!loaded
+                  ? text.stageMetaLoading
+                  : view.joined
+                    ? text.stageMeta(view.counts.connected)
+                    : text.stageMetaHere(view.counts.connected)}
               </span>
               {view.spaceName !== null && (
                 <span data-scope="voice-stage" data-part="meta-sep" aria-hidden="true"
