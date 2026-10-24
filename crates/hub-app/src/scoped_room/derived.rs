@@ -1238,7 +1238,20 @@ impl ScopedRoomUseCases {
     ) -> Result<DecryptChunk, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.decrypt_chunk_locked(device, room_id)
+        self.decrypt_chunk_locked(device, room_id, false)
+    }
+
+    /// Test-only: the background worker's transaction
+    /// ([`Self::try_run_decrypt_chunk`]), waiting for the room lock.
+    #[cfg(test)]
+    pub(super) fn run_background_decrypt_chunk(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+    ) -> Result<DecryptChunk, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.decrypt_chunk_locked(device, room_id, true)
     }
 
     /// [`Self::run_decrypt_chunk`] for the room's background worker, which
@@ -1255,15 +1268,17 @@ impl ScopedRoomUseCases {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(None),
         };
-        self.decrypt_chunk_locked(device, room_id).map(Some)
+        self.decrypt_chunk_locked(device, room_id, true).map(Some)
     }
 
     /// One worker transaction over `room_id`; the caller holds the room
-    /// lock.
+    /// lock. The background worker's (`backfill`) also takes a step of the
+    /// index's backfill (R6-I-01); a read's never does.
     fn decrypt_chunk_locked(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
+        backfill: bool,
     ) -> Result<DecryptChunk, ScopedRoomError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::DecryptChunk);
@@ -1308,8 +1323,24 @@ impl ScopedRoomUseCases {
         // the queue rows it removed, which the next chunk derives again.
         let delta = worker.batch.into_delta()?;
         self.app.store().commit_room_scoped_index_deferred(&delta)?;
+        // R6-I-01: a step of the index's backfill, behind everything above:
+        // only an old message's chips or review entry show what it writes,
+        // so no read waits on it. A failing step counts itself and stops the
+        // backfill after a few (`index::backfill_index_chunk`); what fails
+        // around it leaves the worker's own work alone and waits for a wake.
+        let backfilled = !backfill
+            || match index::backfill_index_chunk(&self.app, room_id) {
+                Ok(step) => {
+                    channels.extend(step.channel);
+                    step.done
+                }
+                Err(error) => {
+                    tracing::debug!(room = ?room_id, ?error, "decrypt worker: an index backfill step failed");
+                    true
+                }
+            };
         Ok(DecryptChunk {
-            emptied,
+            emptied: emptied && backfilled,
             channels,
             permissions_settled,
         })

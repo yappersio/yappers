@@ -6177,6 +6177,7 @@ async fn serve_want_ops(
 
     let mut answer: Vec<SignedRoomScopedOperation> = Vec::new();
     let mut unfinished: Vec<RoomScopeIdBody> = Vec::new();
+    let mut walked: Vec<RoomScopeId> = Vec::new();
     for (scope_id, scope) in &governance {
         let Some(scope_seeds) = seeds.remove(scope_id) else {
             continue;
@@ -6188,6 +6189,7 @@ async fn serve_want_ops(
         if more {
             unfinished.push(*scope);
         }
+        walked.push(*scope_id);
         answer.extend(page);
     }
     let room = SCOPED_SYNC_WANT_ANSWER_OPERATIONS.saturating_sub(answer.len());
@@ -6280,6 +6282,9 @@ async fn serve_want_ops(
         }
         note_answer_sent(peer, &sent)?;
     }
+    // R6-I-04: the writer took the whole answer, so a walk it sent the last
+    // of goes, with all it reached; one it refused stayed for the next.
+    peer.retire_want_walks(&walked);
     #[cfg(feature = "scale-lab")]
     lab_record(&lab_sent, lab_not_held);
     // More of these scopes remains: their heads have the peer ask again.
@@ -6805,6 +6810,38 @@ pub(super) async fn serve_want_rounds_for_test(
     Ok(())
 }
 
+/// Test-only (R6-I-04): one session's `WantOps` answers, each over the
+/// queue it is handed, with how many scopes' walks the session holds after.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct WantSessionForTest(PeerKnowledge);
+
+#[cfg(test)]
+impl WantSessionForTest {
+    pub(super) async fn serve(
+        &mut self,
+        app: &Arc<HubApp>,
+        room_id: RoomId,
+        peer_account_id: AccountId,
+        queue: &WriterQueue,
+        operation_ids: &[RoomOperationId],
+    ) -> Result<(), ScopedSyncError> {
+        serve_want_ops(
+            app,
+            room_id,
+            peer_account_id,
+            queue,
+            &mut self.0,
+            operation_ids,
+        )
+        .await
+    }
+
+    pub(super) fn walks(&self) -> usize {
+        self.0.want_walks.len()
+    }
+}
+
 /// Test-only (ADR 0055 plan slice S46g): serves `pulls`, frames of one
 /// session's peer, in order ([`serve_topic_pull`]), as a session that served
 /// nothing before them.
@@ -7105,6 +7142,13 @@ impl WantWalk {
     /// Whether nothing is left to walk, and everything settled was paged.
     fn is_finished(&self) -> bool {
         self.path.is_empty() && self.seeds.is_empty() && self.ready.is_empty()
+    }
+
+    /// R6-I-04: whether nothing is left to walk and `known` holds all it
+    /// settled -- its last page went -- so the walk, with every operation it
+    /// reached, is done.
+    fn spent(&self, known: impl Fn(&RoomOperationId) -> bool) -> bool {
+        self.path.is_empty() && self.seeds.is_empty() && self.ready.iter().all(known)
     }
 }
 
@@ -7945,6 +7989,21 @@ impl PeerKnowledge {
     /// in a `WantOps` answer already.
     fn knows(&self, operation: &RoomOperationId) -> bool {
         self.held.contains(operation) || self.sent.contains(operation)
+    }
+
+    /// R6-I-04: drops the walk of each of `scopes` that is
+    /// [`WantWalk::spent`], once the writer took an answer whole: a page it
+    /// refused is never known, so its walk stays to send it again.
+    fn retire_want_walks(&mut self, scopes: &[RoomScopeId]) {
+        for scope in scopes {
+            if self
+                .want_walks
+                .get(scope)
+                .is_some_and(|walk| walk.spent(|operation| self.knows(operation)))
+            {
+                self.want_walks.remove(scope);
+            }
+        }
     }
 
     /// ADR 0055 plan slice S37d: notes `heads`, page `page` of the peer's

@@ -2702,15 +2702,22 @@ fn writes_after_everyone_changes_in_an_existing_channel_commit() {
         .expect("the member writes after the change");
 }
 
-/// Content a member admits while an Everyone change's permission work stands
-/// waits in the pending buffer on nothing an operation could wake. Once a write
-/// clears the room's last marker, the buffer is judged again at once -- well
-/// within the periodic sweep's interval on the paused clock -- and the content
-/// is stored.
-#[tokio::test(start_paused = true)]
-async fn content_buffered_during_permission_work_is_judged_once_it_settles() {
-    let owner = TestAccount::create("everyone-buffer-owner");
-    let member = TestAccount::create("everyone-buffer-member");
+/// Content `member` admits while an Everyone change's permission work stands:
+/// the owner's write after the change waits in the member's pending buffer on
+/// nothing an operation could wake. Returns both accounts, the room, its
+/// channel, the owner's lane there and that write.
+fn buffered_during_permission_work(
+    name: &str,
+) -> (
+    TestAccount,
+    TestAccount,
+    RoomId,
+    RoomChannelId,
+    RoomScopeIdBody,
+    RoomOperationId,
+) {
+    let owner = TestAccount::create(&format!("{name}-owner"));
+    let member = TestAccount::create(&format!("{name}-member"));
     let room_id = space_with_member(&owner, &member, 1_000);
     let rooms = owner.app.scoped_rooms();
     let channel_id = rooms
@@ -2753,21 +2760,72 @@ async fn content_buffered_during_permission_work_is_judged_once_it_settles() {
         "{report:?}"
     );
     assert!(!holds(&member, owner_lane, sent.operation_id));
+    (
+        owner,
+        member,
+        room_id,
+        channel_id,
+        owner_lane,
+        sent.operation_id,
+    )
+}
 
-    member
-        .app
-        .scoped_rooms()
-        .settle_permissions(room_id, Some(channel_id))
-        .expect("reconcile the member's permission work");
+/// Waits until `member` holds `operation_id` of `lane`, failing should that
+/// take the periodic sweep's interval on the paused clock.
+async fn held_within_a_sweep(
+    member: &TestAccount,
+    lane: RoomScopeIdBody,
+    operation_id: RoomOperationId,
+) {
     let interval = super::registry::PENDING_SWEEP_INTERVAL;
     let started = tokio::time::Instant::now();
-    while !holds(&member, owner_lane, sent.operation_id) {
+    while !holds(member, lane, operation_id) {
         assert!(
             started.elapsed() < interval,
             "the buffer waited for the periodic sweep"
         );
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
+}
+
+/// Content a member admits while an Everyone change's permission work stands
+/// waits in the pending buffer on nothing an operation could wake. Once a write
+/// clears the room's last marker, the buffer is judged again at once -- well
+/// within the periodic sweep's interval on the paused clock -- and the content
+/// is stored.
+#[tokio::test(start_paused = true)]
+async fn content_buffered_during_permission_work_is_judged_once_it_settles() {
+    let (_owner, member, room_id, channel_id, owner_lane, sent) =
+        buffered_during_permission_work("everyone-buffer");
+    member
+        .app
+        .scoped_rooms()
+        .settle_permissions(room_id, Some(channel_id))
+        .expect("reconcile the member's permission work");
+    held_within_a_sweep(&member, owner_lane, sent).await;
+}
+
+/// R6-I-02: as [`content_buffered_during_permission_work_is_judged_once_it_settles`]
+/// when a read -- the channel list -- clears the room's last marker, neither a
+/// write nor the worker: the buffer is judged again at once all the same.
+#[tokio::test(start_paused = true)]
+async fn content_buffered_during_permission_work_is_judged_once_a_read_settles_it() {
+    let (_owner, member, room_id, channel_id, owner_lane, sent) =
+        buffered_during_permission_work("everyone-read");
+    let store = member.app.store();
+    let dirty = || {
+        super::index::permission_target_dirty(store, room_id, None).unwrap()
+            || super::index::permission_target_dirty(store, room_id, Some(channel_id)).unwrap()
+    };
+    assert!(dirty(), "the change's permission work stands");
+    for _ in 0..64 {
+        if !dirty() {
+            break;
+        }
+        let _ = member.app.scoped_rooms().channels(room_id);
+    }
+    assert!(!dirty(), "reads reconciled the permission work");
+    held_within_a_sweep(&member, owner_lane, sent).await;
 }
 
 /// The cost of the permission work an Everyone change leaves, by hand:
