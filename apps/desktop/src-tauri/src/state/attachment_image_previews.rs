@@ -29,6 +29,8 @@ fn bounded_image(bytes: Vec<u8>) -> Option<Vec<u8>> {
     hub_app::clean_image(&bytes, CLEAN_IMAGE_INLINE_EDGE)
         .ok()
         .map(|clean| clean.bytes)
+        // The bridge accepts at most the sanitized-output budget.
+        .filter(|clean| clean.len() <= hub_app::CLEAN_GIF_OUTPUT_MAX_BYTES)
 }
 
 /// A GIF gives back its thumbnail slot and waits for the GIF worker instead

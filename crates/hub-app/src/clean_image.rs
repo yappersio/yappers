@@ -56,8 +56,13 @@ const GIF_MAX_COMPOSED_PIXELS: u64 = 1024 * 1024 * 200;
 /// 1.5 s on the dev PC, 5-6 s on a phone, and the output to about one byte a
 /// pixel, under the byte cap.
 const GIF_MAX_OUTPUT_PIXELS: u64 = 16 * 1024 * 1024;
-/// The fresh GIF always fits one clean-image cache entry.
-const GIF_MAX_OUTPUT_BYTES: usize = 24 * 1024 * 1024;
+/// The sanitized-output budget: a fresh GIF always fits one clean-image
+/// cache entry, and the webview bridges accept exactly this much
+/// (`attachmentImagePreviewsBridge.ts`). It is not the source budget: a
+/// delta-coded source of at most 8 MiB re-encodes as whole frames, and
+/// ordinary animations measure 7-12 MiB out (640 x 480 x 200: 10.7 MiB).
+/// Past it, the GIF is a still.
+pub const CLEAN_GIF_OUTPUT_MAX_BYTES: usize = 24 * 1024 * 1024;
 /// NeuQuant's sampling step for a frame of more than 256 colours (1 best, 30 fastest).
 const GIF_ENCODE_SPEED: i32 = 20;
 const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -402,7 +407,7 @@ thread_local! {
 
 /// Streams `scan.frames` composed frames into a fresh GIF of `size`: one
 /// composed canvas and one scaled frame at a time. `None` when the output
-/// passes [`GIF_MAX_OUTPUT_BYTES`].
+/// passes [`CLEAN_GIF_OUTPUT_MAX_BYTES`].
 fn encode_gif_animation(
     bytes: &[u8],
     scan: &GifScan,
@@ -442,7 +447,7 @@ fn encode_gif_animation(
             .write_frame(&out)
             .map_err(|_| CleanImageError::Malformed)?;
         written += 1;
-        if encoder.get_ref().len() > GIF_MAX_OUTPUT_BYTES {
+        if encoder.get_ref().len() > CLEAN_GIF_OUTPUT_MAX_BYTES {
             return Ok(None);
         }
     }
@@ -452,7 +457,7 @@ fn encode_gif_animation(
     let bytes = encoder
         .into_inner()
         .map_err(|_| CleanImageError::Malformed)?;
-    if bytes.len() > GIF_MAX_OUTPUT_BYTES {
+    if bytes.len() > CLEAN_GIF_OUTPUT_MAX_BYTES {
         return Ok(None);
     }
     Ok(Some(CleanImage {
@@ -915,7 +920,7 @@ mod tests {
         assert!(clean.width < 400);
         assert!(u64::from(clean.width) * u64::from(clean.height) * 220 <= GIF_MAX_OUTPUT_PIXELS);
         assert_eq!(gif_frames(&clean.bytes).0.len(), 220);
-        assert!(clean.bytes.len() <= GIF_MAX_OUTPUT_BYTES);
+        assert!(clean.bytes.len() <= CLEAN_GIF_OUTPUT_MAX_BYTES);
     }
 
     #[test]
