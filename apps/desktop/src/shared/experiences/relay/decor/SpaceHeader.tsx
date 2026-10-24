@@ -142,7 +142,9 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
           {(status === "refreshing" || status === "error") && (
             <>
               <RefreshCw size={11} aria-hidden="true" />
-              {status === "refreshing" ? text.refreshing : text.refreshFailed}
+              <span data-scope="space-header" data-part="sync-label" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync-label">
+                {status === "refreshing" ? text.refreshing : text.refreshFailed}
+              </span>
             </>
           )}
           {status === "error" && onRetry !== undefined && (

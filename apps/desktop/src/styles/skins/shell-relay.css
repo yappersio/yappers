@@ -1295,10 +1295,28 @@
   align-items: center;
   gap: 6px;
   margin: 0;
+  white-space: nowrap;
 }
 
 .hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
+  min-width: 0;
   color: var(--hub-text-secondary);
+}
+
+/* Retry reads as the row's text action, so "Yenilenemedi · Tekrar dene" and E2EE share one line. */
+.hub-exp-relay .hub-scope-space-header.hub-part-sync-state > .hub-scope-button.hub-part-root {
+  padding-inline: 0;
+}
+
+/* A phone's row has no room for the words, Retry and E2EE together: the warning glyph and Retry
+   say it, and the words stay for assistive technology. */
+:root[data-mobile-runtime].hub-exp-relay .hub-scope-space-header.hub-part-sync-state:has(> .hub-scope-button.hub-part-root)
+  > .hub-scope-space-header.hub-part-sync-label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .hub-exp-relay .hub-scope-space-header.hub-part-sync-state svg {

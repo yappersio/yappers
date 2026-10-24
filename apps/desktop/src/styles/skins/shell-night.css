@@ -922,6 +922,38 @@
   flex: none;
   align-items: center;
   gap: var(--hub-space-1);
+  margin-inline-start: auto;
+}
+
+/* The Space nav's own buttons (Invite, Relays: spaces.css) stand between Retry and the Space
+   menu, so the menu keeps their room and Retry or the spinner never sits behind them. */
+.hub-exp-night .hub-scope-space-nav.hub-part-header:has(> .hub-scope-space-nav.hub-part-actions > :nth-child(1))
+  .hub-scope-space-header.hub-part-acts > .hub-scope-icon-button.hub-part-root:last-child:not(:first-child) {
+  margin-inline-start: calc(28px + 2 * var(--hub-space-1));
+}
+
+.hub-exp-night .hub-scope-space-nav.hub-part-header:has(> .hub-scope-space-nav.hub-part-actions > :nth-child(2))
+  .hub-scope-space-header.hub-part-acts > .hub-scope-icon-button.hub-part-root:last-child:not(:first-child) {
+  margin-inline-start: calc(2 * 28px + 3 * var(--hub-space-1));
+}
+
+/* A narrow phone's row holds Retry, the nav's plates and the menu, and no shield beside them;
+   a channel's details still state the end-to-end encryption. */
+@media (width < 360px) {
+  :root[data-mobile-runtime].hub-exp-night .hub-scope-space-header.hub-part-e2ee[data-compact] {
+    display: none;
+  }
+}
+
+/* A phone's plates are 48 px (MobileSurfaces.css), the nav's set a little further in. */
+:root[data-mobile-runtime].hub-exp-night .hub-scope-space-nav.hub-part-header:has(> .hub-scope-space-nav.hub-part-actions > :nth-child(1))
+  .hub-scope-space-header.hub-part-acts > .hub-scope-icon-button.hub-part-root:last-child:not(:first-child) {
+  margin-inline-start: calc(48px + 3 * var(--hub-space-1));
+}
+
+:root[data-mobile-runtime].hub-exp-night .hub-scope-space-nav.hub-part-header:has(> .hub-scope-space-nav.hub-part-actions > :nth-child(2))
+  .hub-scope-space-header.hub-part-acts > .hub-scope-icon-button.hub-part-root:last-child:not(:first-child) {
+  margin-inline-start: calc(2 * 48px + 4 * var(--hub-space-1));
 }
 
 .hub-exp-night .hub-scope-space-header.hub-part-acts .hub-scope-icon-button.hub-part-root {

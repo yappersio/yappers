@@ -8,7 +8,7 @@
 // rail of the channel line starts under the badge. A failed load offers
 // Retry beside the glass chip.
 
-import { ChevronDown, ShieldCheck } from "lucide-react";
+import { ChevronDown, RotateCcw, ShieldCheck } from "lucide-react";
 import type { CSSProperties } from "react";
 
 import { SCOPED_SPACE_LIST_KEY } from "../../../../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -18,7 +18,7 @@ import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderP
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { spaceCodes } from "../../../ui/art/spaceCode";
-import { HubButton } from "../../../ui/primitive/HubButton";
+import { HubButton, HubIconButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
 import { HubSpinner } from "../../../ui/primitive/HubSpinner";
 import { lineColor } from "../palettes";
@@ -45,6 +45,8 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;
   const syncing = facts?.syncing ?? null;
+  const retrying = status === "error" && onRetry !== undefined;
+  const mobile = isMobileRuntime();
   return (
     <div
       data-scope="space-header"
@@ -68,20 +70,25 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
         <span data-scope="space-header" data-part="e2ee"
           role="img"
           aria-label={messages.experienceNight.spaceCard.e2ee}
+          data-compact={retrying && mobile ? "" : undefined}
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee"
         >
           <ShieldCheck size={13} aria-hidden="true" />
-          {isMobileRuntime() ? messages.scopedSpaces.e2eeShort : messages.experienceNight.spaceCard.e2ee}
+          {/* Retry needs the row's room: the chip then reads E2EE (a phone's, its shield alone); its
+              name stays whole. */}
+          {retrying && mobile ? null : retrying || mobile ? messages.scopedSpaces.e2eeShort : messages.experienceNight.spaceCard.e2ee}
         </span>
         <div data-scope="space-header" data-part="acts"
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-acts"
         >
           {status === "refreshing" && <HubSpinner size={16} label={messages.shell.switcher.refreshing} />}
-          {status === "error" && onRetry !== undefined && (
+          {retrying && (mobile ? (
+            <HubIconButton label={shellText.retry} icon={<RotateCcw aria-hidden="true" />} onClick={onRetry} />
+          ) : (
             <HubButton variant="quiet" size="xs" onClick={onRetry}>
               {shellText.retry}
             </HubButton>
-          )}
+          ))}
           {menu !== undefined && menu.items.length > 0 && (
             <HubMenu
               label={menu.label}
