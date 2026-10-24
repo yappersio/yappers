@@ -79,10 +79,8 @@
     .mobile-menu-sheet { border-radius: var(--hub-radius-fixed-16) var(--hub-radius-fixed-16) 0 0; box-shadow: var(--hub-shadow-dialog); }
     .mobile-menu-group { font-family: "Hub Bahnschrift", sans-serif; font-stretch: 80%; letter-spacing: .14em; text-transform: uppercase; }
 
-    /* The call over the desktop's baked depth of field (F31): one header plate (the Space, this
-       device's own state, who is here) and one raised card per person, Discord-like, in two columns
-       with the last odd card centred; the lens keeps its metal ring and turns green while speaking.
-       Past the card cap the people are compact rows, each one plate. */
+    /* The call over the desktop's baked depth of field (F31): the shared room header and cards
+       (MobileVoice.css) on Lens paper, each lens in its metal ring; past the card cap one plate a row. */
     .mobile-lens-voice-stage, .mobile-lens-voice-stage .hub-scope-voice-stage-decor.hub-part-root { position: absolute; inset: 0; overflow: hidden; }
     .mobile-lens-voice-stage .hub-scope-voice-stage-decor.hub-part-place { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
     .mobile-voice-view[data-kit-stage] { background: var(--lens-stage-base); }
@@ -91,28 +89,12 @@
     .mobile-voice-summary-copy > p, .mobile-voice-summary-art { display: none; }
     .mobile-voice-summary-copy :is(h1,h2) { font: 600 17px/22px var(--hub-font-display); letter-spacing: -.015em; }
     .mobile-voice-summary-status { margin-block-start: 2px; }
-    .mobile-voice-view .mobile-voice-summary:has(+ .mobile-voice-section-heading) { padding-block-end: 8px; border-end-start-radius: 0; border-end-end-radius: 0; }
-    .mobile-voice-view .mobile-voice-summary + .mobile-voice-section-heading { margin-block-start: 0; padding-block: 8px 10px; border-block-start: 1px solid var(--hub-line-default); border-start-start-radius: 0; border-start-end-radius: 0; }
     .mobile-voice-section-heading h2 { font: 600 13px/18px var(--hub-font-ui); color: var(--hub-text-secondary); }
     :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-avatar { padding: 3px; background: var(--lens-metal); box-shadow: var(--lens-avatar-drop); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person {
-      flex: 0 0 calc(50% - 6px); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 6px;
-      min-inline-size: 0; padding: 20px 10px 12px; box-sizing: border-box; border: 1px solid var(--hub-line-default);
-      border-radius: var(--hub-radius-fixed-14); background: var(--hub-surface-raised); box-shadow: var(--hub-shadow-raised);
-    }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person[data-speaking] { border-color: var(--hub-voice-speaking); box-shadow: 0 0 0 1px var(--hub-voice-speaking), var(--hub-shadow-raised); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar { display: grid; place-items: center; inline-size: auto; block-size: auto; margin-block-end: 2px; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size: 56px; block-size: 56px; min-inline-size: 56px; max-inline-size: 56px; min-block-size: 56px; max-block-size: 56px; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > strong { max-inline-size: 100%; padding: 0; background: transparent; font: 600 15px/20px var(--hub-font-ui); text-align: center; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > :is(.mobile-voice-self-label, .mobile-voice-path, .mobile-voice-muted-for-me) { max-inline-size: 100%; padding: 0; border-radius: 0; background: transparent; color: var(--hub-text-secondary); font: 400 12px/16px var(--hub-font-ui); text-align: center; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path[data-path="relayed"] { color: var(--hub-warning-ink); }
-    /* This device and a direct link are no news on a card; the words stay for assistive technology. */
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path:is([data-path="self"], [data-path="direct"]) { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; gap: 6px; min-block-size: 0; padding: 0; background: transparent; color: var(--hub-text-secondary); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags > svg { inline-size: 16px; block-size: 16px; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .hub-scope-icon-button { position: absolute; inset-block-start: 2px; inset-inline-start: 2px; inline-size: 44px; block-size: 44px; }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-invite-card { flex: 0 0 calc(50% - 6px); box-sizing: border-box; border-radius: var(--hub-radius-fixed-14); background: color-mix(in srgb, var(--hub-surface-reading-solid) 92%, transparent); }
+    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-fixed-14); background: var(--hub-surface-raised); box-shadow: var(--hub-shadow-raised); }
+    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > strong { font: 600 15px/20px var(--hub-font-ui); }
+    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > :is(.mobile-voice-self-label, .mobile-voice-path, .mobile-voice-muted-for-me) { font: 400 12px/16px var(--hub-font-ui); }
+    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-invite-card { border-radius: var(--hub-radius-fixed-14); background: color-mix(in srgb, var(--hub-surface-reading-solid) 92%, transparent); }
     .mobile-voice-view[data-kit-stage] .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person { border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-fixed-12); background: var(--hub-surface-reading-solid); }
     .mobile-voice-view[data-kit-stage] .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > :is(strong, .mobile-voice-path, .mobile-voice-self-label, .mobile-voice-person-flags) { padding: 0; border-radius: 0; background: transparent; }
     &[data-hub-material="solid"] {
@@ -120,11 +102,6 @@
       .mobile-home-section, .mobile-dm-list > ul, .mobile-shell .hub-scope-empty-state.hub-part-root { background:var(--hub-surface-reading-solid); }
       .mobile-lens-reading-glass { display:none; }
     }
-  }
-  /* A 320 px phone keeps two cards a row with a smaller lens, under the corner flags. */
-  @media (max-width: 359.98px) {
-    :root.hub-exp-lens[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size: 44px; block-size: 44px; min-inline-size: 44px; max-inline-size: 44px; min-block-size: 44px; max-block-size: 44px; }
-    :root.hub-exp-lens[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { padding: 24px 8px 10px; }
   }
   .hub-exp-lens .mobile-lens-switch-cover { position: absolute; inset: 0; background: var(--hub-surface-chrome-solid); }
   .hub-exp-lens .mobile-lens-switch-cover canvas { inline-size: 100%; block-size: 100%; object-fit: cover; opacity: .45; }

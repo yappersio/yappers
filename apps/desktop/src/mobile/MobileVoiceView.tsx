@@ -101,9 +101,10 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
           <div className="mobile-voice-summary-status"><span className="mobile-voice-status-dot" data-live={live||undefined}/><span>{status}</span>{elapsed&&<span className="mobile-voice-elapsed" role="timer" aria-live="off">{elapsed}</span>}{live&&audio.state?.active&&audio.state.route&&<span>{copy[audio.state.route]}</span>}</div>
         </div>
         {artItem&&<div className="mobile-voice-summary-art"><MobileSpaceArt item={artItem}/></div>}
+        {/* One room header: who is here closes the same plate as the room and this device's state. */}
+        <div className="mobile-voice-section-heading"><h2>{copy.inCall}</h2><span>{loading?"…":count}</span></div>
       </header>
       {watching&&watchedPerson&&renderStream(scopedAuthor(watchedPerson.accountId,naming).kind==="id"?copy.participant:scopedAuthor(watchedPerson.accountId,naming).name)}
-      <div className="mobile-voice-section-heading"><h2>{copy.inCall}</h2><span>{loading?"…":count}</span></div>
       {loading&&<div className="mobile-voice-tiles">{[0,1,2].map(key=><HubSkeleton key={key} shape="rect"/>)}</div>}
       <div className="mobile-voice-tiles" role="list" aria-label={copy.participants} data-crowd={crowd}>
         {(joined||local)&&<div className="mobile-voice-person" role="listitem" data-self="true" data-speaking={!muted&&audio.localSpeaking||undefined}>
