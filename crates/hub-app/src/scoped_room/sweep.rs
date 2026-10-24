@@ -914,7 +914,7 @@ async fn watch_room(
                     let sealed = own.map_or_else(BTreeSet::new, |own| {
                         own_seal_channels(admission, own)
                     });
-                    if !sealed.is_empty() {
+                    if !sealed.is_empty() && has_sibling(&app, room_id) {
                         let pending = own_seals.get_or_insert_with(|| OwnSeals {
                             at: Instant::now() + sweep_jitter(),
                             channels: BTreeSet::new(),
@@ -1075,6 +1075,17 @@ fn complete_device_losses(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: 
         .complete_caught_up_device_losses(device, room_id, now_ms)
     {
         tracing::warn!(room = ?room_id, ?error, "scoped sweep: stating the device losses failed");
+    }
+}
+
+/// R2-C-01: whether this device's account has another active device in
+/// `room_id`, by the authority this device holds for it: an account with one
+/// device never schedules a seal of its own devices. One it cannot tell counts
+/// as having one, so no seal is lost.
+fn has_sibling(app: &Arc<HubApp>, room_id: RoomId) -> bool {
+    match app.scoped_rooms().local_account_authority(room_id) {
+        Ok(author) => epoch_rotation::AccountDevices::of(&author).active.len() > 1,
+        Err(_) => true,
     }
 }
 
@@ -1330,8 +1341,9 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         let store = self.app.store();
+        // Seals of the own devices change no governance: one read serves every channel.
+        let state = governance::state(&self.app, room_id)?;
         for &channel_id in channel_ids {
-            let state = governance::state(&self.app, room_id)?;
             let reads = state
                 .channel_lane_basis(channel_id, author.account_id())
                 .is_some();

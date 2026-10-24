@@ -22,6 +22,14 @@ const ATTEMPT: &str = "compaction_attempt_s";
 const SUCCESS: &str = "compaction_success_s";
 const OUTCOME: &str = "compaction_outcome";
 const MAX_BYTES: u64 = 2_000_000_000;
+/// [`OUTCOME`]: an attempt started; it stays if the compaction never finished.
+const OUTCOME_STARTED: u64 = 0;
+/// [`OUTCOME`]: the last compaction finished.
+const OUTCOME_COMPACTED: u64 = 1;
+/// [`OUTCOME`]: skipped, the file being over [`MAX_BYTES`].
+const OUTCOME_TOO_LARGE: u64 = 2;
+/// [`OUTCOME`]: checked, with too little unused space to compact.
+const OUTCOME_NOT_WORTH: u64 = 3;
 
 pub(crate) fn is_meta_key(key: &str) -> bool {
     matches!(key, ATTEMPT | SUCCESS | OUTCOME)
@@ -96,16 +104,14 @@ fn attempt(
     {
         let mut meta = write.open_table(META)?;
         meta.insert(ATTEMPT, now)?;
-        meta.insert(
-            OUTCOME,
-            if skipped {
-                2
-            } else if worth {
-                0
-            } else {
-                3
-            },
-        )?;
+        let outcome = if skipped {
+            OUTCOME_TOO_LARGE
+        } else if worth {
+            OUTCOME_STARTED
+        } else {
+            OUTCOME_NOT_WORTH
+        };
+        meta.insert(OUTCOME, outcome)?;
     }
     write.commit()?; // An interrupted/failed attempt also waits a week.
     if skipped {
@@ -136,7 +142,7 @@ fn attempt(
     {
         let mut meta = write.open_table(META)?;
         meta.insert(SUCCESS, now)?;
-        meta.insert(OUTCOME, 1)?;
+        meta.insert(OUTCOME, OUTCOME_COMPACTED)?;
     }
     write.commit()?;
     Ok(())
