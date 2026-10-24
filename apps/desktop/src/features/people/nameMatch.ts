@@ -58,18 +58,10 @@ const CONFUSABLES: Readonly<Record<string, string>> = {
   "\u03c7": "x",
 };
 
-/** Letter pairs drawn like one letter, read after the single ones. */
-const CONFUSABLE_PAIRS: readonly (readonly [RegExp, string])[] = [
-  [/rn/gu, "m"],
-  [/vv/gu, "w"],
-  [/cl/gu, "d"],
-];
-
 function fold(name: string): string {
   const folded = name.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
   let skeleton = "";
   for (const character of folded) skeleton += CONFUSABLES[character] ?? character;
-  for (const [pair, letter] of CONFUSABLE_PAIRS) skeleton = skeleton.replace(pair, letter);
   return skeleton.replace(/\s+/gu, " ").trim();
 }
 
@@ -83,7 +75,10 @@ export function nameSkeletons(name: string): readonly string[] {
     .normalize("NFKC")
     .replace(INVISIBLE, "")
     // Turkish i: a dotted capital and a dotless small i read as i.
-    .replace(/[\u0130\u0131]/gu, "i");
+    .replace(/[\u0130\u0131]/gu, "i")
+    // Small-letter pairs drawn like one small letter ("rn" and "m", "vv" and "w", "cl" and "d"),
+    // read before any case folding: a capital pair ("Cl", "RN") never fools the eye.
+    .replace(/rn|vv|cl/gu, (pair) => (pair === "rn" ? "m" : pair === "vv" ? "w" : "d"));
   const forms = clean.includes("I")
     ? [fold(clean.replace(/I/gu, "i")), fold(clean.replace(/I/gu, "l"))]
     : [fold(clean)];

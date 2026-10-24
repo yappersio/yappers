@@ -84,10 +84,17 @@ describe("nameSkeletons", () => {
     expect(same("Y\u03c5ki", "Yuki")).toBe(true);
   });
 
-  it("reads the letter pairs drawn like one letter as that letter", () => {
-    expect(same("Rnert Kaya", "Mert Kaya")).toBe(true);
-    expect(same("Vvei", "Wei")).toBe(true);
-    expect(same("Clara", "Dara")).toBe(true);
+  it("reads small-letter pairs drawn like one small letter as that letter", () => {
+    expect(same("Ada Parn", "Ada Pam")).toBe(true);
+    expect(same("Edvvard", "Edward")).toBe(true);
+    expect(same("clara", "dara")).toBe(true);
+    expect(same("Nicla Ross", "Nida Ross")).toBe(true);
+  });
+
+  it("never reads a pair with a capital as one letter", () => {
+    expect(same("Clara", "Dara")).toBe(false);
+    expect(same("RNert", "Mert")).toBe(false);
+    expect(same("Vvei", "Wei")).toBe(false);
   });
 
   it("keeps a dotted i apart from an l, and names that only share letters", () => {
