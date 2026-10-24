@@ -118,6 +118,7 @@ function pad2(count: number): string {
 export function ScopedMemberPanel({
   spaceId,
   isOwner,
+  isAdmin,
   permissions,
   entry,
   moderationEntry,
@@ -128,6 +129,8 @@ export function ScopedMemberPanel({
 }: {
   spaceId: string;
   isOwner: boolean;
+  /** The Space summary's authoritative Admin standing, never inferred from the loaded member pages. */
+  isAdmin: boolean;
   permissions: readonly ScopedPermission[];
   entry: ScopedQueryEntry | null;
   moderationEntry: ScopedQueryEntry | null;
@@ -260,10 +263,9 @@ export function ScopedMemberPanel({
 
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMemo(() => Date.now(), [presence, personPresenceOf]);
-  const localAdmin = data?.members.some((member) => member.isLocal && member.isAdmin) ?? false;
   const standing = useMemo<ScopedLocalStanding>(
-    () => ({ isOwner, isAdmin: localAdmin, permissions }),
-    [isOwner, localAdmin, permissions],
+    () => ({ isOwner, isAdmin, permissions }),
+    [isAdmin, isOwner, permissions],
   );
   // Every reader's person actions on a member follow the contact state.
   const relations = useMemo(() => new Map(contacts.map((contact) => [contact.accountId, contact.state])), [contacts]);
