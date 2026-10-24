@@ -63,7 +63,7 @@ use super::{
     scoped_session_accept, scoped_session_initiate,
     session_runtime::ScopedJoinLinkRedemption,
     space_directory,
-    sweep::{SweepTarget, SweptChannels},
+    sweep::{SweepTarget, SweptChannels, own_seal_channels},
     sync,
 };
 
@@ -4505,3 +4505,96 @@ async fn a_sibling_sees_its_accounts_voice_call_through_a_member_of_another_acco
 mod sibling_wake_tests;
 
 mod sibling_wake_gateway_tests;
+
+/// R2-C-01: a key that reaches a device only after its own-device sweep -- an
+/// old epoch's seal a slow history pull brought -- reaches its paired sibling
+/// from the batch that brought it, with no restart and no change of the
+/// account's devices. The sibling holds the later epoch from the owner, never
+/// the old one.
+#[tokio::test(start_paused = true)]
+async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
+    let seed = fresh_seed();
+    let owner = Device::create("r2c01-owner").await;
+    let a1 = Device::import("r2c01-a1", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", base)
+        .expect("create space")
+        .room_id;
+    register(&owner, &a1, room_id);
+    register(&a1, &owner, room_id);
+    let channel_id = rooms
+        .create_channel(&owner.device, room_id, "general", base + 10)
+        .expect("create channel");
+    let (acceptance, _) = admit(&owner, &a1, room_id, base + 20);
+    rooms
+        .grant_channel_access(
+            &owner.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Member {
+                account_id: a1.account_id(),
+                membership_operation_id: acceptance,
+            },
+            RoomChannelAccessMode::READ_WRITE,
+            base + 50,
+        )
+        .expect("grant channel access");
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "before the rotation",
+        base + 60,
+    );
+    // The sibling pairs; the owner learns of it and rotates: the first epoch
+    // is history the sibling holds no key of.
+    let a2 = Device::import("r2c01-a2", &seed).await;
+    pair(&a1, &a2);
+    register(&owner, &a1, room_id);
+    register(&a2, &owner, room_id);
+    rotate(&owner, room_id, channel_id, base + 100);
+
+    // The first device holds the governance but not yet the owner's lane, so
+    // its own-device sweep can seal its sibling nothing.
+    import_scope(&owner, &a1, room_id, authoring::space_scope(room_id));
+    import_scope(
+        &owner,
+        &a1,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    a1.app
+        .scoped_rooms()
+        .sweep_channels(
+            &a1.device,
+            room_id,
+            &own_devices(a1.account_id()),
+            test_now_ms(),
+        )
+        .expect("sweep the own devices");
+    import_room(&owner, &a2, room_id, channel_id);
+    import_room(&a1, &a2, room_id, channel_id);
+    assert!(!shows_text(&a2, room_id, channel_id, "before the rotation"));
+
+    // The owner's lane arrives late, with both epochs' keys for the first device.
+    let mut admissions = a1.app.scoped_room_runtime.subscribe_live(room_id);
+    for lane in authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
+        .expect("list the channel's writer lanes")
+    {
+        import_scope(&owner, &a1, room_id, lane);
+    }
+    assert!(shows_text(&a1, room_id, channel_id, "before the rotation"));
+    let mut sealed = BTreeSet::new();
+    while let Ok(admission) = admissions.try_recv() {
+        sealed.extend(own_seal_channels(&admission, a1.account_id()));
+    }
+    assert_eq!(sealed, BTreeSet::from([channel_id]));
+    a1.app
+        .scoped_rooms()
+        .seal_own_devices(&a1.device, room_id, &sealed, test_now_ms())
+        .expect("seal the late keys to the sibling");
+    import_room(&a1, &a2, room_id, channel_id);
+    assert!(shows_text(&a2, room_id, channel_id, "before the rotation"));
+}

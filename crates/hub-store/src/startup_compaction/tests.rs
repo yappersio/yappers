@@ -358,3 +358,54 @@ fn compaction_write_failure_still_opens_store_with_rows_and_cooldown() {
     assert_eq!(rows(&reopened.database()), before);
     assert_eq!(get(&reopened.database(), ATTEMPT), Some(attempted));
 }
+
+/// A file over the cap is skipped by its length alone, whatever its unused share, so the
+/// next start waits a week instead of walking every table again.
+#[test]
+fn over_two_gb_is_skipped_by_length_alone() {
+    let (_directory, mut database) = fixture();
+    // The supplied length leaves less unused than the minimum: the share never qualifies.
+    attempt(&mut database, NOW, MAX_BYTES + 1, MAX_BYTES + 1, &|_| {
+        panic!("no compaction")
+    })
+    .unwrap();
+    assert_eq!(get(&database, OUTCOME), Some(2));
+    assert_eq!(get(&database, ATTEMPT), Some(NOW));
+}
+
+/// A check that finds too little unused space is recorded and waits a week, like a
+/// failure, instead of walking every table on each start.
+#[test]
+fn a_check_under_the_threshold_is_recorded_and_waits_a_week() {
+    let (directory, mut database) = fixture();
+    let bytes = size(&directory);
+    // Asking for the whole file unused: the fixture passes the length gate, not the share.
+    attempt(&mut database, NOW, bytes, bytes, &|_| {
+        panic!("no compaction")
+    })
+    .unwrap();
+    assert_eq!(get(&database, OUTCOME), Some(3));
+    assert_eq!(get(&database, ATTEMPT), Some(NOW));
+    assert_eq!(get(&database, SUCCESS), None);
+    // Within the week even a qualifying threshold does not check again.
+    attempt(
+        &mut database,
+        NOW + AFTER_FAILURE - 1,
+        bytes,
+        TEST_MIN_FREE,
+        &|_| panic!("no check within the week"),
+    )
+    .unwrap();
+    assert_eq!(get(&database, ATTEMPT), Some(NOW));
+    let phases = RefCell::new(Vec::new());
+    attempt(
+        &mut database,
+        NOW + AFTER_FAILURE,
+        bytes,
+        TEST_MIN_FREE,
+        &|phase| phases.borrow_mut().push(phase),
+    )
+    .unwrap();
+    assert_eq!(*phases.borrow(), [true, false]);
+    assert_eq!(get(&database, OUTCOME), Some(1));
+}
