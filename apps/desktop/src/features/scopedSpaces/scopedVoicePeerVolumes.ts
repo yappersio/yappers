@@ -37,6 +37,9 @@ export interface PeerVolume {
 /** What everyone plays at until a volume is set. */
 export const DEFAULT_PEER_VOLUME: PeerVolume = { gainPercent: 100, muted: false };
 
+/** How far one key press moves a person's volume, in percent (the desktop menu and the phone sheet). */
+export const VOLUME_STEP_PERCENT = 5;
+
 /** The backend refused because it could not keep the volume, which still plays. */
 const NOT_KEPT_CODE = "scoped_storage_unavailable";
 

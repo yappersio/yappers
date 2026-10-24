@@ -10,8 +10,8 @@ import type {
   HubMenuSliderItem,
 } from "../../shared/ui/primitive/menuModel";
 
+import { VOLUME_STEP_PERCENT } from "./scopedVoicePeerVolumes";
 import {
-  VOLUME_STEP_PERCENT,
   voiceParticipantMenuEntries,
   volumeFailureText,
   type VoiceParticipantMenuInput,
