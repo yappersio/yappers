@@ -6637,3 +6637,72 @@ async fn filling_below_a_floor_counts_no_unread_message_or_mention() {
         0
     );
 }
+
+/// The operations of every `OpsPush` the writer took so far.
+fn pushed(
+    frames: &mut tokio::sync::mpsc::UnboundedReceiver<sync::QueuedFrame>,
+) -> BTreeSet<RoomOperationId> {
+    let mut sent = BTreeSet::new();
+    while let Ok(queued) = frames.try_recv() {
+        if let RoomScopedFrameKind::OpsPush { ops, .. } = queued.frame.kind {
+            sent.extend(
+                ops.as_slice()
+                    .iter()
+                    .map(|operation| operation.unsigned.operation_id),
+            );
+        }
+    }
+    sent
+}
+
+/// R6-I-04: a `WantOps` answer's walk of a governance scope keeps what it
+/// reached only while the answer is owed. The writer refusing the answer, its
+/// walk stays and the next answer sends the same page; the writer taking the
+/// last page, the walk goes, and a later ask walks afresh.
+#[tokio::test]
+async fn a_want_walk_goes_with_its_last_taken_page_and_stays_while_refused() {
+    let owner = TestAccount::create("r6-i-04-walk-owner").await;
+    let member = TestAccount::create("r6-i-04-walk-member").await;
+    let (room_id, _) = join_space_with_members(&owner, &[&member], 1_000);
+    let space = authoring::space_scope(room_id);
+    let asked: Vec<RoomOperationId> = authoring::fetch_scope_operations(owner.app.store(), space)
+        .expect("read the Space's governance")
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    assert!(asked.len() > 1);
+    let expected: BTreeSet<RoomOperationId> = asked.iter().copied().collect();
+    let topic = hub_core::room_scoped_session::derive_room_scoped_gossip_topic(&space)
+        .expect("derive the Space's topic")
+        .expect("the Space's governance has a topic");
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut session = sync::WantSessionForTest::default();
+    let peer = member.account_id();
+
+    queue.withhold_topics(&[topic]);
+    session
+        .serve(&owner.app, room_id, peer, &queue, &asked)
+        .await
+        .expect("answer while refused");
+    assert!(pushed(&mut frames).is_empty(), "the writer took nothing");
+    assert_eq!(session.walks(), 1, "a refused page keeps its walk");
+
+    queue.release_topics(&[topic]);
+    session
+        .serve(&owner.app, room_id, peer, &queue, &asked)
+        .await
+        .expect("answer again");
+    assert_eq!(pushed(&mut frames), expected, "the refused page goes again");
+    assert_eq!(session.walks(), 0, "the walk goes with its last taken page");
+
+    session
+        .serve(&owner.app, room_id, peer, &queue, &asked)
+        .await
+        .expect("answer a third ask");
+    assert_eq!(
+        pushed(&mut frames),
+        expected,
+        "asked again, nothing was kept, and it walks afresh"
+    );
+    assert_eq!(session.walks(), 0);
+}
