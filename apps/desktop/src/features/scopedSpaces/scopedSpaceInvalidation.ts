@@ -27,6 +27,7 @@ import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
+  refreshScopedSpaceMemberRows,
 } from "./scopedSpaceQueries";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
 import { scheduleScopedSpacesDashboardRefresh } from "./scopedSpacesDashboardQuery";
@@ -148,6 +149,12 @@ export function applyScopedInvalidation(
     switch (scope.kind) {
       case "spaceList":
         keys.add(SCOPED_SPACE_LIST_KEY);
+        break;
+      case "spaceMemberProfiles":
+        // G7-01: a card changes its member's row alone: the rows named are patched, and only a
+        // batch of more cards than a scope names reloads the member list, never the roles.
+        if (scope.accountIds === null) keys.add(scopedMembersKey(scope.spaceId));
+        else void refreshScopedSpaceMemberRows(store, scope.spaceId, scope.accountIds);
         break;
       case "space":
         keys.add(scopedChannelsKey(scope.spaceId));

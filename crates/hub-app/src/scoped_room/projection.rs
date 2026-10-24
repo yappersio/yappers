@@ -1474,9 +1474,8 @@ impl ScopedRoomUseCases {
             .into());
         }
         let rank = self.space_role_ranks(room_id, &state)?;
-        let mut rest = state
-            .members()
-            .skip_while(|(account_id, _)| after.is_some_and(|after| *account_id <= after));
+        // A range read from the cursor, never a walk over the members before it (G7-01).
+        let mut rest = state.members_after(after);
         let members: Vec<ScopedSpaceMember> = rest
             .by_ref()
             .take(limit)
@@ -1497,8 +1496,43 @@ impl ScopedRoomUseCases {
         Ok(ScopedSpaceMemberPage {
             members,
             next,
-            total: state.members().count(),
+            total: state.member_count(),
         })
+    }
+
+    /// G7-01: the member list rows of `accounts`, as [`Self::space_members_page`] gives them, for
+    /// the rows a changed member card made stale: one point read per account, never a page. An
+    /// account that is no current member is left out. The same refusal as
+    /// [`Self::space_members`].
+    pub fn space_members_by_id(
+        &self,
+        room_id: RoomId,
+        accounts: &[AccountId],
+    ) -> Result<Vec<ScopedSpaceMember>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.is_member(local_account_id) {
+            return Err(ScopedRoomError::NotSpaceMember {
+                room_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        let rank = self.space_role_ranks(room_id, &state)?;
+        Ok(accounts
+            .iter()
+            .filter_map(|account_id| {
+                let membership = state.membership(*account_id)?;
+                Some(self.space_member(
+                    room_id,
+                    &state,
+                    &rank,
+                    local_account_id,
+                    *account_id,
+                    membership,
+                ))
+            })
+            .collect())
     }
 
     /// #52: the current members of `room_id` a picker's `query` names, a

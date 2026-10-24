@@ -329,6 +329,17 @@ export function spaceHandlers(context) {
         total: sorted.length,
       };
     },
+    scoped_space_members_by_id(args) {
+      const space = context.memberSpace(args.spaceId);
+      const local = context.localAccountId();
+      if (!Array.isArray(args.accountIds) || args.accountIds.length > 500) refuse("scoped_invalid_input");
+      const wanted = new Set(args.accountIds);
+      return {
+        members: space.members
+          .filter((member) => wanted.has(member.accountId))
+          .map((member) => memberView(space, member, local, context.world.photos)),
+      };
+    },
     scoped_request_member_cards(args) {
       context.memberSpace(args.spaceId);
       if (!Array.isArray(args.accountIds) || args.accountIds.length === 0 || args.accountIds.length > 64) {

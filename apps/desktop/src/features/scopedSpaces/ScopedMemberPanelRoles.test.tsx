@@ -140,6 +140,7 @@ function render(
         <ScopedMemberPanel
           spaceId={SPACE_ID}
           isOwner={false}
+          isAdmin={false}
           permissions={["send_message", "view_channel"]}
           entry={members}
           moderationEntry={null}

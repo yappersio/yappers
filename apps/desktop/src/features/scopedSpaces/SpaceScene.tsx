@@ -294,6 +294,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // A Space that needs an update offers no management (P-FORWARD-COMPAT slice 4).
   const updateRequired = space?.updateRequired === true;
   const isOwner = (space?.isOwner ?? false) && !updateRequired;
+  const isAdmin = (space?.isAdmin ?? false) && !updateRequired;
   const permissions = usableScopedPermissions(space);
   const capabilities = scopedSpaceCapabilities(space);
   const canManageChannels = capabilities.manageChannels;
@@ -850,6 +851,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           <ScopedMemberPanel
             spaceId={spaceId}
             isOwner={isOwner}
+            isAdmin={isAdmin}
             permissions={permissions}
             entry={membersEntry}
             moderationEntry={moderationEntry}

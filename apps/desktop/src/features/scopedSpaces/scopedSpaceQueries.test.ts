@@ -10,7 +10,9 @@ import { scopedSpaceRoles, type ScopedRoleSummary } from "../../bridge/scopedRol
 import {
   scopedListSpaces,
   scopedSpaceChannels,
+  scopedSpaceMembersById,
   scopedSpaceMembersPage,
+  type ScopedSpaceMember,
   type ScopedSpaceSummary,
 } from "../../bridge/scopedSpacesBridge";
 
@@ -22,6 +24,8 @@ import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
+  loadMoreScopedSpaceMembers,
+  refreshScopedSpaceMemberRows,
 } from "./scopedSpaceQueries";
 import {
   scopedChannelAccessKey,
@@ -41,6 +45,8 @@ vi.mock("../../bridge/scopedSpacesBridge", () => ({
   scopedListSpaces: vi.fn(),
   scopedSpaceChannels: vi.fn(),
   scopedSpaceMembersPage: vi.fn(),
+  scopedSpaceMembersById: vi.fn(),
+  SCOPED_MEMBER_PAGE_MAX: 500,
 }));
 vi.mock("../../bridge/scopedJoinBridge", () => ({
   scopedPendingJoinRequests: vi.fn(),
@@ -77,6 +83,7 @@ beforeEach(() => {
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceChannels).mockReset();
   vi.mocked(scopedSpaceMembersPage).mockReset();
+  vi.mocked(scopedSpaceMembersById).mockReset();
   vi.mocked(scopedPendingJoinRequests).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedSpaceRoles).mockReset();
@@ -234,6 +241,127 @@ describe("fetchScopedSpaceMembers", () => {
       errorCode: "scoped_not_member",
       // Prior data is retained rather than wiped on a refresh failure.
       members: [member],
+    });
+  });
+});
+
+describe("refreshScopedSpaceMemberRows (G7-01)", () => {
+  const row = (byte: string, displayName: string | null = null): ScopedSpaceMember => ({
+    accountId: byte.repeat(64),
+    isOwner: false,
+    isLocal: false,
+    displayName,
+    membershipOperationId: "e".repeat(64),
+    isAdmin: false,
+    roleIds: [],
+    hasAvatar: false,
+    profileRevision: displayName === null ? null : 2,
+  });
+
+  async function loaded(store: ReturnType<typeof createScopedSpaceQueryStore>, members: ScopedSpaceMember[]) {
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValueOnce({ members, next: "c".repeat(64), total: 4 });
+    await fetchScopedSpaceMembers(store, SPACE_ID);
+    vi.mocked(scopedSpaceMembersPage).mockReset();
+  }
+
+  it("reads only the loaded rows named and patches them in place, reading no page", async () => {
+    const store = createScopedSpaceQueryStore();
+    await loaded(store, [row("1"), row("2")]);
+    const before = store.getState().entries[scopedMembersKey(SPACE_ID)];
+    vi.mocked(scopedSpaceMembersById).mockResolvedValueOnce([row("2", "Ada")]);
+
+    await refreshScopedSpaceMemberRows(store, SPACE_ID, ["2".repeat(64), "9".repeat(64)]);
+
+    expect(scopedSpaceMembersById).toHaveBeenCalledWith(SPACE_ID, ["2".repeat(64)]);
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
+    const after = store.getState().entries[scopedMembersKey(SPACE_ID)];
+    expect(after).toMatchObject({ status: "ready", members: [row("1"), row("2", "Ada")] });
+    expect(after?.requestGeneration).toBe(before?.requestGeneration);
+  });
+
+  it("asks nothing for rows the list has not loaded", async () => {
+    const store = createScopedSpaceQueryStore();
+    await refreshScopedSpaceMemberRows(store, SPACE_ID, ["1".repeat(64)]);
+    await loaded(store, [row("1")]);
+    await refreshScopedSpaceMemberRows(store, SPACE_ID, ["9".repeat(64)]);
+    expect(scopedSpaceMembersById).not.toHaveBeenCalled();
+  });
+
+  it("waits for a reload in flight, then patches the rows changed meanwhile", async () => {
+    const store = createScopedSpaceQueryStore();
+    await loaded(store, [row("1")]);
+    const reload = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number }>();
+    vi.mocked(scopedSpaceMembersPage).mockReturnValueOnce(reload.promise);
+    vi.mocked(scopedSpaceMembersById).mockResolvedValueOnce([row("1", "Ada")]);
+
+    const reloading = fetchScopedSpaceMembers(store, SPACE_ID);
+    const patching = refreshScopedSpaceMemberRows(store, SPACE_ID, ["1".repeat(64)]);
+    expect(scopedSpaceMembersById).not.toHaveBeenCalled();
+    reload.resolve({ members: [row("1")], next: null, total: 1 });
+    await Promise.all([reloading, patching]);
+
+    expect(scopedSpaceMembersById).toHaveBeenCalledTimes(1);
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
+      status: "ready",
+      members: [row("1", "Ada")],
+    });
+  });
+
+  it("reads again a card that changed while the next page loaded, once the page is in", async () => {
+    const store = createScopedSpaceQueryStore();
+    await loaded(store, [row("1")]);
+    const page = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number }>();
+    vi.mocked(scopedSpaceMembersPage).mockReturnValueOnce(page.promise);
+    vi.mocked(scopedSpaceMembersById).mockResolvedValueOnce([row("d", "Ada")]);
+
+    const more = loadMoreScopedSpaceMembers(store, SPACE_ID);
+    await refreshScopedSpaceMemberRows(store, SPACE_ID, ["d".repeat(64)]);
+    expect(scopedSpaceMembersById).not.toHaveBeenCalled();
+    // The page was read before the card was stored.
+    page.resolve({ members: [row("d")], next: null, total: 2 });
+    await more;
+
+    await vi.waitFor(() =>
+      expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
+        members: [row("1"), row("d", "Ada")],
+      }),
+    );
+    expect(scopedSpaceMembersById).toHaveBeenCalledWith(SPACE_ID, ["d".repeat(64)]);
+  });
+
+  it("reads the list again whole when more rows changed than one read takes", async () => {
+    const store = createScopedSpaceQueryStore();
+    const many = Array.from({ length: 501 }, (_, index) => ({
+      ...row("1"),
+      accountId: index.toString(16).padStart(64, "0"),
+    }));
+    await loaded(store, many);
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValueOnce({ members: many, next: null, total: 501 });
+
+    await refreshScopedSpaceMemberRows(
+      store,
+      SPACE_ID,
+      many.map((member) => member.accountId),
+    );
+
+    expect(scopedSpaceMembersById).not.toHaveBeenCalled();
+    expect(scopedSpaceMembersPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a page that was loading append after a row patch", async () => {
+    const store = createScopedSpaceQueryStore();
+    await loaded(store, [row("1")]);
+    const page = deferred<{ members: ScopedSpaceMember[]; next: string | null; total: number }>();
+    vi.mocked(scopedSpaceMembersPage).mockReturnValueOnce(page.promise);
+    vi.mocked(scopedSpaceMembersById).mockResolvedValueOnce([row("1", "Ada")]);
+
+    const more = loadMoreScopedSpaceMembers(store, SPACE_ID);
+    await refreshScopedSpaceMemberRows(store, SPACE_ID, ["1".repeat(64)]);
+    page.resolve({ members: [row("d")], next: null, total: 2 });
+    await more;
+
+    expect(store.getState().entries[scopedMembersKey(SPACE_ID)]).toMatchObject({
+      members: [row("1", "Ada"), row("d")],
     });
   });
 });

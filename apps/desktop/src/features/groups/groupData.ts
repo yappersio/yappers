@@ -83,7 +83,7 @@ export function useGroupsOwner(accountId: string): void {
     void listenForInvalidations(event => {
       if (!active() || (event.accountId !== null && event.accountId !== accountId)) return;
       if(event.full)attention.clear();
-      const relevant=event.scopes.filter(scope=>scope.kind!=="spacePresence" || value.groups.some(group=>group.groupId===scope.spaceId));
+      const relevant=event.scopes.filter(scope=>(scope.kind!=="spacePresence" && scope.kind!=="spaceMemberProfiles") || value.groups.some(group=>group.groupId===scope.spaceId));
       if (event.full || invalidatesGroups(relevant)) refresh();
     }).then(stop => { if (live) stopEvents = stop; else stop(); }, () => undefined);
     refresh();

@@ -1,10 +1,10 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
 use hub_app::{StateInvalidation, StateInvalidationScope};
-use hub_core::ids::AccountId;
+use hub_core::ids::{AccountId, RoomId};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{broadcast::error::RecvError, watch};
@@ -16,6 +16,9 @@ pub(crate) const STATE_CHANGED_EVENT: &str = "app-state-changed";
 pub(crate) const INVALIDATION_BATCH_WINDOW: Duration = Duration::from_millis(16);
 pub(crate) const MAX_INVALIDATION_BATCH_EVENTS: usize = 64;
 const MAX_TAURI_INVALIDATION_SCOPES: usize = 64;
+/// The most member rows one `spaceMemberProfiles` scope names; a batch that changed more of one
+/// Space's cards names none, and the member list reloads instead (G7-01).
+pub(crate) const MAX_MEMBER_PROFILE_ACCOUNTS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(
@@ -49,6 +52,12 @@ pub(crate) enum InvalidationScope {
     /// member's last seen, changed.
     SpacePresence {
         space_id: String,
+    },
+    /// G7-01: the cards of these members of the Space changed, nothing else of the Space did.
+    /// `account_ids` is `None` when more than [`MAX_MEMBER_PROFILE_ACCOUNTS`] did in one batch.
+    SpaceMemberProfiles {
+        space_id: String,
+        account_ids: Option<Vec<String>>,
     },
     /// #37: whether this device's clock is off enough to tell its user changed
     /// (`message_clock_notice`).
@@ -356,6 +365,7 @@ impl InvalidationBatch {
 
     pub(crate) fn prepare_for(self, account_id: AccountId) -> Option<PreparedInvalidation> {
         let mut scopes = BTreeSet::new();
+        let mut member_profiles: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
         let mut matched = false;
         let mut full_cause = self.full.then_some(FullCause::Lag);
         let mut refresh_network = full_cause.is_some();
@@ -367,6 +377,17 @@ impl InvalidationBatch {
             matched = true;
             for scope in invalidation.scopes.as_ref() {
                 refresh_network |= matches!(scope, StateInvalidationScope::NetworkRoutes);
+                if let StateInvalidationScope::SpaceMemberProfile {
+                    room_id,
+                    account_id,
+                } = *scope
+                {
+                    member_profiles
+                        .entry(room_id)
+                        .or_default()
+                        .insert(account_id);
+                    continue;
+                }
                 if let Some(visible) = map_scope(*scope) {
                     scopes.insert(visible);
                 }
@@ -374,6 +395,19 @@ impl InvalidationBatch {
         }
         if !matched && full_cause.is_none() {
             return None;
+        }
+        // One scope per Space however many of its cards changed (G7-01).
+        for (room_id, accounts) in member_profiles {
+            let account_ids = (accounts.len() <= MAX_MEMBER_PROFILE_ACCOUNTS).then(|| {
+                accounts
+                    .iter()
+                    .map(|account_id| encode_id(account_id.as_bytes()))
+                    .collect()
+            });
+            scopes.insert(InvalidationScope::SpaceMemberProfiles {
+                space_id: encode_id(room_id.as_bytes()),
+                account_ids,
+            });
         }
         if scopes.len() > MAX_TAURI_INVALIDATION_SCOPES {
             full_cause = full_cause.or(Some(FullCause::Overflow));
@@ -415,6 +449,7 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
             | InvalidationScope::Space { .. }
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
+            | InvalidationScope::SpaceMemberProfiles { .. }
             | InvalidationScope::MessageClock
             | InvalidationScope::Mirror
     )
@@ -459,6 +494,8 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         },
         StateInvalidationScope::MessageClock => InvalidationScope::MessageClock,
         StateInvalidationScope::Mirror => InvalidationScope::Mirror,
+        // Folded per Space by `InvalidationBatch::prepare_for`.
+        StateInvalidationScope::SpaceMemberProfile { .. } => return None,
     })
 }
 
@@ -904,6 +941,59 @@ mod tests {
                     },
                 ],
             })
+        );
+    }
+
+    /// G7-01: a batch's changed member cards reach the frontend as one scope per Space naming
+    /// their rows, or none past the bound, and never as the Space's general scope.
+    #[test]
+    fn member_cards_fold_into_one_scope_per_space() {
+        let local = account(9);
+        let busy = RoomId::from_bytes([12; RoomId::BYTE_LEN]);
+        let quiet = RoomId::from_bytes([13; RoomId::BYTE_LEN]);
+        let card = |room_id, byte: u8| StateInvalidationScope::SpaceMemberProfile {
+            room_id,
+            account_id: AccountId::from_bytes([byte; AccountId::BYTE_LEN]),
+        };
+        let mut last_sequence = None;
+        let mut batch = InvalidationBatch::new(false);
+        batch.push(
+            event(1, local, [card(quiet, 2), card(quiet, 1)]),
+            &mut last_sequence,
+        );
+        batch.push(event(2, local, [card(quiet, 2)]), &mut last_sequence);
+        let mut sequence = 3;
+        for chunk in (0..=u8::try_from(MAX_MEMBER_PROFILE_ACCOUNTS).unwrap())
+            .collect::<Vec<_>>()
+            .chunks(hub_app::MAX_STATE_INVALIDATION_SCOPES)
+        {
+            batch.push(
+                event(sequence, local, chunk.iter().map(|byte| card(busy, *byte))),
+                &mut last_sequence,
+            );
+            sequence += 1;
+        }
+
+        let prepared = batch.prepare_for(local).unwrap();
+        assert_eq!(prepared.full_cause, None);
+        assert!(!prepared.serialize);
+        assert_eq!(
+            serde_json::to_value(&prepared.scopes).unwrap(),
+            serde_json::json!([
+                {
+                    "kind": "spaceMemberProfiles",
+                    "spaceId": encode_id(busy.as_bytes()),
+                    "accountIds": null,
+                },
+                {
+                    "kind": "spaceMemberProfiles",
+                    "spaceId": encode_id(quiet.as_bytes()),
+                    "accountIds": [
+                        encode_id(&[1; AccountId::BYTE_LEN]),
+                        encode_id(&[2; AccountId::BYTE_LEN]),
+                    ],
+                },
+            ])
         );
     }
 

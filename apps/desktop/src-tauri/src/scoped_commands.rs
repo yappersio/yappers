@@ -15,7 +15,8 @@ use crate::state::{
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
     ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMemberSearchResponse, ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
+    ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
+    ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
 
@@ -193,6 +194,19 @@ pub async fn scoped_space_members_page(
 ) -> Result<ScopedSpaceMembersPageResponse, CommandError> {
     state
         .scoped_space_members_page(space_id, after, limit)
+        .await
+        .map_err(Into::into)
+}
+
+/// G7-01: the member rows a changed member card made stale.
+#[tauri::command]
+pub async fn scoped_space_members_by_id(
+    space_id: String,
+    account_ids: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSpaceMembersByIdResponse, CommandError> {
+    state
+        .scoped_space_members_by_id(space_id, account_ids)
         .await
         .map_err(Into::into)
 }

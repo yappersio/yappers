@@ -10,7 +10,8 @@
 //! - `scoped_space_members_page` lists a Space's members one page at a time,
 //!   for a virtualized member list, and `scoped_request_member_cards` asks
 //!   the Space's sessions for the newer cards of the rows on screen; the
-//!   `space` invalidation follows each card stored.
+//!   `spaceMemberProfiles` invalidation names the members whose card was
+//!   stored, and `scoped_space_members_by_id` reads those rows alone.
 //! - `scoped_member_photo` reads the photo a member shows in a Space,
 //!   fetching it from the Space's sessions first when this device does not
 //!   hold it.
@@ -44,6 +45,13 @@ pub struct ScopedSpaceMembersPageResponse {
     members: Vec<ScopedSpaceMemberDto>,
     next: Option<String>,
     total: usize,
+}
+
+/// G7-01: the member rows `scoped_space_members_by_id` read, current members only.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceMembersByIdResponse {
+    members: Vec<ScopedSpaceMemberDto>,
 }
 
 /// #52: one page of a picker's member search: `next` is the opaque cursor
@@ -123,6 +131,34 @@ impl DesktopState {
                 .collect(),
             next: page.next.map(|account_id| encode_id(account_id.as_bytes())),
             total: page.total,
+        })
+    }
+
+    /// G7-01: the member rows of `account_ids` in `space_id`, at most [`MAX_MEMBER_PAGE`] of
+    /// them, for the rows a `spaceMemberProfiles` invalidation names; a non-member is left out.
+    pub async fn scoped_space_members_by_id(
+        &self,
+        space_id: String,
+        account_ids: Vec<String>,
+    ) -> Result<ScopedSpaceMembersByIdResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        if account_ids.len() > MAX_MEMBER_PAGE {
+            return Err(scoped_invalid_input());
+        }
+        let accounts = account_ids
+            .iter()
+            .map(|account_id| parse_scoped_account_id(account_id))
+            .collect::<Result<Vec<AccountId>, _>>()?;
+        // Held as the page command holds it; bounded by the cap above, a point read per account.
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let members = self
+            .app
+            .scoped_rooms()
+            .space_members_by_id(room_id, &accounts)
+            .map_err(map_scoped_projection_error)?;
+        Ok(ScopedSpaceMembersByIdResponse {
+            members: members.into_iter().map(scoped_space_member_dto).collect(),
         })
     }
 

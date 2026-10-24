@@ -69,6 +69,7 @@ export const groupsPage = (after: string | null = null, limit = 100): Promise<{ 
 /** Scoped rooms retain one bounded event stream for both signed kinds. */
 export function invalidatesGroups(scopes: readonly InvalidationScope[], groupId?: string): boolean {
   return scopes.some(scope => scope.kind === "account" || scope.kind === "spaceList"
-    || ((scope.kind === "space" || scope.kind === "spaceChannel" || scope.kind === "spacePresence")
+    || ((scope.kind === "space" || scope.kind === "spaceChannel" || scope.kind === "spacePresence"
+      || scope.kind === "spaceMemberProfiles")
       && (groupId === undefined || scope.spaceId === groupId)));
 }

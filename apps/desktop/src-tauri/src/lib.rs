@@ -487,6 +487,7 @@ pub fn run() {
             scoped_commands::scoped_delete_message,
             scoped_commands::scoped_mark_channel_read,
             scoped_commands::scoped_space_members_page,
+            scoped_commands::scoped_space_members_by_id,
             scoped_commands::scoped_search_space_members,
             scoped_commands::scoped_request_member_cards,
             scoped_commands::scoped_member_photo,

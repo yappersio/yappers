@@ -183,6 +183,7 @@ function render(
         <ScopedMemberPanel
           spaceId={SPACE_ID}
           isOwner={isOwner}
+          isAdmin={entry?.kind === "members" && entry.members.some((member) => member.isLocal && member.isAdmin)}
           permissions={permissions}
           entry={entry}
           moderationEntry={moderation}

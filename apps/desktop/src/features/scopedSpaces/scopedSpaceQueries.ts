@@ -21,12 +21,15 @@ import { scopedSpaceRoles } from "../../bridge/scopedRolesBridge";
 import {
   scopedListSpaces,
   scopedSpaceChannels,
+  SCOPED_MEMBER_PAGE_MAX,
+  scopedSpaceMembersById,
   scopedSpaceMembersPage,
   type ScopedSpaceMember,
 } from "../../bridge/scopedSpacesBridge";
 import { marksOfMembers, publishPhotoMarks } from "../../state/photos/personPhotos";
 
 import { liveScopedSpaces } from "./scopedDeletedSpaces";
+import { patchMemberRows } from "./memberRowPatch";
 import { scopedMemberPaging, setScopedMemberPaging } from "./scopedMemberPaging";
 import {
   coalesceLoad,
@@ -136,13 +139,114 @@ async function fetchChannelsOnce(store: ScopedSpaceQueryStore, spaceId: string):
 const MEMBER_PAGE = 500;
 
 /**
- * The Space's members, page by page (P-PRESENCE-SCALE section 3): the first page, and again as many
- * pages as were loaded before, so a refresh keeps the rows the list showed.
+ * What a Space's member list still has to read: all of it again, or only some rows (G7-01).
+ * `afterPage` holds the accounts whose card changed while a next page was loading: that page may
+ * have read their old card, so they are read again once it is in.
  */
-export async function fetchScopedSpaceMembers(
+interface MemberWork {
+  full: boolean;
+  accounts: Set<string>;
+  afterPage: Set<string>;
+}
+
+const memberWork = new WeakMap<ScopedSpaceQueryStore, Map<string, MemberWork>>();
+const loadingMoreMembers = new Set<string>();
+
+function memberWorkOf(store: ScopedSpaceQueryStore, spaceId: string): MemberWork {
+  let perStore = memberWork.get(store);
+  if (perStore === undefined) {
+    perStore = new Map();
+    memberWork.set(store, perStore);
+  }
+  let work = perStore.get(spaceId);
+  if (work === undefined) {
+    work = { full: false, accounts: new Set(), afterPage: new Set() };
+    perStore.set(spaceId, work);
+  }
+  return work;
+}
+
+/**
+ * One run of the member list's work, coalesced on its key: a full reload when one was asked (it
+ * reads every changed row too), else the rows asked. The two never run at once, so a reload never
+ * overwrites a newer row, and a burst costs one load in flight and one after it.
+ */
+async function runMemberWork(store: ScopedSpaceQueryStore, spaceId: string): Promise<void> {
+  const work = memberWorkOf(store, spaceId);
+  if (work.full) {
+    work.full = false;
+    work.accounts.clear();
+    await fetchMembersOnce(store, spaceId);
+    return;
+  }
+  if (work.accounts.size === 0) return;
+  const accounts = [...work.accounts];
+  work.accounts.clear();
+  await patchMembersOnce(store, spaceId, accounts);
+}
+
+/**
+ * The Space's members, page by page (P-PRESENCE-SCALE section 3): the first page, and again as many
+ * pages as were loaded before, so a refresh keeps the rows the list showed. Coalesced with the
+ * row patches (`refreshScopedSpaceMemberRows`).
+ */
+export function fetchScopedSpaceMembers(store: ScopedSpaceQueryStore, spaceId: string): Promise<void> {
+  memberWorkOf(store, spaceId).full = true;
+  return coalesceLoad(store, scopedMembersKey(spaceId), () => runMemberWork(store, spaceId));
+}
+
+/**
+ * G7-01: re-reads the rows of `accountIds` the member list holds, whose cards changed, and patches
+ * them in place: no page is read again and no role recounted. Rows not loaded yet read fresh when
+ * their page loads; with nothing cached there is nothing to patch.
+ */
+export function refreshScopedSpaceMemberRows(
   store: ScopedSpaceQueryStore,
   spaceId: string,
+  accountIds: readonly string[],
 ): Promise<void> {
+  const entry = store.getState().entries[scopedMembersKey(spaceId)];
+  if (entry?.kind !== "members" || accountIds.length === 0) return Promise.resolve();
+  const work = memberWorkOf(store, spaceId);
+  for (const accountId of accountIds) {
+    work.accounts.add(accountId);
+    if (loadingMoreMembers.has(spaceId)) work.afterPage.add(accountId);
+  }
+  return coalesceLoad(store, scopedMembersKey(spaceId), () => runMemberWork(store, spaceId));
+}
+
+async function patchMembersOnce(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  accountIds: readonly string[],
+): Promise<void> {
+  const key = scopedMembersKey(spaceId);
+  const before = store.getState().entries[key];
+  if (before?.kind !== "members") return;
+  const loaded = new Set(before.members.map((member) => member.accountId));
+  const wanted = accountIds.filter((accountId) => loaded.has(accountId));
+  if (wanted.length === 0) return;
+  // More rows than one read takes: the list reads again whole, which reads them all.
+  if (wanted.length > SCOPED_MEMBER_PAGE_MAX) {
+    await fetchMembersOnce(store, spaceId);
+    return;
+  }
+  let rows: ScopedSpaceMember[];
+  try {
+    rows = await scopedSpaceMembersById(spaceId, wanted);
+  } catch {
+    // The next change of these cards, or the next reload, reads them again.
+    return;
+  }
+  const current = store.getState().entries[key];
+  if (current?.kind !== "members" || current.requestGeneration !== before.requestGeneration) return;
+  const patched = patchMemberRows(current.members, rows);
+  if (patched === current.members) return;
+  publishPhotoMarks(marksOfMembers(spaceId, rows));
+  store.getState().replace(key, { ...current, members: patched });
+}
+
+async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): Promise<void> {
   const key = scopedMembersKey(spaceId);
   const generation = nextRequestGeneration();
   const current = store.getState().entries[key];
@@ -190,8 +294,6 @@ export async function fetchScopedSpaceMembers(
   }
 }
 
-const loadingMoreMembers = new Set<string>();
-
 /** Appends the Space's next page of members, when one remains and none is loading already. */
 export async function loadMoreScopedSpaceMembers(
   store: ScopedSpaceQueryStore,
@@ -205,8 +307,16 @@ export async function loadMoreScopedSpaceMembers(
   try {
     const page = await scopedSpaceMembersPage(spaceId, after, MEMBER_PAGE);
     const current = store.getState().entries[key];
-    // A refresh or another account's store took the entry meanwhile: its own load decides.
-    if (current !== before || current?.kind !== "members" || current.status !== "ready") return;
+    // A refresh or another account's store took the entry meanwhile: its own load decides. A row
+    // patch keeps the entry's generation and its rows, so the page still appends.
+    if (
+      before?.kind !== "members" ||
+      current?.kind !== "members" ||
+      current.requestGeneration !== before.requestGeneration ||
+      current.status !== "ready"
+    ) {
+      return;
+    }
     const known = new Set(current.members.map((member) => member.accountId));
     const fresh = page.members.filter((member) => !known.has(member.accountId));
     publishPhotoMarks(marksOfMembers(spaceId, fresh));
@@ -216,6 +326,13 @@ export async function loadMoreScopedSpaceMembers(
     // The next time the last rows come on screen asks again.
   } finally {
     loadingMoreMembers.delete(spaceId);
+    // The cards that changed while the page loaded patch its rows now they are in.
+    const work = memberWorkOf(store, spaceId);
+    if (work.afterPage.size > 0) {
+      const accounts = [...work.afterPage];
+      work.afterPage.clear();
+      void refreshScopedSpaceMemberRows(store, spaceId, accounts);
+    }
   }
 }
 

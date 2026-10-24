@@ -36,7 +36,8 @@
 //! unasked -- a greeting, or one forwarded -- goes at once to every session
 //! of every other peer that reads the Space topic, so a rename crosses the
 //! Space session by session, once per revision; one this device asked for
-//! is kept, not forwarded. The Space's member list is invalidated.
+//! is kept, not forwarded. Each stored card invalidates its member's row
+//! alone (`StateInvalidationScope::SpaceMemberProfile`), never the whole Space.
 //!
 //! ## Cards for the rows on screen
 //!
@@ -612,7 +613,7 @@ impl SessionMemberProfiles {
         let profiles = self.app.scoped_room_runtime.member_profiles();
         let now = Instant::now();
         let mut space: Option<Option<Arc<GovernanceState>>> = None;
-        let mut stored = false;
+        let mut stored = Vec::new();
         let mut forward = Vec::new();
         let mut checked = Vec::new();
         for card in cards {
@@ -647,7 +648,10 @@ impl SessionMemberProfiles {
             let unsigned = &card.unsigned;
             match outcome {
                 Ok(RoomScopedMemberProfilePut::Stored) => {
-                    stored = true;
+                    stored.push(StateInvalidationScope::SpaceMemberProfile {
+                        room_id: self.room_id,
+                        account_id: unsigned.account_id,
+                    });
                     profiles.note_stored(unsigned);
                     if !profiles.was_asked(self.room_id, unsigned.account_id, now) {
                         forward.push(card);
@@ -659,15 +663,15 @@ impl SessionMemberProfiles {
                 }
             }
         }
-        if !stored {
+        if stored.is_empty() {
             return;
         }
-        let _ = self.app.publish_state_invalidation(
-            self.local_account_id,
-            [StateInvalidationScope::Space {
-                room_id: self.room_id,
-            }],
-        );
+        // G7-01: only the rows of the members whose card changed, never the whole Space.
+        for scopes in stored.chunks(crate::MAX_STATE_INVALIDATION_SCOPES) {
+            let _ = self
+                .app
+                .publish_state_invalidation(self.local_account_id, scopes.iter().copied());
+        }
         if forward.is_empty() {
             return;
         }

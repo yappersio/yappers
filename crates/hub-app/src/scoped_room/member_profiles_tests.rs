@@ -960,6 +960,71 @@ async fn only_a_member_s_own_newer_card_is_taken() {
     peer.stop().await;
 }
 
+/// G7-01: a stored card invalidates its member's row alone, never the whole
+/// Space, and that row reads back by account without a page; an account that
+/// is no member reads back nothing.
+#[tokio::test(start_paused = true)]
+async fn a_stored_card_invalidates_its_member_s_row_alone() {
+    let owner = TestAccount::create("g7-row-owner", "Owner").await;
+    let member = TestAccount::create("g7-row-member", "Member").await;
+    let stranger = TestAccount::create("g7-row-stranger", "Stranger").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let member_id = member.account_id();
+
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (90, 91)).await;
+    peer.start(member_profiles(
+        room_id,
+        vec![signed_card(&member, room_id, 5, "Member")],
+    ))
+    .await;
+    let taken = || name_of(&owner, room_id, member_id).as_deref() == Some("Member");
+    assert!(
+        eventually(LIVE_BOUND, taken).await,
+        "the member's first card was dropped"
+    );
+    settle().await;
+
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+    peer.write(member_profiles(
+        room_id,
+        vec![signed_card(&member, room_id, 6, "Member Renamed")],
+    ))
+    .await;
+    let renamed = || name_of(&owner, room_id, member_id).as_deref() == Some("Member Renamed");
+    assert!(
+        eventually(LIVE_BOUND, renamed).await,
+        "the member's newer card was dropped"
+    );
+    let mut scopes = Vec::new();
+    while let Ok(invalidation) = invalidations.try_recv() {
+        scopes.extend(invalidation.scopes.as_slice().iter().copied());
+    }
+    assert!(
+        scopes.contains(&crate::StateInvalidationScope::SpaceMemberProfile {
+            room_id,
+            account_id: member_id,
+        }),
+        "the card invalidated no row: {scopes:?}"
+    );
+    assert!(
+        !scopes.contains(&crate::StateInvalidationScope::Space { room_id }),
+        "the card invalidated the whole Space: {scopes:?}"
+    );
+
+    let rows = owner
+        .app
+        .scoped_rooms()
+        .space_members_by_id(room_id, &[stranger.account_id(), member_id])
+        .expect("the owner reads the rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].account_id, member_id);
+    assert_eq!(rows[0].display_name.as_deref(), Some("Member Renamed"));
+    assert_eq!(rows[0].profile_revision, Some(6));
+
+    peer.stop().await;
+}
+
 /// Plan slice S47b: a removed member's stored card is dropped, and it shows
 /// no name any more.
 #[tokio::test(start_paused = true)]
