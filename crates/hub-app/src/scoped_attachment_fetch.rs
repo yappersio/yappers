@@ -884,14 +884,16 @@ fn resolve_undownloaded_space_avatar(
     Ok(reference)
 }
 
-/// Runs [`fetch_from_a_connected_peer`]; when no connected peer granted a permit
-/// (`NoConnectedPeer`/`EveryPeerRefused`, never a failed transfer), dials the holder and asks
-/// it first in one more swarm (ADR 0055 S27). A file lives only on the device that uploaded it
+/// Runs [`fetch_from_a_connected_peer`]; when no connected holder delivered it
+/// (`NoConnectedPeer`, `EveryPeerRefused`, or `EveryTransferFailed`: a cached copy's holder may
+/// pause its transfer mid-way), dials the holder and asks it first in one more swarm (ADR 0055
+/// S27). Verified ranges already here stay, so the retry asks only for what is missing. A file lives only on the device that uploaded it
 /// (SW-4b), so the holder account is dialed by device: `uploader_device_id` first, then its
 /// other active devices in manifest order, each asked once, all within
-/// [`TARGETED_DIAL_DEADLINE`]; with no device known, the account itself. Without a holder, or
-/// when every retry fails the same way, the original error is returned unchanged; a retry that
-/// got further answers with its own error.
+/// [`TARGETED_DIAL_DEADLINE`]; with no device known, the account itself. No device is asked
+/// twice, so a source that failed verification is never asked again. Without a holder, or when
+/// no retry gets further, the original error is returned unchanged; otherwise the error of the
+/// attempt that got furthest ([`holder_reach`]).
 // Every parameter is a distinct piece the fetch threads through.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_with_targeted_retry(
@@ -917,7 +919,8 @@ async fn fetch_with_targeted_retry(
     };
     let mut asked = BTreeSet::new();
     let first_attempt = fetch_from_a_connected_peer(&swarm, uploader_device_id, &mut asked).await;
-    let Some(holder_account_id) = holder_account_id.filter(|_| no_permit_granted(&first_attempt))
+    let Some(holder_account_id) =
+        holder_account_id.filter(|_| holder_reach(&first_attempt).is_some())
     else {
         return first_attempt;
     };
@@ -968,17 +971,14 @@ async fn fetch_with_targeted_retry(
             return first_attempt;
         }
         let retry = fetch_from_a_connected_peer(&swarm, uploader_device_id, &mut asked).await;
-        return if no_permit_granted(&retry) {
-            first_attempt
-        } else {
-            retry
-        };
+        return further(first_attempt, retry);
     }
     let mut left: Vec<DeviceId> = devices
         .into_iter()
         .filter(|device_id| !asked.contains(&(holder_account_id, *device_id)))
         .collect();
     let dial_deadline = tokio::time::Instant::now() + TARGETED_DIAL_DEADLINE;
+    let mut furthest = first_attempt;
     while !left.is_empty() {
         let device_id = left.remove(0);
         if asked.contains(&(holder_account_id, device_id)) {
@@ -999,22 +999,35 @@ async fn fetch_with_targeted_retry(
             continue;
         }
         let retry = fetch_from_a_connected_peer(&swarm, Some(device_id), &mut asked).await;
-        if !no_permit_granted(&retry) {
+        if holder_reach(&retry).is_none() {
             return retry;
         }
+        furthest = further(furthest, retry);
     }
-    first_attempt
+    furthest
 }
 
-/// Whether a fetch ended before any holder granted a permit: none was
-/// connected, or every one asked refused -- what dialing another holder
-/// may cure.
-fn no_permit_granted<T>(attempt: &Result<T, ScopedCiphertextFetchError>) -> bool {
-    matches!(
-        attempt,
-        Err(ScopedCiphertextFetchError::NoConnectedPeer
-            | ScopedCiphertextFetchError::EveryPeerRefused(_))
-    )
+/// How far a fetch that every holder asked failed got, when dialing another holder may cure
+/// it: none was connected (0), every one asked refused (1), or every granted transfer failed
+/// (2). `None` for a success or a local fault, which another holder cannot change.
+fn holder_reach<T>(attempt: &Result<T, ScopedCiphertextFetchError>) -> Option<u8> {
+    match attempt {
+        Err(ScopedCiphertextFetchError::NoConnectedPeer) => Some(0),
+        Err(ScopedCiphertextFetchError::EveryPeerRefused(_)) => Some(1),
+        Err(ScopedCiphertextFetchError::EveryTransferFailed(_)) => Some(2),
+        _ => None,
+    }
+}
+
+/// `retry` unless it is curable and got no further than `earlier`, which then stands.
+fn further<T>(
+    earlier: Result<T, ScopedCiphertextFetchError>,
+    retry: Result<T, ScopedCiphertextFetchError>,
+) -> Result<T, ScopedCiphertextFetchError> {
+    match (holder_reach(&earlier), holder_reach(&retry)) {
+        (Some(before), Some(now)) if now <= before => earlier,
+        _ => retry,
+    }
 }
 
 /// What one swarm over the connected holders fetches, and from whom.
@@ -1571,6 +1584,49 @@ mod tests {
             ),
             [account(8), account(3), account(3), account(5)]
         );
+    }
+
+    /// G5-02: a cached copy's failed transfer still lets the fetch dial the uploader, and a
+    /// retry's error stands only when it got further than the attempt before it.
+    #[test]
+    fn a_failed_transfer_still_falls_back_to_the_uploader() {
+        type Attempt = Result<(), ScopedCiphertextFetchError>;
+        let none = || -> Attempt { Err(ScopedCiphertextFetchError::NoConnectedPeer) };
+        let refused = || -> Attempt {
+            Err(ScopedCiphertextFetchError::EveryPeerRefused(
+                ScopedAttachmentPermitRequestError::TimedOut,
+            ))
+        };
+        let failed = || -> Attempt {
+            Err(ScopedCiphertextFetchError::EveryTransferFailed(
+                ScopedAttachmentTransferError::Connect,
+            ))
+        };
+        let local = || -> Attempt { Err(ScopedCiphertextFetchError::ClockUnavailable) };
+
+        assert_eq!(holder_reach(&none()), Some(0));
+        assert_eq!(holder_reach(&refused()), Some(1));
+        assert_eq!(holder_reach(&failed()), Some(2));
+        assert_eq!(holder_reach(&local()), None);
+        assert_eq!(holder_reach(&Ok::<(), _>(())), None);
+
+        assert!(matches!(
+            further(failed(), none()),
+            Err(ScopedCiphertextFetchError::EveryTransferFailed(_))
+        ));
+        assert!(matches!(
+            further(failed(), refused()),
+            Err(ScopedCiphertextFetchError::EveryTransferFailed(_))
+        ));
+        assert!(matches!(
+            further(none(), failed()),
+            Err(ScopedCiphertextFetchError::EveryTransferFailed(_))
+        ));
+        assert!(matches!(
+            further(failed(), local()),
+            Err(ScopedCiphertextFetchError::ClockUnavailable)
+        ));
+        assert!(further(failed(), Ok(())).is_ok());
     }
 
     /// Test round 1, T38: a fetched attachment the local account uploaded
