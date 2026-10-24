@@ -176,6 +176,8 @@ struct Scenario {
     intermediate: bool,
     /// The Space turns invite-only before X goes offline, and N joins by a target invite.
     invite_only: bool,
+    /// N starts in X's 30 s catch-up cooldown, as after one refused attempt.
+    cooled_down: bool,
 }
 
 /// The returning member X learns the newcomer N from N alone.
@@ -193,6 +195,7 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         missed,
         intermediate,
         invite_only,
+        cooled_down,
     } = case;
     let owner = TestAccount::create(&format!("{tag}-owner")).await;
     let first = TestAccount::create(&format!("{tag}-returning")).await;
@@ -450,6 +453,19 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         version: WireVersion::new(),
         kind: voice(room),
     });
+    if cooled_down {
+        let mut book = returning
+            .app
+            .scoped_room_runtime
+            .join_catch_ups
+            .0
+            .lock()
+            .unwrap();
+        let room_book = book.rooms.entry(room).or_default();
+        room_book
+            .failed
+            .insert(newcomer.account_id(), tokio::time::Instant::now());
+    }
     let start = tokio::time::Instant::now();
     let new_runtime = spawn_runtime(&newcomer, &network);
     loop {
@@ -463,11 +479,18 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         // The paused clock jumps ahead while a loaded gate keeps the runtime busy, so time
         // only bounds the run; the recorded ends below prove every attempt asked BUSY 500.
         assert!(
-            !cooling_down(&returning, room, newcomer.account_id()),
+            cooled_down || !cooling_down(&returning, room, newcomer.account_id()),
             "a newcomer's attempt must not end in a cooldown"
         );
+        // A cooldown already running is waited out, then the dialer's own backoff, which
+        // grows to a minute: well under the 600 s floor a long BUSY run would reach.
+        let bound = if cooled_down {
+            Duration::from_secs(300)
+        } else {
+            COOLDOWN - Duration::from_secs(5)
+        };
         assert!(
-            start.elapsed() < COOLDOWN - Duration::from_secs(5),
+            start.elapsed() < bound,
             "a member must redial after BUSY 500, without waiting out a cooldown"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -476,14 +499,41 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
     let ends = ended_with(&returning, newcomer.account_id());
     assert!(
         ends.iter().all(|(recovered, retry_after_ms)| {
-            *retry_after_ms == 500
-                && matches!(
-                    recovered,
-                    Recovered::Member | Recovered::Progress | Recovered::Transient
-                )
+            let cooldown = cooled_down
+                && *recovered == Recovered::Refused("pair_cooldown")
+                && *retry_after_ms == 5_000;
+            cooldown
+                || *retry_after_ms == 500
+                    && matches!(
+                        recovered,
+                        Recovered::Member | Recovered::Progress | Recovered::Transient
+                    )
         }),
         "every attempt of N's asks a redial in 500 ms: {ends:?}"
     );
+    // N's runtime reaps each catch-up's BUSY as its session's end: the cooldown's long ones
+    // count once toward its long BUSY run, the short ones not at all.
+    let runs: Vec<_> = crate::scoped_room::session_runtime::LONG_BUSY_RUNS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(account, at, _, _)| (*account, *at) == (newcomer.account_id(), room))
+        .map(|(_, _, end, streak)| (*end, *streak))
+        .collect();
+    let refusals = ends
+        .iter()
+        .filter(|(recovered, _)| matches!(recovered, Recovered::Refused(_)))
+        .count();
+    if cooled_down {
+        assert!(refusals >= 1, "{ends:?}");
+        assert!(
+            runs.iter().any(|(_, streak)| *streak == 1)
+                && runs.iter().all(|(_, streak)| *streak <= 1),
+            "{runs:?}"
+        );
+    } else {
+        assert!(runs.iter().all(|(_, streak)| *streak == 0), "{runs:?}");
+    }
     assert_eq!(
         ends.last().map(|(recovered, _)| *recovered),
         Some(Recovered::Member)
@@ -955,6 +1005,24 @@ async fn unknown_author_operations_are_refused_and_never_buffered() {
     runtime.shutdown().await.unwrap();
 }
 
+/// SF-A: a newcomer already in X's cooldown is turned away until it ends, its long BUSY ends
+/// counted once, and reaches X just after it, never held off by a long floor.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_in_a_cooldown_reaches_the_member_when_it_ends() {
+    tokio::time::timeout(
+        Duration::from_secs(300),
+        returning_member_scenario(
+            "sf-a-cooldown",
+            Scenario {
+                cooled_down: true,
+                ..Scenario::default()
+            },
+        ),
+    )
+    .await
+    .expect("bounded cooldown scenario");
+}
+
 #[tokio::test(start_paused = true)]
 async fn returning_member_crosses_a_missed_gap_longer_than_one_attempt() {
     tokio::time::timeout(
@@ -1077,6 +1145,7 @@ async fn an_invite_only_stranger_gets_heads_only_after_pushing_genuine_governanc
         (false, None, true),
         (true, None, false),
         (true, Some("invite"), false),
+        (true, Some("invite"), true),
         (true, Some("genesis"), false),
     ];
     for (real_head, replay, unknown_room) in cases {
@@ -1099,18 +1168,36 @@ async fn an_invite_only_stranger_gets_heads_only_after_pushing_genuine_governanc
                 test_now_ms(),
             )
             .unwrap();
+        // A ticket of a Space the owner does not know, by an inviter it never met, for the
+        // unknown room; else one of the owner's own.
+        let third = TestAccount::create("g3-04-prove-third").await;
+        let (issuer, ticket_room) = if unknown_room && real_head {
+            let (third_room, _, _) = owner_creates_space_with_history_and_join_link(
+                &third,
+                RoomScopedJoinPolicy::OPEN,
+                test_now_ms(),
+            );
+            (&third, third_room)
+        } else {
+            (&owner, room)
+        };
         // What a ticket hands anyone who sees it.
-        let ticket = owner
+        let ticket = issuer
             .app
             .scoped_rooms()
-            .invite(&owner.device, room, stranger.account_id(), test_now_ms())
+            .invite(
+                &issuer.device,
+                ticket_room,
+                stranger.account_id(),
+                test_now_ms(),
+            )
             .unwrap();
-        owner
+        issuer
             .app
             .scoped_rooms()
             .cancel_invite(
-                &owner.device,
-                room,
+                &issuer.device,
+                ticket_room,
                 ticket.invite_operation.unsigned.operation_id,
                 test_now_ms(),
             )
@@ -1125,10 +1212,10 @@ async fn an_invite_only_stranger_gets_heads_only_after_pushing_genuine_governanc
             .clone();
         let before = space_ops(&owner, room);
         let runtime = spawn_runtime(&owner, &network);
-        let dialed = if unknown_room {
-            RoomId::from_bytes([0x5e; 32])
-        } else {
-            room
+        let dialed = match (unknown_room, real_head) {
+            (true, true) => ticket_room,
+            (true, false) => RoomId::from_bytes([0x5e; 32]),
+            (false, _) => room,
         };
         let (_link, mut send, mut recv) =
             stranger_stream(&stranger, &owner, &network, dialed).await;
@@ -1162,6 +1249,10 @@ async fn an_invite_only_stranger_gets_heads_only_after_pushing_genuine_governanc
                     );
                     assert_eq!(scope, authoring::space_scope(room));
                     frontier += 1;
+                }
+                // It would show which authors this device lacks, so which Space it knows.
+                RoomScopedFrameKind::AuthorityRequest { .. } => {
+                    panic!("X asked an unproven peer for an authority: {case}")
                 }
                 other => break other,
             }

@@ -292,9 +292,10 @@ mod hooks {
 /// How an attempt stops: refused outright, or finished with what it pulled admitted.
 #[derive(Clone, Copy)]
 enum Stop {
-    /// The peer sent what no member does, or nothing in time: nothing is admitted.
+    /// The peer sent what no member does, or no heads in time: nothing is admitted.
     Refuse(&'static str),
-    /// A bound, the peer's end or a complete closure: the causally complete part is admitted.
+    /// A bound, a window or the deadline, the peer's end or a complete closure: the causally
+    /// complete part pulled, if any, is admitted.
     Finish(&'static str),
 }
 
@@ -316,6 +317,8 @@ struct Pulled {
     dropped: BTreeSet<RoomOperationId>,
     unavailable: BTreeSet<AccountId>,
     requests: BTreeMap<AccountId, sync::PendingAuthorityRequest>,
+    /// Authors whose operations wait here and whose authority is not asked for yet.
+    unasked: Vec<AccountId>,
     authors_asked: usize,
     /// For this attempt's resolution only; kept after admission only for a member.
     fetched: BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
@@ -452,7 +455,8 @@ async fn pull<'a>(
             .is_some())
     };
     let first_heads_deadline = tokio::time::Instant::now() + FIRST_HEADS_DEADLINE;
-    // Set by the first WantOps: a slot is kept past it only once `kept`.
+    // Set by the first WantOps: a slot is kept past it only once `kept`; its expiry still
+    // admits the causally complete part pulled until then.
     let mut first_ops_deadline = None;
     let mut pulled = Pulled::default();
     let mut heads_sent = false;
@@ -478,6 +482,8 @@ async fn pull<'a>(
                 let mut limited = (&mut *recv).take(remaining as u64);
                 let reading =
                     hub_net::read_frame_generic(&mut limited, &[MessageType::RoomScoped], DEADLINE);
+                // Without a slot, no heads in time refuse; with one, the first-operation window
+                // or the deadline ends the attempt, admitting the complete part pulled.
                 let (at, late) = match (permit.is_some(), first_ops_deadline) {
                     (false, _) => (first_heads_deadline, Stop::Refuse("no_first_heads")),
                     (true, Some(at)) if !kept => (at, Stop::Finish("no_verified_operation")),
@@ -627,18 +633,7 @@ async fn pull<'a>(
                 if let Some(stop) = stop {
                     break 'pull stop;
                 }
-                for account_id in unknown {
-                    if pulled.authors_asked >= MAX_AUTHORS {
-                        break 'pull Stop::Finish("author_limit");
-                    }
-                    let nonce = sync::fresh_authority_request_nonce()?;
-                    let kind = RoomScopedFrameKind::AuthorityRequest { account_id, nonce };
-                    write(app, send, frame_of(kind)).await?;
-                    pulled
-                        .requests
-                        .insert(account_id, sync::PendingAuthorityRequest::new(nonce));
-                    pulled.authors_asked += 1;
-                }
+                pulled.unasked.extend(unknown);
             }
             // The member session's relay answers, validated as that session validates them.
             RoomScopedFrameKind::AuthorityResponsePage {
@@ -708,6 +703,22 @@ async fn pull<'a>(
             }
             RoomScopedFrameKind::Close { .. } => break 'pull Stop::Finish("peer_closed"),
             _ => {} // Catalogs, objects, keys and every other scope are ignored.
+        }
+        // A `prove_first` peer is asked for no authority before it unlocked this device's
+        // heads: a request would show it which authors this device lacks.
+        if !prove_first || unlocked {
+            for account_id in std::mem::take(&mut pulled.unasked) {
+                if pulled.authors_asked >= MAX_AUTHORS {
+                    break 'pull Stop::Finish("author_limit");
+                }
+                let nonce = sync::fresh_authority_request_nonce()?;
+                let kind = RoomScopedFrameKind::AuthorityRequest { account_id, nonce };
+                write(app, send, frame_of(kind)).await?;
+                pulled
+                    .requests
+                    .insert(account_id, sync::PendingAuthorityRequest::new(nonce));
+                pulled.authors_asked += 1;
+            }
         }
         if bytes > MAX_BYTES {
             break 'pull Stop::Finish("byte_limit");

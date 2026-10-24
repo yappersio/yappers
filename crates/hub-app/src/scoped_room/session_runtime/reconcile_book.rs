@@ -566,7 +566,7 @@ mod tests {
                     // Reschedule one failure; retry exhaustion is a separate case.
                     attempts: 1,
                     next_attempt_at: now + Duration::from_millis(millis),
-                    long_busy: 0,
+                    long_busy: Default::default(),
                 },
             );
         }
@@ -591,7 +591,7 @@ mod tests {
                 RetryState {
                     attempts: 1,
                     next_attempt_at: now,
-                    long_busy: 0,
+                    long_busy: Default::default(),
                 },
             );
         }
@@ -637,7 +637,7 @@ mod tests {
                 RetryState {
                     attempts,
                     next_attempt_at: now + Duration::from_secs(5),
-                    long_busy: 0,
+                    long_busy: Default::default(),
                 },
             );
         }
@@ -654,7 +654,7 @@ mod tests {
             RetryState {
                 attempts: 3,
                 next_attempt_at: now + Duration::from_secs(5),
-                long_busy: 0,
+                long_busy: Default::default(),
             },
         );
         assert_eq!(book.route_changed_rooms(), vec![room(1)]);
@@ -719,19 +719,21 @@ mod tests {
         assert_eq!(state.pairs.len(), SERVING_KEYS_CAP);
         assert_eq!(state.deadlines.len(), SERVING_KEYS_CAP);
     }
-    /// Review G3-04: a device that answers every dial with a long BUSY -- one that wiped the
-    /// Space, say -- is waited for as after `UNAUTHORIZED` from the third in a row; a short
-    /// BUSY neither counts nor breaks the run, and any other end, or a healthy session, does.
+    /// Review G3-04: a long BUSY counts once per catch-up cooldown, so a newcomer refused once
+    /// and then turned away by the cooldown twice is never held off past it; a device that
+    /// answers every dial with a long BUSY -- one that wiped the Space, say -- is held off longer
+    /// and longer, up to the `UNAUTHORIZED` floor. A short BUSY neither counts nor breaks the
+    /// run; any other end, or a healthy session, does.
     #[test]
-    fn long_busy_ends_in_a_row_wait_as_unauthorized_and_short_busy_changes_nothing() {
+    fn long_busy_runs_count_once_per_cooldown_and_grow_toward_unauthorized() {
         use super::super::{
             LONG_BUSY, SHORT_BUSY, SessionEnd, UNAUTHORIZED_RETRY, retry_after_end,
         };
-        let mut book = RetryBook::default();
-        let now = Instant::now();
         let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
         let (long, short) = (SessionEnd::Busy(LONG_BUSY), SessionEnd::Busy(SHORT_BUSY));
-        let end = |book: &mut RetryBook, end: SessionEnd, healthy: bool| {
+        let start = Instant::now();
+        let end = |book: &mut RetryBook, end: SessionEnd, healthy: bool, at: u64| {
+            let now = start + Duration::from_secs(at);
             let floor = match end {
                 SessionEnd::Busy(delay) => Some(delay),
                 _ => None,
@@ -739,24 +741,31 @@ mod tests {
             retry_after_end(book, key, end, healthy, floor, now);
             book.get(&key).unwrap().next_attempt_at - now
         };
-        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
-        assert!(end(&mut book, short, false) < UNAUTHORIZED_RETRY);
-        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
-        assert!(
-            end(&mut book, long, false) >= UNAUTHORIZED_RETRY,
-            "the third in a row"
-        );
+        // The newcomer: refused, then the 30 s cooldown twice, then a progress BUSY.
+        let mut book = RetryBook::default();
+        for at in [0, 5, 10, 15] {
+            assert!(
+                end(&mut book, long, false, at) <= Duration::from_secs(30),
+                "{at}"
+            );
+        }
+        assert!(end(&mut book, short, false, 31) <= Duration::from_secs(30));
+        // The wiped device: a long BUSY every 40 s.
+        let mut book = RetryBook::default();
+        let waits: Vec<_> = (0..10)
+            .map(|n| end(&mut book, long, false, 40 * n))
+            .collect();
+        assert!(waits[2] >= Duration::from_secs(10), "{waits:?}");
+        assert!(waits[5] >= Duration::from_secs(80), "{waits:?}");
+        assert!(waits[9] >= UNAUTHORIZED_RETRY && waits[9] < UNAUTHORIZED_RETRY * 2);
         // A short BUSY keeps its own floor and the run.
-        assert!(end(&mut book, short, false) < UNAUTHORIZED_RETRY);
-        assert!(end(&mut book, long, false) >= UNAUTHORIZED_RETRY);
-        // Any other end breaks the run.
-        end(&mut book, SessionEnd::Transport, false);
-        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
-        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
-        // So does a healthy session, whatever it ended with.
-        end(&mut book, long, true);
-        assert_eq!(book.get(&key).unwrap().long_busy, 0);
-        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
+        assert!(end(&mut book, short, false, 400) <= Duration::from_secs(60));
+        assert!(end(&mut book, long, false, 440) >= UNAUTHORIZED_RETRY);
+        // Any other end breaks the run, and so does a healthy session.
+        end(&mut book, SessionEnd::Transport, false, 480);
+        assert!(end(&mut book, long, false, 520) <= Duration::from_secs(60));
+        end(&mut book, long, true, 560);
+        assert_eq!(book.get(&key).unwrap().long_busy, Default::default());
     }
     #[test]
     fn p8_failed_pairs_park_without_timers_and_only_meaningful_changes_rearm() {
