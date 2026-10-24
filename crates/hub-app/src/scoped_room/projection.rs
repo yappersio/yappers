@@ -2339,7 +2339,8 @@ impl ScopedRoomUseCases {
         let payload: ChannelMessagePayload = body.payload;
         let mut attachments = Vec::with_capacity(payload.attachments.as_slice().len());
         for reference in payload.attachments.into_inner() {
-            attachments.push(self.resolve_scoped_message_attachment(channel_id, reference)?);
+            attachments
+                .push(self.resolve_scoped_message_attachment(room_id, channel_id, reference)?);
         }
         let content = ScopedMessageContent::Available {
             text: payload.text.map(|text| text.into_inner()),
@@ -2526,6 +2527,7 @@ impl ScopedRoomUseCases {
     /// there at all or who posted it.
     fn resolve_scoped_message_attachment(
         &self,
+        room_id: RoomId,
         channel_id: RoomChannelId,
         reference: ChannelMessageAttachmentReference,
     ) -> Result<ScopedMessageAttachmentReference, ScopedProjectionError> {
@@ -2540,6 +2542,13 @@ impl ScopedRoomUseCases {
             Some(origin) if origin.channel_id == channel_id => {
                 let state =
                     if self.scoped_attachment_blob_is_local(reference.ciphertext_blob_hash)? {
+                        // R6-I-06: a release of its copy refreshes this card.
+                        crate::content_resource_policy::note_copy_shown(
+                            &self.app,
+                            reference.ciphertext_blob_hash,
+                            room_id,
+                            channel_id,
+                        );
                         ScopedAttachmentState::Available
                     } else if self
                         .app

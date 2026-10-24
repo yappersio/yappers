@@ -18,18 +18,125 @@
 //! moment it is released the file shows as not downloaded. A copy being read
 //! or served keeps its bytes while its lease lasts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hub_core::ids::{CiphertextBlobHash, ContentId};
+use hub_core::ids::{CiphertextBlobHash, ContentId, RoomChannelId, RoomId};
 use hub_store::{
     PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval,
 };
 
 use super::{ContentResourcePolicyError, ContentResourceUsage};
-use crate::HubApp;
+use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
 
 /// The copies one write transaction releases (R4-A-01).
 const RELEASE_BATCH: usize = 256;
+
+/// R6-I-06: how many files [`ShownCopies`] keeps the channels of.
+const MAX_SHOWN_FILES: usize = 1_024;
+/// The channels one file is kept in: a file posted again elsewhere.
+const MAX_SHOWN_CHANNELS: usize = 4;
+
+/// R6-I-06: the channels whose message cards this process last read each
+/// Space file in as available, so that releasing a copy refreshes exactly
+/// those cards: no store row leads from a file back to its messages. At
+/// most [`MAX_SHOWN_FILES`], the least recently read leaving first; a
+/// mounted card is read again whenever its channel is.
+#[derive(Default)]
+pub(crate) struct ShownCopies(Mutex<Shown>);
+
+#[derive(Default)]
+struct Shown {
+    /// Each file, when it was last read, and its channels.
+    files: BTreeMap<PhysicalBlobKey, (u64, Vec<(RoomId, RoomChannelId)>)>,
+    /// The files by when each was read, oldest first; a row a later read
+    /// of its file outdated is skipped.
+    order: VecDeque<(u64, PhysicalBlobKey)>,
+    reads: u64,
+}
+
+impl ShownCopies {
+    fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The channels whose cards showed any of `released`, which no longer
+    /// show available.
+    fn take(&self, released: &BTreeSet<PhysicalBlobKey>) -> BTreeSet<(RoomId, RoomChannelId)> {
+        let mut shown = self.shown();
+        released
+            .iter()
+            .filter_map(|key| shown.files.remove(key))
+            .flat_map(|(_, channels)| channels)
+            .collect()
+    }
+}
+
+/// R6-I-06: a message card of `channel_id` in `room_id` read the file
+/// `hash` as available (see [`ShownCopies`]). One lock and no store read.
+pub(crate) fn note_copy_shown(
+    app: &HubApp,
+    hash: CiphertextBlobHash,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) {
+    let mut guard = app.content_custody_shown.shown();
+    let shown = &mut *guard;
+    shown.reads += 1;
+    let read = shown.reads;
+    let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+    let (at, channels) = shown.files.entry(key).or_default();
+    *at = read;
+    if !channels.contains(&(room_id, channel_id)) {
+        if channels.len() >= MAX_SHOWN_CHANNELS {
+            channels.remove(0);
+        }
+        channels.push((room_id, channel_id));
+    }
+    shown.order.push_back((read, key));
+    if shown.order.len() > 2 * MAX_SHOWN_FILES {
+        let files = &shown.files;
+        shown
+            .order
+            .retain(|(read, key)| files.get(key).is_some_and(|(at, _)| at == read));
+    }
+    while shown.files.len() > MAX_SHOWN_FILES {
+        let Some((read, key)) = shown.order.pop_front() else {
+            break;
+        };
+        if shown.files.get(&key).is_some_and(|(at, _)| *at == read) {
+            shown.files.remove(&key);
+        }
+    }
+}
+
+/// R6-I-06: each channel whose cards showed a file of `released` as
+/// available is invalidated, once, so its cards read it as not downloaded
+/// and offer to download it again.
+fn refresh_released_cards(app: &HubApp, released: &BTreeSet<PhysicalBlobKey>) {
+    if released.is_empty() {
+        return;
+    }
+    let channels = app.content_custody_shown.take(released);
+    if channels.is_empty() {
+        return;
+    }
+    let Ok(Some(identity)) = app.store().local_identity() else {
+        return;
+    };
+    let scopes: Vec<StateInvalidationScope> = channels
+        .into_iter()
+        .map(
+            |(room_id, channel_id)| StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        )
+        .collect();
+    for chunk in scopes.chunks(MAX_STATE_INVALIDATION_SCOPES) {
+        let _ = app.publish_state_invalidation(identity.account_id(), chunk.iter().cloned());
+    }
+}
 
 /// What one [`enforce_content_custody`] pass released.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,10 +157,10 @@ pub async fn enforce_content_custody(
     app: &HubApp,
     now_ms: u64,
 ) -> Result<ContentCustodyReport, ContentResourcePolicyError> {
-    let _content = app
+    let content = app
         .begin_content_operation()
         .map_err(|_| ContentResourcePolicyError::ContentClosed)?;
-    let _operation = app.acquire_physical_blob_operation().await;
+    let operation = app.acquire_physical_blob_operation().await;
     let arrivals = &app.content_custody_arrivals;
     arrivals.begin_scan();
     // R-DESK-1: the walk reads every copy this device keeps and releases some.
@@ -62,6 +169,7 @@ pub async fn enforce_content_custody(
         let mut copies = copy_entries(app)?;
         let mut report = ContentCustodyReport::default();
         let mut failed = BTreeSet::new();
+        let mut released_keys = BTreeSet::new();
         loop {
             // Planned as if every release succeeds; a failed one is never planned again.
             let mut planned = Vec::new();
@@ -76,6 +184,7 @@ pub async fn enforce_content_custody(
                 break;
             }
             let released = release(app, &planned, &mut failed);
+            released_keys.extend(released.iter().copied());
             copies.retain(|(blob, _)| {
                 if !released.contains(&blob.key) {
                     return true;
@@ -90,18 +199,23 @@ pub async fn enforce_content_custody(
         }
         report.deferred_count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
         let bytes = copies.iter().map(|(blob, _)| blob.exact_bytes).sum::<u64>();
-        Ok((report, policy, bytes, copies.len() as u64))
+        Ok((report, policy, bytes, copies.len() as u64, released_keys))
     });
-    match pass {
-        Ok((report, policy, bytes, count)) => {
+    let pass = match pass {
+        Ok((report, policy, bytes, count, released)) => {
             arrivals.settle(bytes, count, policy);
-            Ok(report)
+            Ok((report, released))
         }
         Err(error) => {
             arrivals.forget();
             Err(error)
         }
-    }
+    };
+    drop(operation);
+    drop(content);
+    let (report, released) = pass?;
+    refresh_released_cards(app, &released);
+    Ok(report)
 }
 
 /// Commits `planned` in batches of [`RELEASE_BATCH`]: the keys released. A

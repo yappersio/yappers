@@ -616,6 +616,119 @@ async fn a_file_waiting_for_a_holder_reads_waiting_until_its_wait_is_cancelled()
     assert_eq!((stats.queued, stats.cancelled, stats.waiting), (1, 1, 0));
 }
 
+/// R6-I-06: two copies whose cards a channel showed available, released by the cache limits,
+/// invalidate that channel once, and its cards read them as not downloaded again, offering the
+/// download; a pass that releases nothing more invalidates nothing.
+#[tokio::test]
+async fn released_copies_invalidate_the_channel_whose_cards_showed_them_once() {
+    use hub_store::{
+        ContentResourcePolicy, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    };
+
+    let owner = TestAccount::create("r6-i-06-released-copies").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let source = tempfile::tempdir().unwrap();
+    let mut sent = Vec::new();
+    for (at, name) in (1_100..).step_by(10).zip(["one.pdf", "two.pdf"]) {
+        let message = owner
+            .app
+            .scoped_rooms()
+            .send_with_attachments(
+                owner.device(),
+                &owner.blobs,
+                room,
+                channel,
+                "file",
+                vec![outgoing_attachment(
+                    source.path(),
+                    name,
+                    "application/pdf",
+                    name.as_bytes(),
+                )],
+                owner.staging_dir(),
+                at,
+            )
+            .await
+            .unwrap();
+        // Kept as a copy of another member's file, not as an own upload.
+        let reference = message_reference(&owner, room, channel, message.operation_id);
+        remove_fetch_test_custody(&owner, &reference);
+        owner
+            .app
+            .store()
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes()),
+                reference.ciphertext_bytes,
+                PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(reference.content_id),
+                },
+                super::session_runtime::current_time_ms().unwrap(),
+            )
+            .unwrap();
+        sent.push(message.operation_id);
+    }
+    let states = || {
+        sent.iter()
+            .map(|create| message_reference(&owner, room, channel, *create).state)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        states(),
+        [ScopedAttachmentState::Available; 2],
+        "the cards show them"
+    );
+
+    let revision = owner
+        .app
+        .store()
+        .content_resource_policy()
+        .get()
+        .unwrap()
+        .revision;
+    crate::replace_content_resource_policy(
+        &owner.app,
+        revision,
+        ContentResourcePolicy {
+            max_disk_bytes: 0,
+            max_content_count: 0,
+            ..ContentResourcePolicy::default()
+        },
+    )
+    .unwrap();
+    let mut invalidations = owner.app.subscribe_state_invalidations();
+    let mut invalidated = || {
+        let mut scopes = Vec::new();
+        while let Ok(event) = invalidations.try_recv() {
+            scopes.extend(event.scopes.as_slice().iter().cloned());
+        }
+        scopes
+    };
+    let now = super::session_runtime::current_time_ms().unwrap();
+    let report = crate::enforce_content_custody(&owner.app, now)
+        .await
+        .unwrap();
+    assert_eq!(report.released_count, 2);
+    assert_eq!(
+        invalidated(),
+        [crate::StateInvalidationScope::SpaceChannel {
+            room_id: room,
+            channel_id: channel,
+        }],
+        "the channel that showed them, once"
+    );
+    assert_eq!(states(), [ScopedAttachmentState::NotDownloaded; 2]);
+
+    let report = crate::enforce_content_custody(&owner.app, now)
+        .await
+        .unwrap();
+    assert_eq!(report.released_count, 0);
+    assert!(
+        invalidated().is_empty(),
+        "nothing released, nothing invalidated"
+    );
+}
+
 /// A file of `room`'s `channel` that `uploader` sent, waiting for a holder in `owner`'s book.
 fn waiting_file(
     owner: &TestAccount,
