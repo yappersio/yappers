@@ -301,8 +301,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const canOpenSettings = canOpenSpaceSettings(isOwner, permissions);
   const canInvite = capabilities.invite;
   const canDeleteOthers = permissions.includes("delete_others_messages");
-  const canReact = permissions.includes("add_reactions");
-  // Pin, attach and stream are judged by the permissions in the channel on screen, which its
+  // Pin, react, attach and stream are judged by the permissions in the channel on screen, which its
   // overrides adjust (7f); the Space's own stand in until the channel's answer arrives.
   const shownPermissionsEntry = useScopedSpaceQuery(accountId, scopedChannelPermissionsKey(spaceId, shownId ?? ""));
   const shownPermissions = shownPermissionsEntry?.kind === "channelPermissions" ? shownPermissionsEntry.permissions : null;
@@ -822,7 +821,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           canDeleteOthers={canDeleteOthers}
           canPin={channelCapabilities.pin}
           canAttachFiles={channelCapabilities.attachFiles}
-          canReact={canReact}
+          canReact={channelCapabilities.react}
           highlightId={highlight?.channelId === textChannel.channelId ? highlight.messageId : null}
           onHighlightEnd={endHighlight}
           composerRef={composerRef}

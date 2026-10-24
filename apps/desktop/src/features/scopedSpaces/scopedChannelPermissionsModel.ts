@@ -3,7 +3,7 @@
 // React, no store or bridge calls -- the same "no mocking required" precedent
 // as `scopedRoleModel.ts` and `scopedChannelAccessModel.ts`.
 //
-// The protocol judges a pin, an attachment and a screen share by the sender's
+// The protocol judges a pin, a reaction, an attachment and a screen share by the sender's
 // permissions in the CHANNEL -- the Space's permissions adjusted by that
 // channel's overrides -- so the controls ask the channel's permissions
 // (`scopedChannelCapabilities`), not the Space's. The owner and the Admins hold
@@ -25,6 +25,8 @@ import type { MessageCatalog } from "../../i18n/types";
 export interface ScopedChannelCapabilities {
   /** Pin and Unpin (`pin_messages`). */
   pin: boolean;
+  /** The reaction picker and the reaction chips' toggles (`add_reactions`). */
+  react: boolean;
   /** The composer's attach control, paste and drop of files (`attach_files`). */
   attachFiles: boolean;
   /** Go Live in a voice channel (`stream`). */
@@ -44,6 +46,7 @@ export function scopedChannelCapabilities(
   const held = channel === null ? space : channel.permissions;
   return {
     pin: held.includes("pin_messages"),
+    react: held.includes("add_reactions"),
     attachFiles: held.includes("attach_files"),
     stream: held.includes("stream"),
   };
