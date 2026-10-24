@@ -7,6 +7,7 @@ use hub_core::{
     limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     message::MessageType,
     room_scope::RoomScopeIdBody,
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedWantOpsList},
     room_scoped_support::RoomScopedSupportOperation,
@@ -131,8 +132,8 @@ pub(super) enum Recovered {
     Progress,
     /// A local, transient fault: the peer retries soon, with no cooldown recorded.
     Transient,
-    /// Not a member, or the attempt failed.
-    Refused,
+    /// Not a member, or the attempt failed, for the reason named.
+    Refused(&'static str),
 }
 
 fn log_failure(room: RoomId, peer: AccountId, reason: &'static str) {
@@ -141,7 +142,13 @@ fn log_failure(room: RoomId, peer: AccountId, reason: &'static str) {
 
 fn refused(room: RoomId, peer: AccountId, reason: &'static str) -> Recovered {
     log_failure(room, peer, reason);
-    Recovered::Refused
+    Recovered::Refused(reason)
+}
+
+/// Notes how a catch-up with `peer` ended and the BUSY delay its close names (test builds
+/// only).
+pub(super) fn note_ended(app: &HubApp, peer: AccountId, recovered: Recovered, retry_after_ms: u32) {
+    hooks::ended(app, peer, recovered, retry_after_ms);
 }
 
 pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
@@ -209,13 +216,13 @@ pub(super) async fn recover(
                 reason = "validation_or_store_error",
                 "scoped governance catch-up failed"
             );
-            Recovered::Refused
+            Recovered::Refused("validation_or_store_error")
         }
         Err(_) => refused(room, peer, "deadline"),
     };
     if let Some(permit) = permit.as_mut() {
         permit.completed = true;
-        permit.cool_down = recovered == Recovered::Refused;
+        permit.cool_down = matches!(recovered, Recovered::Refused(_));
     }
     recovered
 }
@@ -249,6 +256,18 @@ mod hooks {
             .unwrap()
             .push(kind);
     }
+    pub(super) fn ended(
+        app: &HubApp,
+        peer: hub_core::ids::AccountId,
+        recovered: super::Recovered,
+        retry_after_ms: u32,
+    ) {
+        app.scoped_room_runtime
+            .catch_up_ended
+            .lock()
+            .unwrap()
+            .push((peer, recovered, retry_after_ms));
+    }
     pub(super) fn fault(app: &HubApp) -> Result<(), super::super::ScopedRoomError> {
         let fault = &app.scoped_room_runtime.catch_up_transient;
         if fault.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -264,6 +283,7 @@ mod hooks {
 
     pub(super) fn opening(_: &HubApp, _: &RoomScopedFrameKind) {}
     pub(super) fn sent(_: &HubApp, _: RoomScopedFrameKind) {}
+    pub(super) fn ended(_: &HubApp, _: hub_core::ids::AccountId, _: super::Recovered, _: u32) {}
     pub(super) fn fault(_: &HubApp) -> Result<(), super::super::ScopedRoomError> {
         Ok(())
     }
@@ -386,6 +406,14 @@ fn verifies(
         && hub_room::verify_device_loss_provenance(op, authority).is_ok()
 }
 
+/// Whether `op` is a target invite, which every ticket carries whole: no proof of history.
+fn is_invite(op: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(op),
+        Ok(DecodedRoomScopedControlAction::TargetInviteCreated(_))
+    )
+}
+
 fn governance_input(op: &SignedRoomScopedOperation) -> Result<GovernanceInput, ScopedJoinError> {
     GovernanceInput::from_operation(Arc::new(op.clone()))
         .map_err(|_| ScopedJoinError::Protocol("invalid recovery governance header"))
@@ -424,14 +452,15 @@ async fn pull<'a>(
             .is_some())
     };
     let first_heads_deadline = tokio::time::Instant::now() + FIRST_HEADS_DEADLINE;
-    // Set by the first WantOps: a slot is kept only once a proof follows.
+    // Set by the first WantOps: a slot is kept past it only once `kept`.
     let mut first_ops_deadline = None;
     let mut pulled = Pulled::default();
     let mut heads_sent = false;
-    // Whether the peer pushed a Space-governance operation verified under the authority of
-    // an author with standing here: a new one or, with `prove_first`, one this device holds.
-    // Only that keeps the slot past the first-operation window, and unlocks heads.
-    let mut proof = false;
+    // Proof from the peer of genuine Space history: an operation verified under an author with
+    // standing here (one the Space admitted, or invites now), never an invite, which tickets
+    // carry. One this device holds may unlock the heads of a `prove_first` peer at most; only a
+    // new one keeps the slot past the first-operation window.
+    let (mut unlocked, mut kept) = (false, false);
     let mut read = hub_core::frame::FRAME_HEADER_LEN + encode_canonical_body(&opening)?.len();
     // What counts toward MAX_BYTES: everything read but the operations this device holds.
     let mut bytes = read;
@@ -451,7 +480,7 @@ async fn pull<'a>(
                     hub_net::read_frame_generic(&mut limited, &[MessageType::RoomScoped], DEADLINE);
                 let (at, late) = match (permit.is_some(), first_ops_deadline) {
                     (false, _) => (first_heads_deadline, Stop::Refuse("no_first_heads")),
-                    (true, Some(at)) if !proof => (at, Stop::Refuse("no_verified_operation")),
+                    (true, Some(at)) if !kept => (at, Stop::Finish("no_verified_operation")),
                     _ => (deadline, Stop::Finish("deadline")),
                 };
                 let result = match tokio::time::timeout_at(at.min(deadline), reading).await {
@@ -479,7 +508,9 @@ async fn pull<'a>(
                 let lacking = crate::run_store_work(|| -> Result<_, ScopedJoinError> {
                     let (mut lacking, mut new) = (Vec::new(), 0);
                     for id in heads.into_inner() {
-                        if !pulled.known(&id) && !held(id)? {
+                        // A `prove_first` peer is asked for every id it names, held or not, so
+                        // its answer shows nothing of what this device holds.
+                        if !pulled.known(&id) && (prove_first || !held(id)?) {
                             new += usize::from(!pulled.missing.contains(&id));
                             lacking.push(id);
                             if pulled.missing.len() + new > MAX_OPS {
@@ -518,12 +549,21 @@ async fn pull<'a>(
                             }
                             continue;
                         }
-                        if pulled.known(&id) || held(id)? {
+                        let known = pulled.known(&id);
+                        let is_held = !known && held(id)?;
+                        if known || is_held {
                             // Only operations this device lacks count toward the bounds.
                             bytes = bytes.saturating_sub(encode_canonical_body(&op)?.len());
+                            // A held id a `prove_first` peer was asked for is answered.
+                            pulled.missing.remove(&id);
                             let author = op.unsigned.id_body.author_account_id;
-                            if prove_first && !proof && held(id)? && standing(author) {
-                                proof = scoped
+                            if prove_first
+                                && is_held
+                                && !unlocked
+                                && standing(author)
+                                && !is_invite(&op)
+                            {
+                                unlocked = scoped
                                     .resolve_authority(room, author)
                                     .is_ok_and(|authority| verifies(space, &op, &authority));
                             }
@@ -575,7 +615,9 @@ async fn pull<'a>(
                         if !verifies(space, &op, &authority) {
                             return Ok((Some(Stop::Refuse("unverified_operation")), unknown));
                         }
-                        proof |= standing(author);
+                        if standing(author) && !is_invite(&op) {
+                            (kept, unlocked) = (true, true);
+                        }
                         if let Some(stop) = pulled.stage(op, &input, &held)? {
                             return Ok((Some(stop), unknown));
                         }
@@ -685,7 +727,11 @@ async fn pull<'a>(
         let want: Vec<_> = pulled.missing.difference(&pulled.asked).copied().collect();
         // A peer that must prove first walks from its own heads until it did; then the
         // frontier goes at once.
-        let frontier_due = if prove_first { proof } else { !want.is_empty() };
+        let frontier_due = if prove_first {
+            unlocked
+        } else {
+            !want.is_empty()
+        };
         if frontier_due && !heads_sent {
             // Op ids of this device's Space-governance frontier and a few of their ancestors,
             // nothing else: the peer's answer stops there instead of walking back to genesis.
@@ -765,7 +811,7 @@ async fn pull<'a>(
     Ok(if progress {
         Recovered::Progress
     } else {
-        Recovered::Refused
+        Recovered::Refused("admission_not_member")
     })
 }
 

@@ -1654,8 +1654,9 @@ async fn recover_member_opening(
         Recovered::Member | Recovered::Progress | Recovered::Transient => {
             JOIN_NOT_READY_RETRY_AFTER_MS
         }
-        Recovered::Refused => JOIN_WORK_BUSY_RETRY_AFTER_MS,
+        Recovered::Refused(_) => JOIN_WORK_BUSY_RETRY_AFTER_MS,
     };
+    super::join_catch_up::note_ended(app, peer, recovered, retry_after_ms);
     write_close_retry(send, RoomScopedCloseCode::BUSY, retry_after_ms).await?;
     linger(recv).await;
     Ok(retry_after_ms)

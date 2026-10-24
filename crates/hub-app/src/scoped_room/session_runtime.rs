@@ -486,6 +486,13 @@ const BOOTSTRAP_UNREACHABLE_FAILURES: u32 = 3;
 /// its removal notice, or refused one -- so it does not redial a member
 /// every few seconds.
 const UNAUTHORIZED_RETRY: Duration = Duration::from_secs(600);
+/// Review G3-04: a BUSY at least this long is a refusal for now -- a governance catch-up
+/// that made no progress, from a device that may not hold the Space at all.
+const LONG_BUSY: Duration =
+    Duration::from_millis(super::join::JOIN_WORK_BUSY_RETRY_AFTER_MS as u64);
+/// How many [`LONG_BUSY`] ends in a row, with no session that succeeded between, have the
+/// pair wait as after an `UNAUTHORIZED` close ([`UNAUTHORIZED_RETRY`]).
+const LONG_BUSY_STREAK: u32 = 3;
 /// SYNC-ROBUST: the most outbound attempts this device runs at once,
 /// caller-driven ones included (see the module doc's "Reconnect
 /// discipline"): enough that one unreachable peer never stalls the rest,
@@ -1927,6 +1934,8 @@ struct RetryState {
     /// Retries scheduled since the pair's last healthy session.
     attempts: u32,
     next_attempt_at: Instant,
+    /// Sessions in a row that ended with a [`LONG_BUSY`] (see [`long_busy_streak`]).
+    long_busy: u32,
 }
 const MAX_REDIAL_FAILURES: u32 = 8;
 impl RetryState {
@@ -5222,10 +5231,8 @@ async fn reap_finished_sessions(
             if end != SessionEnd::Transport {
                 recent.remove(&key);
             }
-            if entry.established.elapsed() >= HEALTHY_SESSION {
-                retries.remove(&key);
-            }
-            schedule_retry(retries, key, Instant::now(), floor);
+            let healthy = entry.established.elapsed() >= HEALTHY_SESSION;
+            retry_after_end(retries, key, end, healthy, floor, Instant::now());
         }
     }
     for room in rooms {
@@ -6059,6 +6066,51 @@ fn shuffle_randomly<T>(items: &mut [T]) {
     }
 }
 
+/// Schedules `key`'s retry after a session that ended `end` with `floor` (see
+/// [`reap_finished_sessions`]): a healthy session starts the backoff afresh, and a long BUSY
+/// end that makes [`LONG_BUSY_STREAK`] in a row raises the floor to [`UNAUTHORIZED_RETRY`].
+/// A short BUSY keeps its own floor.
+fn retry_after_end(
+    retries: &mut impl RetryStore,
+    key: SessionKey,
+    end: SessionEnd,
+    healthy: bool,
+    floor: Option<Duration>,
+    now: Instant,
+) {
+    let previous = retries.get(&key).map_or(0, |retry| retry.long_busy);
+    let streak = if healthy {
+        0
+    } else {
+        long_busy_streak(previous, end)
+    };
+    let long = matches!(end, SessionEnd::Busy(delay) if delay >= LONG_BUSY);
+    let floor = if long && streak >= LONG_BUSY_STREAK {
+        Some(floor.map_or(UNAUTHORIZED_RETRY, |floor| floor.max(UNAUTHORIZED_RETRY)))
+    } else {
+        floor
+    };
+    if healthy {
+        retries.remove(&key);
+    }
+    schedule_retry(retries, key, now, floor);
+    if let Some(mut state) = retries.get(&key).copied() {
+        state.long_busy = streak;
+        retries.insert(key, state);
+    }
+}
+
+/// Review G3-04: the pair's run of [`LONG_BUSY`] ends after one that ended `end`. A short
+/// BUSY -- a ready-soon answer, the newcomer catch-up's own -- neither counts nor breaks the
+/// run; any other end breaks it.
+fn long_busy_streak(previous: u32, end: SessionEnd) -> u32 {
+    match end {
+        SessionEnd::Busy(delay) if delay >= LONG_BUSY => previous.saturating_add(1),
+        SessionEnd::Busy(delay) if delay <= SHORT_BUSY => previous,
+        _ => 0,
+    }
+}
+
 /// Records `key`'s next attempt time (see the module doc's "Reconnect
 /// discipline"): full jitter over a ceiling of [`REDIAL_BACKOFF_BASE`]
 /// doubled for every retry the pair already took, at most
@@ -6080,11 +6132,13 @@ fn schedule_retry(
         .min(REDIAL_BACKOFF_CAP);
     let delay = full_jitter(ceiling);
     let delay = floor.map_or(delay, |floor| delay.max(floor));
+    let long_busy = retries.get(&key).map_or(0, |retry| retry.long_busy);
     retries.insert(
         key,
         RetryState {
             attempts: attempts.saturating_add(1),
             next_attempt_at: now + delay,
+            long_busy,
         },
     );
 }

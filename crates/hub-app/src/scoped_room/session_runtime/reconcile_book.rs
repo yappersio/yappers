@@ -566,6 +566,7 @@ mod tests {
                     // Reschedule one failure; retry exhaustion is a separate case.
                     attempts: 1,
                     next_attempt_at: now + Duration::from_millis(millis),
+                    long_busy: 0,
                 },
             );
         }
@@ -590,6 +591,7 @@ mod tests {
                 RetryState {
                     attempts: 1,
                     next_attempt_at: now,
+                    long_busy: 0,
                 },
             );
         }
@@ -635,6 +637,7 @@ mod tests {
                 RetryState {
                     attempts,
                     next_attempt_at: now + Duration::from_secs(5),
+                    long_busy: 0,
                 },
             );
         }
@@ -651,6 +654,7 @@ mod tests {
             RetryState {
                 attempts: 3,
                 next_attempt_at: now + Duration::from_secs(5),
+                long_busy: 0,
             },
         );
         assert_eq!(book.route_changed_rooms(), vec![room(1)]);
@@ -714,6 +718,45 @@ mod tests {
         let state = book.state.lock().unwrap();
         assert_eq!(state.pairs.len(), SERVING_KEYS_CAP);
         assert_eq!(state.deadlines.len(), SERVING_KEYS_CAP);
+    }
+    /// Review G3-04: a device that answers every dial with a long BUSY -- one that wiped the
+    /// Space, say -- is waited for as after `UNAUTHORIZED` from the third in a row; a short
+    /// BUSY neither counts nor breaks the run, and any other end, or a healthy session, does.
+    #[test]
+    fn long_busy_ends_in_a_row_wait_as_unauthorized_and_short_busy_changes_nothing() {
+        use super::super::{
+            LONG_BUSY, SHORT_BUSY, SessionEnd, UNAUTHORIZED_RETRY, retry_after_end,
+        };
+        let mut book = RetryBook::default();
+        let now = Instant::now();
+        let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
+        let (long, short) = (SessionEnd::Busy(LONG_BUSY), SessionEnd::Busy(SHORT_BUSY));
+        let end = |book: &mut RetryBook, end: SessionEnd, healthy: bool| {
+            let floor = match end {
+                SessionEnd::Busy(delay) => Some(delay),
+                _ => None,
+            };
+            retry_after_end(book, key, end, healthy, floor, now);
+            book.get(&key).unwrap().next_attempt_at - now
+        };
+        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
+        assert!(end(&mut book, short, false) < UNAUTHORIZED_RETRY);
+        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
+        assert!(
+            end(&mut book, long, false) >= UNAUTHORIZED_RETRY,
+            "the third in a row"
+        );
+        // A short BUSY keeps its own floor and the run.
+        assert!(end(&mut book, short, false) < UNAUTHORIZED_RETRY);
+        assert!(end(&mut book, long, false) >= UNAUTHORIZED_RETRY);
+        // Any other end breaks the run.
+        end(&mut book, SessionEnd::Transport, false);
+        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
+        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
+        // So does a healthy session, whatever it ended with.
+        end(&mut book, long, true);
+        assert_eq!(book.get(&key).unwrap().long_busy, 0);
+        assert!(end(&mut book, long, false) < UNAUTHORIZED_RETRY);
     }
     #[test]
     fn p8_failed_pairs_park_without_timers_and_only_meaningful_changes_rearm() {
