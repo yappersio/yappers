@@ -198,7 +198,7 @@ export type DmCallNoticeKind =
  * The quiet notice a finished call earns, when the person would otherwise not learn how it went
  * (the conversation's line is out of sight): every way an outgoing call fails to connect, a
  * ring that went unanswered here, a caller who found this device busy, a ring another device
- * answered, and a call that broke. A call that ended by a hang-up, a decline made here or a
+ * answered or declined, and a call that broke. A call that ended by a hang-up, a decline made here or a
  * cancel earns none.
  */
 export function dmCallEndNotice(entry: DmCallLogEntry): DmCallNoticeKind | null {

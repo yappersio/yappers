@@ -69,7 +69,7 @@ describe("the words of a finished call's notice", () => {
     ["busy", "Aiko is in another call"],
     ["unavailable", "Aiko can't be reached right now"],
     ["failed", "The call with Aiko ended unexpectedly"],
-    ["answered_elsewhere", "You answered on another device"],
+    ["answered_elsewhere", "Call handled on another device"],
   ];
 
   it.each(kinds)("says %s in English", (kind, words) => {

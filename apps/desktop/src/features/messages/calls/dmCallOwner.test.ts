@@ -405,7 +405,7 @@ describe("a call that ended", () => {
     ["failed", "outgoing", "warning", "The call with Aiko ended unexpectedly"],
     ["failed", "incoming", "warning", "The call with Aiko ended unexpectedly"],
     ["missed", "incoming", "info", "Missed call from Aiko"],
-    ["answered_elsewhere", "incoming", "info", "You answered on another device"],
+    ["answered_elsewhere", "incoming", "info", "Call handled on another device"],
   ])("tells %s (%s) as a %s notice", async (outcome, direction, tone, title) => {
     const h = harness();
     h.owner.start("acc-1");

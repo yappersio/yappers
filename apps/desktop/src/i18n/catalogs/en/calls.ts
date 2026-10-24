@@ -78,7 +78,7 @@ export const callsMessages = {
       case "cancelled":
         return "Cancelled";
       case "answered_elsewhere":
-        return "Answered on another device";
+        return "Handled on another device";
       case "failed":
         return "Call failed";
     }
@@ -92,7 +92,7 @@ export const callsMessages = {
   noticeUnavailable: (name: string) => `${name} can't be reached right now`,
   noticeMissed: (name: string) => `Missed call from ${name}`,
   noticeFailed: (name: string) => `The call with ${name} ended unexpectedly`,
-  noticeAnsweredElsewhere: "You answered on another device",
+  noticeHandledElsewhere: "Call handled on another device",
   noticeVoiceLostSpace: (channel: string, space: string) =>
     `The voice call in ${channel} ended: you're no longer in ${space}.`,
   noticeVoiceLostChannel: (channel: string) =>

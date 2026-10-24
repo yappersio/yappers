@@ -65,7 +65,7 @@ export const callsMessages: MessageCatalog["calls"] = {
       case "cancelled":
         return "İptal edildi";
       case "answered_elsewhere":
-        return "Başka bir cihazda yanıtlandı";
+        return "Başka bir cihazda halledildi";
       case "failed":
         return "Arama başarısız";
     }
@@ -78,7 +78,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   noticeUnavailable: (name: string) => `${name} şu an ulaşılamıyor`,
   noticeMissed: (name: string) => `Cevapsız arama: ${name}`,
   noticeFailed: (name: string) => `${name} ile arama beklenmedik şekilde bitti`,
-  noticeAnsweredElsewhere: "Aramayı başka bir cihazda yanıtladın",
+  noticeHandledElsewhere: "Arama başka bir cihazda halledildi",
   noticeVoiceLostSpace: (channel: string, space: string) =>
     `${channel} kanalındaki ses bitti: artık ${space} içinde değilsin.`,
   noticeVoiceLostChannel: (channel: string) =>
