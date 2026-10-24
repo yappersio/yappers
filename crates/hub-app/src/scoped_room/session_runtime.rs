@@ -486,6 +486,20 @@ const BOOTSTRAP_UNREACHABLE_FAILURES: u32 = 3;
 /// its removal notice, or refused one -- so it does not redial a member
 /// every few seconds.
 const UNAUTHORIZED_RETRY: Duration = Duration::from_secs(600);
+/// Review G3-04: a BUSY at least this long is a refusal for now -- a governance catch-up
+/// that made no progress, from a device that may not hold the Space at all.
+const LONG_BUSY: Duration =
+    Duration::from_millis(super::join::JOIN_WORK_BUSY_RETRY_AFTER_MS as u64);
+/// From how many counted [`LONG_BUSY`] ends in a row, with no session that succeeded
+/// between, the pair's floor grows ([`long_busy_floor`]) toward [`UNAUTHORIZED_RETRY`].
+const LONG_BUSY_STREAK: u32 = 3;
+/// How far apart two [`LONG_BUSY`] ends must be to count twice: the ends inside one catch-up
+/// cooldown (30 s, `super::join_catch_up`) count once.
+const LONG_BUSY_SPACING: Duration = Duration::from_secs(35);
+/// A catch-up BUSY's redial waits its hint plus up to this fraction of it more.
+const CATCH_UP_BUSY_JITTER_DIVISOR: u32 = 10;
+/// The floor of the first grown [`LONG_BUSY`] end, doubled for each further one.
+const LONG_BUSY_FLOOR_BASE: Duration = Duration::from_secs(5);
 /// SYNC-ROBUST: the most outbound attempts this device runs at once,
 /// caller-driven ones included (see the module doc's "Reconnect
 /// discipline"): enough that one unreachable peer never stalls the rest,
@@ -1927,6 +1941,59 @@ struct RetryState {
     /// Retries scheduled since the pair's last healthy session.
     attempts: u32,
     next_attempt_at: Instant,
+    /// The pair's run of sessions that ended with a [`LONG_BUSY`] (see [`LongBusy::after`]).
+    long_busy: LongBusy,
+}
+
+/// Review G3-04: a pair's run of [`LONG_BUSY`] session ends, counted at most once per
+/// [`LONG_BUSY_SPACING`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LongBusy {
+    streak: u32,
+    counted_at: Option<Instant>,
+}
+
+impl LongBusy {
+    /// The run after a session that ended `end` at `now`. A long BUSY counts once its spacing
+    /// passed; a short BUSY -- a ready-soon answer, the newcomer catch-up's own -- neither
+    /// counts nor breaks the run; any other end breaks it.
+    fn after(self, end: SessionEnd, now: Instant) -> Self {
+        match end {
+            SessionEnd::Busy(delay) if delay >= LONG_BUSY => {
+                let spaced = self
+                    .counted_at
+                    .is_none_or(|at| now.saturating_duration_since(at) >= LONG_BUSY_SPACING);
+                if spaced {
+                    Self {
+                        streak: self.streak.saturating_add(1),
+                        counted_at: Some(now),
+                    }
+                } else {
+                    self
+                }
+            }
+            SessionEnd::Busy(delay) if delay <= SHORT_BUSY => self,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// Test only: every reaped session's end and the long BUSY run it left, by local account and
+/// room.
+#[cfg(test)]
+pub(super) static LONG_BUSY_RUNS: Mutex<Vec<(AccountId, RoomId, SessionEnd, u32)>> =
+    Mutex::new(Vec::new());
+
+/// The least a pair waits after a long BUSY end that leaves its run at `streak`: none of its
+/// own before [`LONG_BUSY_STREAK`], then [`LONG_BUSY_FLOOR_BASE`] doubled per further count,
+/// at most [`UNAUTHORIZED_RETRY`].
+fn long_busy_floor(streak: u32) -> Option<Duration> {
+    let doublings = streak.checked_sub(LONG_BUSY_STREAK - 1)?;
+    Some(
+        LONG_BUSY_FLOOR_BASE
+            .saturating_mul(1_u32.checked_shl(doublings).unwrap_or(u32::MAX))
+            .min(UNAUTHORIZED_RETRY),
+    )
 }
 const MAX_REDIAL_FAILURES: u32 = 8;
 impl RetryState {
@@ -2032,7 +2099,7 @@ pub(super) fn holding_dials<'a>(
 /// sets its pair's backoff floor (see the module doc's "Reconnect
 /// discipline").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SessionEnd {
+pub(super) enum SessionEnd {
     /// The peer closed it cleanly (`DONE`): it rotated this side away,
     /// stopped, or removed or blocked it.
     PeerDone,
@@ -5222,10 +5289,15 @@ async fn reap_finished_sessions(
             if end != SessionEnd::Transport {
                 recent.remove(&key);
             }
-            if entry.established.elapsed() >= HEALTHY_SESSION {
-                retries.remove(&key);
+            let healthy = entry.established.elapsed() >= HEALTHY_SESSION;
+            retry_after_end(retries, key, end, healthy, floor, Instant::now());
+            #[cfg(test)]
+            if let Some(retry) = retries.get(&key) {
+                LONG_BUSY_RUNS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((local_account_id, key.0, end, retry.long_busy.streak));
             }
-            schedule_retry(retries, key, Instant::now(), floor);
         }
     }
     for room in rooms {
@@ -6059,6 +6131,58 @@ fn shuffle_randomly<T>(items: &mut [T]) {
     }
 }
 
+/// Schedules `key`'s retry after a session that ended `end` with `floor` (see
+/// [`reap_finished_sessions`]): a healthy session starts the backoff afresh, and a long BUSY
+/// end raises the floor by its run ([`long_busy_floor`]). A short BUSY keeps its own floor.
+fn retry_after_end(
+    retries: &mut impl RetryStore,
+    key: SessionKey,
+    end: SessionEnd,
+    healthy: bool,
+    floor: Option<Duration>,
+    now: Instant,
+) {
+    let previous = retries
+        .get(&key)
+        .map_or_else(LongBusy::default, |retry| retry.long_busy);
+    let run = if healthy {
+        LongBusy::default()
+    } else {
+        previous.after(end, now)
+    };
+    let long = matches!(end, SessionEnd::Busy(delay) if delay >= LONG_BUSY);
+    let floor = match long.then(|| long_busy_floor(run.streak)).flatten() {
+        Some(grown) => Some(floor.map_or(grown, |floor| floor.max(grown))),
+        None => floor,
+    };
+    if healthy {
+        retries.remove(&key);
+    }
+    // A governance catch-up's BUSY names when to come back: the pair redials then, with a
+    // little jitter, and its general backoff neither grows nor counts the attempt. Only the
+    // long BUSY run above lengthens repeated long ones.
+    if let SessionEnd::Busy(hint) = end
+        && (hint == SHORT_BUSY || hint == LONG_BUSY)
+    {
+        let attempts = retries.get(&key).map_or(0, |retry| retry.attempts);
+        let base = floor.unwrap_or(hint);
+        retries.insert(
+            key,
+            RetryState {
+                attempts,
+                next_attempt_at: now + base + full_jitter(base / CATCH_UP_BUSY_JITTER_DIVISOR),
+                long_busy: run,
+            },
+        );
+        return;
+    }
+    schedule_retry(retries, key, now, floor);
+    if let Some(mut state) = retries.get(&key).copied() {
+        state.long_busy = run;
+        retries.insert(key, state);
+    }
+}
+
 /// Records `key`'s next attempt time (see the module doc's "Reconnect
 /// discipline"): full jitter over a ceiling of [`REDIAL_BACKOFF_BASE`]
 /// doubled for every retry the pair already took, at most
@@ -6080,11 +6204,15 @@ fn schedule_retry(
         .min(REDIAL_BACKOFF_CAP);
     let delay = full_jitter(ceiling);
     let delay = floor.map_or(delay, |floor| delay.max(floor));
+    let long_busy = retries
+        .get(&key)
+        .map_or_else(LongBusy::default, |retry| retry.long_busy);
     retries.insert(
         key,
         RetryState {
             attempts: attempts.saturating_add(1),
             next_attempt_at: now + delay,
+            long_busy,
         },
     );
 }

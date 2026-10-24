@@ -7,6 +7,7 @@ use hub_core::{
     limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     message::MessageType,
     room_scope::RoomScopeIdBody,
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedWantOpsList},
     room_scoped_support::RoomScopedSupportOperation,
@@ -41,6 +42,9 @@ const FRONTIER_ANCESTORS: usize = 64;
 const COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_PAIRS_PER_ROOM: usize = 1024;
 const MAX_PER_ROOM: usize = 4;
+/// How many `Proven` ends in a row, with no progress, a pair gets before the next is refused:
+/// a peer whose genuine operation never becomes admissible cannot hold a slot for good.
+const MAX_PROVEN_IN_A_ROW: u8 = 3;
 
 #[derive(Default)]
 pub(super) struct CatchUps(Mutex<Book>);
@@ -52,6 +56,13 @@ struct Book {
 struct RoomBook {
     failed: BTreeMap<AccountId, tokio::time::Instant>,
     active: BTreeSet<AccountId>,
+    /// `Proven` ends in a row with no progress, by peer.
+    proven: BTreeMap<AccountId, u8>,
+}
+impl RoomBook {
+    fn is_empty(&self) -> bool {
+        self.active.is_empty() && self.failed.is_empty() && self.proven.is_empty()
+    }
 }
 struct Permit<'a> {
     book: &'a CatchUps,
@@ -59,6 +70,8 @@ struct Permit<'a> {
     peer: AccountId,
     cool_down: bool,
     completed: bool,
+    /// Whether the attempt had a kept proof: a likely member, never cooled down.
+    proven: bool,
 }
 impl CatchUps {
     fn begin(&self, room: RoomId, peer: AccountId) -> Result<Permit<'_>, &'static str> {
@@ -67,7 +80,7 @@ impl CatchUps {
         book.rooms.retain(|_, room| {
             room.failed
                 .retain(|_, at| now.saturating_duration_since(*at) < COOLDOWN);
-            !room.active.is_empty() || !room.failed.is_empty()
+            !room.is_empty()
         });
         let room_book = book.rooms.entry(room).or_default();
         if room_book.failed.contains_key(&peer) {
@@ -79,18 +92,22 @@ impl CatchUps {
         if room_book.active.len() >= MAX_PER_ROOM {
             return Err("room_concurrency");
         }
-        // The cap bounds memory, never a new attempt: the oldest failures go first. Space is
-        // reserved for the active attempts too, since cancellation may record a failure.
-        while room_book.failed.len() + room_book.active.len() >= MAX_PAIRS_PER_ROOM {
-            let Some(oldest) = room_book
+        // The cap bounds memory, never a new attempt: the oldest failures go first, then the
+        // proven runs. Space is reserved for the active attempts too, since cancellation may
+        // record a failure.
+        while room_book.failed.len() + room_book.active.len() + room_book.proven.len()
+            >= MAX_PAIRS_PER_ROOM
+        {
+            let oldest = room_book
                 .failed
                 .iter()
                 .min_by_key(|(_, at)| **at)
-                .map(|(peer, _)| *peer)
-            else {
+                .map(|(peer, _)| *peer);
+            if let Some(oldest) = oldest {
+                room_book.failed.remove(&oldest);
+            } else if room_book.proven.pop_first().is_none() {
                 break;
-            };
-            room_book.failed.remove(&oldest);
+            }
         }
         room_book.active.insert(peer);
         Ok(Permit {
@@ -99,7 +116,34 @@ impl CatchUps {
             peer,
             cool_down: true,
             completed: false,
+            proven: false,
         })
+    }
+}
+impl Permit<'_> {
+    /// `recovered`, as the pair's run of `Proven` ends lets it stand: past
+    /// [`MAX_PROVEN_IN_A_ROW`] with no progress between, a `Proven` end is refused. Progress
+    /// or membership ends the run, and so does a refusal, whose cooldown follows.
+    fn settle(&self, recovered: Recovered) -> Recovered {
+        let mut book = self.book.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(room) = book.rooms.get_mut(&self.room) else {
+            return recovered;
+        };
+        match recovered {
+            Recovered::Proven(reason) => {
+                let run = room.proven.entry(self.peer).or_default();
+                if *run >= MAX_PROVEN_IN_A_ROW {
+                    room.proven.remove(&self.peer);
+                    return Recovered::Refused(reason);
+                }
+                *run += 1;
+            }
+            Recovered::Member | Recovered::Progress | Recovered::Refused(_) => {
+                room.proven.remove(&self.peer);
+            }
+            Recovered::Transient => {}
+        }
+        recovered
     }
 }
 impl Drop for Permit<'_> {
@@ -110,7 +154,7 @@ impl Drop for Permit<'_> {
             if self.cool_down {
                 room.failed.insert(self.peer, tokio::time::Instant::now());
             }
-            if room.active.is_empty() && room.failed.is_empty() {
+            if room.is_empty() {
                 book.rooms.remove(&self.room);
             }
         }
@@ -131,17 +175,32 @@ pub(super) enum Recovered {
     Progress,
     /// A local, transient fault: the peer retries soon, with no cooldown recorded.
     Transient,
-    /// Not a member, or the attempt failed.
-    Refused,
+    /// The peer proved genuine Space history -- a kept proof -- but the attempt ended short of
+    /// its admission for the reason named (its deadline, an author it could not vouch for):
+    /// a likely member, which retries soon, with no cooldown recorded.
+    Proven(&'static str),
+    /// Not a member, or the attempt failed, for the reason named.
+    Refused(&'static str),
 }
 
 fn log_failure(room: RoomId, peer: AccountId, reason: &'static str) {
     tracing::debug!(?room, ?peer, reason, "scoped governance catch-up failed");
 }
 
+fn proven(room: RoomId, peer: AccountId, reason: &'static str) -> Recovered {
+    log_failure(room, peer, reason);
+    Recovered::Proven(reason)
+}
+
 fn refused(room: RoomId, peer: AccountId, reason: &'static str) -> Recovered {
     log_failure(room, peer, reason);
-    Recovered::Refused
+    Recovered::Refused(reason)
+}
+
+/// Notes how a catch-up with `peer` ended and the BUSY delay its close names (test builds
+/// only).
+pub(super) fn note_ended(app: &HubApp, peer: AccountId, recovered: Recovered, retry_after_ms: u32) {
+    hooks::ended(app, peer, recovered, retry_after_ms);
 }
 
 pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
@@ -209,15 +268,22 @@ pub(super) async fn recover(
                 reason = "validation_or_store_error",
                 "scoped governance catch-up failed"
             );
-            Recovered::Refused
+            Recovered::Refused("validation_or_store_error")
+        }
+        Err(_) if permit.as_ref().is_some_and(|permit| permit.proven) => {
+            proven(room, peer, "deadline")
         }
         Err(_) => refused(room, peer, "deadline"),
     };
-    if let Some(permit) = permit.as_mut() {
-        permit.completed = true;
-        permit.cool_down = recovered == Recovered::Refused;
+    match permit.as_mut() {
+        Some(permit) => {
+            let recovered = permit.settle(recovered);
+            permit.completed = true;
+            permit.cool_down = matches!(recovered, Recovered::Refused(_));
+            recovered
+        }
+        None => recovered,
     }
-    recovered
 }
 
 async fn write(
@@ -249,6 +315,24 @@ mod hooks {
             .unwrap()
             .push(kind);
     }
+    pub(super) fn ended(
+        app: &HubApp,
+        peer: hub_core::ids::AccountId,
+        recovered: super::Recovered,
+        retry_after_ms: u32,
+    ) {
+        app.scoped_room_runtime
+            .catch_up_ended
+            .lock()
+            .unwrap()
+            .push((peer, recovered, retry_after_ms));
+    }
+    /// Once armed, the next relayed authority finds the reception budget full.
+    pub(super) fn reception_full(app: &HubApp) -> bool {
+        app.scoped_room_runtime
+            .catch_up_reception_full
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
     pub(super) fn fault(app: &HubApp) -> Result<(), super::super::ScopedRoomError> {
         let fault = &app.scoped_room_runtime.catch_up_transient;
         if fault.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -264,6 +348,10 @@ mod hooks {
 
     pub(super) fn opening(_: &HubApp, _: &RoomScopedFrameKind) {}
     pub(super) fn sent(_: &HubApp, _: RoomScopedFrameKind) {}
+    pub(super) fn reception_full(_: &HubApp) -> bool {
+        false
+    }
+    pub(super) fn ended(_: &HubApp, _: hub_core::ids::AccountId, _: super::Recovered, _: u32) {}
     pub(super) fn fault(_: &HubApp) -> Result<(), super::super::ScopedRoomError> {
         Ok(())
     }
@@ -272,9 +360,10 @@ mod hooks {
 /// How an attempt stops: refused outright, or finished with what it pulled admitted.
 #[derive(Clone, Copy)]
 enum Stop {
-    /// The peer sent what no member does, or nothing in time: nothing is admitted.
+    /// The peer sent what no member does, or no heads in time: nothing is admitted.
     Refuse(&'static str),
-    /// A bound, the peer's end or a complete closure: the causally complete part is admitted.
+    /// A bound, a window or the deadline, the peer's end or a complete closure: the causally
+    /// complete part pulled, if any, is admitted.
     Finish(&'static str),
 }
 
@@ -296,6 +385,8 @@ struct Pulled {
     dropped: BTreeSet<RoomOperationId>,
     unavailable: BTreeSet<AccountId>,
     requests: BTreeMap<AccountId, sync::PendingAuthorityRequest>,
+    /// Authors whose operations wait here and whose authority is not asked for yet.
+    unasked: Vec<AccountId>,
     authors_asked: usize,
     /// For this attempt's resolution only; kept after admission only for a member.
     fetched: BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
@@ -386,6 +477,14 @@ fn verifies(
         && hub_room::verify_device_loss_provenance(op, authority).is_ok()
 }
 
+/// Whether `op` is a target invite, which every ticket carries whole: no proof of history.
+fn is_invite(op: &SignedRoomScopedOperation) -> bool {
+    matches!(
+        decode_room_scoped_control_action(op),
+        Ok(DecodedRoomScopedControlAction::TargetInviteCreated(_))
+    )
+}
+
 fn governance_input(op: &SignedRoomScopedOperation) -> Result<GovernanceInput, ScopedJoinError> {
     GovernanceInput::from_operation(Arc::new(op.clone()))
         .map_err(|_| ScopedJoinError::Protocol("invalid recovery governance header"))
@@ -424,14 +523,16 @@ async fn pull<'a>(
             .is_some())
     };
     let first_heads_deadline = tokio::time::Instant::now() + FIRST_HEADS_DEADLINE;
-    // Set by the first WantOps: a slot is kept only once a proof follows.
+    // Set by the first WantOps: a slot is kept past it only once `kept`; its expiry still
+    // admits the causally complete part pulled until then.
     let mut first_ops_deadline = None;
     let mut pulled = Pulled::default();
     let mut heads_sent = false;
-    // Whether the peer pushed a Space-governance operation verified under the authority of
-    // an author with standing here: a new one or, with `prove_first`, one this device holds.
-    // Only that keeps the slot past the first-operation window, and unlocks heads.
-    let mut proof = false;
+    // Proof from the peer of genuine Space history: an operation verified under an author with
+    // standing here (one the Space admitted, or invites now), never an invite, which tickets
+    // carry. One this device holds may unlock the heads of a `prove_first` peer at most; only a
+    // new one keeps the slot past the first-operation window.
+    let (mut unlocked, mut kept) = (false, false);
     let mut read = hub_core::frame::FRAME_HEADER_LEN + encode_canonical_body(&opening)?.len();
     // What counts toward MAX_BYTES: everything read but the operations this device holds.
     let mut bytes = read;
@@ -449,9 +550,11 @@ async fn pull<'a>(
                 let mut limited = (&mut *recv).take(remaining as u64);
                 let reading =
                     hub_net::read_frame_generic(&mut limited, &[MessageType::RoomScoped], DEADLINE);
+                // Without a slot, no heads in time refuse; with one, the first-operation window
+                // or the deadline ends the attempt, admitting the complete part pulled.
                 let (at, late) = match (permit.is_some(), first_ops_deadline) {
                     (false, _) => (first_heads_deadline, Stop::Refuse("no_first_heads")),
-                    (true, Some(at)) if !proof => (at, Stop::Refuse("no_verified_operation")),
+                    (true, Some(at)) if !kept => (at, Stop::Finish("no_verified_operation")),
                     _ => (deadline, Stop::Finish("deadline")),
                 };
                 let result = match tokio::time::timeout_at(at.min(deadline), reading).await {
@@ -479,7 +582,9 @@ async fn pull<'a>(
                 let lacking = crate::run_store_work(|| -> Result<_, ScopedJoinError> {
                     let (mut lacking, mut new) = (Vec::new(), 0);
                     for id in heads.into_inner() {
-                        if !pulled.known(&id) && !held(id)? {
+                        // A `prove_first` peer is asked for every id it names, held or not, so
+                        // its answer shows nothing of what this device holds.
+                        if !pulled.known(&id) && (prove_first || !held(id)?) {
                             new += usize::from(!pulled.missing.contains(&id));
                             lacking.push(id);
                             if pulled.missing.len() + new > MAX_OPS {
@@ -518,12 +623,21 @@ async fn pull<'a>(
                             }
                             continue;
                         }
-                        if pulled.known(&id) || held(id)? {
+                        let known = pulled.known(&id);
+                        let is_held = !known && held(id)?;
+                        if known || is_held {
                             // Only operations this device lacks count toward the bounds.
                             bytes = bytes.saturating_sub(encode_canonical_body(&op)?.len());
+                            // A held id a `prove_first` peer was asked for is answered.
+                            pulled.missing.remove(&id);
                             let author = op.unsigned.id_body.author_account_id;
-                            if prove_first && !proof && held(id)? && standing(author) {
-                                proof = scoped
+                            if prove_first
+                                && is_held
+                                && !unlocked
+                                && standing(author)
+                                && !is_invite(&op)
+                            {
+                                unlocked = scoped
                                     .resolve_authority(room, author)
                                     .is_ok_and(|authority| verifies(space, &op, &authority));
                             }
@@ -575,7 +689,9 @@ async fn pull<'a>(
                         if !verifies(space, &op, &authority) {
                             return Ok((Some(Stop::Refuse("unverified_operation")), unknown));
                         }
-                        proof |= standing(author);
+                        if standing(author) && !is_invite(&op) {
+                            (kept, unlocked) = (true, true);
+                        }
                         if let Some(stop) = pulled.stage(op, &input, &held)? {
                             return Ok((Some(stop), unknown));
                         }
@@ -585,18 +701,7 @@ async fn pull<'a>(
                 if let Some(stop) = stop {
                     break 'pull stop;
                 }
-                for account_id in unknown {
-                    if pulled.authors_asked >= MAX_AUTHORS {
-                        break 'pull Stop::Finish("author_limit");
-                    }
-                    let nonce = sync::fresh_authority_request_nonce()?;
-                    let kind = RoomScopedFrameKind::AuthorityRequest { account_id, nonce };
-                    write(app, send, frame_of(kind)).await?;
-                    pulled
-                        .requests
-                        .insert(account_id, sync::PendingAuthorityRequest::new(nonce));
-                    pulled.authors_asked += 1;
-                }
+                pulled.unasked.extend(unknown);
             }
             // The member session's relay answers, validated as that session validates them.
             RoomScopedFrameKind::AuthorityResponsePage {
@@ -617,7 +722,10 @@ async fn pull<'a>(
                 if pending.reservation.is_none() {
                     let declared = u64::from(page.commitment.aggregate_closure_byte_count);
                     let reception = app.scoped_room_runtime.authority_reception();
-                    match reception.try_reserve(endpoint, declared) {
+                    let reserved = (!hooks::reception_full(app))
+                        .then(|| reception.try_reserve(endpoint, declared))
+                        .flatten();
+                    match reserved {
                         Some(reservation) => pending.reservation = Some(reservation),
                         None => {
                             pulled.give_up(account_id);
@@ -667,6 +775,25 @@ async fn pull<'a>(
             RoomScopedFrameKind::Close { .. } => break 'pull Stop::Finish("peer_closed"),
             _ => {} // Catalogs, objects, keys and every other scope are ignored.
         }
+        // A `prove_first` peer is asked for no authority before it unlocked this device's
+        // heads: a request would show it which authors this device lacks.
+        if !prove_first || unlocked {
+            for account_id in std::mem::take(&mut pulled.unasked) {
+                if pulled.authors_asked >= MAX_AUTHORS {
+                    break 'pull Stop::Finish("author_limit");
+                }
+                let nonce = sync::fresh_authority_request_nonce()?;
+                let kind = RoomScopedFrameKind::AuthorityRequest { account_id, nonce };
+                write(app, send, frame_of(kind)).await?;
+                pulled
+                    .requests
+                    .insert(account_id, sync::PendingAuthorityRequest::new(nonce));
+                pulled.authors_asked += 1;
+            }
+        }
+        if kept && let Some(permit) = permit.as_mut() {
+            permit.proven = true;
+        }
         if bytes > MAX_BYTES {
             break 'pull Stop::Finish("byte_limit");
         }
@@ -685,7 +812,11 @@ async fn pull<'a>(
         let want: Vec<_> = pulled.missing.difference(&pulled.asked).copied().collect();
         // A peer that must prove first walks from its own heads until it did; then the
         // frontier goes at once.
-        let frontier_due = if prove_first { proof } else { !want.is_empty() };
+        let frontier_due = if prove_first {
+            unlocked
+        } else {
+            !want.is_empty()
+        };
         if frontier_due && !heads_sent {
             // Op ids of this device's Space-governance frontier and a few of their ancestors,
             // nothing else: the peer's answer stops there instead of walking back to genesis.
@@ -720,6 +851,9 @@ async fn pull<'a>(
             "complete" => "unknown_author",
             other => other,
         };
+        if kept {
+            return Ok(proven(room, peer, reason));
+        }
         return Ok(refused(room, peer, reason));
     }
     let new: BTreeSet<RoomOperationId> = batch.iter().map(|op| op.unsigned.operation_id).collect();
@@ -764,8 +898,10 @@ async fn pull<'a>(
     );
     Ok(if progress {
         Recovered::Progress
+    } else if kept {
+        Recovered::Proven("admission_not_member")
     } else {
-        Recovered::Refused
+        Recovered::Refused("admission_not_member")
     })
 }
 

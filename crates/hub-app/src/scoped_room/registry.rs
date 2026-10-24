@@ -491,6 +491,11 @@ pub(crate) struct ScopedRoomRuntime {
     pub(super) catch_up_sent: Mutex<Vec<hub_core::room_scoped_session::RoomScopedFrameKind>>,
     #[cfg(test)]
     pub(super) catch_up_transient: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) catch_up_reception_full: std::sync::atomic::AtomicBool,
+    /// Each catch-up's end: its peer, outcome and the BUSY delay its close named.
+    #[cfg(test)]
+    pub(super) catch_up_ended: Mutex<Vec<(AccountId, super::join_catch_up::Recovered, u32)>>,
     pub(super) join_catch_ups: super::join_catch_up::CatchUps,
     #[cfg(test)]
     pub(super) unavailable_join_admissions: std::sync::atomic::AtomicUsize,
@@ -889,7 +894,8 @@ impl ScopedRoomRuntime {
         hold_in(&self.catch_up_unadmitted, authority);
     }
 
-    /// Verified handshake authority, still memory-only until membership is admitted.
+    /// Verified handshake authority, still memory-only until membership is admitted. A pair
+    /// sits in one of the two books only: its handshake's visibility chose which.
     pub(super) fn held_unadmitted(
         &self,
         room: RoomId,
