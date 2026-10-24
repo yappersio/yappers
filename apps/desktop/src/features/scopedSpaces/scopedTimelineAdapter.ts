@@ -186,6 +186,30 @@ export function scopedMemberNames(people: readonly ScopedNamedPerson[]): Readonl
   return names;
 }
 
+const contactNamesByList = new WeakMap<readonly ContactSnapshot[], ReadonlyMap<string, string>>();
+
+/**
+ * Accepted friends' display names by account id, blank ones left out: built once per contacts
+ * list (the canonical snapshot replaces the array when a contact changes), so naming a roster is
+ * one lookup per member, not a scan of the contacts each (R4-D-02).
+ */
+export function acceptedContactNames(contacts: readonly ContactSnapshot[]): ReadonlyMap<string, string> {
+  let names = contactNamesByList.get(contacts);
+  if (names === undefined) {
+    const built = new Map<string, string>();
+    const seen = new Set<string>();
+    for (const contact of contacts) {
+      if (contact.state !== "accepted" || seen.has(contact.accountId)) continue;
+      seen.add(contact.accountId);
+      const display = contact.profile?.displayName.trim() ?? "";
+      if (display.length > 0) built.set(contact.accountId, display);
+    }
+    names = built;
+    contactNamesByList.set(contacts, names);
+  }
+  return names;
+}
+
 /**
  * A person's name wherever a Space shows one (design-system 10.2, Appendix
  * B; ADR 0039 as amended by S47), in one order: the reader's own profile
@@ -199,11 +223,8 @@ export function scopedAuthor(accountId: string, naming: ScopedAuthorNaming): Sco
     const own = naming.localName?.trim() ?? "";
     return { name: own.length > 0 ? own : naming.youLabel, kind: "self" };
   }
-  const contact = naming.contacts.find(
-    (candidate) => candidate.accountId === accountId && candidate.state === "accepted",
-  );
-  const display = contact?.profile?.displayName.trim() ?? "";
-  if (display.length > 0) return { name: display, kind: "contact" };
+  const display = acceptedContactNames(naming.contacts).get(accountId);
+  if (display !== undefined) return { name: display, kind: "contact" };
   const member = naming.memberNames.get(accountId);
   if (member !== undefined) return { name: member, kind: "member" };
   return { name: scopedAccountIdPrefix(accountId), kind: "id" };
