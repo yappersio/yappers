@@ -37,9 +37,10 @@ use hub_store::{LocalIdentity, RoomScopedIndexTable};
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    MAX_SCOPED_PINNED_MESSAGES, ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary, ScopedRoomError, authoring,
-    derived, epoch_rotation, governance, index, reaction_states, reaction_sync,
+    MAX_SCOPED_PINNED_PAGE_MESSAGES, ScopedImportReport, ScopedMessageContent,
+    ScopedMessagePageRequest, ScopedMessageView, ScopedOutgoingAttachment, ScopedReactionSummary,
+    ScopedRoomError, authoring, derived, epoch_rotation, governance, index, reaction_states,
+    reaction_sync,
 };
 
 const THUMBS_UP: &str = "\u{1f44d}";
@@ -509,8 +510,9 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
     assert_eq!(pinned_count(&owner, room_id, channel_id), 0);
     assert!(
         rooms
-            .pinned_messages(device, room_id, channel_id)
+            .pinned_messages(device, room_id, channel_id, None)
             .expect("list the pinned messages")
+            .messages
             .is_empty()
     );
     assert!(
@@ -550,8 +552,9 @@ fn pins_list_newest_first_and_an_unpin_ends_the_messages_pin() {
         .pin_message(device, room_id, channel_id, second, 1_210)
         .expect("pin the second message");
     let pinned: Vec<RoomMessageId> = rooms
-        .pinned_messages(device, room_id, channel_id)
+        .pinned_messages(device, room_id, channel_id, None)
         .expect("list the pinned messages")
+        .messages
         .into_iter()
         .map(|view| view.message_id)
         .collect();
@@ -587,13 +590,11 @@ fn pins_list_newest_first_and_an_unpin_ends_the_messages_pin() {
     ));
 }
 
-/// Review round 2: past [`MAX_SCOPED_PINNED_MESSAGES`] live pins,
-/// `shown_pin_count` and `pinned_messages` must still agree on which pins
-/// made the cut -- both rank by the same newest-pin-first order, never by
-/// an arbitrary target id, so the count is never a different 50 than the
-/// list shows.
+/// Past one page of live pins every pin still lists, newest first, the
+/// oldest on the next page, and `shown_pin_count` counts them all: both
+/// rank by the same newest-pin-first order, never by an arbitrary target id.
 #[test]
-fn pinned_count_matches_pinned_messages_past_the_cap() {
+fn every_pin_lists_over_pages_and_the_count_counts_them_all() {
     let owner = TestAccount::create("s42c-pins-cap-owner");
     let rooms = owner.app.scoped_rooms();
     let room_id = rooms
@@ -604,7 +605,7 @@ fn pinned_count_matches_pinned_messages_past_the_cap() {
         .create_channel(owner.device(), room_id, "general", 1_010)
         .expect("create channel");
 
-    let total = MAX_SCOPED_PINNED_MESSAGES + 1;
+    let total = MAX_SCOPED_PINNED_PAGE_MESSAGES + 1;
     let mut message_ids = Vec::with_capacity(total);
     for index in 0..total {
         let now_ms = 2_000 + (index as u64) * 10;
@@ -628,30 +629,25 @@ fn pinned_count_matches_pinned_messages_past_the_cap() {
     }
 
     let count = pinned_count(&owner, room_id, channel_id);
-    let listed: Vec<RoomMessageId> = rooms
-        .pinned_messages(owner.device(), room_id, channel_id)
-        .expect("list the pinned messages")
+    assert_eq!(count as usize, total, "the count counts every pin");
+    let first = rooms
+        .pinned_messages(owner.device(), room_id, channel_id, None)
+        .expect("list the pinned messages");
+    assert_eq!(first.messages.len(), MAX_SCOPED_PINNED_PAGE_MESSAGES);
+    let next = first.next_cursor.expect("an older pin remains");
+    let second = rooms
+        .pinned_messages(owner.device(), room_id, channel_id, Some(next))
+        .expect("list the older pinned messages");
+    assert_eq!(second.next_cursor, None, "nothing older remains");
+    let listed: Vec<RoomMessageId> = first
+        .messages
         .into_iter()
+        .chain(second.messages)
         .map(|view| view.message_id)
         .collect();
-    assert_eq!(
-        count as usize,
-        listed.len(),
-        "the count must match what pinned_messages actually lists"
-    );
-    assert_eq!(
-        listed.len(),
-        MAX_SCOPED_PINNED_MESSAGES,
-        "capped at the display limit, with one more live pin than that"
-    );
-    // Newest pin first; the very first (oldest) pin is the one past the cap,
-    // for both the count and the list.
-    let mut expected: Vec<RoomMessageId> = message_ids[1..].to_vec();
+    let mut expected = message_ids;
     expected.reverse();
-    assert_eq!(
-        listed, expected,
-        "the count and the list must agree on which pins made the cut"
-    );
+    assert_eq!(listed, expected, "every pin, newest first, none twice");
 }
 
 #[test]

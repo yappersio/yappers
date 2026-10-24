@@ -25,7 +25,7 @@ const MAX_REACTION_CHIPS = 20;
 const MAX_REACTORS = 100;
 /** A reaction emoji is at most this many UTF-8 bytes (one grapheme cluster). */
 const REACTION_EMOJI_MAX_BYTES = 64;
-/** `scoped_pinned_messages` answers at most this many, newest first. */
+/** `scoped_pinned_messages` answers at most this many a page, newest first. */
 const MAX_PINNED_MESSAGES = 50;
 /** `MAX_SCOPED_CHANNEL_UNREAD_COUNT`: a channel's unread count saturates here. */
 const MAX_UNREAD_COUNT = 100;
@@ -467,8 +467,15 @@ export function messageHandlers(context) {
     },
     scoped_pinned_messages(args) {
       const { channel } = readableTextChannel(args);
-      const pinned = channel.messages.filter((message) => message.pinned === true);
-      return { messages: pinned.slice(-MAX_PINNED_MESSAGES).reverse() };
+      const pinned = channel.messages.filter((message) => message.pinned === true).reverse();
+      const offset =
+        args.before === null || args.before === undefined ? 0 : parseHexCursor(args.before);
+      if (offset === null || offset > pinned.length) refuse("scoped_invalid_input");
+      const end = offset + MAX_PINNED_MESSAGES;
+      return {
+        messages: pinned.slice(offset, end),
+        nextCursor: end < pinned.length ? hexCursor(end) : null,
+      };
     },
     scoped_search_messages(args) {
       const { channel } = readableTextChannel(args);

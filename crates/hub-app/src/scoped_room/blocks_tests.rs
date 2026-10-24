@@ -197,8 +197,9 @@ fn views_of(
         .expect("read the channel's messages")
         .messages;
     let pinned = rooms
-        .pinned_messages(account.device(), room_id, channel_id)
-        .expect("read the pinned messages");
+        .pinned_messages(account.device(), room_id, channel_id, None)
+        .expect("read the pinned messages")
+        .messages;
     let found = rooms
         .search_messages(account.device(), room_id, channel_id, query, None, 10)
         .expect("search the channel")

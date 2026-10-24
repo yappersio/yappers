@@ -12,6 +12,7 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 
 import { useDelayed } from "./ScopedChannelView";
 import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
+import { appendPinnedPage } from "./scopedPinnedPages";
 import type { ScopedJumpOutcome } from "./scopedSearchJump";
 import {
   scopedAuthor,
@@ -28,7 +29,12 @@ const NONE_REVEALED: ReadonlySet<string> = new Set();
 
 type PinnedState =
   | { status: "loading" }
-  | { status: "ready"; messages: ScopedMessage[] }
+  | {
+      status: "ready";
+      messages: readonly ScopedMessage[];
+      nextCursor: string | null;
+      more: "idle" | "loading" | "error";
+    }
   | { status: "error"; errorCode: string };
 
 type JumpState = {
@@ -52,7 +58,8 @@ export interface ScopedPinnedPanelProps {
 /**
  * A channel's pinned messages in the context column (ADR 0055 plan slice
  * S42d, owner decision 76), opened from the channel header's Pinned button:
- * the newest 50 pins, newest first, as `scoped_pinned_messages` reads them.
+ * every pin, newest first, a page at a time as `scoped_pinned_messages` reads them, with
+ * "Show more" while older pins remain.
  * Each row is the search result's (author, time, the start of the text) and
  * jumps the timeline to its message; arrow keys move between rows. It
  * shares the search panel's anatomy (`space-search`, `data-panel="pins"`),
@@ -76,6 +83,8 @@ export function ScopedPinnedPanel({
   const [attempt, setAttempt] = useState(0);
   const [jump, setJump] = useState<JumpState | null>(null);
   const jumpGeneration = useRef(0);
+  // Bumped by every fresh read, so a "Show more" answer for an older list is dropped.
+  const listGeneration = useRef(0);
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
   const skeletons = useDelayed(state.status === "loading", SKELETON_DELAY_MS);
@@ -86,9 +95,10 @@ export function ScopedPinnedPanel({
 
   useEffect(() => {
     let live = true;
+    listGeneration.current += 1;
     void scopedPinnedMessages(spaceId, channelId).then(
       (response) => {
-        if (live) setState({ status: "ready", messages: response.messages });
+        if (live) setState({ status: "ready", ...response, more: "idle" });
       },
       (error: unknown) => {
         if (live) setState({ status: "error", errorCode: commandErrorCode(error) });
@@ -98,6 +108,23 @@ export function ScopedPinnedPanel({
       live = false;
     };
   }, [attempt, channelId, pinnedCount, spaceId]);
+
+  const loadMore = useCallback(() => {
+    if (state.status !== "ready" || state.nextCursor === null || state.more === "loading") return;
+    const generation = listGeneration.current;
+    const list = { messages: state.messages, nextCursor: state.nextCursor };
+    setState({ ...state, more: "loading" });
+    void scopedPinnedMessages(spaceId, channelId, state.nextCursor).then(
+      (page) => {
+        if (generation !== listGeneration.current) return;
+        setState({ status: "ready", ...appendPinnedPage(list, page), more: "idle" });
+      },
+      () => {
+        if (generation !== listGeneration.current) return;
+        setState({ status: "ready", ...list, more: "error" });
+      },
+    );
+  }, [channelId, spaceId, state]);
 
   const runJump = useCallback(
     async (messageId: string) => {
@@ -223,6 +250,29 @@ export function ScopedPinnedPanel({
               );
             })}
           </ul>
+        )}
+
+        {state.status === "ready" && state.messages.length > 0 && state.nextCursor !== null && (
+          <div data-scope="space-search" data-part="more"
+            className="hub-has-scope hub-scope-space-search hub-has-part hub-part-more"
+          >
+            {state.more === "error" && (
+              <p data-scope="space-search" data-part="more-error" data-type="caption" role="alert"
+                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-more-error"
+              >
+                {text.pinnedMoreFailed}
+              </p>
+            )}
+            <HubButton
+              variant="secondary"
+              size="sm"
+              state={state.more === "loading" ? "busy" : "idle"}
+              busyLabel={text.pinnedLoadingMore}
+              onClick={loadMore}
+            >
+              {text.pinnedMore}
+            </HubButton>
+          </div>
         )}
       </div>
     </section>

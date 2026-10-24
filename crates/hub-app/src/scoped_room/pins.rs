@@ -11,8 +11,9 @@
 //! reader's history, admitted with effect (or `EpochUnknown`) and not
 //! deleted -- as each message's pinned flag (`super::reactions`), its
 //! channel's pinned count (`super::projection`) and
-//! [`ScopedRoomUseCases::pinned_messages`], the newest
-//! [`MAX_SCOPED_PINNED_MESSAGES`] of them.
+//! [`ScopedRoomUseCases::pinned_messages`], newest pin first, a page of at
+//! most [`MAX_SCOPED_PINNED_PAGE_MESSAGES`] at a time: every pin shows, the
+//! oldest a page or more further on.
 //!
 //! ADR 0055 plan slice S46e: which messages resolve, show or are deleted
 //! comes from the content index (design section 7, `super::index`), never a
@@ -35,15 +36,25 @@ use hub_crypto::DeviceKeyBundle;
 use hub_room::{GovernanceState, ScopedChannelHistory};
 
 use super::{
-    ScopedMessageView, ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases, authoring,
-    channel_settings, delivery::ScopedDeliveryWatermarks, governance, index,
+    ScopedMessageCursor, ScopedMessageView, ScopedProjectionError, ScopedRoomError,
+    ScopedRoomUseCases, authoring, channel_settings, delivery::ScopedDeliveryWatermarks,
+    governance, index,
 };
 use crate::StateInvalidationScope;
 
-/// Bounds [`ScopedRoomUseCases::pinned_messages`]: the newest pins a channel
-/// shows (ADR 0055 owner decision 76).
-pub const MAX_SCOPED_PINNED_MESSAGES: usize = 50;
+/// Bounds one [`ScopedRoomUseCases::pinned_messages`] page (ADR 0055 owner
+/// decision 76); the next page goes on past it.
+pub const MAX_SCOPED_PINNED_PAGE_MESSAGES: usize = 50;
 type ShownPin = (index::TimelinePosition, index::ResolvedMessage);
+
+/// One page of a channel's pinned messages, newest pin first. `next_cursor`,
+/// the last listed pin's `(pinned at, pin operation)` position, is `Some`
+/// iff older pins remain; handed back as `before`, it lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedPinnedPage {
+    pub messages: Vec<ScopedMessageView>,
+    pub next_cursor: Option<ScopedMessageCursor>,
+}
 
 impl ScopedRoomUseCases {
     /// Pins the message `message_id` names in `channel_id`
@@ -201,10 +212,11 @@ impl ScopedRoomUseCases {
         Ok(unpin_operation_ids)
     }
 
-    /// `channel_id`'s pinned messages, newest pin first: every message a
-    /// live pin names that this device shows with its content (see the
-    /// module doc), at most [`MAX_SCOPED_PINNED_MESSAGES`], each ordered by
-    /// the latest live pin of it. Each view is exactly the one
+    /// A page of `channel_id`'s pinned messages, newest pin first: the
+    /// messages live pins name that this device shows with its content (see
+    /// the module doc), each ordered by the latest live pin of it, at most
+    /// [`MAX_SCOPED_PINNED_PAGE_MESSAGES`] of those older than `before`
+    /// (all of them for `None`). Each view is exactly the one
     /// [`Self::messages`] shows, reactions included. Refused like
     /// [`Self::messages`].
     pub fn pinned_messages(
@@ -212,7 +224,8 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-    ) -> Result<Vec<ScopedMessageView>, ScopedProjectionError> {
+        before: Option<ScopedMessageCursor>,
+    ) -> Result<ScopedPinnedPage, ScopedProjectionError> {
         let local_account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if state
@@ -236,7 +249,16 @@ impl ScopedRoomUseCases {
         )?;
 
         index::ensure_index_ready(&self.app, room_id)?;
-        let newest = self.newest_shown_pins(room_id, channel_id, &state, history)?;
+        let mut newest = self.newest_shown_pins(room_id, channel_id, &state, history)?;
+        if let Some(before) = before {
+            let before = (before.created_at_ms(), before.operation_id());
+            newest.retain(|(position, _)| *position < before);
+        }
+        let next_cursor = (newest.len() > MAX_SCOPED_PINNED_PAGE_MESSAGES).then(|| {
+            let (pinned_at_ms, pin_operation_id) = newest[MAX_SCOPED_PINNED_PAGE_MESSAGES - 1].0;
+            ScopedMessageCursor::new(pinned_at_ms, pin_operation_id)
+        });
+        newest.truncate(MAX_SCOPED_PINNED_PAGE_MESSAGES);
         let store = self.app.store();
         let deliveries = ScopedDeliveryWatermarks::load(
             store,
@@ -255,15 +277,17 @@ impl ScopedRoomUseCases {
         // to its author and to a reviewer, as on the page.
         let reader = self.held_reader(&state)?;
         views.retain(|view| reader.shows(view));
-        Ok(views)
+        Ok(ScopedPinnedPage {
+            messages: views,
+            next_cursor,
+        })
     }
 
     /// How many of `channel_id`'s live pins currently show with their
     /// content (ADR 0055 owner decision 76, ADR 0055 plan slice S46e):
     /// [`Self::newest_shown_pins`]'s own count, so this can never disagree
-    /// with what [`Self::pinned_messages`] lists past
-    /// [`MAX_SCOPED_PINNED_MESSAGES`] live pins the way taking an arbitrary
-    /// 50 targets once did (review round 2). `pub(super)`:
+    /// with what [`Self::pinned_messages`] lists over all its pages (review
+    /// round 2). `pub(super)`:
     /// `super::projection::ScopedRoomUseCases::channels` reads this for
     /// each channel's own pinned count.
     pub(super) fn shown_pin_count(
@@ -280,12 +304,11 @@ impl ScopedRoomUseCases {
         Ok(u32::try_from(newest.len()).unwrap_or(u32::MAX))
     }
 
-    /// `channel_id`'s live pins that currently show, newest pin first, at
-    /// most [`MAX_SCOPED_PINNED_MESSAGES`] of them (review round 2): the one
-    /// selection both [`Self::pinned_messages`] (which opens and lists
-    /// them) and [`Self::shown_pin_count`] (which only counts them) share,
-    /// so which pins make the cut past that many can never differ between
-    /// the two. Groups live pins by the message they name, resolves each
+    /// `channel_id`'s live pins that currently show, newest pin first, each
+    /// with its latest live pin's position (review round 2): the one
+    /// selection both [`Self::pinned_messages`] (which pages through and
+    /// opens them) and [`Self::shown_pin_count`] (which only counts them)
+    /// share, so the two can never differ. Groups live pins by the message they name, resolves each
     /// target once, drops one that does not show (deleted, held back, or
     /// outside `history`), then ranks what remains by its own latest live
     /// pin's `(created_at_ms, operation_id)` -- never by target operation
@@ -329,7 +352,6 @@ impl ScopedRoomUseCases {
             }
         }
         newest.sort_by(|(a, _), (b, _)| b.cmp(a));
-        newest.truncate(MAX_SCOPED_PINNED_MESSAGES);
         Ok(newest)
     }
 

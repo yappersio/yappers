@@ -416,7 +416,7 @@ pub use moderation_log::{
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
 };
 pub use pacing::{ScopedSendPace, ScopedSendPacing, ScopedSendWait};
-pub use pins::MAX_SCOPED_PINNED_MESSAGES;
+pub use pins::{MAX_SCOPED_PINNED_PAGE_MESSAGES, ScopedPinnedPage};
 pub use projection::{
     MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedAttachmentState,
     ScopedCategorySummary, ScopedChannelSummary, ScopedMemberPresence, ScopedMessageAroundPage,
@@ -5007,11 +5007,13 @@ fn sent_by_receipt(
 /// encoding of the same fact, so this function must not hand it one. Any
 /// other `text` is bound-checked against
 /// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES`]
-/// through [`ChannelMessageText::new`], surfacing as
+/// through [`ChannelMessageText::new`], and against
+/// [`hub_core::limits::MESSAGE_TEXT_CHARS`] characters, both surfacing as
 /// [`ScopedRoomError::Limit`] before either caller signs anything -- the
 /// framed successor to the old bare-UTF8 format's implicit object-ceiling
 /// check (see each caller's own doc comment).
 fn channel_message_payload(text: &str) -> Result<ChannelMessagePayload, ScopedRoomError> {
+    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
     let text = if text.is_empty() {
         None
     } else {
