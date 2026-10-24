@@ -48,7 +48,6 @@ export const notificationsMessages = {
   hapticsDescription: "Light feedback for presses, sending and choosing. Follows your device setting.",
   description:
     "Notifications, sounds and Do Not Disturb on this device.",
-  desktopGroup: "Desktop notifications",
   desktop: "Show desktop notifications",
   desktopDescription:
     "New messages, mentions and requests while you're elsewhere.",

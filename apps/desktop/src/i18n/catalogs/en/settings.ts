@@ -96,7 +96,7 @@ export const settingsMessages = {
   sectionVoice: "Voice & audio",
   scopeAccount: "Account",
   scopeDevice: "This device",
-  languageSectionTitle: "Language & region",
+  languageSectionTitle: "Language",
   languagePickerLabel: "App language",
   languageSystem: (resolved: string): string => `System default (${resolved})`,
   languageNames: {
