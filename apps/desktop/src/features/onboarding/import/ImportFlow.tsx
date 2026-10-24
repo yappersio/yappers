@@ -1,15 +1,17 @@
 // Import with recovery words (design-system 10.13.4): the seed composer,
 // the word count hint, up to three error lines in a reserved area that never
-// grows, Show words (every field at once, hidden by default), Clear (asks
-// first once words are typed) and Import. The note says what import does and
-// how the Spaces come back: from the account's other devices as they sync,
-// or, when none is reachable, through any member's invite link (ADR 0055
-// decisions 63 and 68). Import goes on to the optional password step (test
-// round 1, T30) with the words kept, and imports from there. The typed words
-// are erased when the flow is left, so Back asks first once there are words,
-// as Clear does.
+// grows, Show/Hide (every field at once, hidden by default), Clear (asks
+// first once words are typed) and Import. Typing is progress, not a mistake
+// (F03): a word is marked once its field is left, and the 12-or-24
+// rule shows once Continue is pressed or a whole phrase is pasted. The note
+// says what import does and how the Spaces come back: from the account's
+// other devices as they sync, or, when none is reachable, through any
+// member's invite link (ADR 0055 decisions 63 and 68). Import goes on to the
+// optional password step (test round 1, T30) with the words kept, and
+// imports from there. The typed words are erased when the flow is left, so
+// Back asks first once there are words, as Clear does.
 
-import { Eye, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Trash2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { commandErrorCode, importAccount, type AppSnapshot } from "../../../bridge/backend";
@@ -25,6 +27,7 @@ import {
   eraseSeedRef,
   MAX_SEED_INPUT_BYTES,
   resizeSeedWords,
+  seedEntryFeedback,
   splitSeedWords,
 } from "./seedInput";
 import { emptySeedComposer, SeedComposer, seedComposerWordCount } from "./SeedComposer";
@@ -48,15 +51,17 @@ export function ImportFlow({
   /** The words are valid and the password step is up; the account is imported when it is answered. */
   const [choosingPassword, setChoosingPassword] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  /** The field being typed in: its word is still in progress, so it is not marked yet. */
+  const [typingIndex, setTypingIndex] = useState<number | null>(null);
+  /** Continue was pressed or a phrase pasted: the count rule shows until the next typed word. */
+  const [countChecked, setCountChecked] = useState(false);
   const seedRef = useRef("");
   const requestToken = useRef(0);
   const mounted = useRef(true);
   const seed = useMemo(() => composeSeedWords(seedWords), [seedWords]);
   const analysis = useMemo(() => analyzeSeedInput(seed), [seed]);
   const visibleWordCount = analysis.wordCount + overflowWordCount;
-  const invalidComposerIndexes = seedWords.flatMap((word, index) =>
-    word.length > 0 && !/^[a-z]+$/u.test(word) ? [index] : [],
-  );
+  const feedback = seedEntryFeedback({ words: seedWords, typingIndex, countChecked, overflowWordCount });
   const canSubmit = overflowWordCount === 0 && pasteWithinByteLimit && analysis.canSubmit;
 
   useEffect(() => {
@@ -74,6 +79,16 @@ export function ImportFlow({
     setErrorCode(null);
   }
 
+  function typeSeedWord(words: string[], index: number) {
+    updateSeedWords(words);
+    setTypingIndex(index);
+    setCountChecked(false);
+  }
+
+  function leaveSeedWord(index: number) {
+    setTypingIndex((current) => (current === index ? null : current));
+  }
+
   function pasteSeedPhrase(value: string) {
     const boundedValue = value.slice(0, MAX_SEED_INPUT_BYTES + 1);
     const parsed = splitSeedWords(boundedValue);
@@ -88,6 +103,8 @@ export function ImportFlow({
       ...displayed,
       ...Array.from({ length: Math.max(0, targetCount - displayed.length) }, () => ""),
     ]);
+    setTypingIndex(null);
+    setCountChecked(true);
   }
 
   function resizeSeed(count: number) {
@@ -102,6 +119,8 @@ export function ImportFlow({
       setOverflowWordCount(0);
       setPasteWithinByteLimit(true);
       setSeedVisible(false);
+      setTypingIndex(null);
+      setCountChecked(false);
     }
   }
 
@@ -132,8 +151,10 @@ export function ImportFlow({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSubmit) {
-      const withinLimit = analysis.withinByteLimit && pasteWithinByteLimit;
-      setErrorCode(withinLimit ? "invalid_seed_phrase" : "seed_input_too_long");
+      // The count and word rules below say what is missing; only a phrase too long needs a line of its own.
+      setTypingIndex(null);
+      setCountChecked(true);
+      setErrorCode(analysis.withinByteLimit && pasteWithinByteLimit ? null : "seed_input_too_long");
       return;
     }
     setErrorCode(null);
@@ -159,10 +180,10 @@ export function ImportFlow({
 
   // At most three lines, in a fixed order, in the reserved area (8.1).
   const errors: string[] = [];
-  if (seed.length > 0 && (!analysis.supportedWordCount || overflowWordCount > 0)) {
+  if (feedback.countRule) {
     errors.push(copy.seedWordCountRequirement);
   }
-  if (seed.length > 0 && !analysis.structurallyValid) {
+  if (feedback.wordRule) {
     errors.push(copy.seedWordStructureRequirement);
   }
   if (errorCode !== null) {
@@ -209,12 +230,15 @@ export function ImportFlow({
       actions={
         <>
           <HubButton
-            icon={<Eye aria-hidden="true" size={18} />}
+            icon={seedVisible ? <EyeOff aria-hidden="true" size={18} /> : <Eye aria-hidden="true" size={18} />}
+            aria-label={seedVisible ? copy.hideWords : copy.showSeedWords}
+            // Keep both label widths reserved so the other actions stay in place.
+            doneLabel={seedVisible ? copy.showWordsShort : copy.hideWordsShort}
             pressed={seedVisible}
             disabled={seed.length === 0}
             onClick={() => setSeedVisible((visible) => !visible)}
           >
-            {copy.showSeedWords}
+            {seedVisible ? copy.hideWordsShort : copy.showWordsShort}
           </HubButton>
           <HubButton
             icon={<Trash2 aria-hidden="true" size={18} />}
@@ -223,7 +247,7 @@ export function ImportFlow({
           >
             {copy.clearSeedWords}
           </HubButton>
-          <HubButton type="submit" variant="primary" size="lg" disabled={!canSubmit}>
+          <HubButton type="submit" variant="primary" size="lg" disabled={seed.length === 0}>
             {copy.continue}
           </HubButton>
         </>
@@ -232,9 +256,10 @@ export function ImportFlow({
       <SeedComposer
         words={seedWords}
         visible={seedVisible}
-        invalidWordIndexes={invalidComposerIndexes}
+        invalidWordIndexes={feedback.invalidWordIndexes}
         describedBy={errors.length > 0 ? `${hintId} ${feedbackId}` : hintId}
-        onWordsChange={updateSeedWords}
+        onWordsChange={typeSeedWord}
+        onWordLeave={leaveSeedWord}
         onPhrasePaste={pasteSeedPhrase}
         onLengthChange={resizeSeed}
       />

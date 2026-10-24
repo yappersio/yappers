@@ -25,9 +25,9 @@ export function HeaderArt(_props: MobileSlotProps["MobileHeaderArt"]) {
 export function DockItem({ item, current, index }: MobileSlotProps["MobileDockItem"]) {
   return <span data-scope="relay-mobile" data-part="door" className="mobile-relay-poster" data-current={current?"":undefined}
     data-compact={index===undefined?"":undefined} aria-hidden="true">
-    <span className="mobile-relay-poster-head"><b>{item.code}</b>{index!==undefined&&<small>{String(index+1).padStart(2,"0")}</small>}</span>
+    <span className="mobile-relay-poster-head"><b data-user-text="">{item.code}</b>{index!==undefined&&<small>{String(index+1).padStart(2,"0")}</small>}</span>
     <span className="mobile-relay-poster-art"><DoorArt item={item} still /></span>
-    <span className="mobile-relay-poster-name" dir="auto">{item.name}</span><i className="mobile-relay-hazard" />
+    <span className="mobile-relay-poster-name" data-user-text="" dir="auto">{item.name}</span><i className="mobile-relay-hazard" />
   </span>;
 }
 

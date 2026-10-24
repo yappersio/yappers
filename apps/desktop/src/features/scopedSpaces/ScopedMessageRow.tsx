@@ -37,6 +37,8 @@ import {
   type ScopedAuthorNaming,
 } from "./scopedTimelineAdapter";
 import { MessageInfoDialog } from "../messages/MessageInfoDialog";
+import { mobileMenuRowOrigin, MobileEmojiSheet, type MobileSheetOrigin } from "../../mobile/MobileEmojiSheet";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 export interface ScopedMessageRowProps {
   spaceId: string;
@@ -125,6 +127,8 @@ export function ScopedMessageRow({
   const pinnable = canPin && live;
   // A picker the toolbar or the bar opened keeps the toolbar shown; the row, for the menu's Add reaction.
   const [pickerOpen, setPickerOpen] = useState(false);
+  /** The phone's reaction sheet, opened by the menu's Add reaction (a phone row has no toolbar). */
+  const [phonePicker, setPhonePicker] = useState<MobileSheetOrigin | null>(null);
   // #37: when it was sent, and when this device received it.
   const [infoOpen, setInfoOpen] = useState(false);
   const rowRef = useRef<HTMLElement | null>(null);
@@ -187,8 +191,13 @@ export function ScopedMessageRow({
     [channelId, messageId, spaceId, text],
   );
 
-  // The menu's Add reaction opens the toolbar's picker once the menu has closed and returned focus.
+  // The menu's Add reaction opens the toolbar's picker once the menu has closed and returned focus;
+  // on a phone, which draws no toolbar, the reaction sheet out of the menu's row.
   const openPickerFromMenu = useCallback(() => {
+    if (isMobileRuntime()) {
+      setPhonePicker(mobileMenuRowOrigin(rowRef.current, "react"));
+      return;
+    }
     window.requestAnimationFrame(() => {
       rowRef.current?.querySelector<HTMLButtonElement>('[data-action="react"]')?.click();
     });
@@ -458,7 +467,7 @@ export function ScopedMessageRow({
         toolbar={
           toolbarItems.length === 0 ? undefined : <HubToolbar items={toolbarItems} label={text.messageActions} />
         }
-        actionsOpen={pickerOpen}
+        actionsOpen={pickerOpen || phonePicker !== null}
         marker={
           message.pinned && live ? (
             <>
@@ -507,6 +516,15 @@ export function ScopedMessageRow({
       )}
       {infoOpen && <MessageInfoDialog open onClose={() => setInfoOpen(false)} sentAtMs={message.createdAtMs}
         receivedAtMs={own ? null : (message.receivedAtMs ?? null)} />}
+      {phonePicker !== null && reactable && (
+        <MobileEmojiSheet
+          opener={phonePicker.opener}
+          from={phonePicker.from}
+          label={text.reactionPickerLabel}
+          onClose={() => setPhonePicker(null)}
+          onPick={(emoji) => void toggleReaction(emoji, true)}
+        />
+      )}
     </>
   );
 }

@@ -426,6 +426,17 @@
   .hub-scope-tabs.hub-part-trigger[data-state="open"] {
     color: var(--hub-accent);
   }
+  /* A narrow phone keeps every tab's number and words by tightening the tabs, as the system
+     navigation does in a narrow window; the number never folds onto two lines. */
+  @media (width < 360px) {
+    .hub-scope-tabs.hub-part-trigger {
+      gap: var(--hub-space-1);
+      padding-inline: var(--hub-space-1-5);
+    }
+  }
+  .hub-scope-tabs.hub-part-trigger::before {
+    flex: none;
+  }
 
   /* The stepper reads "01, 02, 03" with middle dots between: markers become step numbers. */
   .hub-scope-stepper.hub-part-root {

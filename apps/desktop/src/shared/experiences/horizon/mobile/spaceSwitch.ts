@@ -50,6 +50,7 @@ export function spaceSwitch({ layer, to, origin, arrived }: MobileSpaceSwitchCon
   beacon.append(part(doc, "mobile-horizon-beacon-halo"), part(doc, "mobile-horizon-beacon-sun"));
   const title = part(doc, "mobile-horizon-switch-title");
   title.textContent = to.label;
+  title.dataset.userText = "";
   title.style.top = `${crown.y + 40}px`;
   const reveal = part(doc, "mobile-horizon-switch-reveal");
   const inside = part(doc, "mobile-horizon-switch-inside");

@@ -70,7 +70,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const contextLabel = useSlotLabel("context");
   const contextName = useSlotUserText("context");
   const navLabel = useSlotLabel("nav");
-  const [featureTitle, setFeatureTitle] = useState<{ text: string; lang?: string } | null>(null);
+  const [featureTitle, setFeatureTitle] = useState<{ text: string; lang?: string; userText: boolean } | null>(null);
   const [primaryVisible, setPrimaryVisible] = useState(false);
   const path = location.pathname;
   const dmOpen = /^\/messages\/(classic|groups)\/[^/]+$/u.test(path);
@@ -168,13 +168,15 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
       );
       const text = heading?.textContent?.trim();
       const lang = heading?.getAttribute("lang") ?? heading?.querySelector("[lang]")?.getAttribute("lang") ?? undefined;
+      // A channel's or a person's name keeps its exact case in the header too, whatever the look's casing.
+      const userText = heading?.hasAttribute("data-user-text") === true;
       setFeatureTitle(previous => text
-        ? previous?.text === text && previous.lang === lang ? previous : { text, lang }
+        ? previous?.text === text && previous.lang === lang && previous.userText === userText ? previous : { text, lang, userText }
         : previous === null ? previous : null);
     };
     readTitle();
     const observer = new MutationObserver(readTitle);
-    observer.observe(hosts.stageHeader, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["lang"] });
+    observer.observe(hosts.stageHeader, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["lang", "data-user-text"] });
     return () => observer.disconnect();
   }, [hosts, featureTitleVisible, path]);
 
@@ -225,7 +227,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             </div> : <div className="mobile-header-title hub-scope-shell hub-part-stage-header">
               <div ref={mountHost(hosts.stageHeader)} className="mobile-route-header" hidden />
               <div ref={mountHost(hosts.mobilePrimary ?? null)} className="mobile-header-primary" hidden={!primaryVisible} />
-              <span className="mobile-title-fallback" hidden={primaryVisible} lang={featureTitleVisible ? featureTitle?.lang : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : homeOpen ? messages.shell.routes.home : title}</span>
+              <span className="mobile-title-fallback" hidden={primaryVisible} lang={featureTitleVisible ? featureTitle?.lang : undefined} data-user-text={featureTitleVisible && featureTitle?.userText ? "" : undefined} dir="auto">{featureTitleVisible && featureTitle ? featureTitle.text : homeOpen ? messages.shell.routes.home : title}</span>
             </div>}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}

@@ -26,7 +26,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
   tabs: {
     label: "Davet yolları",
     friends: "Arkadaşlar",
-    link: "Bağlantı ya da kod",
+    link: "Kod / bağlantı",
   },
 
   picker: {

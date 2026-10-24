@@ -31,7 +31,7 @@ export function DockItem({ item, current }: MobileSlotProps["MobileDockItem"]) {
   const url=icon??(art.status==="url"?art.url:null);
   return <span data-scope="night-mobile" data-part="station" data-current={current?"":undefined} className="mobile-night-station"
     style={{"--mobile-night-line":lineColor(item.spaceId)} as CSSProperties} aria-hidden="true">
-    <span className="mobile-night-station-window">{url?<img src={url} alt="" draggable={false}/>:<b>{item.code}</b>}</span>
+    <span className="mobile-night-station-window">{url?<img src={url} alt="" draggable={false}/>:<b data-user-text="">{item.code}</b>}</span>
   </span>;
 }
 

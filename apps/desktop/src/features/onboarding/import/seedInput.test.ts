@@ -7,6 +7,7 @@ import {
   MAX_SEED_INPUT_BYTES,
   resizeSeedWords,
   SEED_WORD_COUNTS,
+  seedEntryFeedback,
   splitSeedWords,
 } from "./seedInput";
 
@@ -98,6 +99,34 @@ describe("seed import input", () => {
     filled[12] = "able";
     expect(resizeSeedWords(filled, 12)).toBeNull();
     expect(resizeSeedWords(filled, 24)).toEqual(filled);
+  });
+});
+
+describe("seed entry feedback (F03: typing is progress)", () => {
+  const fields = (...typed: string[]) => [...typed, ...Array.from({ length: 12 - typed.length }, () => "")];
+  const feedback = (words: string[], typingIndex: number | null, countChecked: boolean, overflowWordCount = 0) =>
+    seedEntryFeedback({ words, typingIndex, countChecked, overflowWordCount });
+  const quiet = { invalidWordIndexes: [], countRule: false, wordRule: false };
+
+  it("flags nothing while the first words are typed", () => {
+    expect(feedback(fields("riv"), 0, false)).toEqual(quiet);
+    expect(feedback(fields("river"), null, false)).toEqual(quiet);
+  });
+
+  it("marks a word that cannot be a recovery word once its field is left, not while it is typed", () => {
+    const typed = fields("river", "cl0ud");
+    expect(feedback(typed, 1, false)).toEqual(quiet);
+    expect(feedback(typed, null, false)).toEqual({ invalidWordIndexes: [1], countRule: false, wordRule: true });
+  });
+
+  it("states the 12-or-24 rule once checked, unless the count is right", () => {
+    expect(feedback(fields("river", "cloud"), null, true).countRule).toBe(true);
+    expect(feedback(Array.from({ length: 12 }, () => "river"), null, true)).toEqual(quiet);
+    expect(feedback(fields(), null, true)).toEqual(quiet);
+  });
+
+  it("states the rule at once when a paste brought more words than the fields hold", () => {
+    expect(feedback(Array.from({ length: 24 }, () => "river"), null, false, 3).countRule).toBe(true);
   });
 });
 
