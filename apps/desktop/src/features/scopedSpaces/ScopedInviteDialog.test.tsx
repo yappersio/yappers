@@ -263,7 +263,7 @@ describe("in Turkish", () => {
   it("names both tabs and the list", () => {
     const html = render({ language: "tr" });
     expect(byRole(html, "tab", "Arkada\u015flar")).not.toBeNull();
-    expect(byRole(html, "tab", "Ba\u011flant\u0131 ya da kod")).not.toBeNull();
+    expect(byRole(html, "tab", "Kod / ba\u011flant\u0131")).not.toBeNull();
     expect(html).toContain("G\u00f6nderdi\u011fin davetler");
   });
 });
