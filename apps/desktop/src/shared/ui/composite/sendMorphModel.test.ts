@@ -148,6 +148,22 @@ describe("counterView", () => {
     expect(counterView("\u011f".repeat(6), 10, { bytes: true })).toMatchObject({ value: 12, over: true });
   });
 
+  it("holds a character counter to its byte bound too, while it counts characters", () => {
+    const counter = { showFrom: 5, maxBytes: 12 };
+    // At the byte bound: six two-byte letters count as six, and twelve bytes still fit.
+    expect(counterView("\u015f".repeat(6), 10, counter)).toEqual({ visible: true, value: 6, max: 10, over: false });
+    // Over the bytes within the characters: three emoji are twelve bytes, four are sixteen.
+    expect(counterView("\u{1f600}".repeat(3), 10, counter)).toMatchObject({ value: 3, over: false });
+    expect(counterView("\u{1f600}".repeat(4), 10, counter)).toEqual({ visible: false, value: 4, max: 10, over: true });
+    // Over the characters within the bytes.
+    expect(counterView("x".repeat(11), 10, { showFrom: 5, maxBytes: 100 })).toMatchObject({ value: 11, over: true });
+  });
+
+  it("never compares bytes with a character limit", () => {
+    // 2,001 Turkish letters are 4,002 bytes and well within 4,000 characters.
+    expect(counterView("\u015f".repeat(2_001), 4_000, { showFrom: 3_600 })).toMatchObject({ value: 2_001, over: false });
+  });
+
   it("counts UTF-8 bytes", () => {
     expect(utf8Length("abc")).toBe(3);
     expect(utf8Length("\u015f")).toBe(2);

@@ -34,6 +34,7 @@ import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { validateAttachmentFetchPurpose, validateExpectedAttachmentMetadata } from "./attachmentSafetyBridge";
 import type { AttachmentFetchPurpose, ExpectedAttachmentMetadata } from "../shared/files/attachmentSafety";
+import { characterLength, MESSAGE_TEXT_MAX_CHARACTERS, utf8ByteLength } from "../shared/format/textLimits";
 
 import {
   assertSpaceAttachmentSelectionToken,
@@ -80,6 +81,14 @@ export type DmAttachmentErrorCode =
 
 /** The longest caption a DM with files carries, in UTF-8 bytes (`DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES`). */
 export const DM_ATTACHMENTS_TEXT_BYTES = 8 * 1024;
+
+/**
+ * Whether `text` fits a DM's caption as `dm_send_attachments` checks it: at most
+ * `MESSAGE_TEXT_MAX_CHARACTERS` characters and `DM_ATTACHMENTS_TEXT_BYTES` UTF-8 bytes.
+ */
+export function fitsDmCaption(text: string): boolean {
+  return characterLength(text) <= MESSAGE_TEXT_MAX_CHARACTERS && utf8ByteLength(text) <= DM_ATTACHMENTS_TEXT_BYTES;
+}
 
 /** The most entries one shared content page may ask for (`MAX_SHARED_CONTENT_PAGE`). */
 export const SHARED_CONTENT_PAGE_MAX = 100;
@@ -376,7 +385,7 @@ export async function removeDmAttachmentSelectionFile(
 
 /**
  * Sends the selected files to `peerAccountId` with `text` as their caption
- * (at most `DM_ATTACHMENTS_TEXT_BYTES`, else `dm_attachment_text_too_long`);
+ * (refused before the command unless it {@link fitsDmCaption});
  * `replyTo`, a DM's `deliveryId` in this conversation, makes it a reply, as
  * `sendDirectMessage`'s does. The DM goes out like any other, through the
  * peer's mailbox while it is offline.
@@ -390,7 +399,7 @@ export async function dmSendAttachments(
   assertScopedId(peerAccountId, "peerAccountId");
   assertSelectionRef(attachmentSelection);
   if (replyTo !== null) assertDeliveryId(replyTo, "replyTo");
-  if (text !== null && new TextEncoder().encode(text).length > DM_ATTACHMENTS_TEXT_BYTES) {
+  if (text !== null && !fitsDmCaption(text)) {
     throw new BridgeValidationError("text is too long");
   }
   return invoke<PacketDeliveryResponse>("dm_send_attachments", {

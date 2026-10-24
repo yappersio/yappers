@@ -4,10 +4,13 @@ import type {
   ContactSnapshot,
   ConversationMessageSnapshot,
 } from "../../bridge/backend";
+import { fitsDmCaption } from "../../bridge/dmAttachmentsBridge";
+import { counterView } from "../../shared/ui/composite/sendMorphModel";
 import {
   chronologicalMessages,
   compareDecimalStrings,
   conversationEligibility,
+  dmComposerLimit,
   highestIncomingArchiveSequence,
   encodeMessageDraft,
   MESSAGE_TEXT_CONTENT_TYPE,
@@ -119,6 +122,40 @@ describe("conversation history model", () => {
     expect(encodeMessageDraft("🙂".repeat(4_001))).toMatchObject({ kind: "invalid", reason: "too_large" });
     // Every text of 4,000 characters fits the byte bound.
     expect(4 * 4_000).toBeLessThanOrEqual(MESSAGE_TEXT_MAX_BYTES);
+  });
+});
+
+describe("the DM composer's limit", () => {
+  /** Whether the composer lets `text` go, as `HubComposer` judges it. */
+  function sendable(text: string, withFiles: boolean): boolean {
+    const { maxLength, counter } = dmComposerLimit(withFiles);
+    return !counterView(text, maxLength, counter).over;
+  }
+
+  it("counts a text DM in characters, so a long Turkish text is no false over-limit", () => {
+    expect(sendable("ş".repeat(2_001), false)).toBe(true);
+    expect(sendable("ş".repeat(4_000), false)).toBe(true);
+    expect(sendable("a".repeat(4_001), false)).toBe(false);
+    expect(sendable("\u{1f600}".repeat(4_000), false)).toBe(true);
+  });
+
+  it.each([
+    ["4,000 ASCII characters", "a".repeat(4_000), true],
+    ["4,001 ASCII characters, within 8,192 bytes", "a".repeat(4_001), false],
+    ["4,000 Turkish letters, 8,000 bytes", "ş".repeat(4_000), true],
+    ["2,048 emoji, exactly 8,192 bytes", "\u{1f600}".repeat(2_048), true],
+    ["2,049 emoji, within 4,000 characters", "\u{1f600}".repeat(2_049), false],
+  ])("judges a caption of %s as the send does", (_label, caption, fits) => {
+    expect(sendable(caption, true)).toBe(fits);
+    expect(fitsDmCaption(caption)).toBe(fits);
+  });
+
+  it("shows its counter from 3,600 characters, with files or without", () => {
+    for (const withFiles of [false, true]) {
+      const { maxLength, counter } = dmComposerLimit(withFiles);
+      expect(counterView("a".repeat(3_599), maxLength, counter)).toMatchObject({ visible: false, max: 4_000 });
+      expect(counterView("a".repeat(3_600), maxLength, counter)).toMatchObject({ visible: true, value: 3_600 });
+    }
   });
 });
 

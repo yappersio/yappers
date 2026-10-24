@@ -2,7 +2,9 @@ import type {
   ContactSnapshot,
   ConversationMessageSnapshot,
 } from "../../bridge/backend";
-import { characterLength, MESSAGE_TEXT_MAX_CHARACTERS } from "../../shared/format/textLimits";
+import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
+import { characterLength, MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS } from "../../shared/format/textLimits";
+import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 
 export type ConversationEligibility =
   | { kind: "selection"; accepted: ContactSnapshot[] }
@@ -87,6 +89,21 @@ export function highestIncomingArchiveSequence(
 export const MESSAGE_TEXT_CONTENT_TYPE = "text/plain; charset=utf-8";
 /** The DM text's wire byte bound, which every text of `MESSAGE_TEXT_MAX_CHARACTERS` fits. */
 export const MESSAGE_TEXT_MAX_BYTES = 16 * 1024;
+
+/**
+ * The DM composer's limit and counter: a text DM and a caption alike have at most
+ * `MESSAGE_TEXT_MAX_CHARACTERS` characters, counted from `MESSAGE_COUNTER_FROM`, as in Spaces; a
+ * caption is also bounded at `DM_ATTACHMENTS_TEXT_BYTES` UTF-8 bytes, as `dm_send_attachments`
+ * checks it, so a caption the send would refuse never leaves the composer with its files.
+ */
+export function dmComposerLimit(withFiles: boolean): { maxLength: number; counter: ComposerCounter } {
+  return {
+    maxLength: MESSAGE_TEXT_MAX_CHARACTERS,
+    counter: withFiles
+      ? { showFrom: MESSAGE_COUNTER_FROM, maxBytes: DM_ATTACHMENTS_TEXT_BYTES }
+      : { showFrom: MESSAGE_COUNTER_FROM },
+  };
+}
 
 export type MessageDraftEncoding =
   | { kind: "valid"; payload: Uint8Array; byteLength: number }
