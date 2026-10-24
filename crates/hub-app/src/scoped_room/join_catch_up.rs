@@ -3,7 +3,7 @@ use super::{authoring, governance, join::ScopedJoinError, sync};
 use crate::HubApp;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, RoomId, RoomOperationId},
+    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
     limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     message::MessageType,
     room_scope::RoomScopeIdBody,
@@ -161,20 +161,33 @@ pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
 /// Each attempt admits at most [`MAX_OPS`] new operations: the causally complete part of what
 /// it pulled, which the peer sends oldest first. What it admits stays, as from any member.
 /// Short of the peer's membership, an attempt that admitted something asks a redial soon.
+///
+/// With `prove_first`, for a peer a known invite-only Space never admitted, this device's
+/// heads wait until the peer pushed a Space-governance operation that verifies under an
+/// author this device knows: before, it learns nothing of this device's frontier.
 pub(super) async fn recover(
     app: &Arc<HubApp>,
-    room: RoomId,
-    peer: AccountId,
+    (room, peer, endpoint): (RoomId, AccountId, IrohEndpointId),
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
     opening: RoomScopedFrame,
+    prove_first: bool,
 ) -> Recovered {
     hooks::opening(app, &opening.kind);
     let mut permit = None;
     let deadline = tokio::time::Instant::now() + DEADLINE;
     let outcome = tokio::time::timeout_at(
         deadline + ADMISSION_GRACE,
-        pull(app, room, peer, send, recv, opening, deadline, &mut permit),
+        pull(
+            app,
+            (room, peer, endpoint),
+            send,
+            recv,
+            opening,
+            deadline,
+            prove_first,
+            &mut permit,
+        ),
     )
     .await;
     let recovered = match outcome {
@@ -299,6 +312,16 @@ impl Pulled {
         self.staged.len() + self.waiting_ids.len()
     }
 
+    /// Rejects what waits on `author`, whose authority this attempt will not have.
+    fn give_up(&mut self, author: AccountId) {
+        self.unavailable.insert(author);
+        for op in self.waiting.remove(&author).unwrap_or_default() {
+            let id = op.unsigned.operation_id;
+            self.waiting_ids.remove(&id);
+            self.dropped.insert(id);
+        }
+    }
+
     /// Stages verified `op`: what it rests on and nothing here holds is wanted next.
     fn stage(
         &mut self,
@@ -371,18 +394,26 @@ fn governance_input(op: &SignedRoomScopedOperation) -> Result<GovernanceInput, S
 #[allow(clippy::too_many_arguments)]
 async fn pull<'a>(
     app: &'a Arc<HubApp>,
-    room: RoomId,
-    peer: AccountId,
+    (room, peer, endpoint): (RoomId, AccountId, IrohEndpointId),
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
     opening: RoomScopedFrame,
     deadline: tokio::time::Instant,
+    prove_first: bool,
     permit: &mut Option<Permit<'a>>,
 ) -> Result<Recovered, ScopedJoinError> {
     let space = authoring::space_scope(room);
     let space_id = hub_core::room_scope::derive_room_scope_id(&space)?;
     let store = app.store();
     let held_authority = app.scoped_room_runtime.held_unadmitted(room, peer);
+    // Only an operation by an author this Space ever admitted, or invites now, proves the peer
+    // holds its history: one it or a throwaway account signed keeps no slot and unlocks no
+    // heads.
+    let state = crate::run_store_work(|| governance::state(app, room))?;
+    let now_ms = super::session_runtime::current_time_ms().unwrap_or_default();
+    let standing = |author: AccountId| {
+        state.has_joined(author) || state.open_invites_to(author, now_ms).next().is_some()
+    };
     // The one resolver of this catch-up, the handshake's held authority included; it never
     // reads the pending buffer.
     let scoped = app.scoped_rooms().for_catch_up(held_authority.clone());
@@ -393,10 +424,14 @@ async fn pull<'a>(
             .is_some())
     };
     let first_heads_deadline = tokio::time::Instant::now() + FIRST_HEADS_DEADLINE;
-    // Set by the first WantOps: a slot is kept only once a verified new operation follows.
+    // Set by the first WantOps: a slot is kept only once a proof follows.
     let mut first_ops_deadline = None;
     let mut pulled = Pulled::default();
     let mut heads_sent = false;
+    // Whether the peer pushed a Space-governance operation verified under the authority of
+    // an author with standing here: a new one or, with `prove_first`, one this device holds.
+    // Only that keeps the slot past the first-operation window, and unlocks heads.
+    let mut proof = false;
     let mut read = hub_core::frame::FRAME_HEADER_LEN + encode_canonical_body(&opening)?.len();
     // What counts toward MAX_BYTES: everything read but the operations this device holds.
     let mut bytes = read;
@@ -416,9 +451,7 @@ async fn pull<'a>(
                     hub_net::read_frame_generic(&mut limited, &[MessageType::RoomScoped], DEADLINE);
                 let (at, late) = match (permit.is_some(), first_ops_deadline) {
                     (false, _) => (first_heads_deadline, Stop::Refuse("no_first_heads")),
-                    (true, Some(at)) if pulled.staged.is_empty() => {
-                        (at, Stop::Refuse("no_verified_operation"))
-                    }
+                    (true, Some(at)) if !proof => (at, Stop::Refuse("no_verified_operation")),
                     _ => (deadline, Stop::Finish("deadline")),
                 };
                 let result = match tokio::time::timeout_at(at.min(deadline), reading).await {
@@ -488,6 +521,12 @@ async fn pull<'a>(
                         if pulled.known(&id) || held(id)? {
                             // Only operations this device lacks count toward the bounds.
                             bytes = bytes.saturating_sub(encode_canonical_body(&op)?.len());
+                            let author = op.unsigned.id_body.author_account_id;
+                            if prove_first && !proof && held(id)? && standing(author) {
+                                proof = scoped
+                                    .resolve_authority(room, author)
+                                    .is_ok_and(|authority| verifies(space, &op, &authority));
+                            }
                             continue;
                         }
                         if pulled.new_ops() >= MAX_OPS {
@@ -536,6 +575,7 @@ async fn pull<'a>(
                         if !verifies(space, &op, &authority) {
                             return Ok((Some(Stop::Refuse("unverified_operation")), unknown));
                         }
+                        proof |= standing(author);
                         if let Some(stop) = pulled.stage(op, &input, &held)? {
                             return Ok((Some(stop), unknown));
                         }
@@ -570,6 +610,20 @@ async fn pull<'a>(
                 if pending.nonce != nonce {
                     pulled.requests.insert(account_id, pending);
                     continue;
+                }
+                // The answer's first page reserves its declared closure in the app's authority
+                // reception budget, as a member session's does; with no room, the author's
+                // operations are given up for this attempt.
+                if pending.reservation.is_none() {
+                    let declared = u64::from(page.commitment.aggregate_closure_byte_count);
+                    let reception = app.scoped_room_runtime.authority_reception();
+                    match reception.try_reserve(endpoint, declared) {
+                        Some(reservation) => pending.reservation = Some(reservation),
+                        None => {
+                            pulled.give_up(account_id);
+                            continue;
+                        }
+                    }
                 }
                 let Ok(assembled) =
                     sync::assemble_relayed_authority(room, account_id, &mut pending, page)
@@ -608,12 +662,7 @@ async fn pull<'a>(
                     .is_some_and(|pending| pending.nonce == nonce) =>
             {
                 pulled.requests.remove(&account_id);
-                pulled.unavailable.insert(account_id);
-                for op in pulled.waiting.remove(&account_id).unwrap_or_default() {
-                    let id = op.unsigned.operation_id;
-                    pulled.waiting_ids.remove(&id);
-                    pulled.dropped.insert(id);
-                }
+                pulled.give_up(account_id);
             }
             RoomScopedFrameKind::Close { .. } => break 'pull Stop::Finish("peer_closed"),
             _ => {} // Catalogs, objects, keys and every other scope are ignored.
@@ -634,7 +683,10 @@ async fn pull<'a>(
             break 'pull Stop::Finish("operation_limit");
         }
         let want: Vec<_> = pulled.missing.difference(&pulled.asked).copied().collect();
-        if !want.is_empty() && !heads_sent {
+        // A peer that must prove first walks from its own heads until it did; then the
+        // frontier goes at once.
+        let frontier_due = if prove_first { proof } else { !want.is_empty() };
+        if frontier_due && !heads_sent {
             // Op ids of this device's Space-governance frontier and a few of their ancestors,
             // nothing else: the peer's answer stops there instead of walking back to genesis.
             let frames = crate::run_store_work(|| {

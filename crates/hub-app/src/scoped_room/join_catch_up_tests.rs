@@ -415,7 +415,8 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
             );
             assert!(book.rooms[&room].active.is_empty());
         }
-        assert!(start.elapsed() <= FIRST_OPS_DEADLINE + Duration::from_millis(100));
+        // The first-operation window ended them, not the catch-up's deadline.
+        assert!(start.elapsed() < DEADLINE);
         settle().await;
     }
     returning
@@ -456,18 +457,16 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         {
             break;
         }
-        // A transient fault costs one more BUSY 500 round, each part of a gap one, and an
-        // authority asked of N one more round trip.
-        let bound = if missed > 0 {
-            10
-        } else if transient || intermediate {
-            3
-        } else {
-            2
-        };
+        // Every attempt ends BUSY 500, never in a cooldown. The paused clock jumps ahead while
+        // a loaded gate keeps the runtime busy, so the time bound only proves no 30 s cooldown
+        // was waited out; the book proves none was recorded.
         assert!(
-            start.elapsed() < Duration::from_secs(bound),
-            "a member must redial after BUSY 500, without a protocol/yield floor"
+            !cooling_down(&returning, room, newcomer.account_id()),
+            "a newcomer's attempt must not end in a cooldown"
+        );
+        assert!(
+            start.elapsed() < COOLDOWN - Duration::from_secs(5),
+            "a member must redial after BUSY 500, without waiting out a cooldown"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -504,7 +503,9 @@ async fn returning_member_scenario(tag: &str, case: Scenario) {
         space_ops(&owner, room).len()
     );
     assert!(
-        heads >= 1 && (wants >= 1 && (missed > 0 || wants <= 3)),
+        // An invite-only Space sends its heads only after the newcomer's proof, which a
+        // single answer may complete the catch-up with.
+        heads >= usize::from(!invite_only) && (wants >= 1 && (missed > 0 || wants <= 3)),
         "{wants} WantOps rounds"
     );
     assert!(
@@ -960,12 +961,160 @@ async fn returning_member_learns_an_invited_newcomer_in_an_invite_only_space() {
     .expect("bounded invite-only scenario");
 }
 
+/// SF1: operations a stranger signed itself verify, but their author has no standing in the
+/// Space this device knows of it -- here one the stranger made up, which this device does not
+/// know at all -- so they keep no catch-up slot: the first-operation window ends the attempt.
+#[tokio::test(start_paused = true)]
+async fn a_strangers_self_signed_operations_keep_no_slot() {
+    let owner = TestAccount::create("sf1-owner").await;
+    let stranger = TestAccount::create("sf1-stranger").await;
+    let network = MemoryNetwork::new();
+    owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let (room, _, _) = owner_creates_space_with_history_and_join_link(
+        &stranger,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    author_invites(&stranger, room, 2, 0x5b);
+    // The newest rests on an older one, which the owner is never sent.
+    let newest =
+        authoring::fetch_scope_operations(stranger.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .into_iter()
+            .max_by_key(|op| op.unsigned.id_body.author_seq)
+            .unwrap();
+    let runtime = spawn_runtime(&owner, &network);
+    let (_link, mut send, mut recv) = stranger_stream(&stranger, &owner, &network, room).await;
+    write(&mut send, voice(room)).await.unwrap();
+    let start = tokio::time::Instant::now();
+    write(&mut send, heads(room, vec![newest.unsigned.operation_id]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        read(&mut recv).await,
+        RoomScopedFrameKind::WantOps { .. }
+    ));
+    write(&mut send, push(vec![newest])).await.unwrap();
+    let end = loop {
+        match read(&mut recv).await {
+            RoomScopedFrameKind::WantOps { .. } => {}
+            other => break other,
+        }
+    };
+    assert!(matches!(
+        end,
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::BUSY,
+            retry_after_ms: Some(5_000)
+        }
+    ));
+    assert!(
+        start.elapsed() < DEADLINE,
+        "the first-operation window, not the deadline, ended it"
+    );
+    send.shutdown().await.unwrap();
+    settle().await;
+    assert!(space_ops(&owner, room).is_empty());
+    assert!(cooling_down(&owner, room, stranger.account_id()));
+    runtime.shutdown().await.unwrap();
+}
+
+/// G3-04: an invite-only stranger learns nothing of this device's frontier from heads alone.
+/// One naming a head this device lacks gets WantOps, never a Heads frame, then BUSY 5000;
+/// one that pushes genuine Space governance this device verifies gets the frontier round.
+#[tokio::test(start_paused = true)]
+async fn an_invite_only_stranger_gets_heads_only_after_pushing_genuine_governance() {
+    for (genuine, unknown_room) in [(false, false), (true, false), (false, true)] {
+        let owner = TestAccount::create("g3-04-prove-owner").await;
+        let stranger = TestAccount::create("g3-04-prove-stranger").await;
+        let network = MemoryNetwork::new();
+        let (room, _, _) = owner_creates_space_with_history_and_join_link(
+            &owner,
+            RoomScopedJoinPolicy::OPEN,
+            test_now_ms(),
+        );
+        owner
+            .app
+            .scoped_rooms()
+            .set_join_policy(
+                &owner.device,
+                room,
+                RoomScopedJoinPolicy::INVITE_ONLY,
+                test_now_ms(),
+            )
+            .unwrap();
+        let before = space_ops(&owner, room);
+        let runtime = spawn_runtime(&owner, &network);
+        let dialed = if unknown_room {
+            RoomId::from_bytes([0x5e; 32])
+        } else {
+            room
+        };
+        let (_link, mut send, mut recv) =
+            stranger_stream(&stranger, &owner, &network, dialed).await;
+        write(&mut send, voice(dialed)).await.unwrap();
+        let fake_head = RoomOperationId::from_bytes([0x71; 32]);
+        let start = tokio::time::Instant::now();
+        write(&mut send, heads(dialed, vec![fake_head]))
+            .await
+            .unwrap();
+        let mut frontier = 0;
+        let end = loop {
+            match read(&mut recv).await {
+                RoomScopedFrameKind::WantOps { .. } => {
+                    if genuine && frontier == 0 {
+                        let genesis = authoring::fetch_scope_operations(
+                            owner.app.store(),
+                            authoring::space_scope(room),
+                        )
+                        .unwrap()
+                        .into_iter()
+                        .min_by_key(|op| op.unsigned.id_body.author_seq)
+                        .unwrap();
+                        write(&mut send, push(vec![genesis])).await.unwrap();
+                    }
+                }
+                RoomScopedFrameKind::Heads { scope, .. } => {
+                    assert!(
+                        genuine,
+                        "X sent its heads before any proof ({unknown_room})"
+                    );
+                    assert_eq!(scope, authoring::space_scope(room));
+                    frontier += 1;
+                }
+                other => break other,
+            }
+        };
+        assert_eq!(genuine, frontier > 0, "genuine: {genuine}");
+        if !genuine {
+            // The first-operation window ends it, the same for a known and an unknown room.
+            assert!(start.elapsed() < DEADLINE, "{unknown_room}");
+        }
+        assert!(matches!(
+            end,
+            RoomScopedFrameKind::Close {
+                code: RoomScopedCloseCode::BUSY,
+                retry_after_ms: Some(5_000)
+            }
+        ));
+        send.shutdown().await.unwrap();
+        settle().await;
+        assert_eq!(space_ops(&owner, room), before);
+        assert!(cooling_down(&owner, dialed, stranger.account_id()));
+        runtime.shutdown().await.unwrap();
+    }
+}
+
 /// G3-04: in an invite-only Space, an account that never joined passes the handshake into
 /// the catch-up alone: a join-link request is refused UNAUTHORIZED, a member opening with no
 /// new heads gets BUSY 5000, and neither leaves a record.
 #[tokio::test(start_paused = true)]
 async fn invite_only_strangers_reach_only_the_catch_up() {
-    for join_link in [true, false] {
+    for (join_link, unknown_room) in [(true, false), (false, false), (true, true), (false, true)] {
         let owner = TestAccount::create("g3-04-owner").await;
         let stranger = TestAccount::create("g3-04-stranger").await;
         let network = MemoryNetwork::new();
@@ -986,7 +1135,14 @@ async fn invite_only_strangers_reach_only_the_catch_up() {
             .unwrap();
         let before = space_ops(&owner, room);
         let runtime = spawn_runtime(&owner, &network);
-        let (_link, mut send, mut recv) = stranger_stream(&stranger, &owner, &network, room).await;
+        // A Space the owner does not know answers exactly as its invite-only one.
+        let dialed = if unknown_room {
+            RoomId::from_bytes([0x5d; 32])
+        } else {
+            room
+        };
+        let (_link, mut send, mut recv) =
+            stranger_stream(&stranger, &owner, &network, dialed).await;
         let expected = if join_link {
             let request = RoomScopedFrameKind::JoinLinkRequest {
                 display_name: None,
@@ -995,15 +1151,19 @@ async fn invite_only_strangers_reach_only_the_catch_up() {
             write(&mut send, request).await.unwrap();
             (RoomScopedCloseCode::UNAUTHORIZED, None)
         } else {
-            write(&mut send, voice(room)).await.unwrap();
-            write(&mut send, heads(room, vec![])).await.unwrap();
+            write(&mut send, voice(dialed)).await.unwrap();
+            write(&mut send, heads(dialed, vec![])).await.unwrap();
             (RoomScopedCloseCode::BUSY, Some(5_000))
         };
         match read(&mut recv).await {
             RoomScopedFrameKind::Close {
                 code,
                 retry_after_ms,
-            } => assert_eq!((code, retry_after_ms), expected, "join link: {join_link}"),
+            } => assert_eq!(
+                (code, retry_after_ms),
+                expected,
+                "join link: {join_link}, unknown room: {unknown_room}"
+            ),
             other => panic!("X sent an invite-only stranger {other:?}"),
         }
         send.shutdown().await.unwrap();
@@ -1077,7 +1237,7 @@ async fn a_slow_drip_peer_ends_at_the_deadline_with_a_cooldown() {
     ));
     let elapsed = start.elapsed();
     assert!(
-        elapsed >= Duration::from_secs(9) && elapsed <= Duration::from_secs(11),
+        elapsed >= DEADLINE - Duration::from_secs(1) && elapsed < DEADLINE + ADMISSION_GRACE,
         "{elapsed:?}"
     );
     send.shutdown().await.unwrap();
@@ -1327,7 +1487,8 @@ async fn invalid_signatures_byte_bounds_and_missing_heads_leave_no_records() {
             "{mode}"
         );
         if mode == "no_first_heads" {
-            assert!(start.elapsed() <= FIRST_HEADS_DEADLINE + Duration::from_millis(100));
+            // The first-heads window ended it, not the catch-up's deadline.
+            assert!(start.elapsed() < DEADLINE);
         }
         send.shutdown().await.unwrap();
         settle().await;

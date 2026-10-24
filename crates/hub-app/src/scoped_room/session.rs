@@ -119,7 +119,8 @@
 //! Review G3-04: an account that never joined a known `INVITE_ONLY` Space is
 //! [`ScopedSessionVisibility::CatchUp`], which may only run the bounded
 //! governance catch-up, in case it is a member this device has not learned
-//! of yet. Every other case (an unknown room) closes with `UNAUTHORIZED`.
+//! of yet; so is any account dialing for a Space this device does not know,
+//! so that the handshake shows nobody which Spaces this device is in.
 //! The initiator applies the same classification to its own account against
 //! its own local state purely for the informational
 //! `EstablishedScopedSession::visibility` it returns (never a gate on
@@ -282,9 +283,10 @@ pub enum ScopedSessionVisibility {
     Removed,
     /// Review G3-04: an account that never joined an `INVITE_ONLY` Space
     /// this device knows -- possibly a member admitted while this device was
-    /// away. Its session runs the bounded, pull-only governance catch-up
-    /// alone (`super::join_catch_up`), which ends `BUSY`: no join request,
-    /// no join link and no Space data.
+    /// away -- or any other account dialing for a Space this device does not
+    /// know, which looks the same to it. Its session runs the bounded,
+    /// pull-only governance catch-up alone (`super::join_catch_up`), which ends
+    /// `BUSY`: no join request, no join link and no Space data.
     CatchUp,
 }
 
@@ -891,11 +893,11 @@ async fn accept_on_stream(
     .await?;
     // R-SYNC-6: an account the Space has not admitted leaves nothing in the store; its
     // authority waits in memory for its join's admission.
-    if matches!(
+    if visibility == ScopedSessionVisibility::CatchUp {
+        use_cases.hold_catch_up_peer_authority(peer_authority);
+    } else if matches!(
         visibility,
-        ScopedSessionVisibility::Requester
-            | ScopedSessionVisibility::Invitee
-            | ScopedSessionVisibility::CatchUp
+        ScopedSessionVisibility::Requester | ScopedSessionVisibility::Invitee
     ) {
         use_cases.hold_unadmitted_peer_authority(peer_authority);
     } else {
@@ -957,8 +959,10 @@ fn classify_visibility(
     if from_own_device && (holds_nothing || listed()) {
         return Ok(ScopedSessionVisibility::Member);
     }
+    // Review G3-04: a Space this device does not know answers a stranger exactly as a known
+    // invite-only one does, so the handshake tells nobody which Spaces this device is in.
     if holds_nothing {
-        return Err(ScopedSessionError::Unauthorized);
+        return Ok(ScopedSessionVisibility::CatchUp);
     }
     // Plan slice S37f: read off the governance, so a stranger's handshake costs
     // this device no walk of the Space's history.

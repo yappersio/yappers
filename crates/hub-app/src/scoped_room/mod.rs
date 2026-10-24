@@ -4446,6 +4446,13 @@ impl ScopedRoomUseCases {
             .hold_unadmitted(Arc::new(authority));
     }
 
+    /// [`Self::hold_unadmitted_peer_authority`] for a `CatchUp` peer, in a book of its own.
+    pub(super) fn hold_catch_up_peer_authority(&self, authority: AcceptedRoomAccountAuthority) {
+        self.app
+            .scoped_room_runtime
+            .hold_catch_up_unadmitted(Arc::new(authority));
+    }
+
     /// The one resolver and admission of one governance catch-up: verified, memory-only
     /// `authorities` -- the handshake's held one, and those the catch-up fetched of its peer --
     /// resolve their own accounts where nothing else does, and the admission keeps nothing it

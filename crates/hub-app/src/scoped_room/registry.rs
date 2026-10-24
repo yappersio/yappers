@@ -504,6 +504,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// R-SYNC-6: the authorities of `Requester` and `Invitee` peers, which the store keeps only
     /// once their account is admitted; see [`Self::hold_unadmitted`].
     unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
+    /// Review G3-04: the same for `CatchUp` peers, apart, so a stranger flood never evicts a
+    /// requester's or invitee's.
+    catch_up_unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
     /// ADR 0055 plan slice P3: every authority this app resolved from the
     /// store, local or a peer's, while its inputs are unchanged; see
     /// [`Self::authority_cache`].
@@ -878,17 +881,12 @@ impl ScopedRoomRuntime {
     /// [`MAX_UNADMITTED_AUTHORITIES`], the oldest dropped first: a stranger flood costs no store
     /// space, and an evicted requester only handshakes again.
     pub(super) fn hold_unadmitted(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
-        let mut unadmitted = self
-            .unadmitted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        unadmitted.retain(|held| {
-            (held.room_id(), held.account_id()) != (authority.room_id(), authority.account_id())
-        });
-        if unadmitted.len() >= MAX_UNADMITTED_AUTHORITIES {
-            unadmitted.pop_front();
-        }
-        unadmitted.push_back(authority);
+        hold_in(&self.unadmitted, authority);
+    }
+
+    /// [`Self::hold_unadmitted`] for a `CatchUp` peer, in its own book.
+    pub(super) fn hold_catch_up_unadmitted(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
+        hold_in(&self.catch_up_unadmitted, authority);
     }
 
     /// Verified handshake authority, still memory-only until membership is admitted.
@@ -897,12 +895,15 @@ impl ScopedRoomRuntime {
         room: RoomId,
         account: AccountId,
     ) -> Option<Arc<AcceptedRoomAccountAuthority>> {
-        self.unadmitted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|held| (held.room_id(), held.account_id()) == (room, account))
-            .cloned()
+        [&self.unadmitted, &self.catch_up_unadmitted]
+            .into_iter()
+            .find_map(|book| {
+                book.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .find(|held| (held.room_id(), held.account_id()) == (room, account))
+                    .cloned()
+            })
     }
 
     /// The authority held for `account_id` in `room_id`, removed from the book.
@@ -911,14 +912,15 @@ impl ScopedRoomRuntime {
         room_id: RoomId,
         account_id: AccountId,
     ) -> Option<Arc<AcceptedRoomAccountAuthority>> {
-        let mut unadmitted = self
-            .unadmitted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let index = unadmitted
-            .iter()
-            .position(|held| (held.room_id(), held.account_id()) == (room_id, account_id))?;
-        unadmitted.remove(index)
+        [&self.unadmitted, &self.catch_up_unadmitted]
+            .into_iter()
+            .find_map(|book| {
+                let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
+                let index = book.iter().position(|held| {
+                    (held.room_id(), held.account_id()) == (room_id, account_id)
+                })?;
+                book.remove(index)
+            })
     }
 
     pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
@@ -2413,4 +2415,20 @@ mod own_read_ready_tests {
             "restart/app replacement must revalidate its own store"
         );
     }
+}
+
+/// Holds `authority` in `book`, replacing the pair's older one, the oldest dropped first past
+/// [`MAX_UNADMITTED_AUTHORITIES`].
+fn hold_in(
+    book: &Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
+    authority: Arc<AcceptedRoomAccountAuthority>,
+) {
+    let mut unadmitted = book.lock().unwrap_or_else(PoisonError::into_inner);
+    unadmitted.retain(|held| {
+        (held.room_id(), held.account_id()) != (authority.room_id(), authority.account_id())
+    });
+    if unadmitted.len() >= MAX_UNADMITTED_AUTHORITIES {
+        unadmitted.pop_front();
+    }
+    unadmitted.push_back(authority);
 }
