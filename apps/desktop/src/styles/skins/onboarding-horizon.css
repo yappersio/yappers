@@ -87,6 +87,28 @@
     pointer-events: none;
   }
 
+  /* The first step's wordmark takes its own row, the beacons theirs under it: the two never
+     overlap (F28). The card's frame keeps its size, so that step's padding gives the
+     second row its room. */
+  .hub-scope-onboarding-card.hub-part-root:has(.hub-part-topline > .hub-part-wordmark) {
+    --_pad-block: max(var(--hub-space-4), var(--onb-pad-block) - var(--hub-space-2));
+  }
+
+  .hub-scope-onboarding-card.hub-part-topline:has(> .hub-part-wordmark) {
+    display: grid;
+    justify-items: start;
+    row-gap: var(--hub-space-1);
+  }
+
+  .hub-scope-onboarding-card.hub-part-topline:has(> .hub-part-wordmark) > .hub-part-progress {
+    position: static;
+    justify-self: stretch;
+  }
+
+  .hub-scope-onboarding-card.hub-part-topline:has(> .hub-part-wordmark) .hub-scope-stepper.hub-part-root {
+    padding-block-start: 0;
+  }
+
   .hub-scope-onboarding-card.hub-part-back {
     position: relative;
     z-index: var(--hub-layer-local-raised);
