@@ -31,6 +31,22 @@ fn bounded_image(bytes: Vec<u8>) -> Option<Vec<u8>> {
         .map(|clean| clean.bytes)
 }
 
+/// A GIF gives back its thumbnail slot and waits for the GIF worker instead
+/// (`clean_images::GIF_WORKERS`): its re-encode never holds a thumbnail up.
+async fn gif_permit_for(
+    bytes: Option<&[u8]>,
+    permit: tokio::sync::SemaphorePermit<'static>,
+) -> Result<tokio::sync::SemaphorePermit<'static>, DesktopStateError> {
+    if !bytes.is_some_and(hub_app::is_gif) {
+        return Ok(permit);
+    }
+    drop(permit);
+    clean_images::GIF_WORKERS
+        .acquire()
+        .await
+        .map_err(|_| DesktopStateError::StateUnavailable)
+}
+
 impl DesktopState {
     pub(crate) async fn attachment_selection_image_preview(
         &self,
@@ -75,15 +91,19 @@ impl DesktopState {
             )
             .map_err(map_attachment_selection_error)?;
         let reading = selected.clone();
-        let (bytes, _permit) = match tokio::task::spawn_blocking(move || {
-            let bytes = selected_preview_bytes(&reading).and_then(bounded_image);
-            (bytes, permit)
-        })
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => return Ok(None),
+        let Ok((source, permit)) =
+            tokio::task::spawn_blocking(move || (selected_preview_bytes(&reading), permit)).await
+        else {
+            return Ok(None);
         };
+        let permit = gif_permit_for(source.as_deref(), permit).await?;
+        let (bytes, _permit) =
+            match tokio::task::spawn_blocking(move || (source.and_then(bounded_image), permit))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => return Ok(None),
+            };
         let _operation = self.operations.lock().await;
         if !self.device_unlock_binding_is_current(&binding)
             || self.event_account_id() != Some(account)
@@ -161,6 +181,7 @@ impl DesktopState {
             }
             Err(error) => return Err(error),
         };
+        let permit = gif_permit_for(Some(&bytes), permit).await?;
         let (bytes, _permit) = match tokio::task::spawn_blocking(move || {
             let image = bounded_image(bytes.clone());
             (image.map(|image| (bytes, image)), permit)

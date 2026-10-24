@@ -5,22 +5,25 @@
 //! behind; saving the original remains the protected export's job.
 //!
 //! An animated PNG or WebP keeps its first frame and says so. A GIF keeps its
-//! animation: the decoder composes each frame (disposal and blending are its
-//! job), and the bounded frames are written as a fresh GIF that carries only
-//! their delays and the loop count. A GIF past the frame or pixel budget is
-//! handed over as its first frame, a still.
+//! animation (see [`clean_gif`]): a pre-scan reads its frame descriptors, the
+//! decoder composes each frame (disposal and blending are its job), and the
+//! frames are streamed into a fresh GIF that carries only their delays and the
+//! loop count, at an edge chosen so the whole animation fits one output
+//! budget. A GIF past the frame count or the composing budget is handed over
+//! as its first frame, a still.
 
 use std::{
     collections::VecDeque,
     io::Cursor,
+    num::NonZeroU64,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use image::{
-    AnimationDecoder, DynamicImage, ExtendedColorType, Frame, ImageDecoder, ImageEncoder,
-    ImageFormat, Limits, RgbaImage,
+    AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat,
+    Limits, RgbaImage,
     codecs::{
-        gif::{GifDecoder, GifEncoder, Repeat},
+        gif::GifDecoder,
         jpeg::{JpegDecoder, JpegEncoder},
         png::{CompressionType, FilterType, PngEncoder},
         webp::WebPDecoder,
@@ -37,13 +40,25 @@ pub const CLEAN_IMAGE_VIEWER_EDGE: u32 = 4096;
 /// The longest edge an inline image is handed.
 pub const CLEAN_IMAGE_INLINE_EDGE: u32 = 1024;
 const JPEG_QUALITY: u8 = 90;
-/// A GIF's canvas is decoded whole for every frame: at most 16 MP of it.
+/// A GIF's canvas is composed whole for every frame: at most 16 MP of it.
 const GIF_MAX_CANVAS_PIXELS: u64 = 16 * 1024 * 1024;
-/// A GIF animates with at most this many frames ...
+/// A GIF animates with at most this many frames.
 pub const GIF_MAX_FRAMES: usize = 300;
-/// ... whose composed canvases take at most the decode budget together.
-const GIF_FRAME_BUDGET_BYTES: u64 = CLEAN_IMAGE_MAX_DECODE_BYTES;
-/// NeuQuant's sampling step for the fresh GIF's palettes (1 best, 30 fastest).
+/// The CPU bound: every frame is composed at its full canvas, about 9 ns a
+/// pixel in release on the dev PC (i9-13900K). 1024 x 1024 x 200 frames is
+/// about 2 s of composing there and some 6-8 s on a mid-range phone; more
+/// is a still.
+const GIF_MAX_COMPOSED_PIXELS: u64 = 1024 * 1024 * 200;
+/// Frames x output pixels: the edge is chosen so the animation fits this.
+/// Frames are scaled nearest-neighbour, so a frame of at most 256 colours
+/// keeps them and takes the exact palette; only a frame past 256 takes
+/// NeuQuant, at about 90 ns an output pixel, which this bounds to about
+/// 1.5 s on the dev PC, 5-6 s on a phone, and the output to about one byte a
+/// pixel, under the byte cap.
+const GIF_MAX_OUTPUT_PIXELS: u64 = 16 * 1024 * 1024;
+/// The fresh GIF always fits one clean-image cache entry.
+const GIF_MAX_OUTPUT_BYTES: usize = 24 * 1024 * 1024;
+/// NeuQuant's sampling step for a frame of more than 256 colours (1 best, 30 fastest).
 const GIF_ENCODE_SPEED: i32 = 20;
 const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -226,90 +241,275 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// A received GIF, decoded frame by frame within the limits and written
-/// again (see the module doc). Its canvas is checked from the header before
-/// any frame is decoded; frames past [`GIF_MAX_FRAMES`] or the frame budget
-/// are never decoded, and the GIF comes back as its first frame, a still.
-fn clean_gif(bytes: &[u8], max_edge: u32) -> Result<CleanImage, CleanImageError> {
-    let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(malformed)?;
-    let (width, height) = decoder.dimensions();
+/// What the pre-scan reads of a GIF without decoding a pixel: its screen,
+/// how many frames it has (counting stops one past [`GIF_MAX_FRAMES`]) and
+/// the loop count it names, `None` when it names none (it plays once).
+struct GifScan {
+    width: u32,
+    height: u32,
+    frames: usize,
+    repeat: Option<gif::Repeat>,
+}
+
+/// Reads every frame descriptor, skipping the image data, under the decode
+/// budget. A frame outside the logical screen is refused; one that does not
+/// read ends the frames where it broke.
+fn scan_gif(bytes: &[u8]) -> Result<GifScan, CleanImageError> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_memory_limit(gif::MemoryLimit::Bytes(
+        NonZeroU64::new(CLEAN_IMAGE_MAX_DECODE_BYTES).expect("the budget is not zero"),
+    ));
+    options.skip_frame_decoding(true);
+    options.check_frame_consistency(true);
+    let mut decoder = options
+        .read_info(Cursor::new(bytes))
+        .map_err(|_| CleanImageError::Malformed)?;
+    let (width, height) = (u32::from(decoder.width()), u32::from(decoder.height()));
     dimensions_allowed(width, height)?;
-    let canvas_pixels = u64::from(width) * u64::from(height);
-    if canvas_pixels > GIF_MAX_CANVAS_PIXELS {
+    if u64::from(width) * u64::from(height) > GIF_MAX_CANVAS_PIXELS {
         return Err(CleanImageError::TooLarge);
     }
+    let mut frames = 0;
+    while frames <= GIF_MAX_FRAMES {
+        match decoder.read_next_frame() {
+            Ok(Some(frame)) => {
+                let right = u32::from(frame.left) + u32::from(frame.width);
+                let bottom = u32::from(frame.top) + u32::from(frame.height);
+                if right > width || bottom > height {
+                    return Err(CleanImageError::Malformed);
+                }
+                frames += 1;
+            }
+            Ok(None) => break,
+            // Only the frames before the break are ever decoded.
+            Err(_) => break,
+        }
+    }
+    if frames == 0 {
+        return Err(CleanImageError::Malformed);
+    }
+    let repeat = match decoder.repeat() {
+        // The decoder's answer for a GIF without a NETSCAPE extension.
+        gif::Repeat::Finite(0) => None,
+        named => Some(named),
+    };
+    Ok(GifScan {
+        width,
+        height,
+        frames,
+        repeat,
+    })
+}
+
+/// The output size for `frames` frames of a `width` x `height` canvas:
+/// within `max_edge`, and small enough that every frame together stays
+/// within `pixel_budget`.
+fn gif_output_size(
+    width: u32,
+    height: u32,
+    frames: usize,
+    max_edge: u32,
+    pixel_budget: u64,
+) -> (u32, u32) {
+    let canvas = (u64::from(width) * u64::from(height)) as f64;
+    let per_frame = pixel_budget as f64 / frames.max(1) as f64;
+    let scale = (f64::from(max_edge) / f64::from(width.max(height)))
+        .min((per_frame / canvas).sqrt())
+        .min(1.0);
+    (
+        ((f64::from(width) * scale) as u32).clamp(1, width),
+        ((f64::from(height) * scale) as u32).clamp(1, height),
+    )
+}
+
+fn gif_decoder(bytes: &[u8]) -> Result<GifDecoder<Cursor<&[u8]>>, CleanImageError> {
+    let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(malformed)?;
     decoder
         .set_limits(limits())
         .map_err(|_| CleanImageError::TooLarge)?;
-    let repeat = match decoder.loop_count() {
-        image::metadata::LoopCount::Infinite => Repeat::Infinite,
-        image::metadata::LoopCount::Finite(count) => {
-            Repeat::Finite(u16::try_from(count.get()).unwrap_or(u16::MAX))
+    Ok(decoder)
+}
+
+/// A composed RGBA frame as a GIF frame: a palette built straight from its
+/// colours when it has at most 256 (lossless, one pass), NeuQuant past that.
+/// Alpha is one bit in a GIF: below half is transparent.
+fn gif_frame(pixels: &mut [u8], width: u16, height: u16) -> gif::Frame<'static> {
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel[3] = if pixel[3] < 128 { 0 } else { 255 };
+    }
+    // Open addressing over 1024 slots holds the at most 256 colours.
+    const EMPTY: u32 = u32::MAX;
+    let mut keys = [EMPTY; 1024];
+    let mut slots = [0_u8; 1024];
+    let mut palette: Vec<u8> = Vec::with_capacity(256 * 3);
+    let mut transparent: Option<u8> = None;
+    let mut indices = Vec::with_capacity(pixels.len() / 4);
+    let mut fits = true;
+    for pixel in pixels.chunks_exact(4) {
+        let colours = palette.len() / 3;
+        let index = if pixel[3] == 0 {
+            match transparent {
+                Some(index) => index,
+                None if colours < 256 => {
+                    palette.extend_from_slice(&[0, 0, 0]);
+                    transparent = Some(colours as u8);
+                    colours as u8
+                }
+                None => {
+                    fits = false;
+                    break;
+                }
+            }
+        } else {
+            let key = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0]);
+            let mut slot = (key.wrapping_mul(0x9e37_79b1) >> 22) as usize;
+            loop {
+                if keys[slot] == key {
+                    break slots[slot];
+                }
+                if keys[slot] == EMPTY {
+                    if colours == 256 {
+                        fits = false;
+                        break 0;
+                    }
+                    keys[slot] = key;
+                    slots[slot] = colours as u8;
+                    palette.extend_from_slice(&pixel[..3]);
+                    break colours as u8;
+                }
+                slot = (slot + 1) & 1023;
+            }
+        };
+        if !fits {
+            break;
         }
-    };
-    // Scaled once for every frame alike, so the frames keep one canvas.
-    let scale = f64::from(max_edge) / f64::from(width.max(height));
-    let (out_width, out_height) = if scale < 1.0 {
-        (
-            ((f64::from(width) * scale) as u32).max(1),
-            ((f64::from(height) * scale) as u32).max(1),
-        )
+        indices.push(index);
+    }
+    if fits {
+        gif::Frame::from_palette_pixels(width, height, indices, palette, transparent)
     } else {
-        (width, height)
-    };
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut spent = 0_u64;
-    let mut over_budget = false;
-    for frame in decoder.into_frames() {
-        if frames.len() == GIF_MAX_FRAMES {
-            over_budget = true;
-            break;
-        }
-        spent = spent.saturating_add(canvas_pixels * 4);
-        if spent > GIF_FRAME_BUDGET_BYTES {
-            over_budget = true;
-            break;
-        }
+        #[cfg(test)]
+        NEUQUANT_FRAMES.with(|count| count.set(count.get() + 1));
+        gif::Frame::from_rgba_speed(width, height, pixels, GIF_ENCODE_SPEED)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The frames this thread quantized with NeuQuant: the tests read it.
+    static NEUQUANT_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Streams `scan.frames` composed frames into a fresh GIF of `size`: one
+/// composed canvas and one scaled frame at a time. `None` when the output
+/// passes [`GIF_MAX_OUTPUT_BYTES`].
+fn encode_gif_animation(
+    bytes: &[u8],
+    scan: &GifScan,
+    (width, height): (u32, u32),
+) -> Result<Option<CleanImage>, CleanImageError> {
+    let narrow = |side: u32| u16::try_from(side).map_err(|_| CleanImageError::TooLarge);
+    let mut encoder = gif::Encoder::new(Vec::new(), narrow(width)?, narrow(height)?, &[])
+        .map_err(|_| CleanImageError::Malformed)?;
+    if let Some(repeat) = scan.repeat {
+        encoder
+            .set_repeat(repeat)
+            .map_err(|_| CleanImageError::Malformed)?;
+    }
+    let mut written = 0;
+    for frame in gif_decoder(bytes)?.into_frames().take(scan.frames) {
         // A frame that does not decode ends the animation where it broke.
         let Ok(frame) = frame else {
             break;
         };
-        let delay = frame.delay();
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        let centiseconds = (u64::from(numerator) / u64::from(denominator.max(1)) + 5) / 10;
         let buffer = frame.into_buffer();
-        let buffer: RgbaImage = if (out_width, out_height) == (width, height) {
+        // Nearest-neighbour, not a box filter: averaging makes new colours,
+        // which would push almost every scaled frame past 256 and into
+        // NeuQuant. Pixel art keeps its look this way too.
+        let mut buffer: RgbaImage = if buffer.dimensions() == (width, height) {
             buffer
         } else {
-            image::imageops::thumbnail(&buffer, out_width, out_height)
+            image::imageops::resize(&buffer, width, height, image::imageops::FilterType::Nearest)
         };
-        frames.push(Frame::from_parts(buffer, 0, 0, delay));
+        let mut out = gif_frame(&mut buffer, narrow(width)?, narrow(height)?);
+        out.delay = u16::try_from(centiseconds).unwrap_or(u16::MAX);
+        // Every frame is the whole composed canvas: clear it before the next,
+        // so a transparent pixel never shows the frame before.
+        out.dispose = gif::DisposalMethod::Background;
+        encoder
+            .write_frame(&out)
+            .map_err(|_| CleanImageError::Malformed)?;
+        written += 1;
+        if encoder.get_ref().len() > GIF_MAX_OUTPUT_BYTES {
+            return Ok(None);
+        }
     }
-    let Some(first) = frames.first() else {
+    if written == 0 {
         return Err(CleanImageError::Malformed);
-    };
-    if over_budget {
-        let still = DynamicImage::ImageRgba8(first.buffer().clone());
-        let (bytes, mime_type) = encode_clean(&still)?;
-        return Ok(CleanImage {
-            bytes,
-            mime_type,
-            width: out_width,
-            height: out_height,
-            first_frame_only: true,
-        });
     }
-    let mut encoded = Vec::new();
-    {
-        let mut encoder = GifEncoder::new_with_speed(&mut encoded, GIF_ENCODE_SPEED);
-        encoder.set_repeat(repeat).map_err(malformed)?;
-        encoder.encode_frames(frames).map_err(malformed)?;
+    let bytes = encoder
+        .into_inner()
+        .map_err(|_| CleanImageError::Malformed)?;
+    if bytes.len() > GIF_MAX_OUTPUT_BYTES {
+        return Ok(None);
     }
-    Ok(CleanImage {
-        bytes: encoded,
+    Ok(Some(CleanImage {
+        bytes,
         mime_type: "image/gif",
-        width: out_width,
-        height: out_height,
+        width,
+        height,
         first_frame_only: false,
+    }))
+}
+
+/// A GIF's first frame alone, a still within `max_edge`.
+fn gif_still(bytes: &[u8], max_edge: u32) -> Result<CleanImage, CleanImageError> {
+    let first = gif_decoder(bytes)?
+        .into_frames()
+        .next()
+        .ok_or(CleanImageError::Malformed)?
+        .map_err(malformed)?;
+    let mut still = DynamicImage::ImageRgba8(first.into_buffer());
+    if still.width() > max_edge || still.height() > max_edge {
+        still = still.thumbnail(max_edge, max_edge);
+    }
+    let (bytes, mime_type) = encode_clean(&still)?;
+    Ok(CleanImage {
+        bytes,
+        mime_type,
+        width: still.width(),
+        height: still.height(),
+        first_frame_only: true,
     })
+}
+
+/// A received GIF, written again (see the module doc). The pre-scan checks
+/// the screen and every frame's rectangle before a pixel is decoded and
+/// counts the frames; past [`GIF_MAX_FRAMES`] or [`GIF_MAX_COMPOSED_PIXELS`]
+/// only the first frame is decoded, as a still. Otherwise the whole
+/// animation is streamed at the edge [`gif_output_size`] picks, and smaller
+/// again should the output pass its byte cap.
+fn clean_gif(bytes: &[u8], max_edge: u32) -> Result<CleanImage, CleanImageError> {
+    let scan = scan_gif(bytes)?;
+    let canvas = u64::from(scan.width) * u64::from(scan.height);
+    if scan.frames > GIF_MAX_FRAMES || scan.frames as u64 * canvas > GIF_MAX_COMPOSED_PIXELS {
+        return gif_still(bytes, max_edge);
+    }
+    for budget in [GIF_MAX_OUTPUT_PIXELS, GIF_MAX_OUTPUT_PIXELS / 4] {
+        let size = gif_output_size(scan.width, scan.height, scan.frames, max_edge, budget);
+        if let Some(clean) = encode_gif_animation(bytes, &scan, size)? {
+            return Ok(clean);
+        }
+    }
+    gif_still(bytes, max_edge)
+}
+
+/// Whether `bytes` are a GIF: its decode runs longest, so callers give it
+/// its own worker.
+pub fn is_gif(bytes: &[u8]) -> bool {
+    matches!(image::guess_format(bytes), Ok(ImageFormat::Gif))
 }
 
 /// Re-encodes `image`: a lossless PNG when it has alpha, else a JPEG at
@@ -338,7 +538,7 @@ pub(crate) fn encode_clean(
 /// scaled down to at most `max_edge` pixels a side. Blocking: call it off
 /// the async executor.
 pub fn clean_image(bytes: &[u8], max_edge: u32) -> Result<CleanImage, CleanImageError> {
-    if matches!(image::guess_format(bytes), Ok(ImageFormat::Gif)) {
+    if is_gif(bytes) {
         return clean_gif(bytes, max_edge);
     }
     let (mut image, orientation, first_frame_only) = decode_received(bytes)?;
@@ -608,24 +808,31 @@ mod tests {
         assert_ne!(key(1), clean_image_cache_key(&[&[1], &[]]));
     }
 
-    /// An animated GIF the `image` encoder writes: `frames` frames of
-    /// `side` x `side`, the n-th with a delay of (n + 1) * 30 ms, looping `repeat`.
-    fn animated_gif(side: u32, frames: u32, repeat: Repeat) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = GifEncoder::new(&mut bytes);
+    /// An animated GIF the `gif` encoder writes: `frames` frames of `side` x
+    /// `side`, the n-th with a delay of (n + 1) * 3 centiseconds, and a
+    /// NETSCAPE loop count only when `repeat` names one.
+    fn animated_gif(side: u16, frames: u16, repeat: Option<gif::Repeat>) -> Vec<u8> {
+        let mut encoder = gif::Encoder::new(Vec::new(), side, side, &[]).unwrap();
+        if let Some(repeat) = repeat {
             encoder.set_repeat(repeat).unwrap();
-            for index in 0..frames {
-                let buffer = RgbaImage::from_fn(side, side, |x, y| {
-                    image::Rgba([(x * 40 + index * 60) as u8, (y * 40) as u8, 90, 255])
-                });
-                let delay = image::Delay::from_numer_denom_ms((index + 1) * 30, 1);
-                encoder
-                    .encode_frame(Frame::from_parts(buffer, 0, 0, delay))
-                    .unwrap();
-            }
         }
-        bytes
+        for index in 0..frames {
+            let mut pixels = Vec::new();
+            for y in 0..side {
+                for x in 0..side {
+                    pixels.extend_from_slice(&[
+                        (x * 40 + index * 60) as u8,
+                        (y * 40) as u8,
+                        90,
+                        255,
+                    ]);
+                }
+            }
+            let mut frame = gif::Frame::from_rgba_speed(side, side, &mut pixels, 10);
+            frame.delay = (index + 1) * 3;
+            encoder.write_frame(&frame).unwrap();
+        }
+        encoder.into_inner().unwrap()
     }
 
     /// A hand-made GIF: a `canvas` x `canvas` screen and `frames` frames of
@@ -642,23 +849,28 @@ mod tests {
         bytes
     }
 
-    /// The frames' delays and the loop count (`None`: forever).
-    fn gif_frames(bytes: &[u8]) -> (Vec<(u32, u32)>, Option<u32>) {
-        let decoder = GifDecoder::new(Cursor::new(bytes)).unwrap();
-        let loops = match decoder.loop_count() {
-            image::metadata::LoopCount::Infinite => None,
-            image::metadata::LoopCount::Finite(count) => Some(count.get()),
+    /// The frames' delays in centiseconds, the loop count named, and each
+    /// frame's disposal, read by the `gif` decoder.
+    fn gif_frames(bytes: &[u8]) -> (Vec<u16>, Option<gif::Repeat>, Vec<gif::DisposalMethod>) {
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options.read_info(Cursor::new(bytes)).unwrap();
+        let mut delays = Vec::new();
+        let mut disposals = Vec::new();
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            delays.push(frame.delay);
+            disposals.push(frame.dispose);
+        }
+        let repeat = match decoder.repeat() {
+            gif::Repeat::Finite(0) => None,
+            named => Some(named),
         };
-        let delays = decoder
-            .into_frames()
-            .map(|frame| frame.unwrap().delay().numer_denom_ms())
-            .collect();
-        (delays, loops)
+        (delays, repeat, disposals)
     }
 
     #[test]
     fn an_animated_gif_stays_animated_with_its_frames_delays_and_loops() {
-        let source = animated_gif(8, 3, Repeat::Finite(3));
+        let source = animated_gif(8, 3, Some(gif::Repeat::Finite(3)));
         // Only the delays and the loop count travel: no comment or other extension.
         let mut tagged = source[..source.len() - 1].to_vec();
         tagged.extend_from_slice(b"\x21\xfe\x06secret\0\x3b");
@@ -668,15 +880,129 @@ mod tests {
         assert_eq!((clean.width, clean.height), (8, 8));
         assert_ne!(clean.bytes, tagged);
         assert!(!clean.bytes.windows(6).any(|window| window == b"secret"));
-        let (delays, loops) = gif_frames(&clean.bytes);
-        assert_eq!(delays, gif_frames(&source).0);
-        assert_eq!(delays.len(), 3);
-        assert_eq!(loops, Some(3));
+        let (delays, repeat, disposals) = gif_frames(&clean.bytes);
+        assert_eq!(delays, vec![3, 6, 9]);
+        assert_eq!(repeat, Some(gif::Repeat::Finite(3)));
+        assert!(
+            disposals
+                .iter()
+                .all(|dispose| *dispose == gif::DisposalMethod::Background)
+        );
+        // A source that names no loop count plays once and gains none.
+        let once = clean_image(&animated_gif(8, 2, None), CLEAN_IMAGE_VIEWER_EDGE).unwrap();
+        assert_eq!(gif_frames(&once.bytes).1, None);
+        assert!(!once.bytes.windows(8).any(|window| window == b"NETSCAPE"));
         // A large animation keeps its frames at the inline edge.
-        let clean = clean_image(&animated_gif(64, 2, Repeat::Infinite), 16).unwrap();
+        let clean = clean_image(&animated_gif(64, 2, Some(gif::Repeat::Infinite)), 16).unwrap();
         assert_eq!((clean.width, clean.height), (16, 16));
         assert_eq!(gif_frames(&clean.bytes).0.len(), 2);
-        assert_eq!(gif_frames(&clean.bytes).1, None);
+        assert_eq!(gif_frames(&clean.bytes).1, Some(gif::Repeat::Infinite));
+    }
+
+    #[test]
+    fn ordinary_long_gifs_stay_animated_at_a_smaller_edge_within_the_output_budget() {
+        // 200 frames of 640 x 480 pass the old per-canvas budget: now they shrink.
+        let (width, height) = gif_output_size(640, 480, 200, 1024, GIF_MAX_OUTPUT_PIXELS);
+        assert!(width < 640 && u64::from(width) * u64::from(height) * 200 <= GIF_MAX_OUTPUT_PIXELS);
+        assert_eq!(
+            gif_output_size(498, 280, 100, 1024, GIF_MAX_OUTPUT_PIXELS),
+            (498, 280)
+        );
+        let (width, height) = gif_output_size(1024, 1024, 300, 4096, GIF_MAX_OUTPUT_PIXELS);
+        assert!(u64::from(width) * u64::from(height) * 300 <= GIF_MAX_OUTPUT_PIXELS);
+        let clean = clean_image(&tiny_frame_gif(400, 220), CLEAN_IMAGE_VIEWER_EDGE).unwrap();
+        assert!(clean.mime_type == "image/gif" && !clean.first_frame_only);
+        assert!(clean.width < 400);
+        assert!(u64::from(clean.width) * u64::from(clean.height) * 220 <= GIF_MAX_OUTPUT_PIXELS);
+        assert_eq!(gif_frames(&clean.bytes).0.len(), 220);
+        assert!(clean.bytes.len() <= GIF_MAX_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn a_transparent_moving_sprite_does_not_ghost() {
+        // A 2 x 2 opaque red sprite moving right over a transparent 8 x 4 canvas,
+        // each frame drawn on a cleared canvas (disposal "background").
+        let mut encoder = gif::Encoder::new(Vec::new(), 8, 4, &[]).unwrap();
+        for step in 0..3_u16 {
+            let mut frame =
+                gif::Frame::from_palette_pixels(2, 2, vec![0; 4], vec![255, 0, 0], None);
+            frame.left = step * 3;
+            frame.top = 1;
+            frame.dispose = gif::DisposalMethod::Background;
+            frame.delay = 5;
+            encoder.write_frame(&frame).unwrap();
+        }
+        let source = encoder.into_inner().unwrap();
+        let clean = clean_image(&source, CLEAN_IMAGE_VIEWER_EDGE).unwrap();
+        assert_eq!(clean.mime_type, "image/gif");
+        // Composed as a browser would draw the clean GIF: each frame alone.
+        let frames: Vec<RgbaImage> = gif_decoder(&clean.bytes)
+            .unwrap()
+            .into_frames()
+            .map(|frame| frame.unwrap().into_buffer())
+            .collect();
+        assert_eq!(frames.len(), 3);
+        for (step, frame) in frames.iter().enumerate() {
+            for x in 0..8 {
+                let inside = (step as u32 * 3..step as u32 * 3 + 2).contains(&x);
+                assert_eq!(frame.get_pixel(x, 1)[3] == 255, inside, "step {step} x {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn palettes_are_exact_up_to_256_colours() {
+        let mut pixels: Vec<u8> = (0..256_u32)
+            .flat_map(|index| [index as u8, (255 - index) as u8, 7, 255])
+            .collect();
+        let frame = gif_frame(&mut pixels.clone(), 16, 16);
+        assert_eq!(frame.palette.as_ref().unwrap().len(), 256 * 3);
+        assert_eq!(frame.transparent, None);
+        // A transparent pixel takes a slot of its own.
+        pixels[3] = 0;
+        let frame = gif_frame(&mut pixels, 16, 16);
+        assert_eq!(frame.palette.as_ref().unwrap().len(), 256 * 3);
+        assert_eq!(frame.transparent, Some(0));
+    }
+
+    #[test]
+    fn a_downscaled_256_colour_gif_keeps_an_exact_palette_without_neuquant() {
+        // 64 x 64 of 4 x 4 blocks in 256 distinct colours, three frames that shift them.
+        let palette: Vec<u8> = (0..256_u32)
+            .flat_map(|index| [index as u8, (index * 7) as u8, (255 - index) as u8])
+            .collect();
+        let mut encoder = gif::Encoder::new(Vec::new(), 64, 64, &palette).unwrap();
+        encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+        for shift in 0..3_usize {
+            let indices: Vec<u8> = (0..64 * 64_usize)
+                .map(|at| ((at % 64 / 4 + (at / 64 / 4) * 16 + shift) % 256) as u8)
+                .collect();
+            let mut frame = gif::Frame::from_indexed_pixels(64, 64, indices, None);
+            frame.delay = 5;
+            encoder.write_frame(&frame).unwrap();
+        }
+        let source = encoder.into_inner().unwrap();
+        NEUQUANT_FRAMES.with(|count| count.set(0));
+        let clean = clean_image(&source, 32).unwrap();
+        assert_eq!(NEUQUANT_FRAMES.with(|count| count.get()), 0);
+        assert_eq!((clean.width, clean.height), (32, 32));
+        assert!(clean.mime_type == "image/gif" && !clean.first_frame_only);
+        // Every pixel of every scaled frame is one of the source's own colours.
+        let colours: std::collections::HashSet<[u8; 3]> = palette
+            .chunks_exact(3)
+            .map(|rgb| [rgb[0], rgb[1], rgb[2]])
+            .collect();
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options.read_info(Cursor::new(&clean.bytes)).unwrap();
+        let mut frames = 0;
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            frames += 1;
+            for pixel in frame.buffer.chunks_exact(4) {
+                assert!(colours.contains(&[pixel[0], pixel[1], pixel[2]]));
+            }
+        }
+        assert_eq!(frames, 3);
     }
 
     #[test]
@@ -691,9 +1017,9 @@ mod tests {
         .unwrap();
         assert!(still.first_frame_only);
         assert_ne!(still.mime_type, "image/gif");
-        // Three 16 MP canvases pass the 160 MiB frame budget: the first frame alone shows.
-        let bomb = tiny_frame_gif(4096, 3);
-        assert!(bomb.len() < 100);
+        // 16 MP canvases past the composing budget: the first frame alone shows.
+        let bomb = tiny_frame_gif(4096, 40);
+        assert!(bomb.len() < 1000);
         let still = clean_image(&bomb, CLEAN_IMAGE_INLINE_EDGE).unwrap();
         assert!(still.first_frame_only);
         assert_eq!((still.width, still.height), (1024, 1024));
@@ -702,11 +1028,18 @@ mod tests {
             clean_image(&tiny_frame_gif(4097, 1), CLEAN_IMAGE_VIEWER_EDGE),
             Err(CleanImageError::TooLarge)
         );
+        // A 1 x 1 screen with a 60000 x 60000 frame rectangle is refused before a pixel.
+        let mut huge_rect = tiny_frame_gif(1, 1);
+        huge_rect[24..28].copy_from_slice(&[0x60, 0xea, 0x60, 0xea]);
+        assert_eq!(
+            clean_image(&huge_rect, CLEAN_IMAGE_VIEWER_EDGE),
+            Err(CleanImageError::Malformed)
+        );
     }
 
     #[test]
     fn a_truncated_or_disguised_gif_fails_safely() {
-        let source = animated_gif(8, 3, Repeat::Infinite);
+        let source = animated_gif(8, 3, Some(gif::Repeat::Infinite));
         assert_eq!(
             clean_image(&source[..20], CLEAN_IMAGE_VIEWER_EDGE),
             Err(CleanImageError::Malformed)
@@ -727,5 +1060,73 @@ mod tests {
             clean_image(&png_over_gif, CLEAN_IMAGE_VIEWER_EDGE),
             Err(CleanImageError::Malformed)
         );
+    }
+
+    /// Release timings for the review (`cargo test --release -p hub-app
+    /// gif_clean_timings -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn gif_clean_timings() {
+        fn noisy(width: u16, height: u16, frames: u16, transparent: bool) -> Vec<u8> {
+            let mut encoder = gif::Encoder::new(Vec::new(), width, height, &[]).unwrap();
+            encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+            let mut seed = 0x1234_5678_u32;
+            for index in 0..frames {
+                let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
+                for y in 0..height {
+                    for x in 0..width {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        let wave = ((x + index * 4) ^ y) as u8;
+                        let alpha = if transparent
+                            && (x as i32 - (index as i32 * 3 % width as i32)).abs() > 40
+                        {
+                            0
+                        } else {
+                            255
+                        };
+                        pixels.extend_from_slice(&[
+                            wave,
+                            (seed & 0x3f) as u8 + wave / 2,
+                            (y as u8) ^ (index as u8),
+                            alpha,
+                        ]);
+                    }
+                }
+                let mut frame = gif::Frame::from_rgba_speed(width, height, &mut pixels, 30);
+                frame.delay = 4;
+                frame.dispose = gif::DisposalMethod::Background;
+                encoder.write_frame(&frame).unwrap();
+            }
+            encoder.into_inner().unwrap()
+        }
+        for (name, width, height, frames, transparent) in [
+            ("498x280x100", 498, 280, 100, false),
+            ("640x480x200", 640, 480, 200, false),
+            ("800x600x100", 800, 600, 100, false),
+            ("1024x1024x200", 1024, 1024, 200, false),
+            ("1024x1024x300", 1024, 1024, 300, false),
+            ("sticker 512x512x60 transparent", 512, 512, 60, true),
+        ] {
+            let source = noisy(width, height, frames, transparent);
+            for edge in [CLEAN_IMAGE_INLINE_EDGE, CLEAN_IMAGE_VIEWER_EDGE] {
+                NEUQUANT_FRAMES.with(|count| count.set(0));
+                let started = std::time::Instant::now();
+                let clean = clean_image(&source, edge).unwrap();
+                println!(
+                    "{name} edge {edge}: source {} KiB -> {}x{} {} {} KiB, still {}, {:.2} s, \
+                     NeuQuant frames {}",
+                    source.len() / 1024,
+                    clean.width,
+                    clean.height,
+                    clean.mime_type,
+                    clean.bytes.len() / 1024,
+                    clean.first_frame_only,
+                    started.elapsed().as_secs_f64(),
+                    NEUQUANT_FRAMES.with(|count| count.get())
+                );
+            }
+        }
     }
 }
