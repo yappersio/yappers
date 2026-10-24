@@ -565,6 +565,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
             index::covered_objects_page(app, room_id, channel_id, rows, cursor.as_deref(), budget)?;
         for create in &page.creates {
             super::reaction_states::forget_target(reactions.rows(), topic, *create, true)?;
+            index::edit_times(reactions.rows(), room_id, channel_id, *create, false)?;
         }
         budget = budget.saturating_sub(page.read);
         objects.extend(page.objects);

@@ -23,8 +23,9 @@
 //! channel this device holds, its reactor is a member who reads the channel
 //! and holds `add_reactions`, and it is newer by `(revision, device)` than
 //! the one held. The worker counts its emoji while the message shows
-//! undeleted and the reactor still may react ([`reacts`]), each emoji up to
-//! [`MAX_SCOPED_REACTION_CHIPS`] distinct chips per message. A loss of a
+//! undeleted and the reactor still may react ([`reacts`]), every emoji; a
+//! read shows [`super::MAX_SCOPED_REACTION_CHIPS`] of them, chosen from the counts
+//! alone so every device holding the same states shows the same. A loss of a
 //! reactor (a ban, a kick, a revoked role) recounts that reactor's states; a
 //! permission change of a channel recounts the channel's -- in worker
 //! chunks behind a cursor, never in the admission that records the loss.
@@ -56,8 +57,7 @@ use hub_store::{
 };
 
 use super::{
-    MAX_SCOPED_REACTION_CHIPS, ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases,
-    governance,
+    ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases, governance,
     index::{IndexBatch, Rows},
 };
 use crate::StateInvalidationScope;
@@ -228,6 +228,60 @@ fn pair(topic: RoomScopeId, target: RoomOperationId) -> Vec<u8> {
     let mut prefix = topic.as_bytes().to_vec();
     prefix.extend_from_slice(target.as_bytes());
     prefix
+}
+
+/// R5-A-01: each chip of a target once more, keyed in the order a read
+/// chooses the shown ones -- the most counted, then the earliest reacted,
+/// then the emoji's bytes -- so a read takes the first
+/// [`super::MAX_SCOPED_REACTION_CHIPS`] and no more. The key is the target's
+/// pair, a hash of all `0xff` (past every chip's), then `!count`, `first`
+/// and the emoji; the value is the chip. Kept beside the chip in the same
+/// table by [`write_chip`].
+fn chip_rank_key(topic: RoomScopeId, target: RoomOperationId, chip: &Chip) -> Vec<u8> {
+    let mut key = pair(topic, target);
+    key.extend_from_slice(&[u8::MAX; EMOJI_HASH_BYTES]);
+    key.extend_from_slice(&(!chip.count).to_be_bytes());
+    key.extend_from_slice(&chip.first.0.to_be_bytes());
+    key.extend_from_slice(&chip.first.1);
+    key.extend_from_slice(chip.emoji.as_bytes());
+    key
+}
+
+/// The range of `target`'s rank rows ([`chip_rank_key`]): a counted chip's
+/// `!count` is never all `0xff`.
+fn chip_rank_range(topic: RoomScopeId, target: RoomOperationId) -> (Vec<u8>, Vec<u8>) {
+    let mut start = pair(topic, target);
+    start.extend_from_slice(&[u8::MAX; EMOJI_HASH_BYTES]);
+    let mut end = start.clone();
+    end.extend_from_slice(&[u8::MAX; 4]);
+    (start, end)
+}
+
+/// Replaces the chip `key` of `target`, `held` before, with `chip`, or
+/// drops it, keeping its rank row ([`chip_rank_key`]) alongside.
+fn write_chip(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    key: &[u8],
+    held: Option<&Chip>,
+    chip: Option<&Chip>,
+) {
+    if let Some(held) = held {
+        rows.delete(Table::ReactionChips, &chip_rank_key(topic, target, held));
+    }
+    match chip {
+        Some(chip) => {
+            let value = chip.encode();
+            rows.put(
+                Table::ReactionChips,
+                &chip_rank_key(topic, target, chip),
+                value.clone(),
+            );
+            rows.put(Table::ReactionChips, key, value);
+        }
+        None => rows.delete(Table::ReactionChips, key),
+    }
 }
 
 fn id_at(bytes: &[u8], at: usize) -> Result<[u8; 32], ScopedRoomError> {
@@ -556,9 +610,11 @@ pub(super) fn run_recount(
 // ---------------------------------------------------------------------------
 
 /// Makes the chips of `target` count `new` of `reactor`'s set in place of
-/// `old`, what they counted. An emoji that would be the message's chip past
-/// [`MAX_SCOPED_REACTION_CHIPS`] is not counted. Returns which of `set` --
-/// `new` is a subset of it -- the chips now count.
+/// `old`, what they counted. Every emoji of `new` is counted, whatever the
+/// message holds: which [`super::MAX_SCOPED_REACTION_CHIPS`] it shows is chosen
+/// when read ([`chips`]), so it never hangs on arrival order (R5-A-01).
+/// Returns which of `set` -- `new` is a subset of it -- the chips now
+/// count.
 pub(super) fn count(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
@@ -582,7 +638,7 @@ pub(super) fn count(
             continue;
         };
         if chip.count <= 1 {
-            rows.delete(Table::ReactionChips, &key);
+            write_chip(rows, topic, target, &key, Some(&chip), None);
             continue;
         }
         let earliest = if chip.first == first(*at) {
@@ -590,19 +646,14 @@ pub(super) fn count(
         } else {
             chip.first
         };
-        rows.put(
-            Table::ReactionChips,
-            &key,
-            Chip {
-                count: chip.count - 1,
-                first: earliest,
-                emoji: chip.emoji,
-            }
-            .encode(),
-        );
+        let next = Chip {
+            count: chip.count - 1,
+            first: earliest,
+            emoji: chip.emoji.clone(),
+        };
+        write_chip(rows, topic, target, &key, Some(&chip), Some(&next));
     }
     let mut mask = 0_u32;
-    let mut chips: Option<usize> = None;
     for (index, (emoji, at)) in set.iter().enumerate() {
         if !new.iter().any(|(wanted, _)| wanted == emoji) {
             continue;
@@ -612,46 +663,23 @@ pub(super) fn count(
             .get(Table::ReactionChips, &key)?
             .map(|raw| Chip::decode(&raw))
             .transpose()?;
-        if old.iter().any(|(was, _)| was == emoji) {
-            if held.is_some() {
-                mask |= 1 << index;
-            }
+        if old.iter().any(|(was, _)| was == emoji) && held.is_some() {
+            mask |= 1 << index;
             continue;
         }
-        let chip = match held {
+        let chip = match &held {
             Some(chip) => Chip {
                 count: chip.count.saturating_add(1),
                 first: chip.first.min(first(*at)),
-                emoji: chip.emoji,
+                emoji: chip.emoji.clone(),
             },
-            None => {
-                let shown = match chips {
-                    Some(shown) => shown,
-                    None => {
-                        let (start, end) =
-                            prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES);
-                        rows.range(
-                            Table::ReactionChips,
-                            &start,
-                            &end,
-                            MAX_SCOPED_REACTION_CHIPS,
-                        )?
-                        .len()
-                    }
-                };
-                if shown >= MAX_SCOPED_REACTION_CHIPS {
-                    chips = Some(shown);
-                    continue;
-                }
-                chips = Some(shown + 1);
-                Chip {
-                    count: 1,
-                    first: first(*at),
-                    emoji: emoji.clone(),
-                }
-            }
+            None => Chip {
+                count: 1,
+                first: first(*at),
+                emoji: emoji.clone(),
+            },
         };
-        rows.put(Table::ReactionChips, &key, chip.encode());
+        write_chip(rows, topic, target, &key, held.as_ref(), Some(&chip));
         mask |= 1 << index;
     }
     Ok(mask)
@@ -691,9 +719,13 @@ pub(super) fn forget_target(
     target: RoomOperationId,
     deleted: bool,
 ) -> Result<(), ScopedRoomError> {
-    let (start, end) = prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES);
-    for (key, _) in rows.range(Table::ReactionChips, &start, &end, usize::MAX)? {
-        rows.delete(Table::ReactionChips, &key);
+    for (start, end) in [
+        prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES),
+        chip_rank_range(topic, target),
+    ] {
+        for (key, _) in rows.range(Table::ReactionChips, &start, &end, usize::MAX)? {
+            rows.delete(Table::ReactionChips, &key);
+        }
     }
     let (start, end) = prefix_range(&pair(topic, target), REACTION_STATES_KEY_BYTES);
     for (key, value) in rows.range(Table::ReactionStates, &start, &end, usize::MAX)? {
@@ -758,9 +790,10 @@ pub(super) fn stored(
         .transpose()
 }
 
-/// The chips `target` shows `account_id`: each counted emoji with how many
-/// count it and whether `account_id`'s state does, in the order each was
-/// first reacted with, at most `limit`.
+/// The chips `target` shows `account_id`: at most `limit` counted emoji,
+/// chosen by count, then first reaction, then the emoji itself, each with
+/// how many count it and whether `account_id`'s state does, in the order
+/// each was first reacted with.
 pub(super) fn chips(
     store: &Store,
     topic: RoomScopeId,
@@ -768,17 +801,27 @@ pub(super) fn chips(
     account_id: AccountId,
     limit: usize,
 ) -> Result<Vec<ScopedReactionSummary>, ScopedRoomError> {
-    let (start, end) = prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES);
+    // Which chips show is a function of the counted states alone, never of
+    // the order they came in: the rank rows hold them most counted first,
+    // then earliest reacted, then by the emoji's bytes ([`chip_rank_key`]),
+    // so the first `limit` are read and no more. Those shown keep the order
+    // each was first reacted with.
+    let (start, end) = chip_rank_range(topic, target);
     let mut chips = store
-        .room_scoped_index_range(Table::ReactionChips, &start, &end, usize::MAX)?
+        .room_scoped_index_range(Table::ReactionChips, &start, &end, limit.saturating_add(1))?
         .into_iter()
+        .filter(|(key, _)| key.len() > REACTION_CHIPS_KEY_BYTES)
+        .take(limit)
         .map(|(_, value)| Chip::decode(&value))
         .collect::<Result<Vec<_>, _>>()?;
     if chips.is_empty() {
         return Ok(Vec::new());
     }
-    chips.sort_by_key(|chip| chip.first);
-    chips.truncate(limit);
+    chips.sort_by(|a, b| {
+        a.first
+            .cmp(&b.first)
+            .then(a.emoji.as_bytes().cmp(b.emoji.as_bytes()))
+    });
     let own = stored(store, topic, target, account_id)?
         .map(|own| own.counted_entries())
         .unwrap_or_default();

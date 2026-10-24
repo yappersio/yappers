@@ -6,7 +6,9 @@
 //! page of at most 16 per frame, and each new request or denial as it
 //! happens -- and keeps what such a peer relays it
 //! (`hub_store::Store::merge_room_scoped_join_request`). A device offline
-//! meanwhile catches up at its next session with one.
+//! meanwhile catches up at its next session with one: its stale request,
+//! offered back to a device that denied it, is answered with that denial
+//! (R5-B-01).
 //!
 //! A relayed request grants nothing: approving it mints an ordinary invite
 //! in the Space's governance, which only its target may accept, and which
@@ -52,10 +54,11 @@ pub(super) fn relayed(
     request: &RoomScopedJoinRequest,
     denied: bool,
 ) -> RoomScopedRelayedJoinRequest {
-    RoomScopedRelayedJoinRequest {
-        request: (*request.signed).clone(),
-        denied,
-    }
+    relayed_entry((*request.signed).clone(), denied)
+}
+
+fn relayed_entry(request: SignedRoomJoinLinkRequest, denied: bool) -> RoomScopedRelayedJoinRequest {
+    RoomScopedRelayedJoinRequest { request, denied }
 }
 
 /// Relays `entries` of `room_id` to every live session whose peer holds
@@ -75,6 +78,31 @@ pub(super) fn relay(app: &HubApp, room_id: RoomId, entries: Vec<RoomScopedRelaye
         if !holds_invite(&state, peer) {
             continue;
         }
+        for frame in &frames {
+            if let Err(error) = queue.enqueue_required(frame.clone()) {
+                tracing::debug!(?error, "scoped join requests: a relay did not encode");
+            }
+        }
+    }
+}
+
+/// Sends `entries` of `room_id` on the live sessions with `peer` alone.
+fn send_to(
+    app: &HubApp,
+    room_id: RoomId,
+    peer: AccountId,
+    entries: Vec<RoomScopedRelayedJoinRequest>,
+) {
+    let Ok(frames) = relay_frames(room_id, entries) else {
+        return;
+    };
+    for (_, queue) in app
+        .scoped_room_runtime
+        .viewing()
+        .session_queues(room_id)
+        .into_iter()
+        .filter(|(account, _)| *account == peer)
+    {
         for frame in &frames {
             if let Err(error) = queue.enqueue_required(frame.clone()) {
                 tracing::debug!(?error, "scoped join requests: a relay did not encode");
@@ -129,36 +157,44 @@ pub(super) fn received(
     topic: RoomScopeId,
     entries: Vec<RoomScopedRelayedJoinRequest>,
 ) {
-    crate::run_store_work(|| receive_stored(app, room_id, peer, topic, entries));
+    crate::run_store_work(|| {
+        let denials = receive_stored(app, room_id, peer, topic, entries);
+        if !denials.is_empty() {
+            send_to(app, room_id, peer, denials);
+        }
+    });
 }
 
-fn receive_stored(
+/// [`received`]'s work. Returns the denials to send `peer` back: those of
+/// the requests it offered that this device denied (R5-B-01).
+pub(super) fn receive_stored(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer: AccountId,
     topic: RoomScopeId,
     entries: Vec<RoomScopedRelayedJoinRequest>,
-) {
+) -> Vec<RoomScopedRelayedJoinRequest> {
+    let mut denials = Vec::new();
     let Ok(owner) = app.scoped_rooms().room_owner(room_id) else {
-        return;
+        return denials;
     };
     let _guard = owner
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if space_topic(room_id).ok() != Some(topic) {
-        return;
+        return denials;
     }
     let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) else {
-        return;
+        return denials;
     };
     let Ok(state) = governance::state(app, room_id) else {
-        return;
+        return denials;
     };
     if !holds_invite(&state, local) || !holds_invite(&state, peer) {
-        return;
+        return denials;
     }
     let Some(now_ms) = presence_now_ms() else {
-        return;
+        return denials;
     };
     let store = app.store();
     let mut changed = false;
@@ -190,6 +226,14 @@ fn receive_stored(
             }
         };
         let covered = denial.is_some_and(|denial| join_request::denied_link(&denial, link));
+        // R5-B-01: a peer still offering a request this device denied
+        // missed the denial (it was offline when it went out, and a book
+        // holds no request to relay a denial from): it gets that denial
+        // back on the very request it sent.
+        if !entry.denied && denial.is_some_and(|denial| denial.covers(link, requested_at_ms)) {
+            denials.push(relayed_entry(request.clone(), true));
+            continue;
+        }
         if entry.denied
             && held
                 .as_ref()
@@ -250,6 +294,7 @@ fn receive_stored(
             ],
         );
     }
+    denials
 }
 
 /// TH-36: whether `request` is its requester's own: signed by a device its

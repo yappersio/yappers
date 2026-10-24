@@ -7704,3 +7704,63 @@ mod group_approval_tests;
 
 #[path = "infrastructure_tests.rs"]
 mod infrastructure_tests;
+
+/// R5-D-02: the word filter's records are ranked again only when one of them
+/// came, went or changed: a record of anything else leaves their ranking
+/// alone, and the next filter record ranks them once.
+#[test]
+fn word_filter_ranking_runs_only_when_a_filter_record_moves() {
+    use hub_core::room_scoped_control::{
+        RoomWordFilterAction, RoomWordFilterPreset, RoomWordFilterPresetList,
+        RoomWordFilterSetAction,
+    };
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 713, plain_member_bits());
+    let filter = |action| {
+        RoomScopedControlAction::word_filter_set(&RoomWordFilterSetAction {
+            version: WireVersion::new(),
+            presets: hub_core::bounded::BoundedVec::new(vec![RoomWordFilterPreset {
+                list: RoomWordFilterPresetList::ENGLISH,
+                action,
+            }])
+            .unwrap(),
+            hold_days: 1,
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let work = |history: &mut SignedPermissionStory<'_>| {
+        let _ = history.evaluator.current_state();
+        history
+            .evaluator
+            .tracker
+            .as_ref()
+            .unwrap()
+            .permission_work()[4]
+    };
+    let first = history.control(0, None, filter(RoomWordFilterAction::HOLD));
+    assert_eq!(work(&mut history), 1, "a new filter record is ranked");
+    history.everyone(plain_member_bits().union(RoomPermissions::ADD_REACTIONS));
+    assert_eq!(work(&mut history), 0, "another record leaves the ranking");
+    history.join(1);
+    assert_eq!(work(&mut history), 0, "a join leaves the ranking");
+    let second = history.control(0, None, filter(RoomWordFilterAction::MASK));
+    assert_eq!(work(&mut history), 1, "the next filter record ranks once");
+    let state = history.evaluator.current_state();
+    let versions = state.word_filter_versions();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(
+        state
+            .word_filter_settings()
+            .map(|version| version.operation_id),
+        Some(second)
+    );
+    let (settings, _) = state.word_filter_at(u64::MAX);
+    assert_eq!(settings.map(|version| version.operation_id), Some(second));
+    assert!(
+        versions
+            .iter()
+            .any(|version| version.operation_id == first && version.seen_at_ms.is_some()),
+        "the record the second one saw gives way"
+    );
+}
