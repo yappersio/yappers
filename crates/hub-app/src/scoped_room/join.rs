@@ -405,9 +405,10 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             peer_account_id,
             link.remote().endpoint_id(),
             opening,
-            // A Space this device just joined is its own: a member dialing it while its history
-            // is still on the way brings it, with no proof to give first.
-            !app.scoped_room_runtime.joining(room_id),
+            // A Space this device just joined and holds nothing of yet is its own: the issuer it
+            // joined through, dialing it while its history is on the way, brings it with no
+            // proof to give first. Anyone else, or once the history came, proves first.
+            !brings_a_fresh_join(&app, room_id, peer_account_id)?,
         )
         .await?;
         return Ok(ScopedJoinLinkAnswer::Ended {
@@ -438,10 +439,15 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
         let ticket = invite_ticket.ok_or(ScopedJoinError::Protocol(
             "an invitee-visibility session requires an invite ticket to join",
         ))?;
-        run_invitee_join(&app, &mut send, &mut recv, ticket, &device, now_ms).await?;
-        app.scoped_room_runtime
-            .note_joining(room_id, peer_account_id, link.remote().endpoint_id());
-        joined = true;
+        // A member already, the peer answered; no join ran over this session.
+        joined = run_invitee_join(&app, &mut send, &mut recv, ticket, &device, now_ms).await?;
+        if joined {
+            app.scoped_room_runtime.note_joining(
+                room_id,
+                peer_account_id,
+                link.remote().endpoint_id(),
+            );
+        }
     }
     // Otherwise neither side is joining: no join exchange to run, exactly
     // `spawn_scoped_sync`'s own existing behaviour.
@@ -1162,7 +1168,7 @@ async fn run_invitee_join(
     ticket: &ScopedInviteTicket,
     device: &DeviceKeyBundle,
     now_ms: u64,
-) -> Result<(), ScopedJoinError> {
+) -> Result<bool, ScopedJoinError> {
     // An acceptance signed before its invite's own `created_at_ms` is
     // rejected as `BeforeIssue` (`validate_target_invite_acceptance_time`).
     // The invite carries the issuer's clock, so a joiner whose clock lags --
@@ -1212,7 +1218,7 @@ async fn run_invitee_join(
         match response_frame.kind {
             RoomScopedFrameKind::JoinAccepted(echoed) => {
                 return if echoed.unsigned.operation_id == operation_id {
-                    Ok(())
+                    Ok(true)
                 } else {
                     Err(abort(
                         send,
@@ -1221,7 +1227,7 @@ async fn run_invitee_join(
                     .await)
                 };
             }
-            RoomScopedFrameKind::JoinAlreadyMember => return Ok(()),
+            RoomScopedFrameKind::JoinAlreadyMember => return Ok(false),
             RoomScopedFrameKind::Close {
                 code,
                 retry_after_ms,
@@ -1639,6 +1645,21 @@ async fn run_link_issuer_join(
     Ok(LinkIssuerOutcome::Joined)
 }
 
+/// Whether `peer` dials this device for `room` as the issuer it just joined through, while it
+/// holds nothing of the Space yet ([`super::registry::ScopedRoomRuntime::note_joining`]).
+fn brings_a_fresh_join(
+    app: &Arc<HubApp>,
+    room: RoomId,
+    peer: AccountId,
+) -> Result<bool, ScopedJoinError> {
+    if app.scoped_room_runtime.joining_issuer(room) != Some(peer) {
+        return Ok(false);
+    }
+    Ok(governance::state(app, room)?
+        .genesis_operation_id()
+        .is_none())
+}
+
 /// A returning member learns the admission, or defers this non-member without a protocol penalty.
 #[allow(clippy::too_many_arguments)]
 async fn recover_member_opening(
@@ -1849,7 +1870,7 @@ pub(super) async fn establish_and_redeem_join_link(
         .pending_since_ms
         .map(|since| (ask.link_operation_id, since));
     let outcome = run_link_requester_join(&mut send, &mut recv, ask, proof, request).await?;
-    match outcome {
+    let joined = match outcome {
         // #35: a request its owner cancelled while this ask was on its way
         // is not joined through.
         LinkRequesterOutcome::InviteIssued(_)
@@ -1865,28 +1886,33 @@ pub(super) async fn establish_and_redeem_join_link(
         }
         LinkRequesterOutcome::InviteIssued(operation) => {
             let ticket = verify_issued_invite(&app, &mut send, room_id, operation).await?;
-            run_invitee_join(&app, &mut send, &mut recv, &ticket, &device, now_ms).await?;
+            run_invitee_join(&app, &mut send, &mut recv, &ticket, &device, now_ms).await?
         }
         // Plan slice S37f: the link device holds this account for a member
         // and goes on syncing it (see the module doc's "Already a member").
-        LinkRequesterOutcome::AlreadyMember => {}
+        LinkRequesterOutcome::AlreadyMember => false,
         LinkRequesterOutcome::Pending => return Ok(ScopedJoinLinkRequesterOutcome::Pending),
+    };
+    // Only a join that ran over this session marks it: the peer marks it alike.
+    if joined {
+        app.scoped_room_runtime
+            .note_joining(room_id, peer_account_id, link.remote().endpoint_id());
     }
-    app.scoped_room_runtime
-        .note_joining(room_id, peer_account_id, link.remote().endpoint_id());
-    Ok(ScopedJoinLinkRequesterOutcome::Joined(
-        sync::spawn_from_established_stream(
-            app,
-            link,
-            room_id,
-            peer_account_id,
-            peer_device,
-            send,
-            recv,
-            device,
-        )
-        .mark_joined(),
-    ))
+    let handle = sync::spawn_from_established_stream(
+        app,
+        link,
+        room_id,
+        peer_account_id,
+        peer_device,
+        send,
+        recv,
+        device,
+    );
+    Ok(ScopedJoinLinkRequesterOutcome::Joined(if joined {
+        handle.mark_joined()
+    } else {
+        handle
+    }))
 }
 
 // Keep the signed invite inline while handing the protocol response to its admission path.
