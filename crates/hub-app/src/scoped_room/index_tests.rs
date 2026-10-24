@@ -2956,6 +2956,17 @@ fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_witho
     );
     finish_index_upgrade(&app, room);
     assert!(index::index_ready(app.store(), room));
+    // R6-I-01: the job row stays for the backfill, which ends with it.
+    assert_eq!(index::upgrade_phase_for_test(app.store(), room), Some(6));
+    let backfill_lock = app.scoped_rooms().room_owner(room).unwrap();
+    for _ in 0..64 {
+        let held = backfill_lock.lock().unwrap();
+        let step = index::backfill_index_chunk(&app, room).unwrap();
+        drop(held);
+        if step.done {
+            break;
+        }
+    }
     assert!(
         app.store()
             .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)

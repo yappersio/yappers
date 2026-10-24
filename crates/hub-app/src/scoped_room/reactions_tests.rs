@@ -2326,14 +2326,34 @@ fn a_leaving_reactors_reactions_go_everywhere_and_come_back_after_a_rejoin() {
 
 /// R6-I-01: a store an earlier build wrote -- ready at index version 5, its
 /// chips without rank rows, two emoji past its message's old twenty-chip cap
-/// never counted, its edits without time rows -- shows no chip and finds no
-/// recent edit. Its upgrade backfills them in bounded steps that resume
-/// across a reopen, never re-judging or dropping a core row, and it then
-/// shows the chips a peer that derived the same states afresh shows.
-#[test]
-fn an_index_from_before_rank_and_edit_time_rows_backfills_to_what_a_fresh_peer_shows() {
-    let owner = TestAccount::create("r6-i-01-backfill-owner");
-    let member = TestAccount::create("r6-i-01-backfill-member");
+/// never counted, its edits without time rows -- with what a peer that
+/// derived the same states afresh shows and holds.
+struct BeforeBackfill {
+    owner: TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    message: Message,
+    edited: RoomOperationId,
+    fresh: Vec<(String, u32)>,
+    derived: BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>,
+    core: BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>,
+    edit_times: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Kept for its store and keys: the peer the chips are compared with.
+    _member: TestAccount,
+}
+
+/// The chips `account` shows on `message`, as (emoji, count).
+fn shown_chips(account: &TestAccount, message: Message) -> Vec<(String, u32)> {
+    view_of(account, message)
+        .reactions
+        .into_iter()
+        .map(|chip| (chip.emoji, chip.count))
+        .collect()
+}
+
+fn before_backfill(name: &str) -> BeforeBackfill {
+    let owner = TestAccount::create(&format!("{name}-owner"));
+    let member = TestAccount::create(&format!("{name}-member"));
     let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
     let message = send(&owner, room_id, channel_id, "react to me", 1_100);
     let edited = send(&owner, room_id, channel_id, "edit me", 1_110);
@@ -2362,74 +2382,141 @@ fn an_index_from_before_rank_and_edit_time_rows_backfills_to_what_a_fresh_peer_s
     }
     move_states(&member, &owner, room_id, channel_id);
     move_states(&owner, &member, room_id, channel_id);
-    let shown = |account: &TestAccount| -> Vec<(String, u32)> {
-        view_of(account, message)
-            .reactions
-            .into_iter()
-            .map(|chip| (chip.emoji, chip.count))
-            .collect()
-    };
-    let fresh = shown(&member);
+    let fresh = shown_chips(&member, message);
     assert_eq!(fresh.len(), super::MAX_SCOPED_REACTION_CHIPS);
-    assert_eq!(shown(&owner), fresh, "both derived the same states alike");
+    assert_eq!(
+        shown_chips(&owner, message),
+        fresh,
+        "both derived the same states alike"
+    );
 
     let store = owner.app.store();
     let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
-    let target = message.create_operation_id;
-    let derived_before = derived::derived_rows(store).expect("read the derived rows");
-    let core_before = index::index_rows(store).expect("read the core rows");
+    let derived = derived::derived_rows(store).expect("read the derived rows");
+    let core = index::index_rows(store).expect("read the core rows");
     let edit_times = index::edit_time_rows_for_test(store, room_id).expect("read the edit rows");
     assert_eq!(edit_times.len(), 1, "the edit has its time row");
-    let edited_since = || {
-        index::edited_since(owner.app.store(), room_id, channel_id, 0, 10)
-            .expect("read the recent edits")
-    };
-    assert_eq!(edited_since(), vec![edited.create_operation_id]);
 
     // The old store: the member's last two emoji came past the cap.
     reaction_states::as_before_ranks_for_test(
         store,
         room_id,
         topic,
-        target,
+        message.create_operation_id,
         &[emoji[20].as_str(), emoji[21].as_str()],
     )
     .expect("drop the rank rows and the chips past the cap");
     index::as_before_backfill_for_test(store, room_id).expect("stamp version 5");
     assert!(!index::index_ready(store, room_id));
     assert!(
-        reaction_states::chips(store, topic, target, owner.account_id(), 20)
-            .expect("read the chips")
-            .is_empty(),
+        reaction_states::chips(
+            store,
+            topic,
+            message.create_operation_id,
+            owner.account_id(),
+            20
+        )
+        .expect("read the chips")
+        .is_empty(),
         "without rank rows no chip shows"
     );
-    assert!(
-        edited_since().is_empty(),
-        "without its time row the edit is not found"
-    );
-    assert_ne!(derived::derived_rows(store).unwrap(), derived_before);
+    assert_ne!(derived::derived_rows(store).unwrap(), derived);
+    BeforeBackfill {
+        owner,
+        room_id,
+        channel_id,
+        message,
+        edited: edited.create_operation_id,
+        fresh,
+        derived,
+        core,
+        edit_times,
+        _member: member,
+    }
+}
 
-    // The version-5 room starts at the backfill, never the re-judge, and
-    // ranks the chips first; nothing is ready yet.
-    let step = |app: &Arc<HubApp>| {
-        let lock = app
+impl BeforeBackfill {
+    /// The creates `channel_id`'s review queue finds edits of.
+    fn edited_since(&self) -> Vec<RoomOperationId> {
+        index::edited_since(self.owner.app.store(), self.room_id, self.channel_id, 0, 10)
+            .expect("read the recent edits")
+    }
+
+    fn phase(&self) -> Option<u8> {
+        index::upgrade_phase_for_test(self.owner.app.store(), self.room_id)
+    }
+
+    /// One run of the owner's background decrypt worker over the room, as
+    /// its session runtime runs it: whether it left nothing to do.
+    fn work(&self) -> bool {
+        self.owner
+            .app
             .scoped_rooms()
-            .room_owner(room_id)
-            .expect("the room's owner");
-        let _held = lock.lock().unwrap();
-        index::reconcile_index_upgrade_chunk(app, room_id).expect("an upgrade step")
-    };
+            .run_background_decrypt_chunk(self.owner.device(), self.room_id)
+            .expect("a worker transaction")
+            .emptied
+    }
+
+    /// The upgraded device holds what a fresh derivation does and shows a
+    /// fresh peer's chips; no core row moved.
+    fn assert_backfilled(&self) {
+        let store = self.owner.app.store();
+        assert_eq!(self.phase(), None, "the backfill finished");
+        assert_eq!(
+            derived::derived_rows(store).unwrap(),
+            self.derived,
+            "the chips, their ranks and every state's count are a fresh derivation's"
+        );
+        assert_eq!(
+            index::edit_time_rows_for_test(store, self.room_id).unwrap(),
+            self.edit_times
+        );
+        assert_eq!(self.edited_since(), vec![self.edited]);
+        assert_eq!(
+            shown_chips(&self.owner, self.message),
+            self.fresh,
+            "the upgraded device shows the fresh peer's chips"
+        );
+    }
+}
+
+/// R6-I-01: a version-5 room reads at once on its first read after the
+/// update: the upgrade stamps it ready and leaves its rows to a backfill the
+/// decrypt worker runs behind, in bounded steps that resume across a reopen.
+/// Until the first phase reaches its message, the old message shows no chip;
+/// once it did, the chips show, and the backfill ends with what a fresh peer
+/// derives, no core row moved.
+#[test]
+fn a_version_5_room_reads_at_once_and_backfills_behind() {
+    let mut old = before_backfill("r6-i-01-behind");
+    // A message page read runs a chunk of the worker, never a backfill step.
+    for _ in 0..3 {
+        assert!(
+            view_of(&old.owner, old.message).reactions.is_empty(),
+            "readable at once, its chips still to come"
+        );
+    }
+    assert!(index::index_ready(old.owner.app.store(), old.room_id));
+    assert_eq!(old.phase(), Some(6), "the backfill waits for the worker");
+    assert!(old.edited_since().is_empty());
+
     let mut steps = 0;
-    while index::upgrade_phase_for_test(store, room_id) != Some(7) {
-        assert!(!step(&owner.app));
-        assert!(matches!(
-            index::upgrade_phase_for_test(store, room_id),
-            Some(6 | 7)
-        ));
+    while old.phase() == Some(6) {
+        assert!(!old.work(), "the worker goes on while the backfill does");
         steps += 1;
         assert!(steps < 8, "the ranks take a step per channel");
     }
-    assert!(!index::index_ready(store, room_id));
+    assert_eq!(old.phase(), Some(7));
+    assert_eq!(
+        shown_chips(&old.owner, old.message),
+        old.fresh,
+        "ranked, the chips show"
+    );
+    assert_eq!(
+        index::index_rows(old.owner.app.store()).unwrap(),
+        old.core,
+        "the upgrade re-judged nothing"
+    );
 
     // A reopen midway resumes where the job stood.
     let TestAccount {
@@ -2437,55 +2524,108 @@ fn an_index_from_before_rank_and_edit_time_rows_backfills_to_what_a_fresh_peer_s
         app,
         identity,
         unlocked,
-    } = owner;
+    } = old.owner;
     drop(unlocked);
     drop(app);
     let app = Arc::new(HubApp::open(Some(dir.path())).expect("reopen the app"));
     let unlocked = app
-        .unlock_local_device_password(&VaultPassword::new("r6-i-01-backfill-owner"), 2)
+        .unlock_local_device_password(&VaultPassword::new("r6-i-01-behind-owner"), 2)
         .expect("unlock again");
-    let owner = TestAccount {
+    old.owner = TestAccount {
         _dir: dir,
         app,
         identity,
         unlocked,
     };
-    assert_eq!(
-        index::upgrade_phase_for_test(owner.app.store(), room_id),
-        Some(7)
-    );
-    while !step(&owner.app) {
+    assert_eq!(old.phase(), Some(7));
+    while !old.work() {
         steps += 1;
         assert!(steps < 16, "the backfill finishes in a few steps");
     }
-    assert!(index::index_ready(owner.app.store(), room_id));
-    assert_eq!(
-        index::upgrade_phase_for_test(owner.app.store(), room_id),
-        None
-    );
+    assert_eq!(index::index_rows(old.owner.app.store()).unwrap(), old.core);
+    old.assert_backfilled();
+}
 
+/// R6-I-01: the backfill finishes in a busy Space. A write between every two
+/// of its steps moves the room's source revision; no step is thrown away for
+/// it, and the result is a fresh derivation's all the same.
+#[test]
+fn a_version_5_backfill_finishes_while_writes_move_the_revision() {
+    let old = before_backfill("r6-i-01-busy");
+    view_of(&old.owner, old.message);
+    let revision = || {
+        old.owner
+            .app
+            .store()
+            .room_scoped_revision(old.room_id)
+            .unwrap()
+    };
+    let mut steps = 0;
+    loop {
+        let before = revision();
+        send(
+            &old.owner,
+            old.room_id,
+            old.channel_id,
+            "busy",
+            2_000 + steps,
+        );
+        assert!(revision() > before, "a live write moved the source");
+        if old.work() {
+            break;
+        }
+        steps += 1;
+        assert!(steps < 8, "each step commits, so three phases end soon");
+    }
+    old.assert_backfilled();
+}
+
+/// R6-I-01: a message edited more often than one backfill step reads gets
+/// every edit's time row back, its edits paged over steps.
+#[test]
+fn the_backfill_pages_a_messages_edits_over_steps() {
+    let owner = TestAccount::create("r6-i-01-edits-owner");
+    let member = TestAccount::create("r6-i-01-edits-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let message = send(&owner, room_id, channel_id, "edit me often", 1_100);
+    for at in 1_110..1_190 {
+        owner
+            .app
+            .scoped_rooms()
+            .edit_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                message.create_operation_id,
+                &format!("edit {at}"),
+                at,
+            )
+            .expect("edit the message");
+    }
     let store = owner.app.store();
-    assert_eq!(
-        derived::derived_rows(store).unwrap(),
-        derived_before,
-        "the chips, their ranks and every state's count are a fresh derivation's"
+    let rows = index::edit_time_rows_for_test(store, room_id).unwrap();
+    assert_eq!(rows.len(), 80);
+    index::as_before_backfill_for_test(store, room_id).expect("stamp version 5");
+    assert!(
+        index::edit_time_rows_for_test(store, room_id)
+            .unwrap()
+            .is_empty()
     );
-    assert_eq!(
-        index::index_rows(store).unwrap(),
-        core_before,
-        "no core row moved"
-    );
+    view_of(&owner, message);
+    let mut steps = 0;
+    while !owner
+        .app
+        .scoped_rooms()
+        .run_background_decrypt_chunk(owner.device(), room_id)
+        .expect("a worker transaction")
+        .emptied
+    {
+        steps += 1;
+        assert!(steps < 16, "the backfill finishes in a few steps");
+    }
+    assert_eq!(index::upgrade_phase_for_test(store, room_id), None);
     assert_eq!(
         index::edit_time_rows_for_test(store, room_id).unwrap(),
-        edit_times
-    );
-    assert_eq!(
-        index::edited_since(store, room_id, channel_id, 0, 10).unwrap(),
-        vec![edited.create_operation_id]
-    );
-    assert_eq!(
-        shown(&owner),
-        fresh,
-        "the upgraded device shows the fresh peer's chips"
+        rows
     );
 }

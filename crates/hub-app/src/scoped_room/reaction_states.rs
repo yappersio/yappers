@@ -318,37 +318,35 @@ pub(super) fn backfill_ranks(
 }
 
 /// R6-I-01: `topic`'s reaction states from after `cursor`, at most `limit`,
-/// and the last key read while more may follow.
+/// each with its key, and whether more may follow.
 pub(super) fn states_after(
     rows: &Rows<'_>,
     topic: RoomScopeId,
     cursor: Option<&[u8]>,
     limit: usize,
-) -> Result<(Vec<StoredState>, Option<Vec<u8>>), ScopedRoomError> {
+) -> Result<(Vec<(Vec<u8>, StoredState)>, bool), ScopedRoomError> {
     let (start, end) = prefix_range(topic.as_bytes(), REACTION_STATES_KEY_BYTES);
     let from = cursor.map_or(start, after);
     let found = rows.range(Table::ReactionStates, &from, &end, limit)?;
-    let next = match found.last() {
-        Some((key, _)) if found.len() >= limit => Some(key.clone()),
-        _ => None,
-    };
+    let more = found.len() >= limit;
     let states = found
-        .iter()
-        .map(|(_, value)| StoredState::decode(value))
-        .collect::<Result<_, _>>()?;
-    Ok((states, next))
+        .into_iter()
+        .map(|(key, value)| Ok((key, StoredState::decode(&value)?)))
+        .collect::<Result<_, ScopedRoomError>>()?;
+    Ok((states, more))
 }
 
 /// R6-I-01: makes the chips count every emoji of `stored`'s set when
 /// `counts`, else none, where its mask says otherwise -- as one an older
 /// build kept does for an emoji past its message's twentieth chip, which it
-/// never counted.
+/// never counted. Returns whether it took counts away, which may scan every
+/// state of the message for its next earliest reaction.
 pub(super) fn recount_stored(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
     stored: &mut StoredState,
     counts: bool,
-) -> Result<(), ScopedRoomError> {
+) -> Result<bool, ScopedRoomError> {
     let old = stored.counted_entries();
     let new = if counts {
         stored.set.clone()
@@ -357,7 +355,7 @@ pub(super) fn recount_stored(
     };
     // `old` is a subset of the set, so equal lengths mean equal entries.
     if old.len() == new.len() {
-        return Ok(());
+        return Ok(false);
     }
     let unsigned = &stored.record.unsigned;
     let (target, reactor) = (
@@ -365,7 +363,8 @@ pub(super) fn recount_stored(
         unsigned.reactor_account_id,
     );
     stored.counted = count(rows, topic, target, reactor, &old, &stored.set, &new)?;
-    put(rows, topic, stored)
+    put(rows, topic, stored)?;
+    Ok(!counts)
 }
 
 fn id_at(bytes: &[u8], at: usize) -> Result<[u8; 32], ScopedRoomError> {

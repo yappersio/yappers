@@ -215,10 +215,11 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 const INDEX_VERSION: u32 = 6;
 
 /// R6-I-01: a ready room at this version differs from one at
-/// [`INDEX_VERSION`] only by the rows the upgrade's backfill phases write
-/// ([`backfill_step`]), so it runs those alone, never the re-judge. Name the
-/// version before a bump here only when the bump adds derived rows and
-/// nothing else; otherwise `None`.
+/// [`INDEX_VERSION`] only by the rows the backfill writes ([`backfill_step`]),
+/// which only an old message's chips or review entry show: it is stamped
+/// ready at once, never re-judged, and backfilled behind. Name the version
+/// before a bump here only when the bump adds such rows and nothing else;
+/// otherwise `None`.
 const BACKFILL_ONLY_FROM: Option<u32> = Some(5);
 
 /// How many of one (account, room, channel)'s late unread arrivals this
@@ -6809,13 +6810,28 @@ pub(super) fn edit_times(
     target: RoomOperationId,
     shown: bool,
 ) -> Result<(), ScopedRoomError> {
+    edit_times_page(rows, room_id, channel_id, target, shown, None, usize::MAX).map(|_| ())
+}
+
+/// R6-I-01: [`edit_times`] a page at a time, for the backfill: at most
+/// `limit` of `target`'s edits from after `cursor`, a touch key. Returns how
+/// many it read, and the last while more may follow.
+fn edit_times_page(
+    rows: &mut Rows<'_>,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    target: RoomOperationId,
+    shown: bool,
+    cursor: Option<&[u8]>,
+    limit: usize,
+) -> Result<(usize, Option<Vec<u8>>), ScopedRoomError> {
     let kind = ContentKind::Edit.code();
-    let (start, end) = (
-        touches_key(target, kind, 0, RoomOperationId::from_bytes(ZERO_ID)),
-        touches_key(target, kind, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
-    );
-    for (key, _) in rows.range(Table::Touches, &start, &end, usize::MAX)? {
-        let (_, created_at_ms, edit) = touch_of(&key)?;
+    let start = touches_key(target, kind, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec();
+    let end = touches_key(target, kind, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+    let from = cursor.map_or(start, after);
+    let page = rows.range(Table::Touches, &from, &end, limit)?;
+    for (key, _) in &page {
+        let (_, created_at_ms, edit) = touch_of(key)?;
         let row = edit_time_key(room_id, channel_id, created_at_ms, edit);
         if shown {
             rows.put(Table::IndexMeta, &row, target.as_bytes().to_vec());
@@ -6823,7 +6839,11 @@ pub(super) fn edit_times(
             rows.delete(Table::IndexMeta, &row);
         }
     }
-    Ok(())
+    let next = match page.last() {
+        Some((key, _)) if page.len() >= limit => Some(key.clone()),
+        _ => None,
+    };
+    Ok((page.len(), next))
 }
 
 /// R5-D-01: the creates whose edits in `channel_id` this device stores signed
@@ -8392,14 +8412,19 @@ fn upgrade_rows(
 ) -> Result<KeyValueRows, ScopedRoomError> {
     rows.range(table, start, end, limit.min(PERMISSION_PAIR_CHUNK))
 }
-/// R6-I-01: the upgrade phases after the re-judge (phases 0 to 5), which a
-/// room at [`BACKFILL_ONLY_FROM`] starts at: each walks every channel of the
-/// room, [`IndexUpgrade::channel`] and its cursor in [`IndexUpgrade::chain`].
+/// R6-I-01: the backfill's phases, which a ready room's job row stands at
+/// after the re-judge (phases 0 to 5) or at once for a room at
+/// [`BACKFILL_ONLY_FROM`] ([`backfill_index_chunk`]): each walks every
+/// channel of the room, [`IndexUpgrade::channel`] and its cursor in
+/// [`IndexUpgrade::chain`].
 const BACKFILL_RANKS: u8 = 6;
 const BACKFILL_COUNTS: u8 = 7;
 const BACKFILL_EDIT_TIMES: u8 = 8;
-/// How many rows one backfill transaction walks.
+/// How many rows one backfill transaction walks, of each table it pages.
 const BACKFILL_ROWS: usize = 64;
+/// How many reaction states one backfill transaction takes counts away from:
+/// each may scan every state of its message for the next earliest reaction.
+const BACKFILL_RECOUNT_SCANS: usize = 8;
 #[derive(Clone)]
 struct IndexUpgrade {
     source: u64,
@@ -8410,6 +8435,19 @@ struct IndexUpgrade {
     channel: Option<RoomChannelId>,
 }
 impl IndexUpgrade {
+    /// R6-I-01: the backfill's job from its start. It reads no source
+    /// revision: every step derives from the rows it reads.
+    const fn backfill() -> Self {
+        Self {
+            source: 0,
+            phase: BACKFILL_RANKS,
+            scope: None,
+            head: 0,
+            chain: None,
+            channel: None,
+        }
+    }
+
     fn encode(&self) -> Vec<u8> {
         let mut out = RowWriter::default();
         out.u64(self.source);
@@ -8562,25 +8600,42 @@ pub(super) fn reconcile_index_upgrade_chunk(
     if index_ready(app.store(), room) {
         return Ok(true);
     }
-    let source = app.store().room_scoped_revision(room)?;
     let job_key = upgrade_key(room);
+    // R6-I-01: a room at [`BACKFILL_ONLY_FROM`] lacks only rows an old
+    // message's chips or review entry show: it is ready at once, and the
+    // decrypt worker backfills them behind ([`backfill_index_chunk`]).
+    if let Some(meta) =
+        read_index_meta(app.store(), room).filter(|meta| Some(meta.version) == BACKFILL_ONLY_FROM)
+    {
+        let mut delta = RoomScopedIndexDelta::for_room(room);
+        delta.put(
+            Table::IndexMeta,
+            &index_meta_key(room),
+            &IndexMeta::ready(meta.fallout_seqno).encode(),
+        );
+        delta.put(
+            Table::IndexMeta,
+            &job_key,
+            &IndexUpgrade::backfill().encode(),
+        );
+        app.store().commit_room_scoped_index_deferred(&delta)?;
+        if let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) {
+            let _ = app.publish_state_invalidation(
+                account,
+                [crate::StateInvalidationScope::Space { room_id: room }],
+            );
+        }
+        return Ok(true);
+    }
+    let source = app.store().room_scoped_revision(room)?;
     let mut job = app
         .store()
         .room_scoped_index_get(Table::IndexMeta, &job_key)?
         .and_then(|raw| IndexUpgrade::decode(&raw).ok())
-        // R6-I-01: a backfill step derives from the rows as they stand, which
-        // every write since keeps alike, so a source change resumes it.
-        .filter(|job| job.source == source || job.phase >= BACKFILL_RANKS)
-        .map(|job| IndexUpgrade { source, ..job })
-        .unwrap_or_else(|| IndexUpgrade {
+        .filter(|job| job.source == source && job.phase < BACKFILL_RANKS)
+        .unwrap_or(IndexUpgrade {
             source,
-            phase: if read_index_meta(app.store(), room)
-                .is_some_and(|meta| Some(meta.version) == BACKFILL_ONLY_FROM)
-            {
-                BACKFILL_RANKS
-            } else {
-                0
-            },
+            phase: 0,
             scope: None,
             head: 0,
             chain: None,
@@ -8592,11 +8647,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
     // authoring, DTO and serving reads remain blocked on the old meta version.
     batch.judging = Judging::Rebuild;
     batch.permission_reconciling = true;
-    // A backfill step bounds itself by rows ([`BACKFILL_ROWS`]); the byte
-    // budget's 65-row reads would cut a message's edits or states short.
-    if job.phase < BACKFILL_RANKS {
-        batch.rows.bounded_budget = Some(std::cell::Cell::new(UPGRADE_READ_BYTES));
-    }
+    batch.rows.bounded_budget = Some(std::cell::Cell::new(UPGRADE_READ_BYTES));
     if batch
         .rows
         .get(Table::IndexMeta, &index_meta_key(room))?
@@ -8903,37 +8954,35 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         batch.rows.delete(Table::IndexMeta, key);
                     }
                     if markers.is_empty() {
-                        job.phase = BACKFILL_RANKS;
+                        let sequence =
+                            read_index_meta(app.store(), room).map_or(0, |meta| meta.fallout_seqno);
+                        batch.rows.put(
+                            Table::IndexMeta,
+                            &index_meta_key(room),
+                            IndexMeta::ready(sequence).encode(),
+                        );
+                        // R6-I-01: the re-judge leaves the backfill's rows to
+                        // it too, behind the ready stamp.
+                        batch.rows.put(
+                            Table::IndexMeta,
+                            &job_key,
+                            IndexUpgrade::backfill().encode(),
+                        );
+                        if app.store().room_scoped_revision(room)? != source {
+                            return upgrade_pending();
+                        }
+                        batch.settle_counters()?;
+                        app.store()
+                            .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+                        if let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) {
+                            let _ = app.publish_state_invalidation(
+                                account,
+                                [crate::StateInvalidationScope::Space { room_id: room }],
+                            );
+                        }
+                        return Ok(true);
                     }
                 }
-            }
-        }
-        BACKFILL_RANKS..=BACKFILL_EDIT_TIMES => {
-            if backfill_step(&mut batch, &mut job)? {
-                let sequence = batch
-                    .rows
-                    .get(Table::IndexMeta, &index_meta_key(room))?
-                    .and_then(|raw| IndexMeta::decode(&raw).ok())
-                    .map_or(0, |meta| meta.fallout_seqno);
-                batch.rows.put(
-                    Table::IndexMeta,
-                    &index_meta_key(room),
-                    IndexMeta::ready(sequence).encode(),
-                );
-                batch.rows.delete(Table::IndexMeta, &job_key);
-                if app.store().room_scoped_revision(room)? != source {
-                    return upgrade_pending();
-                }
-                batch.settle_counters()?;
-                app.store()
-                    .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
-                if let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) {
-                    let _ = app.publish_state_invalidation(
-                        account,
-                        [crate::StateInvalidationScope::Space { room_id: room }],
-                    );
-                }
-                return Ok(true);
             }
         }
         _ => unreachable!("decoded upgrade phase"),
@@ -8948,27 +8997,84 @@ pub(super) fn reconcile_index_upgrade_chunk(
     Ok(false)
 }
 
-/// R6-I-01: one transaction of the upgrade's backfill phases, which every
-/// room runs before it is stamped ready, whether it was re-judged first or
-/// was ready at [`BACKFILL_ONLY_FROM`]: each phase walks the room's
-/// channels, [`BACKFILL_ROWS`] rows a transaction, behind the job's cursor.
-/// [`BACKFILL_RANKS`] gives each reaction chip its rank row,
-/// [`BACKFILL_COUNTS`] counts each reaction state as the decrypt worker
-/// would now ([`IndexBatch::backfill_counts`]) and [`BACKFILL_EDIT_TIMES`]
-/// gives each edit of a message that shows its time row. Each row is put
-/// from what stands in the same transaction, so a crash or another write
-/// between two steps leaves nothing to undo. Returns whether the last phase
+/// R6-I-01: what one [`backfill_index_chunk`] did.
+pub(super) struct IndexBackfill {
+    /// No backfill step is left.
+    pub(super) done: bool,
+    /// The channel whose chips a step finished: what it shows changed.
+    pub(super) channel: Option<RoomChannelId>,
+}
+
+/// R6-I-01: one step of the backfill a ready room runs behind its upgrade
+/// ([`backfill_step`]), for the decrypt worker, which holds the room lock.
+/// It waits while the room's permission work stands. It commits whatever
+/// the room's source revision did meanwhile: each step derives from the
+/// rows it reads in its own transaction, and every write since keeps them
+/// alike, so a busy Space finishes it too.
+pub(super) fn backfill_index_chunk(
+    app: &HubApp,
+    room: RoomId,
+) -> Result<IndexBackfill, ScopedRoomError> {
+    let mut step = IndexBackfill {
+        done: true,
+        channel: None,
+    };
+    if !index_ready(app.store(), room) {
+        return Ok(step);
+    }
+    let job_key = upgrade_key(room);
+    let Some(mut job) = app
+        .store()
+        .room_scoped_index_get(Table::IndexMeta, &job_key)?
+        .and_then(|raw| IndexUpgrade::decode(&raw).ok())
+        .filter(|job| job.phase >= BACKFILL_RANKS)
+    else {
+        return Ok(step);
+    };
+    let (start, end) = permission_marker_range(room);
+    if !app
+        .store()
+        .room_scoped_index_range(Table::IndexMeta, &start, &end, 1)?
+        .is_empty()
+    {
+        step.done = false;
+        return Ok(step);
+    }
+    let mut batch = IndexBatch::new(app, room);
+    let (channel, done) = backfill_step(&mut batch, &mut job)?;
+    if done {
+        batch.rows.delete(Table::IndexMeta, &job_key);
+    } else {
+        batch.rows.put(Table::IndexMeta, &job_key, job.encode());
+    }
+    batch.settle_counters()?;
+    app.store()
+        .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
+    step.done = done;
+    step.channel = channel;
+    Ok(step)
+}
+
+/// R6-I-01: one transaction of the backfill ([`backfill_index_chunk`]):
+/// each phase walks the room's channels, [`BACKFILL_ROWS`] rows a
+/// transaction, behind the job's cursor. [`BACKFILL_RANKS`] gives each
+/// reaction chip its rank row, [`BACKFILL_COUNTS`] counts each reaction
+/// state as the decrypt worker would now ([`IndexBatch::backfill_counts`])
+/// and [`BACKFILL_EDIT_TIMES`] gives each edit of a message that shows its
+/// time row. Each row is put from what stands in the same transaction, so a
+/// crash or another write between two steps leaves nothing to undo. Returns
+/// the channel whose chips' pass it finished, and whether the last phase
 /// finished.
 fn backfill_step(
     batch: &mut IndexBatch<'_>,
     job: &mut IndexUpgrade,
-) -> Result<bool, ScopedRoomError> {
+) -> Result<(Option<RoomChannelId>, bool), ScopedRoomError> {
     let state = batch.state()?;
     let Some(channel) = job
         .channel
         .or_else(|| state.channels().next().map(|(channel, _)| channel))
     else {
-        return Ok(next_backfill_phase(job));
+        return Ok((None, next_backfill_phase(job)));
     };
     job.channel = Some(channel);
     let topic = channel_topic(batch.room_id, channel)?;
@@ -8985,14 +9091,15 @@ fn backfill_step(
     };
     if next.is_some() {
         job.chain = next;
-        return Ok(false);
+        return Ok((None, false));
     }
+    let shown = (job.phase != BACKFILL_EDIT_TIMES).then_some(channel);
     match state.channels_after(Some(channel)).next() {
         Some((after, _)) => {
             job.channel = Some(after);
-            Ok(false)
+            Ok((shown, false))
         }
-        None => Ok(next_backfill_phase(job)),
+        None => Ok((shown, next_backfill_phase(job))),
     }
 }
 
@@ -9035,7 +9142,9 @@ impl IndexBatch<'_> {
     /// build counted no emoji past a message's twentieth chip, and an
     /// unchanged recount keeps any count mask as it is. A pending state, a
     /// departed reactor's and one of a message that does not show stay the
-    /// worker's and [`derived::forget_message`]'s. Returns the cursor.
+    /// worker's and [`derived::forget_message`]'s. At most
+    /// [`BACKFILL_RECOUNT_SCANS`] states lose counts in one step. Returns the
+    /// cursor.
     fn backfill_counts(
         &mut self,
         state: &GovernanceState,
@@ -9043,29 +9152,42 @@ impl IndexBatch<'_> {
         topic: RoomScopeId,
         cursor: Option<&[u8]>,
     ) -> Result<Option<Vec<u8>>, ScopedRoomError> {
-        let (states, next) =
+        let (states, more) =
             super::reaction_states::states_after(&self.rows, topic, cursor, BACKFILL_ROWS)?;
-        for mut stored in states {
+        let (mut last, mut scans) = (None, 0);
+        for (key, mut stored) in states {
             let unsigned = &stored.record.unsigned;
             let (target, reactor) = (
                 unsigned.target_create_operation_id,
                 unsigned.reactor_account_id,
             );
-            if stored.pending
-                || state.membership(reactor) != Some(unsigned.membership_operation_id)
-                || self.backfill_derives(channel, target)? != Some(true)
+            if !stored.pending
+                && state.membership(reactor) == Some(unsigned.membership_operation_id)
+                && self.backfill_derives(channel, target)? == Some(true)
             {
-                continue;
+                let counts = super::reaction_states::reacts(state, channel, reactor);
+                if super::reaction_states::recount_stored(
+                    &mut self.rows,
+                    topic,
+                    &mut stored,
+                    counts,
+                )? {
+                    scans += 1;
+                }
             }
-            let counts = super::reaction_states::reacts(state, channel, reactor);
-            super::reaction_states::recount_stored(&mut self.rows, topic, &mut stored, counts)?;
+            last = Some(key);
+            if scans >= BACKFILL_RECOUNT_SCANS {
+                return Ok(last);
+            }
         }
-        Ok(next)
+        Ok(if more { last } else { None })
     }
 
     /// R6-I-01: puts, for each create of `topic`'s timeline from after
     /// `cursor` that shows, or deletes, for one that does not, its edits'
-    /// time rows ([`edit_times`]). Returns the cursor.
+    /// time rows ([`edit_times_page`]), at most [`BACKFILL_ROWS`] creates and
+    /// as many edits. Returns the cursor: a timeline key, followed by a touch
+    /// key while that create's edits go on in the next step.
     fn backfill_edit_times(
         &mut self,
         channel: RoomChannelId,
@@ -9074,19 +9196,48 @@ impl IndexBatch<'_> {
     ) -> Result<Option<Vec<u8>>, ScopedRoomError> {
         let start = timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)).to_vec();
         let end = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
-        let from = cursor.map_or(start, after);
+        let (from, mut edits_from) = match cursor {
+            Some(cursor) if cursor.len() > start.len() => {
+                let (create, touch) = cursor.split_at(start.len());
+                (create.to_vec(), Some(touch.to_vec()))
+            }
+            Some(cursor) => (after(cursor), None),
+            None => (start, None),
+        };
         let page = self
             .rows
             .range(Table::Timeline, &from, &end, BACKFILL_ROWS)?;
+        let (mut budget, mut last) = (BACKFILL_ROWS, None);
         for (key, _) in &page {
+            if budget == 0 {
+                return Ok(last);
+            }
+            // The touch cursor goes on with its own create only.
+            let edits_after = edits_from.take().filter(|_| *key == from);
             let (_, target) = timeline_position(key)?;
             if let Some(shown) = self.backfill_derives(channel, target)? {
-                edit_times(&mut self.rows, self.room_id, channel, target, shown)?;
+                let (read, next) = edit_times_page(
+                    &mut self.rows,
+                    self.room_id,
+                    channel,
+                    target,
+                    shown,
+                    edits_after.as_deref(),
+                    budget,
+                )?;
+                if let Some(next) = next {
+                    let mut cursor = key.clone();
+                    cursor.extend(next);
+                    return Ok(Some(cursor));
+                }
+                budget -= read;
             }
+            last = Some(key.clone());
         }
-        Ok(match page.last() {
-            Some((key, _)) if page.len() >= BACKFILL_ROWS => Some(key.clone()),
-            _ => None,
+        Ok(if page.len() >= BACKFILL_ROWS {
+            last
+        } else {
+            None
         })
     }
 }
