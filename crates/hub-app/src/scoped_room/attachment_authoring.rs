@@ -755,6 +755,7 @@ impl ScopedRoomUseCases {
         // message. No `.await` occurs anywhere in this method.
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, Some(channel_id))?;
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
 
         let local_authority = self.local_account_authority(room_id)?;

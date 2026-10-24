@@ -2550,10 +2550,12 @@ fn channel_line_at_walks_once_per_anchor_and_late_original_revocation_invalidate
 
 /// The owner changes the Everyone permissions as many times as `changes`
 /// names, then creates an open channel, and the member opens its lane there
-/// and writes: each commits once its device's worker ran the permission
-/// reconciliation the change left (without it every write of the room waits,
-/// `Pending { missing: 0 }`), nothing waiting on an audience or epoch.
-fn channel_after_everyone(changes: &[RoomPermissions]) {
+/// and writes: each commits at once, with no worker running. Each write first
+/// reconciles the permission work the change left (`settle_permissions`),
+/// which every write of the room waited on before (`Pending { missing: 0 }`);
+/// the owner's lane the member took meanwhile, its key among it, is judged
+/// again as the member's first write clears the marker.
+async fn channel_after_everyone(changes: &[RoomPermissions]) {
     let owner = TestAccount::create("everyone-held-owner");
     let member = TestAccount::create("everyone-held-member");
     let room_id = space_with_member(&owner, &member, 1_000);
@@ -2563,14 +2565,12 @@ fn channel_after_everyone(changes: &[RoomPermissions]) {
         rooms
             .set_everyone_permissions(owner.device(), room_id, permissions, at_ms)
             .expect("set the Everyone permissions");
-        run_worker(&owner, room_id);
         at_ms += 100;
     }
     let channel_id = rooms
         .create_channel(owner.device(), room_id, "general", at_ms)
         .expect("create a channel after the Everyone change");
     import_space(&owner, &member, room_id);
-    run_worker(&member, room_id);
     let channel_scope = authoring::channel_scope(room_id, channel_id);
     import_scope(&owner, &member, room_id, channel_scope);
     for lane in authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
@@ -2583,6 +2583,7 @@ fn channel_after_everyone(changes: &[RoomPermissions]) {
         .scoped_rooms()
         .ensure_writer_lane(member.device(), room_id, channel_id, at_ms + 100)
         .expect("open the member's lane");
+    holds_lanes_within_a_sweep(&owner, &member, room_id, channel_id).await;
     member
         .app
         .scoped_rooms()
@@ -2590,22 +2591,49 @@ fn channel_after_everyone(changes: &[RoomPermissions]) {
         .expect("send in the new channel");
 }
 
-#[test]
-fn a_channel_created_after_an_everyone_reduction_takes_writes() {
-    let reduced = space_default_everyone().difference(RoomPermissions::ADD_REACTIONS);
-    channel_after_everyone(&[reduced]);
+/// Waits until `holder` holds every operation of `from`'s lanes of
+/// `channel_id`, failing should that take the periodic sweep's interval on
+/// the paused clock: what the pending buffer took is judged once it settles.
+async fn holds_lanes_within_a_sweep(
+    from: &TestAccount,
+    holder: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) {
+    let started = tokio::time::Instant::now();
+    for lane in
+        authoring::channel_writer_scopes(&from.app, room_id, channel_id).expect("list the lanes")
+    {
+        let operations =
+            authoring::fetch_scope_operations(from.app.store(), lane).expect("read the lane");
+        for operation in operations {
+            while !holds(holder, lane, operation.unsigned.operation_id) {
+                assert!(
+                    started.elapsed() < super::registry::PENDING_SWEEP_INTERVAL,
+                    "the buffer waited for the periodic sweep"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
+    }
 }
 
-#[test]
-fn a_channel_created_after_an_everyone_grant_takes_writes() {
+#[tokio::test(start_paused = true)]
+async fn a_channel_created_after_an_everyone_reduction_takes_writes() {
+    let reduced = space_default_everyone().difference(RoomPermissions::ADD_REACTIONS);
+    channel_after_everyone(&[reduced]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_created_after_an_everyone_grant_takes_writes() {
     let granted = space_default_everyone().union(RoomPermissions::PIN_MESSAGES);
-    channel_after_everyone(&[granted]);
+    channel_after_everyone(&[granted]).await;
 }
 
-#[test]
-fn a_channel_created_after_two_everyone_changes_takes_writes() {
+#[tokio::test(start_paused = true)]
+async fn a_channel_created_after_two_everyone_changes_takes_writes() {
     let reduced = space_default_everyone().difference(RoomPermissions::ADD_REACTIONS);
-    channel_after_everyone(&[reduced, space_default_everyone()]);
+    channel_after_everyone(&[reduced, space_default_everyone()]).await;
 }
 
 fn space_default_everyone() -> RoomPermissions {
@@ -2616,8 +2644,8 @@ fn space_default_everyone() -> RoomPermissions {
 }
 
 /// The reverse order: an open channel and the member's lane stand first, then
-/// the owner changes the Everyone permissions twice; both still write there,
-/// each once its worker reconciled the change it holds.
+/// the owner changes the Everyone permissions twice; both still write there at
+/// once, with no worker running.
 #[test]
 fn writes_after_everyone_changes_in_an_existing_channel_commit() {
     let owner = TestAccount::create("everyone-after-owner");
@@ -2648,33 +2676,169 @@ fn writes_after_everyone_changes_in_an_existing_channel_commit() {
         rooms
             .set_everyone_permissions(owner.device(), room_id, permissions, at_ms)
             .expect("set the Everyone permissions");
-        run_worker(&owner, room_id);
     }
     rooms
         .send_text(owner.device(), room_id, channel_id, "owner after", 3_200)
         .expect("the owner writes after the change");
     import_space(&owner, &member, room_id);
-    run_worker(&member, room_id);
     member_rooms
         .send_text(member.device(), room_id, channel_id, "member after", 3_300)
         .expect("the member writes after the change");
 }
 
-/// Runs `account`'s decrypt worker over `room_id` until it left nothing to do,
-/// as its session runtime does after an admission: an Everyone change leaves
-/// the room's permission reconciliation to it, and every content judgment and
-/// read of the room waits on that until it ran.
-fn run_worker(account: &TestAccount, room_id: RoomId) {
-    for _ in 0..64 {
-        if account
-            .app
-            .scoped_rooms()
-            .run_decrypt_chunk(account.device(), room_id)
-            .expect("run a worker transaction")
-            .emptied
-        {
-            return;
+/// Content a member admits while an Everyone change's permission work stands
+/// waits in the pending buffer on nothing an operation could wake. Once a write
+/// clears the room's last marker, the buffer is judged again at once -- well
+/// within the periodic sweep's interval on the paused clock -- and the content
+/// is stored.
+#[tokio::test(start_paused = true)]
+async fn content_buffered_during_permission_work_is_judged_once_it_settles() {
+    let owner = TestAccount::create("everyone-buffer-owner");
+    let member = TestAccount::create("everyone-buffer-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 2_000)
+        .expect("create a channel");
+    import_space(&owner, &member, room_id);
+    let channel_scope = authoring::channel_scope(room_id, channel_id);
+    import_scope(&owner, &member, room_id, channel_scope);
+    for lane in authoring::channel_writer_scopes(&owner.app, room_id, channel_id)
+        .expect("list the owner's lanes")
+    {
+        import_scope(&owner, &member, room_id, lane);
+    }
+    let reduced = space_default_everyone().difference(RoomPermissions::ADD_REACTIONS);
+    rooms
+        .set_everyone_permissions(owner.device(), room_id, reduced, 3_000)
+        .expect("reduce the Everyone permissions");
+    let sent = rooms
+        .send_text(owner.device(), room_id, channel_id, "during", 3_100)
+        .expect("the owner writes after the change");
+
+    // The member holds the change, its permission work not yet reconciled.
+    import_space(&owner, &member, room_id);
+    let owner_lane = authoring::writer_scope(
+        room_id,
+        channel_id,
+        owner.account_id(),
+        space_state(&owner, room_id)
+            .channel_lane_basis(channel_id, owner.account_id())
+            .expect("the owner reads the channel"),
+    );
+    let operations = authoring::fetch_scope_operations(owner.app.store(), owner_lane)
+        .expect("read the owner's lane");
+    let report = admit(&owner, &member, room_id, operations);
+    assert!(
+        report
+            .pending
+            .iter()
+            .any(|pending| pending.operation_id == sent.operation_id),
+        "{report:?}"
+    );
+    assert!(!holds(&member, owner_lane, sent.operation_id));
+
+    member
+        .app
+        .scoped_rooms()
+        .settle_permissions(room_id, Some(channel_id))
+        .expect("reconcile the member's permission work");
+    let interval = super::registry::PENDING_SWEEP_INTERVAL;
+    let started = tokio::time::Instant::now();
+    while !holds(&member, owner_lane, sent.operation_id) {
+        assert!(
+            started.elapsed() < interval,
+            "the buffer waited for the periodic sweep"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+/// The cost of the permission work an Everyone change leaves, by hand:
+/// `cargo test -p hub-app --lib -- --ignored --nocapture` and this name. Five
+/// accounts each write once in each of twenty channels (100 member lanes);
+/// prints each reconciliation chunk's time and the lanes per chunk, from which
+/// a larger Space's window is scaled.
+#[ignore]
+#[test]
+fn measure_the_permission_reconciliation_window() {
+    let owner = TestAccount::create("everyone-measure-owner");
+    let members: Vec<TestAccount> = (0..4)
+        .map(|index| TestAccount::create(&format!("everyone-measure-member-{index}")))
+        .collect();
+    let refs: Vec<&TestAccount> = members.iter().collect();
+    let room_id = new_space(&owner, &refs, 1_000);
+    for (index, member) in members.iter().enumerate() {
+        join(&owner, member, room_id, 1_100 + 100 * index as u64);
+    }
+    let rooms = owner.app.scoped_rooms();
+    let mut at_ms = 2_000;
+    let mut channels = Vec::new();
+    for index in 0..20 {
+        channels.push(
+            rooms
+                .create_channel(owner.device(), room_id, &format!("c{index}"), at_ms)
+                .expect("create a channel"),
+        );
+        at_ms += 10;
+    }
+    for member in &members {
+        import_space(&owner, member, room_id);
+        for channel_id in &channels {
+            import_scope(
+                &owner,
+                member,
+                room_id,
+                authoring::channel_scope(room_id, *channel_id),
+            );
+            for lane in authoring::channel_writer_scopes(&owner.app, room_id, *channel_id)
+                .expect("list the lanes")
+            {
+                import_scope(&owner, member, room_id, lane);
+            }
+            member
+                .app
+                .scoped_rooms()
+                .send_text(member.device(), room_id, *channel_id, "hello", at_ms)
+                .expect("write in the channel");
+            at_ms += 10;
+            for lane in authoring::channel_writer_scopes(&member.app, room_id, *channel_id)
+                .expect("list the lanes")
+            {
+                let operations = authoring::fetch_scope_operations(member.app.store(), lane)
+                    .expect("read the lane");
+                admit(member, &owner, room_id, operations);
+            }
         }
     }
-    panic!("the worker did not settle the room");
+    for channel_id in &channels {
+        rooms
+            .send_text(owner.device(), room_id, *channel_id, "owner", at_ms)
+            .expect("the owner writes");
+        at_ms += 10;
+    }
+    let reduced = space_default_everyone().difference(RoomPermissions::ADD_REACTIONS);
+    rooms
+        .set_everyone_permissions(owner.device(), room_id, reduced, at_ms)
+        .expect("reduce the Everyone permissions");
+    let lock = rooms.room_owner(room_id).expect("the room lock");
+    let _guard = lock.lock().unwrap();
+    let mut times = Vec::new();
+    loop {
+        let started = std::time::Instant::now();
+        let chunk = super::index::reconcile_permission_chunk(&owner.app, room_id)
+            .expect("reconcile one chunk");
+        times.push(started.elapsed());
+        if !chunk.pending {
+            break;
+        }
+    }
+    let total: std::time::Duration = times.iter().sum();
+    eprintln!(
+        "permission reconciliation: 100 member lanes, {} chunks, total {:?}, mean {:?}, max {:?}",
+        times.len(),
+        total,
+        total / u32::try_from(times.len()).unwrap(),
+        times.iter().max().unwrap()
+    );
 }

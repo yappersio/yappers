@@ -65,6 +65,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, Some(channel_id))?;
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
@@ -135,6 +136,7 @@ impl ScopedRoomUseCases {
     ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, Some(channel_id))?;
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
