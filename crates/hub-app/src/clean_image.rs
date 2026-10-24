@@ -335,9 +335,6 @@ fn gif_decoder(bytes: &[u8]) -> Result<GifDecoder<Cursor<&[u8]>>, CleanImageErro
     Ok(decoder)
 }
 
-/// A composed RGBA frame as a GIF frame: a palette built straight from its
-/// colours when it has at most 256 (lossless, one pass), NeuQuant past that.
-/// Alpha is one bit in a GIF: below half is transparent.
 /// Nearest-neighbour scaling by direct index: `imageops::resize` runs even
 /// `Nearest` through its separable float filter, a full-width float pass per
 /// frame that cost more than decoding a large animation.
@@ -352,6 +349,9 @@ fn sample_nearest(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     })
 }
 
+/// A composed RGBA frame as a GIF frame: a palette built straight from its
+/// colours when it has at most 256 (lossless, one pass), NeuQuant past that.
+/// Alpha is one bit in a GIF: below half is transparent.
 fn gif_frame(pixels: &mut [u8], width: u16, height: u16) -> gif::Frame<'static> {
     for pixel in pixels.chunks_exact_mut(4) {
         pixel[3] = if pixel[3] < 128 { 0 } else { 255 };
