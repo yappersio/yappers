@@ -284,6 +284,90 @@ fn write_chip(
     }
 }
 
+/// R6-I-01: the index upgrade's pass over `topic`'s chips from after
+/// `cursor`, at most `limit` rows: each chip gets the rank row
+/// ([`chip_rank_key`]) a store written before them lacks. A chip any write
+/// moved since has its row already, and putting it again changes nothing.
+/// Returns the last key read while more may follow.
+pub(super) fn backfill_ranks(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    cursor: Option<&[u8]>,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, ScopedRoomError> {
+    let (start, end) = prefix_range(topic.as_bytes(), REACTION_CHIPS_KEY_BYTES);
+    let from = cursor.map_or(start, after);
+    let found = rows.range(Table::ReactionChips, &from, &end, limit)?;
+    for (key, value) in &found {
+        // A rank row itself is longer than the chip it ranks.
+        if key.len() != REACTION_CHIPS_KEY_BYTES {
+            continue;
+        }
+        let chip = Chip::decode(value)?;
+        let target = RoomOperationId::from_bytes(id_at(key, 32)?);
+        rows.put(
+            Table::ReactionChips,
+            &chip_rank_key(topic, target, &chip),
+            value.clone(),
+        );
+    }
+    Ok(match found.last() {
+        Some((key, _)) if found.len() >= limit => Some(key.clone()),
+        _ => None,
+    })
+}
+
+/// R6-I-01: `topic`'s reaction states from after `cursor`, at most `limit`,
+/// and the last key read while more may follow.
+pub(super) fn states_after(
+    rows: &Rows<'_>,
+    topic: RoomScopeId,
+    cursor: Option<&[u8]>,
+    limit: usize,
+) -> Result<(Vec<StoredState>, Option<Vec<u8>>), ScopedRoomError> {
+    let (start, end) = prefix_range(topic.as_bytes(), REACTION_STATES_KEY_BYTES);
+    let from = cursor.map_or(start, after);
+    let found = rows.range(Table::ReactionStates, &from, &end, limit)?;
+    let next = match found.last() {
+        Some((key, _)) if found.len() >= limit => Some(key.clone()),
+        _ => None,
+    };
+    let states = found
+        .iter()
+        .map(|(_, value)| StoredState::decode(value))
+        .collect::<Result<_, _>>()?;
+    Ok((states, next))
+}
+
+/// R6-I-01: makes the chips count every emoji of `stored`'s set when
+/// `counts`, else none, where its mask says otherwise -- as one an older
+/// build kept does for an emoji past its message's twentieth chip, which it
+/// never counted.
+pub(super) fn recount_stored(
+    rows: &mut Rows<'_>,
+    topic: RoomScopeId,
+    stored: &mut StoredState,
+    counts: bool,
+) -> Result<(), ScopedRoomError> {
+    let old = stored.counted_entries();
+    let new = if counts {
+        stored.set.clone()
+    } else {
+        Vec::new()
+    };
+    // `old` is a subset of the set, so equal lengths mean equal entries.
+    if old.len() == new.len() {
+        return Ok(());
+    }
+    let unsigned = &stored.record.unsigned;
+    let (target, reactor) = (
+        unsigned.target_create_operation_id,
+        unsigned.reactor_account_id,
+    );
+    stored.counted = count(rows, topic, target, reactor, &old, &stored.set, &new)?;
+    put(rows, topic, stored)
+}
+
 fn id_at(bytes: &[u8], at: usize) -> Result<[u8; 32], ScopedRoomError> {
     bytes
         .get(at..at + 32)
@@ -903,6 +987,45 @@ pub(super) fn channel_records(
         .into_iter()
         .map(|(_, value)| Ok(StoredState::decode(&value)?.record))
         .collect()
+}
+
+/// R6-I-01, for tests: `topic`'s chips as a build before rank rows kept
+/// them, with `uncounted` of `target` past its old twenty-chip cap -- no
+/// chip, and no state's mask counting it.
+#[cfg(test)]
+pub(super) fn as_before_ranks_for_test(
+    store: &Store,
+    room_id: RoomId,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    uncounted: &[&str],
+) -> Result<(), ScopedRoomError> {
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    let (start, end) = prefix_range(topic.as_bytes(), REACTION_CHIPS_KEY_BYTES);
+    for (key, value) in
+        store.room_scoped_index_range(Table::ReactionChips, &start, &end, usize::MAX)?
+    {
+        let emoji = Chip::decode(&value)?.emoji;
+        if key.len() != REACTION_CHIPS_KEY_BYTES
+            || (key.starts_with(&pair(topic, target)) && uncounted.contains(&emoji.as_str()))
+        {
+            delta.delete(Table::ReactionChips, &key);
+        }
+    }
+    let (start, end) = prefix_range(&pair(topic, target), REACTION_STATES_KEY_BYTES);
+    for (key, value) in
+        store.room_scoped_index_range(Table::ReactionStates, &start, &end, usize::MAX)?
+    {
+        let mut stored = StoredState::decode(&value)?;
+        for (index, (emoji, _)) in stored.set.iter().enumerate() {
+            if uncounted.contains(&emoji.as_str()) {
+                stored.counted &= !(1 << index);
+            }
+        }
+        delta.put(Table::ReactionStates, &key, &stored.encode()?);
+    }
+    store.commit_room_scoped_index(&delta)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

@@ -2323,3 +2323,169 @@ fn a_kicked_reactors_reactions_go_everywhere_and_come_back_after_a_rejoin() {
 fn a_leaving_reactors_reactions_go_everywhere_and_come_back_after_a_rejoin() {
     a_departed_reactors_reactions_go_everywhere(true);
 }
+
+/// R6-I-01: a store an earlier build wrote -- ready at index version 5, its
+/// chips without rank rows, two emoji past its message's old twenty-chip cap
+/// never counted, its edits without time rows -- shows no chip and finds no
+/// recent edit. Its upgrade backfills them in bounded steps that resume
+/// across a reopen, never re-judging or dropping a core row, and it then
+/// shows the chips a peer that derived the same states afresh shows.
+#[test]
+fn an_index_from_before_rank_and_edit_time_rows_backfills_to_what_a_fresh_peer_shows() {
+    let owner = TestAccount::create("r6-i-01-backfill-owner");
+    let member = TestAccount::create("r6-i-01-backfill-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000);
+    let message = send(&owner, room_id, channel_id, "react to me", 1_100);
+    let edited = send(&owner, room_id, channel_id, "edit me", 1_110);
+    owner
+        .app
+        .scoped_rooms()
+        .edit_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            edited.create_operation_id,
+            "edited",
+            1_120,
+        )
+        .expect("edit the message");
+    catch_up(&owner, &member, room_id, channel_id);
+    // Twenty-two distinct emoji: the owner's twelve, then the member's ten.
+    let emoji: Vec<String> = (0x1F600_u32..0x1F616)
+        .map(|code| char::from_u32(code).expect("an emoji").to_string())
+        .collect();
+    for (at, value) in (1_200..).zip(&emoji[..12]) {
+        react(&owner, message, value, true, at);
+    }
+    for (at, value) in (1_300..).zip(&emoji[12..]) {
+        react(&member, message, value, true, at);
+    }
+    move_states(&member, &owner, room_id, channel_id);
+    move_states(&owner, &member, room_id, channel_id);
+    let shown = |account: &TestAccount| -> Vec<(String, u32)> {
+        view_of(account, message)
+            .reactions
+            .into_iter()
+            .map(|chip| (chip.emoji, chip.count))
+            .collect()
+    };
+    let fresh = shown(&member);
+    assert_eq!(fresh.len(), super::MAX_SCOPED_REACTION_CHIPS);
+    assert_eq!(shown(&owner), fresh, "both derived the same states alike");
+
+    let store = owner.app.store();
+    let topic = index::channel_topic(room_id, channel_id).expect("the channel's topic");
+    let target = message.create_operation_id;
+    let derived_before = derived::derived_rows(store).expect("read the derived rows");
+    let core_before = index::index_rows(store).expect("read the core rows");
+    let edit_times = index::edit_time_rows_for_test(store, room_id).expect("read the edit rows");
+    assert_eq!(edit_times.len(), 1, "the edit has its time row");
+    let edited_since = || {
+        index::edited_since(owner.app.store(), room_id, channel_id, 0, 10)
+            .expect("read the recent edits")
+    };
+    assert_eq!(edited_since(), vec![edited.create_operation_id]);
+
+    // The old store: the member's last two emoji came past the cap.
+    reaction_states::as_before_ranks_for_test(
+        store,
+        room_id,
+        topic,
+        target,
+        &[emoji[20].as_str(), emoji[21].as_str()],
+    )
+    .expect("drop the rank rows and the chips past the cap");
+    index::as_before_backfill_for_test(store, room_id).expect("stamp version 5");
+    assert!(!index::index_ready(store, room_id));
+    assert!(
+        reaction_states::chips(store, topic, target, owner.account_id(), 20)
+            .expect("read the chips")
+            .is_empty(),
+        "without rank rows no chip shows"
+    );
+    assert!(
+        edited_since().is_empty(),
+        "without its time row the edit is not found"
+    );
+    assert_ne!(derived::derived_rows(store).unwrap(), derived_before);
+
+    // The version-5 room starts at the backfill, never the re-judge, and
+    // ranks the chips first; nothing is ready yet.
+    let step = |app: &Arc<HubApp>| {
+        let lock = app
+            .scoped_rooms()
+            .room_owner(room_id)
+            .expect("the room's owner");
+        let _held = lock.lock().unwrap();
+        index::reconcile_index_upgrade_chunk(app, room_id).expect("an upgrade step")
+    };
+    let mut steps = 0;
+    while index::upgrade_phase_for_test(store, room_id) != Some(7) {
+        assert!(!step(&owner.app));
+        assert!(matches!(
+            index::upgrade_phase_for_test(store, room_id),
+            Some(6 | 7)
+        ));
+        steps += 1;
+        assert!(steps < 8, "the ranks take a step per channel");
+    }
+    assert!(!index::index_ready(store, room_id));
+
+    // A reopen midway resumes where the job stood.
+    let TestAccount {
+        _dir: dir,
+        app,
+        identity,
+        unlocked,
+    } = owner;
+    drop(unlocked);
+    drop(app);
+    let app = Arc::new(HubApp::open(Some(dir.path())).expect("reopen the app"));
+    let unlocked = app
+        .unlock_local_device_password(&VaultPassword::new("r6-i-01-backfill-owner"), 2)
+        .expect("unlock again");
+    let owner = TestAccount {
+        _dir: dir,
+        app,
+        identity,
+        unlocked,
+    };
+    assert_eq!(
+        index::upgrade_phase_for_test(owner.app.store(), room_id),
+        Some(7)
+    );
+    while !step(&owner.app) {
+        steps += 1;
+        assert!(steps < 16, "the backfill finishes in a few steps");
+    }
+    assert!(index::index_ready(owner.app.store(), room_id));
+    assert_eq!(
+        index::upgrade_phase_for_test(owner.app.store(), room_id),
+        None
+    );
+
+    let store = owner.app.store();
+    assert_eq!(
+        derived::derived_rows(store).unwrap(),
+        derived_before,
+        "the chips, their ranks and every state's count are a fresh derivation's"
+    );
+    assert_eq!(
+        index::index_rows(store).unwrap(),
+        core_before,
+        "no core row moved"
+    );
+    assert_eq!(
+        index::edit_time_rows_for_test(store, room_id).unwrap(),
+        edit_times
+    );
+    assert_eq!(
+        index::edited_since(store, room_id, channel_id, 0, 10).unwrap(),
+        vec![edited.create_operation_id]
+    );
+    assert_eq!(
+        shown(&owner),
+        fresh,
+        "the upgraded device shows the fresh peer's chips"
+    );
+}
