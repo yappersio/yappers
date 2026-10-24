@@ -338,6 +338,9 @@ impl PushRegistration {
                         Err(PushAttemptError::Unsupported(reason)) => {
                             m.record.state = PushState::Unsupported(reason);
                         }
+                        // A token that already arrived registers now; nothing to ask again.
+                        Err(PushAttemptError::Retry)
+                            if m.record.state != PushState::Pending || !m.waiting_token => {}
                         // A late answer is not a missing capability: the token may still come.
                         Err(PushAttemptError::Retry) => {
                             m.native_retry = true;

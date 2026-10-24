@@ -393,6 +393,22 @@ fn a_late_native_answer_is_retried_and_a_late_token_still_registers() {
 }
 
 #[test]
+fn a_token_that_lands_before_a_late_native_answer_registers_without_a_backoff() {
+    let (_, push) = fixture(true, false);
+    let now = Instant::now();
+    let (generation, Action::Enable) = next(&push, now).unwrap() else {
+        panic!("enable first")
+    };
+    push.token_updated(tokens(1)).unwrap();
+    push.native_completed(generation, true, Err(PushAttemptError::Retry), now)
+        .unwrap();
+    assert!(matches!(
+        next(&push, now),
+        Some((_, Action::Register(Some(_), _)))
+    ));
+}
+
+#[test]
 fn late_native_answers_end_as_failed_but_a_late_token_recovers() {
     let (_, push) = fixture(true, false);
     let mut now = Instant::now();

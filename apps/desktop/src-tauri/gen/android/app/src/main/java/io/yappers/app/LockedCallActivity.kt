@@ -45,9 +45,14 @@ class LockedCallActivity : ComponentActivity() {
     fun endFor(callId: String) { current?.get()?.let { screen -> screen.runOnUiThread { if (screen.callId == callId && !screen.answered) screen.close() } } }
     /** The call `callId` is over: an answered screen goes too. */
     fun callEnded(callId: String) { current?.get()?.let { screen -> screen.runOnUiThread { if (screen.callId == callId) screen.close() } } }
-    /** Rust's answer to Accept here: the call's controls show only once it was accepted. */
+    /**
+     * Rust's answer to Accept here: the call's controls show only once it was accepted. An accept
+     * that lands after the screen stopped waiting still shows the call it is.
+     */
     fun answerResult(callId: String, ok: Boolean) { current?.get()?.let { screen -> screen.runOnUiThread {
-      if (screen.callId == callId && screen.answered && screen.answering) { if (ok) screen.showCall() else screen.answerFailed() }
+      if (screen.callId != callId || screen.isFinishing) return@runOnUiThread
+      if (ok && (screen.answering || !screen.answered)) { screen.answered = true; screen.showCall() }
+      else if (!ok && screen.answering) screen.answerFailed()
     } } }
     /** Rust's Lock setting "Ask to unlock for incoming calls" (mirrored here; default on). */
     fun setCallsRequireUnlock(context: Context, value: Boolean) {
@@ -65,6 +70,8 @@ class LockedCallActivity : ComponentActivity() {
   private var cold = false
   private val expiryHandler = android.os.Handler(android.os.Looper.getMainLooper())
   private val expire = Runnable { if (cold) { ColdPushNotifications.dismiss(this, token); close() } }
+  /** No answer from Rust to Accept: the ring screen comes back rather than wait forever. */
+  private val answerTimeout = Runnable { if (answering) answerFailed() }
   private var callId = ""
   private var token = ""
   private var shownOverLock = false
@@ -186,11 +193,13 @@ class LockedCallActivity : ComponentActivity() {
     answered = true
     answering = true
     ringButtons.forEach { it.isEnabled = false }
-    try { nativeAccept(callId) } catch (_: Throwable) { answering = false; answered = false; close(); return }
+    expiryHandler.postDelayed(answerTimeout, 10_000)
+    try { nativeAccept(callId) } catch (_: Throwable) { expiryHandler.removeCallbacks(answerTimeout); answering = false; answered = false; close(); return }
   }
 
   /** The accept failed: the ring screen stays, says so, and can be answered again or declined. */
   private fun answerFailed() {
+    expiryHandler.removeCallbacks(answerTimeout)
     answering = false
     answered = false
     if (!AndroidNotificationEngine.ringStillValid(this, token, callId)) { close(); return }
@@ -200,6 +209,7 @@ class LockedCallActivity : ComponentActivity() {
 
   /** The call was accepted here: only its controls show. */
   private fun showCall() {
+    expiryHandler.removeCallbacks(answerTimeout)
     answering = false
     val strings = localized()
     val root = LinearLayout(this).apply {
@@ -236,6 +246,7 @@ class LockedCallActivity : ComponentActivity() {
 
   private fun close() {
     expiryHandler.removeCallbacks(expire)
+    expiryHandler.removeCallbacks(answerTimeout)
     answered = false
     if (shownOverLock) {
       if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(false); setTurnScreenOn(false) }
@@ -262,7 +273,7 @@ class LockedCallActivity : ComponentActivity() {
     if (!isFinishing && !unlocking && !answered) close()
   }
 
-  override fun onDestroy() { expiryHandler.removeCallbacks(expire); super.onDestroy() }
+  override fun onDestroy() { expiryHandler.removeCallbacks(expire); expiryHandler.removeCallbacks(answerTimeout); super.onDestroy() }
 
   private fun localized(): Context {
     val locale = getSharedPreferences("voice_ui", MODE_PRIVATE).getString("locale", null)

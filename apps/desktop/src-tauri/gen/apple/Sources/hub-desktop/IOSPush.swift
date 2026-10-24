@@ -108,8 +108,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
         self.enabled = true
         UIApplication.shared.registerForRemoteNotifications()
         // Start PushKit after APNs has verified that the signed app has its entitlement.
-        // The token deadline starts after the permission decision. A slow token is a retryable
-        // timeout (3), not a missing capability: registration stays on, so a late token publishes.
+        // This deadline starts after the permission decision. A slow token is a retryable timeout
+        // (3), not a missing capability: registration stays on, so a late token publishes. Rust's
+        // own 35 s wait covers the whole request, prompt included, and also ends as a retry.
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
           guard self?.enabling == id else { return }
           self?.finishEnable(3)

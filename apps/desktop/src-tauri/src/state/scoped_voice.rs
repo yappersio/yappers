@@ -2158,6 +2158,104 @@ mod tests {
         ));
     }
 
+    /// Security review G4-01: a native Answer (the Android lock-screen call screen, CallKit) does
+    /// what the app's own Answer does. With the device in a voice channel and sharing its screen,
+    /// a friend's ring is accepted after the share stops and the channel is left.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_native_answer_leaves_the_voice_channel_and_its_share_then_accepts() {
+        use crate::state::AccountSnapshot;
+        use hub_net::EndpointMode;
+
+        tokio::time::timeout(Duration::from_secs(120), async {
+            let open = |directory: &tempfile::TempDir| {
+                let path = directory.path().to_owned();
+                async move {
+                    let state = DesktopState::open_embedded_with_options(
+                        Some(&path),
+                        false,
+                        EndpointMode::LocalOnly,
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                    state.voice.set_backend(Arc::new(FakeVoiceAudio::default()));
+                    state
+                }
+            };
+            let (directory_a, directory_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let caller = open(&directory_a).await;
+            let callee = open(&directory_b).await;
+            caller
+                .create_seeded_account_fixture(
+                    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+                        .to_owned(),
+                )
+                .await
+                .unwrap();
+            callee
+                .create_seeded_account_fixture(
+                    "legal winner thank year wave sausage worth useful legal winner thank yellow"
+                        .to_owned(),
+                )
+                .await
+                .unwrap();
+            caller.start_network().await.unwrap();
+            callee.start_network().await.unwrap();
+            let published = callee.prepare_friend_invite().await.unwrap();
+            let AccountSnapshot::Ready(ready) = published.account else {
+                panic!("the callee should be ready");
+            };
+            let requested = caller
+                .request_friend(ready.friend_invite.unwrap(), "Caller".to_owned())
+                .await
+                .unwrap();
+            callee.accept_contact(requested.request_id).await.unwrap();
+
+            let (space_id, lounge, _, _) = voice_space(&callee).await;
+            callee.scoped_voice_join(space_id, lounge).await.unwrap();
+            let _share = go_live(&callee).await;
+            assert!(share_is_live(&callee));
+
+            let mut rings = callee.subscribe_dm_call();
+            // The caller's call owner exists once its network is attached; the friend's devices
+            // are dialable once their links are known.
+            loop {
+                let owner = json(caller.dm_call_state().await.unwrap())["owner"].clone();
+                if let Ok(owner) = serde_json::from_value::<crate::state::DmCallOwnerDto>(owner)
+                    && caller
+                        .dm_call_start(ready.account_id.clone(), owner)
+                        .await
+                        .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let view = loop {
+                let view = *rings.borrow_and_update();
+                if let Some(view) = view.filter(|view| view.phase == hub_app::DmCallPhase::Ringing) {
+                    break view;
+                }
+                rings.changed().await.unwrap();
+            };
+            assert!(callee.app.scoped_rooms().local_voice_channel().is_some());
+
+            let call_id = super::super::encode_id(view.call_id.as_bytes());
+            callee.dm_call_accept_ringing(&call_id).await.unwrap();
+            assert!(!share_is_live(&callee), "the share stopped first");
+            assert!(
+                callee.app.scoped_rooms().local_voice_channel().is_none(),
+                "the voice channel was left"
+            );
+            let call = json(callee.dm_call_state().await.unwrap())["call"].clone();
+            assert_eq!(call["callId"], call_id.as_str());
+            assert_ne!(call["phase"], "ringing", "the call was accepted");
+        })
+        .await
+        .expect("the native answer never got there");
+    }
+
     #[test]
     fn a_refused_attachment_names_its_reason() {
         assert_eq!(
