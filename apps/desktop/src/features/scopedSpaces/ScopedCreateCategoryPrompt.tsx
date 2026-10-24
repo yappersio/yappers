@@ -1,7 +1,7 @@
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubPromptDialog } from "../../shared/ui/overlay/HubPromptDialog";
 
-import { CATEGORY_NAME_MAX } from "./ScopedCategoryManagerDialog";
+import { CATEGORY_NAME_MAX_BYTES } from "./ScopedCategoryManagerDialog";
 import { createScopedCategoryAction } from "./scopedCategoryActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -31,7 +31,7 @@ export function ScopedCreateCategoryPrompt({
       title={manage.createCategoryTitle}
       fieldLabel={text.newCategoryNameLabel}
       value=""
-      maxLength={CATEGORY_NAME_MAX}
+      maxBytes={CATEGORY_NAME_MAX_BYTES}
       submitLabel={text.create}
       validate={(value) => (value.trim().length === 0 ? text.categoryNameRequired : null)}
       onSubmit={async (value) => {

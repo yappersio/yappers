@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { clampUtf8Bytes, utf8ByteLength } from "../../format/textLimits";
 import { HubField } from "../primitive/HubField";
 import { HubTextField } from "../primitive/HubTextField";
 import { HubFormDialog, type FormSubmitResult, type HubFormDialogProps } from "./HubFormDialog";
@@ -15,6 +16,8 @@ export interface HubPromptDialogProps extends Omit<HubFormDialogProps, "onSubmit
   value: string;
   placeholder?: string;
   maxLength?: number;
+  /** A limit in UTF-8 bytes, the wire's: typing stops at it and a counter shows the bytes used. */
+  maxBytes?: number;
   /** A message when the value cannot be submitted, else null. */
   validate?(value: string): string | null;
   onSubmit(value: string): FormSubmitResult | Promise<FormSubmitResult>;
@@ -25,6 +28,7 @@ export function HubPromptDialog({
   value: initialValue,
   placeholder,
   maxLength,
+  maxBytes,
   validate,
   onSubmit,
   open,
@@ -55,13 +59,22 @@ export function HubPromptDialog({
         return onSubmit(value);
       }}
     >
-      <HubField label={fieldLabel} labelHidden error={error} messageLines={error ? 1 : 0} className="hub-prompt-field">
+      <HubField
+        label={fieldLabel}
+        labelHidden
+        error={error}
+        messageLines={error ? 1 : 0}
+        counter={maxBytes === undefined ? undefined : `${utf8ByteLength(value)}/${maxBytes}`}
+        className="hub-prompt-field"
+      >
         <HubTextField
           ref={inputRef}
           value={value}
           placeholder={placeholder ?? fieldLabel}
-          maxLength={maxLength}
-          onChange={(event) => setValue(event.target.value)}
+          maxLength={maxLength ?? maxBytes}
+          onChange={(event) =>
+            setValue(maxBytes === undefined ? event.target.value : clampUtf8Bytes(event.target.value, maxBytes))
+          }
         />
       </HubField>
     </HubFormDialog>

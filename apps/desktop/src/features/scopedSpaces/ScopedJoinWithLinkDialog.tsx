@@ -16,6 +16,7 @@ import { commandErrorCode } from "../../bridge/scopedValidation";
 import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
+import { clampUtf8Bytes, utf8ByteLength } from "../../shared/format/textLimits";
 import { NetworkLoader } from "../../shared/network/NetworkLoader";
 import type { NetworkPhase } from "../../shared/network/networkPhase";
 import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
@@ -38,7 +39,8 @@ import { ScopedJoinPreviewView } from "./ScopedJoinPreviewView";
 import { toast } from "../../shared/ui/overlay/toast";
 import { refreshScopedJoins } from "./useScopedJoinsOwner";
 
-const DISPLAY_NAME_MAX = 200;
+/** `hub_core::limits::ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES`, in UTF-8 bytes. */
+const DISPLAY_NAME_MAX_BYTES = 64;
 /** `hub_core::limits::ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`. */
 export const JOIN_NOTE_MAX_CHARS = 280;
 /** `hub_core::limits::ROOM_SCOPED_JOIN_LINK_NOTE_BYTES`. */
@@ -203,12 +205,13 @@ export function ScopedJoinWithLinkDialog({
     prefill={prefill} session={session} onClose={onClose} />;
 }
 
-/** The reader's own profile name, or empty while there is none. */
+/** The reader's own profile name cut to what a join request carries, or empty while there is none. */
 function ownProfileName(): string {
   const load = canonicalStore.getState().loadState;
-  return load.kind === "ready" && load.snapshot.account.state === "ready"
+  const name = load.kind === "ready" && load.snapshot.account.state === "ready"
     ? (load.snapshot.account.profile?.displayName ?? "")
     : "";
+  return clampUtf8Bytes(name, DISPLAY_NAME_MAX_BYTES);
 }
 
 function ScopedJoinOpening({ accountId, prefill, session, onClose }: {
@@ -452,11 +455,12 @@ export function ScopedJoinDialogView({
               label={text.joinDisplayNameLabel}
               description={text.joinDisplayNameHint}
               optionalLabel={text.optional}
+              counter={`${utf8ByteLength(state.displayName)}/${DISPLAY_NAME_MAX_BYTES}`}
             >
               <HubTextField
                 value={state.displayName}
-                maxLength={DISPLAY_NAME_MAX}
-                onChange={(event) => onNameChange(event.target.value)}
+                maxLength={DISPLAY_NAME_MAX_BYTES}
+                onChange={(event) => onNameChange(clampUtf8Bytes(event.target.value, DISPLAY_NAME_MAX_BYTES))}
               />
             </HubField>
           )}

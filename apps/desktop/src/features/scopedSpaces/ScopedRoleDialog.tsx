@@ -1,9 +1,14 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 
-import type { ScopedPermission, ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import {
+  SCOPED_ROLE_NAME_MAX_BYTES,
+  type ScopedPermission,
+  type ScopedRoleSummary,
+} from "../../bridge/scopedRolesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
+import { clampUtf8Bytes, utf8ByteLength } from "../../shared/format/textLimits";
 import { HubFormDialog } from "../../shared/ui/overlay/HubFormDialog";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubCheckbox, HubCheckboxGroup } from "../../shared/ui/primitive/HubCheckbox";
@@ -32,8 +37,6 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 /** What the role dialog is open on: a new role, or an existing one to edit. */
 export type ScopedRoleDialogTarget = { kind: "create" } | { kind: "edit"; role: ScopedRoleSummary };
-
-const ROLE_NAME_MAX = 200;
 
 function openedRole(target: ScopedRoleDialogTarget | null): ScopedRoleSummary | null {
   return target?.kind === "edit" ? target.role : null;
@@ -279,12 +282,17 @@ export function ScopedRoleFields({
     <div data-scope="space-role-form" data-part="fields"
       className="hub-has-scope hub-scope-space-role-form hub-has-part hub-part-fields"
     >
-      <HubField label={text.roleNameLabel} error={nameError} required>
+      <HubField
+        label={text.roleNameLabel}
+        error={nameError}
+        required
+        counter={`${utf8ByteLength(name)}/${SCOPED_ROLE_NAME_MAX_BYTES}`}
+      >
         <HubTextField
           ref={nameRef}
           value={name}
-          maxLength={ROLE_NAME_MAX}
-          onChange={(event) => onNameChange(event.target.value)}
+          maxLength={SCOPED_ROLE_NAME_MAX_BYTES}
+          onChange={(event) => onNameChange(clampUtf8Bytes(event.target.value, SCOPED_ROLE_NAME_MAX_BYTES))}
         />
       </HubField>
       <HubField
