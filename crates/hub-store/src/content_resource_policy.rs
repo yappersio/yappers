@@ -1,7 +1,8 @@
 //! Durable local contribution settings: what this device keeps and serves of
 //! other people's encrypted files (test round 1, T38). A value of 0 means
-//! never: no copies kept, no upload, no concurrent transfer; a retention of 0
-//! releases no copy by age alone.
+//! never: no copies kept, no upload, no concurrent transfer. Copies are a
+//! cache bounded by size and count alone (owner, 2026-10-24): none is
+//! released by age.
 
 use redb::{ReadableDatabase, ReadableTable};
 
@@ -15,12 +16,18 @@ const RECORD_BYTES: usize = BODY_BYTES + CHECKSUM_BYTES;
 const CHECKSUM_CONTEXT: &str = "hub.content-resource-policy-store.v1";
 const DEFAULT_MAX_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_UPLOAD_BYTES_PER_SECOND: u64 = 1024 * 1024;
-const DEFAULT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
-/// The most disk the settings may give copies of other people's files, and
-/// the highest upload rate they may set.
-pub const MAX_CONTENT_RESOURCE_DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-/// The most copies of other people's files the settings may keep.
+/// The most disk the settings may give copies of other people's files: no
+/// limit in practice, which the Settings page offers as "Unlimited". The
+/// store's free-space budget still keeps the disk from filling. The largest
+/// integer a JavaScript number holds exactly, so the page names it as is.
+pub const MAX_CONTENT_RESOURCE_DISK_BYTES: u64 = (1 << 53) - 1;
+/// The highest upload rate the settings may set.
+pub const MAX_CONTENT_RESOURCE_UPLOAD_BYTES_PER_SECOND: u64 = 16 * 1024 * 1024 * 1024;
+/// The most copies of other people's files the settings may keep. With no
+/// byte limit this alone bounds the copies' physical blob rows, their owner
+/// and locator index rows and the files on disk, which every custody pass
+/// and every Settings read scans in full.
 pub const MAX_CONTENT_RESOURCE_COPY_COUNT: u32 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +66,6 @@ pub struct ContentResourcePolicy {
     pub max_upload_bytes_per_second: u64,
     pub network_condition: ContentResourceConditionPolicy,
     pub battery_condition: ContentResourceConditionPolicy,
-    pub retention_ms: u64,
 }
 
 impl ContentResourcePolicy {
@@ -79,7 +85,7 @@ impl ContentResourcePolicy {
                 field: "max_serve_concurrency",
             });
         }
-        if self.max_upload_bytes_per_second > MAX_CONTENT_RESOURCE_DISK_BYTES {
+        if self.max_upload_bytes_per_second > MAX_CONTENT_RESOURCE_UPLOAD_BYTES_PER_SECOND {
             return Err(ContentResourcePolicyStoreError::InvalidPolicy {
                 field: "max_upload_bytes_per_second",
             });
@@ -91,7 +97,7 @@ impl ContentResourcePolicy {
 /// The contribution settings a device starts with (owner, 2026-09-29: "on,
 /// with sensible limits"): resharing on, 2 GiB and 10,000 files for
 /// copies of others' files, two concurrent uploads at 1 MiB/s, paused on a
-/// metered network or on battery, and copies unused for 30 days released.
+/// metered network or on battery.
 impl Default for ContentResourcePolicy {
     fn default() -> Self {
         Self {
@@ -103,7 +109,6 @@ impl Default for ContentResourcePolicy {
             max_upload_bytes_per_second: DEFAULT_MAX_UPLOAD_BYTES_PER_SECOND,
             network_condition: ContentResourceConditionPolicy::AllowUnknown,
             battery_condition: ContentResourceConditionPolicy::AllowUnknown,
-            retention_ms: DEFAULT_RETENTION_MS,
         }
     }
 }
@@ -201,7 +206,7 @@ fn encode(record: ContentResourcePolicyRecord) -> [u8; RECORD_BYTES] {
     encoded[26..34].copy_from_slice(&record.policy.max_upload_bytes_per_second.to_be_bytes());
     encoded[34] = record.policy.network_condition.code();
     encoded[35] = record.policy.battery_condition.code();
-    encoded[36..44].copy_from_slice(&record.policy.retention_ms.to_be_bytes());
+    // Bytes 36..44 held the retired age limit; written 0, never read.
     let checksum = blake3::derive_key(CHECKSUM_CONTEXT, &encoded[..BODY_BYTES]);
     encoded[BODY_BYTES..].copy_from_slice(&checksum);
     encoded
@@ -235,7 +240,6 @@ fn decode(bytes: &[u8]) -> Result<ContentResourcePolicyRecord, ContentResourcePo
         ),
         network_condition: ContentResourceConditionPolicy::from_code(bytes[34])?,
         battery_condition: ContentResourceConditionPolicy::from_code(bytes[35])?,
-        retention_ms: u64::from_be_bytes(bytes[36..44].try_into().expect("retention")),
     };
     policy
         .validate()

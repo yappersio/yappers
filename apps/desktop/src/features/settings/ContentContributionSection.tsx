@@ -27,6 +27,8 @@ import { matchesSessionIdentity, nativeSessionKey } from "../../bridge/sessionBi
 import { previewContentResourceSettings } from "../../bridge/contentResourceBridge";
 import { saveContentPolicyDraft } from "./contentPolicySave";
 import {
+  UNLIMITED_CACHE_BYTES,
+  cacheSizeChoices,
   contentDraftDirty,
   toDraft,
   toInput,
@@ -212,18 +214,27 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           </SettingsGroup>
 
           <SettingsGroup title={text.resources}>
-            <SettingsRow wide label={text.diskLimit} description={text.diskLimitDetail}>
-              <HubNumberField
-                label={text.diskLimit}
-                unit={messages.common.units.gibibyteLong}
-                value={draft.maxDiskGiB}
-                min={0}
-                max={16}
-                step={0.25}
+            <SettingsRow
+              wide
+              label={text.cacheSize}
+              description={text.cacheSizeDetail(
+                formatBytes(settings.ciphertextBytes, localeTag, messages.common.units),
+              )}
+            >
+              <HubSelect
+                label={text.cacheSize}
+                labelVisibility="hidden"
+                value={String(draft.maxDiskBytes)}
+                onValueChange={(next) => setDraft({ ...draft, maxDiskBytes: Number(next) })}
+                options={cacheSizeChoices(draft.maxDiskBytes).map((bytes) => ({
+                  value: String(bytes),
+                  label: bytes === 0 ? text.cacheSizeNone
+                    : bytes === UNLIMITED_CACHE_BYTES ? text.cacheSizeUnlimited
+                      : formatBytes(bytes, localeTag, messages.common.units),
+                }))}
+                placeholder={text.cacheSize}
                 disabled={saving}
-                decrementLabel={messages.ui.numberField.decrement}
-                incrementLabel={messages.ui.numberField.increment}
-                onCommit={(value) => setDraft({ ...draft, maxDiskGiB: value })}
+                width="match"
               />
             </SettingsRow>
             <SettingsRow wide label={text.contentLimit} description={text.contentLimitDetail}>
@@ -270,20 +281,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
                 onCommit={(value) => setDraft({ ...draft, maxUploadMiBPerSecond: value })}
               />
             </SettingsRow>
-            <SettingsRow wide label={text.retention} description={text.retentionDetail}>
-              <HubNumberField
-                label={text.retention}
-                unit={messages.common.units.day}
-                value={draft.retentionDays}
-                min={0}
-                max={3_650}
-                step={1}
-                disabled={saving}
-                decrementLabel={messages.ui.numberField.decrement}
-                incrementLabel={messages.ui.numberField.increment}
-                onCommit={(value) => setDraft({ ...draft, retentionDays: value })}
-              />
-            </SettingsRow>
           </SettingsGroup>
 
           <SettingsGroup title={text.conditions}>
@@ -316,14 +313,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           </SettingsGroup>
 
           <SettingsGroup title={text.usageTitle}>
-            <SettingsRow label={text.diskUsage}>
-              <Usage
-                value={formatBytes(settings.ciphertextBytes, localeTag, messages.common.units)}
-                limit={formatBytes(settings.maxDiskBytes, localeTag, messages.common.units)}
-                current={settings.ciphertextBytes}
-                maximum={settings.maxDiskBytes}
-              />
-            </SettingsRow>
             <SettingsRow label={text.content}>
               <Usage
                 value={formatNumber(settings.contentCount, localeTag, 0)}

@@ -38,6 +38,8 @@ use hub_core::{
     ids::{AccountId, CiphertextBlobHash, RoomId},
     room_member_profile_card::{MemberPhoto, RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
 };
+use std::ops::Bound;
+
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
@@ -68,6 +70,17 @@ pub enum RoomScopedMemberProfilePut {
     Stored,
     /// The row held a card this one does not supersede: nothing changed.
     Unchanged,
+}
+
+/// What [`Store::put_room_scoped_member_profiles`] did with a batch.
+#[derive(Debug)]
+pub struct RoomScopedMemberProfilePuts {
+    /// One outcome per card, in order.
+    pub outcomes: Vec<Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError>>,
+    /// Owner decision 2026-10-24: of each stored card that replaced one
+    /// naming another photo, or a photo where the new one names none, its
+    /// member and the photo no longer named in this Space.
+    pub replaced_photos: Vec<(AccountId, MemberPhoto)>,
 }
 
 /// P-PRESENCE-SCALE section 3: what one stored card names of its member.
@@ -102,23 +115,23 @@ impl Store {
         card: &RoomMemberProfileCard,
     ) -> Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError> {
         self.put_room_scoped_member_profiles(&[card])?
+            .outcomes
             .pop()
             .expect("one outcome per card")
     }
 
     /// [`Self::put_room_scoped_member_profile`] for every card of a received batch, in one
     /// write transaction, so a greeting burst in a large Space costs one commit. Each card has
-    /// its own outcome: a malformed card is refused alone.
+    /// its own outcome: a malformed card is refused alone. Names the photos the
+    /// stored cards stopped naming.
     pub fn put_room_scoped_member_profiles(
         &self,
         cards: &[&RoomMemberProfileCard],
-    ) -> Result<
-        Vec<Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError>>,
-        RoomScopedMemberProfileError,
-    > {
+    ) -> Result<RoomScopedMemberProfilePuts, RoomScopedMemberProfileError> {
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::None)?;
         let mut outcomes = Vec::with_capacity(cards.len());
+        let mut replaced_photos = Vec::new();
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
             let mut names = write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
@@ -149,6 +162,11 @@ impl Store {
                         }
                         table.insert(key.as_slice(), value.as_slice())?;
                         names.insert(key.as_slice(), name.as_slice())?;
+                        if let Some(old) = held.flatten().and_then(|held| held.unsigned.ext.photo)
+                            && unsigned.ext.photo.is_none_or(|new| new.hash != old.hash)
+                        {
+                            replaced_photos.push((unsigned.account_id, old));
+                        }
                         RoomScopedMemberProfilePut::Stored
                     }
                 };
@@ -161,7 +179,47 @@ impl Store {
         {
             write.commit()?;
         }
-        Ok(outcomes)
+        Ok(RoomScopedMemberProfilePuts {
+            outcomes,
+            replaced_photos,
+        })
+    }
+
+    /// Owner decision 2026-10-24: whether a stored card of `account_id` in
+    /// any Space names the photo `hash`: one point read per Space with cards,
+    /// no card decoded.
+    pub fn room_scoped_member_photo_named(
+        &self,
+        account_id: AccountId,
+        hash: CiphertextBlobHash,
+    ) -> Result<bool, RoomScopedMemberProfileError> {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
+        let mut after: Option<[u8; KEY_BYTES]> = None;
+        loop {
+            let first = match &after {
+                Some(after) => table
+                    .range::<&[u8]>((Bound::Excluded(after.as_slice()), Bound::Unbounded))?
+                    .next(),
+                None => table.iter()?.next(),
+            };
+            let Some(row) = first else {
+                return Ok(false);
+            };
+            let (key, _) = row?;
+            let room: [u8; RoomId::BYTE_LEN] = key.value()[..RoomId::BYTE_LEN]
+                .try_into()
+                .map_err(|_| RoomScopedMemberProfileError::Corrupt)?;
+            let room_id = RoomId::from_bytes(room);
+            let own = encode_key(room_id, account_id);
+            if let Some(value) = table.get(own.as_slice())?
+                && decode_name(own.as_slice(), value.value())
+                    .is_ok_and(|name| name.photo.is_some_and(|photo| photo.hash == hash))
+            {
+                return Ok(true);
+            }
+            after = Some(room_range(room_id).1);
+        }
     }
 
     /// What every stored card of `room_id` names, in ascending account
@@ -671,6 +729,69 @@ mod tests {
         drop(store);
         // The audit at the next open finds every names row matching its card.
         Store::open(Some(temp.path())).unwrap();
+    }
+
+    /// Owner decision 2026-10-24: a stored card names the photo it replaced,
+    /// and the photo is still named while any Space's card of the member names it.
+    #[test]
+    fn a_replacing_card_names_the_photo_it_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let photo = |byte: u8| MemberPhoto {
+            hash: CiphertextBlobHash::from_bytes([byte; 32]),
+            bytes: 100,
+        };
+        let pictured = |room: u8, revision: u64, picture: Option<MemberPhoto>| {
+            let mut card = card(room, 4, revision, "Grace");
+            card.unsigned.ext.photo = picture;
+            card
+        };
+        let account = AccountId::from_bytes([4; 32]);
+        let put =
+            |card: &RoomMemberProfileCard| store.put_room_scoped_member_profiles(&[card]).unwrap();
+        assert!(
+            put(&pictured(1, 1, Some(photo(1))))
+                .replaced_photos
+                .is_empty()
+        );
+        assert!(
+            put(&pictured(2, 1, Some(photo(1))))
+                .replaced_photos
+                .is_empty()
+        );
+        let named = |byte: u8| {
+            store
+                .room_scoped_member_photo_named(account, photo(byte).hash)
+                .unwrap()
+        };
+        assert!(named(1) && !named(2));
+
+        // The same photo again replaces nothing; a stale card is not stored.
+        assert!(
+            put(&pictured(1, 2, Some(photo(1))))
+                .replaced_photos
+                .is_empty()
+        );
+        let stale = put(&pictured(1, 1, Some(photo(2))));
+        assert_eq!(
+            stale.outcomes[0].as_ref().unwrap(),
+            &RoomScopedMemberProfilePut::Unchanged
+        );
+        assert!(stale.replaced_photos.is_empty());
+
+        let replaced = put(&pictured(1, 3, Some(photo(2))));
+        assert_eq!(replaced.replaced_photos, vec![(account, photo(1))]);
+        assert!(named(1), "Space 2's card still names the old photo");
+        assert!(named(2));
+        let removed = put(&pictured(2, 2, None));
+        assert_eq!(removed.replaced_photos, vec![(account, photo(1))]);
+        assert!(!named(1), "no card names the old photo any more");
+        assert!(
+            !store
+                .room_scoped_member_photo_named(AccountId::from_bytes([5; 32]), photo(2).hash)
+                .unwrap(),
+            "another member's cards are not this member's"
+        );
     }
 
     #[test]

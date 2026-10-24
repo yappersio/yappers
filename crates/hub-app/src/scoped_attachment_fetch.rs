@@ -1507,6 +1507,7 @@ async fn install_custody(
         }
         return Err(error.into());
     }
+    crate::content_resource_policy::note_copy_arrived(app, ciphertext_bytes);
     Ok(())
 }
 

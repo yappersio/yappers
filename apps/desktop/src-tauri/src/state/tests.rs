@@ -998,8 +998,7 @@ async fn content_resource_settings_update_unknown_overrides_and_persist() {
         "maxServeConcurrency": 2,
         "maxUploadBytesPerSecond": 1_048_576_u64,
         "networkCondition": "allow_unknown",
-        "batteryCondition": "allow_unknown",
-        "retentionMs": 86_400_000_u64
+        "batteryCondition": "allow_unknown"
     }))
     .unwrap();
     let updated = serde_json::to_value(
@@ -1029,8 +1028,7 @@ async fn content_resource_settings_update_unknown_overrides_and_persist() {
         "maxServeConcurrency": 0,
         "maxUploadBytesPerSecond": 1_048_576_u64,
         "networkCondition": "allow_unknown",
-        "batteryCondition": "allow_unknown",
-        "retentionMs": 86_400_000_u64
+        "batteryCondition": "allow_unknown"
     }))
     .unwrap();
     let never = serde_json::to_value(

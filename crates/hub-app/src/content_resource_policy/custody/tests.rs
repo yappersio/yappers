@@ -3,7 +3,7 @@
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentResourcePolicy,
-    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval,
 };
 
 use super::{enforce_content_custody, usage};
@@ -60,7 +60,7 @@ fn held(app: &HubApp, byte: u8) -> bool {
     app.store().physical_blobs().is_held(key(byte)).unwrap()
 }
 
-fn set_limits(app: &HubApp, max_disk_bytes: u64, max_content_count: u32, retention_ms: u64) {
+fn set_limits(app: &HubApp, max_disk_bytes: u64, max_content_count: u32) {
     let revision = app
         .store()
         .content_resource_policy()
@@ -73,7 +73,6 @@ fn set_limits(app: &HubApp, max_disk_bytes: u64, max_content_count: u32, retenti
         ContentResourcePolicy {
             max_disk_bytes,
             max_content_count,
-            retention_ms,
             ..ContentResourcePolicy::default()
         },
     )
@@ -97,11 +96,11 @@ fn usage_counts_space_copies_apart_from_own_uploads_and_dm_files() {
 }
 
 /// A received DM file is the user's own data: its sender may be gone, so it
-/// could never be fetched again. No limit or retention releases it.
+/// could never be fetched again. No limit releases it.
 #[tokio::test]
 async fn a_received_dm_file_is_never_released() {
     let (_directory, app) = open();
-    set_limits(&app, 0, 0, 1);
+    set_limits(&app, 0, 0);
     hold_dm_file(&app, 1, 100, ContentPinReason::ReceivedCopy, HOUR_MS);
     hold_dm_file(&app, 2, 100, ContentPinReason::Reseed, HOUR_MS);
 
@@ -115,7 +114,7 @@ async fn a_received_dm_file_is_never_released() {
 #[tokio::test]
 async fn the_least_recently_used_copies_go_first_and_own_uploads_never() {
     let (_directory, app) = open();
-    set_limits(&app, 150, 10, 0);
+    set_limits(&app, 150, 10);
     hold_scoped(&app, 1, 100, false, HOUR_MS);
     hold_dm_file(&app, 2, 100, ContentPinReason::ReceivedCopy, 2 * HOUR_MS);
     hold_scoped(&app, 3, 100, false, 3 * HOUR_MS);
@@ -137,7 +136,7 @@ async fn the_least_recently_used_copies_go_first_and_own_uploads_never() {
         "own uploads stay over the limit"
     );
 
-    set_limits(&app, 0, 10, 0);
+    set_limits(&app, 0, 10);
     let report = enforce_content_custody(&app, 10 * HOUR_MS).await.unwrap();
     assert_eq!((report.released_count, report.released_bytes), (1, 100));
     assert!(!held(&app, 3), "a limit of 0 keeps no copy");
@@ -154,7 +153,7 @@ async fn the_least_recently_used_copies_go_first_and_own_uploads_never() {
 #[tokio::test]
 async fn the_content_limit_counts_copies_only() {
     let (_directory, app) = open();
-    set_limits(&app, u64::from(u32::MAX), 1, 0);
+    set_limits(&app, u64::from(u32::MAX), 1);
     hold_scoped(&app, 1, 10, false, HOUR_MS);
     hold_scoped(&app, 2, 10, false, 2 * HOUR_MS);
     hold_scoped(&app, 3, 10, true, HOUR_MS);
@@ -164,35 +163,123 @@ async fn the_content_limit_counts_copies_only() {
     assert!(!held(&app, 1) && held(&app, 2) && held(&app, 3));
 }
 
+/// Owner, 2026-10-24: copies are a cache bounded by size alone. A copy
+/// unused for years stays while the copies fit the limits.
 #[tokio::test]
-async fn retention_releases_copies_unused_for_longer_and_zero_never_by_age() {
+async fn copies_have_no_age_limit() {
     let (_directory, app) = open();
-    set_limits(&app, u64::from(u32::MAX), 10, 0);
+    set_limits(&app, 20, 2);
     hold_scoped(&app, 1, 10, false, HOUR_MS);
-    hold_scoped(&app, 2, 10, false, 5 * HOUR_MS);
-    hold_scoped(&app, 3, 10, true, HOUR_MS);
+    hold_scoped(&app, 2, 10, false, 2 * HOUR_MS);
+    let years = 5 * 365 * 24 * HOUR_MS;
 
-    let report = enforce_content_custody(&app, 100 * HOUR_MS).await.unwrap();
-    assert_eq!(
-        report.released_count, 0,
-        "a retention of 0 releases nothing by age"
-    );
+    let report = enforce_content_custody(&app, years).await.unwrap();
+    assert_eq!(report, super::ContentCustodyReport::default());
+    assert!(held(&app, 1) && held(&app, 2));
 
-    set_limits(&app, u64::from(u32::MAX), 10, 90 * HOUR_MS);
-    let report = enforce_content_custody(&app, 94 * HOUR_MS).await.unwrap();
-    assert_eq!(report.released_count, 1);
+    // Past the limit, the least recently used goes, and only it.
+    hold_scoped(&app, 3, 10, false, 3 * HOUR_MS);
+    let report = enforce_content_custody(&app, years).await.unwrap();
+    assert_eq!((report.released_count, report.released_bytes), (1, 10));
+    assert!(!held(&app, 1) && held(&app, 2) && held(&app, 3));
+}
+
+/// Owner, 2026-10-24: the uploader keeps their own files and a mirror keeps
+/// everything, past every limit and any age.
+#[tokio::test]
+async fn own_uploads_and_mirrored_files_outlast_every_cache_limit() {
+    let (_directory, app) = open();
+    set_limits(&app, 0, 0);
+    hold_scoped(&app, 1, 1_000, true, HOUR_MS);
+    app.store()
+        .physical_blobs()
+        .add_owner(
+            key(2),
+            1_000,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentMirror(ContentId::from_bytes([2; 32])),
+            },
+            HOUR_MS,
+        )
+        .unwrap();
+    hold_scoped(&app, 3, 10, false, HOUR_MS);
+
+    let report = enforce_content_custody(&app, 10 * 365 * 24 * HOUR_MS)
+        .await
+        .unwrap();
+    assert_eq!((report.released_count, report.released_bytes), (1, 10));
+    assert!(held(&app, 1), "the uploader keeps their own file");
+    assert!(held(&app, 2), "a mirrored Space keeps everything");
+    assert!(!held(&app, 3));
+    let usage = usage(&app, 0).unwrap();
+    assert_eq!((usage.content_count, usage.own_content_count), (0, 2));
+}
+
+/// R4-A-01: releases commit in batches, and every planned copy goes.
+#[tokio::test]
+async fn releases_more_copies_than_one_batch_holds() {
+    let (_directory, app) = open();
+    let copies = super::RELEASE_BATCH + 44;
+    for index in 0..copies {
+        let mut bytes = [0_u8; 32];
+        bytes[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+        app.store()
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes(bytes),
+                10,
+                PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(ContentId::from_bytes(bytes)),
+                },
+                HOUR_MS + index as u64,
+            )
+            .unwrap();
+    }
+    set_limits(&app, 10 * 4, 10_000);
+
+    let report = enforce_content_custody(&app, 10 * HOUR_MS).await.unwrap();
+    assert_eq!(report.released_count as usize, copies - 4);
+    assert_eq!(report.deferred_count, 0);
+    assert_eq!(usage(&app, 0).unwrap().content_count, 4);
+}
+
+/// R4-A-01: a batch of owner removals commits whole or not at all; an
+/// owner already gone, or a blob no longer recorded, is nothing to remove.
+#[test]
+fn a_batch_of_owner_removals_commits_whole_or_not_at_all() {
+    let (_directory, app) = open();
+    hold_scoped(&app, 1, 10, false, HOUR_MS);
+    hold_scoped(&app, 2, 10, false, HOUR_MS);
+    let removal = |byte: u8, exact_bytes: u64| PhysicalBlobOwnerRemoval {
+        key: key(byte),
+        exact_bytes,
+        owners: vec![PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(ContentId::from_bytes([byte; 32])),
+        }],
+        now_ms: HOUR_MS,
+    };
+    let physical_blobs = app.store().physical_blobs();
+
     assert!(
-        !held(&app, 1),
-        "unused for 93 hours, past a 90-hour retention"
+        physical_blobs
+            .remove_owners(&[removal(1, 10), removal(2, 11)])
+            .is_err()
     );
-    assert!(held(&app, 2), "unused for 89 hours");
-    assert!(held(&app, 3), "own uploads have no retention");
+    assert!(
+        held(&app, 1) && held(&app, 2),
+        "a refused batch commits nothing"
+    );
+    physical_blobs
+        .remove_owners(&[removal(1, 10), removal(2, 10), removal(9, 10)])
+        .unwrap();
+    assert!(!held(&app, 1) && !held(&app, 2));
+    physical_blobs.remove_owners(&[removal(1, 10)]).unwrap();
 }
 
 #[tokio::test]
 async fn hard_quota_evicts_recent_copies_in_last_use_order() {
     let (_directory, app) = open();
-    set_limits(&app, 10, 10, 0);
+    set_limits(&app, 10, 10);
     hold_scoped(&app, 1, 10, false, HOUR_MS);
     hold_scoped(&app, 2, 10, false, 2 * HOUR_MS);
     assert!(
@@ -210,7 +297,7 @@ async fn hard_quota_evicts_recent_copies_in_last_use_order() {
         !held(&app, 2),
         "the copy not opened since its download goes first"
     );
-    assert!(held(&app, 1), "the opened copy is still within its hour");
+    assert!(held(&app, 1), "the copy opened since goes last");
 }
 
 #[tokio::test]
@@ -222,7 +309,7 @@ async fn zero_custody_limits_release_recent_copies_but_preserve_owned_uploads_an
 
     for (disk, count) in [(0, 10), (1_000, 0)] {
         let (_directory, app) = open();
-        set_limits(&app, disk, count, 0);
+        set_limits(&app, disk, count);
         hold_scoped(&app, 1, 10, false, HOUR_MS);
         hold_dm_file(&app, 2, 20, ContentPinReason::ReceivedCopy, HOUR_MS);
         hold_scoped(&app, 3, 30, true, HOUR_MS);
@@ -277,7 +364,7 @@ async fn zero_custody_limits_do_not_invalidate_live_physical_or_content_leases()
     };
 
     let (_directory, app) = open();
-    set_limits(&app, 0, 0, 0);
+    set_limits(&app, 0, 0);
     hold_scoped(&app, 1, 10, false, HOUR_MS);
     hold_dm_file(&app, 2, 20, ContentPinReason::ReceivedCopy, HOUR_MS);
     let scoped_token = PhysicalBlobLeaseToken::from_bytes([1; 16]);
@@ -367,10 +454,9 @@ async fn preview_and_enforcement_apply_hard_quota_before_recent_use() {
     let draft = ContentResourcePolicy {
         max_disk_bytes: 0,
         max_content_count: 0,
-        retention_ms: 0,
         ..current.policy
     };
-    let preview = super::preview_content_custody(&app, current.revision, draft, HOUR_MS + 2)
+    let preview = super::preview_content_custody(&app, current.revision, draft)
         .await
         .unwrap();
     assert_eq!((preview.release_count, preview.release_bytes), (2, 30));
@@ -423,10 +509,9 @@ async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enfo
     let draft = ContentResourcePolicy {
         max_disk_bytes: 0,
         max_content_count: 0,
-        retention_ms: 0,
         ..policy.policy
     };
-    let preview = super::preview_content_custody(&app, policy.revision, draft, 10 * HOUR_MS)
+    let preview = super::preview_content_custody(&app, policy.revision, draft)
         .await
         .unwrap();
     assert_eq!(
@@ -452,31 +537,23 @@ async fn dry_run_counts_physical_copies_once_preserves_all_rows_and_matches_enfo
 }
 
 #[tokio::test]
-async fn dry_run_validates_policy_revision_and_one_hour_boundary_without_writing() {
+async fn dry_run_validates_policy_revision_without_writing() {
     let (_directory, app) = open();
     hold_scoped(&app, 1, 100, false, HOUR_MS);
     let draft = ContentResourcePolicy {
-        max_disk_bytes: 100,
+        max_disk_bytes: 99,
         max_content_count: 1,
-        retention_ms: 60_000,
         ..ContentResourcePolicy::default()
     };
     assert_eq!(
-        super::preview_content_custody(&app, 0, draft, 2 * HOUR_MS - 1)
-            .await
-            .unwrap()
-            .release_count,
-        0
-    );
-    assert_eq!(
-        super::preview_content_custody(&app, 0, draft, 2 * HOUR_MS)
+        super::preview_content_custody(&app, 0, draft)
             .await
             .unwrap()
             .release_count,
         1
     );
     assert!(
-        super::preview_content_custody(&app, 1, draft, 2 * HOUR_MS)
+        super::preview_content_custody(&app, 1, draft)
             .await
             .is_err()
     );
@@ -485,7 +562,7 @@ async fn dry_run_validates_policy_revision_and_one_hour_boundary_without_writing
         ..draft
     };
     assert!(
-        super::preview_content_custody(&app, 0, invalid, 2 * HOUR_MS)
+        super::preview_content_custody(&app, 0, invalid)
             .await
             .is_err()
     );
@@ -509,20 +586,15 @@ fn shared_custody_decision_keeps_failed_release_in_usage_and_tries_later_candida
     let draft = ContentResourcePolicy {
         max_disk_bytes: 100,
         max_content_count: 1,
-        retention_ms: 0,
         ..ContentResourcePolicy::default()
     };
     let mut seen = Vec::new();
-    let (report, bytes, count) = super::walk_copies(
-        super::copy_entries(&app).unwrap(),
-        draft,
-        10 * HOUR_MS,
-        |blob, _| {
+    let (report, bytes, count) =
+        super::walk_copies(&super::copy_entries(&app).unwrap(), draft, |blob, _| {
             seen.push(blob.key);
             blob.key != key(1)
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert_eq!(seen, vec![key(1), key(2), key(3)]);
     assert_eq!(
         (report.released_count, report.deferred_count, bytes, count),
@@ -544,7 +616,7 @@ async fn dry_run_checks_policy_again_after_waiting_for_physical_custody() {
         max_disk_bytes: 0,
         ..ContentResourcePolicy::default()
     };
-    let mut waiting = std::pin::pin!(super::preview_content_custody(&app, 0, draft, 10 * HOUR_MS));
+    let mut waiting = std::pin::pin!(super::preview_content_custody(&app, 0, draft));
     assert!(std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx).is_pending())).await);
     replace_content_resource_policy(&app, 0, ContentResourcePolicy::default()).unwrap();
     drop(lock);
@@ -558,4 +630,63 @@ async fn dry_run_checks_policy_again_after_waiting_for_physical_custody() {
             .revision,
         1
     );
+}
+
+/// Owner decision 2026-10-24: files arriving over the cache limit are
+/// released without a restart, by one pass however many arrived, and the
+/// next pass waits at least the delay.
+#[tokio::test(start_paused = true)]
+async fn arrivals_over_the_limit_release_copies_in_one_pass() {
+    use std::{sync::Arc, time::Duration};
+
+    use crate::content_resource_policy::note_copy_arrived;
+
+    use super::super::arrivals::ARRIVAL_PASS_DELAY;
+
+    let (_directory, app) = open();
+    let app = Arc::new(app);
+    set_limits(&app, 250, 100);
+    // The startup pass.
+    enforce_content_custody(&app, HOUR_MS).await.unwrap();
+    let mut passes = app.content_custody_arrivals.passes.subscribe();
+
+    // Within the limit: no pass is scheduled.
+    for byte in 1..=2 {
+        hold_scoped(&app, byte, 100, false, u64::from(byte) * HOUR_MS);
+        note_copy_arrived(&app, 100);
+    }
+    tokio::time::advance(ARRIVAL_PASS_DELAY * 2).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 0);
+
+    // Four more arrive: one pass, a delay after the first that went over.
+    for byte in 3..=6 {
+        hold_scoped(&app, byte, 100, false, u64::from(byte) * HOUR_MS);
+        note_copy_arrived(&app, 100);
+    }
+    tokio::time::advance(ARRIVAL_PASS_DELAY - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 0);
+    assert!((1..=6).all(|byte| held(&app, byte)));
+    passes.wait_for(|count| *count == 1).await.unwrap();
+    assert!((1..=4).all(|byte| !held(&app, byte)));
+    assert!(
+        held(&app, 5) && held(&app, 6),
+        "the most recently used stay"
+    );
+
+    // The next arrival over the limit waits its own delay.
+    for byte in 7..=8 {
+        hold_scoped(&app, byte, 100, false, u64::from(byte) * HOUR_MS);
+        note_copy_arrived(&app, 100);
+    }
+    tokio::time::advance(ARRIVAL_PASS_DELAY / 2).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 1);
+    passes.wait_for(|count| *count == 2).await.unwrap();
+    assert!(!held(&app, 5) && !held(&app, 6));
+    assert!(held(&app, 7) && held(&app, 8));
+    tokio::time::advance(ARRIVAL_PASS_DELAY * 4).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 2, "nothing over the limit, no pass");
 }

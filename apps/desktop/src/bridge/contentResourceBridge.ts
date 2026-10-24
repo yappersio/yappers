@@ -13,11 +13,11 @@ export interface ContentResourceImpact {
 export function parseContentResourceSettings(value: unknown): ContentResourceSettings {
   const row = record(value, "Content resource settings");
   exactKeys(row, ["binding", "revision", "policyRevision", "enabled", "paused", "maxDiskBytes", "maxContentCount",
-    "maxServeConcurrency", "maxUploadBytesPerSecond", "networkCondition", "batteryCondition", "retentionMs",
+    "maxServeConcurrency", "maxUploadBytesPerSecond", "networkCondition", "batteryCondition",
     "networkSignal", "batterySignal", "ciphertextBytes", "contentCount", "ownCiphertextBytes", "ownContentCount", "decision"], "Content resource settings");
   const binding = parseNativeSessionBinding(row.binding);
   for (const field of ["revision", "policyRevision", "maxDiskBytes", "maxContentCount", "maxServeConcurrency",
-    "maxUploadBytesPerSecond", "retentionMs", "ciphertextBytes", "contentCount", "ownCiphertextBytes", "ownContentCount"]) assertSafeCount(row[field], field);
+    "maxUploadBytesPerSecond", "ciphertextBytes", "contentCount", "ownCiphertextBytes", "ownContentCount"]) assertSafeCount(row[field], field);
   assertBoolean(row.enabled, "Content enabled"); assertBoolean(row.paused, "Content paused");
   assertClosedValue(row.networkCondition, CONDITIONS, "Network condition"); assertClosedValue(row.batteryCondition, CONDITIONS, "Battery condition");
   assertClosedValue(row.networkSignal, SIGNALS, "Network signal"); assertClosedValue(row.batterySignal, SIGNALS, "Battery signal");
@@ -26,7 +26,7 @@ export function parseContentResourceSettings(value: unknown): ContentResourceSet
 }
 export function validateContentResourceInput(input: ContentResourcePolicyInput) {
   parseNativeSessionBinding(input.binding);
-  for (const field of ["expectedRevision", "maxDiskBytes", "maxContentCount", "maxServeConcurrency", "maxUploadBytesPerSecond", "retentionMs"] as const) assertSafeCount(input[field], field);
+  for (const field of ["expectedRevision", "maxDiskBytes", "maxContentCount", "maxServeConcurrency", "maxUploadBytesPerSecond"] as const) assertSafeCount(input[field], field);
   assertBoolean(input.enabled, "Content enabled"); assertBoolean(input.paused, "Content paused");
   assertClosedValue(input.networkCondition, CONDITIONS, "Network condition"); assertClosedValue(input.batteryCondition, CONDITIONS, "Battery condition");
 }

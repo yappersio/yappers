@@ -15,7 +15,6 @@ async fn draft(state: &DesktopState) -> ContentResourcePolicyInput {
         max_upload_bytes_per_second: current.max_upload_bytes_per_second,
         network_condition: current.network_condition,
         battery_condition: current.battery_condition,
-        retention_ms: 0,
     }
 }
 
@@ -180,7 +179,7 @@ async fn committed_resource_policy_reports_refresh_pending_when_binding_changes_
     let input = draft(&state).await;
     let before = state.revision();
     let gate = crate::state::NetworkOperationTestGate::default();
-    *state.content_policy_after_commit.lock().unwrap() = Some(gate.clone());
+    *state.content_custody_gate.lock().unwrap() = Some(gate.clone());
     let mut pending = std::pin::pin!(state.replace_content_resource_settings(input));
     assert!(std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await);
     assert_eq!(
@@ -207,4 +206,43 @@ async fn committed_resource_policy_reports_refresh_pending_when_binding_changes_
         before + 1,
         "the command error path can emit the committed revision"
     );
+}
+
+/// R4-A-01: the preview's and the save's custody passes run without the
+/// global operations lock, so another command is not queued behind them.
+#[tokio::test]
+async fn custody_passes_do_not_hold_the_operations_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    for save in [false, true] {
+        let input = draft(&state).await;
+        let gate = crate::state::NetworkOperationTestGate::default();
+        *state.content_custody_gate.lock().unwrap() = Some(gate.clone());
+        let mut pending = std::pin::pin!(async {
+            if save {
+                state
+                    .replace_content_resource_settings(input)
+                    .await
+                    .map(drop)
+            } else {
+                state
+                    .preview_content_resource_settings(input)
+                    .await
+                    .map(drop)
+            }
+        });
+        tokio::select! {
+            biased;
+            () = gate.wait_until_entered() => {}
+            _ = pending.as_mut() => panic!("the command finished before its custody pass"),
+        }
+        assert!(
+            state.operations.try_lock().is_ok(),
+            "the custody pass must not hold the operations lock"
+        );
+        *state.content_custody_gate.lock().unwrap() = None;
+        gate.release();
+        pending.await.unwrap();
+    }
 }

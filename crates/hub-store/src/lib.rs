@@ -149,7 +149,7 @@ mod room_scoped_member_profile;
 mod room_scoped_outgoing_join;
 pub use room_scoped_member_profile::{
     ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS, RoomScopedMemberName, RoomScopedMemberProfileError,
-    RoomScopedMemberProfilePut,
+    RoomScopedMemberProfilePut, RoomScopedMemberProfilePuts,
 };
 pub use room_scoped_outgoing_join::{
     MAX_OUTGOING_JOINS, OUTGOING_JOIN_LIFETIME_MS, RoomScopedOutgoingJoin,
@@ -215,6 +215,7 @@ pub use content_resource_policy::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,
     ContentResourcePolicyRepository, ContentResourcePolicyStoreError,
     MAX_CONTENT_RESOURCE_COPY_COUNT, MAX_CONTENT_RESOURCE_DISK_BYTES,
+    MAX_CONTENT_RESOURCE_UPLOAD_BYTES_PER_SECOND,
 };
 pub use content_staging::{ContentSourceFile, ContentStagingError};
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
@@ -352,8 +353,8 @@ pub use physical_blobs::{
     PhysicalBlobClaimInput, PhysicalBlobCustody, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
     PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput, PhysicalBlobLeaseKind,
     PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass, PhysicalBlobStoreError,
-    PhysicalBlobTag,
+    PhysicalBlobOwnerRemoval, PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass,
+    PhysicalBlobStoreError, PhysicalBlobTag,
 };
 pub use physical_blobs::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
 pub use pins::{

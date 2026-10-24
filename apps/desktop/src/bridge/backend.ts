@@ -323,7 +323,6 @@ export interface ContentResourceSettings {
   maxUploadBytesPerSecond: number;
   networkCondition: ContentConditionPolicy;
   batteryCondition: ContentConditionPolicy;
-  retentionMs: number;
   networkSignal: "allowed" | "constrained" | "unknown";
   batterySignal: "allowed" | "constrained" | "unknown";
   /** Copies of other people's files this device keeps: what the limits govern. */
@@ -354,7 +353,6 @@ export interface ContentResourcePolicyInput {
   maxUploadBytesPerSecond: number;
   networkCondition: ContentConditionPolicy;
   batteryCondition: ContentConditionPolicy;
-  retentionMs: number;
 }
 
 export interface ActivityCursorSnapshot {

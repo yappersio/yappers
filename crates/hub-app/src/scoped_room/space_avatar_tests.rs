@@ -423,3 +423,58 @@ async fn replacing_the_avatar_shows_the_new_one() {
         .expect("avatar image present");
     assert_eq!(image.encoded, second);
 }
+
+/// Owner decision 2026-10-24: the author's replaced and cleared avatars are
+/// released; the current one stays.
+#[tokio::test]
+async fn replaced_and_cleared_avatars_are_released() {
+    let owner = TestAccount::create("s24b-owner-release").await;
+    let room_id = setup_space(&owner, 1_000);
+    let held_hash = |owner: &TestAccount| {
+        let state = super::governance::state(&owner.app, room_id).unwrap();
+        state
+            .space_avatar()
+            .map(|current| current.avatar.ciphertext_blob_hash)
+    };
+    let is_held = |owner: &TestAccount, hash: hub_core::ids::CiphertextBlobHash| {
+        owner
+            .app
+            .store()
+            .physical_blobs()
+            .is_held(hub_store::PhysicalBlobKey::from_bytes(*hash.as_bytes()))
+            .unwrap()
+    };
+    let mut hashes = Vec::new();
+    for (marker, now_ms) in [(2, 1_100), (4, 1_200)] {
+        owner
+            .app
+            .scoped_rooms()
+            .set_space_avatar(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                avatar_png(marker),
+                owner.staging_dir(),
+                now_ms,
+            )
+            .await
+            .expect("owner sets an avatar");
+        hashes.push(held_hash(&owner).expect("avatar set"));
+    }
+    assert!(
+        !is_held(&owner, hashes[0]),
+        "the replaced avatar is released"
+    );
+    assert!(is_held(&owner, hashes[1]), "the current avatar stays");
+
+    owner
+        .app
+        .scoped_rooms()
+        .clear_space_avatar(owner.device(), room_id, 1_300)
+        .expect("owner clears the avatar");
+    assert!(held_hash(&owner).is_none());
+    assert!(
+        !is_held(&owner, hashes[1]),
+        "the cleared avatar is released"
+    );
+}

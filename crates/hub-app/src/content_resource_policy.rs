@@ -15,14 +15,15 @@
 //!   (`crate::dm_attachments`): that is the conversation, never resharing.
 //! - **Keeping.** [`enforce_content_custody`] releases copies of others'
 //!   Space attachments and avatars, the least recently used first, until
-//!   they fit `max_disk_bytes` and `max_content_count`, and releases every
-//!   copy unused for `retention_ms`. The user's own uploads and every DM
-//!   file, received ones included (their sender may be gone, so they could
-//!   not be fetched again), are never released and do not count against the
-//!   limits.
+//!   they fit `max_disk_bytes` and `max_content_count`: a cache with no age
+//!   limit (owner, 2026-10-24). The user's own uploads, every file of a
+//!   mirrored Space and every DM file, received ones included (their sender
+//!   may be gone, so they could not be fetched again), are never released
+//!   and do not count against the limits. A pass runs at startup, on a
+//!   settings save, and soon after new files arrive (`arrivals`).
 //!
 //! A value of 0 means never: no copy kept, no upload, no concurrent
-//! transfer. A retention of 0 releases no copy by age alone.
+//! transfer.
 
 use hub_store::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,
@@ -31,7 +32,10 @@ use hub_store::{
 
 use crate::HubApp;
 
+mod arrivals;
 mod custody;
+
+pub(crate) use arrivals::{CustodyArrivals, note_copy_arrived};
 
 pub(crate) use custody::note_content_use;
 pub use custody::{
@@ -115,10 +119,12 @@ pub fn replace_content_resource_policy(
     expected_revision: u64,
     policy: ContentResourcePolicy,
 ) -> Result<ContentResourcePolicyRecord, ContentResourcePolicyError> {
-    Ok(app
+    let record = app
         .store()
         .content_resource_policy()
-        .replace(expected_revision, policy)?)
+        .replace(expected_revision, policy)?;
+    app.content_custody_arrivals.forget();
+    Ok(record)
 }
 
 pub fn authorize_content_reseeding(

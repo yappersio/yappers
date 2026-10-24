@@ -35,7 +35,10 @@ pub use model::{
     PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobServeClass,
     PhysicalBlobStoreError, PhysicalBlobTag,
 };
-pub use repository::{PhysicalBlobClaimInput, PhysicalBlobLeaseInput, PhysicalBlobRepository};
+pub use repository::{
+    PhysicalBlobClaimInput, PhysicalBlobLeaseInput, PhysicalBlobOwnerRemoval,
+    PhysicalBlobRepository,
+};
 
 #[cfg(test)]
 mod owner_state_prefix_tests;

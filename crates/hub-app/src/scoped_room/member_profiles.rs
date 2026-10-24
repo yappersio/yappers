@@ -66,6 +66,12 @@
 //! verified, which it serves in turn
 //! (`crate::AccountAttachmentFetcher::fetch_scoped_member_photo`).
 //!
+//! Owner decision 2026-10-24: photos are latest-state only, as cards are. A
+//! fetched copy of a photo goes once no stored card of its member in any
+//! Space names it -- a newer card names another, or the member's cards were
+//! dropped ([`release_member_photos`]) -- and the local account's own old
+//! photos go once its profile shows another ([`custody_own_member_photo`]).
+//!
 //! ## The friend invite
 //!
 //! Owner decision R-FRIEND-1 (2026-10-06): a card carries no friend code,
@@ -135,7 +141,7 @@ use hub_net::FilesystemBlobStore;
 use hub_room::{GovernanceState, NEWCOMER_PROBATION_MS, within_newcomer_probation};
 use hub_store::{
     MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    RoomScopedMemberName, RoomScopedMemberProfilePut,
+    PhysicalBlobOwnerRemoval, RoomScopedMemberName, RoomScopedMemberProfilePut,
 };
 use tokio::{io::AsyncReadExt, time::Instant};
 
@@ -633,18 +639,19 @@ impl SessionMemberProfiles {
             checked.push(card);
         }
         // The whole frame in one store write.
-        let outcomes = match self
+        let puts = match self
             .app
             .store()
             .put_room_scoped_member_profiles(&checked.iter().collect::<Vec<_>>())
         {
-            Ok(outcomes) => outcomes,
+            Ok(puts) => puts,
             Err(error) => {
                 tracing::debug!(?error, "scoped member profiles: the cards were not stored");
                 return;
             }
         };
-        for (card, outcome) in checked.into_iter().zip(outcomes) {
+        release_member_photos(&self.app, puts.replaced_photos);
+        for (card, outcome) in checked.into_iter().zip(puts.outcomes) {
             let unsigned = &card.unsigned;
             match outcome {
                 Ok(RoomScopedMemberProfilePut::Stored) => {
@@ -1036,15 +1043,32 @@ impl ScopedRoomUseCases {
 
 /// P-PRESENCE-SCALE section 3: keeps the local account's current photo in
 /// `blobs` under its content id, so this device serves it (see the module
-/// doc's "Photos"); nothing without a photo, or when it is kept already.
+/// doc's "Photos"), unless it is kept already, and releases every older photo
+/// of the account this device keeps.
 pub(crate) async fn custody_own_member_photo(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
 ) -> Result<(), ScopedRoomError> {
     let account_id = app.scoped_room_runtime.local_account_id(app.store())?;
-    let Some((avatar, photo)) = local_photo(app, account_id) else {
+    let current = local_photo(app, account_id);
+    if let Some((avatar, photo)) = &current {
+        keep_own_member_photo(app, blobs, account_id, avatar, *photo).await?;
+    }
+    // A profile that cannot be read now releases nothing.
+    if app.profile_avatar(account_id).is_err() {
         return Ok(());
-    };
+    }
+    let current = current.map(|(_, photo)| photo.hash);
+    crate::run_store_work(|| release_own_old_member_photos(app, account_id, current))
+}
+
+async fn keep_own_member_photo(
+    app: &Arc<HubApp>,
+    blobs: &FilesystemBlobStore,
+    account_id: AccountId,
+    avatar: &ProfileSmallAvatar,
+    photo: MemberPhoto,
+) -> Result<(), ScopedRoomError> {
     let content_id = derive_member_photo_content_id(account_id, &photo);
     if custodies(app, photo.hash, content_id)? {
         return Ok(());
@@ -1066,6 +1090,116 @@ pub(crate) async fn custody_own_member_photo(
         now_ms,
     )?;
     Ok(())
+}
+
+/// Owner decision 2026-10-24: releases every photo of the local account
+/// `account_id` this device keeps but `current`, the one its profile shows.
+/// A blob is one of its photos when the content id of a Space owner of it is
+/// the one [`derive_member_photo_content_id`] names for the account and the
+/// blob's hash. One read of what this device holds, on a profile change.
+fn release_own_old_member_photos(
+    app: &HubApp,
+    account_id: AccountId,
+    current: Option<CiphertextBlobHash>,
+) -> Result<(), ScopedRoomError> {
+    let Some(now_ms) = presence_now_ms() else {
+        return Ok(());
+    };
+    let mut removals = Vec::new();
+    for custody in app.store().physical_blobs().custody()? {
+        let hash = CiphertextBlobHash::from_bytes(*custody.record.key.as_bytes());
+        if Some(hash) == current {
+            continue;
+        }
+        let Ok(bytes) = u32::try_from(custody.record.exact_bytes) else {
+            continue;
+        };
+        let content_id = derive_member_photo_content_id(account_id, &MemberPhoto { hash, bytes });
+        let owners: Vec<_> = custody
+            .owners
+            .into_iter()
+            .filter(|owner| {
+                matches!(
+                    owner,
+                    PhysicalBlobOwnerKind::ScopedAttachment(owned)
+                        | PhysicalBlobOwnerKind::ScopedAttachmentCopy(owned)
+                        if *owned == content_id
+                )
+            })
+            .map(|kind| PhysicalBlobOwner { kind })
+            .collect();
+        if !owners.is_empty() {
+            removals.push(PhysicalBlobOwnerRemoval {
+                key: custody.record.key,
+                exact_bytes: custody.record.exact_bytes,
+                owners,
+                now_ms,
+            });
+        }
+    }
+    remove_photo_owners(app, &removals);
+    Ok(())
+}
+
+/// Owner decision 2026-10-24: releases this device's fetched copy of each of
+/// `photos` -- a member's photo that a newer card of it, or the removal of
+/// its card, left unnamed in one Space -- unless a stored card of that member
+/// in any Space still names it. Only the copy goes
+/// (`PhysicalBlobOwnerKind::ScopedAttachmentCopy`); a mirrored Space's
+/// files stay. The blob then waits for the content collection, as a copy the
+/// cache settings release does. Best effort: a photo kept by mistake is still
+/// a copy those settings bound.
+fn release_member_photos(app: &HubApp, photos: Vec<(AccountId, MemberPhoto)>) {
+    if photos.is_empty() {
+        return;
+    }
+    let Some(now_ms) = presence_now_ms() else {
+        return;
+    };
+    let photos: BTreeSet<_> = photos
+        .into_iter()
+        .map(|(account_id, photo)| (account_id, photo.hash, photo.bytes))
+        .collect();
+    let mut removals = Vec::new();
+    for (account_id, hash, bytes) in photos {
+        match app.store().room_scoped_member_photo_named(account_id, hash) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(error) => {
+                tracing::debug!(
+                    ?error,
+                    "scoped member profiles: a photo's cards were not read"
+                );
+                continue;
+            }
+        }
+        let content_id = derive_member_photo_content_id(account_id, &MemberPhoto { hash, bytes });
+        removals.push(PhysicalBlobOwnerRemoval {
+            key: PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+            exact_bytes: u64::from(bytes),
+            owners: vec![PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id),
+            }],
+            now_ms,
+        });
+    }
+    remove_photo_owners(app, &removals);
+}
+
+/// `removals` in one transaction, else one at a time, best effort.
+fn remove_photo_owners(app: &HubApp, removals: &[PhysicalBlobOwnerRemoval]) {
+    let physical_blobs = app.store().physical_blobs();
+    if removals.is_empty() || physical_blobs.remove_owners(removals).is_ok() {
+        return;
+    }
+    for removal in removals {
+        if let Err(error) = physical_blobs.remove_owners(std::slice::from_ref(removal)) {
+            tracing::debug!(
+                ?error,
+                "scoped member profiles: an old photo was not released"
+            );
+        }
+    }
 }
 
 /// P-PRESENCE-SCALE section 3: the photo whose hash `origin_operation_id`
@@ -1263,13 +1397,17 @@ pub(super) fn local_member_name(app: &HubApp, local_account_id: AccountId) -> Op
 /// `state` any more (see the module doc's "Removal").
 pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) {
     let profiles = app.scoped_room_runtime.member_profiles();
-    let lost: Vec<AccountId> = profiles.with_held(app, room_id, |names| {
-        names
+    let (lost, photos): (Vec<AccountId>, Vec<_>) = profiles.with_held(app, room_id, |names| {
+        let lost: Vec<_> = names
             .by_account
-            .keys()
-            .filter(|account_id| !state.is_member(**account_id))
-            .copied()
-            .collect()
+            .values()
+            .filter(|name| !state.is_member(name.account_id))
+            .collect();
+        let photos = lost
+            .iter()
+            .filter_map(|name| Some((name.account_id, name.photo?)))
+            .collect();
+        (lost.iter().map(|name| name.account_id).collect(), photos)
     });
     if lost.is_empty() {
         return;
@@ -1278,7 +1416,10 @@ pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) 
         .store()
         .delete_room_scoped_member_profiles(room_id, &lost)
     {
-        Ok(_) => profiles.note_dropped(room_id, &lost),
+        Ok(_) => {
+            profiles.note_dropped(room_id, &lost);
+            release_member_photos(app, photos);
+        }
         Err(error) => {
             tracing::debug!(
                 ?error,
@@ -1292,11 +1433,19 @@ pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) 
 /// Drops every stored card of `room_id`, which the local account left or was
 /// removed from (see the module doc's "Removal").
 pub(super) fn clear(app: &HubApp, room_id: RoomId) {
-    if let Err(error) = app.store().clear_room_scoped_member_profiles(room_id) {
-        tracing::debug!(
+    let photos: Vec<_> = app
+        .store()
+        .room_scoped_member_names(room_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| Some((name.account_id, name.photo?)))
+        .collect();
+    match app.store().clear_room_scoped_member_profiles(room_id) {
+        Ok(_) => release_member_photos(app, photos),
+        Err(error) => tracing::debug!(
             ?error,
             "scoped member profiles: clearing a left Space failed"
-        );
+        ),
     }
     app.scoped_room_runtime
         .member_profiles()
@@ -1543,5 +1692,165 @@ mod tests {
         assert_eq!(names.search("İLK", None, 1, 4).accounts, vec![account(1)]);
         names.remove(account(1));
         assert!(names.search("aydin", None, 1, 4).accounts.is_empty());
+    }
+
+    /// A card of `account` in `room` naming `photo`, its signature unchecked
+    /// by the store.
+    fn photo_card(
+        room: u8,
+        account: u8,
+        revision: u64,
+        photo: Option<MemberPhoto>,
+    ) -> RoomMemberProfileCard {
+        use hub_core::{
+            domain::ProfileDisplayName,
+            ids::{DeviceId, ManifestId},
+            wire::{Ed25519PublicKey, Ed25519Signature},
+        };
+        RoomMemberProfileCard {
+            version: WireVersion::new(),
+            unsigned: RoomMemberProfileCardUnsigned {
+                version: WireVersion::new(),
+                room_id: RoomId::from_bytes([room; 32]),
+                account_id: AccountId::from_bytes([account; 32]),
+                manifest_id: ManifestId::from_bytes([4; 32]),
+                manifest_generation: 1,
+                signer_device_id: DeviceId::from_bytes([5; 32]),
+                signer_device_generation: 1,
+                signer_public_key: Ed25519PublicKey::from_bytes([6; 32]),
+                profile_revision: revision,
+                display_name: ProfileDisplayName::new("Member".to_owned()).unwrap(),
+                issued_at_ms: 1_790_000_000_000,
+                ext: {
+                    let mut ext = MemberCardExt::default();
+                    ext.photo = photo;
+                    ext
+                },
+            },
+            device_signature: Ed25519Signature::from_bytes([9; 64]),
+        }
+    }
+
+    fn photo(byte: u8) -> MemberPhoto {
+        MemberPhoto {
+            hash: CiphertextBlobHash::from_bytes([byte; 32]),
+            bytes: 100,
+        }
+    }
+
+    fn hold(app: &HubApp, photo: MemberPhoto, kind: PhysicalBlobOwnerKind) {
+        app.store()
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes(*photo.hash.as_bytes()),
+                u64::from(photo.bytes),
+                PhysicalBlobOwner { kind },
+                1_000,
+            )
+            .unwrap();
+    }
+
+    fn holds(app: &HubApp, photo: MemberPhoto, kind: PhysicalBlobOwnerKind) -> bool {
+        app.store()
+            .physical_blobs()
+            .owners(
+                PhysicalBlobKey::from_bytes(*photo.hash.as_bytes()),
+                MAX_PHYSICAL_BLOB_OWNERS,
+            )
+            .unwrap()
+            .iter()
+            .any(|owner| owner.kind == kind)
+    }
+
+    fn put(app: &HubApp, card: &RoomMemberProfileCard) {
+        let puts = app
+            .store()
+            .put_room_scoped_member_profiles(&[card])
+            .unwrap();
+        release_member_photos(app, puts.replaced_photos);
+    }
+
+    /// Owner decision 2026-10-24: a replaced photo's copy goes once no card of
+    /// its member in any Space names it; another member's copy of the same
+    /// hash, and a mirror's, stay.
+    #[tokio::test]
+    async fn an_old_member_photo_is_released_and_a_shared_hash_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let copy_of = |account: u8, photo: MemberPhoto| {
+            PhysicalBlobOwnerKind::ScopedAttachmentCopy(derive_member_photo_content_id(
+                AccountId::from_bytes([account; 32]),
+                &photo,
+            ))
+        };
+        let mirror_of = |account: u8, photo: MemberPhoto| {
+            PhysicalBlobOwnerKind::ScopedAttachmentMirror(derive_member_photo_content_id(
+                AccountId::from_bytes([account; 32]),
+                &photo,
+            ))
+        };
+        put(&app, &photo_card(1, 7, 1, Some(photo(1))));
+        put(&app, &photo_card(2, 7, 1, Some(photo(1))));
+        put(&app, &photo_card(1, 8, 1, Some(photo(1))));
+        put(&app, &photo_card(1, 9, 1, Some(photo(3))));
+        hold(&app, photo(1), copy_of(7, photo(1)));
+        hold(&app, photo(1), copy_of(8, photo(1)));
+        hold(&app, photo(3), copy_of(9, photo(3)));
+        hold(&app, photo(3), mirror_of(9, photo(3)));
+
+        put(&app, &photo_card(1, 7, 2, Some(photo(2))));
+        assert!(
+            holds(&app, photo(1), copy_of(7, photo(1))),
+            "the member's card in Space 2 still names it"
+        );
+        put(&app, &photo_card(2, 7, 2, None));
+        assert!(!holds(&app, photo(1), copy_of(7, photo(1))));
+        assert!(
+            holds(&app, photo(1), copy_of(8, photo(1))),
+            "another member's photo of the same hash stays"
+        );
+        assert!(
+            app.store()
+                .physical_blobs()
+                .is_held(PhysicalBlobKey::from_bytes(*photo(1).hash.as_bytes()))
+                .unwrap()
+        );
+
+        // A newer card without a photo releases the old one too, but never a mirror's.
+        put(&app, &photo_card(1, 9, 2, None));
+        assert!(!holds(&app, photo(3), copy_of(9, photo(3))));
+        assert!(holds(&app, photo(3), mirror_of(9, photo(3))));
+    }
+
+    /// Owner decision 2026-10-24: the local account keeps only the photo its
+    /// profile shows; any other blob stays.
+    #[tokio::test]
+    async fn the_local_account_releases_its_own_old_photos() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let own = AccountId::from_bytes([7; 32]);
+        let own_photo = |photo: MemberPhoto| {
+            PhysicalBlobOwnerKind::ScopedAttachment(derive_member_photo_content_id(own, &photo))
+        };
+        hold(&app, photo(1), own_photo(photo(1)));
+        hold(&app, photo(2), own_photo(photo(2)));
+        hold(&app, photo(3), own_photo(photo(3)));
+        let upload = PhysicalBlobOwnerKind::ScopedAttachment(ContentId::from_bytes([4; 32]));
+        hold(&app, photo(4), upload.clone());
+
+        release_own_old_member_photos(&app, own, Some(photo(2).hash)).unwrap();
+        assert!(!holds(&app, photo(1), own_photo(photo(1))));
+        assert!(
+            holds(&app, photo(2), own_photo(photo(2))),
+            "the current photo stays"
+        );
+        assert!(!holds(&app, photo(3), own_photo(photo(3))));
+        assert!(holds(&app, photo(4), upload), "an upload is no photo");
+
+        release_own_old_member_photos(&app, own, None).unwrap();
+        assert!(
+            !holds(&app, photo(2), own_photo(photo(2))),
+            "a removed photo goes"
+        );
     }
 }

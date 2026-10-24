@@ -320,7 +320,7 @@ pub struct DesktopState {
     device_revocation_notice: Mutex<Option<LocalDeviceBinding>>,
     device_revocation_events: tokio::sync::broadcast::Sender<CurrentDeviceRevocationResponse>,
     #[cfg(test)]
-    content_policy_after_commit: Mutex<Option<NetworkOperationTestGate>>,
+    content_custody_gate: Mutex<Option<NetworkOperationTestGate>>,
     network_condition: Mutex<NetworkCondition>,
     mailbox_status: AtomicU8,
     network_generation_value: AtomicU64,
@@ -1557,7 +1557,7 @@ impl DesktopState {
             device_revocation_notice: Mutex::new(None),
             device_revocation_events: tokio::sync::broadcast::channel(16).0,
             #[cfg(test)]
-            content_policy_after_commit: Mutex::new(None),
+            content_custody_gate: Mutex::new(None),
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
             mailbox_status: AtomicU8::new(MailboxStatus::Disabled as u8),
             network_generation_value: AtomicU64::new(0),

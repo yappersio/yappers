@@ -5,7 +5,7 @@ import { saveContentPolicyDraft } from "./contentPolicySave";
 const input: ContentResourcePolicyInput = { binding: { accountId: "a".repeat(64), localDeviceId: "b".repeat(64),
   localDeviceGeneration: 1, sessionId: "1", networkGeneration: "0" }, expectedRevision: 3, enabled: true, paused: false,
   maxDiskBytes: 0, maxContentCount: 0, maxServeConcurrency: 2, maxUploadBytesPerSecond: 100,
-  networkCondition: "allow_unknown", batteryCondition: "require_allowed", retentionMs: 0 };
+  networkCondition: "allow_unknown", batteryCondition: "require_allowed" };
 const impact: ContentResourceImpact = { binding: input.binding, policyRevision: 3, capturedAtMs: 1,
   releaseCount: 4, releaseBytes: 1024, remainingCount: 2, remainingBytes: 200 };
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void;

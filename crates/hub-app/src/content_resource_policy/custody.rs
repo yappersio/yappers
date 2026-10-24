@@ -5,22 +5,31 @@
 //! Only a copy of another account's Space attachment or avatar is ever
 //! released. Every DM file -- sent, received or kept for reseeding -- is the
 //! user's own: its sender may be gone for good, so it could never be fetched
-//! again.
+//! again. So is every upload of the local account and every file of a
+//! mirrored Space.
+//!
+//! Copies are a cache bounded by size and count alone, released the least
+//! recently used first; none is released by age (owner, 2026-10-24).
 //!
 //! Releasing a copy drops the custody that keeps it, the
 //! `hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy` owner, and
 //! nothing else: the blob waits on disk for the ordinary content collection,
 //! and until then fetching it again re-owns it without the network. From the
-//! moment it is released the file shows as not downloaded.
+//! moment it is released the file shows as not downloaded. A copy being read
+//! or served keeps its bytes while its lease lasts.
+
+use std::collections::BTreeSet;
 
 use hub_core::ids::{CiphertextBlobHash, ContentId};
-use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind};
+use hub_store::{
+    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval,
+};
 
 use super::{ContentResourcePolicyError, ContentResourceUsage};
 use crate::HubApp;
 
-/// Recent use postpones age-only eviction, never a hard disk or content quota.
-const IN_USE_MS: u64 = 60 * 60 * 1_000;
+/// The copies one write transaction releases (R4-A-01).
+const RELEASE_BATCH: usize = 256;
 
 /// What one [`enforce_content_custody`] pass released.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,11 +42,10 @@ pub struct ContentCustodyReport {
 
 /// Releases copies of other people's files until what remains fits the
 /// contribution settings' disk and content limits, the least recently used
-/// first, and releases every copy unused for their retention. The user's own
-/// uploads are never released. Recent use delays age-only eviction, but hard
-/// disk and content limits still release recent copies. A copy that
-/// cannot be released now is counted in the report and tried again on the
-/// next pass.
+/// first. The user's own uploads are never released. The releases commit in
+/// batches of [`RELEASE_BATCH`]; a copy that cannot be released now is
+/// counted in the report, later copies are released in its place, and it is
+/// tried again on the next pass.
 pub async fn enforce_content_custody(
     app: &HubApp,
     now_ms: u64,
@@ -46,15 +54,97 @@ pub async fn enforce_content_custody(
         .begin_content_operation()
         .map_err(|_| ContentResourcePolicyError::ContentClosed)?;
     let _operation = app.acquire_physical_blob_operation().await;
+    let arrivals = &app.content_custody_arrivals;
+    arrivals.begin_scan();
     // R-DESK-1: the walk reads every copy this device keeps and releases some.
-    crate::run_store_work(|| -> Result<_, ContentResourcePolicyError> {
+    let pass = crate::run_store_work(|| -> Result<_, ContentResourcePolicyError> {
         let policy = app.store().content_resource_policy().get()?.policy;
-        let copies = copy_entries(app)?;
-        let (report, _, _) = walk_copies(copies, policy, now_ms, |blob, copy_owners| {
-            release(app, blob, copy_owners, now_ms).is_ok()
-        })?;
-        Ok(report)
-    })
+        let mut copies = copy_entries(app)?;
+        let mut report = ContentCustodyReport::default();
+        let mut failed = BTreeSet::new();
+        loop {
+            // Planned as if every release succeeds; a failed one is never planned again.
+            let mut planned = Vec::new();
+            walk_copies(&copies, policy, |blob, copy_owners| {
+                if failed.contains(&blob.key) {
+                    return false;
+                }
+                planned.push(removal(blob, copy_owners, now_ms));
+                true
+            })?;
+            if planned.is_empty() {
+                break;
+            }
+            let released = release(app, &planned, &mut failed);
+            copies.retain(|(blob, _)| {
+                if !released.contains(&blob.key) {
+                    return true;
+                }
+                report.released_count = report.released_count.saturating_add(1);
+                report.released_bytes = report.released_bytes.saturating_add(blob.exact_bytes);
+                false
+            });
+            if released.len() == planned.len() {
+                break;
+            }
+        }
+        report.deferred_count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+        let bytes = copies.iter().map(|(blob, _)| blob.exact_bytes).sum::<u64>();
+        Ok((report, policy, bytes, copies.len() as u64))
+    });
+    match pass {
+        Ok((report, policy, bytes, count)) => {
+            arrivals.settle(bytes, count, policy);
+            Ok(report)
+        }
+        Err(error) => {
+            arrivals.forget();
+            Err(error)
+        }
+    }
+}
+
+/// Commits `planned` in batches of [`RELEASE_BATCH`]: the keys released. A
+/// batch that fails is retried one copy at a time, and each copy that still
+/// fails joins `failed`.
+fn release(
+    app: &HubApp,
+    planned: &[PhysicalBlobOwnerRemoval],
+    failed: &mut BTreeSet<PhysicalBlobKey>,
+) -> BTreeSet<PhysicalBlobKey> {
+    let physical_blobs = app.store().physical_blobs();
+    let mut released = BTreeSet::new();
+    for batch in planned.chunks(RELEASE_BATCH) {
+        if physical_blobs.remove_owners(batch).is_ok() {
+            released.extend(batch.iter().map(|removal| removal.key));
+            continue;
+        }
+        for removal in batch {
+            if physical_blobs
+                .remove_owners(std::slice::from_ref(removal))
+                .is_ok()
+            {
+                released.insert(removal.key);
+            } else {
+                failed.insert(removal.key);
+            }
+        }
+    }
+    released
+}
+
+fn removal(blob: &CustodyBlob, copy_owners: &[ContentId], now_ms: u64) -> PhysicalBlobOwnerRemoval {
+    PhysicalBlobOwnerRemoval {
+        key: blob.key,
+        exact_bytes: blob.exact_bytes,
+        owners: copy_owners
+            .iter()
+            .map(|content_id| PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(*content_id),
+            })
+            .collect(),
+        now_ms: now_ms.max(blob.last_used_at_ms),
+    }
 }
 
 /// Estimated custody released by a draft policy. Physical deletion happens later.
@@ -73,10 +163,18 @@ pub async fn preview_content_custody(
     app: &HubApp,
     expected_revision: u64,
     policy: hub_store::ContentResourcePolicy,
-    now_ms: u64,
 ) -> Result<ContentCustodyPreview, ContentResourcePolicyError> {
     policy.validate()?;
     let _operation = app.acquire_physical_blob_operation().await;
+    // R4-A-01: the walk reads every copy, off the async worker.
+    crate::run_store_work(|| preview_in_store(app, expected_revision, policy))
+}
+
+fn preview_in_store(
+    app: &HubApp,
+    expected_revision: u64,
+    policy: hub_store::ContentResourcePolicy,
+) -> Result<ContentCustodyPreview, ContentResourcePolicyError> {
     let require_revision = || -> Result<(), ContentResourcePolicyError> {
         let actual = app.store().content_resource_policy().get()?.revision;
         if actual != expected_revision {
@@ -90,7 +188,7 @@ pub async fn preview_content_custody(
     };
     require_revision()?;
     let (report, remaining_bytes, remaining_count) =
-        walk_copies(copy_entries(app)?, policy, now_ms, |_, _| true)?;
+        walk_copies(&copy_entries(app)?, policy, |_, _| true)?;
     require_revision()?;
     Ok(ContentCustodyPreview {
         policy_revision: expected_revision,
@@ -116,12 +214,13 @@ fn copy_entries(
     Ok(copies)
 }
 
-/// The one eviction decision loop. Failed execution leaves usage unchanged and
-/// considers later candidates, whereas a preview estimates successful releases.
+/// The one eviction decision loop: the least recently used first while the
+/// copies exceed a limit. Failed execution leaves usage unchanged and
+/// considers later candidates, whereas a preview estimates successful
+/// releases.
 fn walk_copies(
-    copies: Vec<(CustodyBlob, Vec<ContentId>)>,
+    copies: &[(CustodyBlob, Vec<ContentId>)],
     policy: hub_store::ContentResourcePolicy,
-    now_ms: u64,
     mut release_copy: impl FnMut(&CustodyBlob, &[ContentId]) -> bool,
 ) -> Result<(ContentCustodyReport, u64, u64), ContentResourcePolicyError> {
     let mut bytes = copies
@@ -133,16 +232,10 @@ fn walk_copies(
     let mut count = copies.len() as u64;
     let mut report = ContentCustodyReport::default();
     for (blob, copy_owners) in copies {
-        let expired = policy.retention_ms != 0
-            && blob.last_used_at_ms.saturating_add(policy.retention_ms) <= now_ms;
-        let over = bytes > policy.max_disk_bytes || count > u64::from(policy.max_content_count);
-        if !over && blob.last_used_at_ms.saturating_add(IN_USE_MS) > now_ms {
+        if bytes <= policy.max_disk_bytes && count <= u64::from(policy.max_content_count) {
             break;
         }
-        if !expired && !over {
-            break;
-        }
-        if release_copy(&blob, &copy_owners) {
+        if release_copy(blob, copy_owners) {
             bytes -= blob.exact_bytes;
             count -= 1;
             report.released_count = report.released_count.saturating_add(1);
@@ -254,25 +347,6 @@ fn custody_entries(app: &HubApp) -> Result<Vec<CustodyEntry>, ContentResourcePol
         });
     }
     Ok(entries)
-}
-
-fn release(
-    app: &HubApp,
-    blob: &CustodyBlob,
-    copy_owners: &[ContentId],
-    now_ms: u64,
-) -> Result<(), ContentResourcePolicyError> {
-    for content_id in copy_owners {
-        app.store().physical_blobs().remove_owner(
-            blob.key,
-            blob.exact_bytes,
-            &PhysicalBlobOwner {
-                kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(*content_id),
-            },
-            now_ms.max(blob.last_used_at_ms),
-        )?;
-    }
-    Ok(())
 }
 
 fn system_now_ms() -> Option<u64> {

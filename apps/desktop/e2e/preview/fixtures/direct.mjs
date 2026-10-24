@@ -217,7 +217,6 @@ export function previewContentSettings() {
     maxUploadBytesPerSecond: 8_388_608,
     networkCondition: "allow_unknown",
     batteryCondition: "allow_unknown",
-    retentionMs: 1_209_600_000,
     networkSignal: "allowed",
     batterySignal: "unknown",
     ciphertextBytes: 48_234_496,
