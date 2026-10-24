@@ -1209,6 +1209,168 @@ async fn a_strangers_self_signed_operations_keep_no_slot() {
     runtime.shutdown().await.unwrap();
 }
 
+/// Swarm regression (mirror-smoke s8): a newcomer whose join session ended before any history
+/// reached it holds nothing of the Space, and the member it joined through dials it as a
+/// member. Both must sync within seconds, both ways.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_holding_nothing_yet_syncs_with_the_member_it_joined_through() {
+    newcomer_holding_nothing_yet(false).await;
+}
+
+/// The same newcomer, with a member that dials nobody: the newcomer redials the device it
+/// joined through itself and syncs within seconds, both ways.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_holding_nothing_yet_redials_the_member_it_joined_through() {
+    newcomer_holding_nothing_yet(true).await;
+}
+
+async fn newcomer_holding_nothing_yet(passive_member: bool) {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+    let owner = TestAccount::create("fresh-owner").await;
+    let member = TestAccount::create("fresh-member").await;
+    let newcomer = TestAccount::create("fresh-newcomer").await;
+    let network = MemoryNetwork::new();
+    let (room, channel, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let issuer = spawn_runtime(&owner, &network);
+    let runtime = spawn_runtime(&member, &network);
+    runtime
+        .redeem_join_link(
+            ScopedJoinLink::parse(&link.into_text().unwrap()).unwrap(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    wait_for(|| has_message_text(&member, room, channel, "before you joined")).await;
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room, newcomer.account_id(), test_now_ms())
+        .unwrap();
+    let invite = ticket.invite_operation.unsigned.operation_id;
+    wait_for(|| space_ops(&member, room).contains(&invite)).await;
+    runtime.shutdown().await.unwrap();
+    issuer.shutdown().await.unwrap(); // The owner stays offline from here on.
+
+    // The newcomer joins through the member, and its session ends before any history came.
+    let raw = MemoryNetwork::new();
+    let listener = raw.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN);
+    let dialer = raw.dialer(newcomer.endpoint_id());
+    let (dialed, accepted) = tokio::join!(
+        dialer.dial(
+            hub_net::endpoint_addr_from_id(member.endpoint_id()).unwrap(),
+            ROOM_SCOPED_SESSION_ALPN
+        ),
+        listener.accept()
+    );
+    let (dialed, accepted) = (dialed.unwrap(), accepted.unwrap());
+    let now = test_now_ms();
+    let (initiated, answered) = tokio::join!(
+        crate::scoped_room::scoped_session_initiate(
+            &newcomer.app,
+            Arc::clone(&dialed),
+            room,
+            &newcomer.device,
+            now
+        ),
+        crate::scoped_room::scoped_session_accept(
+            &member.app,
+            Arc::clone(&accepted),
+            &member.device,
+            now
+        ),
+    );
+    let (joined, admitted) = tokio::join!(
+        crate::scoped_room::establish_and_join_scoped_session(
+            Arc::clone(&newcomer.app),
+            dialed,
+            initiated.unwrap(),
+            Arc::clone(&newcomer.device),
+            Some(&ticket),
+            now,
+        ),
+        crate::scoped_room::establish_and_join_scoped_session(
+            Arc::clone(&member.app),
+            accepted,
+            answered.unwrap(),
+            Arc::clone(&member.device),
+            None,
+            now,
+        ),
+    );
+    joined.unwrap().abort();
+    admitted.unwrap().abort();
+    drop(listener);
+    settle().await;
+    assert!(
+        governance::state(&member.app, room)
+            .unwrap()
+            .is_member(newcomer.account_id())
+    );
+    assert!(
+        governance::state(&newcomer.app, room)
+            .unwrap()
+            .genesis_operation_id()
+            .is_none(),
+        "the newcomer holds nothing of the Space yet"
+    );
+
+    let network = MemoryNetwork::new();
+    let member_runtime = if passive_member {
+        ScopedRoomSessionRuntime::spawn_with_fanout(
+            Arc::clone(&member.app),
+            member.identity,
+            Arc::clone(&member.device),
+            network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
+            network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                as Arc<dyn ScopedListener>,
+            crate::scoped_room::session_runtime::ScopedSessionFanout {
+                outbound_target_per_room: 0,
+                inbound_limit_per_room: 15,
+            },
+        )
+    } else {
+        spawn_runtime(&member, &network)
+    };
+    let newcomer_runtime = spawn_runtime(&newcomer, &network);
+    let start = tokio::time::Instant::now();
+    wait_for(|| {
+        has_message_text(&newcomer, room, channel, "before you joined")
+            && governance::state(&newcomer.app, room)
+                .is_ok_and(|state| state.is_member(member.account_id()))
+    })
+    .await;
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "the newcomer learns the Space within seconds: {:?}",
+        start.elapsed()
+    );
+    for (from, to, text) in [
+        (&newcomer, &member, "from the newcomer"),
+        (&member, &newcomer, "from the member"),
+    ] {
+        from.app
+            .scoped_rooms()
+            .send_text(&from.device, room, channel, text, test_now_ms())
+            .unwrap();
+        wait_for(|| has_message_text(to, room, channel, text)).await;
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    member_runtime.shutdown().await.unwrap();
+    newcomer_runtime.shutdown().await.unwrap();
+}
+
 /// SF-2: a banned account still signs Space governance that verifies and is new to this device,
 /// but it is no current member: a stranger relaying it keeps no slot past the first-operation
 /// window and never gets a likely member's answer.

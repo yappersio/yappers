@@ -405,7 +405,9 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             peer_account_id,
             link.remote().endpoint_id(),
             opening,
-            true,
+            // A Space this device just joined is its own: a member dialing it while its history
+            // is still on the way brings it, with no proof to give first.
+            !app.scoped_room_runtime.joining(room_id),
         )
         .await?;
         return Ok(ScopedJoinLinkAnswer::Ended {
@@ -413,6 +415,7 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
         });
     }
     let is_invitee = visibility == ScopedSessionVisibility::Invitee;
+    let mut joined = false;
     if local_role == RoomScopedSessionRole::RESPONDER && is_invitee {
         if let LinkIssuerOutcome::Ended { retry_after_ms } = run_issuer_join(
             &app,
@@ -428,6 +431,7 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
         {
             return Ok(ScopedJoinLinkAnswer::Ended { retry_after_ms });
         }
+        joined = true;
     } else if local_role == RoomScopedSessionRole::INITIATOR
         && (is_invitee || invite_ticket.is_some())
     {
@@ -435,22 +439,28 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             "an invitee-visibility session requires an invite ticket to join",
         ))?;
         run_invitee_join(&app, &mut send, &mut recv, ticket, &device, now_ms).await?;
+        app.scoped_room_runtime
+            .note_joining(room_id, peer_account_id, link.remote().endpoint_id());
+        joined = true;
     }
     // Otherwise neither side is joining: no join exchange to run, exactly
     // `spawn_scoped_sync`'s own existing behaviour.
 
-    Ok(ScopedJoinLinkAnswer::Joined(
-        sync::spawn_from_established_stream(
-            app,
-            link,
-            room_id,
-            peer_account_id,
-            peer_device,
-            send,
-            recv,
-            device,
-        ),
-    ))
+    let handle = sync::spawn_from_established_stream(
+        app,
+        link,
+        room_id,
+        peer_account_id,
+        peer_device,
+        send,
+        recv,
+        device,
+    );
+    Ok(ScopedJoinLinkAnswer::Joined(if joined {
+        handle.mark_joined()
+    } else {
+        handle
+    }))
 }
 
 /// Plan slice S37f: the removal notice for a peer the handshake classified
@@ -1338,7 +1348,8 @@ pub(super) async fn establish_and_answer_join_link(
                 send,
                 recv,
                 device,
-            ),
+            )
+            .mark_joined(),
         )),
     }
 }
@@ -1861,6 +1872,8 @@ pub(super) async fn establish_and_redeem_join_link(
         LinkRequesterOutcome::AlreadyMember => {}
         LinkRequesterOutcome::Pending => return Ok(ScopedJoinLinkRequesterOutcome::Pending),
     }
+    app.scoped_room_runtime
+        .note_joining(room_id, peer_account_id, link.remote().endpoint_id());
     Ok(ScopedJoinLinkRequesterOutcome::Joined(
         sync::spawn_from_established_stream(
             app,
@@ -1871,7 +1884,8 @@ pub(super) async fn establish_and_redeem_join_link(
             send,
             recv,
             device,
-        ),
+        )
+        .mark_joined(),
     ))
 }
 
