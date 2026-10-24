@@ -1056,6 +1056,12 @@
   font-size: 13px;
 }
 
+/* A participant whose speaking this device cannot know has no words to show: the chip keeps its
+ * room, so every tile in a row keeps the same rhythm, but paints nothing in any dialect. */
+.hub-scope-voice-tile.hub-part-state[data-state="present"] {
+  visibility: hidden;
+}
+
 .hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
   color: var(--hub-voice-live);
   font-weight: 600;

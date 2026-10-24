@@ -11,12 +11,9 @@ import { MAX_VOICE_PEER_GAIN_PERCENT } from "../../bridge/scopedVoiceBridge";
 import type { MessageCatalog } from "../../i18n/types";
 import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 
-import type { PeerVolume } from "./scopedVoicePeerVolumes";
+import { VOLUME_STEP_PERCENT, type PeerVolume } from "./scopedVoicePeerVolumes";
 
 type VoiceText = MessageCatalog["voice"];
-
-/** How far one key press moves the volume, in percent. */
-export const VOLUME_STEP_PERCENT = 5;
 
 export interface VoiceParticipantMenuInput {
   text: VoiceText;

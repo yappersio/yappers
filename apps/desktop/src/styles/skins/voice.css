@@ -1522,11 +1522,16 @@
 }
 
 /* Stage (`.stage`): a rounded pane over the blurred place; the live pill in its corner, the
- * lenses centred, the muted hint at the foot. */
+ * participant cards centred three a row, the muted hint at the foot. */
 .hub-exp-lens .hub-scope-voice-stage.hub-part-root {
-  --voice-pitch-max: 172px;
-  --voice-pitch-min: 164px;
-  --voice-gap: 36px;
+  --voice-pitch-max: 256px;
+  --voice-pitch-min: 176px;
+  --voice-gap: 16px;
+  --voice-pitch: clamp(
+    var(--voice-pitch-min),
+    calc((100cqi - 2 * var(--voice-gap)) / 3),
+    var(--voice-pitch-max)
+  );
   block-size: calc(100% - 20px);
   margin: 0 20px 20px;
   border-radius: var(--hub-radius-stage);
@@ -1608,63 +1613,51 @@
 }
 
 .hub-exp-lens .hub-scope-voice-stage.hub-part-scroll {
-  padding: 24px 0;
+  padding: 24px;
 }
 
+/* Participant cards (F31, owner-approved over the concept's line of lenses): everyone in one
+ * raised card, Discord-like, three a row with the last row centred; a narrow stage wraps to two.
+ * The lens keeps its metal ring and the pack's green speaking ring; the card turns green with it. */
 .hub-exp-lens .hub-scope-voice-stage.hub-part-tiles {
-  row-gap: 32px;
-}
-
-/* Four lenses keep balanced rows when the compact stage cannot fit the full line. */
-@container hub-stage (max-width: 859.98px) {
-  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-tiles:has(
-    > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
-  ) {
-    display: grid;
-    grid-template-columns: repeat(2, var(--voice-pitch));
-    max-inline-size: calc(2 * var(--voice-pitch) + var(--voice-gap));
-    row-gap: var(--hub-space-2);
-  }
-
-  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-scroll:has(
-    > .hub-part-tiles > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
-  ) {
-    padding-block: var(--hub-space-2);
-  }
-
-  .hub-exp-lens .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-tiles:has(
-    > .hub-scope-voice-tile.hub-part-root:nth-child(4):last-child
-  ) > .hub-scope-voice-tile.hub-part-root {
-    gap: var(--hub-space-4);
-  }
+  max-inline-size: calc(3 * var(--voice-pitch) + 2 * var(--voice-gap));
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-root {
-  gap: 20px;
-  padding: 0;
-  border-radius: var(--hub-radius-xs);
-  background: none;
-  box-shadow: none;
+  justify-content: center;
+  gap: 0;
+  min-block-size: 200px;
+  padding: 26px 16px 18px;
+  border: var(--hub-line-width) solid var(--hub-line-default);
+  border-radius: var(--hub-radius-fixed-14);
+  background: var(--hub-surface-raised);
+  box-shadow: var(--hub-shadow-raised);
   outline: none;
 }
 
+.hub-exp-lens .hub-scope-voice-tile.hub-part-root[data-speaking] {
+  border-color: var(--hub-voice-speaking);
+  box-shadow: 0 0 0 1px var(--hub-voice-speaking), var(--hub-shadow-raised);
+}
+
 .hub-exp-lens .hub-scope-voice-tile.hub-part-avatar {
-  margin: 0;
+  margin: 0 0 16px;
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root {
-  inline-size: 164px;
-  block-size: 164px;
+  inline-size: 88px;
+  block-size: 88px;
 }
 
+/* Mute and deafen sit on the lens; a relayed link's mark on its other side. */
 .hub-exp-lens .hub-scope-voice-tile.hub-part-badge,
 .hub-exp-lens .hub-scope-voice-tile.hub-part-relay-badge {
-  inset-block-end: 2px;
-  inset-inline-end: 2px;
+  inset-block-end: -4px;
+  inset-inline-end: -6px;
   display: grid;
   place-items: center;
-  inline-size: 38px;
-  block-size: 38px;
+  inline-size: 30px;
+  block-size: 30px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-raised);
   box-shadow: var(--lens-voice-badge-shadow);
@@ -1673,54 +1666,53 @@
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-relay-badge {
   position: absolute;
+  inset-inline-start: -6px;
+  inset-inline-end: auto;
   color: var(--hub-warning);
+}
+
+.hub-exp-lens .hub-scope-voice-tile.hub-part-badge > svg,
+.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-badge > svg {
+  inline-size: 15px;
+  block-size: 15px;
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-name {
   order: 2;
-  margin-block-start: -13px;
   font: 600 15px/20px var(--hub-font-ui);
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-you {
   color: var(--hub-text-secondary);
-  font: 400 15px/20px var(--hub-font-ui);
+  font: 400 12px/20px var(--hub-font-ui);
 }
 
-.hub-exp-lens .hub-scope-voice-tile.hub-part-state,
-.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-chip {
-  position: static;
-  align-self: center;
+/* The line under the name: Speaking in green; the lens's badge says muted or deafened, so the
+ * words stay for assistive technology only, and a quiet tile keeps the line's room. */
+.hub-exp-lens .hub-scope-voice-tile.hub-part-state {
   order: 3;
   gap: 6px;
-  block-size: 26px;
-  margin-block-start: -13px;
-  padding: 0 10px 0 8px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-overlay);
-  box-shadow: var(--hub-shadow-skins-voice-14);
+  block-size: 18px;
+  margin-block-start: 4px;
   color: var(--hub-text-secondary);
-  font: 600 12px/1 var(--hub-font-ui);
-}
-
-.hub-exp-lens .hub-scope-voice-tile.hub-part-state:is([data-state="muted"], [data-state="deafened"]) > svg {
-  color: var(--hub-danger-ink);
+  font: 500 12px/18px var(--hub-font-ui);
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
   color: var(--hub-voice-live);
 }
 
-.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-chip {
-  display: flex;
-  background: var(--hub-warning-soft);
-  box-shadow: var(--hub-shadow-skins-voice-15);
-  color: var(--hub-warning-ink);
+.hub-exp-lens .hub-scope-voice-tile.hub-part-state:is([data-state="muted"], [data-state="deafened"], [data-state="listening"]) > * {
+  display: none;
 }
 
-.hub-exp-lens .hub-scope-voice-tile.hub-part-root[data-path="relayed"]:not([data-state="listening"], [data-state="present"]) .hub-part-relay-chip,
-.hub-exp-lens .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-state:is([data-state="listening"], [data-state="present"]),
-.hub-exp-lens .hub-scope-voice-tile.hub-part-state[data-state="listening"] {
+.hub-exp-lens .hub-scope-voice-tile.hub-part-state:is([data-state="muted"], [data-state="deafened"], [data-state="listening"]) {
+  color: transparent;
+}
+
+/* No per-person transport words on a card: the relayed mark on the lens says it, its sentence
+ * stays for assistive technology (`relay-note`), and the voice session lists the links. */
+.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-chip {
   display: none;
 }
 

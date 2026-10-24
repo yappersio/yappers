@@ -55,13 +55,16 @@
     .mobile-voice-summary { padding:12px; border:1px solid var(--hub-line-strong); border-inline-start:3px solid var(--hub-accent); border-radius:var(--hub-radius-fixed-6); background:var(--hub-surface-chrome-solid); }
     .mobile-voice-summary-copy :is(h1,h2), .mobile-voice-section-heading h2 { font-family:var(--night-font-sign); font-stretch:75%; }
     .mobile-voice-section-heading { padding:8px; background:var(--hub-surface-chrome-solid); border-block-end:1px solid var(--hub-line-strong); }
-    .mobile-voice-person { position:relative; isolation:isolate; border:0; background:transparent; padding:16px 4px 12px; }
-    .mobile-voice-person::before { content:""; position:absolute; inset-block-start:54px; inset-inline:-6px; block-size:3px; background:var(--hub-accent); z-index:var(--hub-layer-local-behind); }
+    /* Every person is a station card (F31): one sign-board card each, the line running through the
+       stations across the row, down the rows past the card cap (dashed where the link is relayed). */
+    .mobile-voice-person { position:relative; isolation:isolate; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-fixed-6); background:var(--hub-surface-chrome-solid); }
+    .mobile-voice-person::before { content:""; position:absolute; inset-block-start:54px; inset-inline:-7px; block-size:3px; background:var(--hub-accent); z-index:var(--hub-layer-local-behind); }
+    .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person::before { inset-block:-5px; inset-inline:34.5px auto; inline-size:3px; block-size:auto; }
     .mobile-voice-avatar { border:2px solid var(--hub-accent); padding:4px; background:var(--hub-surface-chrome-solid); }
-    .mobile-voice-person strong { font-family:var(--night-font-sign); font-stretch:75%; padding:4px 8px; background:var(--hub-surface-chrome-solid); border-radius:var(--hub-radius-fixed-4); }
-    .mobile-voice-path { font:400 11px/16px var(--hub-font-mono); padding:2px 6px; border-radius:var(--hub-radius-fixed-4); background:var(--hub-surface-chrome-solid); }
-    .mobile-voice-person-flags:not(:empty) { padding:4px 8px; border-radius:var(--hub-radius-fixed-4); background:var(--hub-surface-chrome-solid); }
+    .mobile-voice-person strong { font-family:var(--night-font-sign); font-stretch:75%; }
+    .mobile-voice-path { font:400 11px/16px var(--hub-font-mono); }
     .mobile-voice-person:has(.mobile-voice-path[data-path="relayed"])::before { background:repeating-linear-gradient(90deg,var(--hub-warning) 0 6px,transparent 6px 10px); }
+    .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person:has(.mobile-voice-path[data-path="relayed"])::before { background:repeating-linear-gradient(180deg,var(--hub-warning) 0 6px,transparent 6px 10px); }
     .mobile-voice-person:has(.mobile-voice-path[data-path="relayed"]) .mobile-voice-avatar { border-color:var(--hub-warning); }
     .mobile-voice-controls-labelled { border-block-start:2px solid var(--hub-accent); }
     .mobile-dm-call-view[data-kit-stage] { position:relative; isolation:isolate; background:var(--hub-surface-chrome-solid); }
@@ -70,6 +73,10 @@
       .mobile-shell[data-backdrop]:not([data-overview]):not([data-list="messages"]) .mobile-stage-paper, .mobile-dm-surface { background:var(--hub-surface-reading-solid); }
       .mobile-night-backdrop { display:none; }
     }
+  }
+  /* A 320 px card's smaller lens sits lower under the corner flags: the line still runs through it. */
+  @media (max-width:359.98px) {
+    :root.hub-exp-night[data-mobile-runtime] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person::before { inset-block-start:52px; }
   }
   .hub-exp-night .mobile-night-switch-cover { position:absolute; inset:0; background:var(--hub-surface-chrome-solid); }
   .hub-exp-night .mobile-night-switch-cover canvas { inline-size:100%; block-size:100%; object-fit:cover; opacity:.6; }

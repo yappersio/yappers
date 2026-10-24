@@ -41,6 +41,9 @@ export const voiceMessages = {
 
   // Voice stage.
   stageMeta: (count: number) => `Voice \u00b7 ${count} connected`,
+  // Before this device joins, the count is who is there, never a connection of its own.
+  stageMetaHere: (count: number) =>
+    count === 1 ? "Voice \u00b7 1 person here" : `Voice \u00b7 ${count} people here`,
   invite: "Invite",
   chat: "Chat",
   openChat: (channel: string) => `Chat: open #${channel}`,
