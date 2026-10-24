@@ -2089,7 +2089,8 @@ fn transient_join_error(error: &ScopedJoinError) -> bool {
     let room = match error {
         ScopedJoinError::WorkUnavailable => return true,
         ScopedJoinError::App(room)
-        | ScopedJoinError::JoinRequest(ScopedJoinRequestError::Room(room)) => room,
+        | ScopedJoinError::JoinRequest(ScopedJoinRequestError::Room(room))
+        | ScopedJoinError::Sync(sync::ScopedSyncError::App(room)) => room,
         ScopedJoinError::JoinRequest(ScopedJoinRequestError::Store(
             RoomScopedJoinRequestError::Store(store),
         )) => {
@@ -2098,7 +2099,11 @@ fn transient_join_error(error: &ScopedJoinError) -> bool {
         _ => return false,
     };
     let store = match room {
-        ScopedRoomError::ActionAdmissionUnavailable | ScopedRoomError::StoreReopened => {
+        ScopedRoomError::ActionAdmissionUnavailable
+        | ScopedRoomError::StoreReopened
+        | ScopedRoomError::PeerGovernance(
+            PeerGovernanceStoreError::FrontierChanged | PeerGovernanceStoreError::RefreshInProgress,
+        ) => {
             return true;
         }
         ScopedRoomError::Store(store)
@@ -2228,6 +2233,51 @@ mod refusal_tests {
                 peer_send.shutdown().await.unwrap();
             });
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn governance_changes_in_every_join_wrapper_write_retryable_busy() {
+        for make in [
+            || hub_store::PeerGovernanceStoreError::FrontierChanged,
+            || hub_store::PeerGovernanceStoreError::RefreshInProgress,
+        ] {
+            for wrapper in 0..3 {
+                let room = ScopedRoomError::PeerGovernance(make());
+                let error = match wrapper {
+                    0 => ScopedJoinError::App(room),
+                    1 => ScopedJoinRequestError::Room(room).into(),
+                    _ => sync::ScopedSyncError::App(room).into(),
+                };
+                let (mut send, mut recv, mut peer_send, mut peer_recv) = streams();
+                tokio::join!(refuse_join_error(&mut send, &mut recv, &error), async {
+                    let frame = read_frame(&mut peer_recv, SCOPED_JOIN_FRAME_READ_TIMEOUT)
+                        .await
+                        .unwrap();
+                    assert!(matches!(
+                        frame.kind,
+                        RoomScopedFrameKind::Close {
+                            code: RoomScopedCloseCode::BUSY,
+                            retry_after_ms: Some(500)
+                        }
+                    ));
+                    let retry: super::super::ScopedJoinLinkRedemptionError =
+                        ScopedJoinError::ClosedByPeer {
+                            code: RoomScopedCloseCode::BUSY.code(),
+                            retry_after_ms: Some(500),
+                        }
+                        .into();
+                    assert!(retry.is_transient());
+                    peer_send.shutdown().await.unwrap();
+                });
+            }
+        }
+        assert!(!transient_join_error(
+            &ScopedRoomError::PeerGovernance(hub_store::PeerGovernanceStoreError::InvalidEvidence)
+                .into()
+        ));
+        assert!(!transient_join_error(
+            &ScopedRoomError::PeerGovernance(hub_store::PeerGovernanceStoreError::Corrupt).into()
+        ));
     }
 
     #[tokio::test(start_paused = true)]
