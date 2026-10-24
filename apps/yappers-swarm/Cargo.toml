@@ -27,9 +27,13 @@ path = "src/bin/yappers-swarm.rs"
 # The bot binary's sampling heap profiler (`bot::mem_profile`): a memory run
 # builds with it; every other run leaves the system allocator alone.
 mem-profile = []
+# The app's opt-in mimalloc (`hub-desktop`'s `mimalloc`) in the bot binary, under the
+# profiler too when both are on; off by default, for the memory A/B.
+mimalloc = ["dep:mimalloc", "hub-desktop/mimalloc"]
 
 [dependencies]
 clap.workspace = true
+mimalloc = { workspace = true, optional = true }
 hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"] }
 hub-mailbox = { path = "../hub-mailbox" }
 # The bloat scenario's generated JPEG attachments (`files::kinds`); the

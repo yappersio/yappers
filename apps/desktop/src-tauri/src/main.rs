@@ -1,6 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// With `mimalloc`, the app runs mimalloc tuned to return freed memory at once
+/// (`hub_desktop_lib::tune_mimalloc`); otherwise the platform allocator.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
+    #[cfg(feature = "mimalloc")]
+    hub_desktop_lib::tune_mimalloc();
     // Threads the app and its libraries spawn get 8 MiB of stack unless the caller chose a size
     // (see build.rs and `install_async_runtime`).
     if std::env::var_os("RUST_MIN_STACK").is_none() {

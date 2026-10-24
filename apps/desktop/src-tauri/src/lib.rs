@@ -30,6 +30,7 @@ mod dm_attachment_commands;
 mod dm_call_commands;
 mod friend_request_settings_commands;
 mod group_commands;
+mod heap_trim;
 #[cfg(windows)]
 mod installer_splash;
 mod invalidation;
@@ -163,6 +164,32 @@ pub(crate) fn shutdown_on_worker(
             .ok()
     })
     .flatten()
+}
+
+/// The mobile app is this library, so it names the allocator itself (the desktop binary does in
+/// main.rs).
+#[cfg(all(mobile, feature = "mimalloc"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// With `mimalloc`, freed memory goes back to the OS at once rather than after mimalloc's purge
+/// delay, and arenas commit on demand: purge delay 0 and arena eager commit off, unless the
+/// caller set `MIMALLOC_PURGE_DELAY` or `MIMALLOC_ARENA_EAGER_COMMIT` itself. The binaries call
+/// it first thing in `main`.
+#[cfg(feature = "mimalloc")]
+pub fn tune_mimalloc() {
+    // mimalloc.h's `mi_option_e`, the same in v2 and v3; the sys crate names neither.
+    const ARENA_EAGER_COMMIT: libmimalloc_sys::mi_option_t = 4;
+    const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+    for (variable, option) in [
+        ("MIMALLOC_PURGE_DELAY", PURGE_DELAY),
+        ("MIMALLOC_ARENA_EAGER_COMMIT", ARENA_EAGER_COMMIT),
+    ] {
+        if std::env::var_os(variable).is_none() {
+            // SAFETY: a plain option store; mimalloc reads its options at any time.
+            unsafe { libmimalloc_sys::mi_option_set(option, 0) };
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -802,6 +829,7 @@ fn register_appimage_deep_links(app: &tauri::App) {
 /// Everything that runs once the desktop state is managed: at setup after a good open, or when the
 /// startup error screen's Retry opened it (`startup_recovery.rs`).
 fn start_services(app: &AppHandle) {
+    heap_trim::start();
     #[cfg(target_os = "ios")]
     ios_push::ready();
     #[cfg(target_os = "ios")]

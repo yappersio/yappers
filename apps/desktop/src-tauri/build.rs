@@ -55,7 +55,17 @@ fn main() {
         "cargo:rustc-env=HUB_DESKTOP_BUILD_FEATURES={}",
         features.join(",")
     );
-    tauri_build::build();
+    // Tauri's default Windows manifest (Common Controls v6) plus the segment heap
+    // (Windows 10 2004+): the NT/LFH process heap kept far more committed than allocated.
+    if let Err(error) = tauri_build::try_build(
+        tauri_build::Attributes::new().windows_attributes(
+            tauri_build::WindowsAttributes::new()
+                .app_manifest(include_str!("windows-app-manifest.xml")),
+        ),
+    ) {
+        println!("{error:#}");
+        std::process::exit(1);
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         cc::Build::new()
             .file(manifest_dir.join("src/ios_audio_bridge.m"))
@@ -160,6 +170,7 @@ fn emit_executable_input_reruns(repo_root: &Path, manifest_dir: &Path) {
         repo_root.join("apps/hub-mailbox"),
         manifest_dir.join("Cargo.toml"),
         manifest_dir.join("build.rs"),
+        manifest_dir.join("windows-app-manifest.xml"),
         manifest_dir.join("src"),
         manifest_dir.join("icons"),
         manifest_dir.join("operator"),

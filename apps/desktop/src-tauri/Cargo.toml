@@ -18,6 +18,9 @@ webdriver = ["dep:tauri-plugin-wdio-webdriver"]
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
 swarm-hooks = ["hub-app/swarm-hooks"]
+# mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
+# back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
+mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 
 [build-dependencies]
 cc = "=1.2.66"
@@ -26,6 +29,9 @@ tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
 data-encoding.workspace = true
+# `mimalloc` only: the allocator, and its sys crate for `mi_option_set` (`extended`).
+libmimalloc-sys = { workspace = true, features = ["extended"], optional = true }
+mimalloc = { workspace = true, features = ["extended"], optional = true }
 hub-app.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
@@ -94,6 +100,7 @@ windows-core = "=0.61.2"
 # The Attachment Services STA worker (received_file_safety.rs) wakes on an
 # event: Win32_Security and Win32_System_Threading, which hub-audio-platform
 # already enables on this same crate.
+# The heap trim (heap_trim.rs): Win32_System_Memory's HeapSetInformation.
 windows = { workspace = true, features = [
     "Data_Xml_Dom",
     "Foundation",
@@ -104,6 +111,7 @@ windows = { workspace = true, features = [
     "Win32_System_Registry",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
