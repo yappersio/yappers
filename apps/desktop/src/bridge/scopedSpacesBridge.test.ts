@@ -14,6 +14,7 @@ import {
   type ScopedChannelAccessChoice,
   parseScopedSpaceMemberSearch,
   scopedSearchSpaceMembers,
+  scopedSharedSpaces,
 } from "./scopedSpacesBridge";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -535,5 +536,32 @@ describe("scopedSearchSpaceMembers (#52)", () => {
     expect(invoke).toHaveBeenLastCalledWith("scoped_search_space_members", { spaceId: "a".repeat(64), query: "kenji", after: null, limit: 25 });
     expect(() => parseScopedSpaceMemberSearch({ members: [], next: "not hex" })).toThrow();
     await expect(scopedSearchSpaceMembers("a".repeat(64), "x", null, 51)).rejects.toThrow();
+  });
+});
+
+describe("scopedSharedSpaces", () => {
+  it("asks once for the batch and reads each account's Spaces in the order asked", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      accounts: [
+        { accountId: MEMBER_ACCOUNT_ID, spaceIds: [SPACE_ID] },
+        { accountId: OWNER_ACCOUNT_ID, spaceIds: [] },
+      ],
+    });
+    const shared = await scopedSharedSpaces([MEMBER_ACCOUNT_ID, OWNER_ACCOUNT_ID]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("scoped_shared_spaces", { accountIds: [MEMBER_ACCOUNT_ID, OWNER_ACCOUNT_ID] });
+    expect([...shared]).toEqual([
+      [MEMBER_ACCOUNT_ID, [SPACE_ID]],
+      [OWNER_ACCOUNT_ID, []],
+    ]);
+  });
+
+  it("refuses an answer about other accounts, a missing one or a malformed Space id", async () => {
+    vi.mocked(invoke).mockResolvedValue({ accounts: [{ accountId: OWNER_ACCOUNT_ID, spaceIds: [] }] });
+    await expect(scopedSharedSpaces([MEMBER_ACCOUNT_ID])).rejects.toThrow("accountId is invalid");
+    vi.mocked(invoke).mockResolvedValue({ accounts: [] });
+    await expect(scopedSharedSpaces([MEMBER_ACCOUNT_ID])).rejects.toThrow();
+    vi.mocked(invoke).mockResolvedValue({ accounts: [{ accountId: MEMBER_ACCOUNT_ID, spaceIds: ["nope"] }] });
+    await expect(scopedSharedSpaces([MEMBER_ACCOUNT_ID])).rejects.toThrow("spaceId is invalid");
   });
 });

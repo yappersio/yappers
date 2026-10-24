@@ -329,6 +329,23 @@ export function spaceHandlers(context) {
         total: sorted.length,
       };
     },
+    // Which of the reader's Spaces list each asked account, in the order asked (owner, 2026-10-24).
+    scoped_shared_spaces(args) {
+      const local = context.localAccountId();
+      if (!Array.isArray(args.accountIds) || args.accountIds.length > 500) refuse("scoped_invalid_input");
+      const mine = state.spaces.filter(
+        (space) => space.productKind !== "group" && findMember(space, local) !== null,
+      );
+      return {
+        accounts: args.accountIds.map((accountId) => ({
+          accountId,
+          spaceIds:
+            accountId === local
+              ? []
+              : mine.filter((space) => findMember(space, accountId) !== null).map((space) => space.spaceId),
+        })),
+      };
+    },
     scoped_space_members_by_id(args) {
       const space = context.memberSpace(args.spaceId);
       const local = context.localAccountId();

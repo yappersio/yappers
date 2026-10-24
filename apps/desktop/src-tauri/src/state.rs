@@ -198,7 +198,8 @@ mod scoped_moderation_log;
 pub use scoped_moderation_log::ScopedModerationLogResponse;
 mod scoped_presence_scale;
 pub use scoped_presence_scale::{
-    ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse, ScopedSpaceMembersPageResponse,
+    ScopedSharedSpacesResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
+    ScopedSpaceMembersPageResponse,
 };
 mod scoped_roles;
 mod scoped_space_settings;

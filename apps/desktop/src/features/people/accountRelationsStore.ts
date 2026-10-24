@@ -1,10 +1,10 @@
 // The records behind an account's hints (`accountRelations.ts`) that the snapshot and the query
 // store do not already hold, read on demand and kept for a minute: which of the reader's Spaces an
-// account is a member of (one `scopedSpaceMembersById` point read per Space for every account asked
-// about in the same tick, one Space at a time), a Space's join links with their creators, and the
-// newest page of a Space's moderation log for a reader who may read it. A failed read leaves a fact
-// unknown, which shows nothing. Every record belongs to the account that read it and is dropped when
-// another becomes active.
+// account is a member of (one `scopedSharedSpaces` read for every account asked about in the same
+// tick, which never waits for the backend's operations lock), a Space's join links with their
+// creators, and the newest page of a Space's moderation log for a reader who may read it. A failed
+// read leaves a fact unknown, which shows nothing. Every record belongs to the account that read it
+// and is dropped when another becomes active.
 
 import { createStore } from "zustand/vanilla";
 
@@ -12,6 +12,7 @@ import { scopedJoinLinks } from "../../bridge/scopedJoinBridge";
 import { scopedModerationLog, type ModerationLogRow } from "../../bridge/scopedModerationLogBridge";
 import {
   SCOPED_MEMBER_PAGE_MAX,
+  scopedSharedSpaces,
   scopedSpaceMembersById,
   type ScopedSpaceSummary,
 } from "../../bridge/scopedSpacesBridge";
@@ -129,17 +130,15 @@ async function flushMemberships(owner: string): Promise<void> {
   pendingMembers.clear();
   if (spaces === null || asked.length === 0) return;
   for (const accountId of asked) flightMembers.add(accountId);
-  const found = new Map<string, Set<string>>(asked.map((accountId) => [accountId, new Set<string>()]));
-  for (const space of spaces) {
-    for (let start = 0; start < asked.length; start += SCOPED_MEMBER_PAGE_MAX) {
-      try {
-        const members = await scopedSpaceMembersById(space.spaceId, asked.slice(start, start + SCOPED_MEMBER_PAGE_MAX));
-        for (const member of members) found.get(member.accountId)?.add(space.spaceId);
-      } catch {
-        // A Space that cannot be read says nothing about anyone.
-      }
-      if (localAccountId() !== owner) return;
+  const found = new Map<string, ReadonlySet<string>>();
+  for (let start = 0; start < asked.length; start += SCOPED_MEMBER_PAGE_MAX) {
+    try {
+      const shared = await scopedSharedSpaces(asked.slice(start, start + SCOPED_MEMBER_PAGE_MAX));
+      for (const [accountId, spaceIds] of shared) found.set(accountId, new Set(spaceIds));
+    } catch {
+      // Accounts that could not be read stay unknown, and show no shared Space.
     }
+    if (localAccountId() !== owner) return;
   }
   for (const accountId of asked) flightMembers.delete(accountId);
   const at = Date.now();
