@@ -5,6 +5,7 @@ import { createDownloadScan, removeDownload, type DownloadRow, type DownloadScan
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatBytes } from "../../i18n/format";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { dmTransfers } from "../messages/dmAttachmentStore";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
@@ -53,6 +54,11 @@ export function DownloadsPanel({ session }: { session: CurrentSession }) {
       if (current()) toast.show({ tone: "positive", title: text.downloadsRemoved });
     } catch (error) { fail(error); }
     finally {
+      // G5-01: a DM download this session remembers as saved would mask the file's new state.
+      if (attempted && "dm" in row.target) {
+        const [peerAccountId, deliveryId, contentId] = row.target.dm;
+        dmTransfers.forget({ accountId: binding.accountId, peerAccountId, deliveryId, contentId }, row);
+      }
       flight.current = false;
       if (current()) { setBusy(false); if (attempted) void read(true); }
     }
