@@ -149,7 +149,7 @@ mod room_scoped_member_profile;
 mod room_scoped_outgoing_join;
 pub use room_scoped_member_profile::{
     ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS, RoomScopedMemberName, RoomScopedMemberProfileError,
-    RoomScopedMemberProfilePut,
+    RoomScopedMemberProfilePut, RoomScopedMemberProfilePuts,
 };
 pub use room_scoped_outgoing_join::{
     MAX_OUTGOING_JOINS, OUTGOING_JOIN_LIFETIME_MS, RoomScopedOutgoingJoin,
