@@ -405,7 +405,9 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             peer_account_id,
             link.remote().endpoint_id(),
             opening,
-            true,
+            // A Space this device just joined is its own: a member dialing it while its history
+            // is still on the way brings it, with no proof to give first.
+            !app.scoped_room_runtime.joining(room_id),
         )
         .await?;
         return Ok(ScopedJoinLinkAnswer::Ended {
@@ -1202,6 +1204,7 @@ async fn run_invitee_join(
         match response_frame.kind {
             RoomScopedFrameKind::JoinAccepted(echoed) => {
                 return if echoed.unsigned.operation_id == operation_id {
+                    app.scoped_room_runtime.note_joining(ticket.room_id);
                     Ok(())
                 } else {
                     Err(abort(
@@ -1211,7 +1214,10 @@ async fn run_invitee_join(
                     .await)
                 };
             }
-            RoomScopedFrameKind::JoinAlreadyMember => return Ok(()),
+            RoomScopedFrameKind::JoinAlreadyMember => {
+                app.scoped_room_runtime.note_joining(ticket.room_id);
+                return Ok(());
+            }
             RoomScopedFrameKind::Close {
                 code,
                 retry_after_ms,

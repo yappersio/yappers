@@ -62,6 +62,10 @@ pub(super) const MAX_PENDING_IMPORT_OPERATIONS: usize = 256;
 /// ([`ScopedRoomRuntime::hold_unadmitted`]): a requester's authority waits there through its
 /// one join session, so this bounds the requesters this device serves at a time.
 const MAX_UNADMITTED_AUTHORITIES: usize = 256;
+/// How long a Space this device joined counts as just joined ([`ScopedRoomRuntime::joining`]).
+const JOINING_SPAN: std::time::Duration = std::time::Duration::from_secs(600);
+/// The most Spaces counted as just joined at once.
+const MAX_JOINING: usize = 64;
 
 /// ADR 0055 plan slice S37d: how many operations, per room, an admission
 /// remembers dropping because their author's manifest never arrived
@@ -512,6 +516,8 @@ pub(crate) struct ScopedRoomRuntime {
     /// Review G3-04: the same for `CatchUp` peers, apart, so a stranger flood never evicts a
     /// requester's or invitee's.
     catch_up_unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
+    /// Spaces this process joined lately, by when: see [`Self::note_joining`].
+    joining: Mutex<BTreeMap<RoomId, tokio::time::Instant>>,
     /// ADR 0055 plan slice P3: every authority this app resolved from the
     /// store, local or a peer's, while its inputs are unchanged; see
     /// [`Self::authority_cache`].
@@ -887,6 +893,34 @@ impl ScopedRoomRuntime {
     /// space, and an evicted requester only handshakes again.
     pub(super) fn hold_unadmitted(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
         hold_in(&self.unadmitted, authority);
+    }
+
+    /// Notes that this device just joined `room`: until its history arrives it may hold
+    /// nothing of the Space, so a member dialing it is a `CatchUp` peer, whose catch-up must
+    /// bring the Space to it rather than wait for a proof only the Space's state could judge.
+    /// Kept for [`JOINING_SPAN`], at most [`MAX_JOINING`] Spaces.
+    pub(super) fn note_joining(&self, room: RoomId) {
+        let mut joining = self.joining.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = tokio::time::Instant::now();
+        joining.retain(|_, at| now.saturating_duration_since(*at) < JOINING_SPAN);
+        if joining.len() >= MAX_JOINING
+            && let Some(oldest) = joining
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(room, _)| *room)
+        {
+            joining.remove(&oldest);
+        }
+        joining.insert(room, now);
+    }
+
+    /// Whether this device joined `room` within [`JOINING_SPAN`] ([`Self::note_joining`]).
+    pub(super) fn joining(&self, room: RoomId) -> bool {
+        self.joining
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&room)
+            .is_some_and(|at| at.elapsed() < JOINING_SPAN)
     }
 
     /// [`Self::hold_unadmitted`] for a `CatchUp` peer, in its own book.
