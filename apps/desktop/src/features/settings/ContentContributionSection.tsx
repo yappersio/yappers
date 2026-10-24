@@ -349,7 +349,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           />
         </form>
       )}
-      {/* What this device downloads for itself follows what it keeps and shares for others. */}
       <AutoDownloadSettings />
       <DownloadsPanel session={session} />
     </SettingsPage>

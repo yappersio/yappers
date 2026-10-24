@@ -29,6 +29,39 @@ fn bounded_image(bytes: Vec<u8>) -> Option<Vec<u8>> {
     hub_app::clean_image(&bytes, CLEAN_IMAGE_INLINE_EDGE)
         .ok()
         .map(|clean| clean.bytes)
+        // The bridge accepts at most the sanitized-output budget.
+        .filter(|clean| clean.len() <= hub_app::CLEAN_GIF_OUTPUT_MAX_BYTES)
+}
+
+/// A GIF gives back its thumbnail slot and waits for the GIF worker instead
+/// (`clean_images::GIF_WORKERS`): its re-encode never holds a thumbnail up.
+/// It gives the slot back only once it holds a place in the bounded GIF queue
+/// (`clean_images::GIF_QUEUE`), so the source buffers waiting for the worker
+/// stay bounded too: at most the queue, the worker and the thumbnail slots.
+async fn gif_permit_for(
+    bytes: Option<&[u8]>,
+    permit: tokio::sync::SemaphorePermit<'static>,
+) -> Result<tokio::sync::SemaphorePermit<'static>, DesktopStateError> {
+    if !bytes.is_some_and(hub_app::is_gif) {
+        return Ok(permit);
+    }
+    gif_handoff(&clean_images::GIF_QUEUE, &clean_images::GIF_WORKERS, permit)
+        .await
+        .ok_or(DesktopStateError::StateUnavailable)
+}
+
+/// [`gif_permit_for`]'s handoff: `permit` is held until a `queue` place is,
+/// and that place until a `workers` permit is.
+async fn gif_handoff(
+    queue: &'static tokio::sync::Semaphore,
+    workers: &'static tokio::sync::Semaphore,
+    permit: tokio::sync::SemaphorePermit<'static>,
+) -> Option<tokio::sync::SemaphorePermit<'static>> {
+    let place = queue.acquire().await.ok()?;
+    drop(permit);
+    let worker = workers.acquire().await.ok()?;
+    drop(place);
+    Some(worker)
 }
 
 impl DesktopState {
@@ -75,15 +108,19 @@ impl DesktopState {
             )
             .map_err(map_attachment_selection_error)?;
         let reading = selected.clone();
-        let (bytes, _permit) = match tokio::task::spawn_blocking(move || {
-            let bytes = selected_preview_bytes(&reading).and_then(bounded_image);
-            (bytes, permit)
-        })
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => return Ok(None),
+        let Ok((source, permit)) =
+            tokio::task::spawn_blocking(move || (selected_preview_bytes(&reading), permit)).await
+        else {
+            return Ok(None);
         };
+        let permit = gif_permit_for(source.as_deref(), permit).await?;
+        let (bytes, _permit) =
+            match tokio::task::spawn_blocking(move || (source.and_then(bounded_image), permit))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => return Ok(None),
+            };
         let _operation = self.operations.lock().await;
         if !self.device_unlock_binding_is_current(&binding)
             || self.event_account_id() != Some(account)
@@ -161,6 +198,7 @@ impl DesktopState {
             }
             Err(error) => return Err(error),
         };
+        let permit = gif_permit_for(Some(&bytes), permit).await?;
         let (bytes, _permit) = match tokio::task::spawn_blocking(move || {
             let image = bounded_image(bytes.clone());
             (image.map(|image| (bytes, image)), permit)
@@ -224,6 +262,32 @@ mod tests {
     use super::super::{attachment_selections::SelectionTarget, encode_id};
     use super::*;
     use hub_core::ids::{AccountId, RoomChannelId, RoomId};
+
+    #[tokio::test]
+    async fn queued_gifs_keep_their_reading_slot_until_the_bounded_queue_has_room() {
+        use tokio::sync::Semaphore;
+        static READERS: Semaphore = Semaphore::const_new(4);
+        static QUEUE: Semaphore = Semaphore::const_new(2);
+        static WORKERS: Semaphore = Semaphore::const_new(0);
+        let mut waiting = Vec::new();
+        for _ in 0..4 {
+            let permit = READERS.acquire().await.unwrap();
+            waiting.push(tokio::spawn(gif_handoff(&QUEUE, &WORKERS, permit)));
+        }
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        // Two GIFs wait in the queue without a reading slot; the other two keep
+        // theirs, so no further source is read while the queue is full.
+        assert_eq!(QUEUE.available_permits(), 0);
+        assert_eq!(READERS.available_permits(), 2);
+        WORKERS.add_permits(4);
+        for handoff in waiting {
+            assert!(handoff.await.unwrap().is_some());
+        }
+        assert_eq!(READERS.available_permits(), 4);
+        assert_eq!(QUEUE.available_permits(), 2);
+    }
 
     /// The clean copy the webview gets of [`GIF`], never `GIF` itself.
     fn clean_gif() -> Vec<u8> {

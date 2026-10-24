@@ -7,7 +7,9 @@ import {
   type AttachmentThumbnailTarget, type StoredAttachmentThumbnailTarget,
 } from "./attachmentThumbnailsBridge";
 
-export const BOUNDED_IMAGE_MAX_BYTES = 8 * 1_048_576;
+/** The sanitized-output budget, native `CLEAN_GIF_OUTPUT_MAX_BYTES`: a fresh GIF re-encodes delta frames
+ * whole, so it may exceed the 8 MiB source budget; native makes a still past this. */
+export const BOUNDED_IMAGE_MAX_BYTES = 24 * 1_048_576;
 export type BoundedImageBytes = { bytes: ArrayBuffer; mimeType: "image/gif" | "image/png" | "image/jpeg" };
 
 /** Native has decoded and re-encoded the image within its limits: a fresh GIF, or
