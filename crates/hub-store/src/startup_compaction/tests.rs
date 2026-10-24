@@ -147,7 +147,7 @@ fn a_store_over_the_threshold_compacts_at_startup() {
     .unwrap();
     assert_eq!(*phases.borrow(), [true, false]);
     assert_eq!(rows(&store.database()), before);
-    assert_eq!(get(&store.database(), OUTCOME), Some(1));
+    assert_eq!(get(&store.database(), OUTCOME), Some(OUTCOME_COMPACTED));
     assert!(get(&store.database(), SUCCESS).is_some());
     assert!(size(&directory) < bytes);
 }
@@ -210,7 +210,7 @@ fn allocator_free_pages_shrink_without_changing_rows_and_reopen_normally() {
     assert_eq!(*phases.borrow(), [true, false]);
     assert_eq!(rows(&database), before);
     assert_eq!(get(&database, SUCCESS), Some(NOW));
-    assert_eq!(get(&database, OUTCOME), Some(1));
+    assert_eq!(get(&database, OUTCOME), Some(OUTCOME_COMPACTED));
     assert!(size(&directory) < bytes);
     drop(database);
     let store = crate::Store::open(Some(directory.path())).unwrap();
@@ -297,7 +297,7 @@ fn over_two_gb_is_recorded_as_skipped_and_deferred_for_a_week() {
         panic!("no compaction")
     })
     .unwrap();
-    assert_eq!(get(&database, OUTCOME), Some(2));
+    assert_eq!(get(&database, OUTCOME), Some(OUTCOME_TOO_LARGE));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
     assert_eq!(get(&database, SUCCESS), None);
     attempt(
@@ -369,7 +369,7 @@ fn over_two_gb_is_skipped_by_length_alone() {
         panic!("no compaction")
     })
     .unwrap();
-    assert_eq!(get(&database, OUTCOME), Some(2));
+    assert_eq!(get(&database, OUTCOME), Some(OUTCOME_TOO_LARGE));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
 }
 
@@ -384,7 +384,7 @@ fn a_check_under_the_threshold_is_recorded_and_waits_a_week() {
         panic!("no compaction")
     })
     .unwrap();
-    assert_eq!(get(&database, OUTCOME), Some(3));
+    assert_eq!(get(&database, OUTCOME), Some(OUTCOME_NOT_WORTH));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
     assert_eq!(get(&database, SUCCESS), None);
     // Within the week even a qualifying threshold does not check again.
@@ -407,5 +407,5 @@ fn a_check_under_the_threshold_is_recorded_and_waits_a_week() {
     )
     .unwrap();
     assert_eq!(*phases.borrow(), [true, false]);
-    assert_eq!(get(&database, OUTCOME), Some(1));
+    assert_eq!(get(&database, OUTCOME), Some(OUTCOME_COMPACTED));
 }
