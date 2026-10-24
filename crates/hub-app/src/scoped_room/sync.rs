@@ -621,6 +621,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 mod opening;
+#[cfg(test)]
+mod want_walk_tests;
 use opening::Opening;
 pub(crate) use opening::OpeningStatus;
 
@@ -824,6 +826,19 @@ const SCOPED_SYNC_PEER_SENT_CAPACITY: usize = 16_384;
 /// repair (`super::repair`).
 pub(super) const SCOPED_SYNC_WANT_ANSWER_OPERATIONS: usize =
     2 * ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS;
+/// How many of a scope's operations one `WantOps` answer, or one
+/// [`PeerKnowledge::heads_closure`], reads at most while it walks the
+/// scope's history: sixteen answers' worth, so a long history (a
+/// 5,000-member Space's governance passes 10,000 records) is walked over
+/// several answers, each bounded, and never more than a reducer folds.
+const SCOPED_SYNC_WANT_WALK_READS: usize = {
+    let reads = 16 * SCOPED_SYNC_WANT_ANSWER_OPERATIONS;
+    if reads < hub_room::MAX_SCOPED_LOG_ACTIONS {
+        reads
+    } else {
+        hub_room::MAX_SCOPED_LOG_ACTIONS
+    }
+};
 /// ADR 0055 plan slice S37d: how long a head this side asked its peer for
 /// holds back the scopes resting on its scope ([`PeerKnowledge::pull_blocked`])
 /// -- one anti-entropy interval, after which the next round asks again.
@@ -6144,17 +6159,11 @@ async fn serve_want_ops(
         let room = SCOPED_SYNC_WANT_ANSWER_OPERATIONS.saturating_sub(answer.len());
         // The peer holds the scope's history up to the heads it showed.
         let held = peer.heads_closure(store, *scope_id)?;
-        let mut missing = missing_closure(store, *scope_id, scope_seeds, peer, &held)?;
-        let order = oldest_first(&missing.operations, &missing.seeds);
-        if order.len() > room {
+        let (page, more) = missing_page(store, *scope_id, scope_seeds, peer, &held, room)?;
+        if more {
             unfinished.push(*scope);
         }
-        answer.extend(
-            order
-                .into_iter()
-                .take(room)
-                .filter_map(|operation_id| missing.operations.remove(&operation_id)),
-        );
+        answer.extend(page);
     }
     let room = SCOPED_SYNC_WANT_ANSWER_OPERATIONS.saturating_sub(answer.len());
     let mut lanes_answer = lane_answer(store, peer, wanted, room)?;
@@ -6883,56 +6892,177 @@ impl PullProbe {
     }
 }
 
-/// ADR 0055 plan slice S37d: one scope's operations one `WantOps` answer
-/// owes its peer ([`missing_closure`]), and the requested ones among them.
-struct MissingClosure {
-    operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
-    seeds: Vec<RoomOperationId>,
-}
-
-/// `seeds`, requested operations of `scope`, with every same-scope ancestor
-/// of theirs this device holds that `peer` neither showed it holds, nor was
-/// sent, nor holds below the heads it showed of the scope (`held`, see
-/// [`PeerKnowledge::heads_closure`]).
-fn missing_closure(
+/// The next page of one scope's operations a `WantOps` answer owes its peer,
+/// at most `room`, ancestors first, and whether more remains: `seeds`, the
+/// requested operations, with every same-scope ancestor of theirs this device
+/// holds that `peer` neither showed it holds, nor was sent, nor holds below
+/// the heads it showed of the scope (`held`, see
+/// [`PeerKnowledge::heads_closure`]). The walk reads at most
+/// [`SCOPED_SYNC_WANT_WALK_READS`] operations an answer and goes on in the
+/// next ([`WantWalk`]); what it has not settled yet waits, so whatever an
+/// answer sends, the peer holds all it rests on.
+fn missing_page(
     store: &Store,
     scope_id: RoomScopeId,
     seeds: Vec<SignedRoomScopedOperation>,
-    peer: &PeerKnowledge,
+    peer: &mut PeerKnowledge,
     held: &BTreeSet<RoomOperationId>,
-) -> Result<MissingClosure, ScopedSyncError> {
-    let mut operations: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
-    let mut seed_ids = Vec::with_capacity(seeds.len());
-    let mut walk: Vec<RoomOperationId> = Vec::new();
-    for seed in seeds {
-        let operation_id = seed.unsigned.operation_id;
-        seed_ids.push(operation_id);
-        walk.extend(same_scope_parents(&seed));
-        operations.insert(operation_id, seed);
-    }
+    room: usize,
+) -> Result<(Vec<SignedRoomScopedOperation>, bool), ScopedSyncError> {
     let reader = store
         .room_scoped_durable_scope_reader(scope_id)
         .map_err(ScopedRoomError::from)?;
-    while let Some(operation_id) = walk.pop() {
-        if operations.contains_key(&operation_id)
-            || peer.knows(&operation_id)
-            || held.contains(&operation_id)
-        {
-            continue;
-        }
-        let found = reader
-            .operation(operation_id)
-            .map_err(ScopedRoomError::from)?;
-        let Some(operation) = found else {
-            continue;
-        };
-        walk.extend(same_scope_parents(&operation));
-        operations.insert(operation_id, operation);
+    let mut walk = peer.want_walks.remove(&scope_id).unwrap_or_default();
+    let mut asked: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
+    for seed in seeds {
+        walk.seed(seed.unsigned.operation_id, same_scope_parents(&seed));
+        asked.insert(seed.unsigned.operation_id, seed);
     }
-    Ok(MissingClosure {
-        operations,
-        seeds: seed_ids,
-    })
+    let known = |operation_id: &RoomOperationId| {
+        !asked.contains_key(operation_id)
+            && (peer.knows(operation_id) || held.contains(operation_id))
+    };
+    walk.advance(
+        |operation_id| {
+            Ok::<_, ScopedSyncError>(
+                reader
+                    .operation(operation_id)
+                    .map_err(ScopedRoomError::from)?
+                    .map(|operation| same_scope_parents(&operation)),
+            )
+        },
+        known,
+        SCOPED_SYNC_WANT_WALK_READS,
+    )?;
+    let (ids, more) = walk.page(known, room);
+    let mut page = Vec::with_capacity(ids.len());
+    for operation_id in ids {
+        if let Some(operation) = asked.remove(&operation_id) {
+            page.push(operation);
+        } else if let Some(operation) = reader
+            .operation(operation_id)
+            .map_err(ScopedRoomError::from)?
+        {
+            page.push(operation);
+        }
+    }
+    if !walk.is_finished() {
+        peer.want_walks.insert(scope_id, walk);
+    }
+    Ok((page, more))
+}
+
+/// One scope's walk of its history for a peer's `WantOps` answers: a
+/// depth-first walk from each requested operation in turn down its
+/// same-scope parents, which settles an operation -- puts it on `ready` --
+/// once every parent of it is settled or known to the peer, so `ready` is
+/// always ancestors first. It reads at most a bounded number of operations
+/// each answer ([`Self::advance`]) and goes on in the next, and only ever
+/// holds operation ids.
+#[derive(Default)]
+pub(super) struct WantWalk {
+    /// Requested operations not walked from yet, with their parents.
+    seeds: VecDeque<(RoomOperationId, Vec<RoomOperationId>)>,
+    /// The path being walked, each one a parent of the one below it, with
+    /// the parents of it still to settle.
+    path: Vec<(RoomOperationId, Vec<RoomOperationId>)>,
+    /// Every operation the walk reached.
+    reached: HashSet<RoomOperationId>,
+    /// Settled operations, ancestors first, until the peer knows them.
+    ready: VecDeque<RoomOperationId>,
+}
+
+impl WantWalk {
+    /// Walks from `operation_id`, requested, next; one settled already is
+    /// sent again.
+    pub(super) fn seed(&mut self, operation_id: RoomOperationId, parents: Vec<RoomOperationId>) {
+        if !self.reached.contains(&operation_id) {
+            self.seeds.push_back((operation_id, parents));
+        } else if !self.ready.contains(&operation_id)
+            && !self
+                .path
+                .iter()
+                .any(|(on_path, _)| *on_path == operation_id)
+        {
+            self.ready.push_back(operation_id);
+        }
+    }
+
+    /// Walks on, reading at most `reads` operations with `parents_of`
+    /// (`None` for one this device does not hold), and passing every one
+    /// `known` says the peer holds. Returns how many it read.
+    pub(super) fn advance<E>(
+        &mut self,
+        mut parents_of: impl FnMut(RoomOperationId) -> Result<Option<Vec<RoomOperationId>>, E>,
+        known: impl Fn(&RoomOperationId) -> bool,
+        reads: usize,
+    ) -> Result<usize, E> {
+        let Self {
+            seeds,
+            path,
+            reached,
+            ready,
+        } = self;
+        let mut read = 0;
+        loop {
+            if path.is_empty() {
+                let Some((seed, parents)) = seeds.pop_front() else {
+                    break;
+                };
+                if reached.insert(seed) {
+                    path.push((seed, parents));
+                }
+                continue;
+            }
+            let Some((_, parents)) = path.last_mut() else {
+                break;
+            };
+            let next = loop {
+                match parents.pop() {
+                    Some(parent) if known(&parent) || reached.contains(&parent) => {}
+                    other => break other,
+                }
+            };
+            let Some(parent) = next else {
+                if let Some((settled, _)) = path.pop() {
+                    ready.push_back(settled);
+                }
+                continue;
+            };
+            if read == reads {
+                if let Some((_, parents)) = path.last_mut() {
+                    parents.push(parent);
+                }
+                break;
+            }
+            read += 1;
+            reached.insert(parent);
+            if let Some(grandparents) = parents_of(parent)? {
+                path.push((parent, grandparents));
+            }
+        }
+        Ok(read)
+    }
+
+    /// The next at most `room` settled operations the peer does not know
+    /// yet, ancestors first, and whether more remains to send or walk. What
+    /// it returns stays until the peer knows it, so a page the writer
+    /// refused goes again.
+    pub(super) fn page(
+        &mut self,
+        known: impl Fn(&RoomOperationId) -> bool,
+        room: usize,
+    ) -> (Vec<RoomOperationId>, bool) {
+        self.ready.retain(|operation_id| !known(operation_id));
+        let page: Vec<RoomOperationId> = self.ready.iter().take(room).copied().collect();
+        let more = self.ready.len() > page.len() || !self.path.is_empty() || !self.seeds.is_empty();
+        (page, more)
+    }
+
+    /// Whether nothing is left to walk, and everything settled was paged.
+    fn is_finished(&self) -> bool {
+        self.path.is_empty() && self.seeds.is_empty() && self.ready.is_empty()
+    }
 }
 
 /// ADR 0055 plan slice S37d: one scope's [`PeerKnowledge::heads_closure`]:
@@ -6963,23 +7093,30 @@ fn any_held(
     Ok(false)
 }
 
-/// Every operation of `scope_id` this device holds that is one of `roots` or
-/// an ancestor of one, read one by one in one read transaction, however long
-/// the scope's history.
+/// The operations of `scope_id` this device holds that are one of `roots` or
+/// an ancestor of one, the nearest first, at most
+/// [`SCOPED_SYNC_WANT_WALK_READS`] of them: what a `WantOps` answer passes as
+/// held there. Past the bound, an older one it did not reach is walked as
+/// missing and may go again, which the peer drops as held.
 fn scope_ancestors(
     store: &Store,
     scope_id: RoomScopeId,
     roots: Vec<RoomOperationId>,
 ) -> Result<BTreeSet<RoomOperationId>, ScopedSyncError> {
     let mut reached = BTreeSet::new();
-    let mut walk = roots;
+    let mut walk = VecDeque::from(roots);
     let reader = store
         .room_scoped_durable_scope_reader(scope_id)
         .map_err(ScopedRoomError::from)?;
-    while let Some(operation_id) = walk.pop() {
+    let mut reads = 0;
+    while let Some(operation_id) = walk.pop_front() {
         if reached.contains(&operation_id) {
             continue;
         }
+        if reads == SCOPED_SYNC_WANT_WALK_READS {
+            break;
+        }
+        reads += 1;
         let found = reader
             .operation(operation_id)
             .map_err(ScopedRoomError::from)?
@@ -7580,6 +7717,9 @@ struct PeerKnowledge {
     /// scope's history up to `scope_heads`, walked once per heads round
     /// ([`Self::heads_closure`]).
     held_closures: BTreeMap<RoomScopeId, HeldClosure>,
+    /// Per scope, the walk of its history this side's `WantOps` answers go
+    /// on with ([`WantWalk`]), until it sent the peer all it found.
+    want_walks: BTreeMap<RoomScopeId, WantWalk>,
     /// ADR 0055 plan slice S37d: per scope, the heads this side asked the
     /// peer for and does not hold yet, and when it last asked.
     wanted: BTreeMap<RoomScopeId, (tokio::time::Instant, BTreeSet<RoomOperationId>)>,

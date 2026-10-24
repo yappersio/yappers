@@ -719,6 +719,19 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
         ),
         Err(MessageHistoryError::Limit(_))
     ));
+    // A caption within its bytes but past 4,000 characters is refused too.
+    assert!(matches!(
+        history.direct_message_with_attachments(
+            local,
+            peer,
+            &"t".repeat(hub_core::limits::MESSAGE_TEXT_CHARS + 1),
+            None,
+            staged.clone(),
+        ),
+        Err(MessageHistoryError::Limit(
+            hub_core::bounded::LimitError::Characters { .. }
+        ))
+    ));
     let draft = history
         .direct_message_with_attachments(
             local,

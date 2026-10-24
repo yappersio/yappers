@@ -42,8 +42,8 @@ const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + RoomOperationId
 
 /// Per-store cap on distinct (local account, room, channel) read markers,
 /// so a runaway caller cannot grow this table without bound. A new channel's
-/// marker past it evicts the marker read least recently -- the one whose
-/// position is oldest -- instead of failing: that channel, if it ever gets
+/// marker past it evicts the marker with the oldest read position instead
+/// of failing: that channel, if it ever gets
 /// a new message, counts as unread again from the start.
 pub const MAX_ROOM_SCOPED_READ_MARKERS: usize = 8_192;
 
@@ -268,7 +268,7 @@ impl Store {
             };
             if current != Some(selected) {
                 if current.is_none() && at_capacity(table.len()?)? {
-                    evict_least_recently_read(&mut table)?;
+                    evict_oldest_read_position(&mut table)?;
                 }
                 table.insert(key.as_slice(), encode_value(selected).as_slice())?;
             }
@@ -331,7 +331,7 @@ fn at_capacity(count: u64) -> Result<bool, RoomScopedReadMarkerError> {
 /// Removes the marker with the oldest position, a row that does not decode
 /// first. One pass over the full table, only when a new channel's marker
 /// meets the cap.
-fn evict_least_recently_read(
+fn evict_oldest_read_position(
     table: &mut redb::Table<&[u8], &[u8]>,
 ) -> Result<(), RoomScopedReadMarkerError> {
     let mut oldest: Option<(Option<RoomScopedReadMarkerPosition>, Vec<u8>)> = None;
@@ -509,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_channel_past_the_cap_evicts_the_least_recently_read_marker() {
+    fn a_new_channel_past_the_cap_evicts_the_oldest_read_position() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let (account, room, _) = scope();
@@ -518,7 +518,7 @@ mod tests {
             bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
             RoomChannelId::from_bytes(bytes)
         };
-        // Seed valid rows in one transaction, channel 7 read least recently; the public call
+        // Seed valid rows in one transaction, channel 7 at the oldest read position; the public call
         // exercises admission at the cap.
         let write = store.database().begin_write().unwrap();
         {
@@ -546,7 +546,7 @@ mod tests {
                 .room_scoped_read_marker(account, room, channel(7))
                 .unwrap(),
             None,
-            "the marker read least recently went"
+            "the oldest read position went"
         );
         assert_eq!(
             store.room_scoped_read_markers(account).unwrap().len(),

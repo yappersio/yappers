@@ -652,7 +652,10 @@ impl DesktopState {
             .app
             .begin_content_operation()
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
-        if text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES {
+        if text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
+            || hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)
+                .is_err()
+        {
             return Err(dm_error(DmAttachmentErrorKind::TextTooLong));
         }
         let blobs = self
