@@ -151,18 +151,25 @@ impl DesktopState {
         Option<FrontendPreferencesResponse>,
         Vec<String>,
     ) {
+        // Held across the native setters, relay checks included, on purpose: a second read waits
+        // and gets this read's result instead of applying the same settings again.
         let mut delivered = self.restore_preferences.lock().await;
-        let ciphertext_hash = self
+        let Some(hash) = self
             .app
             .pending_account_backup_adoption()
             .ok()
             .flatten()
-            .map(|pending| pending.ciphertext_hash);
-        if let (Some(hash), Some(held)) = (ciphertext_hash, delivered.as_ref())
+            .map(|pending| pending.ciphertext_hash)
+        else {
+            // No import waits for them: nothing to apply or to finish.
+            *delivered = None;
+            return (None, None, Vec::new());
+        };
+        if let Some(held) = delivered.as_ref()
             && held.ciphertext_hash == hash
         {
             return (
-                ciphertext_hash,
+                Some(hash),
                 held.preferences.clone(),
                 held.settings_skipped.clone(),
             );
@@ -175,12 +182,12 @@ impl DesktopState {
             ),
             None => None,
         };
-        *delivered = ciphertext_hash.map(|hash| DeliveredRestorePreferences {
+        *delivered = Some(DeliveredRestorePreferences {
             ciphertext_hash: hash,
             preferences: preferences.clone(),
             settings_skipped: settings_skipped.clone(),
         });
-        (ciphertext_hash, preferences, settings_skipped)
+        (Some(hash), preferences, settings_skipped)
     }
 
     /// The person's answer to a copy found after "continue without backup": yes unlocks the

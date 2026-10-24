@@ -93,8 +93,8 @@ pub(crate) struct SearchState {
     status: Mutex<Option<RestoreBackupSearchStatus>>,
     poke: tokio::sync::Notify,
     cancel: Mutex<Option<CancellationToken>>,
-    /// The installed copy's preferences, by its ciphertext hash, until that adoption finishes.
-    preferences: Mutex<Option<([u8; 32], ExportPreferences)>>,
+    /// The installed copy's preferences, until an adoption finishes.
+    preferences: Mutex<Option<ExportPreferences>>,
 }
 
 /// The search file: when it opened, until when it runs (0: closed), and whether the person
@@ -250,9 +250,7 @@ impl HubApp {
             .search
             .preferences
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = adoption
-            .preferences
-            .map(|preferences| (adoption.ciphertext_hash, preferences));
+            .unwrap_or_else(PoisonError::into_inner) = adoption.preferences;
         self.close_restore_backup_search(RestoreBackupSearchStatus::Installed {
             version: adoption.version.counter,
             contacts: adoption.contacts,
@@ -267,7 +265,7 @@ impl HubApp {
     }
 
     /// The preferences of the copy the search installed. Reading does not consume them: they
-    /// stay until [`HubApp::finish_account_backup_adoption`] ends that copy's adoption, so a
+    /// stay until [`HubApp::finish_account_backup_adoption`] ends the adoption, so a
     /// read that does not reach the webview loses nothing.
     pub fn restore_backup_preferences(&self) -> Option<ExportPreferences> {
         self.account_restore
@@ -275,24 +273,18 @@ impl HubApp {
             .preferences
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|(_, preferences)| preferences.clone())
+            .clone()
     }
 
-    /// The adoption of the copy with `ciphertext_hash` finished: its preferences are installed.
-    pub(crate) fn forget_restore_backup_preferences(&self, ciphertext_hash: [u8; 32]) {
-        let mut held = self
+    /// An adoption finished: the journal holds one at a time, so whatever was held is installed
+    /// or superseded, and no later read hands it out again.
+    pub(crate) fn forget_restore_backup_preferences(&self) {
+        *self
             .account_restore
             .search
             .preferences
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if held
-            .as_ref()
-            .is_some_and(|(hash, _)| *hash == ciphertext_hash)
-        {
-            *held = None;
-        }
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn close_restore_backup_search(&self, status: RestoreBackupSearchStatus) {

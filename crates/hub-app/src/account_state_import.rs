@@ -360,7 +360,7 @@ impl HubApp {
             .store()
             .account_backup_adoptions()
             .finish(identity.account_id(), ciphertext_hash)?;
-        self.forget_restore_backup_preferences(ciphertext_hash);
+        self.forget_restore_backup_preferences();
         Ok(finished)
     }
 
