@@ -13,7 +13,8 @@
 //!   the history it received
 //!   (`swarm_hooks::catch_up`), the store's writes per site
 //!   (`swarm_hooks::write_churn`), the app's big in-memory tables and the
-//!   database's page cache (`swarm_hooks::memory_components`), the
+//!   database's page cache (`swarm_hooks::memory_components`), the Windows
+//!   heap trims (`swarm_hooks::heap_trim_stats`), the
 //!   harness's own busy time ([`super::busy`]) and, unless `memory` is
 //!   false, the process's memory map on Windows (`super::mem_map`) and in a
 //!   `mem-profile` build the heap by allocation site (`super::mem_profile`);
@@ -340,6 +341,7 @@ async fn perf_stats(bot: &Bot, memory: bool) -> Value {
     let catch_up = swarm_hooks::catch_up();
     let (components, cache) = swarm_hooks::memory_components(&bot.state);
     let components: BTreeMap<&str, u64> = components.into_iter().collect();
+    let (heap_trims, last_heap_trim_micros) = swarm_hooks::heap_trim_stats();
     // Off the workers, as this command's own time; the map first, so the
     // heap report's own allocations stay out of it.
     let (heap, map) = if memory {
@@ -379,6 +381,10 @@ async fn perf_stats(bot: &Bot, memory: bool) -> Value {
                 "evictions": cache.evictions,
                 "readHits": cache.read_hits,
                 "readMisses": cache.read_misses,
+            },
+            "heapTrim": {
+                "trims": heap_trims,
+                "lastMicros": last_heap_trim_micros,
             },
             "heap": heap,
             "map": map,

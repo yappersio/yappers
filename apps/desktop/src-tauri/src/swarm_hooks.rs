@@ -12,7 +12,8 @@
 //!   running app: the invalidation loop with its network refresh actor (the
 //!   same batching, through `invalidation.rs`'s own batch type), the network
 //!   start, the content storage start, the content GC loop, the backup
-//!   production and the rebind once the last resort comes in. What only feeds the webview stays off: event emits (the
+//!   production, the rebind once the last resort comes in and the heap trim
+//!   (`heap_trim.rs`). What only feeds the webview stays off: event emits (the
 //!   invalidation events come back on a channel instead), the typing and DM
 //!   history status forwarders, voice, DM call, relay and screen share events,
 //!   the metered-network probe (its conditions stay unknown, which the
@@ -42,7 +43,8 @@
 //!   the history it received and the members a presence tick walks, and
 //!   what the process wrote to its database by call site, with the file's
 //!   length over time; [`memory_components`] the entries of the app's big
-//!   in-memory tables and the main database's page cache.
+//!   in-memory tables and the main database's page cache, [`heap_trim_stats`]
+//!   the Windows heap trims the services started (as the app's do).
 //! - [`attachment_stats`] is how the device answered the Space file permits
 //!   it served -- no copy held apart from a full permit book -- and what its
 //!   downloads waiting for a holder did.
@@ -156,6 +158,7 @@ pub fn start_services(state: &Arc<DesktopState>) -> mpsc::UnboundedReceiver<serd
     spawn_content_gc(Arc::clone(state));
     spawn_backup_production(Arc::clone(state));
     spawn_last_resort_rebind(Arc::clone(state));
+    crate::heap_trim::start();
     events
 }
 
@@ -292,6 +295,12 @@ pub use hub_store::swarm_hooks::{
 /// database's page cache, for the bloat scenario's memory breakdown.
 pub fn memory_components(state: &DesktopState) -> (Vec<(&'static str, u64)>, CacheStats) {
     state.swarm_memory_components()
+}
+
+/// The Windows heap trims done since the process started and the last one's duration in
+/// microseconds (`heap_trim.rs`); zeros elsewhere or with `YAPPERS_HEAP_TRIM=0`.
+pub fn heap_trim_stats() -> (u64, u64) {
+    crate::heap_trim::stats()
 }
 
 /// Every table of the device's database with its entries and bytes, for the

@@ -36,7 +36,7 @@
 //! memory and at most [`MAX_CAPTURES`] unresolved stacks.
 
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
+    alloc::{GlobalAlloc, Layout},
     backtrace::Backtrace,
     cell::Cell,
     collections::BTreeMap,
@@ -281,22 +281,29 @@ fn freed(ptr: *mut u8, size: usize) {
     remove(ptr as usize);
 }
 
-/// The system allocator, counted and sampled (see the module doc).
+/// The allocator the profiler counts: the system's, or mimalloc with `mimalloc`.
+#[cfg(not(feature = "mimalloc"))]
+const INNER: std::alloc::System = std::alloc::System;
+#[cfg(feature = "mimalloc")]
+const INNER: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// The system allocator (mimalloc with `mimalloc`), counted and sampled (see
+/// the module doc).
 pub struct Profiler;
 
-// SAFETY: every call goes to `System` with the caller's own layout and
+// SAFETY: every call goes to `INNER` with the caller's own layout and
 // pointer; the counting around it neither touches the memory nor fails.
 unsafe impl GlobalAlloc for Profiler {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let ptr = unsafe { System.alloc(layout) };
+        let ptr = unsafe { INNER.alloc(layout) };
         allocated(ptr, layout.size());
         ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let ptr = unsafe { System.alloc_zeroed(layout) };
+        let ptr = unsafe { INNER.alloc_zeroed(layout) };
         allocated(ptr, layout.size());
         ptr
     }
@@ -304,12 +311,12 @@ unsafe impl GlobalAlloc for Profiler {
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         freed(ptr, layout.size());
         // SAFETY: the caller's contract, passed on.
-        unsafe { System.dealloc(ptr, layout) };
+        unsafe { INNER.dealloc(ptr, layout) };
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        let moved = unsafe { INNER.realloc(ptr, layout, new_size) };
         if !moved.is_null() {
             freed(ptr, layout.size());
             allocated(moved, new_size);
