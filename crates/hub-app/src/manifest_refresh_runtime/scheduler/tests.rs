@@ -394,3 +394,39 @@ async fn sibling_recovery_does_not_change_contact_exhaustion() {
     assert!(recovery.exhausted.is_empty());
     assert!(!recovery.rearm(&mut routes));
 }
+
+/// R3-B-01: shutdown cancels a refresh still dialing instead of waiting it out, and
+/// keeps one that already finished.
+#[tokio::test(start_paused = true)]
+async fn shutdown_cancels_an_in_flight_refresh_instead_of_draining_it() {
+    use super::cancel_refreshes;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut refreshes = tokio::task::JoinSet::new();
+    refreshes.spawn(async { completion(vec![route(1)], Vec::new()) });
+    tokio::task::yield_now().await;
+    let dialed_on = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&dialed_on);
+    refreshes.spawn(async move {
+        // Three unreachable devices, one fifteen-second attempt each.
+        tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+        flag.store(true, Ordering::SeqCst);
+        completion(Vec::new(), Vec::new())
+    });
+    let started = tokio::time::Instant::now();
+    let finished = cancel_refreshes(&mut refreshes).await;
+    assert_eq!(
+        started,
+        tokio::time::Instant::now(),
+        "no simulated time waited"
+    );
+    assert!(
+        !dialed_on.load(Ordering::SeqCst),
+        "the dialing refresh was cancelled"
+    );
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].failed_routes, vec![route(1)]);
+    assert!(refreshes.is_empty());
+}
