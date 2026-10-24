@@ -135,11 +135,13 @@ export function isCancelKey(event: ComposerKey): boolean {
 }
 
 /**
- * The counter rule: a character counter that appears from a threshold (the
- * Spaces composer: 3,600 of 4,000), or a byte counter that always shows
- * (direct messages, where the limit is in UTF-8 bytes).
+ * The counter rule: a character counter that appears from a threshold (every
+ * message composer: 3,600 of 4,000), with the UTF-8 byte bound the native send
+ * also checks where the text has one (`maxBytes`: a text over it is over the
+ * limit, though the counter counts characters), or a byte counter that always
+ * shows.
  */
-export type ComposerCounter = { showFrom: number } | { bytes: true };
+export type ComposerCounter = { showFrom: number; maxBytes?: number } | { bytes: true };
 
 export interface CounterView {
   visible: boolean;
@@ -173,6 +175,6 @@ export function counterView(
     visible: characters >= counter.showFrom,
     value: characters,
     max: maxLength,
-    over: characters > maxLength,
+    over: characters > maxLength || (counter.maxBytes !== undefined && utf8Length(text) > counter.maxBytes),
   };
 }

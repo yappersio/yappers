@@ -63,7 +63,6 @@ export const composerMessages = {
     `That's ${characters} characters, over the ${limit} limit. Send it as a file.`,
   /** A message limit as a phrase, for the prompt that says a text is over it. */
   limitCharacters: (count: string) => `${count} characters`,
-  limitBytes: (count: string) => `${count} bytes`,
   longTextPreviewLabel: "Start of the text",
   sendAsFile: "Send as message.txt",
   keepAsText: "Keep as text",

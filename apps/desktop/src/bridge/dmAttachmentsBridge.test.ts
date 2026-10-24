@@ -138,11 +138,21 @@ describe("dmSendAttachments", () => {
     });
   });
 
+  it("passes a caption at both bounds", async () => {
+    vi.mocked(invoke).mockResolvedValue({ deliveryId: DELIVERY_ID });
+    for (const text of ["t".repeat(4_000), "ş".repeat(4_000), "\u{1f600}".repeat(2_048)]) {
+      await dmSendAttachments(PEER_ACCOUNT_ID, text, validSelection);
+      expect(invoke).toHaveBeenLastCalledWith("dm_send_attachments", expect.objectContaining({ text }));
+    }
+  });
+
   it.each([
     ["a malformed peer", "bad", "look", validSelection, null],
     ["a malformed reply", PEER_ACCOUNT_ID, "look", validSelection, "bad"],
     ["a hostile token", PEER_ACCOUNT_ID, "look", { ...validSelection, selectionToken: "x" }, null],
     ["an oversized caption", PEER_ACCOUNT_ID, "t".repeat(8 * 1024 + 1), validSelection, null],
+    ["a caption over 4,000 characters", PEER_ACCOUNT_ID, "t".repeat(4_001), validSelection, null],
+    ["a caption over 8,192 bytes", PEER_ACCOUNT_ID, "\u{1f600}".repeat(2_049), validSelection, null],
   ])("refuses %s before invoking", async (_label, peer, text, ref, replyTo) => {
     await expect(dmSendAttachments(peer, text, ref, replyTo)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();

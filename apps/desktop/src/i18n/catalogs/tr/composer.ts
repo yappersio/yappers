@@ -57,7 +57,6 @@ export const composerMessages: MessageCatalog["composer"] = {
     `Mesaj ${characters} karakter olur; sınır ${limit}. Dosya olarak gönder.`,
   /** A message limit as a phrase, for the prompt that says a text is over it. */
   limitCharacters: (count: string) => `${count} karakter`,
-  limitBytes: (count: string) => `${count} bayt`,
   longTextPreviewLabel: "Metnin başı",
   sendAsFile: "Dosya olarak gönder",
   keepAsText: "Mesajda kalsın",

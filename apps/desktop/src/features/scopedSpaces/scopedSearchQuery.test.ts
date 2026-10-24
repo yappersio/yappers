@@ -126,6 +126,20 @@ describe("loadMoreScopedSearchResults", () => {
     expect(scopedSearchMessages).not.toHaveBeenCalled();
   });
 
+  it("sends one request for two loads of the same cursor before the first answers (a double click)", async () => {
+    const store = createScopedSearchStore();
+    vi.mocked(scopedSearchMessages).mockResolvedValueOnce({ results: [result("1")], nextCursor: "cursor-a" });
+    await searchScopedChannelMessages(store, SPACE_ID, CHANNEL_ID, "hello");
+    vi.mocked(scopedSearchMessages).mockClear();
+    vi.mocked(scopedSearchMessages).mockResolvedValueOnce({ results: [result("2")], nextCursor: null });
+    await Promise.all([
+      loadMoreScopedSearchResults(store, SPACE_ID, CHANNEL_ID),
+      loadMoreScopedSearchResults(store, SPACE_ID, CHANNEL_ID),
+    ]);
+    expect(scopedSearchMessages).toHaveBeenCalledTimes(1);
+    expect(store.getState().entries[KEY]).toMatchObject({ status: "ready", results: [result("1"), result("2")] });
+  });
+
   it("is a no-op once the last page is already loaded (nextCursor: null)", async () => {
     const store = createScopedSearchStore();
     vi.mocked(scopedSearchMessages).mockResolvedValueOnce({ results: [result("1")], nextCursor: null });

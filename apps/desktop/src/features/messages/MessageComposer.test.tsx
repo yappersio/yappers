@@ -56,13 +56,15 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
     expect(html).not.toContain(" / 4,000");
   });
 
-  it("shows the picked files as the tray, one card each, and counts the caption against 8,192 bytes", () => {
+  it("shows the picked files as the tray, one card each, and counts the caption in characters", () => {
     const html = render({ selection: selection([["report.pdf", "2000"], ["photo.png", "40000"]]) });
     expect(hasPart(html, "attachment-tray", "root")).toBe(true);
     expect(countRole(html, "listitem")).toBe(2);
     expect(html).toContain("report.pdf");
     expect(html).toContain("photo.png");
-    expect(html).toContain("0 / 8,192");
+    // A caption counts characters as a text DM does: the counter shows only near 4,000.
+    expect(html).not.toContain(" / 8,192");
+    expect(html).not.toContain(" / 4,000");
     // Files alone are a message: Send is available with an empty caption.
     expect(byRole(html, "button", "Send")?.attrs["aria-disabled"]).toBeUndefined();
   });
@@ -104,7 +106,7 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
   it("speaks Turkish", () => {
     const html = render({ selection: selection([["report.pdf", "2000"]]) }, "tr");
     expect(byRole(html, "button", "Dosya ekle")).not.toBeNull();
-    expect(html).toContain("0 / 8.192");
+    expect(byRole(html, "button", "Gönder")).not.toBeNull();
   });
 });
 

@@ -1,7 +1,7 @@
 import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
 import { useMergeRefs } from "@floating-ui/react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS } from "../../shared/format/textLimits";
+import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS, utf8ByteLength } from "../../shared/format/textLimits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
@@ -21,6 +21,7 @@ import {
   type ComposerFeedback,
   type ComposerSendState,
 } from "../../shared/ui/composite/HubComposer";
+import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
@@ -67,7 +68,13 @@ import { newcomerBlock, newcomerLeftParts, waitParts } from "./scopedPacingModel
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
 export const SCOPED_MESSAGE_MAX_LENGTH = MESSAGE_TEXT_MAX_CHARACTERS;
-const COUNTER_FROM = MESSAGE_COUNTER_FROM;
+/**
+ * A channel message's text, an edit's or a caption's too, in UTF-8 bytes
+ * (`hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES`): emoji can pass this before
+ * 4,000 characters, and the send refuses the text then, so Send waits for it as well.
+ */
+export const SCOPED_MESSAGE_MAX_BYTES = 12_427;
+const COUNTER: ComposerCounter = { showFrom: MESSAGE_COUNTER_FROM, maxBytes: SCOPED_MESSAGE_MAX_BYTES };
 
 /** Drafts per Space and channel for this session, oldest first (bounded). */
 const DRAFTS = 100;
@@ -486,7 +493,7 @@ export function ScopedComposer({
     setValue,
     edit,
     maxLength: SCOPED_MESSAGE_MAX_LENGTH,
-    counter: { showFrom: COUNTER_FROM },
+    counter: COUNTER,
     limitLabel: composerText.limitCharacters(numbers.format(SCOPED_MESSAGE_MAX_LENGTH)),
     longText: editing === null && canAttach,
     addFiles,
@@ -700,6 +707,10 @@ export function ScopedComposer({
           : text.composerNewMemberWait(time);
     return { tone: "neutral", text: line };
   })();
+  // Over the byte bound within 4,000 characters, the counter does not say why Send is off: this does.
+  const tooLarge: ComposerFeedback | null = utf8ByteLength(value) > SCOPED_MESSAGE_MAX_BYTES
+    ? { tone: "danger", text: messages.messages.draftTooLarge }
+    : null;
 
   if (readOnly) {
     return (
@@ -740,7 +751,7 @@ export function ScopedComposer({
         onSubmit={() => void submit()}
         sendState={sendState}
         readOnly={paced?.pace === "newMemberWait"}
-        feedback={feedback ?? pacedFeedback}
+        feedback={feedback ?? tooLarge ?? pacedFeedback}
         context={context}
         attachments={
           selection === null ? null : (
@@ -768,7 +779,7 @@ export function ScopedComposer({
         attachBlockedReason={newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : null}
         sendBlocked={newcomerBlocked !== null}
         maxLength={SCOPED_MESSAGE_MAX_LENGTH}
-        counter={{ showFrom: COUNTER_FROM }}
+        counter={COUNTER}
         placeholder={placeholder ?? (isMobileRuntime() ? messages.messages.mobileComposerPlaceholder : text.composerPlaceholder(channelName))}
         label={text.composerLabel(channelName)}
         onEditLast={editing === null && selection === null ? onEditLast : undefined}

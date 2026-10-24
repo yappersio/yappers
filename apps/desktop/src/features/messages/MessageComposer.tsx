@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { commandErrorCode } from "../../bridge/backend";
-import { DM_ATTACHMENTS_TEXT_BYTES } from "../../bridge/dmAttachmentsBridge";
 import { loadSelectionAttachmentImage } from "../../shared/ui/viewer/attachmentImageLoader";
 import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
@@ -11,8 +10,7 @@ import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/HubComposer";
-import { utf8Length, type ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
-import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS } from "../../shared/format/textLimits";
+import { counterView } from "../../shared/ui/composite/sendMorphModel";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
@@ -38,7 +36,7 @@ import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
-import { encodeMessageDraft } from "./messagesModel";
+import { dmComposerLimit, encodeMessageDraft } from "./messagesModel";
 import { useDmTypingSender } from "./useDmTypingSender";
 
 /** Drafts per conversation for this session, oldest first (bounded). */
@@ -56,8 +54,8 @@ function keepDraft(key: string, value: string): void {
 
 /**
  * The direct-message composer over P1E's `HubComposer` (design-system
- * 6.50, 10.9): the UTF-8 byte counter "n / 16,384" in the reserved footer,
- * the too-large note in the feedback strip. Nothing the reader types is
+ * 6.50, 10.9): the character counter from 3,600 of 4,000 in the reserved
+ * footer, the too-large note in the feedback strip. Nothing the reader types is
  * ever lost (MC3 finding F2): a message goes to the conversation's send
  * queue (`directSendQueue.ts`) and the composer clears at once, never
  * read-only and never waiting; the queue sends in order, and the timeline
@@ -72,11 +70,12 @@ function keepDraft(key: string, value: string): void {
  * The attach button (test round 1, T29h) opens the native picker over the
  * conversation's tray (`dmTrayStore.ts`, which any other way of adding files
  * shares): the picked files show as the attachment tray, a file the send
- * would refuse is marked, and the caption then counts against 8,192 bytes
- * instead of 16,384. Send hands the files to the same queue as a message
- * whose text is their caption (it may be empty) and the composer clears at
- * once; the pending row lists the files until the conversation holds the
- * message.
+ * would refuse is marked, and the caption is also bounded at 8,192 bytes
+ * (`dmComposerLimit`): Send stays off for a caption the send would refuse,
+ * before the tray is taken. Send hands the files to the same queue as a
+ * message whose text is their caption (it may be empty) and the composer
+ * clears at once; the pending row lists the files until the conversation
+ * holds the message.
  *
  * Test round 1, wave 4 (the composer lane), as the channel's composer has
  * it: a message's Reply action begins an answer (the strip above the input
@@ -165,13 +164,11 @@ export function MessageComposer({
   followRef.current = mention.follow;
 
   const withFiles = tray.selection !== null;
-  // A caption is bounded in bytes; a text DM in characters, as in Spaces.
-  const limit = withFiles ? DM_ATTACHMENTS_TEXT_BYTES : MESSAGE_TEXT_MAX_CHARACTERS;
-  const counter: ComposerCounter = withFiles ? { bytes: true } : { showFrom: MESSAGE_COUNTER_FROM };
-  const limitLabel = withFiles
-    ? composerText.limitBytes(numbers.format(limit))
-    : composerText.limitCharacters(numbers.format(limit));
-  const tooLarge = utf8Length(draft) > limit;
+  // Characters, as in Spaces; a caption has the send's byte bound too. Send, the paste and the
+  // note below all judge the draft as `HubComposer` does.
+  const { maxLength: limit, counter } = dmComposerLimit(withFiles);
+  const limitLabel = composerText.limitCharacters(numbers.format(limit));
+  const tooLarge = counterView(draft, limit, counter).over;
 
   // Files that join the tray without the picker: a paste, a drop.
   const adder = useMemo<FileAdder>(
