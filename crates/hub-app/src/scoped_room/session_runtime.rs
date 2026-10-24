@@ -532,6 +532,9 @@ const REDIAL_BACKOFF_CAP: Duration = Duration::from_secs(60);
 /// SYNC-ROBUST: how long a session runs before its end starts its pair's
 /// backoff afresh.
 const HEALTHY_SESSION: Duration = Duration::from_secs(30);
+/// How long a session a join exchange just ran over wins a double dial ([`install_session`]):
+/// the joiner's first sync round crosses it well within this.
+const JOIN_SESSION_GRACE: Duration = HEALTHY_SESSION;
 /// SYNC-ROBUST: the least the side whose dial does not win a pair waits to
 /// redial it after their session dropped. The winning side redials within
 /// [`REDIAL_BACKOFF_BASE`] and a reconcile tick of the drop, so its dial
@@ -2293,6 +2296,8 @@ struct SessionEntry {
     outbound: bool,
     established: Instant,
     visit: bool,
+    /// Whether a join exchange just ran over this session ([`ScopedSyncHandle::mark_joined`]).
+    joined: bool,
 }
 
 struct InboundEstablished {
@@ -3205,6 +3210,16 @@ async fn run(
                 &mut covers,
                 #[cfg(test)]
                 candidate_start,
+            );
+            // A Space this device just joined and holds nothing of yet redials the device it
+            // joined through until its history comes (`note_joining`).
+            joining_dials(
+                &app,
+                &session_keys,
+                &in_flight_keys,
+                &retries,
+                Instant::now(),
+                &mut plan,
             );
             priorities.reconcile_maintenance_handles(
                 &app,
@@ -5061,7 +5076,14 @@ async fn install_session(
         && !existing.handle.is_finished()
         && existing.outbound != outbound
     {
-        let keep_new = outbound == dials_first(local_account_id, local_device_id, key.1);
+        // A session a join exchange just ran over wins the tie while the joiner's history
+        // crosses it, on both ends alike: ending it would leave the joiner with nothing.
+        let fresh_join = existing.joined && existing.established.elapsed() < JOIN_SESSION_GRACE;
+        let keep_new = match (fresh_join, handle.joined()) {
+            (true, false) => false,
+            (false, true) => true,
+            _ => outbound == dials_first(local_account_id, local_device_id, key.1),
+        };
         tracing::info!(
             account = ?local_account_id,
             room = ?key.0,
@@ -5090,11 +5112,13 @@ async fn install_session(
     let visit = sessions
         .get(&slot)
         .is_some_and(|previous| previous.visit && !previous.handle.is_finished());
+    let joined = handle.joined();
     let entry = SessionEntry {
         handle: RuntimeSession::new(handle, retirements),
         outbound,
         established: Instant::now(),
         visit,
+        joined,
     };
     if let Some(previous) = sessions.insert(slot, entry) {
         if !previous.handle.is_finished() {
@@ -5749,6 +5773,36 @@ fn sibling_dial(
         .iter()
         .map(|device_id| (room_id, SessionPeer::Sibling(*device_id)))
         .find(|key| idle(key) && !(joined && retries.get(key).is_some()))
+}
+
+/// Dials, at the endpoint it joined through, the issuer of each Space this device joined
+/// lately and holds nothing of yet ([`registry::ScopedRoomRuntime::joining_issuers`]): a
+/// newcomer whose join session ended before its history came never waits on a member to dial
+/// it. Once no session of the Space is live or being dialed, with the pair's usual backoff;
+/// the history's first record, or the entry's age, ends it.
+fn joining_dials(
+    app: &Arc<HubApp>,
+    sessions: &BTreeSet<SessionKey>,
+    in_flight: &BTreeSet<SessionKey>,
+    retries: &impl RetryStore,
+    now: Instant,
+    plan: &mut PassPlan,
+) {
+    for (room_id, issuer, endpoint) in app.scoped_room_runtime.joining_issuers() {
+        let holds_nothing = governance::state(app, room_id)
+            .is_ok_and(|state| state.genesis_operation_id().is_none());
+        let key = (room_id, SessionPeer::Member(issuer));
+        let busy = sessions
+            .iter()
+            .chain(in_flight)
+            .chain(&plan.targets)
+            .any(|(busy_room_id, _)| *busy_room_id == room_id);
+        if !holds_nothing || busy || retries.get(&key).is_some_and(|retry| !retry.ready(now)) {
+            continue;
+        }
+        plan.hints.insert(key, endpoint);
+        plan.targets.push(key);
+    }
 }
 
 /// ADR 0055 plan slice S37d: marks `room_id`, a Space that needs sync, as
@@ -7341,6 +7395,7 @@ mod canonical_visit_tests {
                             outbound,
                             established,
                             visit: false,
+                            joined: false,
                         },
                     );
                 }
@@ -7412,6 +7467,7 @@ mod canonical_visit_tests {
                 outbound: !winner,
                 established: Instant::now(),
                 visit,
+                joined: false,
             },
         );
         install_session(
@@ -7435,6 +7491,73 @@ mod canonical_visit_tests {
             retirements.completed().await;
         }
         (entry.handle.inner, entry.visit)
+    }
+
+    /// A session a join exchange just ran over keeps the pair through a double dial whose rule
+    /// would end it, until its grace ends; then the ordinary rule decides again.
+    #[tokio::test(start_paused = true)]
+    async fn a_fresh_join_session_survives_a_double_dial_until_its_grace_ends() {
+        crate::scoped_room::session_runtime_tests::with_private_reader_sessions(
+            |app, room, handles| async move {
+                let local = app.scoped_rooms().local_account_id().unwrap();
+                let local_device = DeviceId::from_bytes([0xd0; 32]);
+                let mut handles = handles.into_iter();
+                let (peer, join) = handles.next().unwrap();
+                let (_, dial) = handles.next().unwrap();
+                let (_, late) = handles.next().unwrap();
+                let key = (room, SessionPeer::Member(peer));
+                let slot = (room, key.1, join.peer_device_id());
+                let retirements = Arc::new(SessionRetirements::default());
+                // The join session runs in the direction the tie-break would end.
+                let winner = dials_first(local, local_device, key.1);
+                let mut sessions = BTreeMap::new();
+                sessions.insert(
+                    slot,
+                    SessionEntry {
+                        handle: RuntimeSession::new(join.mark_joined(), &retirements),
+                        outbound: !winner,
+                        established: Instant::now(),
+                        visit: false,
+                        joined: true,
+                    },
+                );
+                let install = |sessions: &mut BTreeMap<SessionSlot, SessionEntry>, handle| {
+                    let retirements = Arc::clone(&retirements);
+                    let sessions = std::mem::take(sessions);
+                    async move {
+                        let mut sessions = sessions;
+                        install_session(
+                            &retirements,
+                            4,
+                            &mut sessions,
+                            &mut BTreeMap::new(),
+                            local,
+                            local_device,
+                            (room, SessionPeer::Member(peer)),
+                            handle,
+                            winner,
+                        )
+                        .await;
+                        sessions
+                    }
+                };
+                // The other direction's dial lands at once: the join session stays.
+                sessions = install(&mut sessions, dial.with_device(slot.2)).await;
+                assert_eq!(sessions[&slot].outbound, !winner, "the join session stays");
+                assert!(sessions[&slot].joined);
+                // Past its grace the ordinary rule decides again.
+                tokio::time::advance(JOIN_SESSION_GRACE).await;
+                sessions = install(&mut sessions, late.with_device(slot.2)).await;
+                assert_eq!(sessions[&slot].outbound, winner, "the tie-break wins again");
+                while retirements.len() > 0 {
+                    retirements.completed().await;
+                }
+                for (_, entry) in sessions {
+                    entry.handle.stop().await.unwrap();
+                }
+            },
+        )
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

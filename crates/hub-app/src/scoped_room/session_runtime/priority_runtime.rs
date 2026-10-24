@@ -1834,6 +1834,7 @@ mod maintenance_accounting_tests {
                                 outbound: true,
                                 established: now - Duration::from_secs(61),
                                 visit: false,
+                                joined: false,
                             },
                         );
                         priority.budget_slots.insert(slot);

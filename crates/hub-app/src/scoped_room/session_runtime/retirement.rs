@@ -220,6 +220,7 @@ mod tests {
                             outbound: true,
                             established: Instant::now(),
                             visit: false,
+                            joined: false,
                         },
                     );
                 }

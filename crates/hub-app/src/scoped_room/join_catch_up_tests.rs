@@ -1214,6 +1214,17 @@ async fn a_strangers_self_signed_operations_keep_no_slot() {
 /// member. Both must sync within seconds, both ways.
 #[tokio::test(start_paused = true)]
 async fn a_newcomer_holding_nothing_yet_syncs_with_the_member_it_joined_through() {
+    newcomer_holding_nothing_yet(false).await;
+}
+
+/// The same newcomer, with a member that dials nobody: the newcomer redials the device it
+/// joined through itself and syncs within seconds, both ways.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_holding_nothing_yet_redials_the_member_it_joined_through() {
+    newcomer_holding_nothing_yet(true).await;
+}
+
+async fn newcomer_holding_nothing_yet(passive_member: bool) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_test_writer()
@@ -1312,7 +1323,22 @@ async fn a_newcomer_holding_nothing_yet_syncs_with_the_member_it_joined_through(
     );
 
     let network = MemoryNetwork::new();
-    let member_runtime = spawn_runtime(&member, &network);
+    let member_runtime = if passive_member {
+        ScopedRoomSessionRuntime::spawn_with_fanout(
+            Arc::clone(&member.app),
+            member.identity,
+            Arc::clone(&member.device),
+            network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
+            network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN)
+                as Arc<dyn ScopedListener>,
+            crate::scoped_room::session_runtime::ScopedSessionFanout {
+                outbound_target_per_room: 0,
+                inbound_limit_per_room: 15,
+            },
+        )
+    } else {
+        spawn_runtime(&member, &network)
+    };
     let newcomer_runtime = spawn_runtime(&newcomer, &network);
     let start = tokio::time::Instant::now();
     wait_for(|| {

@@ -516,8 +516,18 @@ pub(crate) struct ScopedRoomRuntime {
     /// Review G3-04: the same for `CatchUp` peers, apart, so a stranger flood never evicts a
     /// requester's or invitee's.
     catch_up_unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
-    /// Spaces this process joined lately, by when: see [`Self::note_joining`].
-    joining: Mutex<BTreeMap<RoomId, tokio::time::Instant>>,
+    /// Spaces this process joined lately: when, and the issuer's account and endpoint it joined
+    /// through. See [`Self::note_joining`].
+    joining: Mutex<
+        BTreeMap<
+            RoomId,
+            (
+                tokio::time::Instant,
+                AccountId,
+                hub_core::ids::IrohEndpointId,
+            ),
+        >,
+    >,
     /// ADR 0055 plan slice P3: every authority this app resolved from the
     /// store, local or a peer's, while its inputs are unchanged; see
     /// [`Self::authority_cache`].
@@ -895,23 +905,29 @@ impl ScopedRoomRuntime {
         hold_in(&self.unadmitted, authority);
     }
 
-    /// Notes that this device just joined `room`: until its history arrives it may hold
-    /// nothing of the Space, so a member dialing it is a `CatchUp` peer, whose catch-up must
-    /// bring the Space to it rather than wait for a proof only the Space's state could judge.
-    /// Kept for [`JOINING_SPAN`], at most [`MAX_JOINING`] Spaces.
-    pub(super) fn note_joining(&self, room: RoomId) {
+    /// Notes that this device just joined `room` through `issuer`'s device at `endpoint`: until
+    /// its history arrives it may hold nothing of the Space, so a member dialing it is a
+    /// `CatchUp` peer, whose catch-up must bring the Space to it rather than wait for a proof
+    /// only the Space's state could judge, and the session runtime redials `issuer` while it
+    /// holds nothing. Kept for [`JOINING_SPAN`], at most [`MAX_JOINING`] Spaces.
+    pub(super) fn note_joining(
+        &self,
+        room: RoomId,
+        issuer: AccountId,
+        endpoint: hub_core::ids::IrohEndpointId,
+    ) {
         let mut joining = self.joining.lock().unwrap_or_else(PoisonError::into_inner);
         let now = tokio::time::Instant::now();
-        joining.retain(|_, at| now.saturating_duration_since(*at) < JOINING_SPAN);
+        joining.retain(|_, (at, _, _)| now.saturating_duration_since(*at) < JOINING_SPAN);
         if joining.len() >= MAX_JOINING
             && let Some(oldest) = joining
                 .iter()
-                .min_by_key(|(_, at)| **at)
+                .min_by_key(|(_, (at, _, _))| *at)
                 .map(|(room, _)| *room)
         {
             joining.remove(&oldest);
         }
-        joining.insert(room, now);
+        joining.insert(room, (now, issuer, endpoint));
     }
 
     /// Whether this device joined `room` within [`JOINING_SPAN`] ([`Self::note_joining`]).
@@ -920,7 +936,20 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&room)
-            .is_some_and(|at| at.elapsed() < JOINING_SPAN)
+            .is_some_and(|(at, _, _)| at.elapsed() < JOINING_SPAN)
+    }
+
+    /// Every Space joined within [`JOINING_SPAN`], with the issuer it joined through.
+    pub(super) fn joining_issuers(
+        &self,
+    ) -> Vec<(RoomId, AccountId, hub_core::ids::IrohEndpointId)> {
+        self.joining
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, (at, _, _))| at.elapsed() < JOINING_SPAN)
+            .map(|(room, (_, issuer, endpoint))| (*room, *issuer, *endpoint))
+            .collect()
     }
 
     /// [`Self::hold_unadmitted`] for a `CatchUp` peer, in its own book.

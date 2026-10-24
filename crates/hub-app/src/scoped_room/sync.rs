@@ -1338,6 +1338,9 @@ pub struct ScopedSyncHandle {
     /// SW-18: until when this session serves its peer content -- see
     /// [`Self::serving_window`].
     serving: ServingWindow,
+    /// Whether a join exchange just ran over this session, on either side: see
+    /// [`Self::mark_joined`].
+    joined: bool,
 }
 
 /// Local close accounting only; this does not grant transport authority.
@@ -1366,6 +1369,26 @@ fn exchange_status(opening: &Opening) -> OpeningStatus {
 }
 
 impl ScopedSyncHandle {
+    /// Marks this session as the one a join exchange just ran over -- the joiner's, or the
+    /// issuer's that admitted it -- which the joiner's history still has to cross: a double
+    /// dial does not end it for a while (`super::session_runtime`'s `install_session`).
+    pub(super) fn mark_joined(mut self) -> Self {
+        self.joined = true;
+        self
+    }
+
+    /// Whether [`Self::mark_joined`] marked this session.
+    pub(super) fn joined(&self) -> bool {
+        self.joined
+    }
+
+    /// Test only: this handle, as one with `device` of the same peer.
+    #[cfg(test)]
+    pub(super) fn with_device(mut self, device: DeviceId) -> Self {
+        self.peer_device.0 = device;
+        self
+    }
+
     pub(crate) fn opening_status(&self) -> OpeningStatus {
         self.opening.status()
     }
@@ -1571,6 +1594,7 @@ pub fn spawn_scoped_sync(
         peer_endpoint_id,
         peer_device,
         serving,
+        joined: false,
     }
 }
 
@@ -1683,6 +1707,7 @@ pub(super) fn spawn_from_established_stream(
         peer_endpoint_id,
         peer_device,
         serving,
+        joined: false,
     }
 }
 
