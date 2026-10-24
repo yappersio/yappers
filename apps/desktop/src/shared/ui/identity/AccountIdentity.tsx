@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../../bridge/backend";
 import type { AccountHint } from "../../../features/people/accountRelations";
-import { impersonatedFriend } from "../../../features/people/nameMatch";
+import { impersonatedFriendInLists } from "../../../features/people/nameMatch";
 import { useAccountHints, type AccountHintContext } from "../../../features/people/useAccountHints";
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../../i18n/types";
@@ -127,14 +127,17 @@ export function NotFriendMark({ friendName }: { friendName: string }) {
   );
 }
 
-/** `NotFriendMark` for `accountId` shown as `name`, or nothing: one memo lookup per render. */
+/**
+ * `NotFriendMark` for `accountId` shown as `name` in a list, or nothing: one memo lookup per
+ * render, and only for a friend's distinctive name (`impersonatedFriendInLists`).
+ */
 export function useNotFriendMark(accountId: string, name: string | null): ReactNode {
   const contacts = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.contacts
       : NO_CONTACTS,
   );
-  const friend = impersonatedFriend(contacts, accountId, name);
+  const friend = impersonatedFriendInLists(contacts, accountId, name);
   return friend === null ? null : <NotFriendMark friendName={friend.name} />;
 }
 
