@@ -6,11 +6,6 @@
  * Imported into hub.base by styles/imports/p1a.css.
  */
 html {
-  /* The room a clipped one-line label keeps above and below its line box, so a
-     Turkish capital's dot or breve (I, G, U, O) and a cedilla or descender (C, S, g)
-     are never cut: padding widens the clip box, a matching negative margin keeps
-     the layout. Measured against Hub Bahnschrift, Monda and Segoe UI at 1.0. */
-  --hub-ink-room: 0.3em;
   font-synthesis: none;
   text-rendering: auto;
 }

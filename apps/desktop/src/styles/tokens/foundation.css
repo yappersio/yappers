@@ -23,6 +23,12 @@
   /* hit targets */
   --hub-hit-min: 24px;
 
+  /* The room a clipped one-line label keeps above and below its line box, so a Turkish capital's
+     dot or breve (I, G, U, O) and a cedilla or descender (C, S, g) are never cut: padding widens
+     the clip box, a matching negative margin keeps the layout. Measured against Hub Bahnschrift,
+     Monda and Segoe UI at 1.0. A token of the look contract, so the phone's sheets read it too. */
+  --hub-ink-room: 0.3em;
+
   /* The spacing standard (THEME2, owner 2026-09-28): one set of insets and gaps for every page,
      panel and list in every look. Page: a route's stage header and content share one inline
      inset, so a title, a search field and the list under them start on the same line. Panel: the
