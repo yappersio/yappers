@@ -181,7 +181,7 @@ pub use attachment_thumbnail::{
 pub use clean_image::{
     CLEAN_IMAGE_INLINE_EDGE, CLEAN_IMAGE_MAX_PIXELS, CLEAN_IMAGE_VIEWER_EDGE, CleanImage,
     CleanImageCache, CleanImageError, CleanImageResult, clean_image, clean_image_cache,
-    clean_image_cache_key, image_dimensions,
+    clean_image_cache_key, image_dimensions, is_gif,
 };
 pub use photo_metadata::{PhotoStrip, is_photo, strip_photo_metadata, undecodable_photo};
 

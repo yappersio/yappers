@@ -2949,6 +2949,7 @@ dependencies = [
  "automerge",
  "blake3",
  "data-encoding",
+ "gif",
  "hub-audio",
  "hub-core",
  "hub-crypto",
