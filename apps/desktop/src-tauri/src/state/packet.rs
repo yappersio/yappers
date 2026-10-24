@@ -270,7 +270,7 @@ impl DesktopState {
         // between fails it at once, committing nothing, and the send tries
         // again with `operations` released until the deadline.
         let deadline = std::time::Instant::now() + hub_app::ACCOUNT_VIEW_WAIT;
-        let (_operation, account, delivery) = loop {
+        let (operation, account, delivery) = loop {
             let view_current = hub_app::run_store_work(|| {
                 self.app
                     .await_current_account_view(binding.account_id, deadline)
@@ -337,6 +337,9 @@ impl DesktopState {
             }
         };
         device.lock();
+        // G7-02: the enqueue is what `operations` serializes; the response's account snapshot is
+        // read after it, as `snapshot` reads one, so other commands do not wait for it.
+        drop(operation);
         // The person sees `packet_delivery_failed`; the log keeps why (SW-16:
         // a full disk, SW-19: a send during a network restart).
         let delivery = delivery.map_err(|error| {
@@ -353,7 +356,10 @@ impl DesktopState {
                 _ => DesktopStateError::PacketDelivery,
             }
         })?;
-        Ok(self.packet_delivery_response(binding.account_id, account, delivery))
+        // R-DESK-1: the account projection may rebuild the account view.
+        Ok(hub_app::run_store_work(|| {
+            self.packet_delivery_response(binding.account_id, account, delivery)
+        }))
     }
 
     pub async fn recent_activity(&self) -> Result<RecentActivityResponse, DesktopStateError> {

@@ -144,6 +144,14 @@ fn signed_profile_cache_survives_restart_and_searches_normalized_prefix() {
             .card(),
         profile.card()
     );
+    // G7-02: the batched read sees what `get` sees, and leaves out accounts it may not see.
+    let stranger = AccountId::from_bytes([98; 32]);
+    let many = reopened
+        .profile_cache()
+        .get_many(account_id, [stranger, account_id])
+        .unwrap();
+    assert_eq!(many.len(), 1);
+    assert_eq!(many[&account_id].card(), profile.card());
 }
 
 #[test]
