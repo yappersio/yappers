@@ -44,22 +44,38 @@ pub async fn fetch_link_image(
     request_id: Option<String>,
 ) -> Result<tauri::ipc::Response, LinkImageCommandError> {
     let fetcher = link_image_fetcher()?;
-    let image = match request_id.as_deref() {
-        Some(id) => fetcher.fetch_request(&url, Some(id)).await?,
-        None => fetcher.fetch(&url).await?,
-    };
+    let (image, place) = fetcher
+        .fetch_request_queued(
+            &url,
+            request_id.as_deref(),
+            Some(&crate::state::clean_images::LINK_GIF_PLACES),
+        )
+        .await?;
     Ok(tauri::ipc::Response::new(
-        clean_link_image(image).await?.into_response_bytes(),
+        clean_link_image(image, place).await?.into_response_bytes(),
     ))
 }
 
 /// The webview is handed a clean re-encoding of a fetched PNG, JPEG, WebP or
 /// GIF (`hub_app::clean_image`), never the server's bytes.
-async fn clean_link_image(image: LinkImage) -> Result<LinkImage, LinkImageError> {
+/// A GIF arrives holding its `place` in the bounded GIF queue.
+async fn clean_link_image(
+    image: LinkImage,
+    place: Option<tokio::sync::SemaphorePermit<'static>>,
+) -> Result<LinkImage, LinkImageError> {
     let key = hub_app::clean_image_cache_key(&[b"link", &image.bytes]);
-    let clean = match crate::state::clean_images::cached(&key) {
-        Some(cached) => cached,
-        None => {
+    let clean = match (crate::state::clean_images::cached(&key), place) {
+        (Some(cached), _) => cached,
+        (None, Some(place)) => {
+            crate::state::clean_images::clean_queued_gif_and_cache(
+                place,
+                key,
+                image.bytes,
+                hub_app::CLEAN_IMAGE_VIEWER_EDGE,
+            )
+            .await
+        }
+        (None, None) => {
             crate::state::clean_images::clean_and_cache(
                 key,
                 image.bytes,

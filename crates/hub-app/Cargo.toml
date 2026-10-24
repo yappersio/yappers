@@ -32,6 +32,8 @@ hub-viewbase.workspace = true
 image.workspace = true
 # The PNG decoder `image` itself uses, for an 8-bit decode of 16-bit PNGs.
 png = "=0.18.1"
+# The GIF codec `image` itself uses: a frame-count pre-scan and a streamed re-encode.
+gif = "=0.14.2"
 iroh.workspace = true
 iroh-blobs.workspace = true
 postcard.workspace = true

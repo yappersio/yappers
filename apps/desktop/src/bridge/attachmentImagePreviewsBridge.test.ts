@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import nativeCleanImageSource from "../../../../crates/hub-app/src/clean_image.rs?raw";
 import { invoke } from "@tauri-apps/api/core";
 import {
   attachmentSelectionImagePreview,
@@ -25,6 +26,16 @@ describe("bounded native image bytes", () => {
     expect(parseBoundedImageBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer)?.mimeType).toBe("image/jpeg");
     // Native never hands over a WebP's own bytes any more.
     expect(() => parseBoundedImageBytes(new TextEncoder().encode("RIFF1234WEBPVP8L123456").buffer)).toThrow();
+  });
+  it("accepts exactly native's sanitized-output budget, which exceeds the 8 MiB source budget", () => {
+    expect(nativeCleanImageSource).toContain("pub const CLEAN_GIF_OUTPUT_MAX_BYTES: usize = 24 * 1024 * 1024;");
+    expect(BOUNDED_IMAGE_MAX_BYTES).toBe(24 * 1024 * 1024);
+    const atBudget = new Uint8Array(BOUNDED_IMAGE_MAX_BYTES);
+    atBudget.set(new TextEncoder().encode("GIF89a1234567"));
+    expect(parseBoundedImageBytes(atBudget.buffer)?.mimeType).toBe("image/gif");
+    const pastSource = new Uint8Array(8 * 1_048_576 + 1);
+    pastSource.set(new TextEncoder().encode("GIF89a1234567"));
+    expect(parseBoundedImageBytes(pastSource.buffer)?.mimeType).toBe("image/gif");
   });
   it.each([{}, [], new Uint8Array([1]), new ArrayBuffer(0),
     new ArrayBuffer(BOUNDED_IMAGE_MAX_BYTES + 1), new TextEncoder().encode("<svg>unsafe</svg>").buffer])(
