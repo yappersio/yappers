@@ -658,6 +658,8 @@ pub struct HubApp {
     backup_buddy_wake: tokio::sync::Notify,
     physical_blob_operations: tokio::sync::Mutex<()>,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
+    /// Owner decision 2026-10-24: the cache limits held as copies arrive.
+    content_custody_arrivals: content_resource_policy::CustodyArrivals,
     dm_attachment_audience_owner: Mutex<std::sync::Weak<dm_attachment_audience::DmServeContext>>,
     dm_pin_cleanup_requested: std::sync::atomic::AtomicBool,
     /// Wakes DM attachment maintenance for a [`Self::request_dm_pin_cleanup`].
@@ -850,6 +852,7 @@ impl HubApp {
             backup_buddy_wake: tokio::sync::Notify::new(),
             physical_blob_operations: tokio::sync::Mutex::new(()),
             physical_gc_recovery_cursor: Mutex::new(None),
+            content_custody_arrivals: Default::default(),
             dm_attachment_audience_owner: Mutex::new(std::sync::Weak::new()),
             dm_pin_cleanup_requested: std::sync::atomic::AtomicBool::new(true),
             dm_pin_cleanup_wake: tokio::sync::Notify::new(),

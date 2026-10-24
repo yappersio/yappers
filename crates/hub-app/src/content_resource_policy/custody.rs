@@ -54,8 +54,10 @@ pub async fn enforce_content_custody(
         .begin_content_operation()
         .map_err(|_| ContentResourcePolicyError::ContentClosed)?;
     let _operation = app.acquire_physical_blob_operation().await;
+    let arrivals = &app.content_custody_arrivals;
+    arrivals.begin_scan();
     // R-DESK-1: the walk reads every copy this device keeps and releases some.
-    crate::run_store_work(|| -> Result<_, ContentResourcePolicyError> {
+    let pass = crate::run_store_work(|| -> Result<_, ContentResourcePolicyError> {
         let policy = app.store().content_resource_policy().get()?.policy;
         let mut copies = copy_entries(app)?;
         let mut report = ContentCustodyReport::default();
@@ -87,8 +89,19 @@ pub async fn enforce_content_custody(
             }
         }
         report.deferred_count = u32::try_from(failed.len()).unwrap_or(u32::MAX);
-        Ok(report)
-    })
+        let bytes = copies.iter().map(|(blob, _)| blob.exact_bytes).sum::<u64>();
+        Ok((report, policy, bytes, copies.len() as u64))
+    });
+    match pass {
+        Ok((report, policy, bytes, count)) => {
+            arrivals.settle(bytes, count, policy);
+            Ok(report)
+        }
+        Err(error) => {
+            arrivals.forget();
+            Err(error)
+        }
+    }
 }
 
 /// Commits `planned` in batches of [`RELEASE_BATCH`]: the keys released. A

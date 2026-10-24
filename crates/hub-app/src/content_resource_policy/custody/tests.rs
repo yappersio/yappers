@@ -631,3 +631,62 @@ async fn dry_run_checks_policy_again_after_waiting_for_physical_custody() {
         1
     );
 }
+
+/// Owner decision 2026-10-24: files arriving over the cache limit are
+/// released without a restart, by one pass however many arrived, and the
+/// next pass waits at least the delay.
+#[tokio::test(start_paused = true)]
+async fn arrivals_over_the_limit_release_copies_in_one_pass() {
+    use std::{sync::Arc, time::Duration};
+
+    use crate::content_resource_policy::note_copy_arrived;
+
+    use super::super::arrivals::ARRIVAL_PASS_DELAY;
+
+    let (_directory, app) = open();
+    let app = Arc::new(app);
+    set_limits(&app, 250, 100);
+    // The startup pass.
+    enforce_content_custody(&app, HOUR_MS).await.unwrap();
+    let mut passes = app.content_custody_arrivals.passes.subscribe();
+
+    // Within the limit: no pass is scheduled.
+    for byte in 1..=2 {
+        hold_scoped(&app, byte, 100, false, u64::from(byte) * HOUR_MS);
+        note_copy_arrived(&app, 100);
+    }
+    tokio::time::advance(ARRIVAL_PASS_DELAY * 2).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 0);
+
+    // Four more arrive: one pass, a delay after the first that went over.
+    for byte in 3..=6 {
+        hold_scoped(&app, byte, 100, false, u64::from(byte) * HOUR_MS);
+        note_copy_arrived(&app, 100);
+    }
+    tokio::time::advance(ARRIVAL_PASS_DELAY - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 0);
+    assert!((1..=6).all(|byte| held(&app, byte)));
+    passes.wait_for(|count| *count == 1).await.unwrap();
+    assert!((1..=4).all(|byte| !held(&app, byte)));
+    assert!(
+        held(&app, 5) && held(&app, 6),
+        "the most recently used stay"
+    );
+
+    // The next arrival over the limit waits its own delay.
+    for byte in 7..=8 {
+        hold_scoped(&app, byte, 100, false, u64::from(byte) * HOUR_MS);
+        note_copy_arrived(&app, 100);
+    }
+    tokio::time::advance(ARRIVAL_PASS_DELAY / 2).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 1);
+    passes.wait_for(|count| *count == 2).await.unwrap();
+    assert!(!held(&app, 5) && !held(&app, 6));
+    assert!(held(&app, 7) && held(&app, 8));
+    tokio::time::advance(ARRIVAL_PASS_DELAY * 4).await;
+    tokio::task::yield_now().await;
+    assert_eq!(*passes.borrow(), 2, "nothing over the limit, no pass");
+}
