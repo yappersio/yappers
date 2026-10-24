@@ -29,7 +29,7 @@ import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { ScopedReactionBar } from "../scopedSpaces/ScopedReactionBar";
 import { ScopedReactionPicker } from "../scopedSpaces/ScopedReactionPicker";
 import {
-  DM_REACTION_DEBOUNCE_MS, applyPendingReactions, changedReactions, type PendingReaction,
+  DM_REACTION_DEBOUNCE_MS, applyPendingReactions, changedReactions, sendReactionToggles, type PendingReaction,
 } from "./dmReactionDebounce";
 import type { ScopedAuthorNaming } from "../scopedSpaces/scopedTimelineAdapter";
 import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
@@ -658,25 +658,20 @@ const DirectMessageRow = memo(function DirectMessageRow({
     }
     const scope = reactionScope.current;
     setReactionBusy(true);
-    try {
-      for (const [emoji, present] of toggles) {
-        const response = await setDirectMessageReaction(message.peerAccountId, message.deliveryId, emoji, present);
-        if (scope !== reactionScope.current) return;
-        if (response.outboxPending) toast.show({ tone: "info", title: text.reactionQueued,
-          dedupeKey: `dm-reaction-queued:${message.deliveryId}` });
-      }
-    } catch (error) {
-      if (scope !== reactionScope.current) return;
+    // Every toggle is sent even after the row went away; the scope only gates what it shows.
+    const sent = await sendReactionToggles(toggles,
+      (emoji, present) => setDirectMessageReaction(message.peerAccountId, message.deliveryId, emoji, present));
+    if (scope !== reactionScope.current) return;
+    if (sent.failed) {
       toast.show({ tone: "danger", title: text.reactionFailed,
-        description: text.reactionError(commandErrorCode(error)), dedupeKey: `dm-reaction:${message.deliveryId}` });
-    } finally {
-      // Actual send/pending outcome ends the optimistic count; archived projection is authoritative.
-      if (scope === reactionScope.current) {
-        setPendingReactions(new Map(pendingRef.current));
-        setReactionBusy(false);
-        await conversationQueryAdapter.refreshReactionTarget(accountId, message.peerAccountId, message.deliveryId);
-      }
+        description: text.reactionError(commandErrorCode(sent.error)), dedupeKey: `dm-reaction:${message.deliveryId}` });
+    } else if (sent.queued) {
+      toast.show({ tone: "info", title: text.reactionQueued, dedupeKey: `dm-reaction-queued:${message.deliveryId}` });
     }
+    // Actual send/pending outcome ends the optimistic count; archived projection is authoritative.
+    setPendingReactions(new Map(pendingRef.current));
+    setReactionBusy(false);
+    await conversationQueryAdapter.refreshReactionTarget(accountId, message.peerAccountId, message.deliveryId);
   }, [accountId, message.deliveryId, message.peerAccountId, text]);
   const flushRef = useRef(flushReactions);
   flushRef.current = flushReactions;

@@ -14,7 +14,7 @@
 //! - **Install.** A friend's hint is answered with the base `retrieve_backup_for_restore`; the
 //!   first verified copy waits [`INSTALL_GRACE`] for newer ones, then the base
 //!   `adopt_account_backup` installs the newest and the search closes. Its preferences wait for
-//!   the embedder ([`HubApp::take_restore_backup_preferences`]).
+//!   the embedder ([`HubApp::restore_backup_preferences`]) until it finishes that adoption.
 //! - **Skip.** "Continue without backup" only lets the person go on and drops the words' root:
 //!   the search keeps looking, since the person may add a trusted friend again later. A copy
 //!   found after that waits for the person ([`RestoreBackupSearchStatus::ConfirmInstall`],
@@ -93,6 +93,7 @@ pub(crate) struct SearchState {
     status: Mutex<Option<RestoreBackupSearchStatus>>,
     poke: tokio::sync::Notify,
     cancel: Mutex<Option<CancellationToken>>,
+    /// The installed copy's preferences, until an adoption finishes.
     preferences: Mutex<Option<ExportPreferences>>,
 }
 
@@ -263,14 +264,27 @@ impl HubApp {
         self.account_restore.search.poke.notify_one();
     }
 
-    /// The preferences of the copy the search installed, once.
-    pub fn take_restore_backup_preferences(&self) -> Option<ExportPreferences> {
+    /// The preferences of the copy the search installed. Reading does not consume them: they
+    /// stay until [`HubApp::finish_account_backup_adoption`] ends the adoption, so a
+    /// read that does not reach the webview loses nothing.
+    pub fn restore_backup_preferences(&self) -> Option<ExportPreferences> {
         self.account_restore
             .search
             .preferences
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
+            .clone()
+    }
+
+    /// An adoption finished: the journal holds one at a time, so whatever was held is installed
+    /// or superseded, and no later read hands it out again.
+    pub(crate) fn forget_restore_backup_preferences(&self) {
+        *self
+            .account_restore
+            .search
+            .preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn close_restore_backup_search(&self, status: RestoreBackupSearchStatus) {

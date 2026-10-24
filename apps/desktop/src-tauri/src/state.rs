@@ -291,6 +291,9 @@ pub struct DesktopState {
     network_owner_transition: AsyncMutex<()>,
     restore_execution: AsyncMutex<()>,
     restore_owner: Mutex<Option<restore_runtime::RestoreOwnerSnapshot>>,
+    /// G1-01: the installed backup's settings as delivered, so overlapping status reads apply
+    /// the native ones once and all hand the webview the same documents.
+    restore_preferences: AsyncMutex<Option<restore_devices::DeliveredRestorePreferences>>,
     restore_progress: tokio::sync::watch::Sender<Option<u64>>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     /// SW-17: set once the content runtime the network starts with is installed; it is never
@@ -1535,6 +1538,7 @@ impl DesktopState {
             network_owner_transition: AsyncMutex::new(()),
             restore_execution: AsyncMutex::new(()),
             restore_owner: Mutex::new(None),
+            restore_preferences: AsyncMutex::new(None),
             restore_progress: tokio::sync::watch::channel(None).0,
             content_blobs: AsyncMutex::new(None),
             network_content_installed: std::sync::atomic::AtomicBool::new(false),

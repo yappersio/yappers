@@ -24,6 +24,7 @@ import {
   composeSeedWords,
   eraseSeedRef,
   MAX_SEED_INPUT_BYTES,
+  resizeSeedWords,
   splitSeedWords,
 } from "./seedInput";
 import { emptySeedComposer, SeedComposer, seedComposerWordCount } from "./SeedComposer";
@@ -87,6 +88,11 @@ export function ImportFlow({
       ...displayed,
       ...Array.from({ length: Math.max(0, targetCount - displayed.length) }, () => ""),
     ]);
+  }
+
+  function resizeSeed(count: number) {
+    const next = resizeSeedWords(seedWords, count);
+    if (next !== null) updateSeedWords(next);
   }
 
   function clearSeed() {
@@ -230,6 +236,7 @@ export function ImportFlow({
         describedBy={errors.length > 0 ? `${hintId} ${feedbackId}` : hintId}
         onWordsChange={updateSeedWords}
         onPhrasePaste={pasteSeedPhrase}
+        onLengthChange={resizeSeed}
       />
       <p id={hintId} data-scope="onboarding" data-part="count" data-type="caption"
         className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-count"

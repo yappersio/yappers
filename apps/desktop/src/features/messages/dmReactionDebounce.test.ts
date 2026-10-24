@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyPendingReactions, changedReactions } from "./dmReactionDebounce";
+import { applyPendingReactions, changedReactions, sendReactionToggles } from "./dmReactionDebounce";
 
 describe("DM reaction debounce", () => {
   const chips = [{ emoji: "👍", count: 2, reactedByMe: false }];
@@ -22,5 +22,22 @@ describe("DM reaction debounce", () => {
       ["🎉", { initial: false, latest: true }],
     ]);
     expect(changedReactions(pending)).toEqual([["🎉", true]]);
+  });
+
+  it("sends every toggle of a window in order, also after one failed (G2-01)", async () => {
+    const sent: [string, boolean][] = [];
+    const failure = { code: "dm_reaction_failed" };
+    const outcome = await sendReactionToggles([["👍", false], ["🎉", false], ["❤️", true]], async (emoji, present) => {
+      sent.push([emoji, present]);
+      if (emoji === "👍") throw failure;
+      return { outboxPending: emoji === "❤️" };
+    });
+    expect(sent).toEqual([["👍", false], ["🎉", false], ["❤️", true]]);
+    expect(outcome).toEqual({ queued: true, failed: true, error: failure });
+  });
+
+  it("reports a window that went out cleanly", async () => {
+    expect(await sendReactionToggles([["👍", true], ["🎉", true]], async () => ({ outboxPending: false })))
+      .toEqual({ queued: false, failed: false, error: undefined });
   });
 });

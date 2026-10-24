@@ -136,6 +136,32 @@ impl<'store> ProfileCacheRepository<'store> {
             .transpose()
     }
 
+    /// [`Self::get`] for many accounts at once: one visibility read of the account checkpoint and
+    /// one read transaction for them all, so a projection of N contacts stays linear (G7-02).
+    /// Accounts `local_account` may not see, and accounts with no cached card, are left out.
+    pub fn get_many(
+        &self,
+        local_account: AccountId,
+        profile_accounts: impl IntoIterator<Item = AccountId>,
+    ) -> Result<BTreeMap<AccountId, ProfileCacheSnapshot>, ProfileCacheStoreError> {
+        let visible = visible_accounts(self.store, local_account)?;
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::PROFILE_CACHE)?;
+        let mut profiles = BTreeMap::new();
+        for profile_account in profile_accounts {
+            if !visible.contains(&profile_account) {
+                continue;
+            }
+            if let Some(value) = table.get(cache_key(local_account, profile_account).as_slice())? {
+                profiles.insert(
+                    profile_account,
+                    decode_value(value.value(), local_account, profile_account)?,
+                );
+            }
+        }
+        Ok(profiles)
+    }
+
     pub fn search(
         &self,
         local_account: AccountId,

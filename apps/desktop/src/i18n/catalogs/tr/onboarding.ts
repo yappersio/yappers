@@ -62,6 +62,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
     "Space'ler diğer cihazların eşitlenince ya da bir üyenin davetiyle döner.",
   seedWordLabel: (position: number) => `${position}. kelime`,
   seedPasteHint: "Tüm kelimeleri yapıştır ya da tek tek yaz.",
+  seedLengthLabel: "Kelime sayısı",
+  seedLengthOption: (count: number) => `${count} kelime`,
   seedWordCount: (count: number) => `12 ya da 24 kelimeden ${count}`,
   seedWordCountRequirement: "12 ya da 24 İngilizce kurtarma kelimesi gir.",
   seedWordStructureRequirement:

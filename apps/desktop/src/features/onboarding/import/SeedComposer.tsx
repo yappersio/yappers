@@ -4,13 +4,16 @@
 // one Show words toggle reveals them all (the fields' own reveal buttons are
 // not used here), copy and cut are refused, a pasted phrase splits across
 // the fields, and Arrow, Space, Enter and Backspace move between them. A
-// field whose word cannot be a BIP39 word is marked with `aria-invalid`.
+// field whose word cannot be a BIP39 word is marked with `aria-invalid`. The
+// 12/24 choice sets the number of fields for typing from paper (G8-01); it
+// keeps the typed words, and 12 is off while words 13-24 hold any.
 
 import { useRef, type ClipboardEvent, type KeyboardEvent } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubSecretField } from "../../../shared/ui/primitive/HubSecretField";
-import { MAX_SEED_INPUT_BYTES, splitSeedWords } from "./seedInput";
+import { HubSegmented } from "../../../shared/ui/primitive/HubSegmented";
+import { MAX_SEED_INPUT_BYTES, resizeSeedWords, SEED_WORD_COUNTS, splitSeedWords } from "./seedInput";
 
 const SUPPORTED_SHORT_COUNT = 12;
 const SUPPORTED_LONG_COUNT = 24;
@@ -22,6 +25,7 @@ export function SeedComposer({
   describedBy,
   onWordsChange,
   onPhrasePaste,
+  onLengthChange,
 }: {
   words: readonly string[];
   visible: boolean;
@@ -30,6 +34,8 @@ export function SeedComposer({
   describedBy: string;
   onWordsChange(words: string[]): void;
   onPhrasePaste(value: string): void;
+  /** The person picked 12 or 24 fields. */
+  onLengthChange(count: number): void;
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
@@ -98,6 +104,17 @@ export function SeedComposer({
       >
         {copy.seedPasteHint}
       </p>
+      <HubSegmented
+        className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-length"
+        label={copy.seedLengthLabel}
+        value={String(words.length)}
+        onValueChange={(value) => onLengthChange(Number(value))}
+        options={SEED_WORD_COUNTS.map((count) => ({
+          value: String(count),
+          label: copy.seedLengthOption(count),
+          disabled: count !== words.length && resizeSeedWords(words, count) === null,
+        }))}
+      />
       <ol data-scope="seed-composer" data-part="grid" data-count={words.length}
         className="hub-has-scope hub-scope-seed-composer hub-has-part hub-part-grid"
       >

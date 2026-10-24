@@ -356,10 +356,12 @@ impl HubApp {
             .store()
             .local_identity()?
             .ok_or(AccountBackupImportError::NoAccount)?;
-        Ok(self
+        let finished = self
             .store()
             .account_backup_adoptions()
-            .finish(identity.account_id(), ciphertext_hash)?)
+            .finish(identity.account_id(), ciphertext_hash)?;
+        self.forget_restore_backup_preferences();
+        Ok(finished)
     }
 
     /// Governance and the manifests it validates, as this device holds them now.

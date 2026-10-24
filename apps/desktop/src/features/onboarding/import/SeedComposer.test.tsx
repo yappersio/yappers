@@ -14,6 +14,7 @@ function render(words: readonly string[], visible: boolean, invalid: readonly nu
         describedBy="hint"
         onWordsChange={() => {}}
         onPhrasePaste={() => {}}
+        onLengthChange={() => {}}
       />
     </I18nProvider>,
   );

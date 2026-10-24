@@ -45,6 +45,18 @@ export function composeSeedWords(words: readonly string[]): string {
   return words.map((word) => word.trim()).filter(Boolean).join(" ");
 }
 
+/** The phrase lengths the backend restores (`hub-crypto` `validate_word_count`). */
+export const SEED_WORD_COUNTS = [12, 24] as const;
+
+/**
+ * G8-01: the composer's fields at `count`, keeping every typed word in its place; null when a
+ * shorter form would drop a typed word.
+ */
+export function resizeSeedWords(words: readonly string[], count: number): string[] | null {
+  if (words.slice(count).some((word) => word.length > 0)) return null;
+  return [...words.slice(0, count), ...Array.from({ length: Math.max(0, count - words.length) }, () => "")];
+}
+
 export function eraseSeedRef(seedRef: { current: string }): void {
   seedRef.current = "";
 }

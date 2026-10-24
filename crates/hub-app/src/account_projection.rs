@@ -197,6 +197,18 @@ impl HubApp {
                 has_avatar,
             )
         });
+        // G7-02: every accepted contact's card in one read, not one checkpoint load each.
+        let mut accepted_profiles = self.store().profile_cache().get_many(
+            account_id,
+            checkpoint
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .filter(|contact| contact.state == ContactState::ACCEPTED)
+                .map(|contact| contact.peer_account),
+        )?;
         let mut contacts = checkpoint
             .snapshot
             .id_body
@@ -206,9 +218,8 @@ impl HubApp {
             .map(|contact| {
                 let state = contact_state(contact.state)?;
                 let profile = if state == AccountContactState::Accepted {
-                    self.store()
-                        .profile_cache()
-                        .get(account_id, contact.peer_account)?
+                    accepted_profiles
+                        .remove(&contact.peer_account)
                         .map(account_peer_profile)
                 } else {
                     request_profile(self, account_id, contact)?

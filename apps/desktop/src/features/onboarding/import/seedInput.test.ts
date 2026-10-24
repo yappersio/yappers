@@ -5,6 +5,8 @@ import {
   composeSeedWords,
   eraseSeedRef,
   MAX_SEED_INPUT_BYTES,
+  resizeSeedWords,
+  SEED_WORD_COUNTS,
   splitSeedWords,
 } from "./seedInput";
 
@@ -79,6 +81,23 @@ describe("seed import input", () => {
     eraseSeedRef(seedRef);
 
     expect(seedRef.current).toBe("");
+  });
+
+  it("offers the phrase lengths the backend restores (G8-01)", () => {
+    expect(SEED_WORD_COUNTS.map((count) => analyzeSeedInput(words(count)).supportedWordCount)).toEqual([true, true]);
+  });
+
+  it("grows the form to 24 fields keeping the typed words, and shrinks it only when nothing is lost", () => {
+    const typed = ["abandon", "ability", ...Array.from({ length: 10 }, () => "")];
+    const long = resizeSeedWords(typed, 24);
+    expect(long).toHaveLength(24);
+    expect(long?.slice(0, 2)).toEqual(["abandon", "ability"]);
+    expect(long?.slice(2).every((word) => word === "")).toBe(true);
+    expect(resizeSeedWords(long!, 12)).toEqual(typed);
+    const filled = [...long!];
+    filled[12] = "able";
+    expect(resizeSeedWords(filled, 12)).toBeNull();
+    expect(resizeSeedWords(filled, 24)).toEqual(filled);
   });
 });
 

@@ -44,14 +44,14 @@ pub(crate) enum BackupImportSource<'a> {
     Pending,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendPreferenceDocumentResponse {
     key: String,
     value: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrontendPreferencesResponse {
     language: String,

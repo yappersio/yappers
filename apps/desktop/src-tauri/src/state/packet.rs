@@ -270,7 +270,7 @@ impl DesktopState {
         // between fails it at once, committing nothing, and the send tries
         // again with `operations` released until the deadline.
         let deadline = std::time::Instant::now() + hub_app::ACCOUNT_VIEW_WAIT;
-        let (_operation, account, delivery) = loop {
+        let (operation, delivery) = loop {
             let view_current = hub_app::run_store_work(|| {
                 self.app
                     .await_current_account_view(binding.account_id, deadline)
@@ -333,10 +333,13 @@ impl DesktopState {
                 {
                     drop(operation);
                 }
-                delivery => break (operation, account, delivery),
+                delivery => break (operation, delivery),
             }
         };
         device.lock();
+        // G7-02: the enqueue is what `operations` serializes; the response's account snapshot is
+        // read after it, as `snapshot` reads one, so other commands do not wait for it.
+        drop(operation);
         // The person sees `packet_delivery_failed`; the log keeps why (SW-16:
         // a full disk, SW-19: a send during a network restart).
         let delivery = delivery.map_err(|error| {
@@ -353,7 +356,10 @@ impl DesktopState {
                 _ => DesktopStateError::PacketDelivery,
             }
         })?;
-        Ok(self.packet_delivery_response(binding.account_id, account, delivery))
+        // R-DESK-1: the account projection may rebuild the account view.
+        Ok(hub_app::run_store_work(|| {
+            self.packet_delivery_response(binding.account_id, delivery)
+        }))
     }
 
     pub async fn recent_activity(&self) -> Result<RecentActivityResponse, DesktopStateError> {
@@ -588,16 +594,18 @@ impl DesktopState {
     fn packet_delivery_response(
         &self,
         account_id: hub_core::ids::AccountId,
-        account: StartupAccount,
         delivery: FriendPacketDelivery,
     ) -> PacketDeliveryResponse {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        packet_delivery_response_from(
-            revision,
-            account_id,
-            delivery,
-            self.build_snapshot(account, revision),
-        )
+        // The account as it is now, as `snapshot` reads it: `operations` is released by now, so a
+        // revoke or sign-out in between must not come back as Ready under a newer revision.
+        let snapshot = self
+            .account
+            .lock()
+            .map(|account| *account)
+            .map_err(|_| DesktopStateError::StateUnavailable)
+            .and_then(|account| self.build_snapshot(account, revision));
+        packet_delivery_response_from(revision, account_id, delivery, snapshot)
     }
 
     fn map_delivery_action_error(&self, error: DesktopPacketNetworkError) -> DesktopStateError {
