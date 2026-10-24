@@ -8,5 +8,6 @@
   <string name="locked_call_speaker">Hoparlör</string>
   <string name="locked_call_with">%1$s ile görüşme</string>
   <string name="locked_call_in_call">Görüşme</string>
+  <string name="locked_call_answer_failed">Arama yanıtlanamadı</string>
   <string name="push_new_message">Yeni mesaj</string>
 </resources>

@@ -3,7 +3,7 @@ use crate::{
     push_commands::{NativePushAdapter, NativePushProvider},
     state::DesktopState,
 };
-use hub_app::push_registration::{PushFuture, PushUnsupported};
+use hub_app::push_registration::{PushAttemptError, PushFuture, PushUnsupported};
 use hub_core::push::PushWakeClass;
 use serde::Deserialize;
 use std::{
@@ -52,8 +52,13 @@ impl Drop for Pending {
             .remove(&self.0);
     }
 }
-async fn request(action: i32) -> Result<(), PushUnsupported> {
-    let hooks = HOOKS.get().ok_or(PushUnsupported::NoNativePush)?;
+/// Swift's answer: 0 done, 1 permission refused, 2 no native push, 3 the token was late. A late
+/// answer (the permission prompt is still open, or the token is slow) is a retry, never a missing
+/// capability: a token that arrives later still registers.
+async fn request(action: i32) -> Result<(), PushAttemptError> {
+    let hooks = HOOKS
+        .get()
+        .ok_or(PushAttemptError::Unsupported(PushUnsupported::NoNativePush))?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     PENDING
@@ -64,17 +69,23 @@ async fn request(action: i32) -> Result<(), PushUnsupported> {
     (hooks.request)(action, id);
     match tokio::time::timeout(Duration::from_secs(35), rx).await {
         Ok(Ok(0)) => Ok(()),
-        Ok(Ok(1)) => Err(PushUnsupported::Permission),
-        _ => Err(PushUnsupported::NoNativePush),
+        Ok(Ok(1)) => Err(PushAttemptError::Unsupported(PushUnsupported::Permission)),
+        Ok(Ok(2)) => Err(PushAttemptError::Unsupported(PushUnsupported::NoNativePush)),
+        _ => Err(PushAttemptError::Retry),
     }
 }
 struct Provider;
 impl NativePushProvider for Provider {
-    fn enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+    fn enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
         Box::pin(request(1))
     }
     fn disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
-        Box::pin(request(0))
+        Box::pin(async {
+            request(0).await.map_err(|error| match error {
+                PushAttemptError::Unsupported(reason) => reason,
+                PushAttemptError::Retry => PushUnsupported::NoNativePush,
+            })
+        })
     }
 }
 #[unsafe(no_mangle)]

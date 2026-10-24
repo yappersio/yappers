@@ -13,10 +13,11 @@ use std::{sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Install before start_services. Enable must report permission failure or request a fresh
-/// token callback; APNs/PushKit tokens are raw bytes, and FCM tokens are UTF-8 bytes.
+/// token callback, and a late native answer as `Retry`; APNs/PushKit tokens are raw bytes, and
+/// FCM tokens are UTF-8 bytes.
 /// Enable/disable futures are serialized so a late disable cannot delete a new enable.
 pub trait NativePushProvider: Send + Sync {
-    fn enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
+    fn enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>>;
     fn disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
 }
 pub struct NativePushAdapter(pub Arc<dyn NativePushProvider>);
@@ -24,9 +25,9 @@ fn native_available(app: &AppHandle) -> bool {
     cfg!(any(target_os = "android", target_os = "ios"))
         && app.try_state::<NativePushAdapter>().is_some()
 }
-pub async fn push_native_enable(app: &AppHandle) -> Result<(), PushUnsupported> {
+pub async fn push_native_enable(app: &AppHandle) -> Result<(), PushAttemptError> {
     if !native_available(app) {
-        return Err(PushUnsupported::NoNativePush);
+        return Err(PushAttemptError::Unsupported(PushUnsupported::NoNativePush));
     }
     app.state::<NativePushAdapter>().0.enable().await
 }
@@ -38,7 +39,7 @@ pub async fn push_native_disable(app: &AppHandle) -> Result<(), PushUnsupported>
 }
 struct Host(AppHandle);
 impl PushHost for Host {
-    fn native_enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+    fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
         Box::pin(push_native_enable(&self.0))
     }
     fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {

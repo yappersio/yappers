@@ -26,7 +26,9 @@ pub enum PushAttemptError {
 
 /// Native and network adapters. The runtime serializes native enable/disable calls.
 pub trait PushHost: Send + Sync {
-    fn native_enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
+    /// `Retry`: the native side answered late (a permission prompt still open, a slow token);
+    /// the enable is retried, and a token that arrives meanwhile registers.
+    fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>>;
     fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>>;
     fn register(
         &self,
@@ -56,6 +58,8 @@ struct Machine {
     intent_generation: u64,
     attempts: u8,
     enable: bool,
+    /// The last native enable answered late: it is retried after a backoff and on every rearm.
+    native_retry: bool,
     waiting_token: bool,
     disable: bool,
     retry_at: Option<Instant>,
@@ -89,16 +93,18 @@ impl Machine {
         self.refresh_at = None;
         if !self.mobile || !self.native {
             self.enable = false;
+            self.native_retry = false;
             self.record.state = PushState::Unsupported(PushUnsupported::NoNativePush);
             return;
         }
         if self.enabled() {
             self.record.unregister_pending = false;
             self.disable = false;
-            self.enable |= fresh_token;
+            self.enable |= fresh_token || self.native_retry;
             self.waiting_token |= fresh_token || self.enable;
         } else {
             self.enable = false;
+            self.native_retry = false;
             self.waiting_token = false;
         }
         // Unsupported capability/permission results do not turn into retries on token or route events.
@@ -147,6 +153,7 @@ impl PushRegistration {
             intent_generation: 0,
             attempts: 0,
             enable: false,
+            native_retry: false,
             waiting_token: false,
             disable: false,
             retry_at: None,
@@ -243,6 +250,7 @@ impl PushRegistration {
             |m| {
                 m.record.platform_tokens = Some(tokens);
                 m.waiting_token = false;
+                m.native_retry = false;
                 m.rearm(false);
             },
             true,
@@ -266,6 +274,12 @@ impl PushRegistration {
         } else if m.disable {
             m.disable = false;
             Action::Disable
+        } else if m.native_retry
+            && m.record.state == PushState::Pending
+            && m.retry_at.is_some_and(|at| at <= now)
+        {
+            m.retry_at = None;
+            Action::Enable
         } else {
             if matches!(
                 m.record.state,
@@ -306,7 +320,8 @@ impl PushRegistration {
         &self,
         generation: u64,
         enabling: bool,
-        result: Result<(), PushUnsupported>,
+        result: Result<(), PushAttemptError>,
+        now: Instant,
     ) -> io::Result<()> {
         self.change(
             |m| {
@@ -314,15 +329,32 @@ impl PushRegistration {
                     return;
                 }
                 if enabling {
-                    if let Err(reason) = result {
-                        if m.record.state != PushState::Unsupported(PushUnsupported::MailboxNoPush)
-                        {
+                    m.native_retry = false;
+                    match result {
+                        Ok(()) => {}
+                        Err(_)
+                            if m.record.state
+                                == PushState::Unsupported(PushUnsupported::MailboxNoPush) => {}
+                        Err(PushAttemptError::Unsupported(reason)) => {
                             m.record.state = PushState::Unsupported(reason);
+                        }
+                        // A token that already arrived registers now; nothing to ask again.
+                        Err(PushAttemptError::Retry)
+                            if m.record.state != PushState::Pending || !m.waiting_token => {}
+                        // A late answer is not a missing capability: the token may still come.
+                        Err(PushAttemptError::Retry) => {
+                            m.native_retry = true;
+                            m.attempts = m.attempts.saturating_add(1);
+                            if m.attempts >= PUSH_MAX_ATTEMPTS {
+                                m.record.state = PushState::Failed(m.attempts);
+                            } else {
+                                m.retry_at = Some(now + push_retry_delay(m.attempts));
+                            }
                         }
                     }
                 } else if result.is_ok() {
                     m.record.platform_tokens = None;
-                } else if let Err(reason) = result {
+                } else if let Err(PushAttemptError::Unsupported(reason)) = result {
                     tracing::debug!(
                         reason = reason.reason(),
                         "native push disable was unavailable; tokens retained for next start"
@@ -404,10 +436,15 @@ impl PushRegistration {
             }
             match self.next_action(&mut changes, Instant::now())? {
                 Some((generation, Action::Enable)) => {
-                    self.native_completed(generation, true, host.native_enable().await)?
+                    let result = host.native_enable().await;
+                    self.native_completed(generation, true, result, Instant::now())?
                 }
                 Some((generation, Action::Disable)) => {
-                    self.native_completed(generation, false, host.native_disable().await)?
+                    let result = host
+                        .native_disable()
+                        .await
+                        .map_err(PushAttemptError::Unsupported);
+                    self.native_completed(generation, false, result, Instant::now())?
                 }
                 Some((generation, Action::Register(tokens, issued_at_ms))) => {
                     tokio::select! {

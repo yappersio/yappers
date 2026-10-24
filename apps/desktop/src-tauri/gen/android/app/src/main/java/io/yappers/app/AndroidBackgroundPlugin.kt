@@ -38,6 +38,12 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
     invoke.parseArgs(BackgroundNoticeArgs::class.java).callId?.let { LockedCallActivity.callEnded(it) }
     shown(invoke, false)
   }
+  /** Rust's answer to Accept on the lock-screen call screen. */
+  @Command fun answerResult(invoke: Invoke) = activity.runOnUiThread {
+    val args = invoke.getArgs()
+    args.optString("callId").takeIf { it.isNotEmpty() }?.let { LockedCallActivity.answerResult(it, args.optBoolean("ok", false)) }
+    shown(invoke, false)
+  }
 
   /** Rust's Lock setting, mirrored for the call screen to read when a ring starts. */
   @Command fun lockCalls(invoke: Invoke) {

@@ -85,7 +85,7 @@ export const DM_CALL_OUTCOMES = [
  * answered here), `no_answer` (outgoing, nobody answered in 30 s), `declined`, `busy`
  * (outgoing: every reachable device was in a call; incoming: this device was), `unavailable`
  * (outgoing: no device could be reached), `cancelled` (hung up before an answer),
- * `answered_elsewhere` (another device of this account took it) or `failed`.
+ * `answered_elsewhere` (another device of this account answered or declined it) or `failed`.
  */
 export type DmCallOutcome = (typeof DM_CALL_OUTCOMES)[number];
 

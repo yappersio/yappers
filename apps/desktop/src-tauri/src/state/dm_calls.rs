@@ -426,6 +426,7 @@ enum DmCallOutcomeDto {
     Busy,
     Unavailable,
     Cancelled,
+    /// Another device of this account answered or declined; the call log keeps this name.
     AnsweredElsewhere,
     Failed,
 }
@@ -830,20 +831,32 @@ impl DesktopState {
     }
 
     /// Accepts the incoming call `call_id` while it still rings here, as the device that owns the
-    /// ring: the user accepted it on the Android lock-screen call screen and then unlocked.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    /// ring: the native call screens (the Android lock-screen call screen, CallKit) have no webview
+    /// owner of their own. As the app's own Answer does (`callArbiter.ts`), a Space voice channel
+    /// this device is in is left first, its own screen share stopped before it, and the ring is
+    /// checked again after. A ring that is gone is `state_changed`: the native screen must not show a call.
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) async fn dm_call_accept_ringing(
         &self,
         call_id: &str,
     ) -> Result<(), DesktopStateError> {
-        let view = *self.subscribe_dm_call().borrow();
-        let Some(view) = view.filter(|view| {
-            view.direction == DmCallDirection::Incoming
-                && view.phase == DmCallPhase::Ringing
-                && encode_id(view.call_id.as_bytes()) == call_id
-        }) else {
-            return Ok(());
+        let ringing = || {
+            let view = *self.subscribe_dm_call().borrow();
+            view.filter(|view| {
+                view.direction == DmCallDirection::Incoming
+                    && view.phase == DmCallPhase::Ringing
+                    && encode_id(view.call_id.as_bytes()) == call_id
+            })
+            .ok_or(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
         };
+        let mut view = ringing()?;
+        if self.app.scoped_rooms().local_voice_channel().is_some() {
+            if self.app.screen_share().state().live.is_some() {
+                self.screen_share_stop().await?;
+            }
+            self.scoped_voice_leave().await?;
+            view = ringing()?;
+        }
         self.dm_call_accept(call_id.to_owned(), owner_dto(view.owner))
             .await
             .map(|_| ())
@@ -1656,6 +1669,18 @@ mod tests {
         ));
         assert!(state.subscribe_dm_call().borrow().is_none());
         assert!(state.network.lock().await.push_network().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_native_accept_without_its_ring_is_refused_so_no_call_shows() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        assert!(matches!(
+            state.dm_call_accept_ringing(&"0a".repeat(16)).await,
+            Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
+        ));
+        assert!(state.subscribe_dm_call().borrow().is_none());
     }
 
     #[tokio::test]

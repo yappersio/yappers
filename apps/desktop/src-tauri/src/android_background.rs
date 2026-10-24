@@ -44,10 +44,15 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+                        refuse_answer(&call_id, action);
                         return;
                     };
                     let result = match action {
-                        CallAction::Accept => state.dm_call_accept_ringing(&call_id).await,
+                        CallAction::Accept => {
+                            let result = state.dm_call_accept_ringing(&call_id).await;
+                            answer_result(&call_id, result.is_ok());
+                            result
+                        }
                         CallAction::Decline => state.dm_call_decline_ringing(&call_id).await,
                         CallAction::HangUp => state.dm_call_hang_up_own(&call_id).await,
                         CallAction::Mute(muted) => state.dm_call_mute_own(&call_id, muted).await,
@@ -266,15 +271,30 @@ pub(crate) async fn biometric_unwrap(
 
 // -- The lock-screen call screen --
 
+/// The call screen shows the call's controls only once it was accepted; it waits on this answer
+/// (and gives up by itself if none comes).
+fn answer_result(call_id: &str, ok: bool) {
+    send("answerResult", json!({ "callId": call_id, "ok": ok }));
+}
+
+/// An Accept that never reaches the call: its screen hears so at once.
+fn refuse_answer(call_id: &str, action: CallAction) {
+    if matches!(action, CallAction::Accept) && !call_id.is_empty() {
+        answer_result(call_id, false);
+    }
+}
+
 fn act(env: &mut JNIEnv<'_>, call_id: &JString<'_>, action: CallAction) {
     let Ok(call_id) = env.get_string(call_id).map(String::from) else {
         return;
     };
     if call_id.is_empty() || call_id.len() > 128 {
+        refuse_answer(&call_id, action);
         return;
     }
-    if let Some(act) = ACT.get() {
-        act(call_id, action);
+    match ACT.get() {
+        Some(act) => act(call_id, action),
+        None => refuse_answer(&call_id, action),
     }
 }
 

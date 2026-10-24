@@ -50,7 +50,8 @@ fn registered(push: &PushRegistration) {
     let (generation, Action::Enable) = next(push, Instant::now()).unwrap() else {
         panic!("enable first")
     };
-    push.native_completed(generation, true, Ok(())).unwrap();
+    push.native_completed(generation, true, Ok(()), Instant::now())
+        .unwrap();
     push.token_updated(tokens(1)).unwrap();
     let (generation, Action::Register(Some(_), _)) = next(push, Instant::now()).unwrap() else {
         panic!("register token")
@@ -138,7 +139,8 @@ fn off_retries_mailbox_outage_and_disables_native_only_after_acceptance() {
     let (generation, Action::Disable) = next(&push, now).unwrap() else {
         panic!("disable after answer")
     };
-    push.native_completed(generation, false, Ok(())).unwrap();
+    push.native_completed(generation, false, Ok(()), Instant::now())
+        .unwrap();
     assert!(record(&settings).platform_tokens.is_none());
 }
 
@@ -158,7 +160,8 @@ fn on_cancels_pending_unregister_and_same_token_registers_again() {
     let (generation, Action::Enable) = next(&push, Instant::now()).unwrap() else {
         panic!("enable again")
     };
-    push.native_completed(generation, true, Ok(())).unwrap();
+    push.native_completed(generation, true, Ok(()), Instant::now())
+        .unwrap();
     push.token_updated(tokens(1)).unwrap();
     let (generation, Action::Register(Some(value), issued)) = next(&push, Instant::now()).unwrap()
     else {
@@ -193,7 +196,8 @@ fn eight_attempts_end_without_a_timer_until_an_external_trigger() {
     let (generation, Action::Disable) = next(&push, now).unwrap() else {
         panic!("disable at retry cap")
     };
-    push.native_completed(generation, false, Ok(())).unwrap();
+    push.native_completed(generation, false, Ok(()), Instant::now())
+        .unwrap();
     assert!(next(&push, now + PUSH_REFRESH).is_none());
     assert!(record(&settings).unregister_pending);
     push.network_changed(false).unwrap();
@@ -212,7 +216,8 @@ fn unsupported_mailbox_is_sticky_until_start_and_no_native_is_clean() {
     let (generation, Action::Enable) = next(&push, Instant::now()).unwrap() else {
         panic!()
     };
-    push.native_completed(generation, true, Ok(())).unwrap();
+    push.native_completed(generation, true, Ok(()), Instant::now())
+        .unwrap();
     push.token_updated(tokens(1)).unwrap();
     let (generation, Action::Register(Some(_), _)) = next(&push, Instant::now()).unwrap() else {
         panic!()
@@ -324,8 +329,13 @@ fn early_tokens_do_not_skip_enable_or_hide_a_permission_refusal() {
     };
     push.token_updated(tokens(1)).unwrap();
     push.network_changed(false).unwrap();
-    push.native_completed(generation, true, Err(PushUnsupported::Permission))
-        .unwrap();
+    push.native_completed(
+        generation,
+        true,
+        Err(PushAttemptError::Unsupported(PushUnsupported::Permission)),
+        Instant::now(),
+    )
+    .unwrap();
     assert_eq!(
         push.snapshot().state,
         PushState::Unsupported(PushUnsupported::Permission)
@@ -341,6 +351,82 @@ fn early_tokens_do_not_skip_enable_or_hide_a_permission_refusal() {
     assert!(matches!(
         next(&push, Instant::now()),
         Some((_, Action::Enable))
+    ));
+}
+
+#[test]
+fn a_late_native_answer_is_retried_and_a_late_token_still_registers() {
+    let (_, push) = fixture(true, false);
+    let now = Instant::now();
+    let late = |push: &PushRegistration, generation| {
+        push.native_completed(generation, true, Err(PushAttemptError::Retry), now)
+            .unwrap();
+        assert_eq!(push.snapshot().state, PushState::Pending);
+    };
+    let (generation, Action::Enable) = next(&push, now).unwrap() else {
+        panic!("enable first")
+    };
+    late(&push, generation);
+    // Nothing before the backoff; then the enable is asked again.
+    assert!(next(&push, now).is_none());
+    assert_eq!(push.deadline(), Some(now + push_retry_delay(1)));
+    let (generation, Action::Enable) = next(&push, now + push_retry_delay(1)).unwrap() else {
+        panic!("the enable is retried")
+    };
+    late(&push, generation);
+    // A network change asks again at once.
+    push.network_changed(false).unwrap();
+    let (generation, Action::Enable) = next(&push, now).unwrap() else {
+        panic!("a rearm retries the enable")
+    };
+    late(&push, generation);
+    // The token arrives late: it registers, and the enable is not asked again.
+    push.token_updated(tokens(1)).unwrap();
+    let (generation, Action::Register(Some(_), _)) = next(&push, now).unwrap() else {
+        panic!("the late token registers")
+    };
+    push.completed(generation, Ok(Some(registration())), now)
+        .unwrap();
+    assert_eq!(push.snapshot().state, PushState::Registered);
+    push.network_changed(false).unwrap();
+    assert!(!matches!(next(&push, now), Some((_, Action::Enable))));
+}
+
+#[test]
+fn a_token_that_lands_before_a_late_native_answer_registers_without_a_backoff() {
+    let (_, push) = fixture(true, false);
+    let now = Instant::now();
+    let (generation, Action::Enable) = next(&push, now).unwrap() else {
+        panic!("enable first")
+    };
+    push.token_updated(tokens(1)).unwrap();
+    push.native_completed(generation, true, Err(PushAttemptError::Retry), now)
+        .unwrap();
+    assert!(matches!(
+        next(&push, now),
+        Some((_, Action::Register(Some(_), _)))
+    ));
+}
+
+#[test]
+fn late_native_answers_end_as_failed_but_a_late_token_recovers() {
+    let (_, push) = fixture(true, false);
+    let mut now = Instant::now();
+    for attempt in 1..=PUSH_MAX_ATTEMPTS {
+        let (generation, Action::Enable) = next(&push, now).unwrap() else {
+            panic!("enable attempt {attempt}")
+        };
+        push.native_completed(generation, true, Err(PushAttemptError::Retry), now)
+            .unwrap();
+        now += push_retry_delay(attempt);
+    }
+    assert_eq!(push.snapshot().state, PushState::Failed(PUSH_MAX_ATTEMPTS));
+    assert!(next(&push, now).is_none());
+    assert_eq!(push.deadline(), None);
+    push.token_updated(tokens(1)).unwrap();
+    assert!(matches!(
+        next(&push, now),
+        Some((_, Action::Register(Some(_), _)))
     ));
 }
 
@@ -411,7 +497,7 @@ async fn runtime_cancels_an_in_flight_unregister_when_enabled_again() {
         snapshots: watch::Sender<PushSnapshot>,
     }
     impl PushHost for Host {
-        fn native_enable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+        fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
             Box::pin(async {
                 self.push.token_updated(tokens(1)).unwrap();
                 Ok(())

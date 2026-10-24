@@ -85,7 +85,7 @@ export function dmCallNoticeText(
     case "failed":
       return text.noticeFailed(name);
     case "answered_elsewhere":
-      return text.noticeAnsweredElsewhere;
+      return text.noticeHandledElsewhere;
   }
 }
 
