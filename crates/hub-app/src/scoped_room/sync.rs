@@ -4265,12 +4265,41 @@ pub(super) fn heads_frames(
     store: &Store,
     scope: RoomScopeIdBody,
 ) -> Result<Vec<RoomScopedFrame>, ScopedSyncError> {
+    frontier_frames(store, scope, 0)
+}
+
+/// [`heads_frames`] with up to `ancestors` of the heads' same-scope ancestors besides,
+/// the nearest ones: ids only, so a peer that lacks a head this device
+/// authored alone still finds, among them, a frontier it holds
+/// ([`PeerKnowledge::heads_closure`]). For the governance catch-up (`super::join_catch_up`).
+pub(super) fn frontier_frames(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    ancestors: usize,
+) -> Result<Vec<RoomScopedFrame>, ScopedSyncError> {
     let scope_id = derive_room_scope_id(&scope)?;
     let generation = authoring::genesis_scope_proof(scope)?.generation;
     let generation_id = authoring::genesis_generation_id(scope_id)?;
-    let heads = store
+    let mut heads = store
         .room_scoped_heads(scope_id, generation_id)
         .map_err(ScopedRoomError::from)?;
+    let limit = heads.len().saturating_add(ancestors);
+    let mut named: BTreeSet<RoomOperationId> = heads.iter().copied().collect();
+    let mut next = 0;
+    while next < heads.len() && heads.len() < limit {
+        if let Some(operation) = store
+            .room_scoped_durable_operation(scope_id, heads[next])
+            .map_err(ScopedRoomError::from)?
+        {
+            for parent in same_scope_parents(&operation) {
+                if heads.len() < limit && named.insert(parent) {
+                    heads.push(parent);
+                }
+            }
+        }
+        next += 1;
+    }
+    heads.sort_unstable(); // A heads page names its ids in ascending order.
 
     if heads.is_empty() {
         return Ok(vec![empty_heads_frame(scope)?]);

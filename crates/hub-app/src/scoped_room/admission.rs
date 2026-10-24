@@ -273,6 +273,10 @@ pub enum ScopedAdmissionRejectReason {
     /// (`super::repair`) ask for it again, a writer-lane one as its chain's
     /// range from this device's tip.
     PendingBufferFull,
+    /// A governance catch-up (`super::join_catch_up`) handed the operation and this call could
+    /// not settle it at once: a catch-up never leaves anything in the pending buffer. Not a
+    /// verdict on the operation.
+    CatchUpUnsettled,
     /// ADR 0055 plan slice S37d: the operation waits on `missing`, which
     /// this call dropped for a reason of its own -- its author's manifest
     /// never arrived, or the pending buffer had no room for it -- so it could
@@ -663,6 +667,7 @@ pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> Scop
         | ScopedAdmissionRejectReason::StaleAuthorityExpired { .. }
         | ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. }
         | ScopedAdmissionRejectReason::PendingBufferFull
+        | ScopedAdmissionRejectReason::CatchUpUnsettled
         | ScopedAdmissionRejectReason::DependencyDropped { .. }
         | ScopedAdmissionRejectReason::RefusedAboveCut
         | ScopedAdmissionRejectReason::HostileChainCapacity
@@ -1341,6 +1346,16 @@ impl ScopedRoomUseCases {
         // PB-A: every operation the group handles that the buffer may hold:
         // what it was handed and what it took from the buffer.
         let mut touched: BTreeSet<RoomOperationId> = supplied_by.keys().copied().collect();
+        // What a catch-up alone brought, which it never leaves pending.
+        let catch_up_own: BTreeSet<RoomOperationId> = if self.catch_up {
+            let buffered: BTreeSet<RoomOperationId> = existing_pending
+                .iter()
+                .map(|entry| entry.operation.unsigned.operation_id)
+                .collect();
+            touched.difference(&buffered).copied().collect()
+        } else {
+            BTreeSet::new()
+        };
         touched.extend(
             existing_pending
                 .iter()
@@ -1947,6 +1962,24 @@ impl ScopedRoomUseCases {
             pending_operations.push(operation);
         }
         drop_dependents(&mut report, &mut pending_operations, &mut dropped);
+        let unsettled: Vec<RoomOperationId> = pending_operations
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .filter(|operation_id| catch_up_own.contains(operation_id))
+            .collect();
+        if !unsettled.is_empty() {
+            report
+                .pending
+                .retain(|pending| !catch_up_own.contains(&pending.operation_id));
+            for operation_id in unsettled {
+                dropped.insert(operation_id);
+                report.rejected.push(ScopedAdmissionRejection {
+                    operation_id,
+                    reason: ScopedAdmissionRejectReason::CatchUpUnsettled,
+                });
+            }
+            drop_dependents(&mut report, &mut pending_operations, &mut dropped);
+        }
         // SR-A1: what the pending buffer's bound drops, with what rests on it,
         // is repaired once this call commits (`super::repair`), so an overflow
         // never loses anything for good -- only what verified, so a forgery

@@ -1311,6 +1311,8 @@ pub struct ScopedRoomUseCases {
     app: Arc<HubApp>,
     // Set only on the private, short-lived value used by one catch-up admission.
     admission_peer_authority: Option<Arc<AcceptedRoomAccountAuthority>>,
+    // Set with it: that admission refuses what it was handed and cannot settle at once.
+    catch_up: bool,
 }
 
 impl ScopedRoomUseCases {
@@ -1318,6 +1320,7 @@ impl ScopedRoomUseCases {
         Self {
             app,
             admission_peer_authority: None,
+            catch_up: false,
         }
     }
 
@@ -4448,20 +4451,29 @@ impl ScopedRoomUseCases {
             .hold_unadmitted(Arc::new(authority));
     }
 
-    /// Passes verified, memory-only handshake authority to exactly one admission.
-    /// Ordinary use-case values and authority relay never consult the held book.
-    pub(super) fn admit_catch_up_with_authority(
+    /// The one resolver and admission of one governance catch-up: verified, memory-only
+    /// handshake `authority` resolves its own account, and the admission keeps nothing it was
+    /// handed pending. Ordinary use-case values and authority relay never consult the held book.
+    pub(super) fn for_catch_up(
+        &self,
+        authority: Option<Arc<AcceptedRoomAccountAuthority>>,
+    ) -> Self {
+        Self {
+            app: Arc::clone(&self.app),
+            admission_peer_authority: authority,
+            catch_up: true,
+        }
+    }
+
+    /// [`Self::admit_batch_with_arrival`] of what a catch-up from `peer` staged.
+    pub(super) fn admit_catch_up(
         &self,
         room: RoomId,
         peer: AccountId,
         operations: Vec<SignedRoomScopedOperation>,
-        authority: Option<Arc<AcceptedRoomAccountAuthority>>,
     ) -> Result<admission::ScopedAdmissionReport, ScopedRoomError> {
-        let admission = Self {
-            app: Arc::clone(&self.app),
-            admission_peer_authority: authority,
-        };
-        admission.admit_batch_with_arrival(
+        debug_assert!(self.catch_up);
+        self.admit_batch_with_arrival(
             room,
             operations,
             Vec::new(),
