@@ -10,16 +10,17 @@ use hub_app::{
     clean_image_cache_key,
 };
 use hub_core::ids::AccountId;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// Full-size decodes take up to the 160 MiB decode limit: one at a time.
 static CLEAN_IMAGE_WORKERS: Semaphore = Semaphore::const_new(1);
 /// A GIF's re-encode runs longest: it has a worker of its own, so a long
 /// animation never holds up a photo, a thumbnail or a still behind it.
 pub(super) static GIF_WORKERS: Semaphore = Semaphore::const_new(1);
-/// The inline GIFs that may wait for [`GIF_WORKERS`] holding their source
-/// (at most 8 MiB each) after giving back their thumbnail slot.
-pub(super) static GIF_QUEUE: Semaphore = Semaphore::const_new(2);
+/// The GIFs that may wait for [`GIF_WORKERS`] holding their source (at most
+/// 8 MiB each) after giving back the slot that bounded their read: an inline
+/// attachment's thumbnail slot, a link image's fetch permit.
+pub(crate) static GIF_QUEUE: Semaphore = Semaphore::const_new(2);
 /// The longest edge of a profile, member or Space photo.
 const PHOTO_EDGE: u32 = 1024;
 
@@ -72,9 +73,33 @@ pub(crate) async fn clean_and_cache(
     } else {
         &CLEAN_IMAGE_WORKERS
     };
-    let Ok(_permit) = workers.acquire().await else {
+    let Ok(permit) = workers.acquire().await else {
         return Err(CleanImageError::Malformed);
     };
+    clean_with(permit, key, bytes, max_edge).await
+}
+
+/// [`clean_and_cache`] for a GIF that already holds a [`GIF_QUEUE`] place:
+/// the place is given back once the GIF worker is held.
+pub(crate) async fn clean_queued_gif_and_cache(
+    place: SemaphorePermit<'static>,
+    key: [u8; 32],
+    bytes: Vec<u8>,
+    max_edge: u32,
+) -> CleanImageResult {
+    let Ok(permit) = GIF_WORKERS.acquire().await else {
+        return Err(CleanImageError::Malformed);
+    };
+    drop(place);
+    clean_with(permit, key, bytes, max_edge).await
+}
+
+async fn clean_with(
+    _permit: SemaphorePermit<'static>,
+    key: [u8; 32],
+    bytes: Vec<u8>,
+    max_edge: u32,
+) -> CleanImageResult {
     let result = tokio::task::spawn_blocking(move || clean_image(&bytes, max_edge).map(Arc::new))
         .await
         .unwrap_or(Err(CleanImageError::Malformed));

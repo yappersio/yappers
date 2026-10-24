@@ -338,6 +338,20 @@ fn gif_decoder(bytes: &[u8]) -> Result<GifDecoder<Cursor<&[u8]>>, CleanImageErro
 /// A composed RGBA frame as a GIF frame: a palette built straight from its
 /// colours when it has at most 256 (lossless, one pass), NeuQuant past that.
 /// Alpha is one bit in a GIF: below half is transparent.
+/// Nearest-neighbour scaling by direct index: `imageops::resize` runs even
+/// `Nearest` through its separable float filter, a full-width float pass per
+/// frame that cost more than decoding a large animation.
+fn sample_nearest(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let (source_width, source_height) = source.dimensions();
+    let columns: Vec<u32> = (0..width)
+        .map(|x| (u64::from(x) * u64::from(source_width) / u64::from(width)) as u32)
+        .collect();
+    RgbaImage::from_fn(width, height, |x, y| {
+        let row = (u64::from(y) * u64::from(source_height) / u64::from(height)) as u32;
+        *source.get_pixel(columns[x as usize], row)
+    })
+}
+
 fn gif_frame(pixels: &mut [u8], width: u16, height: u16) -> gif::Frame<'static> {
     for pixel in pixels.chunks_exact_mut(4) {
         pixel[3] = if pixel[3] < 128 { 0 } else { 255 };
@@ -436,7 +450,7 @@ fn encode_gif_animation(
         let mut buffer: RgbaImage = if buffer.dimensions() == (width, height) {
             buffer
         } else {
-            image::imageops::resize(&buffer, width, height, image::imageops::FilterType::Nearest)
+            sample_nearest(&buffer, width, height)
         };
         let mut out = gif_frame(&mut buffer, narrow(width)?, narrow(height)?);
         out.delay = u16::try_from(centiseconds).unwrap_or(u16::MAX);
@@ -968,6 +982,20 @@ mod tests {
         let frame = gif_frame(&mut pixels, 16, 16);
         assert_eq!(frame.palette.as_ref().unwrap().len(), 256 * 3);
         assert_eq!(frame.transparent, Some(0));
+    }
+
+    #[test]
+    fn nearest_sampling_takes_source_pixels_only_and_spans_the_whole_source() {
+        let source = RgbaImage::from_fn(7, 5, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
+        let scaled = sample_nearest(&source, 3, 2);
+        assert_eq!(scaled.dimensions(), (3, 2));
+        assert_eq!(scaled.get_pixel(0, 0), source.get_pixel(0, 0));
+        assert_eq!(scaled.get_pixel(2, 1), source.get_pixel(4, 2));
+        assert!(
+            scaled
+                .pixels()
+                .all(|pixel| source.pixels().any(|held| held == pixel))
+        );
     }
 
     #[test]
