@@ -23,44 +23,75 @@ const MAX_OPS: usize = 256;
 const MAX_BYTES: usize = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(10);
 const COOLDOWN: Duration = Duration::from_secs(30);
-const MAX_PAIRS: usize = 1024;
+const MAX_PAIRS_PER_ROOM: usize = 1024;
 const MAX_PER_ROOM: usize = 4;
 
 #[derive(Default)]
 pub(super) struct CatchUps(Mutex<Book>);
 #[derive(Default)]
 struct Book {
-    last: BTreeMap<(RoomId, AccountId), tokio::time::Instant>,
-    active: BTreeMap<RoomId, usize>,
+    rooms: BTreeMap<RoomId, RoomBook>,
+}
+#[derive(Default)]
+struct RoomBook {
+    failed: BTreeMap<AccountId, tokio::time::Instant>,
+    last_failure: Option<tokio::time::Instant>,
+    active: BTreeSet<AccountId>,
 }
 struct Permit<'a> {
     book: &'a CatchUps,
     room: RoomId,
+    peer: AccountId,
+    succeeded: bool,
 }
 impl CatchUps {
-    fn begin(&self, room: RoomId, peer: AccountId) -> Option<Permit<'_>> {
+    fn begin(&self, room: RoomId, peer: AccountId) -> Result<Permit<'_>, &'static str> {
         let mut book = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let now = tokio::time::Instant::now();
-        book.last
-            .retain(|_, last| now.saturating_duration_since(*last) < COOLDOWN);
-        if book.last.contains_key(&(room, peer))
-            || book.last.len() >= MAX_PAIRS
-            || book.active.get(&room).copied().unwrap_or(0) >= MAX_PER_ROOM
-        {
-            return None;
+        book.rooms.retain(|_, room| {
+            !room.active.is_empty()
+                || room
+                    .last_failure
+                    .is_some_and(|at| now.saturating_duration_since(at) < COOLDOWN)
+        });
+        let room_book = book.rooms.entry(room).or_default();
+        room_book
+            .failed
+            .retain(|_, at| now.saturating_duration_since(*at) < COOLDOWN);
+        if room_book.failed.contains_key(&peer) {
+            return Err("pair_cooldown");
         }
-        book.last.insert((room, peer), now);
-        *book.active.entry(room).or_default() += 1;
-        Some(Permit { book: self, room })
+        if room_book.active.contains(&peer) {
+            return Err("pair_in_flight");
+        }
+        if room_book.active.len() >= MAX_PER_ROOM {
+            return Err("room_concurrency");
+        }
+        // Reserve space for the active attempts too: cancellation may record a failure.
+        if room_book.failed.len() + room_book.active.len() >= MAX_PAIRS_PER_ROOM {
+            return Err("room_pair_cap");
+        }
+        room_book.active.insert(peer);
+        Ok(Permit {
+            book: self,
+            room,
+            peer,
+            succeeded: false,
+        })
     }
 }
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut book = self.book.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(active) = book.active.get_mut(&self.room) {
-            *active -= 1;
-            if *active == 0 {
-                book.active.remove(&self.room);
+        if let Some(room) = book.rooms.get_mut(&self.room) {
+            room.active.remove(&self.peer);
+            if !self.succeeded {
+                let now = tokio::time::Instant::now();
+                room.failed.insert(self.peer, now);
+                room.last_failure = Some(now);
+            }
+            if room.active.is_empty() && room.failed.is_empty() {
+                book.rooms.remove(&self.room);
             }
         }
     }
@@ -89,8 +120,9 @@ pub(super) async fn recover(
     {
         *app.scoped_room_runtime.catch_up_first.lock().unwrap() = Some(opening.kind.clone());
     }
-    let Some(_permit) = app.scoped_room_runtime.join_catch_ups.begin(room, peer) else {
-        return false;
+    let mut permit = match app.scoped_room_runtime.join_catch_ups.begin(room, peer) {
+        Ok(permit) => permit,
+        Err(_) => return false,
     };
     let peer_authority = app.scoped_room_runtime.held_unadmitted(room, peer);
     let deadline = tokio::time::Instant::now() + DEADLINE;
@@ -109,7 +141,9 @@ pub(super) async fn recover(
         ),
     )
     .await;
-    matches!(outcome, Ok(Ok(true)))
+    let succeeded = matches!(outcome, Ok(Ok(true)));
+    permit.succeeded = succeeded;
+    succeeded
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -357,31 +391,57 @@ fn preflight(
 mod tests {
     use super::*;
     #[tokio::test(start_paused = true)]
-    async fn catch_up_book_caps_pairs_room_concurrency_and_cooldown_and_releases_cancelled_work() {
+    async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
         let book = CatchUps::default();
         let room = RoomId::from_bytes([1; 32]);
+        let other = RoomId::from_bytes([2; 32]);
         let mut held = Vec::new();
         for n in 1..=4 {
             held.push(book.begin(room, AccountId::from_bytes([n; 32])).unwrap());
         }
-        assert!(book.begin(room, AccountId::from_bytes([5; 32])).is_none());
+        assert!(matches!(
+            book.begin(room, AccountId::from_bytes([1; 32])),
+            Err("pair_in_flight")
+        ));
+        assert!(matches!(
+            book.begin(room, AccountId::from_bytes([5; 32])),
+            Err("room_concurrency")
+        ));
         drop(held.pop());
-        assert!(
-            book.begin(room, AccountId::from_bytes([4; 32])).is_none(),
-            "cancelled work still consumes its pair cooldown"
-        );
+        assert!(matches!(
+            book.begin(room, AccountId::from_bytes([4; 32])),
+            Err("pair_cooldown")
+        ));
         drop(book.begin(room, AccountId::from_bytes([5; 32])).unwrap());
         drop(held);
-        for n in 0..MAX_PAIRS - 5 {
+        for _ in 0..2 {
+            let mut success = book.begin(room, AccountId::from_bytes([6; 32])).unwrap();
+            success.succeeded = true;
+        }
+        assert_eq!(book.0.lock().unwrap().rooms[&room].failed.len(), 5);
+        for n in 0..MAX_PAIRS_PER_ROOM - 5 {
             let mut id = [9; 32];
             id[..8].copy_from_slice(&(n as u64).to_le_bytes());
             drop(book.begin(room, AccountId::from_bytes(id)).unwrap());
         }
-        assert!(book.begin(room, AccountId::from_bytes([6; 32])).is_none());
-        assert_eq!(book.0.lock().unwrap().last.len(), MAX_PAIRS);
-        tokio::time::advance(COOLDOWN).await;
-        drop(book.begin(room, AccountId::from_bytes([1; 32])).unwrap());
-        assert_eq!(book.0.lock().unwrap().last.len(), 1);
-        assert!(book.0.lock().unwrap().active.is_empty());
+        assert!(matches!(
+            book.begin(room, AccountId::from_bytes([6; 32])),
+            Err("room_pair_cap")
+        ));
+        assert_eq!(
+            book.0.lock().unwrap().rooms[&room].failed.len(),
+            MAX_PAIRS_PER_ROOM
+        );
+        let mut other_success = book.begin(other, AccountId::from_bytes([6; 32])).unwrap();
+        other_success.succeeded = true;
+        drop(other_success);
+        assert!(!book.0.lock().unwrap().rooms.contains_key(&other));
+        tokio::time::advance(COOLDOWN - Duration::from_millis(1)).await;
+        assert!(book.begin(room, AccountId::from_bytes([1; 32])).is_err());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let mut success = book.begin(room, AccountId::from_bytes([1; 32])).unwrap();
+        success.succeeded = true;
+        drop(success);
+        assert!(book.0.lock().unwrap().rooms.is_empty());
     }
 }
