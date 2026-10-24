@@ -17,6 +17,9 @@ static CLEAN_IMAGE_WORKERS: Semaphore = Semaphore::const_new(1);
 /// A GIF's re-encode runs longest: it has a worker of its own, so a long
 /// animation never holds up a photo, a thumbnail or a still behind it.
 pub(super) static GIF_WORKERS: Semaphore = Semaphore::const_new(1);
+/// The inline GIFs that may wait for [`GIF_WORKERS`] holding their source
+/// (at most 8 MiB each) after giving back their thumbnail slot.
+pub(super) static GIF_QUEUE: Semaphore = Semaphore::const_new(2);
 /// The longest edge of a profile, member or Space photo.
 const PHOTO_EDGE: u32 = 1024;
 
