@@ -951,11 +951,11 @@
   font: var(--hub-type-caption);
 }
 
-.hub-scope-space-join-requests.hub-part-text b {
+/* The name is the requester's own word: plain weight, beside what the reader's records vouch for. */
+.hub-scope-space-join-requests.hub-part-name {
   overflow: hidden;
   color: var(--hub-text-primary);
   font: var(--hub-type-body);
-  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -969,17 +969,50 @@
   grid-column: 2 / -1;
 }
 
+.hub-scope-space-join-requests.hub-part-identity {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+
+/* The requester's note, quoted: their own words, not something the reader's records say. */
 .hub-scope-space-join-requests.hub-part-note {
   grid-column: 2 / -1;
   margin: 0;
+  padding-inline-start: var(--hub-space-2);
+  border-inline-start: 2px solid var(--hub-line-default);
   color: var(--hub-text-secondary);
   font: var(--hub-type-body);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
+.hub-scope-space-join-requests.hub-part-note::before {
+  content: open-quote;
+}
+
+.hub-scope-space-join-requests.hub-part-note::after {
+  content: close-quote;
+}
+
 .hub-scope-space-join-requests.hub-part-message:empty {
   display: none;
+}
+
+/* A phone-wide list keeps the requester's name and time whole: Approve and Deny move under what
+   the approver reads first (the hints, the code, the note). */
+@media (max-width: 480px) {
+  .hub-scope-space-join-requests.hub-part-row {
+    grid-template-columns: 32px minmax(0, 1fr);
+  }
+
+  .hub-scope-space-join-requests.hub-part-actions {
+    grid-column: 2 / -1;
+    order: 1;
+  }
+
+  .hub-scope-space-join-requests.hub-part-message {
+    order: 2;
+  }
 }
 
 /* Category manager dialog. */

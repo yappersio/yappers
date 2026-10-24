@@ -31,6 +31,7 @@ import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overla
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 import { endPersonCallsAfter, personCallLinesNow, withCallLines } from "../calls/callImpact";
+import { accountIdentityDetails } from "../../shared/ui/identity/AccountIdentity";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "../people/unblockContact";
 
@@ -75,6 +76,7 @@ export function blockMemberRequest(
   return {
     title: text.blockMemberTitle(name),
     description: withCallLines(text.blockMemberDetail, callLines),
+    details: accountIdentityDetails(accountId),
     confirmLabel: text.block,
     tone: "danger",
     action: () => run(),
