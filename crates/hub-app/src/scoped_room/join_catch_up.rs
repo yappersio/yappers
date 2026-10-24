@@ -193,11 +193,11 @@ async fn pull(
                 heads_seen = true;
                 for id in heads.into_inner() {
                     if !staged.contains_key(&id)
-                        && app
-                            .store()
-                            .room_scoped_durable_operation(space_id, id)
-                            .map_err(super::ScopedRoomError::from)?
-                            .is_none()
+                        && crate::run_store_work(|| {
+                            app.store().room_scoped_durable_operation(space_id, id)
+                        })
+                        .map_err(super::ScopedRoomError::from)?
+                        .is_none()
                     {
                         missing.insert(id);
                         asked.remove(&id); // The member may advertise a partially served closure again.
@@ -214,27 +214,28 @@ async fn pull(
                         continue;
                     }
                     let id = op.unsigned.operation_id;
-                    if app
-                        .store()
-                        .room_scoped_durable_operation(space_id, id)
-                        .map_err(super::ScopedRoomError::from)?
-                        .is_some()
+                    if crate::run_store_work(|| {
+                        app.store().room_scoped_durable_operation(space_id, id)
+                    })
+                    .map_err(super::ScopedRoomError::from)?
+                    .is_some()
                     {
                         continue;
                     }
-                    op.validate_integrity()
-                        .map_err(|_| ScopedJoinError::Protocol("invalid recovery operation"))?;
-                    let input =
+                    let input = crate::run_store_work(|| -> Result<_, ScopedJoinError> {
+                        op.validate_integrity()
+                            .map_err(|_| ScopedJoinError::Protocol("invalid recovery operation"))?;
                         GovernanceInput::from_operation(Arc::new(op.clone())).map_err(|_| {
                             ScopedJoinError::Protocol("invalid recovery governance header")
-                        })?;
+                        })
+                    })?;
                     for (parent, _) in input.references() {
                         if !staged.contains_key(&parent)
-                            && app
-                                .store()
-                                .room_scoped_durable_operation(space_id, parent)
-                                .map_err(super::ScopedRoomError::from)?
-                                .is_none()
+                            && crate::run_store_work(|| {
+                                app.store().room_scoped_durable_operation(space_id, parent)
+                            })
+                            .map_err(super::ScopedRoomError::from)?
+                            .is_none()
                         {
                             missing.insert(parent);
                         }
@@ -256,16 +257,18 @@ async fn pull(
             }
             // All network input is staged before any admission. A bounded detached evaluator
             // checks the complete causal/support closure, including known local dependencies.
-            if !preflight(
-                app,
-                room,
-                peer,
-                &staged,
-                now_ms,
-                deadline,
-                peer_authority.as_ref(),
-            )? || tokio::time::Instant::now() >= deadline
-            {
+            let ready = crate::run_store_work(|| {
+                preflight(
+                    app,
+                    room,
+                    peer,
+                    &staged,
+                    now_ms,
+                    deadline,
+                    peer_authority.as_ref(),
+                )
+            })?;
+            if !ready || tokio::time::Instant::now() >= deadline {
                 return Ok(false);
             }
             crate::run_store_work(|| {
@@ -276,11 +279,14 @@ async fn pull(
                     peer_authority,
                 )
             })?;
-            let member = governance::state(app, room)?.is_member(peer);
-            if member {
-                app.scoped_rooms()
-                    .persist_admitted_peer_authority(room, peer)?;
-            }
+            let member = crate::run_store_work(|| -> Result<bool, super::ScopedRoomError> {
+                let member = governance::state(app, room)?.is_member(peer);
+                if member {
+                    app.scoped_rooms()
+                        .persist_admitted_peer_authority(room, peer)?;
+                }
+                Ok(member)
+            })?;
             return Ok(member);
         }
         let want: Vec<_> = missing.difference(&asked).copied().collect();
