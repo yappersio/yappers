@@ -77,6 +77,20 @@ async fn returning_member_learns_the_newcomer_without_the_issuer_and_receives_it
                 inbound_limit_per_room: 15,
             },
         );
+        let topic = hub_core::room_scoped_session::derive_room_scoped_gossip_topic(
+            &authoring::space_scope(room),
+        )
+        .unwrap()
+        .unwrap();
+        *newcomer
+            .app
+            .scoped_room_runtime
+            .first_control
+            .lock()
+            .unwrap() = Some(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::VoiceStateRequest { topic },
+        });
         let start = tokio::time::Instant::now();
         let new_runtime = spawn_runtime(&newcomer, &network);
         loop {
@@ -93,6 +107,18 @@ async fn returning_member_learns_the_newcomer_without_the_issuer_and_receives_it
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        assert!(
+            matches!(
+                *returning
+                    .app
+                    .scoped_room_runtime
+                    .catch_up_first
+                    .lock()
+                    .unwrap(),
+                Some(RoomScopedFrameKind::VoiceStateRequest { .. })
+            ),
+            "the real writer must send its C0 voice control first"
+        );
         assert!(
             governance::state(&returning.app, room)
                 .unwrap()
@@ -201,6 +227,14 @@ async fn strangers_and_invitees_get_busy_without_any_space_data_or_store_writes(
         .await
         .unwrap();
         let (mut send, mut recv) = crate::scoped_room::sync::establish_sync_stream(&link, &session)
+            .await
+            .unwrap();
+        let topic = hub_core::room_scoped_session::derive_room_scoped_gossip_topic(
+            &authoring::space_scope(room),
+        )
+        .unwrap()
+        .unwrap();
+        write(&mut send, RoomScopedFrameKind::VoiceStateRequest { topic })
             .await
             .unwrap();
         write(&mut send, heads(room, vec![])).await.unwrap();

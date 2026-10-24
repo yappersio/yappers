@@ -67,12 +67,11 @@ impl Drop for Permit<'_> {
 }
 
 pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
-    matches!(
+    !matches!(
         frame.kind,
-        RoomScopedFrameKind::Heads { .. }
-            | RoomScopedFrameKind::HeadsDigest { .. }
-            | RoomScopedFrameKind::WantOps { .. }
-            | RoomScopedFrameKind::OpsPush { .. }
+        RoomScopedFrameKind::JoinLinkRequest { .. }
+            | RoomScopedFrameKind::JoinRequest(..)
+            | RoomScopedFrameKind::Close { .. }
     )
 }
 
@@ -86,6 +85,10 @@ pub(super) async fn recover(
     opening: RoomScopedFrame,
     now_ms: u64,
 ) -> bool {
+    #[cfg(test)]
+    {
+        *app.scoped_room_runtime.catch_up_first.lock().unwrap() = Some(opening.kind.clone());
+    }
     let Some(_permit) = app.scoped_room_runtime.join_catch_ups.begin(room, peer) else {
         return false;
     };

@@ -483,6 +483,10 @@ const KEYS_WANTED: usize = 1_024;
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    #[cfg(test)]
+    pub(super) first_control: Mutex<Option<hub_core::room_scoped_session::RoomScopedFrame>>,
+    #[cfg(test)]
+    pub(super) catch_up_first: Mutex<Option<hub_core::room_scoped_session::RoomScopedFrameKind>>,
     pub(super) join_catch_ups: super::join_catch_up::CatchUps,
     #[cfg(test)]
     pub(super) unavailable_join_admissions: std::sync::atomic::AtomicUsize,
