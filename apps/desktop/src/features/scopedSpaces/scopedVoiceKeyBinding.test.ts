@@ -5,6 +5,7 @@ import { trCatalog } from "../../i18n/catalogs/tr";
 
 import {
   DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
+  loadScopedVoiceKeyLayout,
   readScopedVoiceShortcutPreference,
   scopedVoiceAccelerator,
   scopedVoiceBindingFromEvent,
@@ -93,7 +94,27 @@ describe("scopedVoiceBindingLabel", () => {
     expect(scopedVoiceBindingLabel(space, trCatalog.voice)).toBe("Shift + Boşluk");
     expect(
       scopedVoiceBindingLabel(DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE.binding, enCatalog.voice),
-    ).toBe("Key below Esc");
+    ).toBe("`");
+  });
+
+  it("names a key by what this keyboard's layout prints for it", async () => {
+    const turkishQ = new Map([["Backquote", '"'], ["Comma", "ö"], ["Space", " "]]);
+    Object.defineProperty(navigator, "keyboard", {
+      configurable: true,
+      value: { getLayoutMap: () => Promise.resolve(turkishQ) },
+    });
+    try {
+      await loadScopedVoiceKeyLayout();
+      const binding = DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE.binding;
+      expect(scopedVoiceBindingLabel(binding, trCatalog.voice)).toBe('"');
+      expect(scopedVoiceBindingLabel({ ...binding, code: "Comma" }, enCatalog.voice)).toBe("Ö");
+      expect(scopedVoiceBindingLabel({ ...binding, code: "Space" }, trCatalog.voice)).toBe("Boşluk");
+    } finally {
+      Reflect.deleteProperty(navigator, "keyboard");
+      await loadScopedVoiceKeyLayout();
+    }
+    expect(scopedVoiceBindingLabel({ ...CTRL_V, ctrl: false, code: "Comma" }, enCatalog.voice))
+      .toBe(",");
   });
 });
 

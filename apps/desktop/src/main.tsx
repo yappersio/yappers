@@ -7,6 +7,7 @@ import "./styles/layers.css";
 import "requestidlecallback-polyfill/index.js";
 import { mountDesktopApp } from "./app/mountDesktopApp";
 import { installVoiceDeviceChangeWake } from "./bridge/scopedVoiceBridge";
+import { loadScopedVoiceKeyLayout } from "./features/scopedSpaces/scopedVoiceKeyBinding";
 import { installMobileViewportMetrics, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
 import "./mobile/MobileSurfaces.css";
@@ -17,6 +18,9 @@ import { installMobileNativeMetrics } from "./mobile/nativeMetrics";
 import { installMobileKitEffects } from "./mobile/mobileKitEffects";
 import { installIosOnboardingScroll, isIosRuntime } from "./shared/platform/iosOnboardingScroll";
 import { installIosKeyboardViewport } from "./shared/platform/iosKeyboardViewport";
+
+// Push-to-talk caps name keys by this keyboard's layout; the map is ready long before a cap shows.
+void loadScopedVoiceKeyLayout();
 
 if (isMobileRuntime()) {
   document.documentElement.dataset.mobileRuntime = "";

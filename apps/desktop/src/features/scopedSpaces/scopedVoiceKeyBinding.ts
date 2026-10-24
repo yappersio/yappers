@@ -130,8 +130,29 @@ const KEY_SYMBOLS: Readonly<Record<string, string>> = {
   IntlBackslash: "<",
 };
 
-/** A key's locale-neutral cap: a letter, digit, symbol or the code itself; named keys (Space, Enter...) are the catalog's `keyName` to translate. */
+interface LayoutMapKeyboard {
+  getLayoutMap?: () => Promise<ReadonlyMap<string, string>>;
+}
+
+/** What each key prints on this keyboard's layout, where the webview tells (the Keyboard Map API:
+ * WebView2, Android); `null` elsewhere, where caps fall back to the US symbols above. */
+let layoutKeys: ReadonlyMap<string, string> | null = null;
+
+/** Reads the keyboard's layout once at start, so a cap shows the key as the user's keyboard prints
+ * it (the key under Esc is `"` on a Turkish Q keyboard, not a backtick). */
+export async function loadScopedVoiceKeyLayout(): Promise<void> {
+  try {
+    const keyboard = (navigator as Navigator & { keyboard?: LayoutMapKeyboard }).keyboard;
+    layoutKeys = keyboard?.getLayoutMap ? await keyboard.getLayoutMap() : null;
+  } catch {
+    layoutKeys = null;
+  }
+}
+
+/** A key's cap: what the layout prints for it, else a letter, digit, symbol or the code itself; named keys (Space, Enter...) are the catalog's `keyName` to translate. */
 export function scopedVoiceKeyCap(code: string): string {
+  const printed = code.startsWith("Numpad") ? undefined : layoutKeys?.get(code);
+  if (printed !== undefined && printed.trim() !== "") return printed.toLocaleUpperCase();
   if (/^Key[A-Z]$/.test(code)) return code.slice(3);
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
   if (/^Numpad[0-9]$/.test(code)) return `Num ${code.slice(6)}`;

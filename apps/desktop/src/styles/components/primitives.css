@@ -1110,11 +1110,16 @@
   color: var(--hub-kbd-fg);
 }
 .hub-scope-kbd.hub-part-key {
+  text-align: center;
   padding: 0 var(--hub-space-1-5);
   border-radius: var(--hub-radius-xs);
   background: var(--hub-kbd-bg);
   box-shadow: var(--hub-kbd-edge);
   font: var(--hub-type-micro);
+}
+/* A one-character cap (`"`, `,`) still reads as a key; above the shared truncation's `min-width: 0`. */
+.hub-scope-kbd.hub-part-root > .hub-scope-kbd.hub-part-key {
+  min-inline-size: 1.9em;
 }
 .hub-scope-kbd.hub-part-separator { opacity: 0.6; }
 
