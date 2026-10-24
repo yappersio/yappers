@@ -13,7 +13,8 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 const NOTIFICATION_PREFERENCES_VERSION = 1;
 export const NOTIFICATION_PREFERENCES_STORAGE_KEY = "hub.notifications.v1";
 const NOTIFICATION_PREFERENCES_MAX_BYTES = 65_536;
-/** At most this many muted Spaces and channels; a mute past the cap is not stored. */
+/** At most this many muted Spaces and channels; a mute past the cap is not stored. The Spaces
+ * cap matches the wake signal's `MAX_WAKE_MUTED_SPACES`. */
 export const MAX_MUTED_SPACES = 256;
 export const MAX_MUTED_CHANNELS = 512;
 const MAX_MUTE_KEY_LENGTH = 200;

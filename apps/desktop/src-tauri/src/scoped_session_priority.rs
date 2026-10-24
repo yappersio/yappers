@@ -20,7 +20,7 @@ use super::{DesktopState, DesktopStateError, LocalDeviceBinding, NetworkOperatio
 use crate::commands::CommandError;
 
 const MAX_CHOICES: usize = 256;
-const MAX_SPACE_MUTES: usize = 256;
+const MAX_SPACE_MUTES: usize = hub_core::sibling_wake::MAX_WAKE_MUTED_SPACES;
 const MAX_CHANNEL_MUTES: usize = 512;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
