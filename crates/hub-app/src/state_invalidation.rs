@@ -42,6 +42,13 @@ pub enum StateInvalidationScope {
     SpacePresence {
         room_id: RoomId,
     },
+    /// G7-01: the card (name, photo) the member `account_id` shows in the Space `room_id`
+    /// changed, or its photo arrived here; its membership and roles did not. The member list
+    /// patches that one row instead of reloading the Space.
+    SpaceMemberProfile {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
     /// #37: whether this device's clock is off enough to tell its user changed
     /// (`HubApp::message_clock_notice`).
     MessageClock,

@@ -102,6 +102,9 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::SpacePresence { room_id } => {
                     write!(formatter, "spacePresence:{}", Short(room_id.as_bytes()))?;
                 }
+                StateInvalidationScope::SpaceMemberProfile { account_id, .. } => {
+                    write!(formatter, "memberCard:{}", Short(account_id.as_bytes()))?;
+                }
             }
         }
         Ok(())

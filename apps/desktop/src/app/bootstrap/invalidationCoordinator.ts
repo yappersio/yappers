@@ -263,6 +263,7 @@ function routeScope(
     case "space":
     case "spaceChannel":
     case "spacePresence":
+    case "spaceMemberProfiles":
     case "dmHistory":
     case "messageClock":
     case "mirror":
@@ -290,6 +291,8 @@ function scopeKey(scope: InvalidationScope): string {
       return `${scope.kind}:${scope.spaceId}`;
     case "spaceChannel":
       return `${scope.kind}:${scope.spaceId}:${scope.channelId}`;
+    case "spaceMemberProfiles":
+      return `${scope.kind}:${scope.spaceId}:${scope.accountIds?.join(",") ?? "*"}`;
   }
 }
 

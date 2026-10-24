@@ -839,7 +839,15 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
         || None,
     )
     .await?;
-    wake_space_projection(&app, room_id);
+    if let Ok(Some(identity)) = app.store().local_identity() {
+        let _ = app.publish_state_invalidation(
+            identity.account_id(),
+            [StateInvalidationScope::SpaceMemberProfile {
+                room_id,
+                account_id,
+            }],
+        );
+    }
     Ok(())
 }
 

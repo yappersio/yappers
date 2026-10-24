@@ -17,6 +17,8 @@ export type InvalidationScope =
   | { kind: "space"; spaceId: string }
   | { kind: "spaceChannel"; spaceId: string; channelId: string }
   | { kind: "spacePresence"; spaceId: string }
+  /** G7-01: these members' cards changed, nothing else of the Space; `accountIds` null for many. */
+  | { kind: "spaceMemberProfiles"; spaceId: string; accountIds: string[] | null }
   | { kind: "messageClock" }
   | { kind: "mirror" };
 

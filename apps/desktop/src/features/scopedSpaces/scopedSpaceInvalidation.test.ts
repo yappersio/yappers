@@ -11,6 +11,7 @@ import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
   fetchScopedSpaceRoles,
+  refreshScopedSpaceMemberRows,
 } from "./scopedSpaceQueries";
 import { applyScopedInvalidation } from "./scopedSpaceInvalidation";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
@@ -36,6 +37,7 @@ vi.mock("./scopedSpaceQueries", () => ({
   fetchScopedSpaceModeration: vi.fn(),
   fetchScopedSpaceRoles: vi.fn(),
   fetchScopedChannelAccess: vi.fn(),
+  refreshScopedSpaceMemberRows: vi.fn(),
 }));
 vi.mock("./scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
@@ -136,6 +138,7 @@ beforeEach(() => {
   vi.mocked(fetchScopedSpaceModeration).mockReset();
   vi.mocked(fetchScopedSpaceRoles).mockReset();
   vi.mocked(fetchScopedChannelAccess).mockReset();
+  vi.mocked(refreshScopedSpaceMemberRows).mockReset();
   vi.mocked(loadScopedChannelMessages).mockReset();
   vi.mocked(fetchScopedVoiceParticipants).mockReset();
   vi.mocked(streamers.refreshCached).mockReset();
@@ -194,6 +197,26 @@ describe("applyScopedInvalidation: per-scope refetch, cached entries only", () =
     // Another Space's scope leaves this Space's roles alone.
     vi.mocked(fetchScopedSpaceRoles).mockReset();
     applyScopedInvalidation(store, [{ kind: "space", spaceId: CHANNEL_ID }]);
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+  });
+
+  it("spaceMemberProfiles patches the named member rows and reloads no roles or other Space data", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace(scopedChannelsKey(SPACE_ID), readyChannels);
+    store.getState().replace(scopedMembersKey(SPACE_ID), readyMembers);
+    store.getState().replace(scopedRolesKey(SPACE_ID), readyRoles);
+    store.getState().replace(scopedModerationKey(SPACE_ID), readyModeration);
+    const accountIds = ["c".repeat(64), "d".repeat(64)];
+    applyScopedInvalidation(store, [{ kind: "spaceMemberProfiles", spaceId: SPACE_ID, accountIds }]);
+    expect(refreshScopedSpaceMemberRows).toHaveBeenCalledWith(store, SPACE_ID, accountIds);
+    expect(fetchScopedSpaceMembers).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceModeration).not.toHaveBeenCalled();
+    expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+
+    // More cards than a scope names reload the member list alone.
+    applyScopedInvalidation(store, [{ kind: "spaceMemberProfiles", spaceId: SPACE_ID, accountIds: null }]);
+    expect(fetchScopedSpaceMembers).toHaveBeenCalledWith(store, SPACE_ID);
     expect(fetchScopedSpaceRoles).not.toHaveBeenCalled();
   });
 

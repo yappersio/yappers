@@ -479,6 +479,23 @@ export async function scopedSpaceMembersPage(
   }).then(parseScopedSpaceMembersPage);
 }
 
+/**
+ * G7-01: the rows of `accountIds` in `spaceId`, at most `SCOPED_MEMBER_PAGE_MAX`, for the rows a
+ * `spaceMemberProfiles` invalidation names; an account that is no current member is left out.
+ */
+export async function scopedSpaceMembersById(
+  spaceId: string,
+  accountIds: readonly string[],
+): Promise<ScopedSpaceMember[]> {
+  assertScopedId(spaceId, "spaceId");
+  if (accountIds.length > SCOPED_MEMBER_PAGE_MAX) throw new BridgeValidationError("accountIds is invalid");
+  for (const accountId of accountIds) assertScopedId(accountId, "accountId");
+  const value = await invoke<unknown>("scoped_space_members_by_id", { spaceId, accountIds: [...accountIds] });
+  const response = record(value, "Scoped space members by id");
+  exactKeys(response, ["members"], "Scoped space members by id");
+  return array(response.members, "Scoped space members by id members").map(parseScopedSpaceMember);
+}
+
 /** #52: one page of the members whose name matches a search, and the cursor of the next page. */
 export interface ScopedSpaceMemberSearch {
   members: ScopedSpaceMember[];
