@@ -8,26 +8,48 @@ import type { NativeSessionBinding } from "../../bridge/sessionBinding";
 export interface ContentSettingsDraft {
   enabled: boolean;
   paused: boolean;
-  maxDiskGiB: number;
+  maxDiskBytes: number;
   maxContentCount: number;
   maxServeConcurrency: number;
   maxUploadMiBPerSecond: number;
   networkCondition: ContentConditionPolicy;
   batteryCondition: ContentConditionPolicy;
-  retentionDays: number;
+}
+
+const GIB = 1_073_741_824;
+
+/** The cache size "Unlimited" saves: the native settings' highest, past any disk. */
+export const UNLIMITED_CACHE_BYTES = Number.MAX_SAFE_INTEGER;
+
+/** The cache sizes the Settings page offers for copies of others' files, in bytes. */
+export const CACHE_SIZE_CHOICES: readonly number[] = [
+  0,
+  GIB,
+  2 * GIB,
+  5 * GIB,
+  10 * GIB,
+  UNLIMITED_CACHE_BYTES,
+];
+
+/**
+ * The cache sizes to offer while `current` is saved: the standard choices, and `current` in size
+ * order when it is none of them (a size set before these choices, or by a backup), so it shows.
+ */
+export function cacheSizeChoices(current: number): number[] {
+  if (CACHE_SIZE_CHOICES.includes(current)) return [...CACHE_SIZE_CHOICES];
+  return [...CACHE_SIZE_CHOICES, current].sort((left, right) => left - right);
 }
 
 export function toDraft(settings: ContentResourceSettings): ContentSettingsDraft {
   return {
     enabled: settings.enabled,
     paused: settings.paused,
-    maxDiskGiB: settings.maxDiskBytes / 1_073_741_824,
+    maxDiskBytes: settings.maxDiskBytes,
     maxContentCount: settings.maxContentCount,
     maxServeConcurrency: settings.maxServeConcurrency,
     maxUploadMiBPerSecond: settings.maxUploadBytesPerSecond / 1_048_576,
     networkCondition: settings.networkCondition,
     batteryCondition: settings.batteryCondition,
-    retentionDays: settings.retentionMs / 86_400_000,
   };
 }
 
@@ -41,7 +63,7 @@ export function toInput(
     expectedRevision,
     enabled: draft.enabled,
     paused: draft.paused,
-    maxDiskBytes: Math.round(draft.maxDiskGiB * 1_073_741_824),
+    maxDiskBytes: draft.maxDiskBytes,
     maxContentCount: Math.round(draft.maxContentCount),
     maxServeConcurrency: Math.round(draft.maxServeConcurrency),
     maxUploadBytesPerSecond: Math.round(
@@ -49,7 +71,6 @@ export function toInput(
     ),
     networkCondition: draft.networkCondition,
     batteryCondition: draft.batteryCondition,
-    retentionMs: Math.round(draft.retentionDays * 86_400_000),
   };
 }
 

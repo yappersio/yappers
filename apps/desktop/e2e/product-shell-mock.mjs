@@ -729,7 +729,6 @@ export function installTauriMock(initial) {
             maxUploadBytesPerSecond: args.settings.maxUploadBytesPerSecond,
             networkCondition: args.settings.networkCondition,
             batteryCondition: args.settings.batteryCondition,
-            retentionMs: args.settings.retentionMs,
             revision: settings.revision + 1,
             policyRevision: settings.policyRevision + 1,
           };
@@ -1384,7 +1383,6 @@ export function mockState() {
       maxUploadBytesPerSecond: 8_388_608,
       networkCondition: "allow_unknown",
       batteryCondition: "allow_unknown",
-      retentionMs: 604_800_000,
       networkSignal: "allowed",
       batterySignal: "unknown",
       ciphertextBytes: 262_144,

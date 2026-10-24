@@ -15,14 +15,14 @@
 //!   (`crate::dm_attachments`): that is the conversation, never resharing.
 //! - **Keeping.** [`enforce_content_custody`] releases copies of others'
 //!   Space attachments and avatars, the least recently used first, until
-//!   they fit `max_disk_bytes` and `max_content_count`, and releases every
-//!   copy unused for `retention_ms`. The user's own uploads and every DM
-//!   file, received ones included (their sender may be gone, so they could
-//!   not be fetched again), are never released and do not count against the
-//!   limits.
+//!   they fit `max_disk_bytes` and `max_content_count`: a cache with no age
+//!   limit (owner, 2026-10-24). The user's own uploads, every file of a
+//!   mirrored Space and every DM file, received ones included (their sender
+//!   may be gone, so they could not be fetched again), are never released
+//!   and do not count against the limits.
 //!
 //! A value of 0 means never: no copy kept, no upload, no concurrent
-//! transfer. A retention of 0 releases no copy by age alone.
+//! transfer.
 
 use hub_store::{
     ContentResourceConditionPolicy, ContentResourcePolicy, ContentResourcePolicyRecord,

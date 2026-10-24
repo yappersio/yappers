@@ -23,11 +23,9 @@ describe.each([
 ])("content contribution copy (%s)", (_locale, text) => {
   it("says what 0 means for every limit", () => {
     for (const detail of [
-      text.diskLimitDetail,
       text.contentLimitDetail,
       text.concurrentTransfersDetail,
       text.uploadRateDetail,
-      text.retentionDetail,
     ]) {
       expect(detail).toContain("0:");
     }
@@ -59,6 +57,11 @@ describe.each([
     }
     // A released file is fetched again only from someone who has it.
     expect(text.releaseCopiesEstimate(4, "2 MB")).toMatch(/online|çevrimiçi/u);
+  });
+
+  it("names the cache sizes apart and says how much the cache uses", () => {
+    expect(text.cacheSizeNone).not.toBe(text.cacheSizeUnlimited);
+    expect(text.cacheSizeDetail("1.5 GB")).toContain("1.5 GB");
   });
 
   it("counts the user's own uploads", () => {

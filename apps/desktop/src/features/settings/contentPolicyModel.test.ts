@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContentResourceSettings } from "../../bridge/backend";
-import { contentDraftDirty, numberValue, toDraft, toInput } from "./contentPolicyModel";
+import {
+  CACHE_SIZE_CHOICES,
+  UNLIMITED_CACHE_BYTES,
+  cacheSizeChoices,
+  contentDraftDirty,
+  numberValue,
+  toDraft,
+  toInput,
+} from "./contentPolicyModel";
 
 describe("content policy model", () => {
   it("round trips every editable field with exact expected revision", () => {
@@ -17,7 +25,6 @@ describe("content policy model", () => {
       maxUploadBytesPerSecond: 3_145_728,
       networkCondition: "allow_unknown",
       batteryCondition: "require_allowed",
-      retentionMs: 259_200_000,
     });
   });
 
@@ -26,12 +33,27 @@ describe("content policy model", () => {
     const draft = toDraft(settings);
     expect(contentDraftDirty(settings, draft)).toBe(false);
     expect(contentDraftDirty(settings, { ...draft, paused: true })).toBe(true);
-    expect(contentDraftDirty(settings, { ...draft, maxDiskGiB: draft.maxDiskGiB + 0.25 })).toBe(
+    expect(contentDraftDirty(settings, { ...draft, maxDiskBytes: UNLIMITED_CACHE_BYTES })).toBe(
       true,
     );
     expect(contentDraftDirty(settings, { ...draft, networkCondition: "require_allowed" })).toBe(
       true,
     );
+  });
+
+  it("offers the standard cache sizes, and a saved custom size in size order", () => {
+    expect(cacheSizeChoices(2_147_483_648)).toEqual(CACHE_SIZE_CHOICES);
+    expect(cacheSizeChoices(UNLIMITED_CACHE_BYTES)).toEqual(CACHE_SIZE_CHOICES);
+    expect(cacheSizeChoices(3 * 1_073_741_824)).toEqual([
+      0,
+      1_073_741_824,
+      2_147_483_648,
+      3 * 1_073_741_824,
+      5 * 1_073_741_824,
+      10 * 1_073_741_824,
+      UNLIMITED_CACHE_BYTES,
+    ]);
+    expect(UNLIMITED_CACHE_BYTES).toBe(2 ** 53 - 1);
   });
 
   it("bounds numeric draft input", () => {
@@ -55,7 +77,6 @@ function fixture(): ContentResourceSettings {
     maxUploadBytesPerSecond: 3_145_728,
     networkCondition: "allow_unknown",
     batteryCondition: "require_allowed",
-    retentionMs: 259_200_000,
     networkSignal: "allowed",
     batterySignal: "unknown",
     ciphertextBytes: 512,

@@ -22,6 +22,16 @@ pub struct PhysicalBlobLeaseInput {
     pub ttl_ms: u64,
 }
 
+/// One blob's owners for [`PhysicalBlobRepository::remove_owners`] to remove,
+/// at `now_ms`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhysicalBlobOwnerRemoval {
+    pub key: PhysicalBlobKey,
+    pub exact_bytes: u64,
+    pub owners: Vec<PhysicalBlobOwner>,
+    pub now_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhysicalBlobClaimInput {
     pub key: PhysicalBlobKey,
@@ -163,6 +173,40 @@ impl<'store> PhysicalBlobRepository<'store> {
         )?;
         write.commit()?;
         Ok(result)
+    }
+
+    /// [`Self::remove_owner`] for every owner of every removal, in one write
+    /// transaction (R4-A-01): a pass over many copies costs one commit
+    /// per batch, not one per copy. An owner already gone, or a blob this
+    /// store no longer records, is nothing to remove; a blob used after
+    /// `now_ms` is released at its last use. Any other refusal
+    /// commits nothing: the caller retries the removals one at a time to find
+    /// the one refused.
+    pub fn remove_owners(
+        &self,
+        removals: &[PhysicalBlobOwnerRemoval],
+    ) -> Result<(), PhysicalBlobStoreError> {
+        let write = self.store.database().begin_write()?;
+        let lease_now_ms = self.store.content_lease_now_ms();
+        for removal in removals {
+            let record = transaction::read_record(&write.open_table(super::RECORDS)?, removal.key)?;
+            let Some(record) = record else {
+                continue;
+            };
+            let now_ms = removal.now_ms.max(record.last_used_at_ms);
+            for owner in &removal.owners {
+                transaction::remove_owner_in_write(
+                    &write,
+                    removal.key,
+                    removal.exact_bytes,
+                    owner,
+                    now_ms,
+                    lease_now_ms,
+                )?;
+            }
+        }
+        write.commit()?;
+        Ok(())
     }
 
     /// Local mirror-setting prerequisite only; no producer enables mirrors

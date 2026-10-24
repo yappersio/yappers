@@ -32,7 +32,6 @@ pub struct ContentResourcePolicyInput {
     max_upload_bytes_per_second: u64,
     network_condition: ContentConditionPolicySnapshot,
     battery_condition: ContentConditionPolicySnapshot,
-    retention_ms: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,7 +48,6 @@ pub struct ContentResourceSettingsResponse {
     max_upload_bytes_per_second: u64,
     network_condition: ContentConditionPolicySnapshot,
     battery_condition: ContentConditionPolicySnapshot,
-    retention_ms: u64,
     network_signal: ContentConditionSnapshot,
     battery_signal: ContentConditionSnapshot,
     /// The copies of other people's files this device keeps, which the disk
@@ -179,8 +177,11 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
-        let _operation = self.operations.lock().await;
-        self.require_content_binding(context, &LocalDeviceBinding::from_context(context))?;
+        {
+            let _operation = self.operations.lock().await;
+            self.require_content_binding(context, &LocalDeviceBinding::from_context(context))?;
+        }
+        // Counting what this device holds reads every blob: never under `operations`.
         self.build_content_resource_settings(self.revision.load(Ordering::Acquire), context)
     }
 
@@ -211,17 +212,18 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
-        let _operation = self.operations.lock().await;
-        self.require_content_binding(context, &input.binding)?;
+        // R4-A-01: the global lock covers the binding check alone; the
+        // scan of every copy runs under the content barrier, off the async
+        // worker, and the binding is checked again before the result goes out.
+        {
+            let _operation = self.operations.lock().await;
+            self.require_content_binding(context, &input.binding)?;
+        }
         let captured_at_ms = super::now_ms()?;
-        let preview = preview_content_custody(
-            &self.app,
-            input.expected_revision,
-            input.policy(),
-            captured_at_ms,
-        )
-        .await
-        .map_err(map_policy_error)?;
+        self.enter_content_custody_gate().await;
+        let preview = preview_content_custody(&self.app, input.expected_revision, input.policy())
+            .await
+            .map_err(map_policy_error)?;
         self.require_content_binding(context, &input.binding)?;
         Ok(ContentResourcePreviewResponse {
             binding: LocalDeviceBinding::from_context(context),
@@ -241,26 +243,21 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
-        let _operation = self.operations.lock().await;
-        self.require_content_binding(context, &input.binding)?;
-        let revision = self
-            .apply_content_resource_policy(input.expected_revision, input.policy())
-            .await?;
-        #[cfg(test)]
-        {
-            let gate = self.content_policy_after_commit.lock().unwrap().clone();
-            if let Some(gate) = gate {
-                gate.enter().await;
-            }
-        }
+        let revision = {
+            let _operation = self.operations.lock().await;
+            self.require_content_binding(context, &input.binding)?;
+            self.commit_content_resource_policy(input.expected_revision, input.policy())?
+        };
+        self.enforce_content_resource_policy().await;
         self.require_content_binding(context, &input.binding)
             .map_err(|_| DesktopStateError::ContentResourcePolicyRefreshPending)?;
         self.build_content_resource_settings(revision, context)
             .map_err(|_| DesktopStateError::ContentResourcePolicyRefreshPending)
     }
-    /// Replaces the policy at `expected_revision` and enforces it; the caller holds
-    /// `operations`. The new settings revision, durable even if enforcement fails.
-    async fn apply_content_resource_policy(
+    /// Replaces the policy at `expected_revision`; the caller holds `operations`.
+    /// The new settings revision. [`Self::enforce_content_resource_policy`] follows,
+    /// after the caller lets go of `operations`.
+    fn commit_content_resource_policy(
         &self,
         expected_revision: u64,
         policy: ContentResourcePolicy,
@@ -270,11 +267,30 @@ impl DesktopState {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let signals = *self.content_resource_signals.borrow();
         self.content_resource_signals.send_replace(signals);
-        // Actual custody is always re-read; the earlier preview was an estimate.
+        Ok(revision)
+    }
+
+    /// Holds custody to the committed policy, best effort, without `operations`
+    /// (R4-A-01): the pass reads every copy and may release many, so
+    /// other commands must not wait for it. It reads the durable policy itself,
+    /// so a newer commit meanwhile is the one enforced. Actual custody is always
+    /// re-read; the earlier preview was an estimate.
+    async fn enforce_content_resource_policy(&self) {
+        self.enter_content_custody_gate().await;
         if let Ok(now_ms) = super::now_ms() {
             let _ = enforce_content_custody(&self.app, now_ms).await;
         }
-        Ok(revision)
+    }
+
+    /// Parks a test on its custody gate, where the custody pass begins.
+    async fn enter_content_custody_gate(&self) {
+        #[cfg(test)]
+        {
+            let gate = self.content_custody_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.enter().await;
+            }
+        }
     }
 
     /// Applies the content-contribution settings an imported backup carries, as the settings
@@ -283,16 +299,18 @@ impl DesktopState {
         &self,
         document: ContentContributionDocument,
     ) -> Result<(), DesktopStateError> {
-        let _operation = self.operations.lock().await;
-        let current = self
-            .app
-            .store()
-            .content_resource_policy()
-            .get()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        self.apply_content_resource_policy(current.revision, document.policy())
-            .await
-            .map(drop)
+        {
+            let _operation = self.operations.lock().await;
+            let current = self
+                .app
+                .store()
+                .content_resource_policy()
+                .get()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            self.commit_content_resource_policy(current.revision, document.policy())?;
+        }
+        self.enforce_content_resource_policy().await;
+        Ok(())
     }
 
     /// Records this device's metered-network and battery conditions (test
@@ -357,7 +375,6 @@ impl DesktopState {
             max_upload_bytes_per_second: policy.max_upload_bytes_per_second,
             network_condition: policy.network_condition.into(),
             battery_condition: policy.battery_condition.into(),
-            retention_ms: policy.retention_ms,
             network_signal: signals.network.into(),
             battery_signal: signals.battery.into(),
             ciphertext_bytes: evaluation.usage.ciphertext_bytes,
@@ -479,7 +496,6 @@ impl ContentResourcePolicyInput {
             max_upload_bytes_per_second: self.max_upload_bytes_per_second,
             network_condition: self.network_condition.into(),
             battery_condition: self.battery_condition.into(),
-            retention_ms: self.retention_ms,
         }
     }
 }
@@ -496,7 +512,6 @@ pub(super) struct ContentContributionDocument {
     max_upload_bytes_per_second: u64,
     network_condition: ContentConditionPolicySnapshot,
     battery_condition: ContentConditionPolicySnapshot,
-    retention_ms: u64,
 }
 
 impl From<ContentResourcePolicy> for ContentContributionDocument {
@@ -510,7 +525,6 @@ impl From<ContentResourcePolicy> for ContentContributionDocument {
             max_upload_bytes_per_second: policy.max_upload_bytes_per_second,
             network_condition: policy.network_condition.into(),
             battery_condition: policy.battery_condition.into(),
-            retention_ms: policy.retention_ms,
         }
     }
 }
@@ -526,7 +540,6 @@ impl ContentContributionDocument {
             max_upload_bytes_per_second: self.max_upload_bytes_per_second,
             network_condition: self.network_condition.into(),
             battery_condition: self.battery_condition.into(),
-            retention_ms: self.retention_ms,
         }
     }
 }

@@ -220,17 +220,18 @@ export const settingsMessages = {
   pause: "Pause",
   pauseDetail: "Stop serving copies until you resume, transfers under way included",
   resources: "Resources",
-  diskLimit: "Disk limit",
-  diskLimitDetail:
-    "Room for others' files; least used go first. 0: keep none.",
+  cacheSize: "Cache size",
+  /** `used` is the formatted size the copies take now. */
+  cacheSizeDetail: (used: string): string =>
+    `Others' files you opened; least used go first. ${used} used.`,
+  cacheSizeNone: "None",
+  cacheSizeUnlimited: "Unlimited",
   contentLimit: "Content limit",
   contentLimitDetail: "How many copies to keep. 0: keep none.",
   concurrentTransfers: "Concurrent transfers",
   concurrentTransfersDetail: "Copies served at once. 0: never serve copies.",
   uploadRate: "Upload rate",
   uploadRateDetail: "Upload speed for copies. 0: never upload copies.",
-  retention: "Retention",
-  retentionDetail: "Let go of a copy unused this long. 0: never by age.",
   /** The native custody preview supplies the estimated release count and bytes. */
   releaseCopiesTitle: "Let go of some copies?",
   contributionStale: "These settings changed. Review the refreshed values and save again.",
@@ -240,7 +241,6 @@ export const settingsMessages = {
   conditions: "Conditions",
   network: "Network",
   battery: "Battery",
-  diskUsage: "Copies of others' files",
   content: "Copies",
   /** `used` and `limit` are formatted amounts of one kind (bytes or a count). */
   usageOfLimit: (used: string, limit: string): string => `${used} of ${limit}`,
