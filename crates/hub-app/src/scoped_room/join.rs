@@ -372,6 +372,44 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
         run_removal_notice(&app, &mut send, &mut recv, room_id, peer_account_id, None).await?;
         return Err(ScopedJoinError::Unauthorized);
     }
+    // G3-04: a peer admitted to the governance catch-up alone opens as a member, or is
+    // refused; it never reaches a join exchange or the sync loop.
+    if local_role == RoomScopedSessionRole::RESPONDER
+        && visibility == ScopedSessionVisibility::CatchUp
+    {
+        let opening = read_frame(&mut recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
+        if let RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms,
+        } = opening.kind
+        {
+            return Err(ScopedJoinError::ClosedByPeer {
+                code: code.code(),
+                retry_after_ms,
+            });
+        }
+        if !super::join_catch_up::member_opening(&opening) {
+            let error = ScopedJoinError::Unauthorized;
+            refuse_join_error(&mut send, &mut recv, &error).await;
+            link.close(
+                u32::from(RoomScopedCloseCode::UNAUTHORIZED.code()),
+                b"join refused",
+            );
+            return Err(error);
+        }
+        let retry_after_ms = recover_member_opening(
+            &app,
+            &mut send,
+            &mut recv,
+            room_id,
+            peer_account_id,
+            opening,
+        )
+        .await?;
+        return Ok(ScopedJoinLinkAnswer::Ended {
+            retry_after_ms: Some(retry_after_ms),
+        });
+    }
     let is_invitee = visibility == ScopedSessionVisibility::Invitee;
     if local_role == RoomScopedSessionRole::RESPONDER && is_invitee {
         if let LinkIssuerOutcome::Ended { retry_after_ms } = run_issuer_join(
@@ -1578,7 +1616,9 @@ async fn recover_member_opening(
     use super::join_catch_up::Recovered;
     let retry_after_ms =
         match super::join_catch_up::recover(app, room, peer, send, recv, opening).await {
-            Recovered::Member | Recovered::Transient => JOIN_NOT_READY_RETRY_AFTER_MS,
+            Recovered::Member | Recovered::Progress | Recovered::Transient => {
+                JOIN_NOT_READY_RETRY_AFTER_MS
+            }
             Recovered::Refused => JOIN_WORK_BUSY_RETRY_AFTER_MS,
         };
     write_close_retry(send, RoomScopedCloseCode::BUSY, retry_after_ms).await?;

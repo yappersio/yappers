@@ -116,8 +116,10 @@
 //! applies to, is [`ScopedSessionVisibility::Removed`] and learns of its
 //! removal once authenticated; plan slice S37d: a device of the local
 //! account itself is a `Member` of a Space this device holds no state of.
-//! Every other case (an unknown room, or an account that never joined under
-//! a policy of `INVITE_ONLY`) closes with `UNAUTHORIZED`.
+//! Review G3-04: an account that never joined a known `INVITE_ONLY` Space is
+//! [`ScopedSessionVisibility::CatchUp`], which may only run the bounded
+//! governance catch-up, in case it is a member this device has not learned
+//! of yet. Every other case (an unknown room) closes with `UNAUTHORIZED`.
 //! The initiator applies the same classification to its own account against
 //! its own local state purely for the informational
 //! `EstablishedScopedSession::visibility` it returns (never a gate on
@@ -278,6 +280,12 @@ pub enum ScopedSessionVisibility {
     /// (`super::join::serve_removal_notice`), so a device that was offline
     /// while its account was removed learns of it from any member.
     Removed,
+    /// Review G3-04: an account that never joined an `INVITE_ONLY` Space
+    /// this device knows -- possibly a member admitted while this device was
+    /// away. Its session runs the bounded, pull-only governance catch-up
+    /// alone (`super::join_catch_up`), which ends `BUSY`: no join request,
+    /// no join link and no Space data.
+    CatchUp,
 }
 
 /// One established, authority-checked scoped room session. No sync loop or
@@ -557,8 +565,11 @@ pub(super) async fn scoped_session_initiate_within(
         return Err(abort(&mut send, error).await);
     }
 
-    let visibility = classify_visibility(app, room_id, local_account_id, false, now_ms)
-        .unwrap_or(ScopedSessionVisibility::Invitee);
+    // Informational: the catch-up class is the acceptor's own, as before it.
+    let visibility = match classify_visibility(app, room_id, local_account_id, false, now_ms) {
+        Ok(ScopedSessionVisibility::CatchUp) | Err(_) => ScopedSessionVisibility::Invitee,
+        Ok(visibility) => visibility,
+    };
 
     Ok(EstablishedScopedSession {
         room_id,
@@ -882,7 +893,9 @@ async fn accept_on_stream(
     // authority waits in memory for its join's admission.
     if matches!(
         visibility,
-        ScopedSessionVisibility::Requester | ScopedSessionVisibility::Invitee
+        ScopedSessionVisibility::Requester
+            | ScopedSessionVisibility::Invitee
+            | ScopedSessionVisibility::CatchUp
     ) {
         use_cases.hold_unadmitted_peer_authority(peer_authority);
     } else {
@@ -978,6 +991,11 @@ fn classify_visibility(
         }
         RoomScopedJoinPolicy::APPROVAL | RoomScopedJoinPolicy::OPEN => {
             Ok(ScopedSessionVisibility::Requester)
+        }
+        // Review G3-04: a newcomer this device has not learned of yet may
+        // still teach it its own admission.
+        RoomScopedJoinPolicy::INVITE_ONLY if !state.has_joined(peer_account_id) => {
+            Ok(ScopedSessionVisibility::CatchUp)
         }
         _ => removed(),
     }

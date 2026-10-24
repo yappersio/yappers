@@ -3436,7 +3436,8 @@ pub(super) fn request_authority_if_needed(
     Ok(())
 }
 
-fn fresh_authority_request_nonce() -> Result<RoomScopedAuthorityRequestNonce, ScopedSyncError> {
+pub(super) fn fresh_authority_request_nonce()
+-> Result<RoomScopedAuthorityRequestNonce, ScopedSyncError> {
     let mut bytes = [0_u8; 32];
     OsEntropy
         .fill(&mut bytes)
@@ -3586,33 +3587,15 @@ pub(super) fn handle_authority_response_page(
             }
         }
     }
-    // Audit NET-02: held to the scoped authority contract page by page, the
-    // same assembly the handshake reads its peer's closure with.
-    let assembled = pending
-        .assembly
-        .push_page(
-            page.commitment,
-            page.envelopes.into_inner(),
-            page.page_index,
-            page.last,
-        )
-        .map_err(|_| {
-            ScopedSyncError::Protocol("authority response page breaks the authority contract")
-        })?;
-    let Some((commitment, envelopes)) = assembled else {
+    // Every page has arrived once this returns one. `pending` is never put
+    // back from then on, error or success: a forged or invalid response must
+    // not leave a half-built entry a later, legitimately different response
+    // for the same account could get confused with.
+    let Some(authority) = assemble_relayed_authority(room_id, account_id, &mut pending, page)?
+    else {
         authority_relay.requests.insert(account_id, pending);
         return Ok(false);
     };
-
-    // Every page has arrived. `pending` is never put back from here on,
-    // error or success: a forged or invalid response must not leave a
-    // half-built entry a later, legitimately different response for the
-    // same account could get confused with.
-    let authority =
-        AcceptedRoomAccountAuthority::new(room_id, account_id, commitment, envelopes, Vec::new())
-            .map_err(|_invalid| {
-            ScopedSyncError::Protocol("relayed account authority failed validation")
-        })?;
 
     app.scoped_rooms()
         .persist_peer_account_authority(&authority)
@@ -3627,6 +3610,42 @@ pub(super) fn handle_authority_response_page(
     // one run here would wait on this session's worker for the room's lock,
     // which a group's admission holds off them.
     Ok(true)
+}
+
+/// ADR 0055 plan slice S27a: adds one page of a relayed authority answer to
+/// `pending` and, with the last page, returns `account_id`'s authority,
+/// validated exactly as the S11a handshake validates its peer's
+/// (`AcceptedRoomAccountAuthority::new`) minus the device-key binding; `None`
+/// while pages remain. Shared by the member session
+/// ([`handle_authority_response_page`]) and the governance catch-up
+/// (`super::join_catch_up`).
+pub(super) fn assemble_relayed_authority(
+    room_id: RoomId,
+    account_id: AccountId,
+    pending: &mut PendingAuthorityRequest,
+    page: RoomScopedAuthorityResponsePage,
+) -> Result<Option<AcceptedRoomAccountAuthority>, ScopedSyncError> {
+    // Audit NET-02: held to the scoped authority contract page by page, the
+    // same assembly the handshake reads its peer's closure with.
+    let assembled = pending
+        .assembly
+        .push_page(
+            page.commitment,
+            page.envelopes.into_inner(),
+            page.page_index,
+            page.last,
+        )
+        .map_err(|_| {
+            ScopedSyncError::Protocol("authority response page breaks the authority contract")
+        })?;
+    let Some((commitment, envelopes)) = assembled else {
+        return Ok(None);
+    };
+    AcceptedRoomAccountAuthority::new(room_id, account_id, commitment, envelopes, Vec::new())
+        .map(Some)
+        .map_err(|_invalid| {
+            ScopedSyncError::Protocol("relayed account authority failed validation")
+        })
 }
 
 /// PB-A: the re-admission a relayed authority starts

@@ -30,8 +30,8 @@ use crate::{HubApp, InitialVaultProtector, ScopedInviteTicket, ScopedJoinLink};
 
 use super::{
     ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
-    ScopedMessageContent, ScopedMessagePageRequest, ScopedRoomSessionRuntime, ScopedSessionError,
-    authoring, governance,
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
+    governance,
     join::ScopedJoinError,
     join_guard::{CALM_JOIN_WORK_BITS, SURGE_MS, SURGE_SHORT_JOINS},
 };
@@ -97,7 +97,9 @@ pub(super) fn test_now_ms() -> u64 {
 /// reads from its own live endpoint for a link (ADR 0055 plan slice S17b). Copied from
 /// `session_runtime_tests.rs`: `MemoryNetwork` routes by endpoint id alone
 /// and never reads the address.
-fn loopback_endpoint_hint(id: hub_core::ids::IrohEndpointId) -> super::ScopedEndpointHint {
+pub(super) fn loopback_endpoint_hint(
+    id: hub_core::ids::IrohEndpointId,
+) -> super::ScopedEndpointHint {
     let loopback = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4_433));
     let address = hub_net::endpoint_addr_from_id(id)
         .expect("an account's endpoint id is a valid key")
@@ -486,12 +488,12 @@ async fn explicit_not_ready_busy_retries_then_joins_when_the_owner_starts() {
 
 /// Requirement 3: a link whose Space has since switched back to
 /// `INVITE_ONLY` (owner decision 23: "switching the policy back to
-/// invite-only disables every link at once") is refused at the handshake
-/// itself -- the same typed `UNAUTHORIZED` close every other non-member,
-/// non-invitee dial already gets -- and nothing is stored on the owner's
-/// side.
+/// invite-only disables every link at once") is refused with a typed
+/// `UNAUTHORIZED` close -- right after the handshake since review G3-04, which
+/// lets a never-joined account reach the governance catch-up alone -- and
+/// nothing is stored on the owner's side.
 #[tokio::test(start_paused = true)]
-async fn invite_only_policy_refuses_at_the_handshake_and_stores_nothing() {
+async fn invite_only_policy_refuses_the_link_and_stores_nothing() {
     let base = test_now_ms();
     let owner = TestAccount::create("s25b2-owner-3").await;
     let requester = TestAccount::create("s25b2-requester-3").await;
@@ -523,12 +525,12 @@ async fn invite_only_policy_refuses_at_the_handshake_and_stores_nothing() {
     assert!(
         matches!(
             error,
-            ScopedJoinLinkRedemptionError::HandshakeFailed(ScopedSessionError::ClosedByPeer {
+            ScopedJoinLinkRedemptionError::JoinRefused(ScopedJoinError::ClosedByPeer {
                 code,
                 ..
             }) if code == RoomScopedCloseCode::UNAUTHORIZED.code()
         ),
-        "expected a handshake UNAUTHORIZED refusal, got {error:?}"
+        "expected an UNAUTHORIZED refusal, got {error:?}"
     );
 
     assert!(
