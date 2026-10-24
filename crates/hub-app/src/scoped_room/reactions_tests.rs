@@ -2338,6 +2338,9 @@ struct BeforeBackfill {
     derived: BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>,
     core: BTreeMap<(RoomScopedIndexTable, Vec<u8>), Vec<u8>>,
     edit_times: Vec<(Vec<u8>, Vec<u8>)>,
+    topic: hub_core::ids::RoomScopeId,
+    /// The emoji reacted with, the last two past the old cap.
+    emoji: Vec<String>,
     /// Kept for its store and keys: the peer the chips are compared with.
     _member: TestAccount,
 }
@@ -2431,6 +2434,8 @@ fn before_backfill(name: &str) -> BeforeBackfill {
         derived,
         core,
         edit_times,
+        topic,
+        emoji,
         _member: member,
     }
 }
@@ -2628,4 +2633,64 @@ fn the_backfill_pages_a_messages_edits_over_steps() {
         index::edit_time_rows_for_test(store, room_id).unwrap(),
         rows
     );
+}
+
+/// R6-I-01: a chip and a reaction state that do not decode, among the rows
+/// the backfill walks, are passed over: the backfill completes, and every
+/// other row ends as a fresh derivation's.
+#[test]
+fn the_backfill_passes_over_rows_that_do_not_decode() {
+    let old = before_backfill("r6-i-01-undecodable");
+    let undecodable = |present| {
+        reaction_states::undecodable_rows_for_test(
+            old.owner.app.store(),
+            old.room_id,
+            old.topic,
+            old.message.create_operation_id,
+            "\u{1f680}",
+            present,
+        )
+        .expect("write the rows")
+    };
+    undecodable(true);
+    view_of(&old.owner, old.message);
+    let mut steps = 0;
+    while !old.work() {
+        steps += 1;
+        assert!(steps < 16, "the backfill finishes in a few steps");
+    }
+    assert_eq!(old.phase(), None);
+    undecodable(false);
+    old.assert_backfilled();
+}
+
+/// R6-I-01: a step that fails every time -- here on a chip that does not
+/// decode, which the recount must read -- is tried a few times and then the
+/// backfill stops, the room readable and the ranked chips shown.
+#[test]
+fn a_backfill_step_that_keeps_failing_stops_after_a_few() {
+    let old = before_backfill("r6-i-01-failing");
+    reaction_states::undecodable_rows_for_test(
+        old.owner.app.store(),
+        old.room_id,
+        old.topic,
+        old.message.create_operation_id,
+        &old.emoji[20],
+        true,
+    )
+    .expect("write the rows");
+    view_of(&old.owner, old.message);
+    let mut phases = Vec::new();
+    while !old.work() {
+        phases.push(old.phase());
+        assert!(phases.len() < 16, "the backfill stops");
+    }
+    assert_eq!(
+        phases,
+        [Some(7), Some(7), Some(7)],
+        "ranked, then the failing recount is tried until it stops"
+    );
+    assert_eq!(old.phase(), None, "the backfill stopped");
+    assert!(index::index_ready(old.owner.app.store(), old.room_id));
+    assert_eq!(shown_chips(&old.owner, old.message), old.fresh);
 }

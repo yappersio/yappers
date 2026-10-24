@@ -1325,8 +1325,9 @@ impl ScopedRoomUseCases {
         self.app.store().commit_room_scoped_index_deferred(&delta)?;
         // R6-I-01: a step of the index's backfill, behind everything above:
         // only an old message's chips or review entry show what it writes,
-        // so no read waits on it, and a step that fails leaves the worker's
-        // own work alone and is tried on the next wake.
+        // so no read waits on it. A failing step counts itself and stops the
+        // backfill after a few (`index::backfill_index_chunk`); what fails
+        // around it leaves the worker's own work alone and waits for a wake.
         let backfilled = !backfill
             || match index::backfill_index_chunk(&self.app, room_id) {
                 Ok(step) => {
@@ -1334,7 +1335,7 @@ impl ScopedRoomUseCases {
                     step.done
                 }
                 Err(error) => {
-                    tracing::warn!(room = ?room_id, ?error, "decrypt worker: an index backfill step failed");
+                    tracing::debug!(room = ?room_id, ?error, "decrypt worker: an index backfill step failed");
                     true
                 }
             };

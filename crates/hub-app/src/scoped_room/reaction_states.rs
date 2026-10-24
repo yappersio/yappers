@@ -299,12 +299,14 @@ pub(super) fn backfill_ranks(
     let from = cursor.map_or(start, after);
     let found = rows.range(Table::ReactionChips, &from, &end, limit)?;
     for (key, value) in &found {
-        // A rank row itself is longer than the chip it ranks.
-        if key.len() != REACTION_CHIPS_KEY_BYTES {
+        // A rank row itself is longer than the chip it ranks; a chip that does
+        // not decode is passed over, never failed on again.
+        let (REACTION_CHIPS_KEY_BYTES, Ok(chip), Ok(target)) =
+            (key.len(), Chip::decode(value), id_at(key, 32))
+        else {
             continue;
-        }
-        let chip = Chip::decode(value)?;
-        let target = RoomOperationId::from_bytes(id_at(key, 32)?);
+        };
+        let target = RoomOperationId::from_bytes(target);
         rows.put(
             Table::ReactionChips,
             &chip_rank_key(topic, target, &chip),
@@ -318,21 +320,25 @@ pub(super) fn backfill_ranks(
 }
 
 /// R6-I-01: `topic`'s reaction states from after `cursor`, at most `limit`,
-/// each with its key, and whether more may follow.
+/// each with its key -- `None` for one that does not decode -- and whether
+/// more may follow.
 pub(super) fn states_after(
     rows: &Rows<'_>,
     topic: RoomScopeId,
     cursor: Option<&[u8]>,
     limit: usize,
-) -> Result<(Vec<(Vec<u8>, StoredState)>, bool), ScopedRoomError> {
+) -> Result<(Vec<(Vec<u8>, Option<StoredState>)>, bool), ScopedRoomError> {
     let (start, end) = prefix_range(topic.as_bytes(), REACTION_STATES_KEY_BYTES);
     let from = cursor.map_or(start, after);
     let found = rows.range(Table::ReactionStates, &from, &end, limit)?;
     let more = found.len() >= limit;
     let states = found
         .into_iter()
-        .map(|(key, value)| Ok((key, StoredState::decode(&value)?)))
-        .collect::<Result<_, ScopedRoomError>>()?;
+        .map(|(key, value)| {
+            let state = StoredState::decode(&value).ok();
+            (key, state)
+        })
+        .collect();
     Ok((states, more))
 }
 
@@ -986,6 +992,39 @@ pub(super) fn channel_records(
         .into_iter()
         .map(|(_, value)| Ok(StoredState::decode(&value)?.record))
         .collect()
+}
+
+/// R6-I-01, for tests: puts, or with `present` false deletes, a row that
+/// does not decode in each table the backfill walks of `target`: a chip of
+/// `emoji` and a state of a reactor no other sorts like.
+#[cfg(test)]
+pub(super) fn undecodable_rows_for_test(
+    store: &Store,
+    room_id: RoomId,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    emoji: &str,
+    present: bool,
+) -> Result<(), ScopedRoomError> {
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    for (table, key) in [
+        (
+            Table::ReactionChips,
+            reaction_chips_key(topic, target, emoji_hash(emoji)).to_vec(),
+        ),
+        (
+            Table::ReactionStates,
+            reaction_states_key(topic, target, AccountId::from_bytes([0x5a; 32])).to_vec(),
+        ),
+    ] {
+        if present {
+            delta.put(table, &key, b"not a row");
+        } else {
+            delta.delete(table, &key);
+        }
+    }
+    store.commit_room_scoped_index(&delta)?;
+    Ok(())
 }
 
 /// R6-I-01, for tests: `topic`'s chips as a build before rank rows kept

@@ -6831,7 +6831,9 @@ fn edit_times_page(
     let from = cursor.map_or(start, after);
     let page = rows.range(Table::Touches, &from, &end, limit)?;
     for (key, _) in &page {
-        let (_, created_at_ms, edit) = touch_of(key)?;
+        let Ok((_, created_at_ms, edit)) = touch_of(key) else {
+            continue;
+        };
         let row = edit_time_key(room_id, channel_id, created_at_ms, edit);
         if shown {
             rows.put(Table::IndexMeta, &row, target.as_bytes().to_vec());
@@ -8425,6 +8427,10 @@ const BACKFILL_ROWS: usize = 64;
 /// How many reaction states one backfill transaction takes counts away from:
 /// each may scan every state of its message for the next earliest reaction.
 const BACKFILL_RECOUNT_SCANS: usize = 8;
+/// How many backfill steps in a row may fail before the backfill stops: a
+/// row a step walks is passed over when it does not decode, so what still
+/// fails each time would fail for good.
+const BACKFILL_FAILURES: u8 = 3;
 #[derive(Clone)]
 struct IndexUpgrade {
     source: u64,
@@ -8433,6 +8439,8 @@ struct IndexUpgrade {
     head: u32,
     chain: Option<Vec<u8>>,
     channel: Option<RoomChannelId>,
+    /// The backfill steps that failed since one last committed.
+    failures: u8,
 }
 impl IndexUpgrade {
     /// R6-I-01: the backfill's job from its start. It reads no source
@@ -8445,6 +8453,7 @@ impl IndexUpgrade {
             head: 0,
             chain: None,
             channel: None,
+            failures: 0,
         }
     }
 
@@ -8456,6 +8465,7 @@ impl IndexUpgrade {
         out.u32(self.head);
         write_cursor(&mut out, self.chain.as_deref());
         out.optional_id(self.channel.as_ref().map(RoomChannelId::as_bytes));
+        out.u8(self.failures);
         out.finish()
     }
     fn decode(raw: &[u8]) -> Result<Self, ScopedRoomError> {
@@ -8467,6 +8477,7 @@ impl IndexUpgrade {
             head: input.u32()?,
             chain: read_cursor(&mut input)?,
             channel: input.optional_id()?.map(RoomChannelId::from_bytes),
+            failures: input.u8()?,
         };
         input.finish()?;
         if result.phase > BACKFILL_EDIT_TIMES {
@@ -8640,6 +8651,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
             head: 0,
             chain: None,
             channel: None,
+            failures: 0,
         });
     let mut batch = IndexBatch::new(app, room);
     // Rebuild is a private judging context, never an early Ready stamp. It
@@ -9010,7 +9022,10 @@ pub(super) struct IndexBackfill {
 /// It waits while the room's permission work stands. It commits whatever
 /// the room's source revision did meanwhile: each step derives from the
 /// rows it reads in its own transaction, and every write since keeps them
-/// alike, so a busy Space finishes it too.
+/// alike, so a busy Space finishes it too. A step that fails leaves its rows
+/// unwritten and counts in the job row; after [`BACKFILL_FAILURES`] in a row
+/// the backfill stops, with one warning. A job row that does not decode
+/// starts it over, since every step can run again.
 pub(super) fn backfill_index_chunk(
     app: &HubApp,
     room: RoomId,
@@ -9023,14 +9038,16 @@ pub(super) fn backfill_index_chunk(
         return Ok(step);
     }
     let job_key = upgrade_key(room);
-    let Some(mut job) = app
+    let Some(raw) = app
         .store()
         .room_scoped_index_get(Table::IndexMeta, &job_key)?
-        .and_then(|raw| IndexUpgrade::decode(&raw).ok())
-        .filter(|job| job.phase >= BACKFILL_RANKS)
     else {
         return Ok(step);
     };
+    let held = IndexUpgrade::decode(&raw)
+        .ok()
+        .filter(|job| job.phase >= BACKFILL_RANKS)
+        .unwrap_or(IndexUpgrade::backfill());
     let (start, end) = permission_marker_range(room);
     if !app
         .store()
@@ -9040,18 +9057,51 @@ pub(super) fn backfill_index_chunk(
         step.done = false;
         return Ok(step);
     }
+    let mut job = held.clone();
     let mut batch = IndexBatch::new(app, room);
-    let (channel, done) = backfill_step(&mut batch, &mut job)?;
-    if done {
-        batch.rows.delete(Table::IndexMeta, &job_key);
-    } else {
-        batch.rows.put(Table::IndexMeta, &job_key, job.encode());
+    let stepped = backfill_step(&mut batch, &mut job).and_then(|(channel, done)| {
+        job.failures = 0;
+        if done {
+            batch.rows.delete(Table::IndexMeta, &job_key);
+        } else {
+            batch.rows.put(Table::IndexMeta, &job_key, job.encode());
+        }
+        batch.settle_counters()?;
+        Ok((channel, done, batch.rows.into_delta()))
+    });
+    match stepped {
+        Ok((channel, done, delta)) => {
+            app.store().commit_room_scoped_index_deferred(&delta)?;
+            step.done = done;
+            step.channel = channel;
+        }
+        Err(error) => {
+            let failed = IndexUpgrade {
+                failures: held.failures.saturating_add(1),
+                ..held
+            };
+            let mut delta = RoomScopedIndexDelta::for_room(room);
+            if failed.failures >= BACKFILL_FAILURES {
+                tracing::warn!(
+                    room = ?room,
+                    ?error,
+                    phase = failed.phase,
+                    "index backfill: a step failed {BACKFILL_FAILURES} times in a row; the backfill stops"
+                );
+                delta.delete(Table::IndexMeta, &job_key);
+            } else {
+                tracing::debug!(
+                    room = ?room,
+                    ?error,
+                    failures = failed.failures,
+                    "index backfill: a step failed; it is tried again"
+                );
+                delta.put(Table::IndexMeta, &job_key, &failed.encode());
+                step.done = false;
+            }
+            app.store().commit_room_scoped_index_deferred(&delta)?;
+        }
     }
-    batch.settle_counters()?;
-    app.store()
-        .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
-    step.done = done;
-    step.channel = channel;
     Ok(step)
 }
 
@@ -9118,13 +9168,18 @@ fn next_backfill_phase(job: &mut IndexUpgrade) -> bool {
 impl IndexBatch<'_> {
     /// R6-I-01: whether the create `target` of `channel` shows undeleted, as
     /// its derived rows follow it ([`Self::derive_message`]); `None` for no
-    /// such create.
+    /// such create, or one whose rows do not decode, which the backfill
+    /// passes over rather than fail on each time. The step runs only while no
+    /// permission marker stands ([`backfill_index_chunk`]).
     fn backfill_derives(
         &self,
         channel: RoomChannelId,
         target: RoomOperationId,
     ) -> Result<Option<bool>, ScopedRoomError> {
-        let Some(create) = self.content(target)?.filter(|create| {
+        let Some(raw) = self.rows.get(Table::Content, &content_key(target))? else {
+            return Ok(None);
+        };
+        let Some(create) = ContentRow::decode(&raw).ok().filter(|create| {
             create.kind == ContentKind::Create && create.chain.lane.channel_id == channel
         }) else {
             return Ok(None);
@@ -9132,7 +9187,9 @@ impl IndexBatch<'_> {
         let Some(raw) = self.rows.get(Table::Messages, &messages_key(target))? else {
             return Ok(None);
         };
-        let message = MessageRow::decode(&raw, &create)?;
+        let Ok(message) = MessageRow::decode(&raw, &create) else {
+            return Ok(None);
+        };
         Ok(Some(derives(create.standing, message.tombstones)))
     }
 
@@ -9155,7 +9212,12 @@ impl IndexBatch<'_> {
         let (states, more) =
             super::reaction_states::states_after(&self.rows, topic, cursor, BACKFILL_ROWS)?;
         let (mut last, mut scans) = (None, 0);
-        for (key, mut stored) in states {
+        for (key, stored) in states {
+            // A state that does not decode is passed over.
+            let Some(mut stored) = stored else {
+                last = Some(key);
+                continue;
+            };
             let unsigned = &stored.record.unsigned;
             let (target, reactor) = (
                 unsigned.target_create_operation_id,
