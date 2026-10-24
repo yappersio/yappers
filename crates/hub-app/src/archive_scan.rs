@@ -55,15 +55,21 @@ pub fn archive_bytes_have_risky_entries(file: &[u8]) -> bool {
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        bytes.get(at..at.checked_add(2)?)?.try_into().ok()?,
+    ))
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+    Some(u64::from_le_bytes(
+        bytes.get(at..at.checked_add(8)?)?.try_into().ok()?,
+    ))
 }
 
 /// Every name the archive's central directory gives its entries (a Unicode
@@ -71,15 +77,24 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
 /// directory cannot be read. `tail` is the end of a file of `file_bytes`.
 fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
     let tail_start = file_bytes.checked_sub(tail.len() as u64)?;
-    // The end record whose comment ends the file exactly, nearest the end.
+    // The end record whose comment ends the file exactly. A second record that
+    // would also qualify (a fake one hidden in the comment) leaves it open
+    // which directory an extractor reads: not checked.
     let search_from = tail.len().saturating_sub(END_MIN + 0xffff);
-    let end = (search_from..=tail.len().checked_sub(END_MIN)?)
+    let mut candidates = (search_from..=tail.len().checked_sub(END_MIN)?)
         .rev()
-        .find(|&at| {
+        .filter(|&at| {
             tail[at..].starts_with(b"PK\x05\x06")
-                && u16_at(tail, at + 20)
-                    .is_some_and(|comment| at + END_MIN + usize::from(comment) == tail.len())
-        })?;
+                && u16_at(tail, at + 20).is_some_and(|comment| {
+                    at.checked_add(END_MIN)
+                        .and_then(|end| end.checked_add(usize::from(comment)))
+                        == Some(tail.len())
+                })
+        });
+    let end = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
     let (disk, directory_disk) = (u16_at(tail, end + 4)?, u16_at(tail, end + 6)?);
     let (disk_entries, entries) = (u16_at(tail, end + 8)?, u16_at(tail, end + 10)?);
     let (size, offset) = (u32_at(tail, end + 12)?, u32_at(tail, end + 16)?);
@@ -89,23 +104,23 @@ fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
         if !tail[locator..].starts_with(b"PK\x06\x07") || u32_at(tail, locator + 16)? != 1 {
             return None;
         }
+        // The locator's offset is the sender's: every sum on it is checked.
         let record = usize::try_from(u64_at(tail, locator + 8)?.checked_sub(tail_start)?).ok()?;
-        let record_size = u64_at(tail, record + 4)?;
-        if !tail.get(record..)?.starts_with(b"PK\x06\x06")
-            || record_size > (ZIP64_END_MAX - 12) as u64
-            || record + 12 + record_size as usize != locator
-            || record + ZIP64_END_MIN > locator
-            || u32_at(tail, record + 16)? != 0
-            || u32_at(tail, record + 20)? != 0
-            || u64_at(tail, record + 24)? != u64_at(tail, record + 32)?
+        if record > tail.len() || !tail[record..].starts_with(b"PK\x06\x06") {
+            return None;
+        }
+        let at = |offset: usize| record.checked_add(offset);
+        let record_size = u64_at(tail, at(4)?)?;
+        if record_size > (ZIP64_END_MAX - 12) as u64
+            || at(12)?.checked_add(usize::try_from(record_size).ok()?)? != locator
+            || at(ZIP64_END_MIN)? > locator
+            || u32_at(tail, at(16)?)? != 0
+            || u32_at(tail, at(20)?)? != 0
+            || u64_at(tail, at(24)?)? != u64_at(tail, at(32)?)?
         {
             return None;
         }
-        (
-            record,
-            u64_at(tail, record + 32)?,
-            u64_at(tail, record + 40)?,
-        )
+        (record, u64_at(tail, at(32)?)?, u64_at(tail, at(40)?)?)
     } else {
         if disk != 0 || directory_disk != 0 || disk_entries != entries {
             return None;
@@ -119,9 +134,9 @@ fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
     // archive moves the recorded offset, so it is not trusted.
     let directory = &tail[directory_end.checked_sub(usize::try_from(size).ok()?)?..directory_end];
     let mut names = Vec::new();
-    let mut at = 0;
+    let mut at: usize = 0;
     for _ in 0..entries {
-        let header = directory.get(at..at + CENTRAL_HEADER)?;
+        let header = directory.get(at..at.checked_add(CENTRAL_HEADER)?)?;
         if !header.starts_with(b"PK\x01\x02") {
             return None;
         }
@@ -129,9 +144,11 @@ fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
         let name_len = usize::from(u16_at(header, 28)?);
         let extra_len = usize::from(u16_at(header, 30)?);
         let comment_len = usize::from(u16_at(header, 32)?);
-        let name_start = at + CENTRAL_HEADER;
-        let name = directory.get(name_start..name_start + name_len)?;
-        let extra = directory.get(name_start + name_len..name_start + name_len + extra_len)?;
+        let name_start = at.checked_add(CENTRAL_HEADER)?;
+        let name_end = name_start.checked_add(name_len)?;
+        let extra_end = name_end.checked_add(extra_len)?;
+        let name = directory.get(name_start..name_end)?;
+        let extra = directory.get(name_end..extra_end)?;
         let mut entry = if flags & 0x0800 != 0 {
             String::from_utf8_lossy(name).into_owned()
         } else {
@@ -156,13 +173,14 @@ fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
         while field + 4 <= extra.len() {
             let id = u16_at(extra, field)?;
             let len = usize::from(u16_at(extra, field + 2)?);
-            let data = extra.get(field + 4..field + 4 + len)?;
+            let next = field.checked_add(4)?.checked_add(len)?;
+            let data = extra.get(field + 4..next)?;
             if id == UNICODE_PATH_EXTRA && data.len() > 5 {
                 names.push(String::from_utf8_lossy(&data[5..]).into_owned());
             }
-            field += 4 + len;
+            field = next;
         }
-        at = name_start + name_len + extra_len + comment_len;
+        at = extra_end.checked_add(comment_len)?;
     }
     Some(names)
 }
@@ -281,5 +299,87 @@ pub(crate) mod tests {
         assert!(archive_bytes_have_risky_entries(&lying));
         assert!(!archive_bytes_have_risky_entries(b"plain text"));
         assert!(!archive_bytes_have_risky_entries(&zip(&[])));
+    }
+
+    /// `zip(entries)` as a zip64 archive: a zip64 end record (claiming
+    /// `record_size`), its locator (pointing at `record_offset`, or at the
+    /// record when `None`) and an end record that defers to them.
+    fn zip64(entries: &[(&str, &[u8])], record_size: u64, record_offset: Option<u64>) -> Vec<u8> {
+        let plain = zip(entries);
+        let end = plain.len() - END_MIN;
+        let directory_size = u32::from_le_bytes(plain[end + 12..end + 16].try_into().unwrap());
+        let directory_start = u32::from_le_bytes(plain[end + 16..end + 20].try_into().unwrap());
+        let mut file = plain[..end].to_vec();
+        let record = file.len() as u64;
+        file.extend_from_slice(b"PK\x06\x06");
+        file.extend_from_slice(&record_size.to_le_bytes());
+        file.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        file.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        file.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        file.extend_from_slice(&u64::from(directory_size).to_le_bytes());
+        file.extend_from_slice(&u64::from(directory_start).to_le_bytes());
+        file.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+        file.extend_from_slice(&record_offset.unwrap_or(record).to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(b"PK\x05\x06\0\0\0\0\xff\xff\xff\xff");
+        file.extend_from_slice(&[0xff; 8]);
+        file.extend_from_slice(&[0, 0]);
+        file
+    }
+
+    #[test]
+    fn zip64_offsets_and_sizes_near_the_integer_limit_are_risky_never_a_panic() {
+        let entries: &[(&str, &[u8])] = &[("a.txt", b"a")];
+        assert!(!archive_bytes_have_risky_entries(&zip64(entries, 44, None)));
+        assert!(archive_bytes_have_risky_entries(&zip64(
+            &[("run.exe", b"MZ")],
+            44,
+            None
+        )));
+        for offset in [
+            u64::MAX,
+            u64::MAX - 3,
+            u64::MAX - 40,
+            (usize::MAX - 2) as u64,
+        ] {
+            assert!(
+                archive_bytes_have_risky_entries(&zip64(entries, 44, Some(offset))),
+                "{offset}"
+            );
+        }
+        for size in [u64::MAX, u64::MAX - 11, 1 << 40, 4085] {
+            assert!(
+                archive_bytes_have_risky_entries(&zip64(entries, size, None)),
+                "{size}"
+            );
+        }
+    }
+
+    /// `file` with its end record's comment set to `comment`.
+    fn with_comment(mut file: Vec<u8>, comment: &[u8]) -> Vec<u8> {
+        let length = file.len() - 2;
+        file[length..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        file.extend_from_slice(comment);
+        file
+    }
+
+    #[test]
+    fn a_second_end_record_hidden_in_the_comment_makes_the_archive_risky() {
+        // A fake, empty end record in the comment ends the file exactly as
+        // well: an extractor may read either directory.
+        let mut fake = b"PK\x05\x06".to_vec();
+        fake.extend_from_slice(&[0; 18]);
+        assert!(archive_bytes_have_risky_entries(&with_comment(
+            zip(&[("run.exe", b"MZ")]),
+            &fake
+        )));
+        assert!(archive_bytes_have_risky_entries(&with_comment(
+            zip(&[("a.txt", b"a")]),
+            &fake
+        )));
+        assert!(!archive_bytes_have_risky_entries(&with_comment(
+            zip(&[("a.txt", b"a")]),
+            b"note"
+        )));
     }
 }
