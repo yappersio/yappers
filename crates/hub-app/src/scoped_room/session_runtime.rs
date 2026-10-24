@@ -496,6 +496,9 @@ const LONG_BUSY_STREAK: u32 = 3;
 /// How far apart two [`LONG_BUSY`] ends must be to count twice: the ends inside one catch-up
 /// cooldown (30 s, `super::join_catch_up`) count once.
 const LONG_BUSY_SPACING: Duration = Duration::from_secs(35);
+/// How many short BUSY ends in a row redial at their hint; the rest back off as any failure
+/// does, so a peer whose catch-up keeps failing locally is not redialed twice a second.
+const SHORT_BUSY_AT_HINT: u32 = 3;
 /// A catch-up BUSY's redial waits its hint plus up to this fraction of it more.
 const CATCH_UP_BUSY_JITTER_DIVISOR: u32 = 10;
 /// The floor of the first grown [`LONG_BUSY`] end, doubled for each further one.
@@ -1951,6 +1954,8 @@ struct RetryState {
 struct LongBusy {
     streak: u32,
     counted_at: Option<Instant>,
+    /// Short BUSY ends in a row; past [`SHORT_BUSY_AT_HINT`] they back off as usual.
+    short: u32,
 }
 
 impl LongBusy {
@@ -1967,6 +1972,7 @@ impl LongBusy {
                     Self {
                         streak: self.streak.saturating_add(1),
                         counted_at: Some(now),
+                        ..self
                     }
                 } else {
                     self
@@ -6145,10 +6151,18 @@ fn retry_after_end(
     let previous = retries
         .get(&key)
         .map_or_else(LongBusy::default, |retry| retry.long_busy);
+    let short = end == SessionEnd::Busy(SHORT_BUSY);
     let run = if healthy {
         LongBusy::default()
     } else {
-        previous.after(end, now)
+        LongBusy {
+            short: if short {
+                previous.short.saturating_add(1)
+            } else {
+                0
+            },
+            ..previous.after(end, now)
+        }
     };
     let long = matches!(end, SessionEnd::Busy(delay) if delay >= LONG_BUSY);
     let floor = match long.then(|| long_busy_floor(run.streak)).flatten() {
@@ -6160,9 +6174,12 @@ fn retry_after_end(
     }
     // A governance catch-up's BUSY names when to come back: the pair redials then, with a
     // little jitter, and its general backoff neither grows nor counts the attempt. Only the
-    // long BUSY run above lengthens repeated long ones.
+    // long BUSY run above lengthens repeated long ones, and a short run past its first few
+    // backs off as usual. The two values are the catch-up's own (`super::join`'s
+    // `JOIN_NOT_READY_RETRY_AFTER_MS` and `JOIN_WORK_BUSY_RETRY_AFTER_MS`): a BUSY of any other
+    // length is no catch-up's.
     if let SessionEnd::Busy(hint) = end
-        && (hint == SHORT_BUSY || hint == LONG_BUSY)
+        && ((hint == SHORT_BUSY && run.short <= SHORT_BUSY_AT_HINT) || hint == LONG_BUSY)
     {
         let attempts = retries.get(&key).map_or(0, |retry| retry.attempts);
         let base = floor.unwrap_or(hint);

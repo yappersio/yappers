@@ -768,6 +768,38 @@ mod tests {
         assert_eq!(book.get(&key).unwrap().long_busy, Default::default());
     }
 
+    /// SF-1: a peer whose catch-up keeps answering BUSY 500 -- a lasting local fault there --
+    /// is redialed at the hint only for the first few in a row; then the pair backs off as
+    /// after any failure, until it parks, instead of redialing twice a second for good.
+    #[test]
+    fn a_run_of_short_busy_ends_backs_off_after_the_first_few() {
+        use super::super::{
+            MAX_REDIAL_FAILURES, SHORT_BUSY, SHORT_BUSY_AT_HINT, SessionEnd, retry_after_end,
+        };
+        let key = (room(1), SessionPeer::Member(AccountId::from_bytes([2; 32])));
+        let now = Instant::now();
+        let mut book = RetryBook::default();
+        let short = SessionEnd::Busy(SHORT_BUSY);
+        for _ in 0..SHORT_BUSY_AT_HINT {
+            retry_after_end(&mut book, key, short, false, Some(SHORT_BUSY), now);
+            assert_eq!(book.get(&key).unwrap().attempts, 0);
+        }
+        for n in 1..=MAX_REDIAL_FAILURES {
+            retry_after_end(&mut book, key, short, false, Some(SHORT_BUSY), now);
+            assert_eq!(book.get(&key).unwrap().attempts, n, "the backoff grows");
+        }
+        assert!(
+            !book
+                .get(&key)
+                .unwrap()
+                .ready(now + Duration::from_secs(86400)),
+            "the pair parks"
+        );
+        // A healthy session starts the run afresh.
+        retry_after_end(&mut book, key, short, true, Some(SHORT_BUSY), now);
+        assert_eq!(book.get(&key).unwrap().attempts, 0);
+    }
+
     /// A catch-up's BUSY, short or long, has the pair redial at its hint, with a little jitter,
     /// and never grows its general backoff; any other end still does.
     #[test]
