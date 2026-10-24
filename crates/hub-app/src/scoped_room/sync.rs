@@ -6970,6 +6970,11 @@ pub(super) struct WantWalk {
     reached: HashSet<RoomOperationId>,
     /// Settled operations, ancestors first, until the peer knows them.
     ready: VecDeque<RoomOperationId>,
+    /// The ids in `seeds`, `path` and `ready`, kept in step with them, so a
+    /// peer asking again for what is still being walked adds nothing.
+    queued: HashSet<RoomOperationId>,
+    on_path: HashSet<RoomOperationId>,
+    in_ready: HashSet<RoomOperationId>,
 }
 
 impl WantWalk {
@@ -6977,13 +6982,10 @@ impl WantWalk {
     /// sent again.
     pub(super) fn seed(&mut self, operation_id: RoomOperationId, parents: Vec<RoomOperationId>) {
         if !self.reached.contains(&operation_id) {
-            self.seeds.push_back((operation_id, parents));
-        } else if !self.ready.contains(&operation_id)
-            && !self
-                .path
-                .iter()
-                .any(|(on_path, _)| *on_path == operation_id)
-        {
+            if self.queued.insert(operation_id) {
+                self.seeds.push_back((operation_id, parents));
+            }
+        } else if !self.on_path.contains(&operation_id) && self.in_ready.insert(operation_id) {
             self.ready.push_back(operation_id);
         }
     }
@@ -7002,6 +7004,9 @@ impl WantWalk {
             path,
             reached,
             ready,
+            queued,
+            on_path,
+            in_ready,
         } = self;
         let mut read = 0;
         loop {
@@ -7009,7 +7014,9 @@ impl WantWalk {
                 let Some((seed, parents)) = seeds.pop_front() else {
                     break;
                 };
+                queued.remove(&seed);
                 if reached.insert(seed) {
+                    on_path.insert(seed);
                     path.push((seed, parents));
                 }
                 continue;
@@ -7025,7 +7032,10 @@ impl WantWalk {
             };
             let Some(parent) = next else {
                 if let Some((settled, _)) = path.pop() {
-                    ready.push_back(settled);
+                    on_path.remove(&settled);
+                    if in_ready.insert(settled) {
+                        ready.push_back(settled);
+                    }
                 }
                 continue;
             };
@@ -7038,6 +7048,7 @@ impl WantWalk {
             read += 1;
             reached.insert(parent);
             if let Some(grandparents) = parents_of(parent)? {
+                on_path.insert(parent);
                 path.push((parent, grandparents));
             }
         }
@@ -7053,7 +7064,14 @@ impl WantWalk {
         known: impl Fn(&RoomOperationId) -> bool,
         room: usize,
     ) -> (Vec<RoomOperationId>, bool) {
-        self.ready.retain(|operation_id| !known(operation_id));
+        let in_ready = &mut self.in_ready;
+        self.ready.retain(|operation_id| {
+            let keep = !known(operation_id);
+            if !keep {
+                in_ready.remove(operation_id);
+            }
+            keep
+        });
         let page: Vec<RoomOperationId> = self.ready.iter().take(room).copied().collect();
         let more = self.ready.len() > page.len() || !self.path.is_empty() || !self.seeds.is_empty();
         (page, more)

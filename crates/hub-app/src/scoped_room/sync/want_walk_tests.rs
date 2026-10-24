@@ -110,3 +110,39 @@ fn the_walk_stops_at_what_the_peer_holds_and_resends_what_is_asked() {
     let (page, _) = walk.page(known, 100);
     assert_eq!(page, vec![id(9, 1)], "the asked one goes again");
 }
+
+/// A peer asking again and again for heads still being walked, or not
+/// walked from yet, adds nothing to the walk's queues.
+#[test]
+fn asking_again_for_the_same_heads_keeps_the_queues_the_same_size() {
+    let parents: BTreeMap<RoomOperationId, Vec<RoomOperationId>> = (0..2_000_u32)
+        .map(|index| {
+            let previous = index.checked_sub(1).map(|before| id(before, 1));
+            (id(index, 1), previous.into_iter().collect())
+        })
+        .collect();
+    let heads = [id(1_999, 1), id(1_500, 1)];
+    let known = |_: &RoomOperationId| false;
+    let mut walk = WantWalk::default();
+    for head in heads {
+        walk.seed(head, parents[&head].clone());
+    }
+    walk.advance(
+        |operation| Ok::<_, ()>(parents.get(&operation).cloned()),
+        known,
+        10,
+    )
+    .unwrap();
+    let sizes = (walk.seeds.len(), walk.path.len(), walk.ready.len());
+    for _ in 0..1_000 {
+        for head in heads {
+            walk.seed(head, parents[&head].clone());
+        }
+    }
+    assert_eq!((walk.seeds.len(), walk.path.len(), walk.ready.len()), sizes);
+    assert_eq!(
+        walk.seeds.len(),
+        1,
+        "the head on the path adds nothing, the one not walked from yet is queued once"
+    );
+}
