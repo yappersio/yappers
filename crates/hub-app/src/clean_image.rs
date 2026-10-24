@@ -50,9 +50,11 @@ pub const GIF_MAX_FRAMES: usize = 300;
 /// is a still.
 const GIF_MAX_COMPOSED_PIXELS: u64 = 1024 * 1024 * 200;
 /// Frames x output pixels: the edge is chosen so the animation fits this.
-/// A scaled frame takes NeuQuant at about 90 ns an output pixel, so this
-/// bounds the palette work to about 1.5 s on the dev PC, 5-6 s on a phone,
-/// and the output to about one byte a pixel, under the byte cap.
+/// Frames are scaled nearest-neighbour, so a frame of at most 256 colours
+/// keeps them and takes the exact palette; only a frame past 256 takes
+/// NeuQuant, at about 90 ns an output pixel, which this bounds to about
+/// 1.5 s on the dev PC, 5-6 s on a phone, and the output to about one byte a
+/// pixel, under the byte cap.
 const GIF_MAX_OUTPUT_PIXELS: u64 = 16 * 1024 * 1024;
 /// The fresh GIF always fits one clean-image cache entry.
 const GIF_MAX_OUTPUT_BYTES: usize = 24 * 1024 * 1024;
@@ -386,8 +388,16 @@ fn gif_frame(pixels: &mut [u8], width: u16, height: u16) -> gif::Frame<'static> 
     if fits {
         gif::Frame::from_palette_pixels(width, height, indices, palette, transparent)
     } else {
+        #[cfg(test)]
+        NEUQUANT_FRAMES.with(|count| count.set(count.get() + 1));
         gif::Frame::from_rgba_speed(width, height, pixels, GIF_ENCODE_SPEED)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The frames this thread quantized with NeuQuant: the tests read it.
+    static NEUQUANT_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Streams `scan.frames` composed frames into a fresh GIF of `size`: one
@@ -415,10 +425,13 @@ fn encode_gif_animation(
         let (numerator, denominator) = frame.delay().numer_denom_ms();
         let centiseconds = (u64::from(numerator) / u64::from(denominator.max(1)) + 5) / 10;
         let buffer = frame.into_buffer();
+        // Nearest-neighbour, not a box filter: averaging makes new colours,
+        // which would push almost every scaled frame past 256 and into
+        // NeuQuant. Pixel art keeps its look this way too.
         let mut buffer: RgbaImage = if buffer.dimensions() == (width, height) {
             buffer
         } else {
-            image::imageops::thumbnail(&buffer, width, height)
+            image::imageops::resize(&buffer, width, height, image::imageops::FilterType::Nearest)
         };
         let mut out = gif_frame(&mut buffer, narrow(width)?, narrow(height)?);
         out.delay = u16::try_from(centiseconds).unwrap_or(u16::MAX);
@@ -953,6 +966,46 @@ mod tests {
     }
 
     #[test]
+    fn a_downscaled_256_colour_gif_keeps_an_exact_palette_without_neuquant() {
+        // 64 x 64 of 4 x 4 blocks in 256 distinct colours, three frames that shift them.
+        let palette: Vec<u8> = (0..256_u32)
+            .flat_map(|index| [index as u8, (index * 7) as u8, (255 - index) as u8])
+            .collect();
+        let mut encoder = gif::Encoder::new(Vec::new(), 64, 64, &palette).unwrap();
+        encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+        for shift in 0..3_usize {
+            let indices: Vec<u8> = (0..64 * 64_usize)
+                .map(|at| ((at % 64 / 4 + (at / 64 / 4) * 16 + shift) % 256) as u8)
+                .collect();
+            let mut frame = gif::Frame::from_indexed_pixels(64, 64, indices, None);
+            frame.delay = 5;
+            encoder.write_frame(&frame).unwrap();
+        }
+        let source = encoder.into_inner().unwrap();
+        NEUQUANT_FRAMES.with(|count| count.set(0));
+        let clean = clean_image(&source, 32).unwrap();
+        assert_eq!(NEUQUANT_FRAMES.with(|count| count.get()), 0);
+        assert_eq!((clean.width, clean.height), (32, 32));
+        assert!(clean.mime_type == "image/gif" && !clean.first_frame_only);
+        // Every pixel of every scaled frame is one of the source's own colours.
+        let colours: std::collections::HashSet<[u8; 3]> = palette
+            .chunks_exact(3)
+            .map(|rgb| [rgb[0], rgb[1], rgb[2]])
+            .collect();
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options.read_info(Cursor::new(&clean.bytes)).unwrap();
+        let mut frames = 0;
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            frames += 1;
+            for pixel in frame.buffer.chunks_exact(4) {
+                assert!(colours.contains(&[pixel[0], pixel[1], pixel[2]]));
+            }
+        }
+        assert_eq!(frames, 3);
+    }
+
+    #[test]
     fn too_many_frames_or_a_pixel_bomb_becomes_a_still_without_a_panic() {
         let clean =
             clean_image(&tiny_frame_gif(1, GIF_MAX_FRAMES), CLEAN_IMAGE_VIEWER_EDGE).unwrap();
@@ -1058,17 +1111,20 @@ mod tests {
         ] {
             let source = noisy(width, height, frames, transparent);
             for edge in [CLEAN_IMAGE_INLINE_EDGE, CLEAN_IMAGE_VIEWER_EDGE] {
+                NEUQUANT_FRAMES.with(|count| count.set(0));
                 let started = std::time::Instant::now();
                 let clean = clean_image(&source, edge).unwrap();
                 println!(
-                    "{name} edge {edge}: source {} KiB -> {}x{} {} {} KiB, still {}, {:.2} s",
+                    "{name} edge {edge}: source {} KiB -> {}x{} {} {} KiB, still {}, {:.2} s, \
+                     NeuQuant frames {}",
                     source.len() / 1024,
                     clean.width,
                     clean.height,
                     clean.mime_type,
                     clean.bytes.len() / 1024,
                     clean.first_frame_only,
-                    started.elapsed().as_secs_f64()
+                    started.elapsed().as_secs_f64(),
+                    NEUQUANT_FRAMES.with(|count| count.get())
                 );
             }
         }
