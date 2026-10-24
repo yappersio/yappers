@@ -487,6 +487,10 @@ pub(crate) struct ScopedRoomRuntime {
     pub(super) first_control: Mutex<Option<hub_core::room_scoped_session::RoomScopedFrame>>,
     #[cfg(test)]
     pub(super) catch_up_first: Mutex<Option<hub_core::room_scoped_session::RoomScopedFrameKind>>,
+    #[cfg(test)]
+    pub(super) catch_up_sent: Mutex<Vec<hub_core::room_scoped_session::RoomScopedFrameKind>>,
+    #[cfg(test)]
+    pub(super) catch_up_transient: std::sync::atomic::AtomicBool,
     pub(super) join_catch_ups: super::join_catch_up::CatchUps,
     #[cfg(test)]
     pub(super) unavailable_join_admissions: std::sync::atomic::AtomicUsize,

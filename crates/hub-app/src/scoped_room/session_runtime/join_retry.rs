@@ -230,14 +230,23 @@ mod tests {
                 ReadError::ConnectionLost(connection),
             )))
             .into(),
-            _ => ScopedSessionError::Link(ScopedLinkError::Closed { code }).into(),
+            5 => ScopedSessionError::Link(ScopedLinkError::Closed { code }).into(),
+            6 => ScopedJoinError::Sync(ScopedSyncError::LinkClosed(hub_net::ScopedLinkClosed {
+                code,
+                reason: b"inbound accepts busy".to_vec(),
+            }))
+            .into(),
+            _ => ScopedJoinError::Frame(GenericFrameIoError::Io(std::io::Error::other(
+                iroh::endpoint::WriteError::ConnectionLost(connection),
+            )))
+            .into(),
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn inbound_accept_busy_connection_retries_with_normal_backoff_and_a_cap() {
         let busy = u32::from(RoomScopedCloseCode::BUSY.code());
-        for phase in 0..6 {
+        for phase in 0..8 {
             let start = tokio::time::Instant::now();
             let mut calls = 0;
             let result: Result<(), _> = retry(|| {
@@ -254,7 +263,7 @@ mod tests {
             RoomScopedCloseCode::UNAUTHORIZED,
             RoomScopedCloseCode::DONE,
         ] {
-            for phase in 0..6 {
+            for phase in 0..8 {
                 let mut error = Some(capped_connection(u32::from(code.code()), phase));
                 let start = tokio::time::Instant::now();
                 let result: Result<(), _> = retry(|| {

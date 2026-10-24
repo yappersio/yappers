@@ -5200,8 +5200,10 @@ async fn reap_finished_sessions(
                 continue;
             }
             let mut floor = end.floor(key.1.is_sibling());
+            let short_busy =
+                Duration::from_millis(u64::from(super::join::JOIN_NOT_READY_RETRY_AFTER_MS));
             if !dials_first(local_account_id, local_device_id, key.1)
-                && !matches!(end, SessionEnd::Busy(delay) if delay <= Duration::from_millis(u64::from(super::join::JOIN_NOT_READY_RETRY_AFTER_MS)))
+                && !matches!(end, SessionEnd::Busy(delay) if delay <= short_busy)
             {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
             }

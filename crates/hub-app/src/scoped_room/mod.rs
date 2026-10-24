@@ -4452,15 +4452,6 @@ impl ScopedRoomUseCases {
         operations: Vec<SignedRoomScopedOperation>,
         authority: Option<Arc<AcceptedRoomAccountAuthority>>,
     ) -> Result<admission::ScopedAdmissionReport, ScopedRoomError> {
-        if authority
-            .as_ref()
-            .is_some_and(|authority| (authority.room_id(), authority.account_id()) != (room, peer))
-        {
-            return Err(ScopedRoomError::AuthorityUnavailable {
-                room_id: room,
-                account_id: peer,
-            });
-        }
         let admission = Self {
             app: Arc::clone(&self.app),
             admission_peer_authority: authority,
