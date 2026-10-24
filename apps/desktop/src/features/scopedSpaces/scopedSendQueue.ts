@@ -89,6 +89,8 @@ export function scopedSendDependencies(
     confirmationIdOf: (result) => result.messageId,
     onSent: (target) => refresh(target),
     errorCodeOf: commandErrorCode,
+    // The Space is still applying a permission change: the send succeeds shortly.
+    transient: (errorCode) => errorCode === "scoped_busy",
     now: () => Date.now(),
     newLocalId: nextLocalSendId,
     ...(TRACE_LATENCY ? { trace: traceLatency } : {}),

@@ -102,6 +102,10 @@ pub(crate) enum ScopedErrorKind {
     /// Mirroring a Space needs its ownership, MANAGE_SPACE or MIRROR_SPACE,
     /// and the local member holds none of them.
     MirrorNotPermitted,
+    /// The Space waits on work of its own: a permission change still being
+    /// applied, a record it waits for. The same action succeeds shortly; the
+    /// Space send queue tries it again by itself.
+    Busy,
     Internal,
 }
 
@@ -140,6 +144,7 @@ impl ScopedErrorKind {
             Self::SendPaced => "scoped_send_paced",
             Self::NewcomerProbation => "scoped_newcomer_probation",
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
+            Self::Busy => "scoped_busy",
             Self::Internal => "scoped_internal",
         }
     }
@@ -964,8 +969,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Signature(_)
         | E::GovernanceDraft(_) => ScopedErrorKind::Internal,
         E::Rejected(hub_app::ScopedRejectReason::SpaceFull) => ScopedErrorKind::SpaceFull,
-        E::Pending { .. }
-        | E::Rejected(_)
+        E::Pending { .. } => ScopedErrorKind::Busy,
+        E::Rejected(_)
         | E::NotInVoiceChannel
         | E::AccountBanned { .. }
         | E::RoleAlreadyAssigned { .. }
@@ -2024,6 +2029,10 @@ mod tests {
             ))
             .code(),
             "scoped_rejected"
+        );
+        assert_eq!(
+            scoped_room_error_kind(&ScopedRoomError::Pending { missing: 0 }).code(),
+            "scoped_busy"
         );
     }
 

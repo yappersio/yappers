@@ -93,6 +93,42 @@ describe("the channel send queue (MC3 finding F2)", () => {
     expect(sendTick("failed")).toBe("failed");
   });
 
+  it("tries a send the Space is still busy with again by itself, then fails it after the last wait", async () => {
+    const backend = manualBackend<ScopedMessageSentResponse>();
+    const waits: number[] = [];
+    const queue: SendQueue<ScopedSendTarget> = createSendQueue({
+      ...scopedSendDependencies(backend.send, vi.fn()),
+      wait: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+    const states = () =>
+      (queue.store.getState().rows[KEY] ?? []).map((row) => queue.store.getState().status[row.localId]?.state);
+    queue.enqueue(TARGET, "first");
+    queue.enqueue(TARGET, "second");
+    await settle();
+    backend.calls[0]?.reject({ code: "scoped_busy" });
+    await settle();
+    expect(states()).toEqual(["sending", "queued"]);
+    backend.calls[1]?.resolve(sent(1));
+    await settle();
+    backend.calls[2]?.resolve(sent(2));
+    await settle();
+    expect(backend.calls.map((call) => call.text)).toEqual(["first", "first", "second"]);
+    expect(states()).toEqual(["sent", "sent"]);
+
+    queue.enqueue(TARGET, "third");
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await settle();
+      backend.calls[3 + attempt]?.reject({ code: "scoped_busy" });
+    }
+    await settle();
+    expect(backend.calls.slice(3).map((call) => call.text)).toEqual(["third", "third", "third", "third"]);
+    expect(waits).toEqual([500, 500, 1_000, 2_000]);
+    expect(states()).toEqual(["sent", "sent", "failed"]);
+  });
+
   it("retries a failed row, then sends what waited behind it", async () => {
     const { queue, backend, states } = spaceQueue();
     const first = queue.enqueue(TARGET, "first");
