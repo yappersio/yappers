@@ -1,5 +1,6 @@
 import { Check, MessageCircle, MoreHorizontal, Undo2 } from "lucide-react";
 import type { ContactSnapshot } from "../bridge/backend";
+import { AccountIdentityLine } from "../shared/ui/identity/AccountIdentity";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
@@ -20,7 +21,8 @@ export function MobileContactRow({ contact, name, status, presence, busy, action
     <HubAvatar seed={contact.accountId} name={shownName} size="lg" standalone={false} presence={presence} />
     <button className="mobile-contact-copy" type="button" onClick={onActivate}>
       <strong dir="auto">{shownName}</strong>
-      <small dir="auto">{status ?? messages.people.contactState(contact.state)}</small>
+      <small dir="auto">{contact.state === "pending" ? <AccountIdentityLine accountId={contact.accountId} />
+        : status ?? messages.people.contactState(contact.state)}</small>
     </button>
     <span className="mobile-contact-actions">
       {onMessage && <HubIconButton label={messages.people.messagePerson(shownName)} icon={<MessageCircle size={20} />} onClick={onMessage} disabled={busy} />}

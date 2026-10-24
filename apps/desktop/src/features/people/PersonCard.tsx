@@ -8,14 +8,15 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobilePersonCard } from "../../mobile/MobilePersonCard";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { ProfileSummary } from "../profile/ProfileSummary";
+import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
  * The People context column's selected person (design-system 9.6, 10.11):
- * their profile as friends see it (`ProfileSummary`) and account id, with Message, Remove friend
+ * their profile as friends see it (`ProfileSummary`) and what the reader knows of the account with its
+ * code (`AccountIdentity`), with Message, Remove friend
  * and Block for an accepted friend, Accept and Ignore for a pending request, or Unblock for a
  * blocked person.
  */
@@ -75,16 +76,9 @@ export function PersonCard({
           <div data-scope="person-card" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
           >
-            <dt data-type="section-label">{text.accountIdLabel}</dt>
+            <dt data-type="section-label">{text.identity.fieldLabel}</dt>
             <dd>
-              <HubCopyField
-                value={contact.accountId}
-                label={text.accountIdLabel}
-                copyLabel={messages.ui.copyField.copy}
-                copiedLabel={messages.ui.copyField.copied}
-                failedLabel={messages.ui.copyField.failed}
-                format="middle"
-              />
+              <AccountIdentity accountId={contact.accountId} />
             </dd>
           </div>
         }
