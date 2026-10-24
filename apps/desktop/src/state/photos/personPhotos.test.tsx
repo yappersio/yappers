@@ -12,6 +12,7 @@ import {
   personPhotoLoader,
   photoMarks,
   publishPhotoMarks,
+  replacesPhotoMark,
   resetPersonPhotos,
   usePersonPhoto,
 } from "./personPhotos";
@@ -172,6 +173,29 @@ describe("the photo marks", () => {
     // A removal is a newer revision.
     publishPhotoMarks([[ADA, { hasAvatar: false, revision: 4, spaceId: null }]]);
     expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, revision: 4, spaceId: null });
+  });
+
+  it("take an equal-revision winner from the same source or the account snapshot (R4-C-02)", () => {
+    // Two devices both authored revision 4; the operation-id winner set the photo.
+    publishPhotoMarks([[ME, { hasAvatar: false, revision: 4, spaceId: null }]]);
+    publishPhotoMarks([[ME, { hasAvatar: true, revision: 4, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ME]).toEqual({ hasAvatar: true, revision: 4, spaceId: null });
+    // A Space's own card settles the same way, and the snapshot outranks it.
+    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 2, spaceId: "space" }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 2, spaceId: "space" }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, revision: 2, spaceId: "space" });
+    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 2, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, revision: 2, spaceId: null });
+  });
+
+  it("never let another Space's equal-revision card override, nor an older one", () => {
+    const known = { hasAvatar: true, revision: 2, spaceId: null };
+    expect(replacesPhotoMark(known, { hasAvatar: false, revision: 2, spaceId: "space" })).toBe(false);
+    expect(replacesPhotoMark({ ...known, spaceId: "one" }, { hasAvatar: false, revision: 2, spaceId: "two" })).toBe(false);
+    expect(replacesPhotoMark(known, { hasAvatar: false, revision: 1, spaceId: null })).toBe(false);
+    expect(replacesPhotoMark(known, { hasAvatar: true, revision: 2, spaceId: null })).toBe(false);
+    expect(replacesPhotoMark(known, { hasAvatar: true, revision: 3, spaceId: "space" })).toBe(true);
+    expect(replacesPhotoMark(undefined, known)).toBe(true);
   });
 
   it("replace the marks object only when a mark changed, so untouched avatars stay put", () => {

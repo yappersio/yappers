@@ -5,7 +5,8 @@
 //     account snapshot (the local account, its contacts, and the preview a pending request
 //     carried) and the Space member lists
 //     (`ScopedSpaceMember.hasAvatar`/`profileRevision`), so a list of hundreds of members costs no
-//     read per row. The newest revision seen wins, as `HubApp::profile_avatar` picks its source.
+//     read per row. The newest revision seen wins, as `HubApp::profile_avatar` picks its source
+//     (`replacesPhotoMark` settles an equal revision).
 //   - the loader: one shared, cached read per account, keyed by the mark's revision
 //     (`shared/ui/photo/imageLoader.ts`): `profile_avatar` for the local account and its friends,
 //     `scoped_member_photo` in the mark's Space for a member (P-PRESENCE-SCALE section 3).
@@ -38,15 +39,27 @@ interface PhotoMarksState {
 export const photoMarks = createStore<PhotoMarksState>(() => ({ marks: {} }));
 
 /**
- * Merges `entries` into the marks, keeping the newest revision of each account; the marks object
- * is replaced only when a mark changed, so views of unchanged accounts do not render again.
+ * Whether `mark` replaces the `known` one. A newer revision always does. Concurrent edits can share
+ * a revision, the backend picking the winner by operation id, which no mark carries: at an equal
+ * revision the source's own latest word stands (it reports its current winner), and the account
+ * snapshot (`spaceId` null, the reducer's pick) outranks a Space's member card.
+ */
+export function replacesPhotoMark(known: PhotoMark | undefined, mark: PhotoMark): boolean {
+  if (known === undefined || mark.revision > known.revision) return true;
+  if (mark.revision < known.revision || mark.hasAvatar === known.hasAvatar) return false;
+  return mark.spaceId === null || mark.spaceId === known.spaceId;
+}
+
+/**
+ * Merges `entries` into the marks (`replacesPhotoMark`); the marks object is replaced only when a
+ * mark changed, so views of unchanged accounts do not render again.
  */
 export function publishPhotoMarks(entries: Iterable<readonly [string, PhotoMark]>): void {
   const current = photoMarks.getState().marks;
   let next: Record<string, PhotoMark> | null = null;
   for (const [accountId, mark] of entries) {
     const known = (next ?? current)[accountId];
-    if (known !== undefined && known.revision >= mark.revision) continue;
+    if (!replacesPhotoMark(known, mark)) continue;
     next ??= { ...current };
     next[accountId] = mark;
   }
