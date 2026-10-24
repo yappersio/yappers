@@ -124,6 +124,7 @@ export function DmSharedContent({
       <SharedContentPanel
         scope="dm"
         title={text.titleDm(peerName)}
+        titleName={peerName}
         content={content}
         onBack={onBack}
         renderRow={(row, layout) =>

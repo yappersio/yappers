@@ -1,4 +1,5 @@
 import { MessageCircle } from "lucide-react";
+import { useState } from "react";
 import { useNavigate } from "react-router";
 
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
@@ -8,6 +9,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobilePublicProfile } from "../../mobile/MobilePersonCard";
 import { shortId } from "../../shared/format/shortId";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { recentPress } from "../../shared/ui/motion/morphOrigin";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
@@ -62,6 +64,8 @@ export function PersonProfileModal({
       ? contactDisplayName(contact, memberNames)
       : (memberNames.get(peerAccountId) ?? shortId(peerAccountId));
   const shown = presenceOf(peerAccountId, friend?.profile?.status ?? null);
+  // The card grows out of the name or row the reader pressed (a container transform).
+  const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
 
   if (isMobileRuntime()) return <HubDialog open onClose={onClose} size="sm" title={messages.messages.profileEyebrow}
     closeLabel={messages.common.close} initialFocus="close" contentProps={{ "data-person-profile": "" }}
@@ -76,6 +80,7 @@ export function PersonProfileModal({
       open
       onClose={onClose}
       size="sm"
+      morphFrom={origin}
       title={<span className="hub-visually-hidden">{name}</span>}
       closeLabel={messages.common.close}
       initialFocus="close"

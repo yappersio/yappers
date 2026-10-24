@@ -27,11 +27,8 @@
   padding-inline-start: var(--hub-space-2);
 }
 
-/* The overlay sheet's one header row holds the title, Back (`ContextLeading`) and the control
-   that closes it: the panel's own header steps aside there. */
-#hub-shell-context-overlay .hub-scope-shared-content > .hub-scope-space-search.hub-part-header {
-  display: none;
-}
+/* In the overlay sheet, Back moves to the sheet's one header row (`ContextLeading`); the panel's
+   own header steps aside there as every results panel's does (spaces-channel.css). */
 
 .hub-scope-shared-content.hub-part-search {
   padding: 0 var(--hub-space-2-5) var(--hub-space-2);

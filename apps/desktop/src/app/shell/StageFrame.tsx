@@ -9,12 +9,9 @@
 // never per frame, and signals a travel's arrival when no route claims it.
 
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
-import { FloatingFocusManager, FloatingPortal, useFloating } from "@floating-ui/react";
-import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { useStore } from "zustand";
+import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { setSheetAnchor } from "../../shared/ui/overlay/HubSheet";
 import { setToastAnchor } from "../../shared/ui/overlay/toast";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -22,7 +19,6 @@ import type { ContextMode } from "./ContextColumn";
 import { mountHost } from "./NavColumn";
 import { useShellMetrics, useStageHeaderPresent } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
-import { useSpanningStageHeader } from "./spanningStageHeader";
 
 // ---------------------------------------------------------------------------
 // What a route's stage declares: a composer (the toast deck rises above it)
@@ -84,15 +80,6 @@ export function stageContextToggleVisible(
   return !routeOwnsControls && mode !== "none" && (mode !== "docked" || policy !== "overlay");
 }
 
-/** Horizon's channel header belongs to the stage box, including during travel. */
-export function stageHeaderSpans(routeOwnsControls: boolean, experience: string): boolean {
-  return routeOwnsControls && experience !== "horizon";
-}
-
-export function stageSheetAnchorTop(stageTop: number, routeOwnsControls: boolean, headerHeight: number): number {
-  return stageTop + (routeOwnsControls ? headerHeight : 0);
-}
-
 // ---------------------------------------------------------------------------
 
 export interface StageFrameProps {
@@ -119,32 +106,10 @@ export function StageFrame({
   const composer = composerDeclaration.usePresent();
   const notices = noticeDeclaration.usePresent();
   const contextControls = contextControlsDeclaration.usePresent();
-  const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const header = useStageHeaderPresent();
-  const headerRef = useRef<HTMLDivElement | null>(null);
-  const span = useSpanningStageHeader(stageHeaderSpans(contextControls, experience), stageRef, headerRef, headerHost);
-  const floatingHeader = useFloating({ open: span !== null });
-  const [headerPortalRoot, setHeaderPortalRoot] = useState<HTMLElement | null>(null);
-  const spanningHeaderId = useId();
-  const stageBodyId = useId();
   const composerRef = useRef(composer);
   composerRef.current = composer;
   useShellArrivalFallback(pathname);
-
-  // This header owns its portal subtree. Release its empty intermediate
-  // Floating UI containers as well when it leaves this shell root.
-  const spanRoot = span?.root;
-  useLayoutEffect(() => {
-    if (spanRoot === undefined) {
-      setHeaderPortalRoot(null);
-      return;
-    }
-    const root = spanRoot.ownerDocument.createElement("div");
-    root.dataset.shellSpanningRoot = "";
-    spanRoot.append(root);
-    setHeaderPortalRoot(root);
-    return () => root.remove();
-  }, [spanRoot]);
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -157,13 +122,12 @@ export function StageFrame({
         width: rect.width,
         composer: composerRef.current,
       });
-      const headerHeight = span?.height ?? headerRef.current?.getBoundingClientRect().height ?? 0;
-      setSheetAnchor({ top: stageSheetAnchorTop(rect.top, contextControls, headerHeight) });
+      // An overlay sheet starts where the stage does, so its header shares the stage header's row.
+      setSheetAnchor({ top: rect.top });
     };
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(stage);
-    if (headerRef.current !== null) observer.observe(headerRef.current);
     window.addEventListener("resize", publish);
     return () => {
       observer.disconnect();
@@ -171,7 +135,7 @@ export function StageFrame({
       setToastAnchor(null);
       setSheetAnchor(null);
     };
-  }, [stageRef, composer, contextControls, span?.height]);
+  }, [stageRef, composer]);
 
   const text = messages.shell.context;
   // An experience whose concept toggles the docked column with its own button
@@ -197,64 +161,22 @@ export function StageFrame({
       data-scope="shell"
       data-part="stage"
       data-region="stage"
-      aria-owns={span === null ? undefined : `${spanningHeaderId} ${stageBodyId}`}
       data-has-composer={composer ? "" : undefined}
       tabIndex={-1}
       className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage"
     >
       <div
-        ref={headerRef}
         data-scope="shell"
         data-part="stage-header"
         data-empty={header ? undefined : ""}
-        data-placeholder={span === null ? undefined : ""}
-        style={span === null ? undefined : { height: span.height }}
         className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header"
       >
-        {span === null ? (
-          <>
-            <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host"
-              className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-host"
-            />
-            {toggle !== null && <div data-scope="shell" data-part="stage-header-end"
-              className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-end"
-            >{toggle}</div>}
-          </>
-        ) : (
-          <>
-            <span aria-hidden="true" style={{ display: "block", width: 0, height: span.height, flex: "none" }} />
-            <FloatingPortal root={headerPortalRoot} preserveTabOrder>
-              <FloatingFocusManager
-                context={floatingHeader.context}
-                modal={false}
-                initialFocus={-1}
-                returnFocus={false}
-                closeOnFocusOut={false}
-              >
-                <div
-                  id={spanningHeaderId}
-                  ref={floatingHeader.refs.setFloating}
-                  data-scope="shell"
-                  data-part="stage-header"
-                  data-region="stage"
-                  data-spanning=""
-                  data-layout={span.layout}
-                  style={span.style}
-                  className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header"
-                >
-                  <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host"
-                    className={
-                      "hub-has-scope " +
-                      "hub-scope-shell " +
-                      "hub-has-part " +
-                      "hub-part-stage-header-host"
-                    }
-                  />
-                </div>
-              </FloatingFocusManager>
-            </FloatingPortal>
-          </>
-        )}
+        <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-host"
+        />
+        {toggle !== null && <div data-scope="shell" data-part="stage-header-end"
+          className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-end"
+        >{toggle}</div>}
       </div>
       <div
         ref={mountHost(noticeHost)}
@@ -263,7 +185,7 @@ export function StageFrame({
         data-reserved={notices ? "" : undefined}
         className="hub-has-scope hub-scope-shell hub-has-part hub-part-notice"
       />
-      <div id={stageBodyId} ref={contentRef} data-scope="shell" data-part="stage-content" className="product-view hub-has-scope hub-scope-shell hub-has-part hub-part-stage-content">
+      <div ref={contentRef} data-scope="shell" data-part="stage-content" className="product-view hub-has-scope hub-scope-shell hub-has-part hub-part-stage-content">
         {children}
       </div>
     </main>

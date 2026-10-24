@@ -36,13 +36,10 @@
   min-height: 0;
 }
 
-/* The overlay sheet brings its own close button: the panel's own steps aside there. */
-#hub-shell-context-overlay [data-member-part="close"] {
-  display: none;
-}
-
-/* The overlay sheet's title already says "Members": the panel's own echo of it steps aside (T66). */
-#hub-shell-context-overlay .hub-scope-space-members.hub-part-title[data-echo] {
+/* The overlay sheet's header row titles the panel and closes it, its end holding the panel's invite
+   or find (`ContextTrailing`): the panel's own header steps aside there, so the sheet reads as one
+   header (T66). */
+#hub-shell-context-overlay .hub-scope-space-members.hub-part-header {
   display: none;
 }
 
@@ -62,7 +59,7 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  min-height: 56px;
+  min-height: var(--hub-layout-header-h);
   padding: 0 10px 0 18px;
 }
 

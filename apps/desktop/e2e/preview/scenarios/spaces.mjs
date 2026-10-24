@@ -18,6 +18,36 @@ export const SPACES_SCENARIOS = [
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
   },
+  // The channel header's side panels, opened as a reader would. At docked widths Members is the
+  // default panel, so `spaces-text` shows it; `spaces-text-members` opens it where it starts
+  // closed (the drawer and the phone).
+  {
+    id: "spaces-text-pins",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.pinnedMessages" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "spaces-text-members",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "spaces-text-shared",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "sharedContent.open" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
   {
     id: "spaces-text-long",
     world: "default",

@@ -91,9 +91,7 @@
     :is(.hub-scope-space-channel.hub-part-root,
     .hub-scope-shell.hub-part-stage-header),
   .hub-scope-shell.hub-part-root .hub-scope-lens-sheet.hub-part-root .hub-scope-shell.hub-part-context
-    > .hub-scope-sheet.hub-part-content[role="complementary"],
-  .hub-scope-shell.hub-part-root
-    .hub-scope-shell.hub-part-stage-header[data-spanning][data-layout="lens"] {
+    > .hub-scope-sheet.hub-part-content[role="complementary"] {
     background: transparent;
   }
 }
@@ -111,7 +109,7 @@
   :root.hub-look-horizon-dark .hub-scope-shell.hub-part-root {
     .hub-scope-shell.hub-part-nav:not([data-drawer]) > .hub-scope-shell.hub-part-nav-surface,
     .hub-scope-shell.hub-part-stage :is(.hub-scope-space-channel.hub-part-root,
-      .hub-scope-shell.hub-part-stage-header:not([data-spanning])),
+      .hub-scope-shell.hub-part-stage-header),
     .hub-scope-shell.hub-part-context[data-state="docked"]
       > .hub-scope-sheet.hub-part-content[role="complementary"] {
       background: transparent;

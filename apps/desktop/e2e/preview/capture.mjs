@@ -36,7 +36,9 @@
 // these counts as a defect. `--placeholder-report` reports empty fields whose placeholder wraps,
 // breaks inside a word or is clipped without an ellipsis (`placeholder-report.txt`, and in
 // `layout-defects.jsonl` and `defect-list.txt`).
-// `--resize-viewports` loads each page once and resizes it through `--viewport`'s list;
+// `--layout-shift` sums every layout shift from the first paint through the scenario's steps, all
+// of them and those without recent input, per case (`layout-shift.txt`: case, total, without
+// input, count). `--resize-viewports` loads each page once and resizes it through `--viewport`'s list;
 // `--no-screenshots` measures without shooting.
 
 import { spawn } from "node:child_process";
@@ -698,6 +700,19 @@ async function capture(browser, group, options, defects, notes) {
     ...(options.mobile ? { userAgent: MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
+  // `--layout-shift`: every layout shift from the first paint on, the scenario's own steps included.
+  if (options.layoutShift) {
+    await page.addInitScript(() => {
+      window.__hubLayoutShifts__ = [];
+      try {
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) window.__hubLayoutShifts__.push({ value: entry.value, input: entry.hadRecentInput });
+        }).observe({ type: "layout-shift", buffered: true });
+      } catch {
+        // No layout-shift entries in this engine: nothing is reported.
+      }
+    });
+  }
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const problems = [];
@@ -779,6 +794,17 @@ async function capture(browser, group, options, defects, notes) {
       if (options.targetReport) {
         for (const note of await page.evaluate(collectSmallTargets)) notes.push({ case: testCase.name, ...note });
       }
+      if (options.layoutShift) {
+        const shifts = await page.evaluate(() => window.__hubLayoutShifts__ ?? []);
+        const sum = (entries) => entries.reduce((total, entry) => total + entry.value, 0);
+        notes.push({
+          case: testCase.name,
+          kind: "layout-shift",
+          total: Number(sum(shifts).toFixed(4)),
+          withoutInput: Number(sum(shifts.filter((entry) => !entry.input)).toFixed(4)),
+          count: shifts.length,
+        });
+      }
     }
   } catch (error) {
     // A case that never gets ready fails on its own; the rest of the run goes on.
@@ -841,6 +867,10 @@ try {
     await write("layout-defects.jsonl", defects.map((entry) => JSON.stringify(entry)));
     await writeFile(path.join(outDir, "defect-list.txt"),
       `${JSON.stringify(countByCategory(defects))}\n\n${formatDefectList(groupDefects(defects))}`);
+  }
+  const shifts = notes.filter((note) => note.kind === "layout-shift");
+  if (shifts.length > 0) {
+    await write("layout-shift.txt", shifts.map((note) => `${note.case}	${note.total}	${note.withoutInput}	${note.count}`));
   }
   const lists = [["cut-covered", "cut-covered.txt"], ["flex-wrap", "flex-wrap-list.txt"], ["small-target", "target-list.txt"]];
   for (const [kind, name] of lists) {

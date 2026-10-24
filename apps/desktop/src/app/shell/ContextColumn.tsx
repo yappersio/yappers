@@ -13,13 +13,14 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubSheet } from "../../shared/ui/overlay/HubSheet";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { layerStack } from "../../shared/ui/overlay/layerStack";
+import { withUserText } from "../../shared/ui/primitive/withUserText";
 import { runContextEscape } from "./contextEscape";
-import { setContextLeadingHost } from "./contextLeading";
+import { setContextLeadingHost, setContextTrailingHost } from "./contextLeading";
 import { createContextInertRestore, type ContextInertRestore } from "./contextHostInert";
 import { mountHost } from "./NavColumn";
 import type { ContextColumnMode } from "./RegionSlots";
 import { useContextSwap } from "./routeTransition";
-import { HorizonDockMotionContext } from "./dockMotionContext";
+import { DockMotionContext } from "./dockMotionContext";
 
 export type ContextMode = ContextColumnMode;
 
@@ -27,6 +28,8 @@ export interface ContextColumnProps {
   mode: ContextMode;
   /** The slot's title, naming the column; null when no route renders one. */
   title: string | null;
+  /** The user-written name inside the title, drawn as typed. */
+  titleName?: string | null;
   host: HTMLElement | null;
   /** Docked: the user hid the column. Overlay: the sheet is closed. */
   shown: boolean;
@@ -34,8 +37,8 @@ export interface ContextColumnProps {
   regionRef(element: HTMLDivElement | null): void;
 }
 
-export function ContextColumn({ mode, title, host, shown, onShownChange, regionRef }: ContextColumnProps) {
-  const dockMotion = useContext(HorizonDockMotionContext);
+export function ContextColumn({ mode, title, titleName, host, shown, onShownChange, regionRef }: ContextColumnProps) {
+  const dockMotion = useContext(DockMotionContext);
   const retained = mode !== "overlay" && dockMotion?.mounted === true;
   const dockedPresentation = mode === "docked" || (mode === "none" && retained);
   const { messages } = useI18n();
@@ -44,7 +47,7 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
   const label = title ?? text.fallback;
   const content = useRef<HTMLDivElement | null>(null);
   const inertRestore = useRef<ContextInertRestore | null>(null);
-  useContextSwap(title, content);
+  useContextSwap(title, content, shown);
   useLayoutEffect(() => {
     const restore = createContextInertRestore(layerStack);
     inertRestore.current = restore;
@@ -109,10 +112,13 @@ export function ContextColumn({ mode, title, host, shown, onShownChange, regionR
           presentation="overlay"
           open={shown}
           id="hub-shell-context-overlay"
-          title={label}
+          title={withUserText(label, titleName)}
           // The content's own start of this one header row (`ContextLeading`); empty, it takes no room.
           leading={<span ref={setContextLeadingHost} data-scope="sheet" data-part="leading"
             className="hub-has-scope hub-scope-sheet hub-has-part hub-part-leading"
+          />}
+          trailing={<span ref={setContextTrailingHost} data-scope="sheet" data-part="trailing"
+            className="hub-has-scope hub-scope-sheet hub-has-part hub-part-trailing"
           />}
           closeLabel={text.close}
           width="context"

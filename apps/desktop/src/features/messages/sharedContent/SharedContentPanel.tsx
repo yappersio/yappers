@@ -18,6 +18,7 @@ import { useContextEscape } from "../../../app/shell/contextEscape";
 import { ContextLeading } from "../../../app/shell/contextLeading";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { withUserText } from "../../../shared/ui/primitive/withUserText";
 import { HubEmptyState } from "../../../shared/ui/primitive/HubEmptyState";
 import { HubSearchField } from "../../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton, HubSkeletonGroup } from "../../../shared/ui/primitive/HubSkeleton";
@@ -47,6 +48,8 @@ export type SharedScope = "dm" | "channel" | "group";
 export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>> {
   scope: SharedScope;
   title: string;
+  /** The user-written name inside `title` (a channel's, a person's), drawn as typed. */
+  titleName?: string;
   content: SharedContent<Row>;
   /** One row of a tab: a tile in Media, a row in the others. */
   renderRow(row: Row, layout: "tile" | "row"): ReactNode;
@@ -59,6 +62,7 @@ export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>
 export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   scope,
   title,
+  titleName,
   content,
   renderRow,
   hidden,
@@ -99,7 +103,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
         <ContextLeading>{back}</ContextLeading>
         {back}
         <h2 id={titleId} data-scope="space-search" data-part="title" data-type="panel-title" className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title">
-          {title}
+          {withUserText(title, titleName)}
         </h2>
       </header>
       <div data-scope="shared-content" data-part="search" className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-search">

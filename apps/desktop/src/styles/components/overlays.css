@@ -68,8 +68,10 @@
 }
 
 :is(.hub-scope-menu, .hub-scope-select, .hub-scope-combobox, .hub-scope-popover, .hub-scope-hover-card).hub-part-content {
+  /* Grows out of its trigger (the transform origin is the anchor's side): enough scale to read as
+     coming from it rather than popping in, over the look's control time. */
   --_travel: -4px;
-  --_scale: 0.97;
+  --_scale: 0.9;
   position: relative;
   box-sizing: border-box;
   border: var(--hub-line-width, 1px) solid var(--hub-floating-edge, transparent);
@@ -902,6 +904,16 @@
 
 .hub-scope-sheet.hub-part-content[data-presentation="overlay"]:is([data-status="initial"], [data-status="close"]) {
   transform: translateX(var(--_from));
+}
+
+/* A sheet that grows out of the control that opened it (HubSheet, `playFrameMorph`) neither slides
+   nor fades: its morph is script-driven, on the compositor. */
+.hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-morph] {
+  transition: none;
+}
+
+.hub-scope-sheet.hub-part-content[data-presentation="overlay"][data-morph]:is([data-status="initial"], [data-status="close"]) {
+  transform: none;
 }
 
 :root[data-hub-motion="reduced"] .hub-scope-sheet.hub-part-content[data-presentation="overlay"] {

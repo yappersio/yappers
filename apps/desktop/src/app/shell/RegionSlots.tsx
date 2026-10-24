@@ -263,6 +263,8 @@ export const ScenePlacementContext = createContext<ScenePlacement | null>(null);
 interface SlotRegistration {
   id: string;
   label: string;
+  /** The user-written name inside `label`, if any (a channel's, a person's). */
+  userText?: string;
 }
 
 interface SlotState {
@@ -355,6 +357,16 @@ export function useContextColumnSuspended(): boolean {
   );
 }
 
+/** The user-written name inside the newest mounted slot of `kind`'s label, or null. */
+export function useSlotUserText(kind: keyof SlotState): string | null {
+  const entries = useSyncExternalStore(
+    subscribe,
+    () => state[kind],
+    () => EMPTY,
+  );
+  return entries.at(-1)?.userText ?? null;
+}
+
 /** The newest mounted slot of `kind`: its label, or null when none is mounted. */
 export function useSlotLabel(kind: keyof SlotState): string | null {
   const entries = useSyncExternalStore(
@@ -365,12 +377,12 @@ export function useSlotLabel(kind: keyof SlotState): string | null {
   return entries.at(-1)?.label ?? null;
 }
 
-function useRegistration(kind: keyof SlotState, label: string, active: boolean) {
+function useRegistration(kind: keyof SlotState, label: string, active: boolean, userText?: string) {
   const id = useId();
   useLayoutEffect(() => {
     if (!active) return undefined;
-    return register(kind, { id, label });
-  }, [active, id, kind, label]);
+    return register(kind, { id, label, userText });
+  }, [active, id, kind, label, userText]);
 }
 
 /**
@@ -445,12 +457,15 @@ export function StageNoticeSlot({ children }: { children?: ReactNode }) {
 }
 
 /**
- * Content for the context column; `title` names it. The column's width comes
+ * Content for the context column; `title` names it, with the user-written name inside it, if any,
+ * as `titleName` (drawn as typed where a look capitalises the title). The column's width comes
  * from the experience and the responsive rules only, never from this content.
  */
-export function ContextSlot({ title, children, present = true }: { title: string; children?: ReactNode; present?: boolean }) {
+export function ContextSlot({ title, titleName, children, present = true }: {
+  title: string; titleName?: string; children?: ReactNode; present?: boolean;
+}) {
   const hosts = useContext(RegionHostsContext);
-  useRegistration("context", title, hosts !== null && present);
+  useRegistration("context", title, hosts !== null && present, titleName);
   // A retained physical presentation must never declare a logical column.
   if (hosts === null) return present ? <>{children}</> : null;
   return createPortal(children, hosts.context);

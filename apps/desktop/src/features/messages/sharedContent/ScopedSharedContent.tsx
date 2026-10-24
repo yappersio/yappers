@@ -237,6 +237,7 @@ export function ScopedSharedContent({
       <SharedContentPanel
         scope={group ? "group" : "channel"}
         title={group ? text.titleGroup(channelName) : text.titleChannel(channelName)}
+        titleName={channelName}
         content={content}
         hidden={hidden}
         onBack={onBack}

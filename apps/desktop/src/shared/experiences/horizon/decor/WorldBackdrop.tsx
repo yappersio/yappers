@@ -20,9 +20,10 @@
 //
 // The world is painted imperatively: a slot that shows nothing yet is painted
 // in place; while a portal runs a new place goes to the back slot (the engine
-// swaps the slots at Settle); otherwise a new place fades in over the old one
-// before the slots swap (its panes' tint and rim wait, so the glass never
-// doubles). Panes follow their surfaces through a
+// swaps the slots at Settle); otherwise a new place fades in over the old one,
+// whole -- its frost, tint, rim and shadow under every surface -- before the
+// slots swap, so the panels look as they do at rest all the way through (a
+// page switch never shows them bare, owner 2026-10-24). Panes follow their surfaces through a
 // ResizeObserver and the title strip's pills through a mutation observer,
 // measured in their callbacks, never in a commit. A measure taken while an
 // animation moves a surface (a Space arrival scales and slides the stage)
@@ -314,7 +315,6 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     const current = handle.current;
     if (!ready || current === null) return undefined;
     let cancelled = false;
-    let crossfadeMarked = false;
     let fade: Animation | null = null;
     const front = current.slotA();
     const frontPlace = slotView(front).place;
@@ -333,8 +333,6 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
       frost.current.glassKeys.set(slot, glassKey);
       repaintFrost.current();
       if (slot === front || running) return;
-      slot.dataset.crossfade = "";
-      crossfadeMarked = true;
       fade = crossfadeWorld(slot);
       void fade.finished.then(
         () => {
@@ -344,8 +342,6 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
             fade?.cancel();
             return;
           }
-          delete slot.dataset.crossfade;
-          crossfadeMarked = false;
           current.swap();
           fade?.cancel();
           current.clearSpare?.(front);
@@ -356,7 +352,6 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
     return () => {
       cancelled = true;
       fade?.cancel();
-      if (crossfadeMarked) delete slot.dataset.crossfade;
       retireCanceledSpare(current, slot, () => worldCanvasGeneration(canvas) === generation);
     };
   }, [glassKey, ready, worldKey]);

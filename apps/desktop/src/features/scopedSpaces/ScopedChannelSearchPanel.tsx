@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { safeDiagnosticCode } from "../feedback/feedbackModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { withUserText } from "../../shared/ui/primitive/withUserText";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
@@ -157,7 +158,7 @@ export function ScopedChannelSearchPanel({
         <h2 tabIndex={-1} id={`space-search-title-${channelId}`} data-scope="space-search" data-part="title" data-type="panel-title"
           className="hub-has-scope hub-scope-space-search hub-has-part hub-part-title"
         >
-          {text.searchResultsTitle(channelName)}
+          {withUserText(text.searchResultsTitle(channelName), channelName)}
         </h2>
         <HubIconButton label={text.searchClose} size="sm" icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />
       </header>

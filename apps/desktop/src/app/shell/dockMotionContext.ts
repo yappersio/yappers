@@ -1,6 +1,6 @@
 import { createContext, type CSSProperties } from "react";
 
-/** The shell consumes motion ownership without importing a look's controller. */
+/** The shell consumes the context column's motion without loading its controller up front. */
 export interface DockMotion {
   mounted: boolean;
   attach(node: HTMLElement | null): void;
@@ -8,4 +8,4 @@ export interface DockMotion {
   exitStyle(): CSSProperties | undefined;
 }
 
-export const HorizonDockMotionContext = createContext<DockMotion | null>(null);
+export const DockMotionContext = createContext<DockMotion | null>(null);

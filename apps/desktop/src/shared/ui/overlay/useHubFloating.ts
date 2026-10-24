@@ -30,6 +30,8 @@ import {
   type RefObject,
 } from "react";
 
+import { boxFlip, easingCurve, morphOpacity } from "../motion/morphOrigin";
+import { curveKeyframes, sampleCurve } from "../motion/sampleCurve";
 import { hubFloatingPlatform } from "./floatingPlatform";
 
 export type FloatingKind =
@@ -254,6 +256,53 @@ export function playMorph(element: HTMLElement, from: DOMRect): Animation | null
     ],
     { duration, easing },
   );
+}
+
+/**
+ * The frame morph (M2 without stretching): `element` grows out of the box of the control that
+ * opened it, `from` -- its box moves and scales from there while its children keep their own size
+ * inside it, clipped to it -- or, `out`, shrinks back into it and stays hidden until it unmounts.
+ * The look's `--hub-motion-utility` in, `--hub-motion-control` out, along its standard (in) or
+ * accelerating (out) curve, sampled so the compositor runs it (transform and opacity only).
+ * Nothing plays under reduced motion; the returned animations are the exit an overlay waits for.
+ */
+export function playFrameMorph(element: HTMLElement, from: DOMRect, direction: "in" | "out"): Animation[] {
+  if (document.documentElement.dataset.hubMotion === "reduced") return [];
+  const to = element.getBoundingClientRect();
+  if (to.width === 0 || to.height === 0) return [];
+  const duration = tokenTime(element, direction === "in" ? "--hub-motion-utility" : "--hub-motion-control");
+  if (duration === 0) return [];
+  const style = getComputedStyle(element);
+  const ease = easingCurve(style.getPropertyValue(direction === "in" ? "--hub-ease-standard" : "--hub-ease-in").trim());
+  const zoom = element.offsetWidth > 0 ? to.width / element.offsetWidth : 1;
+  const flip = boxFlip(from, to, zoom);
+  const values = sampleCurve(ease).map((value) => (direction === "in" ? value : 1 - value));
+  const timing: KeyframeAnimationOptions = { duration, easing: "linear", fill: direction === "in" ? "backwards" : "forwards" };
+  const restore: (() => void)[] = [];
+  const pin = (node: HTMLElement, property: "overflow" | "transformOrigin", value: string) => {
+    const before = node.style[property];
+    node.style[property] = value;
+    restore.push(() => {
+      node.style[property] = before;
+    });
+  };
+  pin(element, "overflow", "hidden");
+  pin(element, "transformOrigin", "0 0");
+  const animations = [
+    element.animate(curveKeyframes(values, (value) => ({ transform: flip.frame(value), opacity: morphOpacity(value) })), timing),
+  ];
+  for (const child of Array.from(element.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    const box = child.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) continue;
+    const offset = { x: (box.left - to.left) / zoom, y: (box.top - to.top) / zoom };
+    pin(child, "transformOrigin", "0 0");
+    animations.push(child.animate(curveKeyframes(values, (value) => ({ transform: flip.carry(value, offset) })), timing));
+  }
+  void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+    for (const undo of restore) undo();
+  });
+  return animations;
 }
 
 /**
