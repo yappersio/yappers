@@ -35,3 +35,28 @@ export function pinnedListView<T extends { messageId: string }>(list: PinnedPage
   const more = list.nextCursor !== null;
   return { more, empty: list.messages.length === 0 && !more };
 }
+
+/** Whether to read an older page now; `end` once its answer is in, or failed. */
+export interface PinnedPageGate {
+  begin(cursor: string): boolean;
+  end(cursor: string): void;
+}
+
+/**
+ * One read per cursor: a cursor whose read is still out is not read again, so a double click, or
+ * a second click before the panel re-renders, sends one request. Once it ends, the cursor may be
+ * read again (Retry after a failed page).
+ */
+export function pinnedPageGate(): PinnedPageGate {
+  let reading: string | null = null;
+  return {
+    begin(cursor) {
+      if (reading === cursor) return false;
+      reading = cursor;
+      return true;
+    },
+    end(cursor) {
+      if (reading === cursor) reading = null;
+    },
+  };
+}

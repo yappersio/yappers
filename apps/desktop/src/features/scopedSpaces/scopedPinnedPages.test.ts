@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { appendPinnedPage, pinnedListView } from "./scopedPinnedPages";
+import { appendPinnedPage, pinnedListView, pinnedPageGate } from "./scopedPinnedPages";
 
 const pin = (messageId: string) => ({ messageId });
 
@@ -43,5 +43,32 @@ describe("the pinned list's view (R6-I-07)", () => {
       more: false,
       empty: true,
     });
+  });
+});
+
+describe("the older-page gate", () => {
+  it("reads a cursor once while its read is out, so a double click sends one request", () => {
+    const gate = pinnedPageGate();
+    expect(gate.begin("cursor-1")).toBe(true);
+    expect(gate.begin("cursor-1")).toBe(false);
+    expect(gate.begin("cursor-1")).toBe(false);
+  });
+
+  it("lets the cursor be read again once its read ends, for Retry after a failed page", () => {
+    const gate = pinnedPageGate();
+    expect(gate.begin("cursor-1")).toBe(true);
+    gate.end("cursor-1");
+    expect(gate.begin("cursor-1")).toBe(true);
+  });
+
+  it("reads the next cursor after a page lands, and an old read's end leaves a newer one out", () => {
+    const gate = pinnedPageGate();
+    expect(gate.begin("cursor-1")).toBe(true);
+    // A fresh list asks for its own cursor while the old read is still out.
+    expect(gate.begin("cursor-2")).toBe(true);
+    gate.end("cursor-1");
+    expect(gate.begin("cursor-2")).toBe(false);
+    gate.end("cursor-2");
+    expect(gate.begin("cursor-2")).toBe(true);
   });
 });

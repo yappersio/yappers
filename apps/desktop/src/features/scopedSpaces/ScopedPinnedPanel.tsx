@@ -12,7 +12,7 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 
 import { useDelayed } from "./ScopedChannelView";
 import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
-import { appendPinnedPage, pinnedListView } from "./scopedPinnedPages";
+import { appendPinnedPage, pinnedListView, pinnedPageGate } from "./scopedPinnedPages";
 import type { ScopedJumpOutcome } from "./scopedSearchJump";
 import {
   scopedAuthor,
@@ -85,6 +85,8 @@ export function ScopedPinnedPanel({
   const jumpGeneration = useRef(0);
   // Bumped by every fresh read, so a "Show more" answer for an older list is dropped.
   const listGeneration = useRef(0);
+  // The older page being read: a second click before the panel re-renders sends nothing.
+  const [pageGate] = useState(pinnedPageGate);
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
   const skeletons = useDelayed(state.status === "loading", SKELETON_DELAY_MS);
@@ -111,10 +113,12 @@ export function ScopedPinnedPanel({
 
   const loadMore = useCallback(() => {
     if (state.status !== "ready" || state.nextCursor === null || state.more === "loading") return;
+    const cursor = state.nextCursor;
+    if (!pageGate.begin(cursor)) return;
     const generation = listGeneration.current;
-    const list = { messages: state.messages, nextCursor: state.nextCursor };
+    const list = { messages: state.messages, nextCursor: cursor };
     setState({ ...state, more: "loading" });
-    void scopedPinnedMessages(spaceId, channelId, state.nextCursor).then(
+    void scopedPinnedMessages(spaceId, channelId, cursor).then(
       (page) => {
         if (generation !== listGeneration.current) return;
         setState({ status: "ready", ...appendPinnedPage(list, page), more: "idle" });
@@ -123,8 +127,8 @@ export function ScopedPinnedPanel({
         if (generation !== listGeneration.current) return;
         setState({ status: "ready", ...list, more: "error" });
       },
-    );
-  }, [channelId, spaceId, state]);
+    ).finally(() => pageGate.end(cursor));
+  }, [channelId, pageGate, spaceId, state]);
 
   const runJump = useCallback(
     async (messageId: string) => {
