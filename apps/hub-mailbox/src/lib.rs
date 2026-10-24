@@ -8,6 +8,7 @@ extern crate self as hub_mailbox;
 mod test_support;
 
 mod config;
+mod database;
 mod health;
 mod observability;
 mod policy;
