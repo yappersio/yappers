@@ -1234,6 +1234,71 @@ async fn a_denied_request_relayed_again_stays_denied() {
     );
 }
 
+/// R5-B-01: a moderator offline while another denied a request still holds
+/// it and offers it at its next session; the denying device answers with
+/// its denial of that very request, which clears the stale copy as any
+/// relayed denial does (`a_denied_request_relayed_again_stays_denied`). A
+/// request the denial does not cover gets no answer.
+#[tokio::test(start_paused = true)]
+async fn a_stale_request_offered_back_is_answered_with_the_denial() {
+    use hub_core::{
+        room_scope::derive_room_scope_id, room_scoped_session::RoomScopedRelayedJoinRequest,
+    };
+    let base = test_now_ms();
+    let owner = TestAccount::create("r5b01-owner").await;
+    let requester = TestAccount::create("r5b01-requester").await;
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::APPROVAL,
+        base,
+    );
+    let topic = derive_room_scope_id(&authoring::space_scope(room_id)).expect("the Space's topic");
+    let sign = |requested_at_ms: u64| {
+        super::join::sign_link_request(
+            &requester.app,
+            &requester.device,
+            room_id,
+            link.link_operation_id(),
+            Some("Ada"),
+            None,
+            requested_at_ms,
+        )
+        .expect("the requester signs its request")
+    };
+    let offer = |request, denied| {
+        super::join_request_relay::receive_stored(
+            &owner.app,
+            room_id,
+            owner.account_id(),
+            topic,
+            vec![RoomScopedRelayedJoinRequest { request, denied }],
+        )
+    };
+
+    let asked = sign(base + 1_000);
+    assert!(offer(asked.clone(), false).is_empty());
+    assert!(has_pending(&owner, room_id));
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .deny_join_request(room_id, requester.account_id())
+            .unwrap()
+    );
+    // The offline moderator's book comes in at its next session.
+    assert_eq!(
+        offer(asked.clone(), false),
+        vec![RoomScopedRelayedJoinRequest {
+            request: asked.clone(),
+            denied: true,
+        }],
+        "the stale request is answered with its denial"
+    );
+    assert!(!has_pending(&owner, room_id));
+    // A newer request than the one denied is not covered: no answer.
+    assert!(offer(sign(base + 2_000), false).is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn group_link_invite_only_redemption_history_and_presence_priority() {
     let base = test_now_ms();
