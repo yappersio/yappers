@@ -35,6 +35,8 @@ export type ProductSettingsSection =
 
 export interface ProductLocationState {
   accountId: string;
+  /** Settings' navigator opened this route, which then offers the way back to it (F20). */
+  fromSettings?: true;
 }
 
 export function buildProductRoute(route: BackedProductRoute): string {
@@ -83,9 +85,11 @@ export function buildSpaceChannelRoute(
   return `${buildSpaceRoute(spaceId)}/channels/${encodeURIComponent(channelId)}`;
 }
 
+/** A section's route; Devices is the device manager itself, with no settings page before it (F20). */
 export function buildSettingsRoute(
   section: ProductSettingsSection | null,
 ): string {
+  if (section === "devices") return productRoutePaths.devices;
   return section === null
     ? productRoutePaths.settings
     : `${productRoutePaths.settings}/${encodeURIComponent(section)}`;
@@ -100,6 +104,15 @@ export function parseBackedProductRoute(
 
 export function productLocationState(accountId: string): ProductLocationState {
   return { accountId };
+}
+
+/** The state Settings' navigator opens a route with. */
+export function settingsLocationState(accountId: string): ProductLocationState {
+  return { accountId, fromSettings: true };
+}
+
+export function openedFromSettings(state: unknown): boolean {
+  return typeof state === "object" && state !== null && "fromSettings" in state && state.fromSettings === true;
 }
 
 export function readProductLocationAccount(

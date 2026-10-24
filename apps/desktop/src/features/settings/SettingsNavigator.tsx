@@ -1,10 +1,7 @@
 import { type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
 
-import {
-  productLocationState,
-  productRoutePaths,
-} from "../../app/router/routeDescriptors";
+import { buildSettingsRoute, settingsLocationState } from "../../app/router/routeDescriptors";
 import { NavSlot, StageHeaderSlot, useShellMetrics } from "../../app/shell/RegionSlots";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
@@ -87,8 +84,8 @@ export function SettingsNavigator({
                     }
                   >
                     <HubNavItem
-                      to={`${productRoutePaths.settings}/${id}`}
-                      state={productLocationState(accountId)}
+                      to={buildSettingsRoute(id)}
+                      state={settingsLocationState(accountId)}
                       icon={<Icon aria-hidden="true" size={17} />}
                       label={label(id)}
                       layoutId="settings-nav-selection"
@@ -133,8 +130,8 @@ function CompactNavigator({
       labelVisibility="hidden"
       value={activeSection}
       onValueChange={(value) =>
-        void navigate(`${productRoutePaths.settings}/${value}`, {
-          state: productLocationState(accountId),
+        void navigate(buildSettingsRoute(value as SettingsSectionId), {
+          state: settingsLocationState(accountId),
         })
       }
       options={options}

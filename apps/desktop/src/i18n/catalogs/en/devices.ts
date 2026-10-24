@@ -8,6 +8,7 @@ export const deviceMessages = {
   thisDeviceRevoked: "This device was revoked",
   thisDeviceRevokedDetail: "This device can't connect anymore. Use your recovery words or another device to get back in.",
   title: "Devices",
+  backToSettings: "Back to Settings",
   adminState: "Admin access",
   fieldTitle: "Device map",
   fieldDescription: "A map of your devices.",

@@ -182,10 +182,6 @@ export const settingsMessages = {
   contributionSaved: "Sharing settings saved.",
   contributionRefreshPending:
     "Settings may have been saved. Showing the latest values.",
-  devicesTitle: "Devices",
-  devicesDescription:
-    "Devices signed in to your account.",
-  manageDevices: "Manage devices",
   voiceTitle: "Voice & audio",
   voiceDescription:
     "Your mic, speaker and talk mode on this device.",

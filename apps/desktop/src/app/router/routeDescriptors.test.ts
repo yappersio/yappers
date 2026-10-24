@@ -8,10 +8,12 @@ import {
   buildSpaceChannelRoute,
   buildSpaceRoute,
   buildSettingsRoute,
+  openedFromSettings,
   parseBackedProductRoute,
   productLocationState,
   productSettingsSections,
   readProductLocationAccount,
+  settingsLocationState,
   type BackedProductRoute,
 } from "./routeDescriptors";
 
@@ -69,6 +71,15 @@ describe("product route descriptors", () => {
   it("builds settings sections without component string assembly", () => {
     expect(buildSettingsRoute(null)).toBe("/settings");
     expect(buildSettingsRoute("appearance")).toBe("/settings/appearance");
+    // F20: Devices opens the device manager itself.
+    expect(buildSettingsRoute("devices")).toBe("/devices");
+  });
+
+  it("tells a route Settings opened it, and only then", () => {
+    expect(openedFromSettings(settingsLocationState("account-a"))).toBe(true);
+    expect(openedFromSettings(productLocationState("account-a"))).toBe(false);
+    expect(openedFromSettings(null)).toBe(false);
+    expect(openedFromSettings({ accountId: "account-a", fromSettings: "yes" })).toBe(false);
   });
 
   it("builds encoded Space and channel candidates without granting authority", () => {

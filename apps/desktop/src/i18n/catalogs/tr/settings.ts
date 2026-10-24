@@ -181,10 +181,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   contributionSaved: "Dosya paylaşımı ayarları kaydedildi.",
   contributionRefreshPending:
     "Ayarlar kaydedilmiş olabilir. Güncel değerler gösteriliyor.",
-  devicesTitle: "Cihazlar",
-  devicesDescription:
-    "Hesabında oturumu açık cihazlar.",
-  manageDevices: "Cihazları yönet",
   voiceTitle: "Ses",
   voiceDescription:
     "Bu cihazdaki mikrofon, hoparlör ve konuşma ayarların.",

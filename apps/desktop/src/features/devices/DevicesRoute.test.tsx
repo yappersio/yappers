@@ -6,6 +6,7 @@
 
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 
 import { SnapshotOwner } from "../../app/bootstrap/SnapshotOwner";
@@ -49,7 +50,9 @@ function projection(overrides: Partial<DevicesProjection> = {}): DevicesProjecti
 function render(element: ReactElement, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(
     <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <SnapshotOwner>{element}</SnapshotOwner>
+      <MemoryRouter>
+        <SnapshotOwner>{element}</SnapshotOwner>
+      </MemoryRouter>
     </I18nProvider>,
   );
 }

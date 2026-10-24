@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { DeviceSnapshot } from "../../bridge/backend";
 
 import {
-  coalescedReads, countedDevices, preselectedDevices, RESTORE_STEP_POLL_MS, restorePollMs, restoreStepHolds, unusedDevices,
+  coalescedReads, preselectedDevices, RESTORE_STEP_POLL_MS, restorePollMs, restoreStepHolds, unusedDevices,
 } from "./restoreModel";
 
 function device(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
@@ -31,7 +31,6 @@ describe("the restore step (#32/#34)", () => {
     const devices = [device("local", { isLocal: true, unused: true }), device("old", { unused: true }),
       device("gone", { unused: true, status: "revoked" }), device("used")];
     expect(unusedDevices(devices).map((entry) => entry.deviceId)).toEqual(["old"]);
-    expect(countedDevices(devices)).toBe(3);
   });
 
   it("reads on its own only while the step shows a running search (G7-03)", () => {

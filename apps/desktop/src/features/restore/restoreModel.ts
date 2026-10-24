@@ -78,8 +78,3 @@ export function preselectedDevices(devices: readonly OwnDeviceReview[]): Set<str
 export function unusedDevices(devices: readonly DeviceSnapshot[]): DeviceSnapshot[] {
   return devices.filter((device) => !device.isLocal && device.status !== "revoked" && device.unused === true);
 }
-
-/** The devices the Settings summary counts: every one not removed. */
-export function countedDevices(devices: readonly DeviceSnapshot[]): number {
-  return devices.filter((device) => device.status !== "revoked").length;
-}
