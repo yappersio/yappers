@@ -1443,9 +1443,10 @@ async fn invite_only_strangers_reach_only_the_catch_up() {
 }
 
 /// A slot-holding peer that delivers one genuine new operation and then nothing more is cut
-/// off at the catch-up deadline. Its proof makes it a likely member: BUSY 500, no cooldown.
+/// off at the catch-up deadline. Its proof makes it a likely member: BUSY 500, no cooldown,
+/// until it ended so [`MAX_PROVEN_IN_A_ROW`] times with no progress.
 #[tokio::test(start_paused = true)]
-async fn a_slow_drip_peer_with_genuine_governance_ends_at_the_deadline_without_a_cooldown() {
+async fn a_slow_drip_peer_is_proven_three_times_then_cooled_down() {
     let owner = TestAccount::create("17f-drip-owner").await;
     let member = TestAccount::create("17f-drip-member").await;
     let stranger = TestAccount::create("17f-drip-stranger").await;
@@ -1476,41 +1477,62 @@ async fn a_slow_drip_peer_with_genuine_governance_ends_at_the_deadline_without_a
         .unwrap()
         .clone();
     let runtime = spawn_runtime(&member, &network);
-    let (_link, mut send, mut recv) = stranger_stream(&stranger, &member, &network, room).await;
-    write(&mut send, voice(room)).await.unwrap();
-    write(&mut send, heads(room, vec![newest.unsigned.operation_id]))
-        .await
-        .unwrap();
-    let start = tokio::time::Instant::now();
-    assert!(matches!(
-        read_past_heads(room, &mut recv).await,
-        RoomScopedFrameKind::WantOps { .. }
-    ));
-    // The newest op verifies, so the slot is kept; its parent never comes.
-    write(&mut send, push(vec![newest])).await.unwrap();
-    let end = loop {
-        match tokio::time::timeout(Duration::from_secs(2), read_past_heads(room, &mut recv)).await {
-            Ok(RoomScopedFrameKind::WantOps { .. }) => {}
-            Ok(other) => break other,
-            Err(_) => drop(write(&mut send, voice(room)).await.unwrap()),
-        }
-    };
-    assert!(matches!(
-        end,
-        RoomScopedFrameKind::Close {
-            code: RoomScopedCloseCode::BUSY,
-            retry_after_ms: Some(500)
-        }
-    ));
-    assert!(start.elapsed() >= DEADLINE - Duration::from_secs(1));
-    assert_eq!(
-        ended_with(&member, stranger.account_id()),
-        vec![(Recovered::Proven("deadline"), 500)]
-    );
-    send.shutdown().await.unwrap();
-    settle().await;
-    assert_eq!(space_ops(&member, room), before);
-    assert!(!cooling_down(&member, room, stranger.account_id()));
+    // Three such ends in a row are a likely member's, BUSY 500 without a cooldown; the fourth
+    // without progress is refused, BUSY 5000 with the cooldown.
+    for attempt in 0..=MAX_PROVEN_IN_A_ROW {
+        let refused = attempt == MAX_PROVEN_IN_A_ROW;
+        let (_link, mut send, mut recv) = stranger_stream(&stranger, &member, &network, room).await;
+        write(&mut send, voice(room)).await.unwrap();
+        write(&mut send, heads(room, vec![newest.unsigned.operation_id]))
+            .await
+            .unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(matches!(
+            read_past_heads(room, &mut recv).await,
+            RoomScopedFrameKind::WantOps { .. }
+        ));
+        // The newest op verifies, so the slot is kept; its parent never comes.
+        write(&mut send, push(vec![newest.clone()])).await.unwrap();
+        let end = loop {
+            match tokio::time::timeout(Duration::from_secs(2), read_past_heads(room, &mut recv))
+                .await
+            {
+                Ok(RoomScopedFrameKind::WantOps { .. }) => {}
+                Ok(other) => break other,
+                Err(_) => drop(write(&mut send, voice(room)).await.unwrap()),
+            }
+        };
+        let retry = if refused { 5_000 } else { 500 };
+        assert!(
+            matches!(
+                end,
+                RoomScopedFrameKind::Close {
+                    code: RoomScopedCloseCode::BUSY,
+                    retry_after_ms: Some(ms)
+                } if ms == retry
+            ),
+            "{attempt}: {end:?}"
+        );
+        assert!(start.elapsed() >= DEADLINE - Duration::from_secs(1));
+        let expected = if refused {
+            Recovered::Refused("deadline")
+        } else {
+            Recovered::Proven("deadline")
+        };
+        assert_eq!(
+            ended_with(&member, stranger.account_id()).last(),
+            Some(&(expected, retry)),
+            "{attempt}"
+        );
+        send.shutdown().await.unwrap();
+        settle().await;
+        assert_eq!(space_ops(&member, room), before);
+        assert_eq!(
+            cooling_down(&member, room, stranger.account_id()),
+            refused,
+            "{attempt}"
+        );
+    }
     runtime.shutdown().await.unwrap();
 }
 

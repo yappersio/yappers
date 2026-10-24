@@ -42,6 +42,9 @@ const FRONTIER_ANCESTORS: usize = 64;
 const COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_PAIRS_PER_ROOM: usize = 1024;
 const MAX_PER_ROOM: usize = 4;
+/// How many `Proven` ends in a row, with no progress, a pair gets before the next is refused:
+/// a peer whose genuine operation never becomes admissible cannot hold a slot for good.
+const MAX_PROVEN_IN_A_ROW: u8 = 3;
 
 #[derive(Default)]
 pub(super) struct CatchUps(Mutex<Book>);
@@ -53,6 +56,13 @@ struct Book {
 struct RoomBook {
     failed: BTreeMap<AccountId, tokio::time::Instant>,
     active: BTreeSet<AccountId>,
+    /// `Proven` ends in a row with no progress, by peer.
+    proven: BTreeMap<AccountId, u8>,
+}
+impl RoomBook {
+    fn is_empty(&self) -> bool {
+        self.active.is_empty() && self.failed.is_empty() && self.proven.is_empty()
+    }
 }
 struct Permit<'a> {
     book: &'a CatchUps,
@@ -70,7 +80,7 @@ impl CatchUps {
         book.rooms.retain(|_, room| {
             room.failed
                 .retain(|_, at| now.saturating_duration_since(*at) < COOLDOWN);
-            !room.active.is_empty() || !room.failed.is_empty()
+            !room.is_empty()
         });
         let room_book = book.rooms.entry(room).or_default();
         if room_book.failed.contains_key(&peer) {
@@ -82,18 +92,22 @@ impl CatchUps {
         if room_book.active.len() >= MAX_PER_ROOM {
             return Err("room_concurrency");
         }
-        // The cap bounds memory, never a new attempt: the oldest failures go first. Space is
-        // reserved for the active attempts too, since cancellation may record a failure.
-        while room_book.failed.len() + room_book.active.len() >= MAX_PAIRS_PER_ROOM {
-            let Some(oldest) = room_book
+        // The cap bounds memory, never a new attempt: the oldest failures go first, then the
+        // proven runs. Space is reserved for the active attempts too, since cancellation may
+        // record a failure.
+        while room_book.failed.len() + room_book.active.len() + room_book.proven.len()
+            >= MAX_PAIRS_PER_ROOM
+        {
+            let oldest = room_book
                 .failed
                 .iter()
                 .min_by_key(|(_, at)| **at)
-                .map(|(peer, _)| *peer)
-            else {
+                .map(|(peer, _)| *peer);
+            if let Some(oldest) = oldest {
+                room_book.failed.remove(&oldest);
+            } else if room_book.proven.pop_first().is_none() {
                 break;
-            };
-            room_book.failed.remove(&oldest);
+            }
         }
         room_book.active.insert(peer);
         Ok(Permit {
@@ -106,6 +120,32 @@ impl CatchUps {
         })
     }
 }
+impl Permit<'_> {
+    /// `recovered`, as the pair's run of `Proven` ends lets it stand: past
+    /// [`MAX_PROVEN_IN_A_ROW`] with no progress between, a `Proven` end is refused. Progress
+    /// or membership ends the run, and so does a refusal, whose cooldown follows.
+    fn settle(&self, recovered: Recovered) -> Recovered {
+        let mut book = self.book.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(room) = book.rooms.get_mut(&self.room) else {
+            return recovered;
+        };
+        match recovered {
+            Recovered::Proven(reason) => {
+                let run = room.proven.entry(self.peer).or_default();
+                if *run >= MAX_PROVEN_IN_A_ROW {
+                    room.proven.remove(&self.peer);
+                    return Recovered::Refused(reason);
+                }
+                *run += 1;
+            }
+            Recovered::Member | Recovered::Progress | Recovered::Refused(_) => {
+                room.proven.remove(&self.peer);
+            }
+            Recovered::Transient => {}
+        }
+        recovered
+    }
+}
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut book = self.book.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -114,7 +154,7 @@ impl Drop for Permit<'_> {
             if self.cool_down {
                 room.failed.insert(self.peer, tokio::time::Instant::now());
             }
-            if room.active.is_empty() && room.failed.is_empty() {
+            if room.is_empty() {
                 book.rooms.remove(&self.room);
             }
         }
@@ -235,11 +275,15 @@ pub(super) async fn recover(
         }
         Err(_) => refused(room, peer, "deadline"),
     };
-    if let Some(permit) = permit.as_mut() {
-        permit.completed = true;
-        permit.cool_down = matches!(recovered, Recovered::Refused(_));
+    match permit.as_mut() {
+        Some(permit) => {
+            let recovered = permit.settle(recovered);
+            permit.completed = true;
+            permit.cool_down = matches!(recovered, Recovered::Refused(_));
+            recovered
+        }
+        None => recovered,
     }
-    recovered
 }
 
 async fn write(
