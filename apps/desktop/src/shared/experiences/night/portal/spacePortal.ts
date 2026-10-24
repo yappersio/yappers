@@ -482,7 +482,14 @@ function buildCaption(doc: Document, req: PortalRequest, spaceId: string | null,
     value.append(badge);
   }
   const name = doc.createElement("span");
-  Object.assign(name.style, { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" });
+  // At this line height of .9 a descender (the y of "Tokyo") needs --hub-ink-room inside the clip.
+  Object.assign(name.style, {
+    minWidth: "0",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    paddingBlock: "var(--hub-ink-room)",
+    marginBlock: "calc(-1 * var(--hub-ink-room))",
+  });
   name.textContent = req.to.label;
   name.dataset.userText = "";
   value.append(name);

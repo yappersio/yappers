@@ -281,6 +281,8 @@
 }
 
 .hub-scope-space-members.hub-part-name-text {
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   text-overflow: ellipsis;
 }

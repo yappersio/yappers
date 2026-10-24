@@ -242,6 +242,13 @@
   outline: none;
 }
 
+/* A [data-truncate] title already keeps --hub-ink-room (styles/base/type.css); the Messages heading
+   gets the same room inside its clip without moving. */
+.hub-scope-messages-header.hub-part-title:not([data-truncate]) {
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
+}
+
 .hub-scope-messages-header.hub-part-subtitle {
   min-width: 0;
   overflow: hidden;

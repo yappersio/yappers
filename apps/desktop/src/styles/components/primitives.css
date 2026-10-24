@@ -1795,3 +1795,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Their clip keeps --hub-ink-room above and below the line box (styles/base/type.css), so a tight
+   line height never cuts a descender (g, y, ğ, ş, ç) or a Turkish capital's dot or breve (İ, Ğ, Ö);
+   the matching negative margin keeps the layout. A key cap paints its own box and a choice card's
+   label carries the card's own padding, so both keep theirs; a radio group's label is its
+   fieldset's legend, which a negative margin does not move. */
+.hub-scope-segmented.hub-part-item-label,
+.hub-scope-tabs.hub-part-trigger-label,
+.hub-scope-menu.hub-part-item-label,
+.hub-scope-badge.hub-part-label,
+.hub-scope-choice-cards:is(.hub-part-item-tag-text, .hub-part-group-label),
+.hub-scope-list-row:is(.hub-part-label, .hub-part-meta),
+.hub-scope-field.hub-part-label,
+.hub-scope-radio-group.hub-part-item-label,
+.hub-scope-callout.hub-part-title,
+.hub-scope-empty-state.hub-part-title,
+.hub-scope-stepper.hub-part-label,
+:where(.hub-scope-disclosure.hub-part-trigger) > [data-type="body"] {
+  padding-block: var(--hub-ink-room);
+  margin-block: calc(-1 * var(--hub-ink-room));
+}

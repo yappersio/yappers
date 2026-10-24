@@ -130,9 +130,12 @@
   transform: rotate(-90deg);
 }
 
+/* Every look's category label keeps --hub-ink-room inside its clip (a j, or a Turkish capital's dot). */
 .hub-scope-channel-list.hub-part-category-label {
   display: inline-flex;
   min-width: 0;
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1416,7 +1419,9 @@
 .hub-scope-spaces-dashboard-nav.hub-part-space-name { grid-column: 2; grid-row: 2; color: var(--hub-text-tertiary); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hub-scope-spaces-dashboard-nav.hub-part-channels .hub-part-badges { grid-column: 3; grid-row: 1 / span 2; }
 .hub-scope-spaces-dashboard-nav.hub-part-voice-copy { display: grid; text-align: start; min-inline-size: 0; }
-.hub-scope-spaces-dashboard-nav.hub-part-voice-copy > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* A voice channel's name and Space ("Lounge", "Tokyo Crew") keep their descenders inside the clip. */
+.hub-scope-spaces-dashboard-nav.hub-part-voice-copy > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  padding-block: var(--hub-ink-room); margin-block: calc(-1 * var(--hub-ink-room)); }
 
 @media (max-width: 600px) {
   .hub-scope-spaces-dashboard.hub-part-root { padding-inline: var(--hub-space-3); }

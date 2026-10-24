@@ -235,17 +235,14 @@ html .hub-scope-people-stage.hub-part-search {
 .hub-exp-relay
   :is(
     .hub-scope-voice-panel.hub-part-state,
-    .hub-scope-channel-list.hub-part-category-label,
     .hub-scope-composer.hub-part-hint,
     .hub-scope-messages-header.hub-part-title
   ),
 .hub-exp-night
   :is(
     .hub-scope-voice-panel.hub-part-state,
-    .hub-scope-channel-list.hub-part-category-label,
     .hub-scope-voice-stage.hub-part-now-name
   ),
-:is(.hub-exp-sky, .hub-exp-horizon) .hub-scope-channel-list.hub-part-category-label,
 .hub-exp-lens .hub-scope-status-pill.hub-part-label > span,
 .hub-scope-space-channel.hub-part-start-title {
   padding-block: var(--hub-ink-room);

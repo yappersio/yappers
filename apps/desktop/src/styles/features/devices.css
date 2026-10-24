@@ -45,7 +45,8 @@
 }
 
 .device-section-heading h2 {
-  margin: 0;
+  margin: calc(-1 * var(--hub-ink-room)) 0;
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   color: var(--hub-text-tertiary);
   text-overflow: ellipsis;
