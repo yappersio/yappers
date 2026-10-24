@@ -6,6 +6,7 @@ import {
 import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { withCallLines } from "../calls/callImpact";
+import { accountIdentityDetails } from "../../shared/ui/identity/AccountIdentity";
 
 export interface ConversationProfileProjection {
   accountId: string;
@@ -48,6 +49,7 @@ export function conversationBlockRequest(input: {
   return {
     title: text.blockTitle(input.name),
     description: withCallLines(text.blockDetail, input.callLines),
+    details: accountIdentityDetails(input.peerAccountId),
     confirmLabel: text.blockPerson,
     tone: "danger",
     target: { key: `block:${input.peerAccountId}`, isCurrent: input.isCurrent },

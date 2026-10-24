@@ -370,7 +370,6 @@ export const messagesMessages = {
   profileUnavailableDetail:
     "You're no longer friends, so their profile is hidden.",
   profileAbout: "About",
-  profileAccountId: "Account ID",
   profileRelationship: "Relationship",
   localControls: "On this device",
   localControlsDetail:

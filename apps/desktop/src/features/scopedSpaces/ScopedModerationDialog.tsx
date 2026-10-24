@@ -6,6 +6,7 @@ import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { heldSpaceCall, spaceCallLine, withCallLines } from "../calls/callImpact";
+import { accountIdentityDetails } from "../../shared/ui/identity/AccountIdentity";
 
 import { ScopedPurgeChoice } from "./ScopedPurgeChoice";
 import {
@@ -30,7 +31,10 @@ export interface ScopedModerationExtras {
    * question about one that is not closes itself with a word for why. Absent: it always holds.
    */
   isCurrent?(): boolean;
-  /** What a ban or a purge asks besides its words: which of the member's messages go with it. */
+  /**
+   * What a question about a member shows besides its words: who the account is (`AccountIdentity`)
+   * and, for a ban or a purge, which of the member's messages go with it.
+   */
   details?: ReactNode;
 }
 
@@ -55,6 +59,7 @@ export function scopedModerationRequest(
   extras: ScopedModerationExtras = {},
 ): ConfirmRequest {
   const action = () => run();
+  const details = extras.details === undefined ? {} : { details: extras.details };
   const stale = (invalidatedMessage: string): ConfirmRequest["target"] =>
     extras.isCurrent === undefined
       ? undefined
@@ -68,6 +73,7 @@ export function scopedModerationRequest(
       return {
         title: text.removeMemberTitle(name),
         description: text.removeMemberDetail,
+        ...details,
         confirmLabel: text.removeMember,
         tone: "danger",
         target: stale(text.memberGone(name)),
@@ -77,7 +83,7 @@ export function scopedModerationRequest(
       return {
         title: text.banMemberTitle(name),
         description: text.banMemberDetail,
-        ...(extras.details === undefined ? {} : { details: extras.details }),
+        ...details,
         confirmLabel: text.banMember,
         tone: "danger",
         typeToConfirm: { expected: name, prompt: admin.banTypePrompt(name) },
@@ -87,7 +93,7 @@ export function scopedModerationRequest(
       return {
         title: text.deleteRecentMessagesTitle(name),
         description: text.deleteRecentMessagesDetail,
-        ...(extras.details === undefined ? {} : { details: extras.details }),
+        ...details,
         confirmLabel: text.deleteMessagesConfirm,
         tone: "danger",
         action,
@@ -105,6 +111,7 @@ export function scopedModerationRequest(
       return {
         title: text.makeAdminTitle(name),
         description: text.makeAdminDetail,
+        ...details,
         confirmLabel: text.makeAdmin,
         tone: "neutral",
         target: stale(text.memberGone(name)),
@@ -114,6 +121,7 @@ export function scopedModerationRequest(
       return {
         title: text.removeAdminTitle(name),
         description: text.removeAdminDetail,
+        ...details,
         confirmLabel: text.removeAdmin,
         tone: "danger",
         target: stale(text.memberGone(name)),
@@ -123,6 +131,7 @@ export function scopedModerationRequest(
       return {
         title: text.cutUseTitle(name),
         description: text.cutUseDetail,
+        ...details,
         confirmLabel: text.cutUseConfirm,
         tone: "danger",
         target: stale(text.memberGone(name)),
@@ -167,8 +176,9 @@ export function useScopedModeration(spaceId: string): (target: ScopedModerationT
       const chosen: { current: ScopedBanPurgeChoice } = {
         current: target.kind === "purge" ? "hour" : "none",
       };
-      const details = purgeDetails(spaceId, target, text, chosen);
-      const purge = (): ScopedPurgeWindow | null => (chosen.current === "none" ? null : chosen.current);
+      const purge = purgeDetails(spaceId, target, text, chosen);
+      const details = "accountId" in target ? accountIdentityDetails(target.accountId, { spaceId }, purge) : purge;
+      const purgeWindow = (): ScopedPurgeWindow | null => (chosen.current === "none" ? null : chosen.current);
       void confirm(
         scopedModerationRequest(
           target,
@@ -176,7 +186,7 @@ export function useScopedModeration(spaceId: string): (target: ScopedModerationT
           text,
           admin,
           async () => {
-            const result = await runScopedModerationAction(scopedSpaceQueryStore, spaceId, target, purge());
+            const result = await runScopedModerationAction(scopedSpaceQueryStore, spaceId, target, purgeWindow());
             if (result.ok) return { ok: true };
             return { ok: false, message: scopedModerationErrorMessage(target, result.errorCode, name, text) };
           },

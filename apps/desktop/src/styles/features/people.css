@@ -484,16 +484,230 @@
   color: var(--hub-text-tertiary);
 }
 
-.hub-scope-people-code-preview.hub-part-account {
-  margin: 0;
-  color: var(--hub-text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
 .hub-scope-people-code-preview.hub-part-question {
   grid-column: 1 / -1;
   margin: 0;
   color: var(--hub-text-secondary);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Account identity (owner, 2026-10-24): what the reader's own records vouch for, then the      */
+/* account code that copies the full id. Every decision about someone else's account shows it.  */
+
+.hub-scope-account-identity.hub-part-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1) var(--hub-space-1-5);
+  min-width: 0;
+  max-inline-size: 100%;
+}
+
+.hub-scope-account-identity.hub-part-details {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-scope-account-identity.hub-part-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1) var(--hub-space-1-5);
+  min-width: 0;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-account-identity.hub-part-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-width: 0;
+  max-inline-size: 100%;
+  min-block-size: 22px;
+  padding: 1px var(--hub-space-2);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-raised);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+}
+
+.hub-scope-account-identity.hub-part-hint > svg {
+  flex: none;
+}
+
+/* A friendship is the strongest thing the reader knows: it stands out in every look. */
+.hub-scope-account-identity.hub-part-hint[data-tone="trusted"] {
+  border-color: transparent;
+  background: var(--hub-positive-soft);
+  color: var(--hub-positive-ink);
+  font-weight: 600;
+}
+
+.hub-scope-account-identity.hub-part-hint[data-tone="warning"] {
+  border-color: transparent;
+  background: var(--hub-warning-soft);
+  color: var(--hub-warning-ink);
+}
+
+.hub-scope-account-identity.hub-part-hint-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-account-identity.hub-part-hint-name {
+  font-weight: inherit;
+}
+
+/* The code reads as one more chip beside the hints, drawn by its own chip so it lines up with them;
+   the button around it is the press target (44 px tall on a phone) and draws nothing itself. */
+.hub-account-code[data-account-code] {
+  min-width: 0;
+  min-height: 22px;
+  padding: 0;
+  color: var(--hub-text-tertiary);
+  white-space: normal;
+}
+
+.hub-account-code[data-account-code]::before {
+  background: none;
+  box-shadow: none;
+}
+
+.hub-scope-account-identity.hub-part-code-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-width: 0;
+  min-block-size: 22px;
+  padding: 1px var(--hub-space-2);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  transition: background-color var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-scope-account-identity.hub-part-code-chip > svg {
+  flex: none;
+}
+
+.hub-account-code[data-account-code]:hover .hub-part-code-chip {
+  background: var(--hub-action-secondary-bg-hover);
+}
+
+.hub-scope-account-identity.hub-part-not-friend-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-inline-start: var(--hub-space-1);
+  color: var(--hub-warning-ink);
+}
+
+/* The code may take two lines in a narrow column: it breaks between its halves only. */
+.hub-account-code[data-account-code] .hub-scope-button.hub-part-label {
+  overflow: visible;
+  white-space: normal;
+}
+
+.hub-scope-account-identity.hub-part-code {
+  display: inline-flex;
+  flex-wrap: wrap;
+  column-gap: 1ch;
+  font: var(--hub-type-caption);
+  font-family: var(--hub-font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.hub-scope-account-identity.hub-part-code-half {
+  white-space: nowrap;
+}
+
+/* A phone's row has room for a second line: the code moves under the hint rather than off the end. */
+:root[data-mobile-runtime] .hub-scope-account-identity.hub-part-line {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+:root[data-mobile-runtime] .hub-scope-account-identity.hub-part-line-hint {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+:root[data-mobile-runtime] .hub-scope-account-identity.hub-part-line-dot {
+  display: none;
+}
+
+:root[data-mobile-runtime] .hub-scope-account-identity.hub-part-line-code {
+  display: inline-flex;
+  flex-wrap: wrap;
+  column-gap: 1ch;
+}
+
+/* A phone's row says the strongest hint alone when there is one; the card it opens has the code. */
+:root[data-mobile-runtime] .hub-scope-account-identity.hub-part-line-hint ~ .hub-part-line-code {
+  display: none;
+}
+
+.hub-scope-account-identity.hub-part-line-hint[data-tone="trusted"] {
+  color: var(--hub-positive-ink);
+}
+
+.hub-scope-account-identity.hub-part-line-hint[data-tone="warning"] {
+  color: var(--hub-warning-ink);
+}
+
+.hub-scope-account-identity.hub-part-line-code {
+  font-family: var(--hub-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hub-scope-account-identity.hub-part-full {
+  display: grid;
+  gap: var(--hub-space-0-5);
+}
+
+.hub-scope-account-identity.hub-part-full-label {
+  color: var(--hub-text-tertiary);
+}
+
+/* The full id in four rows of four groups, the code's own groups first. */
+.hub-scope-account-identity.hub-part-full-id {
+  max-inline-size: 19.5ch;
+  font-family: var(--hub-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A banned row gives the identity its own line under the name and Unban, in the members panel and
+   on a phone alike: the row's own columns stay as they are. */
+.hub-scope-space-members.hub-part-banned-row:has(> .hub-scope-account-identity) {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: var(--hub-space-1);
+}
+
+.hub-scope-space-members.hub-part-banned-row > .hub-scope-account-identity.hub-part-root {
+  flex-basis: 100%;
+  padding-inline-start: 42px;
+}
+
+.hub-scope-space-members.hub-part-banned-row:has(> [data-part="avatar"][data-size="24"])
+  > .hub-scope-account-identity.hub-part-root {
+  padding-inline-start: 34px;
+}
+
+.mobile-banned-row > .hub-scope-account-identity.hub-part-root {
+  grid-column: 2 / -1;
+}
+
+/* A phone's finger needs the whole 44 px. */
+:root[data-mobile-runtime] .hub-account-code[data-account-code] {
+  min-block-size: 44px;
 }
 
 /* Forced colours drop the highlight's and the selection's backgrounds: system outlines carry both. */

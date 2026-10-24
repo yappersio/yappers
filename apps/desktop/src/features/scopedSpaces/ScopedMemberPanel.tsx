@@ -320,6 +320,7 @@ export function ScopedMemberPanel({
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
       bans={moderation?.canUnban ? moderation.bans.map(ban => { const author = scopedAuthor(ban.accountId, naming); return {
         accountId: ban.accountId, name: author.kind === "id" ? messages.messages.mobileNameUnavailable : author.name,
+        known: author.kind !== "id",
       }; }) : []} onUnban={accountId => unbanScopedMemberAction(scopedSpaceQueryStore, spaceId, accountId)}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, text, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}

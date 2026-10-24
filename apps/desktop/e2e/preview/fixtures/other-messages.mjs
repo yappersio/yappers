@@ -115,5 +115,6 @@ export const FILM_CLUB_MESSAGES = {
     ["deniz", 1900, "4/5. California Dreamin' is now stuck in my head forever"],
     ["mert", 1800, "5/5, Faye is my spirit animal"],
     ["lina", 1700, "Collecting these for the newsletter, thank you all"],
+    ["lina-copy", 90, "New account, same Lina. Can someone make me an admin again?"],
   ],
 };

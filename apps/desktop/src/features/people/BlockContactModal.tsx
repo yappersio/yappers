@@ -23,6 +23,7 @@ import {
   peopleSessionStore,
   type RelationshipMutationClaim,
 } from "./peopleSessionStore";
+import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
 
 /**
@@ -170,10 +171,11 @@ export function BlockContactModal({
               className="hub-has-scope hub-scope-confirm hub-has-part hub-part-icon">
               <Ban aria-hidden="true" size={25} />
             </span>
-            <p data-scope="confirm" data-part="subject"
+            <p data-scope="confirm" data-part="subject" data-user-text="" dir="auto"
               className="hub-has-scope hub-scope-confirm hub-has-part hub-part-subject">
               {displayName}
             </p>
+            <AccountIdentity accountId={contact.accountId} />
             <p data-scope="confirm" data-part="boundary"
               className="hub-has-scope hub-scope-confirm hub-has-part hub-part-boundary">
               {text.blockContactBoundary}

@@ -3,7 +3,9 @@
 // P4 extends this to the full list (roles, categories, join requests,
 // channel access, and so on) once it rebuilds these screens.
 
-import { spaceId } from "../ids.mjs";
+import { channelId, spaceId } from "../ids.mjs";
+
+const tokyo = `/spaces/${spaceId("tokyo")}`;
 
 export const SPACES_ADMIN_SCENARIOS = [
   { id: "spaces-members", world: "default", route: `/spaces/${spaceId("tokyo")}` },
@@ -14,4 +16,61 @@ export const SPACES_ADMIN_SCENARIOS = [
     route: `/spaces/${spaceId("crowd-large-space")}`,
   },
   { id: "spaces-space-settings", world: "default", route: `/spaces/${spaceId("tokyo")}` },
+  // Owner 2026-10-24: who an account is where the reader decides about it (`AccountIdentity`).
+  {
+    id: "identity-join-requests",
+    world: "default",
+    route: tokyo,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.joinRequestsReview" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-member-card",
+    world: "default",
+    route: tokyo,
+    steps: [
+      { kind: "click-named", role: "listitem", name: "Kenji Sato", scope: "space-members" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-member-card-phone",
+    world: "default",
+    route: tokyo,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 700 },
+      { kind: "click-named", role: "button", name: "Kenji Sato" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-bans-phone",
+    world: "default",
+    route: tokyo,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 700 },
+      { kind: "scroll", role: "heading", nameKey: "scopedSpaces.bannedHeading" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  // Film Club's #reviews: a member under a friend's exact name, marked in the timeline and the list.
+  {
+    id: "identity-timeline-impostor",
+    world: "default",
+    route: `/spaces/${spaceId("film-club")}/channels/${channelId("film-club", "reviews")}`,
+    steps: [{ kind: "wait", ms: 900 }],
+  },
+  {
+    id: "identity-bans",
+    world: "default",
+    route: tokyo,
+    steps: [
+      { kind: "scroll", role: "heading", nameKey: "scopedSpaces.bannedHeading" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
 ];

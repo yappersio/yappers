@@ -9,4 +9,57 @@ export const PEOPLE_HOME_SCENARIOS = [
   { id: "home-no-profile", world: "empty", route: "/home" },
   { id: "people-friends", world: "default", route: "/people" },
   { id: "people-empty", world: "empty", route: "/people" },
+  // Owner 2026-10-24: Sam's incoming request, with what the reader's records say of the account.
+  {
+    id: "identity-friend-request",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "people.pending" },
+      { kind: "click-named", role: "listitem", name: "Sam Carter", scope: "person-row" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  // A request from a newer account under a friend's exact name.
+  {
+    id: "identity-friend-impostor",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "people.pending" },
+      { kind: "click-named", role: "listitem", name: "Aiko Tanaka", scope: "person-row" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-friend-impostor-phone",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "people.pending" },
+      { kind: "wait", ms: 500 },
+      { kind: "click-named", role: "button", name: "Aiko Tanaka" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-friend-list-phone",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "people.pending" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "identity-friend-request-phone",
+    world: "default",
+    route: "/people",
+    steps: [
+      { kind: "click", role: "button", nameKey: "people.pending" },
+      { kind: "wait", ms: 500 },
+      { kind: "click-named", role: "button", name: "Sam Carter" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
 ];

@@ -14,6 +14,7 @@ import type { MessageCatalog } from "../../i18n/types";
 import type { ConfirmActionResult, ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { endPersonCallsAfter, withCallLines } from "../calls/callImpact";
+import { accountIdentityDetails } from "../../shared/ui/identity/AccountIdentity";
 
 type PeopleText = MessageCatalog["people"];
 
@@ -68,6 +69,7 @@ export function removeFriendRequest(
   return {
     title: text.removeFriendTitle(name),
     description: withCallLines(text.removeFriendDetail, callLines),
+    details: accountIdentityDetails(peerAccountId),
     confirmLabel: text.removeFriend,
     tone: "danger",
     action: () => run(),

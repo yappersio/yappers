@@ -8,6 +8,7 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { accountFingerprint } from "../../shared/format/accountFingerprint";
 import type { ExperienceId } from "../../shared/theme/experiences";
 
 import { MeshFoot, ScopedMemberPanel } from "./ScopedMemberPanel";
@@ -349,8 +350,9 @@ describe("ScopedMemberPanel moderation", () => {
   it("shows who is banned, with Unban, only to an account that may unban", () => {
     const owner = render(true, ownerViewEntry, moderationEntry(ownerStanding));
     expect(owner).toContain(">Banned<");
-    expect(owner).toContain(BANNED_ACCOUNT_ID.slice(0, 12));
-    expect(owner).toContain(`aria-label="Unban ${BANNED_ACCOUNT_ID.slice(0, 12)}"`);
+    // An account this device holds no name of is told apart by its account code.
+    expect(owner).toContain(`aria-label="Account code ${accountFingerprint(BANNED_ACCOUNT_ID)}, copy the full code"`);
+    expect(owner).toContain(`aria-label="Unban ${accountFingerprint(BANNED_ACCOUNT_ID)}"`);
 
     const member = render(false, readyEntry, moderationEntry(memberStanding));
     expect(member).not.toContain(">Banned<");

@@ -55,8 +55,17 @@ const TOKYO_CREW = {
     },
   ],
   bans: ["troll"],
+  // The members' signed join links, by maker: Kenji's and Deniz's own, both asking for approval.
+  joinLinks: [
+    { creator: "kenji", minutes: 2_880, uses: 3 },
+    { creator: "deniz", minutes: 600, uses: 1 },
+  ],
+  // `[person, displayName, minutesAgo, note, link maker]`: a name and a note are the requester's own
+  // words; the link, a friendship and shared Spaces are what the approver's records say.
   joinRequests: [
-    ["hana", "Hana", 40, "Hi! Kenji from the design meetup told me about this Space."],
+    ["hana", "Hana", 40, "Hi! Kenji from the design meetup told me about this Space.", "kenji"],
+    ["ada", "Ada", 75, null, "deniz"],
+    ["aiko-new", "Aiko Tanaka", 120, "New phone, same Aiko! Please let me back in."],
     ["riku", null, 190],
   ],
   categories: [
@@ -221,7 +230,9 @@ const FILM_CLUB = {
   avatar: null,
   joinPolicy: "approval",
   historyPolicy: "all_retained",
-  members: ["lina", "deniz", "sofia", "mert"],
+  // "lina-copy" is not Lina: a newer account that signed her exact name for this Space.
+  members: ["lina", "deniz", "sofia", "mert", "lina-copy"],
+  memberNames: { "lina-copy": "Lina Haddad" },
   roles: [],
   bans: [],
   joinRequests: [],

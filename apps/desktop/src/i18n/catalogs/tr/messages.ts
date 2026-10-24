@@ -381,7 +381,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   profileUnavailableDetail:
     "Bu kişiyle artık arkadaş değilsin; profili gösterilmiyor.",
   profileAbout: "Hakkında",
-  profileAccountId: "Hesap kimliği",
   profileRelationship: "İlişki",
   localControls: "Bu cihazda",
   localControlsDetail:

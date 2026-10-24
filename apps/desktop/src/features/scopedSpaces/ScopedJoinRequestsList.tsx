@@ -7,6 +7,8 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 
 import { approveScopedJoinRequestAction, denyScopedJoinRequestAction } from "./scopedSpaceSettingsActions";
 import { fetchScopedJoinRequests } from "./scopedSpaceQueries";
@@ -16,10 +18,13 @@ import { scopedListPhase } from "./scopedSpaceViewModel";
 /**
  * Pending join requests under Ask to join (design-system 10.5, ADR 0055 plan
  * slice S7b2c): each by the name the requester gave ("unnamed" without one)
- * and when they asked, their note when they wrote one, with Approve and Deny
- * and the row's reserved error line; loading, error with Retry, and empty. `entry` is the route's
- * `scopedJoinRequestsKey` entry, refetched on the Space's `space`
- * invalidation.
+ * and when they asked, what the reader's own records vouch for and the
+ * account code (`AccountIdentity`: a friendship, the invite link the request
+ * came through and who made it, shared Spaces, a ban or removal here), their
+ * note as a quote when they wrote one -- the name and the note are their own
+ * words -- with Approve and Deny and the row's reserved error line; loading,
+ * error with Retry, and empty. `entry` is the route's `scopedJoinRequestsKey`
+ * entry, refetched on the Space's `space` invalidation.
  */
 export function ScopedJoinRequestsList({ spaceId, entry }: { spaceId: string; entry: ScopedQueryEntry | null }) {
   const { localeTag, messages } = useI18n();
@@ -104,7 +109,13 @@ function ScopedJoinRequestRow({
       <span data-scope="space-join-requests" data-part="text"
         className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-text"
       >
-        <b data-user-text="">{name}</b>
+        <HubTooltip kind="truncation" content={name}>
+          <span data-scope="space-join-requests" data-part="name" data-user-text="" data-truncate="" dir="auto"
+            className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-name"
+          >
+            {name}
+          </span>
+        </HubTooltip>
         <span data-numeric="">{formatDateTime(request.requestedAtMs, localeTag)}</span>
       </span>
       <span data-scope="space-join-requests" data-part="actions"
@@ -131,12 +142,19 @@ function ScopedJoinRequestRow({
           {text.denyRequest}
         </HubButton>
       </span>
+      <div data-scope="space-join-requests" data-part="identity"
+        className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-identity"
+      >
+        <AccountIdentity accountId={request.requesterAccountId} spaceId={spaceId}
+          linkOperationId={request.linkOperationId} claimedName={request.displayName} />
+      </div>
       {request.note !== null && (
-        <p data-scope="space-join-requests" data-part="note" data-user-text=""
+        <blockquote data-scope="space-join-requests" data-part="note" data-user-text="" dir="auto"
+          aria-label={messages.people.identity.noteLabel}
           className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-note"
         >
           {request.note}
-        </p>
+        </blockquote>
       )}
       <p
         data-scope="space-join-requests"

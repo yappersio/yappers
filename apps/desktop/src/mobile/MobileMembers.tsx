@@ -9,6 +9,7 @@ import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
+import { AccountIdentity, useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
 import type { MemberListItem, MemberView } from "../features/scopedSpaces/memberSections";
 import { readableRoleColor } from "../features/scopedSpaces/roleColor";
 import { MobileMenuSheet } from "./MobileMenu";
@@ -16,7 +17,7 @@ import { MobileSelectionSheet } from "./MobileSelectionSheet";
 import { useMobileMessagePress } from "./useMobileMessagePress";
 import "./MobileMembers.css";
 
-type BanView = { accountId: string; name: string };
+type BanView = { accountId: string; name: string; known: boolean };
 type MobileMemberItem = MemberListItem | { kind: "ban-head"; key: string } | { kind: "ban-row"; key: string; ban: BanView };
 export function MobileMembers({ items, bans = [], onUnban, phase, error, query, onQuery, onRetry, onShown, onOpen, actionsOf, onInvite, notice, after, searchComplete = true }: {
   items: readonly MemberListItem[]; phase: string; error: string | null; query: string; onQuery(value: string): void;
@@ -76,9 +77,10 @@ function MobileBannedRow({ ban, onUnban }: { ban: BanView; onUnban?: (accountId:
     if (generation.current !== ticket) return;
     setBusy(false); if (!result.ok) setError(messages.scopedSpaces.errorMessage(result.errorCode));
   }
-  return <div className="mobile-banned-row"><HubAvatar seed={ban.accountId} name={ban.name} size="lg" standalone={false} />
+  return <div className="mobile-banned-row"><HubAvatar seed={ban.accountId} name={ban.known ? ban.name : ""} size="lg" standalone={false} />
     <span><span className="mobile-member-name">{ban.name}</span>{error && <span role="alert">{error}</span>}</span>
     <HubButton variant="secondary" busy={busy} disabled={!onUnban} onClick={() => void run()}>{messages.scopedSpaces.unbanMember}</HubButton>
+    <AccountIdentity accountId={ban.accountId} />
   </div>;
 }
 
@@ -98,6 +100,7 @@ function MobileMemberRow({ view, onOpen, actionsOf, onHeld }: { view: MemberView
   const press = useMobileMessagePress(true, true);
   const name = view.nameKind === "id" ? messages.messages.mobileNameUnavailable : view.name;
   const named = { ...view, name };
+  const notFriend = useNotFriendMark(view.accountId, view.nameKind === "member" ? view.name : null);
   const role = view.isOwner ? messages.scopedSpaces.ownerBadge : view.isAdmin ? messages.scopedSpaces.adminBadge : view.roles[0]?.name;
   const additional = view.isOwner || view.isAdmin ? view.roles.length : Math.max(0, view.roles.length - 1);
   const color = view.look.color == null ? undefined : readableRoleColor(view.look.color, look);
@@ -110,7 +113,7 @@ function MobileMemberRow({ view, onOpen, actionsOf, onHeld }: { view: MemberView
       onContextMenu={event => { event.preventDefault(); setMenu(true); }} onKeyDown={event => {
         if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); setMenu(true); }
       }}>
-      <span className="mobile-member-name" style={{ color }}>{name}</span>
+      <span className="mobile-member-name" style={{ color }}>{name}</span>{notFriend}
     </button>
     {role && <span className="mobile-member-role-line"><span className="mobile-member-role">{role}</span>
       {additional > 0 && <span className="mobile-member-more-slot"><button type="button" className="mobile-member-role-more"

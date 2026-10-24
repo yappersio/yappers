@@ -16,10 +16,10 @@ import {
 import { shortId } from "../../shared/format/shortId";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { ProfileSummary } from "../profile/ProfileSummary";
+import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
@@ -194,25 +194,18 @@ export function ConversationProfileDrawer({
               <dt data-type="section-label">{text.profileRelationship}</dt>
               <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
             </div>
-            {!isMobileRuntime() && <div data-scope="messages-profile" data-part="field" data-field="account"
+            <div data-scope="messages-profile" data-part="field" data-field="account"
               className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
             >
-              <dt data-type="section-label">{text.profileAccountId}</dt>
+              <dt data-type="section-label">{messages.people.identity.fieldLabel}</dt>
               <dd>
-                <HubCopyField
-                  value={profile.accountId}
-                  label={text.profileAccountId}
-                  copyLabel={messages.ui.copyField.copy}
-                  copiedLabel={messages.ui.copyField.copied}
-                  failedLabel={messages.ui.copyField.failed}
-                  format="middle"
-                />
+                <AccountIdentity accountId={profile.accountId} />
               </dd>
-            </div>}
+            </div>
           </>
         }
       />
-      <ProfileAdvanced key={profile.accountId} accountId={profile.accountId}>
+      <ProfileAdvanced key={profile.accountId}>
       <section
         data-scope="messages-profile"
         data-part="local"
@@ -278,14 +271,11 @@ export function ConversationProfileDrawer({
   );
 }
 
-function ProfileAdvanced({ accountId, children }: { accountId: string; children: ReactNode }) {
+function ProfileAdvanced({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const { messages } = useI18n();
   if (!isMobileRuntime()) return <>{children}</>;
   return <HubDisclosure open={open} onOpenChange={setOpen} trigger={messages.messages.profileAdvanced}>
-    <HubCopyField value={accountId} label={messages.messages.profileAccountId}
-      copyLabel={messages.ui.copyField.copy} copiedLabel={messages.ui.copyField.copied}
-      failedLabel={messages.ui.copyField.failed} format="middle" />
     {children}
   </HubDisclosure>;
 }

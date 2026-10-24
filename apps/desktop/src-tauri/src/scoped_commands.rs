@@ -14,8 +14,8 @@ use crate::state::{
     ScopedInviteLinkResponse, ScopedMarkChannelReadResponse, ScopedMessagePageResponse,
     ScopedMessageReactorsResponse, ScopedMessageSentResponse, ScopedMessagesAroundResponse,
     ScopedOperationResponse, ScopedOperationsResponse, ScopedPinnedMessagesResponse,
-    ScopedRedeemInviteLinkResponse, ScopedSpaceChannelsResponse, ScopedSpaceListResponse,
-    ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
+    ScopedRedeemInviteLinkResponse, ScopedSharedSpacesResponse, ScopedSpaceChannelsResponse,
+    ScopedSpaceListResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
     ScopedSpaceMembersPageResponse, ScopedTargetedInvitesResponse,
 };
 use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse};
@@ -209,6 +209,15 @@ pub async fn scoped_space_members_by_id(
         .scoped_space_members_by_id(space_id, account_ids)
         .await
         .map_err(Into::into)
+}
+
+/// Which of the reader's Spaces list each of a batch of accounts (owner, 2026-10-24).
+#[tauri::command]
+pub async fn scoped_shared_spaces(
+    account_ids: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedSharedSpacesResponse, CommandError> {
+    state.scoped_shared_spaces(account_ids).map_err(Into::into)
 }
 
 /// #52: a picker's member search, a bounded page at a time.

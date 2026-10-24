@@ -278,6 +278,12 @@ impl RoomGovernances {
         Arc::clone(rooms.entry(room_id).or_default())
     }
 
+    /// `room_id`'s slot when one was ever made, without making it.
+    fn existing_slot(&self, room_id: RoomId) -> Option<Arc<Mutex<Option<RoomGovernance>>>> {
+        let rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
+        rooms.get(&room_id).map(Arc::clone)
+    }
+
     /// How many more of `origin`'s governance records `room_id`'s evaluator
     /// may reject in the window running at `now`.
     fn remaining(&self, room_id: RoomId, origin: AccountId, now: Instant) -> u32 {
@@ -1018,6 +1024,26 @@ pub(super) fn member_count_metrics(
             governance.evaluator.member_count_cache_hits(),
         ))
     })
+}
+
+/// `room_id`'s governance as [`state`] reads it, only when it is in memory and current: never a
+/// load from the store and never a wait on a writer holding the room's evaluator, so a reader
+/// that may do without a room (an account's shared Spaces) never folds one or holds a send up.
+pub(super) fn loaded_state(app: &HubApp, room_id: RoomId) -> Option<Arc<GovernanceState>> {
+    let slot = app
+        .scoped_room_runtime
+        .governances()
+        .existing_slot(room_id)?;
+    let mut guard = match slot.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    let governance = guard.as_mut()?;
+    if governance.generation != app.store().database_generation() && !governance.foreign() {
+        return None;
+    }
+    Some(governance.read())
 }
 
 /// A capacity reader never observes this thread's own uncommitted signing.

@@ -27,8 +27,8 @@ import {
   isInlineCodeError,
   parseInviteInput,
 } from "../shortCodes/shortCode";
+import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import {
-  accountFingerprint,
   friendCodeLookup,
   friendCodeToLookUp,
   friendRequestInviteText,
@@ -342,17 +342,14 @@ export function AddFriendDialog({
           <div data-scope="people-code-preview" data-part="who"
             className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-who"
           >
-            <p data-scope="people-code-preview" data-part="name"
+            <p data-scope="people-code-preview" data-part="name" dir="auto"
+              data-user-text={shown.displayName === null ? undefined : ""}
               data-empty={shown.displayName === null ? "" : undefined}
               className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-name"
             >
               {shown.displayName ?? codes.previewUnnamed}
             </p>
-            <p data-scope="people-code-preview" data-part="account" translate="no" data-type="caption"
-              className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-account"
-            >
-              {accountFingerprint(shown.accountId)}
-            </p>
+            <AccountIdentity accountId={shown.accountId} claimedName={shown.displayName} />
           </div>
           <p data-scope="people-code-preview" data-part="question" data-type="caption"
             className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-question"

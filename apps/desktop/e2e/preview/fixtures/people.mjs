@@ -74,6 +74,13 @@ const PEOPLE = {
     status: "Online",
     friend: "pending",
   },
+  // Not Aiko: a request from a newer account under her exact name.
+  "aiko-copy": {
+    displayName: "Aiko Tanaka",
+    about: "New phone, new account. Add me back!",
+    status: null,
+    friend: "pending",
+  },
   noah: { displayName: "Noah", about: null, status: null, friend: null },
   riku: { displayName: "Riku", about: null, status: null, friend: null },
   hana: { displayName: "Hana", about: null, status: null, friend: null },

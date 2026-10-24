@@ -501,6 +501,42 @@ export async function scopedSpaceMembersById(
   return array(response.members, "Scoped space members by id members").map(parseScopedSpaceMember);
 }
 
+/**
+ * Which of the reader's Spaces list each of `accountIds` (at most `SCOPED_MEMBER_PAGE_MAX`), as
+ * Space ids in the order asked: one read that never waits for the backend's operations lock.
+ */
+export async function scopedSharedSpaces(
+  accountIds: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  if (accountIds.length > SCOPED_MEMBER_PAGE_MAX) throw new BridgeValidationError("accountIds is invalid");
+  for (const accountId of accountIds) assertScopedId(accountId, "accountId");
+  return parseScopedSharedSpaces(
+    await invoke<unknown>("scoped_shared_spaces", { accountIds: [...accountIds] }),
+    accountIds,
+  );
+}
+
+/** `scoped_shared_spaces`' answer, one entry per asked account in the order asked. */
+export function parseScopedSharedSpaces(
+  value: unknown,
+  asked: readonly string[],
+): ReadonlyMap<string, readonly string[]> {
+  const response = record(value, "Scoped shared spaces");
+  exactKeys(response, ["accounts"], "Scoped shared spaces");
+  const entries = array(response.accounts, "Scoped shared spaces accounts");
+  if (entries.length !== asked.length) throw new BridgeValidationError("Scoped shared spaces accounts is invalid");
+  const shared = new Map<string, readonly string[]>();
+  entries.forEach((value, index) => {
+    const entry = record(value, "Scoped shared spaces account");
+    exactKeys(entry, ["accountId", "spaceIds"], "Scoped shared spaces account");
+    if (entry.accountId !== asked[index]) throw new BridgeValidationError("accountId is invalid");
+    const spaceIds = array(entry.spaceIds, "Scoped shared spaces spaceIds");
+    for (const spaceId of spaceIds) assertScopedId(spaceId, "spaceId");
+    shared.set(entry.accountId, spaceIds as string[]);
+  });
+  return shared;
+}
+
 /** #52: one page of the members whose name matches a search, and the cursor of the next page. */
 export interface ScopedSpaceMemberSearch {
   members: ScopedSpaceMember[];

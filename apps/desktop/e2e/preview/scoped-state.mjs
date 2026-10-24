@@ -206,6 +206,11 @@ export function participantRecord(personKey, sinceMs, flags) {
   };
 }
 
+/** A fixture join link's record id, by its Space and the member who made it. */
+function joinLinkId(spaceKey, creator) {
+  return hexId(`join-link:${spaceKey}:${creator}`);
+}
+
 /** One Space's mutable state, built from its fixture; `localKey` names the local account's person key. */
 export function buildSpaceState(spec, localKey) {
   const key = spec.key;
@@ -266,6 +271,8 @@ export function buildSpaceState(spec, localKey) {
     })),
     members: spec.members.map((person) => ({
       accountId: accountId(person),
+      // The name a member signed for this Space, where a fixture gives one (`memberNames`).
+      ...(spec.memberNames?.[person] === undefined ? {} : { searchName: spec.memberNames[person] }),
       membershipOperationId: membershipId(key, person),
       isAdmin: spec.admins.includes(person),
       roleIds: spec.roles
@@ -291,9 +298,21 @@ export function buildSpaceState(spec, localKey) {
               Object.entries(spec.presence.people).map(([person, entry]) => [accountId(person), entry]),
             ),
           },
-    joinRequests: spec.joinRequests.map(([person, displayName, minutes, note = null]) => ({
+    // Signed join links a member made (6e E1); a request names the one it came through by its maker.
+    joinLinks: (spec.joinLinks ?? []).map((link) => ({
+      linkOperationId: joinLinkId(key, link.creator),
+      creatorAccountId: accountId(link.creator),
+      createdAtMs: minutesAgo(link.minutes),
+      expiresAtMs: null,
+      maxUses: null,
+      uses: link.uses,
+      requiresApproval: true,
+      admits: true,
+      own: link.creator === localKey,
+    })),
+    joinRequests: spec.joinRequests.map(([person, displayName, minutes, note = null, linkCreator = null]) => ({
       requesterAccountId: accountId(person),
-      linkOperationId: null,
+      linkOperationId: linkCreator === null ? null : joinLinkId(key, linkCreator),
       displayName,
       note,
       requestedAtMs: minutesAgo(minutes),

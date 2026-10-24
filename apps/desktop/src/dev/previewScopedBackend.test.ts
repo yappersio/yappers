@@ -693,9 +693,11 @@ describe("preview scoped backend writes", () => {
       spaceId: ISTANBUL,
     });
     await scopedApproveJoinRequest(TOKYO, previewIds.account("hana"));
-    await expect(scopedDenyJoinRequest(TOKYO, previewIds.account("riku"))).resolves.toEqual({
-      removed: true,
-    });
+    for (const person of ["riku", "ada", "aiko-new"]) {
+      await expect(scopedDenyJoinRequest(TOKYO, previewIds.account(person))).resolves.toEqual({
+        removed: true,
+      });
+    }
     expect((await scopedPendingJoinRequests(TOKYO)).requests).toEqual([]);
     await scopedSetHistoryPolicy(TOKYO, "from_grant");
     expect(await scopedHistoryPolicy(TOKYO)).toEqual({ policy: "from_grant" });

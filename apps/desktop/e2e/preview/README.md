@@ -103,18 +103,22 @@ readable label, so the same screen renders the same way on every run.
   Admin; categories, an announcement channel with a topic, a private `#mods`,
   unread counts, a mention, the Lounge voice channel with four participants:
   one who speaks, one muted, one deafened and one reached through a relay;
-  two pending join requests, a ban), Istanbul (Deniz owns it; a little
+  two join links (Kenji's and Deniz's own), four pending join requests (Hana through Kenji's
+  link with a note, Deniz's friend Ada through Deniz's link, a new account named "Aiko Tanaka" with
+  a note, an unnamed one), a ban), Istanbul (Deniz owns it; a little
   Turkish), Hub Dev (Deniz holds the Contributor role: a read-only
   `#releases` with a topic and a pinned message, a two-line `#dev` topic
   exercising the `\n` line break, a hidden private channel, a message whose
   key is still pending), Night Owls (its avatar still has to be fetched),
-  Film Club (no avatar, a read-only announcement channel).
+  Film Club (no avatar, a read-only announcement channel, and a newer account that signed the
+  friend Lina's exact name and posts in `#reviews`).
 - **Messages** (`fixtures/tokyo-messages.mjs`, `fixtures/other-messages.mjs`):
   48 messages from six people in Tokyo Crew's `#general`, in grouped runs,
   with an edit, a deletion, image and file attachments, two pinned messages,
   and Deniz's own messages in `delivered` and `sent` states.
 - **People and direct messages** (`fixtures/people.mjs`, `fixtures/direct.mjs`):
-  eight friends with profiles and statuses, a pending request, a blocked
+  eight friends with profiles and statuses, two pending requests (Sam's, and one from a newer
+  account under the friend Aiko's exact name), a blocked
   account, per-friend histories, network activity and content settings.
 - **Profile photos** (`fixtures/avatars.mjs`, `fixtures/people.mjs`; test round 1, T9): six friends
   (Aiko, Kenji, Sofia, Mert, Ada, Lina) hold a small PNG portrait, made without a canvas, that

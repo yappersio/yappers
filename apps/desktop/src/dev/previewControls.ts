@@ -27,7 +27,8 @@ import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
 /**
  * One scenario step: a click or key press addressed by ARIA role and an
  * i18n catalog key (resolved through `t`, so the same step list runs in
- * either locale), a plain wait, or arming the portal engine's own freeze
+ * either locale), a click on what a fixture names (a person's name reads the
+ * same in every locale), a plain wait, or arming the portal engine's own freeze
  * (`window.__HUB_PORTAL__.freeze`, frameLogger.ts) ahead of a travel step.
  * `scenarios/*.mjs`'s `steps` and `runs` are built from these. A "key" step's
  * modifiers default to off, so `{ kind: "key", key: "2", ctrl: true }` is the
@@ -39,6 +40,8 @@ import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
  */
 export type PreviewStep =
   | { readonly kind: "click" | "scroll"; readonly role: string; readonly nameKey: string }
+  /** A click on what a fixture names (a person, a Space), optionally only a `data-scope`'s: the same in every locale. */
+  | { readonly kind: "click-named"; readonly role: string; readonly name: string; readonly scope?: string }
   | {
       readonly kind: "key";
       readonly key: string;
@@ -123,6 +126,7 @@ const IMPLICIT_ROLE_SELECTORS: Record<string, string> = {
   region: "section[aria-label], section[aria-labelledby]",
   button: "button, [type=button], [type=submit]",
   link: "a[href]",
+  listitem: "li",
   textbox: "input:not([type]), input[type=text], input[type=search], textarea",
   checkbox: "input[type=checkbox]",
   radio: "input[type=radio]",
@@ -146,9 +150,11 @@ function accessibleName(element: Element): string {
   return (element.textContent ?? "").trim();
 }
 
-function findByRole(role: string, name: string): HTMLElement | null {
+function findByRole(role: string, name: string, scope: string | null = null): HTMLElement | null {
   const selector = `[role="${role}"]${IMPLICIT_ROLE_SELECTORS[role] ? `, ${IMPLICIT_ROLE_SELECTORS[role]}` : ""}`;
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector)).filter(
+    (element) => scope === null || element.matches(`[data-scope="${scope}"]`),
+  );
   const visible = candidates.filter((element) => !isHidden(element));
   const exact = visible.find((element) => accessibleName(element).includes(name));
   if (exact !== undefined) return exact;
@@ -184,10 +190,10 @@ const FIND_TIMEOUT_MS = 5_000;
  * yet, so a single lookup right after `ready` is unreliable. Bounded, not a
  * busy loop: it gives up and the step fails loudly instead of hanging.
  */
-async function waitForRole(role: string, name: string): Promise<HTMLElement | null> {
+async function waitForRole(role: string, name: string, scope: string | null = null): Promise<HTMLElement | null> {
   const deadline = performance.now() + FIND_TIMEOUT_MS;
   for (;;) {
-    const found = findByRole(role, name);
+    const found = findByRole(role, name, scope);
     if (found !== null) return found;
     if (performance.now() >= deadline) return null;
     await new Promise((resolve) => window.setTimeout(resolve, FIND_RETRY_MS));
@@ -208,6 +214,14 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         if (step.kind === "scroll") target.scrollIntoView({ block: "start" });
         else target.click();
+        break;
+      }
+      case "click-named": {
+        const target = await waitForRole(step.role, step.name, step.scope ?? null);
+        if (target === null) {
+          throw new Error(`previewControls.run: no ${step.role} named "${step.name}" within ${FIND_TIMEOUT_MS}ms`);
+        }
+        target.click();
         break;
       }
       case "key":

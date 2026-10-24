@@ -515,6 +515,7 @@ pub fn run() {
             scoped_commands::scoped_mark_channel_read,
             scoped_commands::scoped_space_members_page,
             scoped_commands::scoped_space_members_by_id,
+            scoped_commands::scoped_shared_spaces,
             scoped_commands::scoped_search_space_members,
             scoped_commands::scoped_request_member_cards,
             scoped_commands::scoped_member_photo,

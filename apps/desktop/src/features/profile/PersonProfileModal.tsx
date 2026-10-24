@@ -10,9 +10,9 @@ import { shortId } from "../../shared/format/shortId";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { utilityStore } from "../../state/utility/utilityStore";
+import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, useKnownMemberNames } from "../people/personName";
 import { ProfileSummary } from "./ProfileSummary";
 
@@ -37,8 +37,8 @@ export function openPersonProfile(peerAccountId: string): void {
 
 /**
  * A person's profile card (C25) as a dialog: the banner, avatar, name, status and about a friend's
- * signed card gives, the name a Space member list gives anyone else, the account id to copy, and
- * Message for a friend.
+ * signed card gives, the name a Space member list gives anyone else, what the reader knows of the
+ * account with its code (`AccountIdentity`, which copies the full id), and Message for a friend.
  */
 export function PersonProfileModal({
   accountId,
@@ -113,16 +113,9 @@ export function PersonProfileModal({
             <div data-scope="person-card" data-part="field" data-field="account"
               className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
             >
-              <dt data-type="section-label">{text.accountIdLabel}</dt>
+              <dt data-type="section-label">{text.identity.fieldLabel}</dt>
               <dd>
-                <HubCopyField
-                  value={peerAccountId}
-                  label={text.accountIdLabel}
-                  copyLabel={messages.ui.copyField.copy}
-                  copiedLabel={messages.ui.copyField.copied}
-                  failedLabel={messages.ui.copyField.failed}
-                  format="middle"
-                />
+                <AccountIdentity accountId={peerAccountId} claimedName={friend === null ? name : null} />
               </dd>
             </div>
           }

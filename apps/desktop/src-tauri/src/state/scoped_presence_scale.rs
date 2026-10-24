@@ -12,6 +12,9 @@
 //!   the Space's sessions for the newer cards of the rows on screen; the
 //!   `spaceMemberProfiles` invalidation names the members whose card was
 //!   stored, and `scoped_space_members_by_id` reads those rows alone.
+//! - `scoped_shared_spaces` says which of the reader's Spaces list each of a
+//!   batch of accounts from the governance already in memory, without the
+//!   operations lock.
 //! - `scoped_member_photo` reads the photo a member shows in a Space,
 //!   fetching it from the Space's sessions first when this device does not
 //!   hold it.
@@ -52,6 +55,21 @@ pub struct ScopedSpaceMembersPageResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSpaceMembersByIdResponse {
     members: Vec<ScopedSpaceMemberDto>,
+}
+
+/// One account's Spaces of the reader's that list it, from `scoped_shared_spaces`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSharedSpacesDto {
+    account_id: String,
+    space_ids: Vec<String>,
+}
+
+/// `scoped_shared_spaces`' answer: one entry per asked account, in the order asked.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSharedSpacesResponse {
+    accounts: Vec<ScopedSharedSpacesDto>,
 }
 
 /// #52: one page of a picker's member search: `next` is the opaque cursor
@@ -103,6 +121,39 @@ impl DesktopState {
             .scoped_rooms()
             .request_member_cards(room_id, &accounts)
             .map_err(map_scoped_room_error)
+    }
+
+    /// Which of the reader's Spaces list each of `account_ids`, at most [`MAX_MEMBER_PAGE`] of
+    /// them, for what the window shows of an account the reader decides about (owner,
+    /// 2026-10-24). It reads only governance already in memory (`shared_spaces` loads no room
+    /// and waits on no writer), never takes the operations lock, and runs off the async workers
+    /// (`run_store_work`): a send is never held up by it, and it by no send.
+    pub fn scoped_shared_spaces(
+        &self,
+        account_ids: Vec<String>,
+    ) -> Result<ScopedSharedSpacesResponse, DesktopStateError> {
+        if account_ids.len() > MAX_MEMBER_PAGE {
+            return Err(scoped_invalid_input());
+        }
+        let accounts = account_ids
+            .iter()
+            .map(|account_id| parse_scoped_account_id(account_id))
+            .collect::<Result<Vec<AccountId>, _>>()?;
+        self.ready_account()?;
+        let shared = hub_app::run_store_work(|| self.app.scoped_rooms().shared_spaces(&accounts))
+            .map_err(map_scoped_projection_error)?;
+        Ok(ScopedSharedSpacesResponse {
+            accounts: shared
+                .into_iter()
+                .map(|(account_id, room_ids)| ScopedSharedSpacesDto {
+                    account_id: encode_id(account_id.as_bytes()),
+                    space_ids: room_ids
+                        .into_iter()
+                        .map(|room_id| encode_id(room_id.as_bytes()))
+                        .collect(),
+                })
+                .collect(),
+        })
     }
 
     /// At most `limit` members of `space_id` after the cursor `after`, in

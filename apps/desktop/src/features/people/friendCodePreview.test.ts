@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { parseInviteInput } from "../shortCodes/shortCode";
 
 import {
-  accountFingerprint,
   friendCodeLookup,
   friendCodeToLookUp,
   friendRequestInviteText,
@@ -65,9 +64,5 @@ describe("what a looked-up code shows", () => {
     expect(previewStillShown(null, parseInviteInput("4XH2K-9MQ7R"))).toBe(false);
     const permanent = { code: PERMANENT, accountId: AYLA, displayName: null };
     expect(previewStillShown(permanent, parseInviteInput(PERMANENT))).toBe(true);
-  });
-
-  it("shows the account's first eight hex digits beside the name", () => {
-    expect(accountFingerprint(AYLA)).toBe("AB12 CD34");
   });
 });

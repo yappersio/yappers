@@ -54,8 +54,3 @@ export function friendCodeLookup(
 export function previewStillShown(preview: FriendCodePreview | null, input: InviteInput): boolean {
   return preview !== null && friendCodeToLookUp(input) === preview.code;
 }
-
-/** The account's short fingerprint the preview shows beside the name: its first 8 hex digits. */
-export function accountFingerprint(accountId: string): string {
-  return `${accountId.slice(0, 4)} ${accountId.slice(4, 8)}`.toUpperCase();
-}
