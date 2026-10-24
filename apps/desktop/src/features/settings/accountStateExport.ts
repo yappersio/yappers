@@ -108,6 +108,8 @@ export type AccountBackupImportResult =
       left: number;
       /** The file was older than the newest known backup: settings were kept. */
       older: boolean;
+      /** Native settings that did not apply (an unreachable custom relay, for example). */
+      skipped: number;
       /** Settings were written; they apply after a reload. */
       reload: boolean;
     }
@@ -122,6 +124,7 @@ interface ImportResponse {
   recordsLeft: number;
   lanesLeft: number;
   preferences: { language: string; theme: string; documents: { key: string; value: string }[] } | null;
+  settingsSkipped: string[];
 }
 
 const COUNT_LIMIT = 1_048_576;
@@ -132,6 +135,7 @@ function readImportResponse(value: unknown): ImportResponse {
   const counts = [response.contacts, response.blocks, response.spaces, response.recordsLeft, response.lanesLeft];
   if (typeof response.ciphertextHash !== "string" || !/^[0-9a-f]{64}$/.test(response.ciphertextHash)
     || typeof response.versionRelation !== "string"
+    || !Array.isArray(response.settingsSkipped) || !response.settingsSkipped.every(key => typeof key === "string")
     || !counts.every(count => Number.isSafeInteger(count) && (count as number) >= 0 && (count as number) <= COUNT_LIMIT)) {
     throw { code: "account_import_invalid" };
   }
@@ -198,7 +202,8 @@ async function completeImport(accountId: string, value: unknown): Promise<Accoun
   await invoke("finish_account_backup_import", { accountId, ciphertextHash: response.ciphertextHash });
   return {
     kind: "imported", contacts: response.contacts, spaces: response.spaces, blocks: response.blocks,
-    left: response.recordsLeft + response.lanesLeft, older: response.versionRelation === "older", reload,
+    left: response.recordsLeft + response.lanesLeft, older: response.versionRelation === "older",
+    skipped: response.settingsSkipped.length, reload,
   };
 }
 

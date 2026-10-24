@@ -67,6 +67,7 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
         completed.current = true;
         try {
           reload.current = await completeRestoreBackupInstall(accountId, next);
+          announceRestoreOmissions(next);
         } catch {
           // The import resumes at the next start (`resume_account_backup_import`).
         }
@@ -91,6 +92,17 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
     const timer = window.setInterval(() => void readStatus(), pollMs);
     return () => window.clearInterval(timer);
   }, [pollMs, readStatus]);
+
+  // What the installed copy could not bring back yet: settings that did not apply, and signed
+  // records that wait for a friend or device to sync them.
+  function announceRestoreOmissions(installed: Extract<RestoreBackupSearch, { kind: "installed" }>) {
+    if (installed.settingsSkipped.length > 0) {
+      toast.show({ tone: "warning", title: messages.settings.accountBackupSettingsSkipped, dedupeKey: "restore-settings-skipped" });
+    }
+    if (installed.recordsLeft > 0) {
+      toast.show({ tone: "info", title: messages.settings.accountBackupImportLeft, dedupeKey: "restore-records-left" });
+    }
+  }
 
   async function toDevices() {
     setPhase("devices");
@@ -120,7 +132,9 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
         setStatus(next);
         if (next.kind === "installed" && !completed.current) {
           completed.current = true;
-          if (await completeRestoreBackupInstall(accountId, next)) window.location.reload();
+          const reloadNow = await completeRestoreBackupInstall(accountId, next);
+          announceRestoreOmissions(next);
+          if (reloadNow) window.location.reload();
         }
       } catch (error) {
         toast.show({ tone: "danger", title: messages.devices.error(commandErrorCode(error)), dedupeKey: "restore-confirm" });

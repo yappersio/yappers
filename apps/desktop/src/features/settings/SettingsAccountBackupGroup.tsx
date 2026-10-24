@@ -196,10 +196,11 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
         {text.accountBackupPendingImport}
         <HubButton variant="secondary" size="sm" onClick={() => importBackup(true)} disabled={busy !== null}>{text.accountBackupFinishImport}</HubButton>
       </SettingsResult>}
-      {imported?.kind === "imported" && <SettingsResult tone={imported.left > 0 || imported.older ? "warning" : "success"}>
+      {imported?.kind === "imported" && <SettingsResult tone={imported.left > 0 || imported.older || imported.skipped > 0 ? "warning" : "success"}>
         {text.accountBackupImported(imported.contacts, imported.spaces, imported.blocks)}
         {imported.left > 0 && <> {text.accountBackupImportLeft}</>}
         {imported.older && <> {text.accountBackupImportOlder}</>}
+        {imported.skipped > 0 && <> {text.accountBackupSettingsSkipped}</>}
         {imported.reload && <HubButton variant="secondary" size="sm" onClick={() => window.location.reload()}>{text.accountBackupImportRestart}</HubButton>}
       </SettingsResult>}
       {imported?.kind === "failed" && <SettingsResult tone="error">{text.accountBackupImportFailed(imported.code)}</SettingsResult>}
