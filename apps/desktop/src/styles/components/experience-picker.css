@@ -223,6 +223,18 @@
   block-size: 36px;
 }
 
+/* Settings: a settings row (F02), the label left, the control or the note right; on a phone the
+   control is a select whose modes open in a sheet. */
+.hub-scope-experience-picker[data-variant="settings"] .hub-part-scheme-row {
+  justify-content: space-between;
+  block-size: auto;
+  min-block-size: var(--hub-control-md);
+}
+
+.hub-scope-experience-picker[data-variant="settings"] .hub-part-scheme-slot {
+  justify-items: end;
+}
+
 .hub-scope-experience-picker .hub-part-scheme-label {
   flex: none;
   color: var(--hub-text-secondary);
@@ -270,14 +282,22 @@
 
 .hub-scope-experience-picker .hub-part-day-night-lists {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--hub-space-4);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--hub-space-2);
   padding-block: var(--hub-space-3) var(--hub-space-1);
 }
 
-@container hub-picker (max-width: 559.98px) {
-  .hub-scope-experience-picker .hub-part-day-night-lists {
-    grid-template-columns: minmax(0, 1fr);
+/* Each look's select is a settings row (F02): its label left, the select right. */
+@container hub-picker (min-width: 560px) {
+  .hub-scope-experience-picker .hub-part-day-night-lists .hub-scope-select.hub-part-root {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center;
+    column-gap: var(--hub-space-4);
+  }
+
+  .hub-scope-experience-picker .hub-part-day-night-lists .hub-scope-select.hub-part-label {
+    font: var(--hub-type-body);
+    color: var(--hub-text-primary);
   }
 }
 
@@ -318,15 +338,20 @@
   transition: opacity var(--hub-motion-control) linear;
 }
 
-/* A phone-narrow picker (onboarding and Settings) stacks its scheme row: the label over the
-   whole-width control, so Light, Dark and Device each keep their word (the row is a flex box,
-   after the rules above). */
+/* A phone-narrow onboarding picker stacks its scheme row: the label over the whole-width control,
+   so Light, Dark and Device each keep their word (the row is a flex box, after the rules above).
+   Settings keeps its row, the control there a select, but for the sentence naming both looks. */
 @container hub-picker (max-width: 399.98px) {
-  .hub-scope-experience-picker .hub-part-scheme-row,
+  .hub-scope-experience-picker:not([data-variant="settings"]) .hub-part-scheme-row,
+  .hub-scope-experience-picker[data-variant="settings"] .hub-part-scheme-row[data-kind="pairing"],
   .hub-scope-experience-picker[data-variant="onboarding"] .hub-part-scheme-row {
     flex-direction: column;
     align-items: stretch;
     gap: var(--hub-space-2);
     block-size: auto;
+  }
+
+  .hub-scope-experience-picker[data-variant="settings"] .hub-part-scheme-row[data-kind="pairing"] .hub-part-scheme-slot {
+    justify-items: start;
   }
 }

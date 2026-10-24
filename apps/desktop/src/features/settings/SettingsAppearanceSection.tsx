@@ -143,7 +143,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       <SettingsGroup title={text.renderingTitle}>
         <SettingsRow
           label={text.material}
-          wide
           description={
             document.autoTuned.material
               ? `${text.materialDescription} · ${text.autoTunedNote}`
@@ -151,6 +150,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
           }
         >
           <HubSegmented
+            phone="select"
             label={text.material}
             value={document.material}
             onValueChange={(value) =>
@@ -163,8 +163,9 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow wide label={text.motion} description={isMobileRuntime() ? messages.appearance.motionDeviceDescription : undefined}>
+        <SettingsRow label={text.motion} description={isMobileRuntime() ? messages.appearance.motionDeviceDescription : undefined}>
           <HubSegmented
+            phone="select"
             label={text.motion}
             value={document.motion}
             onValueChange={(value) =>
@@ -177,8 +178,9 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow wide label={text.portals}>
+        <SettingsRow label={text.portals}>
           <HubSegmented
+            phone="select"
             label={text.portals}
             value={document.portals}
             onValueChange={(value) =>
@@ -196,7 +198,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         </SettingsRow>
         <SettingsRow
           label={text.ambientEffects}
-          wide
           description={
             document.autoTuned.ambient
               ? `${text.ambientDescription} · ${text.autoTunedNote}`
@@ -204,6 +205,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
           }
         >
           <HubSegmented
+            phone="select"
             label={text.ambientEffects}
             value={document.ambient}
             onValueChange={(value) =>
@@ -216,8 +218,9 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow wide label={text.density} description={text.densityDescription}>
+        <SettingsRow label={text.density} description={text.densityDescription}>
           <HubSegmented
+            phone="select"
             label={text.density}
             value={document.density}
             onValueChange={(value) =>
