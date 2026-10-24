@@ -64,6 +64,8 @@ export const onboardingMessages = {
     "Spaces return as your other devices sync, or via any member's invite link.",
   seedWordLabel: (position: number) => `Word ${position}`,
   seedPasteHint: "Paste a full phrase, or type each word.",
+  seedLengthLabel: "Number of words",
+  seedLengthOption: (count: number) => `${count} words`,
   seedWordCount: (count: number) => `${count} of 12 or 24 words`,
   seedWordCountRequirement: "Enter exactly 12 or 24 recovery words.",
   seedWordStructureRequirement: "Use English words without numbers or punctuation.",

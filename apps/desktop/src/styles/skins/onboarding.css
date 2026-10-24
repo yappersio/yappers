@@ -605,6 +605,10 @@
   color: var(--hub-text-secondary);
 }
 
+.hub-scope-seed-composer.hub-part-length {
+  justify-self: start;
+}
+
 .hub-scope-seed-composer.hub-part-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
