@@ -410,3 +410,70 @@ async fn invalid_signatures_operation_and_byte_bounds_and_deadline_leave_no_reco
         runtime.shutdown().await.unwrap();
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_held_handshake_authority_does_not_change_normal_resolution() {
+    let owner = TestAccount::create("17e-resolution-owner").await;
+    let peer = TestAccount::create("17e-resolution-peer").await;
+    let (room, _, _) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let authority = peer
+        .app
+        .scoped_rooms()
+        .local_account_authority(room)
+        .unwrap();
+    owner.app.scoped_room_runtime.hold_unadmitted(authority);
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .held_unadmitted(room, peer.account_id())
+            .is_some()
+    );
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .resolve_authority(room, peer.account_id()),
+        Err(crate::scoped_room::ScopedRoomError::AuthorityUnavailable { .. })
+    ));
+    assert!(
+        !owner
+            .app
+            .store()
+            .peer_account_authority_stamp(owner.account_id(), peer.account_id())
+            .unwrap()
+            .has_governance()
+    );
+    let held = owner
+        .app
+        .scoped_room_runtime
+        .held_unadmitted(room, peer.account_id())
+        .unwrap();
+    let known = Arc::new(
+        hub_room::AcceptedRoomAccountAuthority::new(
+            room,
+            peer.account_id(),
+            held.commitment().clone(),
+            held.governance_envelopes().to_vec(),
+            held.historical_manifests().to_vec(),
+        )
+        .unwrap(),
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .register_account_authority(Arc::clone(&known));
+    let scoped = crate::scoped_room::ScopedRoomUseCases {
+        app: Arc::clone(&owner.app),
+        admission_peer_authority: Some(held),
+    };
+    let resolved = scoped.resolve_authority(room, peer.account_id()).unwrap();
+    assert!(
+        Arc::ptr_eq(&resolved, &known),
+        "explicit peer authority must never replace existing local knowledge"
+    );
+}

@@ -1,5 +1,5 @@
 //! Pull-only recovery when this member has not yet learned a peer's admission.
-use super::{admission, authoring, governance, join::ScopedJoinError};
+use super::{authoring, governance, join::ScopedJoinError};
 use crate::HubApp;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -92,15 +92,27 @@ pub(super) async fn recover(
     let Some(_permit) = app.scoped_room_runtime.join_catch_ups.begin(room, peer) else {
         return false;
     };
+    let peer_authority = app.scoped_room_runtime.held_unadmitted(room, peer);
     let deadline = tokio::time::Instant::now() + DEADLINE;
     let outcome = tokio::time::timeout_at(
         deadline,
-        pull(app, room, peer, send, recv, opening, now_ms, deadline),
+        pull(
+            app,
+            room,
+            peer,
+            send,
+            recv,
+            opening,
+            now_ms,
+            deadline,
+            peer_authority,
+        ),
     )
     .await;
     matches!(outcome, Ok(Ok(true)))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn pull(
     app: &Arc<HubApp>,
     room: RoomId,
@@ -110,6 +122,7 @@ async fn pull(
     opening: RoomScopedFrame,
     now_ms: u64,
     deadline: tokio::time::Instant,
+    peer_authority: Option<Arc<hub_room::AcceptedRoomAccountAuthority>>,
 ) -> Result<bool, ScopedJoinError> {
     let space = authoring::space_scope(room);
     let space_id = hub_core::room_scope::derive_room_scope_id(&space)?;
@@ -209,26 +222,26 @@ async fn pull(
             }
             // All network input is staged before any admission. A bounded detached evaluator
             // checks the complete causal/support closure, including known local dependencies.
-            if !preflight(app, room, peer, &staged, now_ms, deadline)?
-                || tokio::time::Instant::now() >= deadline
+            if !preflight(
+                app,
+                room,
+                peer,
+                &staged,
+                now_ms,
+                deadline,
+                peer_authority.as_ref(),
+            )? || tokio::time::Instant::now() >= deadline
             {
                 return Ok(false);
             }
-            let submission = admission::AdmissionSubmission {
-                operations: staged.into_values().collect(),
-                objects: Vec::new(),
-                arrival: admission::ScopedArrival::Pulled { origin: Some(peer) },
-            };
-            admission::admit_queued(app, room, submission)
-                .await
-                .map_err(|error| match error {
-                    admission::QueuedAdmissionError::Admission(error) => {
-                        ScopedJoinError::App(error)
-                    }
-                    admission::QueuedAdmissionError::WorkerGone => {
-                        ScopedJoinError::Protocol("recovery admission worker ended")
-                    }
-                })?;
+            crate::run_store_work(|| {
+                app.scoped_rooms().admit_catch_up_with_authority(
+                    room,
+                    peer,
+                    staged.into_values().collect(),
+                    peer_authority,
+                )
+            })?;
             let member = governance::state(app, room)?.is_member(peer);
             if member {
                 app.scoped_rooms()
@@ -259,6 +272,7 @@ fn preflight(
     staged: &BTreeMap<RoomOperationId, SignedRoomScopedOperation>,
     now_ms: u64,
     deadline: tokio::time::Instant,
+    peer_authority: Option<&Arc<hub_room::AcceptedRoomAccountAuthority>>,
 ) -> Result<bool, ScopedJoinError> {
     let space = authoring::space_scope(room);
     let scope = hub_core::room_scope::derive_room_scope_id(&space)?;
@@ -295,9 +309,25 @@ fn preflight(
         if op.unsigned.id_body.scope != space {
             return Ok(false);
         }
-        let authority = app
-            .scoped_rooms()
-            .resolve_authority(room, op.unsigned.id_body.author_account_id)?;
+        let author = op.unsigned.id_body.author_account_id;
+        let authority = match app.scoped_rooms().resolve_authority(room, author) {
+            Ok(authority) => authority,
+            Err(super::ScopedRoomError::AuthorityUnavailable { .. }) => {
+                match peer_authority.filter(|authority| {
+                    (authority.room_id(), authority.account_id()) == (room, author)
+                }) {
+                    Some(authority) => Arc::clone(authority),
+                    None => {
+                        return Err(super::ScopedRoomError::AuthorityUnavailable {
+                            room_id: room,
+                            account_id: author,
+                        }
+                        .into());
+                    }
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
         let record = RoomScopedSupportOperation {
             version: WireVersion::new(),
             scope: space,
