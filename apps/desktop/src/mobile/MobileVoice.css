@@ -19,6 +19,15 @@
   .mobile-voice-path { min-block-size:16px; max-inline-size:100%; font:var(--mobile-caption); color:var(--hub-text-secondary); text-align:center; overflow-wrap:anywhere; }
   .mobile-voice-path[data-path="relayed"] { color:var(--hub-warning-ink); }
   .mobile-voice-person-flags:empty { display:none; }
+  /* The whole card opens the person's volume sheet: one transparent button over it, under Watch. */
+  .mobile-voice-person { position:relative; }
+  .mobile-voice-person-hit { position:absolute; inset:0; z-index:var(--hub-layer-local-base); margin:0; padding:0; border:0; border-radius:inherit; background:transparent; color:inherit; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+  .mobile-voice-person-hit:active { background:color-mix(in srgb,var(--hub-text-primary) 6%,transparent); }
+  .mobile-voice-person-hit:focus-visible { outline:2px solid var(--hub-focus-ring); outline-offset:-2px; }
+  .mobile-voice-person > .hub-scope-icon-button { position:relative; z-index:var(--hub-layer-local-raised); }
+  .mobile-voice-muted-for-me { font:var(--mobile-caption); color:var(--hub-text-secondary); text-align:center; }
+  /* Past the card cap the rows of a big room skip layout and paint while off screen. */
+  .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person { content-visibility:auto; contain-intrinsic-size:auto 72px; }
   .mobile-voice-person[data-self] { border-color:var(--hub-line-strong); }
   .mobile-voice-self-label { padding:2px 8px; border-radius:var(--hub-radius-control); font:var(--mobile-caption); color:var(--hub-accent-ink); background:var(--hub-surface-selected); }
   .mobile-voice-summary { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; padding:16px 0 20px; border-block-end:1px solid var(--hub-line-default); }
@@ -61,8 +70,15 @@
   /* The shared screen in a DM call gets the same 16:10 frame as in a voice channel; without it the frame collapses. */
   .mobile-dm-call-view .hub-scope-stream-frame.hub-part-root { inline-size:100%; aspect-ratio:16 / 10; min-block-size:200px; }
   button.mobile-voice-avatar { min-inline-size:48px; min-block-size:48px; background:transparent; color:inherit; cursor:pointer; }
-  .mobile-voice-peer-volume { display:grid; gap:8px; margin-block-end:16px; overflow-wrap:anywhere; }
-  .mobile-voice-peer-volume input { inline-size:100%; min-inline-size:0; min-block-size:48px; }
+  /* The person sheet's rows: Volume left with the look's slider and its value right, then Mute for me. */
+  .mobile-voice-peer-rows { display:grid; gap:4px; margin-block-end:16px; }
+  .mobile-voice-peer-volume.hub-scope-slider.hub-part-root { grid-template-columns:auto minmax(0,1fr) auto; align-items:center; column-gap:12px; }
+  .mobile-voice-peer-volume > .hub-scope-slider.hub-part-label { grid-column:1; grid-row:1; color:var(--hub-text-primary); }
+  .mobile-voice-peer-volume > .hub-scope-slider.hub-part-control { grid-column:2; grid-row:1; block-size:48px; }
+  .mobile-voice-peer-volume > .hub-scope-slider.hub-part-value { grid-column:3; grid-row:1; min-inline-size:4ch; text-align:end; color:var(--hub-text-secondary); }
+  /* One row at every width, 320 px too: the short label left, the switch right. */
+  :root[data-mobile-runtime] .mobile-voice-peer-rows > .hub-scope-switch.hub-part-root { grid-template-columns:minmax(0,1fr) auto; align-content:center; }
+  :root[data-mobile-runtime] .mobile-voice-peer-rows > .hub-scope-switch.hub-part-root > .hub-scope-switch.hub-part-track { grid-column:2; grid-row:1 / span 2; justify-self:end; }
   .mobile-voice-stream-invite { display:grid; gap:8px; min-inline-size:0; }
   :is(.mobile-native-voice-bar,.mobile-voice-controls) button[data-mobile-voice-leave] { background:var(--hub-danger-fill); color:var(--hub-danger-fill-fg); }
   .mobile-voice-controls { padding-block-end:max(8px,var(--hub-mobile-safe-bottom,env(safe-area-inset-bottom))); box-sizing:border-box; }
@@ -93,4 +109,5 @@
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > .hub-scope-icon-button { grid-column:3; grid-row:1 / span 2; inline-size:48px; block-size:48px; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > .mobile-voice-self-label { grid-column:3; grid-row:1 / span 2; justify-self:end; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person-flags { grid-column:2; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-person > .mobile-voice-muted-for-me { grid-column:2; text-align:start; }
 }
