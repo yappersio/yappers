@@ -48,7 +48,7 @@ pub async fn fetch_link_image(
         .fetch_request_queued(
             &url,
             request_id.as_deref(),
-            Some(&crate::state::clean_images::GIF_QUEUE),
+            Some(&crate::state::clean_images::LINK_GIF_PLACES),
         )
         .await?;
     Ok(tauri::ipc::Response::new(

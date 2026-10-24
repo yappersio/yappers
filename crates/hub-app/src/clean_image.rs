@@ -66,6 +66,12 @@ pub const CLEAN_GIF_OUTPUT_MAX_BYTES: usize = 24 * 1024 * 1024;
 /// NeuQuant's sampling step for a frame of more than 256 colours (1 best, 30 fastest).
 const GIF_ENCODE_SPEED: i32 = 20;
 const CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Animated GIF outputs have a lane of their own: ordinary long animations
+/// measure 7-12 MiB out (`gif_clean_timings`), so the stills' 32 MiB would
+/// hold two and let them evict each other, re-encoding for seconds on every
+/// remount. 64 MiB holds five such or two at the 24 MiB cap; with the
+/// stills' lane, clean images take at most 96 MiB.
+const GIF_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// A fresh encoding of a received image's pixels.
 #[derive(Debug, PartialEq, Eq)]
@@ -335,16 +341,18 @@ fn gif_decoder(bytes: &[u8]) -> Result<GifDecoder<Cursor<&[u8]>>, CleanImageErro
     Ok(decoder)
 }
 
-/// Nearest-neighbour scaling by direct index: `imageops::resize` runs even
+/// Nearest-neighbour scaling by direct index, sampling each output pixel's
+/// centre (`(2x + 1) * source / 2w`): `imageops::resize` runs even
 /// `Nearest` through its separable float filter, a full-width float pass per
 /// frame that cost more than decoding a large animation.
 fn sample_nearest(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     let (source_width, source_height) = source.dimensions();
     let columns: Vec<u32> = (0..width)
-        .map(|x| (u64::from(x) * u64::from(source_width) / u64::from(width)) as u32)
+        .map(|x| ((2 * u64::from(x) + 1) * u64::from(source_width) / (2 * u64::from(width))) as u32)
         .collect();
     RgbaImage::from_fn(width, height, |x, y| {
-        let row = (u64::from(y) * u64::from(source_height) / u64::from(height)) as u32;
+        let row =
+            ((2 * u64::from(y) + 1) * u64::from(source_height) / (2 * u64::from(height))) as u32;
         *source.get_pixel(columns[x as usize], row)
     })
 }
@@ -590,54 +598,74 @@ pub fn clean_image_cache_key(parts: &[&[u8]]) -> [u8; 32] {
 pub type CleanImageResult = Result<Arc<CleanImage>, CleanImageError>;
 
 /// Clean images by key, least recently used out first, within
-/// [`CACHE_MAX_BYTES`]; a failure is remembered as well, so a list of bad
+/// [`CACHE_MAX_BYTES`] for stills and failures and [`GIF_CACHE_MAX_BYTES`]
+/// for animated GIFs; a failure is remembered as well, so a list of bad
 /// images is not decoded again on every render.
 #[derive(Default)]
 pub struct CleanImageCache {
-    entries: Mutex<(VecDeque<([u8; 32], CleanImageResult)>, usize)>,
+    lanes: [Mutex<(VecDeque<([u8; 32], CleanImageResult)>, usize)>; 2],
 }
 
 fn entry_bytes(result: &CleanImageResult) -> usize {
     64 + result.as_ref().map_or(0, |image| image.bytes.len())
 }
 
+const LANE_BUDGETS: [usize; 2] = [CACHE_MAX_BYTES, GIF_CACHE_MAX_BYTES];
+
+fn lane(result: &CleanImageResult) -> usize {
+    usize::from(
+        result
+            .as_ref()
+            .is_ok_and(|image| image.mime_type == "image/gif"),
+    )
+}
+
 impl CleanImageCache {
     pub fn get(&self, key: &[u8; 32]) -> Option<CleanImageResult> {
-        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let position = guard.0.iter().position(|(held, _)| held == key)?;
-        let entry = guard.0.remove(position)?;
-        let result = entry.1.clone();
-        guard.0.push_back(entry);
-        Some(result)
+        self.lanes.iter().find_map(|lane| {
+            let mut guard = lane.lock().unwrap_or_else(PoisonError::into_inner);
+            let position = guard.0.iter().position(|(held, _)| held == key)?;
+            let entry = guard.0.remove(position)?;
+            let result = entry.1.clone();
+            guard.0.push_back(entry);
+            Some(result)
+        })
     }
 
     pub fn insert(&self, key: [u8; 32], result: CleanImageResult) {
         let size = entry_bytes(&result);
-        if size > CACHE_MAX_BYTES {
+        let chosen = lane(&result);
+        let budget = LANE_BUDGETS[chosen];
+        if size > budget {
             return;
         }
-        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let (entries, total) = &mut *guard;
-        if let Some(position) = entries.iter().position(|(held, _)| *held == key)
-            && let Some((_, old)) = entries.remove(position)
-        {
-            *total -= entry_bytes(&old);
+        for (index, lane) in self.lanes.iter().enumerate() {
+            let mut guard = lane.lock().unwrap_or_else(PoisonError::into_inner);
+            let (entries, total) = &mut *guard;
+            if let Some(position) = entries.iter().position(|(held, _)| *held == key)
+                && let Some((_, old)) = entries.remove(position)
+            {
+                *total -= entry_bytes(&old);
+            }
+            if index != chosen {
+                continue;
+            }
+            while *total + size > budget {
+                let Some((_, old)) = entries.pop_front() else {
+                    break;
+                };
+                *total -= entry_bytes(&old);
+            }
+            entries.push_back((key, result.clone()));
+            *total += size;
         }
-        while *total + size > CACHE_MAX_BYTES {
-            let Some((_, old)) = entries.pop_front() else {
-                break;
-            };
-            *total -= entry_bytes(&old);
-        }
-        entries.push_back((key, result));
-        *total += size;
     }
 
     pub fn held_bytes(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .1
+        self.lanes
+            .iter()
+            .map(|lane| lane.lock().unwrap_or_else(PoisonError::into_inner).1)
+            .sum()
     }
 }
 
@@ -827,6 +855,34 @@ mod tests {
         assert_ne!(key(1), clean_image_cache_key(&[&[1], &[]]));
     }
 
+    #[test]
+    fn long_gifs_have_their_own_lane_so_they_neither_evict_each_other_nor_stills() {
+        let cache = CleanImageCache::default();
+        let image = |size: usize, mime_type: &'static str| {
+            Ok(Arc::new(CleanImage {
+                bytes: vec![0; size],
+                mime_type,
+                width: 1,
+                height: 1,
+                first_frame_only: false,
+            }))
+        };
+        let key = |n: u8| clean_image_cache_key(&[&[n]]);
+        cache.insert(key(1), image(CACHE_MAX_BYTES / 2, "image/png"));
+        // Two outputs at the GIF cap, and a long ordinary one beside them.
+        cache.insert(key(2), image(CLEAN_GIF_OUTPUT_MAX_BYTES, "image/gif"));
+        cache.insert(key(3), image(CLEAN_GIF_OUTPUT_MAX_BYTES, "image/gif"));
+        cache.insert(key(4), image(12 * 1024 * 1024, "image/gif"));
+        for n in 1..=4 {
+            assert!(cache.get(&key(n)).is_some(), "{n}");
+        }
+        assert!(cache.held_bytes() <= CACHE_MAX_BYTES + GIF_CACHE_MAX_BYTES);
+        // A key that turns from a GIF into a failure moves lanes, never held twice.
+        cache.insert(key(4), Err(CleanImageError::Malformed));
+        assert_eq!(cache.get(&key(4)), Some(Err(CleanImageError::Malformed)));
+        assert!(cache.held_bytes() < CACHE_MAX_BYTES + 2 * CLEAN_GIF_OUTPUT_MAX_BYTES + 1024);
+    }
+
     /// An animated GIF the `gif` encoder writes: `frames` frames of `side` x
     /// `side`, the n-th with a delay of (n + 1) * 3 centiseconds, and a
     /// NETSCAPE loop count only when `repeat` names one.
@@ -989,8 +1045,15 @@ mod tests {
         let source = RgbaImage::from_fn(7, 5, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
         let scaled = sample_nearest(&source, 3, 2);
         assert_eq!(scaled.dimensions(), (3, 2));
-        assert_eq!(scaled.get_pixel(0, 0), source.get_pixel(0, 0));
-        assert_eq!(scaled.get_pixel(2, 1), source.get_pixel(4, 2));
+        // Each output pixel samples its centre: (2x + 1) * 7 / 6 and (2y + 1) * 5 / 4.
+        assert_eq!(scaled.get_pixel(0, 0), source.get_pixel(1, 1));
+        assert_eq!(scaled.get_pixel(2, 1), source.get_pixel(5, 3));
+        assert_eq!(
+            sample_nearest(&source, 1, 1).get_pixel(0, 0),
+            source.get_pixel(3, 2)
+        );
+        // The last column and row stay inside the source, also at its own size.
+        assert_eq!(sample_nearest(&source, 7, 5), source);
         assert!(
             scaled
                 .pixels()
