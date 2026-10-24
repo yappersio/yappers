@@ -165,7 +165,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       title={isMobileRuntime() ? text.mobileDataStorage : text.contributionTitle}
       description={text.contributionDescription}
     >
-      <AutoDownloadSettings />
       <p data-scope="settings-page" data-part="note" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
       >
@@ -350,6 +349,8 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           />
         </form>
       )}
+      {/* What this device downloads for itself follows what it keeps and shares for others. */}
+      <AutoDownloadSettings />
       <DownloadsPanel session={session} />
     </SettingsPage>
   );
