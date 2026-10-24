@@ -15,6 +15,46 @@ impl ScopedJoinLinkRedemptionError {
                     | ScopedLinkError::ListenerClosed
             )
         ) || self.busy_delay().is_some()
+            || self.connection_busy()
+    }
+
+    /// The inbound-accept cap can close the connection before a framed retry hint exists.
+    fn connection_busy(&self) -> bool {
+        use hub_net::GenericFrameIoError;
+        match self {
+            Self::DialFailed(link)
+            | Self::HandshakeFailed(ScopedSessionError::Link(link))
+            | Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::Link(link))) => match link {
+                ScopedLinkError::Connection(error) => connection_busy(error),
+                ScopedLinkError::Closed { code } => {
+                    *code == u32::from(RoomScopedCloseCode::BUSY.code())
+                }
+                _ => false,
+            },
+            Self::HandshakeFailed(ScopedSessionError::Frame(GenericFrameIoError::Io(error)))
+            | Self::JoinRefused(ScopedJoinError::Frame(GenericFrameIoError::Io(error)))
+            | Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::Frame(
+                GenericFrameIoError::Io(error),
+            ))) => {
+                let Some(inner) = error.get_ref() else {
+                    return false;
+                };
+                if let Some(iroh::endpoint::ReadError::ConnectionLost(error)) = inner.downcast_ref()
+                {
+                    return connection_busy(error);
+                }
+                if let Some(iroh::endpoint::WriteError::ConnectionLost(error)) =
+                    inner.downcast_ref()
+                {
+                    return connection_busy(error);
+                }
+                inner.downcast_ref().is_some_and(connection_busy)
+            }
+            Self::JoinRefused(ScopedJoinError::Sync(ScopedSyncError::LinkClosed(close))) => {
+                close.code == u32::from(RoomScopedCloseCode::BUSY.code())
+            }
+            _ => false,
+        }
     }
 
     fn busy_delay(&self) -> Option<Duration> {
@@ -43,6 +83,11 @@ impl ScopedJoinLinkRedemptionError {
         };
         allowed.then(|| Duration::from_millis(u64::from(ms)))
     }
+}
+
+fn connection_busy(error: &iroh::endpoint::ConnectionError) -> bool {
+    matches!(error, iroh::endpoint::ConnectionError::ApplicationClosed(close)
+        if close.error_code == u32::from(RoomScopedCloseCode::BUSY.code()).into())
 }
 
 pub(super) async fn retry<T, F: Future<Output = Result<T, ScopedJoinLinkRedemptionError>>>(
@@ -163,6 +208,65 @@ mod tests {
             })
             .is_transient()
         );
+    }
+
+    fn capped_connection(code: u32, phase: usize) -> ScopedJoinLinkRedemptionError {
+        let connection = ConnectionError::ApplicationClosed(ApplicationClose {
+            error_code: code.into(),
+            reason: b"inbound accepts busy".to_vec().into(),
+        });
+        match phase {
+            0 => ScopedSessionError::Link(ScopedLinkError::Connection(connection)).into(),
+            1 => ScopedLinkError::Connection(connection).into(),
+            2 => ScopedJoinError::Sync(ScopedSyncError::Link(ScopedLinkError::Connection(
+                connection,
+            )))
+            .into(),
+            3 => ScopedSessionError::Frame(GenericFrameIoError::Io(std::io::Error::other(
+                ReadError::ConnectionLost(connection),
+            )))
+            .into(),
+            4 => ScopedJoinError::Frame(GenericFrameIoError::Io(std::io::Error::other(
+                ReadError::ConnectionLost(connection),
+            )))
+            .into(),
+            _ => ScopedSessionError::Link(ScopedLinkError::Closed { code }).into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn inbound_accept_busy_connection_retries_with_normal_backoff_and_a_cap() {
+        let busy = u32::from(RoomScopedCloseCode::BUSY.code());
+        for phase in 0..6 {
+            let start = tokio::time::Instant::now();
+            let mut calls = 0;
+            let result: Result<(), _> = retry(|| {
+                calls += 1;
+                std::future::ready(Err(capped_connection(busy, phase)))
+            })
+            .await;
+            assert!(result.unwrap_err().is_transient());
+            assert_eq!(calls, 4);
+            assert_eq!(start.elapsed(), Duration::from_millis(3_500));
+        }
+        for code in [
+            RoomScopedCloseCode::PROTOCOL,
+            RoomScopedCloseCode::UNAUTHORIZED,
+            RoomScopedCloseCode::DONE,
+        ] {
+            for phase in 0..6 {
+                let mut error = Some(capped_connection(u32::from(code.code()), phase));
+                let start = tokio::time::Instant::now();
+                let result: Result<(), _> = retry(|| {
+                    std::future::ready(Err(error
+                        .take()
+                        .expect("definitive connection close must not retry")))
+                })
+                .await;
+                assert!(!result.unwrap_err().is_transient());
+                assert_eq!(start.elapsed(), Duration::ZERO);
+            }
+        }
     }
 
     #[test]

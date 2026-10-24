@@ -1922,6 +1922,10 @@ async fn run_scoped_sync_loop(
         endpoint: link.remote().endpoint_id(),
         queue: 0,
     });
+    #[cfg(test)]
+    if let Some(frame) = app.scoped_room_runtime.first_control.lock().unwrap().take() {
+        queue.enqueue_control(frame)?;
+    }
     let mut writer_task = AbortOnDrop(queue.start(send, failure_tx));
     // Test round 1, T33: a session shows the peer reachable, so whatever this
     // account still owes it -- a friend request, an acceptance -- goes now,

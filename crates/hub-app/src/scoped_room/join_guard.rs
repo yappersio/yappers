@@ -49,7 +49,6 @@ use std::{
 
 use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
-    request_work::RequestWork,
     room_join_link::{RoomJoinLinkWork, RoomJoinLinkWorkAsk, RoomJoinLinkWorkSeed},
 };
 use hub_crypto::{
@@ -134,7 +133,7 @@ pub(super) enum WorkCheck {
     /// Run one evaluation: the work holds when it makes `bits`.
     Verify {
         challenge: WorkChallenge,
-        work: RequestWork,
+        work: RoomJoinLinkWork,
         bits: u8,
     },
 }
@@ -215,7 +214,7 @@ impl JoinGuard {
         }
         Ok(WorkCheck::Verify {
             challenge: join_link_work_challenge(&work.seed, room_id, link_operation_id, requester),
-            work: work.work,
+            work,
             bits,
         })
     }
@@ -469,6 +468,7 @@ fn count_since(times: &VecDeque<u64>, since: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::request_work::RequestWork;
 
     const MINUTE_MS: u64 = 60_000;
 
@@ -572,7 +572,9 @@ mod tests {
         else {
             panic!("first proof must be checked");
         };
-        assert!(hub_crypto::verify_work(JoinGuard::params(), &challenge, &work, bits).unwrap());
+        assert!(
+            hub_crypto::verify_work(JoinGuard::params(), &challenge, &work.work, bits).unwrap()
+        );
         guard.remember_verified(room(), link(), requester(3), solved, bits, now);
         for _ in 0..12 {
             assert_eq!(
@@ -711,10 +713,13 @@ mod tests {
         {
             WorkCheck::Verify {
                 challenge, work, ..
-            } => {
-                hub_crypto::verify_work(JoinGuard::params(), &challenge, &work, MAX_JOIN_WORK_BITS)
-                    .unwrap()
-            }
+            } => hub_crypto::verify_work(
+                JoinGuard::params(),
+                &challenge,
+                &work.work,
+                MAX_JOIN_WORK_BITS,
+            )
+            .unwrap(),
             other => panic!("expected a verification, got {other:?}"),
         };
         assert!(verifies(3));

@@ -1,14 +1,24 @@
+use super::super::join_link_tests::{
+    TestAccount, has_message_text, owner_creates_space_with_history_and_join_link, settle,
+    spawn_runtime, test_now_ms, wait_for,
+};
+use super::super::{ScopedJoinLinkRedemption, ScopedRoomSessionRuntime};
 use super::*;
+use crate::ScopedJoinLink;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::RoomOperationId,
     message::MessageType,
     room_scoped_session::{
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList, RoomScopedObjectBatch,
-        RoomScopedOpsList,
+        RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList,
+        RoomScopedObjectBatch, RoomScopedOpsList,
     },
     wire::WireVersion,
 };
+use hub_core::{
+    room_scoped_control::RoomScopedJoinPolicy, room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+};
+use hub_net::{MemoryNetwork, ScopedDialer, ScopedListener};
 use tokio::io::AsyncWriteExt;
 
 #[tokio::test(start_paused = true)]
@@ -77,6 +87,20 @@ async fn returning_member_learns_the_newcomer_without_the_issuer_and_receives_it
                 inbound_limit_per_room: 15,
             },
         );
+        let topic = hub_core::room_scoped_session::derive_room_scoped_gossip_topic(
+            &authoring::space_scope(room),
+        )
+        .unwrap()
+        .unwrap();
+        *newcomer
+            .app
+            .scoped_room_runtime
+            .first_control
+            .lock()
+            .unwrap() = Some(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::VoiceStateRequest { topic },
+        });
         let start = tokio::time::Instant::now();
         let new_runtime = spawn_runtime(&newcomer, &network);
         loop {
@@ -93,6 +117,18 @@ async fn returning_member_learns_the_newcomer_without_the_issuer_and_receives_it
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        assert!(
+            matches!(
+                *returning
+                    .app
+                    .scoped_room_runtime
+                    .catch_up_first
+                    .lock()
+                    .unwrap(),
+                Some(RoomScopedFrameKind::VoiceStateRequest { .. })
+            ),
+            "the real writer must send its C0 voice control first"
+        );
         assert!(
             governance::state(&returning.app, room)
                 .unwrap()
@@ -201,6 +237,14 @@ async fn strangers_and_invitees_get_busy_without_any_space_data_or_store_writes(
         .await
         .unwrap();
         let (mut send, mut recv) = crate::scoped_room::sync::establish_sync_stream(&link, &session)
+            .await
+            .unwrap();
+        let topic = hub_core::room_scoped_session::derive_room_scoped_gossip_topic(
+            &authoring::space_scope(room),
+        )
+        .unwrap()
+        .unwrap();
+        write(&mut send, RoomScopedFrameKind::VoiceStateRequest { topic })
             .await
             .unwrap();
         write(&mut send, heads(room, vec![])).await.unwrap();
@@ -375,4 +419,126 @@ async fn invalid_signatures_operation_and_byte_bounds_and_deadline_leave_no_reco
         );
         runtime.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_handshake_authority_does_not_change_normal_resolution() {
+    let owner = TestAccount::create("17e-resolution-owner").await;
+    let peer = TestAccount::create("17e-resolution-peer").await;
+    let (room, _, _) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let authority = peer
+        .app
+        .scoped_rooms()
+        .local_account_authority(room)
+        .unwrap();
+    owner.app.scoped_room_runtime.hold_unadmitted(authority);
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .held_unadmitted(room, peer.account_id())
+            .is_some()
+    );
+    assert!(matches!(
+        owner
+            .app
+            .scoped_rooms()
+            .resolve_authority(room, peer.account_id()),
+        Err(crate::scoped_room::ScopedRoomError::AuthorityUnavailable { .. })
+    ));
+    assert!(
+        !owner
+            .app
+            .store()
+            .peer_account_authority_stamp(owner.account_id(), peer.account_id())
+            .unwrap()
+            .has_governance()
+    );
+    let held = owner
+        .app
+        .scoped_room_runtime
+        .held_unadmitted(room, peer.account_id())
+        .unwrap();
+    let known = Arc::new(
+        hub_room::AcceptedRoomAccountAuthority::new(
+            room,
+            peer.account_id(),
+            held.commitment().clone(),
+            held.governance_envelopes().to_vec(),
+            held.historical_manifests().to_vec(),
+        )
+        .unwrap(),
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .register_account_authority(Arc::clone(&known));
+    let scoped = crate::scoped_room::ScopedRoomUseCases {
+        app: Arc::clone(&owner.app),
+        admission_peer_authority: Some(held),
+    };
+    let resolved = scoped.resolve_authority(room, peer.account_id()).unwrap();
+    assert!(
+        Arc::ptr_eq(&resolved, &known),
+        "explicit peer authority must never replace existing local knowledge"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
+    let book = CatchUps::default();
+    let room = RoomId::from_bytes([1; 32]);
+    let other = RoomId::from_bytes([2; 32]);
+    let mut held = Vec::new();
+    for n in 1..=4 {
+        held.push(book.begin(room, AccountId::from_bytes([n; 32])).unwrap());
+    }
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([1; 32])),
+        Err("pair_in_flight")
+    ));
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([5; 32])),
+        Err("room_concurrency")
+    ));
+    drop(held.pop());
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([4; 32])),
+        Err("pair_cooldown")
+    ));
+    drop(book.begin(room, AccountId::from_bytes([5; 32])).unwrap());
+    drop(held);
+    for _ in 0..2 {
+        let mut success = book.begin(room, AccountId::from_bytes([6; 32])).unwrap();
+        success.succeeded = true;
+    }
+    assert_eq!(book.0.lock().unwrap().rooms[&room].failed.len(), 5);
+    for n in 0..MAX_PAIRS_PER_ROOM - 5 {
+        let mut id = [9; 32];
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        drop(book.begin(room, AccountId::from_bytes(id)).unwrap());
+    }
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([6; 32])),
+        Err("room_pair_cap")
+    ));
+    assert_eq!(
+        book.0.lock().unwrap().rooms[&room].failed.len(),
+        MAX_PAIRS_PER_ROOM
+    );
+    let mut other_success = book.begin(other, AccountId::from_bytes([6; 32])).unwrap();
+    other_success.succeeded = true;
+    drop(other_success);
+    assert!(!book.0.lock().unwrap().rooms.contains_key(&other));
+    tokio::time::advance(COOLDOWN - Duration::from_millis(1)).await;
+    assert!(book.begin(room, AccountId::from_bytes([1; 32])).is_err());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let mut success = book.begin(room, AccountId::from_bytes([1; 32])).unwrap();
+    success.succeeded = true;
+    drop(success);
+    assert!(book.0.lock().unwrap().rooms.is_empty());
 }

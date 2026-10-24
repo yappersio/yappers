@@ -1309,11 +1309,16 @@ pub enum ScopedRoomError {
 /// process-wide state.
 pub struct ScopedRoomUseCases {
     app: Arc<HubApp>,
+    // Set only on the private, short-lived value used by one catch-up admission.
+    admission_peer_authority: Option<Arc<AcceptedRoomAccountAuthority>>,
 }
 
 impl ScopedRoomUseCases {
     pub(crate) fn new(app: Arc<HubApp>) -> Self {
-        Self { app }
+        Self {
+            app,
+            admission_peer_authority: None,
+        }
     }
 
     /// A client-side current-state gate only; causal acceptance verdicts are separate.
@@ -4219,9 +4224,12 @@ impl ScopedRoomUseCases {
             .scoped_room_runtime
             .registered(room_id, account_id)
             .or_else(|| {
-                self.app
-                    .scoped_room_runtime
-                    .held_unadmitted(room_id, account_id)
+                self.admission_peer_authority
+                    .as_ref()
+                    .filter(|authority| {
+                        (authority.room_id(), authority.account_id()) == (room_id, account_id)
+                    })
+                    .map(Arc::clone)
             })
             .ok_or(ScopedRoomError::AuthorityUnavailable {
                 room_id,
@@ -4433,6 +4441,36 @@ impl ScopedRoomUseCases {
         self.app
             .scoped_room_runtime
             .hold_unadmitted(Arc::new(authority));
+    }
+
+    /// Passes verified, memory-only handshake authority to exactly one admission.
+    /// Ordinary use-case values and authority relay never consult the held book.
+    pub(super) fn admit_catch_up_with_authority(
+        &self,
+        room: RoomId,
+        peer: AccountId,
+        operations: Vec<SignedRoomScopedOperation>,
+        authority: Option<Arc<AcceptedRoomAccountAuthority>>,
+    ) -> Result<admission::ScopedAdmissionReport, ScopedRoomError> {
+        if authority
+            .as_ref()
+            .is_some_and(|authority| (authority.room_id(), authority.account_id()) != (room, peer))
+        {
+            return Err(ScopedRoomError::AuthorityUnavailable {
+                room_id: room,
+                account_id: peer,
+            });
+        }
+        let admission = Self {
+            app: Arc::clone(&self.app),
+            admission_peer_authority: authority,
+        };
+        admission.admit_batch_with_arrival(
+            room,
+            operations,
+            Vec::new(),
+            admission::ScopedArrival::Pulled { origin: Some(peer) },
+        )
     }
 
     /// R-SYNC-6: persists the authority a `Requester` or `Invitee` handshake held for
