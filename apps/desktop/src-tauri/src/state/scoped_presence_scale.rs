@@ -149,6 +149,7 @@ impl DesktopState {
             .iter()
             .map(|account_id| parse_scoped_account_id(account_id))
             .collect::<Result<Vec<AccountId>, _>>()?;
+        // Held as the page command holds it; bounded by the cap above, a point read per account.
         let _operation = self.operations.lock().await;
         self.ready_account()?;
         let members = self

@@ -138,13 +138,19 @@ async function fetchChannelsOnce(store: ScopedSpaceQueryStore, spaceId: string):
 /** Members asked for at once: the bridge's most (`SCOPED_MEMBER_PAGE_MAX`). */
 const MEMBER_PAGE = 500;
 
-/** What a Space's member list still has to read: all of it again, or only some rows (G7-01). */
+/**
+ * What a Space's member list still has to read: all of it again, or only some rows (G7-01).
+ * `afterPage` holds the accounts whose card changed while a next page was loading: that page may
+ * have read their old card, so they are read again once it is in.
+ */
 interface MemberWork {
   full: boolean;
   accounts: Set<string>;
+  afterPage: Set<string>;
 }
 
 const memberWork = new WeakMap<ScopedSpaceQueryStore, Map<string, MemberWork>>();
+const loadingMoreMembers = new Set<string>();
 
 function memberWorkOf(store: ScopedSpaceQueryStore, spaceId: string): MemberWork {
   let perStore = memberWork.get(store);
@@ -154,7 +160,7 @@ function memberWorkOf(store: ScopedSpaceQueryStore, spaceId: string): MemberWork
   }
   let work = perStore.get(spaceId);
   if (work === undefined) {
-    work = { full: false, accounts: new Set() };
+    work = { full: false, accounts: new Set(), afterPage: new Set() };
     perStore.set(spaceId, work);
   }
   return work;
@@ -202,7 +208,10 @@ export function refreshScopedSpaceMemberRows(
   const entry = store.getState().entries[scopedMembersKey(spaceId)];
   if (entry?.kind !== "members" || accountIds.length === 0) return Promise.resolve();
   const work = memberWorkOf(store, spaceId);
-  for (const accountId of accountIds) work.accounts.add(accountId);
+  for (const accountId of accountIds) {
+    work.accounts.add(accountId);
+    if (loadingMoreMembers.has(spaceId)) work.afterPage.add(accountId);
+  }
   return coalesceLoad(store, scopedMembersKey(spaceId), () => runMemberWork(store, spaceId));
 }
 
@@ -215,8 +224,13 @@ async function patchMembersOnce(
   const before = store.getState().entries[key];
   if (before?.kind !== "members") return;
   const loaded = new Set(before.members.map((member) => member.accountId));
-  const wanted = accountIds.filter((accountId) => loaded.has(accountId)).slice(0, SCOPED_MEMBER_PAGE_MAX);
+  const wanted = accountIds.filter((accountId) => loaded.has(accountId));
   if (wanted.length === 0) return;
+  // More rows than one read takes: the list reads again whole, which reads them all.
+  if (wanted.length > SCOPED_MEMBER_PAGE_MAX) {
+    await fetchMembersOnce(store, spaceId);
+    return;
+  }
   let rows: ScopedSpaceMember[];
   try {
     rows = await scopedSpaceMembersById(spaceId, wanted);
@@ -280,8 +294,6 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
   }
 }
 
-const loadingMoreMembers = new Set<string>();
-
 /** Appends the Space's next page of members, when one remains and none is loading already. */
 export async function loadMoreScopedSpaceMembers(
   store: ScopedSpaceQueryStore,
@@ -314,6 +326,13 @@ export async function loadMoreScopedSpaceMembers(
     // The next time the last rows come on screen asks again.
   } finally {
     loadingMoreMembers.delete(spaceId);
+    // The cards that changed while the page loaded patch its rows now they are in.
+    const work = memberWorkOf(store, spaceId);
+    if (work.afterPage.size > 0) {
+      const accounts = [...work.afterPage];
+      work.afterPage.clear();
+      void refreshScopedSpaceMemberRows(store, spaceId, accounts);
+    }
   }
 }
 
