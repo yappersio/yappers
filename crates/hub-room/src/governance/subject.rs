@@ -27,7 +27,6 @@
 //! | `ROLE_ASSIGNED` | `ASSIGN(inc, role)` | `ROLE(role)`, `ADMIN(inc)`, `SPACE_FIELD(owner)` |
 //! | `ROLE_UNASSIGNED` | `ASSIGN(inc, role)` | `ADMIN(inc)` |
 //! | `ADMIN_APPOINTED` / `_REMOVED` | `ADMIN(incarnation)` | -- |
-//! | `SPACE_MAILBOX_ROUTE` | `ROUTE(author, incarnation)` | -- |
 //! | `OWNERSHIP_TRANSFERRED` | `SPACE_FIELD(owner)` | -- |
 //! | `WORD_FILTER_SET` | `SPACE_FIELD(word filter)` | -- |
 //! | `WORD_FILTER_ENTRIES_SET` | `WORD_FILTER_PAGE(page)` | -- |
@@ -43,9 +42,6 @@
 //! when the link has a use limit, so a later invite's clock shows every use
 //! it had seen, and only reads it otherwise: an unlimited link's subject
 //! holds its creation and revocations alone, however many join through it.
-//!
-//! A route's incarnation is its `authority[0]`, or the one the transfer
-//! there names when that is the author's ownership (plan slice S38).
 //!
 //! A sealed key names the epoch it seals as its subject until plan slice
 //! S46a moves sealed keys into writer lanes.
@@ -90,7 +86,6 @@ pub(super) enum SubjectId {
     Role(RoomOperationId),
     Assign(RoomOperationId, RoomOperationId),
     Admin(RoomOperationId),
-    Route(AccountId, RoomOperationId),
     Device(AccountId, DeviceId, u32),
     Category(RoomCategoryId),
     Channel(RoomChannelId),
@@ -146,10 +141,6 @@ impl SubjectId {
                 role_id,
             } => Self::Assign(membership_operation_id, role_id),
             SubjectKey::Admin(membership) => Self::Admin(membership),
-            SubjectKey::Route {
-                account_id,
-                membership_operation_id,
-            } => Self::Route(account_id, membership_operation_id),
             SubjectKey::Device {
                 account_id,
                 device_id,
@@ -286,7 +277,6 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::SpaceJoinPolicySet(_)
         | Action::SpaceInfrastructureSet(_)
         | Action::RoleDefined(_)
-        | Action::SpaceMailboxRoute(_)
         | Action::SpaceHistoryPolicySet(_)
         | Action::ChannelUpdated(_)
         | Action::ChannelArchived(_)
@@ -332,14 +322,13 @@ pub(super) fn subject_references(action: &DecodedRoomScopedControlAction) -> Vec
 
 /// The subjects `operation`, whose action is `action`, writes by this
 /// module's convention; `named` reads a record the action or the header
-/// names, and `authority` is the header's first named record. `None` when a
+/// names. `None` when a
 /// record they are read off is missing or of the wrong kind, and for an
 /// action this build does not know.
 pub(crate) fn implied_subject_keys<'a>(
     operation: &SignedRoomScopedOperation,
     action: &DecodedRoomScopedControlAction,
     named: impl Fn(RoomOperationId) -> Option<&'a DecodedRoomScopedControlAction>,
-    authority: Option<RoomOperationId>,
 ) -> Option<Vec<SubjectKey>> {
     use DecodedRoomScopedControlAction as Action;
     let body = &operation.unsigned.id_body;
@@ -476,19 +465,6 @@ pub(crate) fn implied_subject_keys<'a>(
             }
             _ => return None,
         },
-        Action::SpaceMailboxRoute(_) => {
-            let authority = authority?;
-            let membership_operation_id = match named(authority) {
-                Some(Action::OwnershipTransferred(transfer)) => {
-                    transfer.new_owner_membership_operation_id
-                }
-                _ => authority,
-            };
-            vec![SubjectKey::Route {
-                account_id: body.author_account_id,
-                membership_operation_id,
-            }]
-        }
         Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
         Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
         Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
@@ -535,8 +511,7 @@ fn implied_writes(graph: &Graph, node: NodeId) -> Option<Vec<SubjectId>> {
             .get(operation_id)
             .map(|named| &graph.nodes[named].action)
     };
-    let authority = record.header.authority.as_slice().first().copied();
-    let keys = implied_subject_keys(&record.operation, &record.action, named, authority)?;
+    let keys = implied_subject_keys(&record.operation, &record.action, named)?;
     Some(keys.iter().map(SubjectId::of).collect())
 }
 

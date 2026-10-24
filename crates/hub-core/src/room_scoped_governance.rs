@@ -235,11 +235,6 @@ pub enum SubjectKey {
     },
     /// `ADMIN(incarnation)`: one membership incarnation's Admin class.
     Admin(RoomOperationId),
-    /// `ROUTE(account, incarnation)`: an account's hosted mailbox route.
-    Route {
-        account_id: AccountId,
-        membership_operation_id: RoomOperationId,
-    },
     /// `DEVICE(account, device, generation)`: one device loss.
     Device {
         account_id: AccountId,
@@ -357,13 +352,6 @@ impl SubjectKey {
                 reject_zero_id(role_id.as_bytes())
             }
             Self::Admin(membership_operation_id) => {
-                reject_zero_id(membership_operation_id.as_bytes())
-            }
-            Self::Route {
-                account_id,
-                membership_operation_id,
-            } => {
-                reject_zero_id(account_id.as_bytes())?;
                 reject_zero_id(membership_operation_id.as_bytes())
             }
             Self::Device {
@@ -494,13 +482,6 @@ impl Serialize for SubjectKey {
             Self::Admin(membership_operation_id) => {
                 tuple.serialize_element(&7_u16)?;
                 tuple.serialize_element(membership_operation_id)?;
-            }
-            Self::Route {
-                account_id,
-                membership_operation_id,
-            } => {
-                tuple.serialize_element(&8_u16)?;
-                tuple.serialize_element(&(account_id, membership_operation_id))?;
             }
             Self::Device {
                 account_id,
@@ -638,14 +619,9 @@ impl<'de> Deserialize<'de> for SubjectKey {
                         }
                     }
                     7 => SubjectKey::Admin(next!(sequence, RoomOperationId)),
-                    8 => {
-                        let (account_id, membership_operation_id) =
-                            next!(sequence, (AccountId, RoomOperationId));
-                        SubjectKey::Route {
-                            account_id,
-                            membership_operation_id,
-                        }
-                    }
+                    // `ROUTE(account, incarnation)`, the Space mailbox route's
+                    // subject, is retired with it (ADR 0057): never reused.
+                    8 => return Err(de::Error::custom("retired governance subject tag")),
                     9 => {
                         let (account_id, device_id, device_generation) =
                             next!(sequence, (AccountId, DeviceId, u32));

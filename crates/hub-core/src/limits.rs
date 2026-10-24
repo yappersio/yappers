@@ -305,8 +305,9 @@ pub const ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES: usize = 2;
 /// join policy's codes above) = 1 + 1 = 2. Every valid encoding is exactly
 /// this size, not merely bounded by it.
 pub const ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES: usize = 2;
-/// P-KEY-BUNDLE (P-DEVICE-CAP's peer rule): the most devices of one account a compact sealed
-/// key group holds, inline or in a key bundle: the account's most recently authorized ones.
+/// P-KEY-BUNDLE: the most devices of one account a compact sealed key group holds, inline or
+/// in a key bundle. An account with more devices gets several groups, this many devices each,
+/// so every active device receives the key.
 pub const KEY_GRANT_DEVICES_PER_ACCOUNT: usize = 5;
 /// Exact maximum canonical compact key-grant AAD (P-KEY-BUNDLE): V1 byte + nine 32-byte ids
 /// (epoch, grantor account, device and manifest, target account, device, manifest and
@@ -433,14 +434,6 @@ const _: () = assert!(
     ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES
         && ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "channel access actions must fit the scoped control body budget"
-);
-/// Exact canonical `SPACE_MAILBOX_ROUTE` body (plan milestone M07): V1 byte +
-/// the 32-byte mailbox server endpoint + the 32-byte inbox + the 32-byte
-/// Space intake secret = 97.
-pub const ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES: usize = 1 + 32 + 32 + 32;
-const _: () = assert!(
-    ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
-    "the Space mailbox route must fit the scoped control body budget"
 );
 /// Bound on a channel's topic (ADR 0055 plan slice S41a): free text beside
 /// its name, a short paragraph that line feeds may split.
@@ -665,6 +658,10 @@ pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYT
     + ROOM_JOIN_LINK_REQUEST_BYTES;
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
+/// The most characters (Unicode scalar values) a new message's text has, in a
+/// DM, a Space or a group: checked when it is sent or edited, never when a
+/// stored or received one is read. Each message's wire byte bound stays.
+pub const MESSAGE_TEXT_CHARS: usize = 4_000;
 /// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;
 /// One relayed join request at its largest: the request as its requester signed it
@@ -1399,7 +1396,6 @@ pub const VIDEO_MAX_DIMENSION: u16 = 4_096;
 /// T13: the highest frame rate a screen share announces.
 pub const VIDEO_MAX_FPS: u8 = 60;
 
-pub const ROOM_LIVE_PROVIDER_HINT_TTL_MS: u64 = 5 * 60_000;
 /// Transcript bound of `MessageType::RoomSync`, which the channel key-grant
 /// signature and AAD domains bind.
 pub const ROOM_SYNC_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;

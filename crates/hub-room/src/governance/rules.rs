@@ -2935,11 +2935,6 @@ impl<'a> Ctx<'a> {
             Action::AdminRemoved(removal) => {
                 self.admin_removed(node, removal.appointment_operation_id)
             }
-            Action::SpaceMailboxRoute(_) => self.require(
-                node,
-                RoomPermissions::NONE,
-                Reason::SpaceMailboxRouteNotMember,
-            ),
             Action::OwnershipTransferred(_) => self.ownership_transferred(node),
             Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => self.require(
                 node,

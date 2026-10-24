@@ -1748,7 +1748,6 @@ fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::MessagePinned(_)
             | DecodedRoomScopedControlAction::MessageUnpinned(_)
             | DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
-            | DecodedRoomScopedControlAction::SpaceMailboxRoute(_)
             | DecodedRoomScopedControlAction::TargetInviteCreated(_)
             | DecodedRoomScopedControlAction::WordFilterSet(_)
             | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)

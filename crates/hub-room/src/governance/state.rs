@@ -2,7 +2,7 @@
 //! [`GovernanceState`], built from the evaluator's current verdicts and
 //! shared until the next change, answers what today's fold's
 //! `ScopedSpaceState` answered -- membership, permissions, roles, channels
-//! and their access, epochs, pins, settings, routes, losses -- without
+//! and their access, epochs, pins, settings, losses -- without
 //! judging a record again or folding a scope. It also carries the
 //! [`GovernanceSnapshot`] the content judge reads, as its
 //! [`GovernanceView`].
@@ -75,7 +75,7 @@ use crate::{
     AccessSource, GovernanceView, GrantLosses, ScopedAuthorization, ScopedChainCutoffs,
     ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason,
     ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
-    ScopedSpaceMailboxRoute, ScopedSpaceRole, ScopedVoiceStanding,
+    ScopedSpaceRole, ScopedVoiceStanding,
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
 
@@ -320,8 +320,6 @@ pub struct GovernanceState {
     /// Each account to the effective invites to it, neither accepted nor
     /// cancelled, a join through which stands against its denials.
     open_invites: Sharded<AccountId, BTreeSet<RoomOperationId>>,
-    /// Each current member's current incarnation's current route.
-    routes: Sharded<AccountId, ScopedSpaceMailboxRoute>,
     /// What every effective loss takes, from the accounts' parts and the
     /// chain of ownership.
     takes: Sharded<RoomOperationId, Takes>,
@@ -380,7 +378,6 @@ impl GovernanceState {
             members: Sharded::default(),
             bans: Sharded::default(),
             open_invites: Sharded::default(),
-            routes: Sharded::default(),
             takes: Sharded::default(),
             permission_losses: Sharded::default(),
         }
@@ -457,7 +454,6 @@ impl GovernanceState {
             members,
             bans,
             open_invites,
-            routes,
             takes,
             permission_losses,
         );
@@ -485,7 +481,7 @@ mod row {
     pub(super) const ROLE: u8 = 15;
     pub(super) const OPEN_INVITE: u8 = 16;
     pub(super) const CATEGORY: u8 = 17;
-    pub(super) const ROUTE: u8 = 18;
+    // 18 was ROUTE, the retired Space mailbox route's row: never reused.
     pub(super) const EVERYONE: u8 = 19;
     pub(super) const DESCRIPTION: u8 = 21;
     pub(super) const INFRASTRUCTURE: u8 = 22;
@@ -683,14 +679,6 @@ impl GovernanceState {
                     .bytes(category.name.as_str().as_bytes())
                     .bytes(category.order_key.as_bytes())
                     .flag(category.archived),
-            );
-        }
-        for (account, route) in self.routes.iter() {
-            push(
-                CheckpointEntry::new(row::ROUTE)
-                    .id(account.as_bytes())
-                    .id(route.membership_operation_id.as_bytes())
-                    .id(route.operation_id.as_bytes()),
             );
         }
         // 6e E1: each link's creation, policy and what has named it.
@@ -2122,29 +2110,6 @@ impl GovernanceState {
             return Some(RoomHistoryEntitlement::ALL_RETAINED);
         }
         self.join_histories.get(&membership_operation_id).copied()
-    }
-
-    /// The account's live mailbox route: its current incarnation's current
-    /// route.
-    #[must_use]
-    pub fn mailbox_route(&self, account_id: AccountId) -> Option<&ScopedSpaceMailboxRoute> {
-        let membership = self.membership(account_id)?;
-        self.routes
-            .get(&account_id)
-            .filter(|route| route.membership_operation_id == membership)
-    }
-
-    /// Every current member's live mailbox route, ascending by account.
-    pub fn mailbox_routes(
-        &self,
-    ) -> impl Iterator<Item = (AccountId, &ScopedSpaceMailboxRoute)> + '_ {
-        self.members.iter().filter_map(|(account_id, member)| {
-            let route = self
-                .routes
-                .get(account_id)
-                .filter(|route| route.membership_operation_id == member.membership)?;
-            Some((*account_id, route))
-        })
     }
 
     /// Every live pin of the channel, as (pin, pinned message create),

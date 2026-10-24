@@ -33,8 +33,8 @@ use crate::{
     domains::IdentifierDomain,
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, IrohEndpointId, MailboxInboxId,
-        ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, ManifestId, RoomCategoryId,
+        RoomChannelId, RoomId, RoomOperationId,
     },
     limits::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
@@ -55,13 +55,12 @@ use crate::{
         ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES,
-        ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
-        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
-        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
-        ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_MAX_HOLD_DAYS,
-        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES, ROOM_WORD_FILTER_PRESETS,
-        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
+        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
+        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
+        ROOM_WORD_FILTER_MAX_HOLD_DAYS, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES,
+        ROOM_WORD_FILTER_PRESETS, ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -74,7 +73,7 @@ use crate::{
     room_scoped_governance::UnknownGovernancePart,
     room_scoped_operation::{RoomScopedAnchor, RoomScopedGrantKind, SignedRoomScopedOperation},
     room_target_join::SignedRoomTargetJoinRequest,
-    wire::{ChannelKeyHistoryLink, SpaceMailboxIntakeSecret, WireVersion},
+    wire::{ChannelKeyHistoryLink, WireVersion},
 };
 
 // P-FORWARD-COMPAT D3: every kind and value code here is open. Any code but a reserved one
@@ -144,8 +143,8 @@ macro_rules! open_kind {
 
 open_kind!(
     RoomScopedControlKind,
-    // Retired codes: they never decode and are never reused (17, below).
-    reserved[17],
+    // Retired codes: they never decode and are never reused (17 and 26, below).
+    reserved[17, 26],
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
     // ADR 0055 owner decisions 28 and 33: one channel's record of one
@@ -199,9 +198,9 @@ open_kind!(
     // CHANNEL_ACCESS_GRANTED, which this revokes one grant of, so nobody the
     // channel does not admit learns who may read it.
     CHANNEL_ACCESS_REVOKED = 25,
-    // Plan milestone M07: a member's own hosted mailbox route, in
-    // SPACE_GOVERNANCE so exactly the members learn its intake secret.
-    SPACE_MAILBOX_ROUTE = 26,
+    // Code 26 (SPACE_MAILBOX_ROUTE, plan milestone M07) is retired and
+    // reserved, above: ADR 0057 removed the Space mailbox inbox, and Space
+    // messages reach an offline member from any online one.
     // ADR 0055 plan slice S35: the history a new member reads. Space-wide
     // governance in SPACE_GOVERNANCE beside SPACE_JOIN_POLICY_SET, whose
     // shape, authority and conflict rule it mirrors.
@@ -555,11 +554,6 @@ canonical!(
     RoomOwnershipTransferredAction,
     "room-ownership-transferred-action-v1",
     ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES
-);
-canonical!(
-    SpaceMailboxRouteAction,
-    "space-mailbox-route-action-v1",
-    ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES
 );
 impl private::Sealed for RoomScopedGenesisIdBody {}
 impl CanonicalBody for RoomScopedGenesisIdBody {

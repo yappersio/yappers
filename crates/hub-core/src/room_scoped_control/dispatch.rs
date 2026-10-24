@@ -51,7 +51,6 @@ pub enum DecodedRoomScopedControlAction {
     AdminAppointed(RoomAdminAppointedAction),
     AdminRemoved(RoomAdminRemovedAction),
     ChannelAccessRevoked(RoomChannelAccessRevokedAction),
-    SpaceMailboxRoute(SpaceMailboxRouteAction),
     SpaceHistoryPolicySet(RoomSpaceHistoryPolicySetAction),
     ChannelUpdated(RoomChannelUpdatedAction),
     ChannelArchived(RoomChannelArchivedAction),
@@ -331,9 +330,6 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_ACCESS_REVOKED, body)
     }
-    pub fn space_mailbox_route(body: &SpaceMailboxRouteAction) -> Result<Self, CanonicalWireError> {
-        Self::encode(RoomScopedControlKind::SPACE_MAILBOX_ROUTE, body)
-    }
     pub fn space_history_policy_set(
         body: &RoomSpaceHistoryPolicySetAction,
     ) -> Result<Self, CanonicalWireError> {
@@ -495,10 +491,6 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelAccessRevoked)
             }
-            RoomScopedControlKind::SPACE_MAILBOX_ROUTE => {
-                decode_canonical_body(self.body.as_slice())
-                    .map(DecodedRoomScopedControlAction::SpaceMailboxRoute)
-            }
             RoomScopedControlKind::SPACE_HISTORY_POLICY_SET => {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceHistoryPolicySet)
@@ -650,9 +642,6 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::RoleUnassigned(_)
         | DecodedRoomScopedControlAction::AdminAppointed(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_) => public,
-        // Plan milestone M07: only members may learn a route's intake secret,
-        // and a route names no channel.
-        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => public,
         // ADR 0055 plan slice S35: Space-wide governance, like the join
         // policy it sits beside.
         DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)

@@ -312,22 +312,6 @@
 //! edit, an attachment or a tombstone in one is rejected
 //! (`VoiceChannelContent`).
 //!
-//! # Space mailbox routes
-//!
-//! A member advertises the hosted mailbox that takes Space mailbox entries
-//! for it in a `SPACE_MAILBOX_ROUTE` (plan milestone M07, slice M07d, owner
-//! decision 41), which lives in the Space scope and names no subject: its
-//! author is the member it routes to, so a member only ever authors its own
-//! route, and an author that is no member at the route's position has none
-//! (`SpaceMailboxRouteNotMember`). A route belongs to the membership
-//! incarnation it was authored under -- the owner's genesis, or the latest of
-//! its author's joins in its causal past -- and ends with it: a kicked,
-//! banned or departed member has no route, and a member who joins again
-//! advertises a new one. Of one incarnation's routes the one the fold applies
-//! last is live ([`ScopedSpaceState::mailbox_route`]): a route is applied
-//! after every operation it follows, and of concurrent ones canonical order
-//! decides, as it does for the Space avatar.
-//!
 //! # History entitlement
 //!
 //! What of a channel's history an account reads (ADR 0055 plan slice S35)
@@ -1213,11 +1197,6 @@ pub struct ScopedSpaceState {
     /// in its causal past (ADR 0055 plan slice S35; see
     /// [`ScopedSpaceState::join_history`]).
     join_histories: BTreeMap<RoomOperationId, RoomHistoryEntitlement>,
-    /// (account, membership incarnation) to the route the fold applied last
-    /// among that incarnation's admitted `SPACE_MAILBOX_ROUTE`s with effect
-    /// (plan slice M07d), ended or not: only the current incarnation's is
-    /// live (see [`ScopedSpaceState::mailbox_route`]).
-    mailbox_routes: BTreeMap<(AccountId, RoomOperationId), ScopedSpaceMailboxRoute>,
     /// The name the fold applied last among the admitted `SPACE_UPDATED`s
     /// with effect (ADR 0055 plan slice S41b): a plain overwrite, `None`
     /// while the genesis name stands (see [`ScopedSpaceState::name`]).
@@ -1342,7 +1321,6 @@ impl ScopedSpaceState {
             infrastructure: None,
             history_policies: BTreeMap::new(),
             join_histories: BTreeMap::new(),
-            mailbox_routes: BTreeMap::new(),
             space_name: None,
             space_description: None,
             group_links: BTreeMap::new(),
@@ -2855,28 +2833,6 @@ impl ScopedSpaceState {
         self.join_histories.get(&membership_operation_id).copied()
     }
 
-    /// The account's live Space mailbox route (plan slice M07d): the route of
-    /// its current membership incarnation the fold applied last. `None` for
-    /// a non-member, a kicked, banned or departed account, and a member whose
-    /// current incarnation advertised none.
-    #[must_use]
-    pub fn mailbox_route(&self, account_id: AccountId) -> Option<&ScopedSpaceMailboxRoute> {
-        let membership = self.membership(account_id)?;
-        self.mailbox_routes.get(&(account_id, membership))
-    }
-
-    /// Every current member's live Space mailbox route, in ascending account
-    /// order (see [`ScopedSpaceState::mailbox_route`]): whom a Space mailbox
-    /// entry can reach while it is offline.
-    pub fn mailbox_routes(
-        &self,
-    ) -> impl Iterator<Item = (AccountId, &ScopedSpaceMailboxRoute)> + '_ {
-        self.members().filter_map(|(account_id, membership)| {
-            let route = self.mailbox_routes.get(&(account_id, membership))?;
-            Some((account_id, route))
-        })
-    }
-
     /// Whether the message this create founded has an admitted tombstone
     /// (ADR 0055 plan slice S21). `create_operation_id` is the
     /// `MESSAGE_CREATED` operation's own id, the same key
@@ -3666,9 +3622,6 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::ChannelAccessRevoked(action) => {
             authorize_channel_access_revoked(state, operation, &action)
-        }
-        DecodedRoomScopedControlAction::SpaceMailboxRoute(_) => {
-            authorize_space_mailbox_route(state, operation)
         }
         DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_) => {
             authorize_space_history_policy_set(state, operation)
@@ -5204,38 +5157,12 @@ fn join_history_policy(
     latest.unwrap_or(RoomHistoryEntitlement::ALL_RETAINED)
 }
 
-/// Admits a member's own Space mailbox route (plan slice M07d; see "Space
-/// mailbox routes" in the module documentation). The route names no subject
-/// and needs no permission bit, only membership at its own position: one
-/// whose author a denial had taken it from has no effect, and one whose
-/// author never was a member, or that follows none of its author's joins,
-/// is refused. `decode_room_scoped_control_action` already refused it
-/// outside the Space scope.
-fn authorize_space_mailbox_route(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-) -> ScopedAuthorization {
-    let verdict = require_permission(
-        state,
-        operation,
-        RoomPermissions::NONE,
-        ScopedRejectReason::SpaceMailboxRouteNotMember,
-    );
-    if verdict != ScopedAuthorization::Admit {
-        return verdict;
-    }
-    match route_incarnation(state, operation) {
-        Some(_) => ScopedAuthorization::Admit,
-        None => ScopedAuthorization::Reject(ScopedRejectReason::SpaceMailboxRouteNotMember),
-    }
-}
-
-/// The membership incarnation a `SPACE_MAILBOX_ROUTE` belongs to (plan slice
-/// M07d): the Space genesis for a founder that never joined again; for any
-/// other author the latest of its effective incarnations in the route's
-/// causal past -- the one none of the others follows, the greatest id should
-/// several qualify. `None` when the route follows none of them. A member
-/// that joined once, as nearly every one has, costs a walk down the route's
+/// The membership incarnation `operation`'s author acts under: the Space
+/// genesis for a founder that never joined again; for any other author the
+/// latest of its effective incarnations in the operation's causal past --
+/// the one none of the others follows, the greatest id should several
+/// qualify. `None` when the operation follows none of them. A member that
+/// joined once, as nearly every one has, costs a walk down the operation's
 /// past only as far as its join.
 fn route_incarnation(
     state: &ScopedSpaceState,
@@ -8779,21 +8706,6 @@ fn apply_admitted_governance(
                     place: ScopedSpacePlace::of(state, operation),
                 };
                 state.transfers.insert(operation_id, transfer);
-            }
-        }
-        // Plain overwrite per incarnation, like `SpaceAvatarSet`: a route is
-        // applied after everything it follows, and canonical order decides
-        // between concurrent ones.
-        DecodedRoomScopedControlAction::SpaceMailboxRoute(route) => {
-            if let Some(membership_operation_id) = route_incarnation(state, operation) {
-                state.mailbox_routes.insert(
-                    (body.author_account_id, membership_operation_id),
-                    ScopedSpaceMailboxRoute {
-                        operation_id,
-                        membership_operation_id,
-                        route,
-                    },
-                );
             }
         }
         // Plain overwrite per field, the rule CategoryUpdated follows; an
