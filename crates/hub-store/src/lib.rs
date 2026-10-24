@@ -114,7 +114,7 @@ pub use room_scoped_delivery::{
     RoomScopedDeliveryChain, RoomScopedDeliveryError,
 };
 mod room_scoped_durable;
-pub use room_scoped_durable::RoomScopedDurableStoreError;
+pub use room_scoped_durable::{RoomScopedDurableScopeReader, RoomScopedDurableStoreError};
 mod room_scoped_held_from;
 mod room_scoped_index;
 mod scoped_attachment_reference_page;

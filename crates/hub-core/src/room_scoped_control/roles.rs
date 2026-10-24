@@ -287,32 +287,3 @@ impl RoomOwnershipTransferredAction {
         Ok(())
     }
 }
-
-/// A member's hosted mailbox route (plan milestone M07, `docs/mvp-plan.md`
-/// 3.5): the mailbox server that hosts its inbox, that inbox, and the Space
-/// intake secret it registered there, which other members present to enqueue
-/// Space mailbox entries for it. Lives in `SPACE_GOVERNANCE`, which every
-/// member and no one else reads. It names no subject: the enclosing
-/// operation's author is the member it routes to, so a member only ever
-/// authors its own route. Which of a member's routes is current is the
-/// reducer's rule.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpaceMailboxRouteAction {
-    pub version: WireVersion,
-    pub mailbox_endpoint_id: IrohEndpointId,
-    pub inbox_id: MailboxInboxId,
-    pub intake_secret: SpaceMailboxIntakeSecret,
-    pub ext: OpaqueExtensions,
-}
-
-impl SpaceMailboxRouteAction {
-    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.mailbox_endpoint_id.as_bytes() == &[0; 32]
-            || self.inbox_id.as_bytes() == &[0; 32]
-            || self.intake_secret.as_bytes() == &[0; 32]
-        {
-            return Err(RoomScopedControlShapeError::ZeroIdentifier);
-        }
-        Ok(())
-    }
-}

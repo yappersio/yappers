@@ -605,7 +605,7 @@ describe.each(LOCALES)("HubComposer (%s)", (locale) => {
     const counter = part(html, "composer", "counter");
     expect(counter.attrs["data-visible"]).toBe("");
     expect(text(counter)).toBe(`${(3_712).toLocaleString(locale)} / ${(4_000).toLocaleString(locale)}`);
-    expect(byRole(html, "textbox", copy.inputLabel)?.attrs.maxLength).toBe("4000");
+    expect(byRole(html, "textbox", copy.inputLabel)?.attrs.maxLength).toBeUndefined();
   });
 
   it("counts bytes without a character limit on the input", () => {

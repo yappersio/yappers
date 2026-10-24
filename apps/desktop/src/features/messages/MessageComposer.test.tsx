@@ -52,7 +52,8 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
     const html = render();
     expect(byRole(html, "button", "Attach files")).not.toBeNull();
     expect(hasPart(html, "attachment-tray", "root")).toBe(false);
-    expect(html).toContain("0 / 16,384");
+    // A text DM counts characters, as in Spaces: the counter shows only near 4,000.
+    expect(html).not.toContain(" / 4,000");
   });
 
   it("shows the picked files as the tray, one card each, and counts the caption against 8,192 bytes", () => {

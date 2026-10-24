@@ -261,7 +261,15 @@ impl MailboxInbox {
             if let Err(error) = self.validate_current(endpoint) {
                 return MailboxPollAttempt::failed(report, error);
             }
-            if frame.header.lease_expires_at_ms <= now_ms {
+            // The lease's expiry is the server's clock: judge it with the
+            // skew every command is allowed, and let the ack's own check
+            // refuse a lease the server already ended.
+            if frame
+                .header
+                .lease_expires_at_ms
+                .saturating_add(ALLOWED_CLOCK_SKEW_MS)
+                <= now_ms
+            {
                 report.rejected = report.rejected.saturating_add(1);
                 continue;
             }

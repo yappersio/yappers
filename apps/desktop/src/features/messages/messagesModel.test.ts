@@ -98,28 +98,27 @@ describe("conversation history model", () => {
     ).toBe("18446744073709551614");
   });
 
-  it("enforces exact UTF-8 composer boundaries", () => {
+  it("enforces the composer's character limit within the byte bound", () => {
     expect(MESSAGE_TEXT_CONTENT_TYPE).toBe("text/plain; charset=utf-8");
     expect(encodeMessageDraft("")).toEqual({
       kind: "invalid",
       reason: "empty",
       byteLength: 0,
     });
-    expect(encodeMessageDraft("a".repeat(MESSAGE_TEXT_MAX_BYTES))).toMatchObject({
-      kind: "valid",
-      byteLength: 16_384,
-    });
-    expect(
-      encodeMessageDraft("a".repeat(MESSAGE_TEXT_MAX_BYTES + 1)),
-    ).toEqual({
+    // At most 4,000 characters, counted as code points: an emoji is one.
+    expect(encodeMessageDraft("a".repeat(4_000))).toMatchObject({ kind: "valid", byteLength: 4_000 });
+    expect(encodeMessageDraft("a".repeat(4_001))).toEqual({
       kind: "invalid",
       reason: "too_large",
-      byteLength: 16_385,
+      byteLength: 4_001,
     });
-    expect(encodeMessageDraft("🙂".repeat(4_096))).toMatchObject({
+    expect(encodeMessageDraft("🙂".repeat(4_000))).toMatchObject({
       kind: "valid",
-      byteLength: 16_384,
+      byteLength: 16_000,
     });
+    expect(encodeMessageDraft("🙂".repeat(4_001))).toMatchObject({ kind: "invalid", reason: "too_large" });
+    // Every text of 4,000 characters fits the byte bound.
+    expect(4 * 4_000).toBeLessThanOrEqual(MESSAGE_TEXT_MAX_BYTES);
   });
 });
 

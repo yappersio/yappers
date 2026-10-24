@@ -7,8 +7,8 @@ use hub_core::{
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
     ids::{
-        AccountId, CiphertextBlobHash, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId,
-        RoomBrandingBlobHash, RoomBrandingId, RoomChannelId, RoomId, RoomOperationId,
+        AccountId, CiphertextBlobHash, DeviceId, ManifestId, RoomBrandingBlobHash, RoomBrandingId,
+        RoomChannelId, RoomId, RoomOperationId,
     },
     limits::{
         ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
@@ -26,9 +26,9 @@ use hub_core::{
         ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_OBSERVED_BANS,
         ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
         ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
-        ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
-        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
+        ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_PAGE_ENTRIES,
+        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
     },
     room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
@@ -40,7 +40,7 @@ use hub_core::{
     room_scoped_control::*,
     room_scoped_governance::{GovernanceHeader, GovernanceRecord, decode_governance_record},
     room_scoped_operation::*,
-    wire::{Ed25519Signature, SpaceMailboxIntakeSecret, WireVersion},
+    wire::{Ed25519Signature, WireVersion},
 };
 
 /// One chain cutoff at device generation 1 whose tip is `[31; 32]`: `lane`
@@ -1532,11 +1532,7 @@ fn channel_access_revoked_kind_code_is_twenty_five() {
         RoomScopedControlKind::from_code(25).unwrap(),
         RoomScopedControlKind::CHANNEL_ACCESS_REVOKED
     );
-    // 26 is SPACE_MAILBOX_ROUTE since plan milestone M07.
-    assert_eq!(
-        RoomScopedControlKind::from_code(26).unwrap(),
-        RoomScopedControlKind::SPACE_MAILBOX_ROUTE
-    );
+    // 26 is retired: see `retired_space_mailbox_route_code_twenty_six_is_reserved`.
     assert_eq!(RoomChannelAccessMode::READ_WRITE.code(), 1);
     assert_eq!(RoomChannelAccessMode::READ_ONLY.code(), 2);
     for code in [0, 3, u16::MAX] {
@@ -1747,7 +1743,7 @@ fn space_join_policy_set_kind_code_is_sixteen() {
 
 #[test]
 fn retired_channel_key_epoch_sealed_code_seventeen_is_reserved() {
-    assert_eq!(RoomScopedControlKind::RESERVED, &[17]);
+    assert_eq!(RoomScopedControlKind::RESERVED, &[17, 26]);
     assert!(RoomScopedControlKind::is_reserved(17));
     for code in [16, 18] {
         assert!(!RoomScopedControlKind::is_reserved(code));
@@ -2415,118 +2411,17 @@ fn role_and_admin_kind_codes_are_eighteen_to_twenty_four() {
     // `channel_access_revoked_kind_code_is_twenty_five` for that probe now.
 }
 
-// Plan milestone M07: a member's hosted mailbox route.
-
-fn mailbox_route() -> SpaceMailboxRouteAction {
-    SpaceMailboxRouteAction {
-        version: WireVersion::new(),
-        mailbox_endpoint_id: IrohEndpointId::from_bytes([0x41; 32]),
-        inbox_id: MailboxInboxId::from_bytes([0x42; 32]),
-        intake_secret: SpaceMailboxIntakeSecret::from_bytes([0x43; 32]),
-        ext: Default::default(),
-    }
-}
-
-/// The route's canonical bytes, assembled field by field: V1 byte, then the
-/// fixed-size endpoint, inbox and intake secret.
-fn mailbox_route_bytes() -> Vec<u8> {
-    let mut bytes = vec![0x01];
-    bytes.extend([0x41; 32]);
-    bytes.extend([0x42; 32]);
-    bytes.extend([0x43; 32]);
-    bytes
-}
+// ADR 0057 removed the Space mailbox inbox: the route control that carried a
+// member's hosted inbox (plan milestone M07) is retired and its code reserved.
 
 #[test]
-fn space_mailbox_route_matches_independently_assembled_bytes_at_its_exact_bound() {
-    let route = mailbox_route();
-    let bytes = encode_canonical_body(&route).unwrap();
-    assert_eq!(bytes, mailbox_route_bytes());
-    assert_eq!(bytes.len(), ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES);
-    assert_eq!(
-        decode_canonical_body::<SpaceMailboxRouteAction>(&bytes).unwrap(),
-        route
-    );
-    // The wrapper: V1 byte, kind 26, the body's one-byte length, the body.
-    let action = RoomScopedControlAction::space_mailbox_route(&route).unwrap();
-    assert_eq!(action.kind, RoomScopedControlKind::SPACE_MAILBOX_ROUTE);
-    let mut wrapper = vec![0x01, 26, 97];
-    wrapper.extend(mailbox_route_bytes());
-    assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
-    assert_eq!(
-        decode_canonical_body::<RoomScopedControlAction>(&wrapper).unwrap(),
-        action
-    );
-    let oversized = vec![1; ROOM_SPACE_MAILBOX_ROUTE_ACTION_BYTES + 1];
-    assert!(decode_canonical_body::<SpaceMailboxRouteAction>(&oversized).is_err());
-}
-
-#[test]
-fn space_mailbox_route_lives_in_the_space_scope_only() {
-    let action = RoomScopedControlAction::space_mailbox_route(&mailbox_route()).unwrap();
-    assert_eq!(
-        decode_room_scoped_control_action(&envelope(&action, false)).unwrap(),
-        DecodedRoomScopedControlAction::SpaceMailboxRoute(mailbox_route())
-    );
-    // A route names no channel, and only members may read its secret.
+fn retired_space_mailbox_route_code_twenty_six_is_reserved() {
+    assert!(RoomScopedControlKind::is_reserved(26));
     assert!(matches!(
-        decode_room_scoped_control_action(&envelope(&action, true)),
-        Err(RoomScopedControlDecodeError::WrongScope)
+        RoomScopedControlKind::from_code(26),
+        Err(RoomScopedControlShapeError::ReservedKind(26))
     ));
-}
-
-#[test]
-fn space_mailbox_route_rejects_zero_fields_and_noncanonical_bytes() {
-    mailbox_route().validate_shape().unwrap();
-    let rejects = |input: &[u8]| decode_canonical_body::<SpaceMailboxRouteAction>(input).is_err();
-    // A zero endpoint, inbox or intake secret.
-    for range in [1..33, 33..65, 65..97] {
-        let mut invalid = mailbox_route_bytes();
-        invalid[range].fill(0);
-        assert!(rejects(&invalid));
-    }
-    for invalid in [
-        SpaceMailboxRouteAction {
-            mailbox_endpoint_id: IrohEndpointId::from_bytes([0; 32]),
-            ..mailbox_route()
-        },
-        SpaceMailboxRouteAction {
-            inbox_id: MailboxInboxId::from_bytes([0; 32]),
-            ..mailbox_route()
-        },
-        SpaceMailboxRouteAction {
-            intake_secret: SpaceMailboxIntakeSecret::from_bytes([0; 32]),
-            ..mailbox_route()
-        },
-    ] {
-        assert_eq!(
-            invalid.validate_shape(),
-            Err(RoomScopedControlShapeError::ZeroIdentifier)
-        );
-        assert!(RoomScopedControlAction::space_mailbox_route(&invalid).is_err());
-    }
-    // An unknown version, a trailing byte and a truncated body.
-    let mut version = mailbox_route_bytes();
-    version[0] = 2;
-    assert!(rejects(&version));
-    let mut trailing = mailbox_route_bytes();
-    trailing.push(0);
-    assert!(rejects(&trailing));
-    let truncated = mailbox_route_bytes();
-    assert!(rejects(&truncated[..truncated.len() - 1]));
-    // The secret never reaches a log.
-    let debug = format!("{:?}", mailbox_route());
-    assert!(debug.contains("SpaceMailboxIntakeSecret([REDACTED])"));
-    assert!(!debug.contains("67, 67"));
-}
-
-#[test]
-fn space_mailbox_route_kind_code_is_twenty_six() {
-    assert_eq!(RoomScopedControlKind::SPACE_MAILBOX_ROUTE.code(), 26);
-    assert_eq!(
-        RoomScopedControlKind::from_code(26).unwrap(),
-        RoomScopedControlKind::SPACE_MAILBOX_ROUTE
-    );
+    assert!(postcard::from_bytes::<RoomScopedControlKind>(&[26]).is_err());
     // 27 is SPACE_HISTORY_POLICY_SET since plan slice S35 -- see
     // `space_history_policy_set_kind_code_is_twenty_seven` for that probe now.
     assert_eq!(

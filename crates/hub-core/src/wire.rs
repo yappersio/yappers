@@ -241,13 +241,6 @@ secret_wire_bytes!(
     16
 );
 secret_wire_bytes!(
-    /// Write-only capability secret a Space member registers with its hosted
-    /// mailbox server and advertises to the Space, so other members may
-    /// enqueue Space mailbox entries into its inbox.
-    SpaceMailboxIntakeSecret,
-    32
-);
-secret_wire_bytes!(
     /// General bearer or pairing capability secret.
     CapabilitySecret,
     32

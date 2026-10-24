@@ -57,6 +57,10 @@ pub const DIRECT_MESSAGE_REPLY_CONTENT_TYPE: &str = "application/vnd.hub.direct-
 /// archived DM's UTF-8 text (`hub_crypto::MAX_LOCAL_MESSAGE_BYTES`), so every
 /// reply that decodes also archives.
 pub const DIRECT_MESSAGE_TEXT_BYTES: usize = 16 * 1024;
+const _: () = assert!(
+    4 * crate::limits::MESSAGE_TEXT_CHARS <= DIRECT_MESSAGE_TEXT_BYTES,
+    "a DM's text of the most characters fits its byte bound, four bytes a character"
+);
 
 /// One encoded [`DirectMessageReply`]'s exact worst case: `version` (1) +
 /// `reply_to` (16, fixed array) + the text's Postcard length varint (3 bytes

@@ -441,15 +441,17 @@ pub async fn scoped_unpin_message(
         .map_err(Into::into)
 }
 
-/// ADR 0055 plan slice S42d: a channel's pinned messages, newest pin first.
+/// ADR 0055 plan slice S42d: a page of a channel's pinned messages, newest
+/// pin first, those older than `before`.
 #[tauri::command]
 pub async fn scoped_pinned_messages(
     space_id: String,
     channel_id: String,
+    before: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedPinnedMessagesResponse, CommandError> {
     state
-        .scoped_pinned_messages(space_id, channel_id)
+        .scoped_pinned_messages(space_id, channel_id, before)
         .await
         .map_err(Into::into)
 }

@@ -411,7 +411,6 @@ fn scoped_control_signature_rejects_rebound_denial_subject_cutoffs_and_observed_
                 | DecodedRoomScopedControlAction::AdminAppointed(_)
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
                 | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
-                | DecodedRoomScopedControlAction::SpaceMailboxRoute(_)
                 | DecodedRoomScopedControlAction::SpaceHistoryPolicySet(_)
                 | DecodedRoomScopedControlAction::ChannelUpdated(_)
                 | DecodedRoomScopedControlAction::ChannelArchived(_)

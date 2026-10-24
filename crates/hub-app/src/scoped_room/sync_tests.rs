@@ -1546,7 +1546,7 @@ async fn maximum_plaintext_message_reaches_connected_peer() {
     // push path, never the on-connect exchange.
     settle().await;
 
-    let text = "m".repeat(CHANNEL_MESSAGE_TEXT_BYTES);
+    let text = super::test_support::text_of_bytes("", CHANNEL_MESSAGE_TEXT_BYTES);
     owner
         .app
         .scoped_rooms()
@@ -1613,10 +1613,7 @@ const S26_BURST_MESSAGES: usize = ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH;
 /// reproduction needs. Mirrors `real_iroh_tests.rs`'s own
 /// `flow_control_message_text`.
 fn s26_burst_message_text(prefix: &str, index: usize) -> String {
-    let mut text = format!("{prefix}{index:04}-");
-    let filler_len = CHANNEL_MESSAGE_TEXT_BYTES.saturating_sub(text.len());
-    text.extend(std::iter::repeat_n('x', filler_len));
-    text
+    super::test_support::text_of_bytes(&format!("{prefix}{index:04}-"), CHANNEL_MESSAGE_TEXT_BYTES)
 }
 
 /// Every message `account` currently sees in `channel_id`, oldest first --

@@ -464,10 +464,10 @@ fn collect_all_message_texts(
 /// identical string) padded with filler up to exactly
 /// [`LARGE_MESSAGE_TEXT_BYTES`].
 fn flow_control_message_text(index: usize) -> String {
-    let mut text = format!("{FLOW_CONTROL_MESSAGE_PREFIX}{index:04}-");
-    let filler_len = LARGE_MESSAGE_TEXT_BYTES.saturating_sub(text.len());
-    text.extend(std::iter::repeat_n('x', filler_len));
-    text
+    super::test_support::text_of_bytes(
+        &format!("{FLOW_CONTROL_MESSAGE_PREFIX}{index:04}-"),
+        LARGE_MESSAGE_TEXT_BYTES,
+    )
 }
 
 /// ADR 0055 plan slice S14. Owner creates a Space and a channel, invites a

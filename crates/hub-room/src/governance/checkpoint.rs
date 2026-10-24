@@ -409,7 +409,7 @@ pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
 }
 
 /// Whether a covered record is one a device may prune once superseded: a
-/// setting, a role update or a mailbox route. Everything a verdict on kept
+/// setting or a role update. Everything a verdict on kept
 /// content may still need -- incarnations, denials, losses and their
 /// statements, grants, roles' definitions, invites, the genesis and the
 /// chain of ownership -- is kept whole.
@@ -427,7 +427,6 @@ fn replaceable(action: &Action) -> bool {
             | Action::WordFilterSet(_)
             | Action::WordFilterEntriesSet(_)
             | Action::RoleUpdated(_)
-            | Action::SpaceMailboxRoute(_)
     )
 }
 

@@ -2803,6 +2803,55 @@ mod tests {
         );
     }
 
+    /// A scope past the 10,000-operation work limit (a 5,000-member Space's
+    /// governance, two records a member): reading its whole closure at that
+    /// limit, as sync's `WantOps` walks once did past their point reads, is
+    /// refused; the scope reader walks all of it from its head, one
+    /// operation at a time.
+    #[test]
+    fn a_scope_past_the_work_limit_walks_through_the_scope_reader() {
+        const WORK_LIMIT: u64 = MAX_SCOPED_LOG_ACTIONS as u64;
+        const TOTAL: u64 = WORK_LIMIT + 50;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
+        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
+        let mut previous = None;
+        let mut seq = 1_u64;
+        while seq <= TOTAL {
+            let mut operations = Vec::new();
+            for _ in 0..(TOTAL / 2 + 1).min(TOTAL + 1 - seq) {
+                let operation = account.message(ROOM, seq, previous, (seq % 251) as u8);
+                previous = Some(operation.unsigned.operation_id);
+                operations.push(operation);
+                seq += 1;
+            }
+            store
+                .commit_room_scoped_relayed_admission(
+                    &batch_of(&account, ROOM, operations),
+                    WORK_LIMIT,
+                )
+                .unwrap();
+        }
+
+        assert!(matches!(
+            store.room_scoped_admission_operations(scope_id, generation_id, WORK_LIMIT),
+            Err(RoomScopedAdmissionError::Durable(
+                room_scoped_durable::RoomScopedDurableStoreError::WorkLimit
+            ))
+        ));
+        let reader = store.room_scoped_durable_scope_reader(scope_id).unwrap();
+        let mut walked = 0_u64;
+        let mut next = previous;
+        while let Some(operation_id) = next {
+            let operation = reader.operation(operation_id).unwrap().expect("held");
+            walked += 1;
+            next = operation.unsigned.id_body.previous_operation_id;
+        }
+        assert_eq!(walked, TOTAL);
+    }
+
     #[test]
     fn work_limit_still_errors_through_the_cache() {
         let dir = tempfile::tempdir().unwrap();

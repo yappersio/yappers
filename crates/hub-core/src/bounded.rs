@@ -13,6 +13,18 @@ pub enum LimitError {
     StringBytes { actual: usize, limit: usize },
     #[error("item count exceeds limit: {actual} > {limit}")]
     Items { actual: usize, limit: usize },
+    #[error("character count exceeds limit: {actual} > {limit}")]
+    Characters { actual: usize, limit: usize },
+}
+
+/// Refuses `text` past `limit` characters (Unicode scalar values, what
+/// `str::chars` counts): a bound a person reads, beside any byte bound.
+pub fn check_characters(text: &str, limit: usize) -> Result<(), LimitError> {
+    let actual = text.chars().count();
+    if actual > limit {
+        return Err(LimitError::Characters { actual, limit });
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

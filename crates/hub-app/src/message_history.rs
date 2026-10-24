@@ -336,6 +336,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         text: &str,
         reply_to: Option<DeliveryId>,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
         let Some(reply_to) = reply_to else {
             return Ok(DirectMessageDraft {
                 content_type: ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())?,
@@ -359,7 +360,9 @@ impl<'app> MessageHistoryUseCases<'app> {
     /// round 1, T29h) -- files `crate::stage_direct_message_attachments`
     /// staged -- with `text` as its caption, possibly empty, answering the DM
     /// delivered as `reply_to` as [`Self::direct_message`] does. A caption
-    /// longer than a DM with files may carry is [`MessageHistoryError::Limit`].
+    /// longer than a DM with files may carry, or than
+    /// [`hub_core::limits::MESSAGE_TEXT_CHARS`] characters, is
+    /// [`MessageHistoryError::Limit`].
     pub fn direct_message_with_attachments(
         &self,
         local_account: AccountId,
@@ -368,6 +371,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         reply_to: Option<DeliveryId>,
         attachments: Vec<DirectMessageAttachment>,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
         if let Some(reply_to) = reply_to {
             self.require_reply_target_in_conversation(local_account, peer, reply_to)?;
         }
@@ -494,6 +498,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         if text.trim().is_empty() {
             return Err(MessageHistoryError::EmptyEdit);
         }
+        hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
         if message.body() == ArchivedMessageBody::Attachments
             && text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
         {

@@ -308,12 +308,14 @@ pub struct ScopedMessageReactorsResponse {
     account_ids: Vec<String>,
 }
 
-/// A channel's pinned messages, newest pin first (ADR 0055 plan slice
-/// S42d): each exactly as a message page shows it.
+/// A page of a channel's pinned messages, newest pin first (ADR 0055 plan
+/// slice S42d): each exactly as a message page shows it. `next_cursor`, in a
+/// message page's cursor form, lists the older pins as the next `before`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedPinnedMessagesResponse {
     messages: Vec<ScopedMessageDto>,
+    next_cursor: Option<String>,
 }
 
 /// `permissions` is the local account's own permission mask by name, in
@@ -1917,26 +1919,34 @@ impl DesktopState {
         Ok(scoped_operations_response(operation_ids))
     }
 
-    /// A channel's pinned messages, newest pin first, at most 50 (ADR 0055
-    /// plan slice S42d). Reads decrypt with this device's key material, so
-    /// this unlocks the device.
+    /// A page of a channel's pinned messages, newest pin first, those older
+    /// than `before` (ADR 0055 plan slice S42d). Reads decrypt with this
+    /// device's key material, so this unlocks the device.
     pub async fn scoped_pinned_messages(
         &self,
         space_id: String,
         channel_id: String,
+        before: Option<String>,
     ) -> Result<ScopedPinnedMessagesResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let before = before
+            .as_deref()
+            .map(parse_scoped_message_cursor)
+            .transpose()?;
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let result =
-            self.app
-                .scoped_rooms()
-                .pinned_messages(device.signing_device(), room_id, channel_id);
-        let messages = result.map_err(map_scoped_projection_error)?;
+        let result = self.app.scoped_rooms().pinned_messages(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            before,
+        );
+        let page = result.map_err(map_scoped_projection_error)?;
         Ok(ScopedPinnedMessagesResponse {
-            messages: messages.into_iter().map(scoped_message_dto).collect(),
+            messages: page.messages.into_iter().map(scoped_message_dto).collect(),
+            next_cursor: page.next_cursor.map(encode_scoped_message_cursor),
         })
     }
 }
@@ -2545,7 +2555,7 @@ mod tests {
         );
         assert_eq!(first_channel(&state, &space_id).await["pinnedCount"], 1);
         let pinned = state
-            .scoped_pinned_messages(space_id.clone(), channel_id.clone())
+            .scoped_pinned_messages(space_id.clone(), channel_id.clone(), None)
             .await
             .unwrap();
         let pinned = serde_json::to_value(pinned).unwrap();

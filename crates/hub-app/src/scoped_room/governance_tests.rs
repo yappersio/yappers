@@ -24,9 +24,8 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     codec::encode_canonical_body,
-    ids::{
-        AccountId, ChainRef, IrohEndpointId, MailboxInboxId, RoomChannelId, RoomId, RoomOperationId,
-    },
+    ids::{AccountId, ChainRef, RoomChannelId, RoomId, RoomOperationId},
+    room::RoomName,
     room_channel::{RoomChannelName, RoomChannelTopic},
     room_operation::RoomOperationKind,
     room_permissions::RoomPermissions,
@@ -34,7 +33,7 @@ use hub_core::{
     room_scoped_control::{
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelUpdatedAction,
         RoomOwnershipTransferredAction, RoomRoleDefinedAction, RoomScopedControlAction,
-        SpaceMailboxRouteAction,
+        RoomSpaceUpdatedAction,
     },
     room_scoped_governance::{
         ChannelField, GovernanceHeader, SubjectKey, decode_governance_record,
@@ -42,7 +41,7 @@ use hub_core::{
     room_scoped_operation::{
         RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
-    wire::{SpaceMailboxIntakeSecret, WireVersion},
+    wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::{
@@ -208,21 +207,34 @@ fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
     governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
-/// `account`'s Space mailbox route number `index`: a record of the
-/// account's own `ROUTE` subject, which any member may write. Nothing
-/// authors one since Space traffic left the hosted mailbox (P2.3), but the
-/// stored kind still folds, so it stays the record of a plain member here.
-fn route(account: &TestAccount, index: usize) -> RoomScopedControlAction {
-    let mut secret = [0x5c; 32];
-    secret[..8].copy_from_slice(&u64::try_from(index).expect("an index").to_be_bytes());
-    let action = SpaceMailboxRouteAction {
+/// The Space's name number `index`: a record of the shared `SPACE_FIELD(name)`
+/// subject, which any member holding `EDIT_INFO` ([`let_members_rename`])
+/// may write, each one superseding the last.
+fn rename(index: usize) -> RoomScopedControlAction {
+    let action = RoomSpaceUpdatedAction {
         version: WireVersion::new(),
-        mailbox_endpoint_id: IrohEndpointId::from_bytes([0x61; 32]),
-        inbox_id: MailboxInboxId::from_bytes(*account.account_id().as_bytes()),
-        intake_secret: SpaceMailboxIntakeSecret::from_bytes(secret),
+        name: Some(RoomName::new(format!("Space {index}")).expect("a Space name")),
+        description: None,
         ext: Default::default(),
     };
-    RoomScopedControlAction::space_mailbox_route(&action).expect("encode the route")
+    RoomScopedControlAction::space_updated(&action).expect("encode the rename")
+}
+
+/// Lets every member of `owner`'s Space rename it (`EDIT_INFO`), so a plain
+/// member authors Space-scope records of its own ([`rename`]), and imports
+/// that into `member`.
+fn let_members_rename(owner: &TestAccount, member: &TestAccount, room_id: RoomId, at_ms: u64) {
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(
+            owner.device(),
+            room_id,
+            authoring::DEFAULT_MEMBER_PERMISSIONS.union(RoomPermissions::EDIT_INFO),
+            at_ms,
+        )
+        .expect("let members rename the Space");
+    import_space(owner, member, room_id);
 }
 
 /// Role number `index`'s definition: a record founding a subject of its own.
@@ -302,7 +314,7 @@ fn author(
     authored
 }
 
-/// `account` advertises its route number `index` in `room_id`: one record
+/// `account` renames `room_id` to its name number `index`: one record
 /// authored and committed.
 fn advertise(
     account: &TestAccount,
@@ -310,12 +322,12 @@ fn advertise(
     index: usize,
     at_ms: u64,
 ) -> SignedRoomScopedOperation {
-    author(account, room_id, &[route(account, index)], at_ms)
+    author(account, room_id, &[rename(index)], at_ms)
         .pop()
         .expect("one route")
 }
 
-/// `member`'s first route in `room_id`, then two routes at the next
+/// `member`'s first rename of `room_id`, then two renames at the next
 /// sequence, both following the first: a fork of its Space chain. The first
 /// and the last are committed; the middle one, signed while the first was
 /// its chain's tip, is not. Returns the three in that order. Consumes
@@ -326,7 +338,7 @@ fn forked_routes(
     at_ms: u64,
 ) -> [SignedRoomScopedOperation; 3] {
     let first = advertise(member, room_id, 1, at_ms);
-    let forked = sign_space(member, room_id, &[route(member, 2)], at_ms + 10)
+    let forked = sign_space(member, room_id, &[rename(2)], at_ms + 10)
         .pop()
         .expect("one route");
     let second = advertise(member, room_id, 3, at_ms + 20);
@@ -549,6 +561,7 @@ fn a_record_forged_below_a_kicks_frontier_is_admitted_without_effect() {
     let owner = TestAccount::create("s46m-forge-owner");
     let member = TestAccount::create("s46m-forge-member");
     let room_id = space_with_member(&owner, &member, 1_000);
+    let_members_rename(&owner, &member, room_id, 1_050);
     let [first, forged, second] = forked_routes(&member, room_id, 1_100);
     let (first_id, second_id) = (first.unsigned.operation_id, second.unsigned.operation_id);
     let report = admit(&member, &owner, room_id, vec![first, second]);
@@ -585,7 +598,7 @@ fn an_inflated_clock_is_refused_as_invalid() {
     let owner = TestAccount::create("s46m-clock-owner");
     let member = TestAccount::create("s46m-clock-member");
     let room_id = space_with_member(&owner, &member, 1_000);
-    let honest = sign_space(&owner, room_id, &[route(&owner, 1)], 1_100)
+    let honest = sign_space(&owner, room_id, &[rename(1)], 1_100)
         .pop()
         .expect("one route");
     let inflated = resigned(owner.device(), &honest, |header| {
@@ -872,7 +885,8 @@ fn a_flood_of_rejected_records_costs_no_reload() {
     let owner = TestAccount::create("s46m-flood-owner");
     let member = TestAccount::create("s46m-flood-member");
     let room_id = space_with_member(&owner, &member, 1_000);
-    let honest = sign_space(&member, room_id, &[route(&member, 1)], 1_100)
+    let_members_rename(&owner, &member, room_id, 1_050);
+    let honest = sign_space(&member, room_id, &[rename(1)], 1_100)
         .pop()
         .expect("one route");
     governance::reload(&member.app, room_id);
@@ -956,12 +970,8 @@ fn rejections_released_from_the_pending_buffer_spend_their_pushers_budget() {
     let owner = TestAccount::create("s46m-staged-owner");
     let member = TestAccount::create("s46m-staged-member");
     let room_id = space_with_member(&owner, &member, 1_000);
-    let mut routes = sign_space(
-        &member,
-        room_id,
-        &[route(&member, 1), route(&member, 2)],
-        1_100,
-    );
+    let_members_rename(&owner, &member, room_id, 1_050);
+    let mut routes = sign_space(&member, room_id, &[rename(1), rename(2)], 1_100);
     governance::reload(&member.app, room_id);
     let next = routes.pop().expect("the second route");
     let first = routes.pop().expect("the first route");
@@ -1150,13 +1160,14 @@ fn a_removed_members_records_past_the_store_bound_are_refused() {
     let owner = TestAccount::create("s46m-bound-owner");
     let member = TestAccount::create("s46m-bound-member");
     let room_id = space_with_member(&owner, &member, 1_000);
+    let_members_rename(&owner, &member, room_id, 1_050);
     owner
         .app
         .scoped_rooms()
         .kick_member(owner.device(), room_id, member.account_id(), 1_100)
         .expect("the owner kicks the member");
     let controls: Vec<RoomScopedControlAction> = (0..=REMOVED_CHAIN_BOUND)
-        .map(|index| route(&member, index))
+        .map(|index| rename(index))
         .collect();
     let routes = author(&member, room_id, &controls, 1_200);
 
@@ -1206,7 +1217,9 @@ fn derived_frontier_is_deterministic() {
     let second = TestAccount::create("s46m-frontier-second");
     let room_id = new_space(&owner, &[&member, &first, &second], 1_000);
     join(&owner, &member, room_id, 1_020);
-    import_space(&owner, &member, room_id);
+    // A chain the kick's rules never read by chain: `first`'s join.
+    join(&owner, &first, room_id, 1_050);
+    let_members_rename(&owner, &member, room_id, 1_080);
     let routes = forked_routes(&member, room_id, 1_100).to_vec();
     let report = admit(&member, &owner, room_id, routes);
     assert_eq!(report.admitted.len(), 3, "{report:?}");
@@ -1433,6 +1446,8 @@ fn admitting_messages_builds_no_governance_state() {
         "admitting messages built a governance state"
     );
 
+    let_members_rename(&owner, &member, room_id, 3_050);
+    let builds = governance::state_builds(&owner.app);
     let route = advertise(&member, room_id, 1, 3_100);
     let route_id = route.unsigned.operation_id;
     let report = admit(&member, &owner, room_id, vec![route]);
@@ -1457,6 +1472,7 @@ fn one_more_record_writes_its_own_rows_and_a_reload_rebuilds_the_same_state() {
     let room_id = space_with_member(&owner, &member, 1_000);
     let controls: Vec<RoomScopedControlAction> = (0..HISTORY_RECORDS).map(role).collect();
     author(&owner, room_id, &controls, 1_100);
+    let_members_rename(&owner, &member, room_id, 1_900);
     assert!(record_rows(&owner, room_id).len() > HISTORY_RECORDS);
 
     let route = advertise(&member, room_id, 1, 2_000);

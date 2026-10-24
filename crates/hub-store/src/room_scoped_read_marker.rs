@@ -40,13 +40,11 @@ const KEY_BYTES: usize = AccountId::BYTE_LEN + RoomId::BYTE_LEN + RoomChannelId:
 const VALUE_VERSION: u16 = 1;
 const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + RoomOperationId::BYTE_LEN;
 
-/// Generous per-store cap on distinct (local account, room, channel) read
-/// markers, matching the defensive-quota convention every other table in
-/// this store follows. The scoped protocol has no per-store "how many
-/// Spaces/channels" limit yet to derive this precisely from; this is
-/// simply a round number far above any real device's actual Space and
-/// channel count at MVP scale, kept as a hard ceiling so a runaway caller
-/// cannot grow this table without bound.
+/// Per-store cap on distinct (local account, room, channel) read markers,
+/// so a runaway caller cannot grow this table without bound. A new channel's
+/// marker past it evicts the marker with the oldest read position instead
+/// of failing: that channel, if it ever gets
+/// a new message, counts as unread again from the start.
 pub const MAX_ROOM_SCOPED_READ_MARKERS: usize = 8_192;
 
 /// Cheap account metadata sampled before a verified read-hint decision.
@@ -269,7 +267,9 @@ impl Store {
                 _ => candidate,
             };
             if current != Some(selected) {
-                ensure_capacity(table.len()?, current.is_none())?;
+                if current.is_none() && at_capacity(table.len()?)? {
+                    evict_oldest_read_position(&mut table)?;
+                }
                 table.insert(key.as_slice(), encode_value(selected).as_slice())?;
             }
             (selected, current != Some(selected))
@@ -318,14 +318,35 @@ fn validate_position(
     Ok(())
 }
 
-fn ensure_capacity(count: u64, inserting: bool) -> Result<(), RoomScopedReadMarkerError> {
+/// Whether the table holds its cap; past it the table is corrupt.
+fn at_capacity(count: u64) -> Result<bool, RoomScopedReadMarkerError> {
     let maximum = u64::try_from(MAX_ROOM_SCOPED_READ_MARKERS)
         .expect("room-scoped read-marker bound fits u64");
     if count > maximum {
         return Err(RoomScopedReadMarkerError::Corrupt);
     }
-    if inserting && count == maximum {
-        return Err(RoomScopedReadMarkerError::QuotaExceeded);
+    Ok(count == maximum)
+}
+
+/// Removes the marker with the oldest position, a row that does not decode
+/// first. One pass over the full table, only when a new channel's marker
+/// meets the cap.
+fn evict_oldest_read_position(
+    table: &mut redb::Table<&[u8], &[u8]>,
+) -> Result<(), RoomScopedReadMarkerError> {
+    let mut oldest: Option<(Option<RoomScopedReadMarkerPosition>, Vec<u8>)> = None;
+    for row in table.iter()? {
+        let (key, value) = row?;
+        let position = decode_value(value.value()).ok();
+        if oldest.as_ref().is_none_or(|(held, _)| position < *held) {
+            oldest = Some((position, key.value().to_vec()));
+            if position.is_none() {
+                break;
+            }
+        }
+    }
+    if let Some((_, key)) = oldest {
+        table.remove(key.as_slice())?;
     }
     Ok(())
 }
@@ -435,8 +456,6 @@ fn decode_value(encoded: &[u8]) -> Result<RoomScopedReadMarkerPosition, RoomScop
 pub enum RoomScopedReadMarkerError {
     #[error("room-scoped read-marker position is invalid")]
     InvalidPosition,
-    #[error("room-scoped read-marker table is full")]
-    QuotaExceeded,
     #[error("room-scoped read-marker table is corrupt")]
     Corrupt,
     #[error(transparent)]
@@ -490,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn full_marker_table_refuses_new_channels_but_existing_markers_advance() {
+    fn a_new_channel_past_the_cap_evicts_the_oldest_read_position() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let (account, room, _) = scope();
@@ -499,43 +518,52 @@ mod tests {
             bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
             RoomChannelId::from_bytes(bytes)
         };
-        // Seed valid rows in one transaction; the public call exercises admission at the cap.
+        // Seed valid rows in one transaction, channel 7 at the oldest read position; the public call
+        // exercises admission at the cap.
         let write = store.database().begin_write().unwrap();
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS).unwrap();
             for index in 0..MAX_ROOM_SCOPED_READ_MARKERS {
+                let read_at = if index == 7 { 1 } else { 5 };
                 table
                     .insert(
                         encode_key(account, room, channel(index)).as_slice(),
-                        encode_value(position(1, 1)).as_slice(),
+                        encode_value(position(read_at, 1)).as_slice(),
                     )
                     .unwrap();
             }
         }
         write.commit().unwrap();
         let fresh = channel(MAX_ROOM_SCOPED_READ_MARKERS);
-        assert!(matches!(
-            store.advance_room_scoped_read_marker(account, room, fresh, position(2, 2)),
-            Err(RoomScopedReadMarkerError::QuotaExceeded)
-        ));
         assert_eq!(
-            store.room_scoped_read_marker(account, room, fresh).unwrap(),
-            None
+            store
+                .advance_room_scoped_read_marker(account, room, fresh, position(9, 2))
+                .unwrap(),
+            position(9, 2)
         );
         assert_eq!(
             store
-                .advance_room_scoped_read_marker(account, room, channel(0), position(2, 2))
+                .room_scoped_read_marker(account, room, channel(7))
                 .unwrap(),
-            position(2, 2)
+            None,
+            "the oldest read position went"
         );
-        drop(store);
-        let store = Store::open(Some(directory.path())).unwrap();
-        assert!(
-            matches!(
-                store.advance_room_scoped_read_marker(account, room, fresh, position(3, 3)),
-                Err(RoomScopedReadMarkerError::QuotaExceeded)
-            ),
-            "restart does not reclaim marker capacity"
+        assert_eq!(
+            store.room_scoped_read_markers(account).unwrap().len(),
+            MAX_ROOM_SCOPED_READ_MARKERS
+        );
+        // An existing marker advances without evicting anything.
+        assert_eq!(
+            store
+                .advance_room_scoped_read_marker(account, room, channel(0), position(9, 3))
+                .unwrap(),
+            position(9, 3)
+        );
+        assert_eq!(
+            store
+                .room_scoped_read_marker(account, room, channel(1))
+                .unwrap(),
+            Some(position(5, 1))
         );
     }
 

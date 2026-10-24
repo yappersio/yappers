@@ -630,7 +630,7 @@ fn send_text_accepts_exact_text_bound_and_rejects_one_byte_over() {
         .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
         .unwrap();
 
-    let exact_text = "x".repeat(CHANNEL_MESSAGE_TEXT_BYTES);
+    let exact_text = super::test_support::text_of_bytes("", CHANNEL_MESSAGE_TEXT_BYTES);
     let sent = owner
         .app
         .scoped_rooms()
@@ -649,7 +649,7 @@ fn send_text_accepts_exact_text_bound_and_rejects_one_byte_over() {
     );
     assert_eq!(stored_text, Some(exact_text));
 
-    let over_text = "x".repeat(CHANNEL_MESSAGE_TEXT_BYTES + 1);
+    let over_text = super::test_support::text_of_bytes("", CHANNEL_MESSAGE_TEXT_BYTES + 1);
     let error = owner
         .app
         .scoped_rooms()
@@ -681,6 +681,53 @@ fn send_text_accepts_exact_text_bound_and_rejects_one_byte_over() {
         page.messages.len(),
         1,
         "the refused oversized attempt must not admit anything: {page:?}"
+    );
+}
+
+/// Owner decision 2026-10-24: a new message is at most
+/// [`hub_core::limits::MESSAGE_TEXT_CHARS`] characters, counted as code
+/// points: 4,000 Turkish letters send, one ASCII character more is refused
+/// with [`LimitError::Characters`] before anything is signed.
+#[test]
+fn send_text_takes_four_thousand_characters_and_refuses_one_more() {
+    let owner = TestAccount::create("limits-chars-owner");
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(owner.device(), "Owner Space", 1_000)
+        .unwrap()
+        .room_id;
+    let channel_id = rooms
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    rooms
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    let limit = hub_core::limits::MESSAGE_TEXT_CHARS;
+    rooms
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            &"\u{15f}".repeat(limit),
+            1_030,
+        )
+        .expect("4,000 two-byte characters send");
+    let error = rooms
+        .send_text(
+            owner.device(),
+            room_id,
+            channel_id,
+            &"x".repeat(limit + 1),
+            1_040,
+        )
+        .expect_err("one character more is refused");
+    assert!(
+        matches!(
+            error,
+            ScopedRoomError::Limit(LimitError::Characters { actual, limit: bound })
+                if actual == limit + 1 && bound == limit
+        ),
+        "{error:?}"
     );
 }
 
@@ -716,7 +763,7 @@ fn edit_text_rejects_text_one_byte_over_bound() {
         .send_text(owner.device(), room_id, channel_id, "original", 1_030)
         .unwrap();
 
-    let over_text = "x".repeat(CHANNEL_MESSAGE_TEXT_BYTES + 1);
+    let over_text = super::test_support::text_of_bytes("", CHANNEL_MESSAGE_TEXT_BYTES + 1);
     let error = owner
         .app
         .scoped_rooms()

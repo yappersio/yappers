@@ -37,7 +37,6 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         RoomChannelType, RoomIconId, RoomRoleColor, RoomScopedChainCutoffs, RoomScopedSpaceAvatar,
-        SpaceMailboxRouteAction,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,18 +242,6 @@ pub struct ScopedChannelPlacement {
 pub struct ScopedSpaceAvatarState {
     pub operation_id: RoomOperationId,
     pub avatar: RoomScopedSpaceAvatar,
-}
-
-/// One member's Space mailbox route (plan milestone M07, slice M07d; see
-/// "Space mailbox routes" in the module documentation): the
-/// `SPACE_MAILBOX_ROUTE` operation that set it, the membership incarnation
-/// it belongs to and ends with, and the hosted mailbox, inbox and Space
-/// intake secret it advertises.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopedSpaceMailboxRoute {
-    pub operation_id: RoomOperationId,
-    pub membership_operation_id: RoomOperationId,
-    pub route: SpaceMailboxRouteAction,
 }
 
 /// One chain a cutoff names: a writer lane's membership incarnation (`None`
@@ -568,8 +555,6 @@ pub enum ScopedRejectReason {
     ChannelAccessRevokePermissionDenied,
     #[error("a voice channel carries no messages, attachments, reactions or tombstones")]
     VoiceChannelContent,
-    #[error("a Space mailbox route's author holds no membership it could route to")]
-    SpaceMailboxRouteNotMember,
     #[error("issuer lacks manage_channels permission for channel updates")]
     ChannelUpdatePermissionDenied,
     #[error("issuer lacks manage_channels permission for channel deletion")]

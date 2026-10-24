@@ -55,8 +55,7 @@ use super::{
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
     ScopedChainCutoffs, ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceMailboxRoute,
-    ScopedSpaceRole, SpaceModeration,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -1083,7 +1082,7 @@ impl Book {
         for incarnation in &incarnations {
             self.incarnation_takes(ctx, account, *incarnation, deps, &mut takes);
         }
-        if let Some((member, _)) = &standing
+        if let Some(member) = &standing
             && state.owner != Some(account)
         {
             deps.push(Dep::Revoked);
@@ -1131,10 +1130,7 @@ impl Book {
             (!incarnation_ids.is_empty()).then_some(incarnation_ids),
         );
         state.bans.set(account, (!bans.is_empty()).then_some(bans));
-        let (member, route) =
-            standing.map_or((None, None), |(member, route)| (Some(member), route));
-        state.members.set(account, member);
-        state.routes.set(account, route);
+        state.members.set(account, standing);
         state
             .open_invites
             .set(account, (!open.is_empty()).then_some(open));
@@ -1607,15 +1603,14 @@ fn role_of(ctx: &Ctx<'_>, role_id: RoomOperationId) -> Option<ScopedSpaceRole> {
     })
 }
 
-/// `account`'s current membership and standing, with its incarnation's
-/// current mailbox route, `None` for no current membership. Each role it
-/// holds counts while the role stands.
+/// `account`'s current membership and standing, `None` for no current
+/// membership. Each role it holds counts while the role stands.
 fn member(
     ctx: &Ctx<'_>,
     state: &GovernanceState,
     account: AccountId,
     deps: &mut Vec<Dep>,
-) -> Option<(Member, Option<ScopedSpaceMailboxRoute>)> {
+) -> Option<Member> {
     let graph = ctx.graph();
     let incarnation = ctx.current_membership(account)?;
     let membership = graph.nodes[incarnation].id();
@@ -1641,17 +1636,6 @@ fn member(
             }
         }
     }
-    let route =
-        current(ctx, SubjectId::Route(account, membership), |_| true).and_then(
-            |route| match &graph.nodes[route].action {
-                Action::SpaceMailboxRoute(action) => Some(ScopedSpaceMailboxRoute {
-                    operation_id: graph.nodes[route].id(),
-                    membership_operation_id: membership,
-                    route: action.clone(),
-                }),
-                _ => None,
-            },
-        );
     let member = Member {
         membership,
         // Only role-local powers are materialized per member. Everyone is a
@@ -1666,7 +1650,7 @@ fn member(
         appointments,
         roles,
     };
-    Some((member, route))
+    Some(member)
 }
 
 /// Of the effective invites to `account`, those open: neither accepted nor

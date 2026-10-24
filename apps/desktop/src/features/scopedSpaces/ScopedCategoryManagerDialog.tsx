@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import type { ScopedCategorySummary, ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { clampUtf8Bytes, utf8ByteLength } from "../../shared/format/textLimits";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubPromptDialog } from "../../shared/ui/overlay/HubPromptDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -17,8 +18,8 @@ import {
 } from "./scopedCategoryActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
-/** A category name field takes at most this many characters. */
-export const CATEGORY_NAME_MAX = 200;
+/** A category name is at most this many UTF-8 bytes on the wire (`ROOM_CHANNEL_NAME_BYTES`). */
+export const CATEGORY_NAME_MAX_BYTES = 100;
 
 /**
  * The owner's category manager (design-system 10.5, ADR 0055 plan slice
@@ -94,13 +95,17 @@ export function ScopedCategoryManagerDialog({
           <form data-scope="space-categories" data-part="create" onSubmit={(event) => void handleCreate(event)}
             className="hub-has-scope hub-scope-space-categories hub-has-part hub-part-create"
           >
-            <HubField label={text.newCategoryNameLabel} error={createError}>
+            <HubField
+              label={text.newCategoryNameLabel}
+              error={createError}
+              counter={`${utf8ByteLength(newName)}/${CATEGORY_NAME_MAX_BYTES}`}
+            >
               <HubTextField
                 value={newName}
-                maxLength={CATEGORY_NAME_MAX}
+                maxLength={CATEGORY_NAME_MAX_BYTES}
                 disabled={creating}
                 onChange={(event) => {
-                  setNewName(event.target.value);
+                  setNewName(clampUtf8Bytes(event.target.value, CATEGORY_NAME_MAX_BYTES));
                   if (createError !== null) setCreateError(null);
                 }}
               />
@@ -139,7 +144,7 @@ export function ScopedCategoryManagerDialog({
         title={messages.spaceAdmin.renameCategoryTitle}
         fieldLabel={messages.spaceAdmin.renameCategoryTitle}
         value={renaming?.name ?? ""}
-        maxLength={CATEGORY_NAME_MAX}
+        maxBytes={CATEGORY_NAME_MAX_BYTES}
         submitLabel={text.saveEdit}
         validate={(value) => (value.trim().length === 0 ? text.categoryNameRequired : null)}
         onSubmit={async (value) => {

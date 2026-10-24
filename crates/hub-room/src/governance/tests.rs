@@ -433,12 +433,7 @@ fn derive(history: &[SignedRoomScopedOperation], state: &ScopedSpaceState) -> De
         if incarnations(body.author_account_id) > 1 || names_rejoined {
             differences.insert(operation_id, Difference::Rejoined);
         }
-        let keys = implied_subject_keys(
-            operation,
-            action,
-            |named| records.action(named),
-            authority.first().copied(),
-        );
+        let keys = implied_subject_keys(operation, action, |named| records.action(named));
         let Some(keys) = keys else {
             differences.insert(operation_id, Difference::Header);
             continue;

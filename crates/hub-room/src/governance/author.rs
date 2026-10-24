@@ -73,12 +73,10 @@ pub enum GovernanceDraftError {
 }
 
 /// The subjects `draft` writes by the `subject` module's convention, but
-/// for one its own id keys (see `super::input`); `authority` is the first
-/// entry of its named authority, which a mailbox route's subject reads.
+/// for one its own id keys (see `super::input`).
 fn draft_writes(
     ctx: &Ctx<'_>,
     draft: &GovernanceDraft<'_>,
-    authority: Option<RoomOperationId>,
 ) -> Result<Vec<SubjectKey>, GovernanceDraftError> {
     let channel = draft.scope.channel_id;
     let in_channel = || channel.ok_or(GovernanceDraftError::Underivable);
@@ -225,22 +223,6 @@ fn draft_writes(
             )],
             _ => return Err(GovernanceDraftError::UnknownReference),
         },
-        Action::SpaceMailboxRoute(_) => {
-            let authority = authority.ok_or(GovernanceDraftError::UnknownReference)?;
-            let membership_operation_id = match ctx.lookup(authority) {
-                Some(node) => match &ctx.record(node).action {
-                    Action::OwnershipTransferred(transfer) => {
-                        transfer.new_owner_membership_operation_id
-                    }
-                    _ => authority,
-                },
-                None => authority,
-            };
-            vec![SubjectKey::Route {
-                account_id: draft.author_account_id,
-                membership_operation_id,
-            }]
-        }
         Action::OwnershipTransferred(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
         Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
         Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
@@ -408,7 +390,7 @@ impl GovernanceEvaluator {
         }
         let authority = draft_authority(&ctx, draft);
         let first = authority.first().copied();
-        let writes = draft_writes(&ctx, draft, first)?;
+        let writes = draft_writes(&ctx, draft)?;
         let reads = draft_reads(&ctx, draft, first)?;
         let clocks = (writes.len() + reads.len()).max(1);
         let share = HEADER_CLOCK_ENTRY_BUDGET / clocks;

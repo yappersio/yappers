@@ -22,8 +22,8 @@ use hub_core::{
     },
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, IrohEndpointId, MailboxInboxId,
-        ManifestId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, ManifestId, RoomCategoryId,
+        RoomChannelId, RoomId, RoomOperationId,
     },
     room::RoomName,
     room_category::{RoomCategoryIdBody, derive_room_category_id},
@@ -55,7 +55,7 @@ use hub_core::{
         RoomScopedSpaceAvatarKey, RoomSpaceArchivedAction, RoomSpaceAvatarSetAction,
         RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomSpaceHistoryPolicySetAction,
         RoomSpaceJoinPolicySetAction, RoomSpaceUpdatedAction, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteAction, RoomTargetInviteCancellationAction, SpaceMailboxRouteAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
         default_room_target_invite_expiry, derive_room_scoped_room_id,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
@@ -69,18 +69,15 @@ use hub_core::{
         RoomScopedWriterOpenedAction,
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
-    wire::{
-        ContentKeyCiphertext, HpkeEncapsulation, KeyWrapSuite, SpaceMailboxIntakeSecret,
-        WireVersion,
-    },
+    wire::{ContentKeyCiphertext, HpkeEncapsulation, KeyWrapSuite, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 use hub_room::{
     ChainAnchors, ContentNeed, LanePosition, LaneVerdict, ScopedAttachmentOrigin,
     ScopedAuthorization, ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason,
-    ScopedSpaceError, ScopedSpaceMailboxRoute, ScopedSpaceReduction, ScopedSpaceRole,
-    ScopedSpaceState, ScopedVoiceStanding, authorize_scoped_operation, extend_scoped_space,
-    lane_profile, reduce_scoped_space, reduce_scoped_space_extensible,
+    ScopedSpaceError, ScopedSpaceReduction, ScopedSpaceRole, ScopedSpaceState, ScopedVoiceStanding,
+    authorize_scoped_operation, extend_scoped_space, lane_profile, reduce_scoped_space,
+    reduce_scoped_space_extensible,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -10931,349 +10928,6 @@ fn a_channels_type_is_fixed_by_its_creation() {
     let mut reversed = ops;
     reversed.reverse();
     assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
-}
-
-// Plan milestone M07, slice M07d: Space mailbox routes.
-
-/// A route to the hosted mailbox, inbox and intake secret `fill` fills.
-fn mailbox_route_action(fill: u8) -> SpaceMailboxRouteAction {
-    SpaceMailboxRouteAction {
-        version: WireVersion::new(),
-        mailbox_endpoint_id: IrohEndpointId::from_bytes([fill; 32]),
-        inbox_id: MailboxInboxId::from_bytes([fill; 32]),
-        intake_secret: SpaceMailboxIntakeSecret::from_bytes([fill; 32]),
-        ext: Default::default(),
-    }
-}
-
-fn mailbox_route_control(fill: u8) -> RoomScopedControlAction {
-    let route = mailbox_route_action(fill);
-    RoomScopedControlAction::space_mailbox_route(&route).unwrap()
-}
-
-/// A route names no subject (plan slice M07d): MEMBER's route is MEMBER's
-/// alone, under the incarnation its acceptance founded, and OWNER's is
-/// OWNER's, under the genesis. THIRD advertised none, and an account that
-/// is no member advertises nothing.
-#[test]
-fn a_member_advertises_only_its_own_mailbox_route() {
-    let space = build_small_space(member_permissions(0));
-    let member_route = space.member_control(
-        &mailbox_route_control(0x41),
-        &space.member_accept_op,
-        vec![],
-        1_060,
-    );
-    let owner_route = space.owner_control(
-        &mailbox_route_control(0x51),
-        &space.third_invite_op,
-        space.heads(),
-        1_060,
-    );
-    let outsider_route = space_control_operation(
-        &device(3),
-        OUTSIDER,
-        OUTSIDER_MANIFEST,
-        space.room,
-        &mailbox_route_control(0x61),
-        None,
-        space.heads(),
-        1_060,
-    );
-    let member_route_id = member_route.unsigned.operation_id;
-    let owner_route_id = owner_route.unsigned.operation_id;
-    let outsider_route_id = outsider_route.unsigned.operation_id;
-    let ops = space.with(&[&member_route, &owner_route, &outsider_route]);
-    let state = reduce_scoped_space(space.room, &ops).unwrap();
-
-    assert_eq!(
-        state.mailbox_route(MEMBER),
-        Some(&ScopedSpaceMailboxRoute {
-            operation_id: member_route_id,
-            membership_operation_id: space.member_accept_op.unsigned.operation_id,
-            route: mailbox_route_action(0x41),
-        })
-    );
-    assert_eq!(
-        state.mailbox_route(OWNER),
-        Some(&ScopedSpaceMailboxRoute {
-            operation_id: owner_route_id,
-            membership_operation_id: space.genesis_op.unsigned.operation_id,
-            route: mailbox_route_action(0x51),
-        })
-    );
-    assert_eq!(state.mailbox_route(THIRD), None);
-    assert_eq!(state.mailbox_route(OUTSIDER), None);
-    assert!(!state.is_admitted(outsider_route_id));
-    assert_eq!(
-        state.rejection_reason(outsider_route_id),
-        Some(&ScopedRejectReason::SpaceMailboxRouteNotMember)
-    );
-    assert_eq!(
-        state
-            .mailbox_routes()
-            .map(|(account_id, route)| (account_id, route.operation_id))
-            .collect::<Vec<_>>(),
-        vec![(OWNER, owner_route_id), (MEMBER, member_route_id)]
-    );
-    let mut reversed = ops;
-    reversed.reverse();
-    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
-}
-
-/// A route lives in the Space scope only (plan slice M07d, owner decision
-/// 41): the very same route in a channel's authority scope is refused, and
-/// routes nowhere.
-#[test]
-fn a_mailbox_route_lives_in_the_space_scope_only() {
-    let world = build_world();
-    let control = mailbox_route_control(0x41);
-    let in_channel = build_operation(
-        channel_scope(world.room, world.channel),
-        &world.member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        1,
-        None,
-        vec![],
-        channel_grant_authority(world.room, world.channel),
-        1_100,
-        RoomOperationKind::GOVERNANCE,
-        governance_body(&control),
-    );
-    let in_channel_id = in_channel.unsigned.operation_id;
-    let state = reduce_scoped_space(world.room, &world.with(&[&in_channel])).unwrap();
-    assert!(!state.is_admitted(in_channel_id));
-    assert_eq!(
-        state.rejection_reason(in_channel_id),
-        Some(&ScopedRejectReason::InvalidPayload)
-    );
-    assert_eq!(state.mailbox_route(MEMBER), None);
-
-    let in_space = space_control_operation(
-        &world.member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        world.room,
-        &control,
-        Some(&world.accept_op),
-        vec![],
-        1_100,
-    );
-    let state = reduce_scoped_space(world.room, &world.with(&[&in_space])).unwrap();
-    assert_eq!(
-        state.mailbox_route(MEMBER).map(|route| route.operation_id),
-        Some(in_space.unsigned.operation_id)
-    );
-}
-
-/// A member's latest route wins (plan slice M07d): a route that follows
-/// another replaces it, from the same device or from another device of the
-/// same account, and the replaced route stays admitted as it was.
-#[test]
-fn a_members_latest_mailbox_route_wins() {
-    let space = build_small_space(member_permissions(0));
-    let first = space.member_control(
-        &mailbox_route_control(0x41),
-        &space.member_accept_op,
-        vec![],
-        1_060,
-    );
-    let second = space.member_control(&mailbox_route_control(0x42), &first, vec![], 1_070);
-    let second_id = second.unsigned.operation_id;
-    let ops = space.with(&[&first, &second]);
-    let state = reduce_scoped_space(space.room, &ops).unwrap();
-    assert!(state.is_effective(first.unsigned.operation_id));
-    assert_eq!(
-        state.mailbox_route(MEMBER),
-        Some(&ScopedSpaceMailboxRoute {
-            operation_id: second_id,
-            membership_operation_id: space.member_accept_op.unsigned.operation_id,
-            route: mailbox_route_action(0x42),
-        })
-    );
-    let mut reversed = ops;
-    reversed.reverse();
-    assert_eq!(reduce_scoped_space(space.room, &reversed).unwrap(), state);
-
-    let other_device = device(12);
-    let third = space_control_operation(
-        &other_device,
-        MEMBER,
-        MEMBER_MANIFEST,
-        space.room,
-        &mailbox_route_control(0x43),
-        None,
-        vec![second_id],
-        1_080,
-    );
-    let ops = space.with(&[&third, &second, &first]);
-    let state = reduce_scoped_space(space.room, &ops).unwrap();
-    assert_eq!(
-        state.mailbox_route(MEMBER).map(|route| route.operation_id),
-        Some(third.unsigned.operation_id)
-    );
-}
-
-/// Two concurrent routes of one member, from two of its devices (plan slice
-/// M07d), are both admitted, and canonical order picks the live one the
-/// same way whatever order the fold is handed them in; a route that
-/// follows both settles it.
-#[test]
-fn concurrent_mailbox_routes_of_one_member_resolve_deterministically() {
-    let space = build_small_space(member_permissions(0));
-    let member_accept_id = space.member_accept_op.unsigned.operation_id;
-    let first_device = space.member_control(
-        &mailbox_route_control(0x41),
-        &space.member_accept_op,
-        vec![],
-        1_060,
-    );
-    let other_device = device(12);
-    let second_device = space_control_operation(
-        &other_device,
-        MEMBER,
-        MEMBER_MANIFEST,
-        space.room,
-        &mailbox_route_control(0x42),
-        None,
-        vec![member_accept_id],
-        1_060,
-    );
-    let first_id = first_device.unsigned.operation_id;
-    let second_id = second_device.unsigned.operation_id;
-    let ops = space.with(&[&first_device, &second_device]);
-    let state = reduce_scoped_space(space.room, &ops).unwrap();
-    assert!(state.is_effective(first_id));
-    assert!(state.is_effective(second_id));
-    let live = state.mailbox_route(MEMBER).unwrap().operation_id;
-    assert!(live == first_id || live == second_id);
-    for shift in 0..ops.len() {
-        let mut rotated = ops.clone();
-        rotated.rotate_left(shift);
-        assert_eq!(reduce_scoped_space(space.room, &rotated).unwrap(), state);
-        rotated.reverse();
-        assert_eq!(reduce_scoped_space(space.room, &rotated).unwrap(), state);
-    }
-
-    let settling = space.member_control(
-        &mailbox_route_control(0x43),
-        &first_device,
-        vec![second_id],
-        1_070,
-    );
-    let ops = space.with(&[&first_device, &second_device, &settling]);
-    let state = reduce_scoped_space(space.room, &ops).unwrap();
-    assert_eq!(
-        state.mailbox_route(MEMBER).map(|route| route.operation_id),
-        Some(settling.unsigned.operation_id)
-    );
-}
-
-/// A route ends with the membership incarnation it was authored under (plan
-/// slice M07d): a kick that had seen it ends it with the incarnation; a ban
-/// that had not seen it leaves it without effect; after a leave and a
-/// rejoin the old route stays with the ended incarnation, and only a route
-/// the rejoined member authors again routes to it.
-#[test]
-fn a_mailbox_route_ends_with_the_membership_that_authored_it() {
-    let world = build_world();
-    let accept_id = world.accept_op.unsigned.operation_id;
-    let route = space_control_operation(
-        &world.member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        world.room,
-        &mailbox_route_control(0x41),
-        Some(&world.accept_op),
-        vec![],
-        1_095,
-    );
-    let route_id = route.unsigned.operation_id;
-    let state = reduce_scoped_space(world.room, &world.with(&[&route])).unwrap();
-    assert_eq!(
-        state
-            .mailbox_route(MEMBER)
-            .map(|route| route.membership_operation_id),
-        Some(accept_id)
-    );
-
-    let kick = denial_operation(
-        &world.owner_key,
-        OWNER,
-        OWNER_MANIFEST,
-        world.room,
-        RoomScopedDenialKind::GRANT_REVOKED,
-        MEMBER,
-        Some(accept_id),
-        vec![chain_cutoff(None, &world.member_key, 2)],
-        world.category_op.unsigned.id_body.author_seq + 1,
-        Some(world.category_op.unsigned.operation_id),
-        vec![route_id],
-        1_100,
-    );
-    let state = reduce_scoped_space(world.room, &world.with(&[&route, &kick])).unwrap();
-    assert!(state.is_effective(kick.unsigned.operation_id));
-    assert!(state.is_effective(route_id));
-    assert_eq!(state.mailbox_route(MEMBER), None);
-    assert_eq!(state.mailbox_routes().count(), 0);
-
-    let ban = world.ban_member(&world.category_op, 1_100);
-    let state = reduce_scoped_space(world.room, &world.with(&[&route, &ban])).unwrap();
-    assert!(state.is_banned(MEMBER));
-    assert_eq!(
-        state.ineffective_reason(route_id),
-        Some(&ScopedRejectReason::AfterDenialCutoff)
-    );
-    assert_eq!(state.mailbox_route(MEMBER), None);
-
-    let leave = denial_operation(
-        &world.member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        world.room,
-        RoomScopedDenialKind::MEMBER_LEFT,
-        MEMBER,
-        Some(accept_id),
-        vec![chain_cutoff(None, &world.member_key, 2)],
-        3,
-        Some(route_id),
-        vec![world.category_op.unsigned.operation_id],
-        1_100,
-    );
-    let leave_id = leave.unsigned.operation_id;
-    let invite_after = world.invite_member_after(&world.category_op, vec![leave_id], 22, 1_110);
-    let rejoin = world.member_rejoin(&invite_after, &leave, 32, 1_115);
-    let rejoin_id = rejoin.unsigned.operation_id;
-    let rejoined = world.with(&[&route, &leave, &invite_after, &rejoin]);
-    let state = reduce_scoped_space(world.room, &rejoined).unwrap();
-    assert_eq!(state.membership(MEMBER), Some(rejoin_id));
-    assert!(state.is_effective(route_id));
-    assert_eq!(state.mailbox_route(MEMBER), None);
-
-    let new_route = space_control_operation(
-        &world.member_key,
-        MEMBER,
-        MEMBER_MANIFEST,
-        world.room,
-        &mailbox_route_control(0x42),
-        Some(&rejoin),
-        vec![],
-        1_120,
-    );
-    let ops = world.with(&[&route, &leave, &invite_after, &rejoin, &new_route]);
-    let state = reduce_scoped_space(world.room, &ops).unwrap();
-    assert_eq!(
-        state.mailbox_route(MEMBER),
-        Some(&ScopedSpaceMailboxRoute {
-            operation_id: new_route.unsigned.operation_id,
-            membership_operation_id: rejoin_id,
-            route: mailbox_route_action(0x42),
-        })
-    );
-    let mut reversed = ops;
-    reversed.reverse();
-    assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
 }
 
 // ADR 0055 plan slice S35: history entitlement.

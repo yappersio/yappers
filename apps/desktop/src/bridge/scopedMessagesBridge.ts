@@ -79,9 +79,13 @@ export interface ScopedMessageReactorsResponse {
   accountIds: string[];
 }
 
-/** A channel's pinned messages, newest pin first, at most 50, each exactly as a page shows it. */
+/**
+ * A page of a channel's pinned messages, newest pin first, each exactly as a page shows it;
+ * `nextCursor`, handed back as `before`, lists the older pins.
+ */
 export interface ScopedPinnedMessagesResponse {
   messages: ScopedMessage[];
+  nextCursor: string | null;
 }
 
 function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageResponse {
@@ -144,8 +148,10 @@ function parseScopedMessageReactorsResponse(value: unknown): ScopedMessageReacto
 
 function parseScopedPinnedMessagesResponse(value: unknown): ScopedPinnedMessagesResponse {
   const response = record(value, "Scoped pinned messages response");
-  exactKeys(response, ["messages"], "Scoped pinned messages response");
-  return { messages: parseScopedMessageArray(response.messages, "Scoped pinned messages") };
+  exactKeys(response, ["messages", "nextCursor"], "Scoped pinned messages response");
+  const messages = parseScopedMessageArray(response.messages, "Scoped pinned messages");
+  assertOptionalScopedCursor(response.nextCursor, "nextCursor");
+  return { messages, nextCursor: response.nextCursor };
 }
 
 export async function scopedChannelMessages(
@@ -325,10 +331,12 @@ export async function scopedUnpinMessage(
 export async function scopedPinnedMessages(
   spaceId: string,
   channelId: string,
+  before: string | null = null,
 ): Promise<ScopedPinnedMessagesResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
-  return invoke<unknown>("scoped_pinned_messages", { spaceId, channelId }).then(
+  assertOptionalScopedCursor(before, "before");
+  return invoke<unknown>("scoped_pinned_messages", { spaceId, channelId, before }).then(
     parseScopedPinnedMessagesResponse,
   );
 }

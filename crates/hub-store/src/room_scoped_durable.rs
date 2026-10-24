@@ -169,6 +169,21 @@ impl Store {
         Ok(Some(operation))
     }
 
+    /// A reader of `scope_id`'s durable operations by id, all in one read
+    /// transaction: for a walk over a scope's history of any length, one
+    /// operation at a time, that never loads the whole history or meets a
+    /// work limit.
+    pub fn room_scoped_durable_scope_reader(
+        &self,
+        scope_id: RoomScopeId,
+    ) -> Result<RoomScopedDurableScopeReader, RoomScopedDurableStoreError> {
+        let read = self.database().begin_read()?;
+        Ok(RoomScopedDurableScopeReader {
+            scope_id,
+            table: read.open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)?,
+        })
+    }
+
     /// Backward same-scope traversal from `heads` over the durable operation
     /// table, stopping at `base_frontier` (an accepted checkpoint's base,
     /// which may already be pruned away and is never looked up), and at an
@@ -229,6 +244,32 @@ impl Store {
             }
         })?;
         Ok(results)
+    }
+}
+
+/// One scope's durable operations as of one read transaction
+/// ([`Store::room_scoped_durable_scope_reader`]).
+pub struct RoomScopedDurableScopeReader {
+    scope_id: RoomScopeId,
+    table: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+}
+
+impl RoomScopedDurableScopeReader {
+    /// One durable operation of the scope, read and checked as
+    /// [`Store::room_scoped_durable_operation`] reads it.
+    pub fn operation(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<SignedRoomScopedOperation>, RoomScopedDurableStoreError> {
+        let key = operation_key(self.scope_id, operation_id);
+        let Some(raw) = self.table.get(key.as_slice())? else {
+            return Ok(None);
+        };
+        Ok(Some(decode_operation_row(
+            raw.value(),
+            self.scope_id,
+            operation_id,
+        )?))
     }
 }
 

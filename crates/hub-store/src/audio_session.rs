@@ -5,7 +5,8 @@
 //! A row is kept while any control for its session can still reach the store, and no longer:
 //! until [`AudioSessionRecord::retention_horizon_ms`]. Every control the store admits for a
 //! session -- the offer, an accept, a reject or a stop -- is created no later than the latest
-//! of the offer's expiry, the accepted deadline and the row's last update, and expires at most
+//! of the offer's expiry, the accepted deadline (until a stop ends the session: then
+//! nothing more is admitted for it) and the row's last update, and expires at most
 //! [`AUDIO_CONTROL_TTL_MS`] after it; the inbox refuses a control whose `expires_at_ms` is not
 //! after its own clock. So past that bound no packet ever signed for the session can reach the
 //! store again, and the row guards nothing: a replay is refused as expired before it gets
@@ -113,8 +114,15 @@ impl AudioSessionRecord {
     /// needs the row.
     #[must_use]
     pub fn retention_horizon_ms(&self) -> u64 {
+        // A stopped call takes no control past its stop, so its deadline, up to a day after
+        // its acceptance, keeps nothing: the row goes a control lifetime after the stop.
+        let deadline = if self.stop.is_some() {
+            0
+        } else {
+            self.deadline_ms.unwrap_or(0)
+        };
         self.offer_expires_at_ms
-            .max(self.deadline_ms.unwrap_or(0))
+            .max(deadline)
             .max(self.updated_at_ms)
             .saturating_add(AUDIO_CONTROL_TTL_MS)
             .saturating_add(ALLOWED_CLOCK_SKEW_MS)

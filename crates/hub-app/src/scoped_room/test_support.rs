@@ -44,3 +44,15 @@ pub(crate) fn space_scope_operations_for_tests(
 pub(crate) fn blocked_accounts_for_tests(app: &HubApp) -> BTreeSet<AccountId> {
     blocks::blocked_accounts(app).as_ref().clone()
 }
+
+/// `prefix` padded to exactly `bytes` UTF-8 bytes with four-byte characters,
+/// then ASCII for the rest: a message text at a byte bound that stays within
+/// [`hub_core::limits::MESSAGE_TEXT_CHARS`] characters, as `"x".repeat(bytes)`
+/// would not past 4,000 bytes.
+pub(crate) fn text_of_bytes(prefix: &str, bytes: usize) -> String {
+    let mut text = prefix.to_owned();
+    let rest = bytes.saturating_sub(text.len());
+    text.extend(std::iter::repeat_n('\u{1f600}', rest / 4));
+    text.extend(std::iter::repeat_n('x', rest % 4));
+    text
+}

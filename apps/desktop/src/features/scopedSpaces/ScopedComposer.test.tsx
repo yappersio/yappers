@@ -140,7 +140,8 @@ describe("ScopedComposer", () => {
     expect(byRole(html, "textbox", "Message #news")).not.toBeNull();
     expect(html).toContain("<textarea");
     expect(html).toContain('placeholder="Message #news"');
-    expect(html).toMatch(/maxlength="4000"/i);
+    // The counter, not the input, bounds the 4,000 characters (code points).
+    expect(html).not.toMatch(/maxlength=/i);
     expect(byRole(html, "button", "Attach files")).not.toBeNull();
     expect(byRole(html, "button", "Send")).not.toBeNull();
     expect(html).not.toContain("data-read-only");

@@ -1,6 +1,7 @@
 import { ArrowUp, CirclePlus, Paperclip, Plus } from "lucide-react";
 import { useMergeRefs } from "@floating-ui/react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS } from "../../shared/format/textLimits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
@@ -65,8 +66,8 @@ import { useWordFilterGate } from "./useWordFilterGate";
 import { newcomerBlock, newcomerLeftParts, waitParts } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
-export const SCOPED_MESSAGE_MAX_LENGTH = 4_000;
-const COUNTER_FROM = 3_600;
+export const SCOPED_MESSAGE_MAX_LENGTH = MESSAGE_TEXT_MAX_CHARACTERS;
+const COUNTER_FROM = MESSAGE_COUNTER_FROM;
 
 /** Drafts per Space and channel for this session, oldest first (bounded). */
 const DRAFTS = 100;

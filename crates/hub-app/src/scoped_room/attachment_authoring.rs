@@ -136,7 +136,7 @@ const UNSIGNED_ORIGIN_PLACEHOLDER: RoomOperationId = RoomOperationId::from_bytes
 /// empty one, an attachment-only message, and otherwise refused with
 /// [`ScopedRoomError::Limit`] past
 /// [`hub_core::channel_message_payload::CHANNEL_MESSAGE_TEXT_BYTES`] UTF-8
-/// bytes. A caller checks it before staging, so an oversized caption never
+/// bytes or [`hub_core::limits::MESSAGE_TEXT_CHARS`] characters. A caller checks it before staging, so an oversized caption never
 /// encrypts or imports a file; [`ScopedRoomUseCases::commit_staged_attachments`]
 /// checks it again before it signs any origin.
 pub fn scoped_attachment_caption(
@@ -145,6 +145,7 @@ pub fn scoped_attachment_caption(
     if text.is_empty() {
         return Ok(None);
     }
+    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
     Ok(Some(ChannelMessageText::new(text.to_owned())?))
 }
 

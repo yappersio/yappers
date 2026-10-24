@@ -9,7 +9,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const MAX_WAKE_CHANNELS: usize = 512;
-pub const MAX_WAKE_MUTED_SPACES: usize = 128;
+/// As many muted Spaces as the notification settings keep (`MAX_MUTED_SPACES`).
+pub const MAX_WAKE_MUTED_SPACES: usize = 256;
 /// Per signed update, not a retention limit. Checkpoints retain every channel's latest position.
 pub const MAX_WAKE_READS: usize = 128;
 
@@ -146,8 +147,12 @@ mod tests {
                     .collect(),
             )
             .unwrap(),
-            muted_spaces: BoundedVec::new((0..128).map(|n| RoomId::from_bytes(bytes(n))).collect())
-                .unwrap(),
+            muted_spaces: BoundedVec::new(
+                (0..MAX_WAKE_MUTED_SPACES as u32)
+                    .map(|n| RoomId::from_bytes(bytes(n)))
+                    .collect(),
+            )
+            .unwrap(),
             ext: Default::default(),
         };
         let encoded = crate::codec::encode_canonical_body(&state).unwrap();

@@ -2,6 +2,8 @@
 // phase the fixed send box shows, when a key submits, and the counter in the
 // reserved footer line. Pure; `HubComposer` applies it.
 
+import { characterLength } from "../../format/textLimits";
+
 /** What the owner reports about the current send. */
 export type ComposerSendState = "idle" | "sending" | "confirmed" | "failed";
 
@@ -119,9 +121,12 @@ export function isEditLastKey(event: ComposerKey, empty: boolean): boolean {
   return !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
 }
 
-/** The input's own `maxLength`: characters, unless the limit is in bytes (checked by `counterView`). */
+/**
+ * The input's own `maxLength`, only without a counter: a counter's limit is in characters (code
+ * points, which the input's UTF-16 `maxLength` cannot count) or bytes, checked by `counterView`.
+ */
 export function inputMaxLength(maxLength: number | undefined, counter: ComposerCounter | undefined): number | undefined {
-  return counter !== undefined && "bytes" in counter ? undefined : maxLength;
+  return counter === undefined ? maxLength : undefined;
 }
 
 /** Escape cancels an edit; an IME uses it to cancel its own composition first. */
@@ -163,10 +168,11 @@ export function counterView(
     const bytes = utf8Length(text);
     return { visible: true, value: bytes, max: maxLength, over: bytes > maxLength };
   }
+  const characters = characterLength(text);
   return {
-    visible: text.length >= counter.showFrom,
-    value: text.length,
+    visible: characters >= counter.showFrom,
+    value: characters,
     max: maxLength,
-    over: text.length > maxLength,
+    over: characters > maxLength,
   };
 }

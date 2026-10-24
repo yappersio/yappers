@@ -11,7 +11,8 @@ import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/HubComposer";
-import { utf8Length } from "../../shared/ui/composite/sendMorphModel";
+import { utf8Length, type ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
+import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS } from "../../shared/format/textLimits";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
@@ -37,7 +38,7 @@ import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
-import { encodeMessageDraft, MESSAGE_TEXT_MAX_BYTES } from "./messagesModel";
+import { encodeMessageDraft } from "./messagesModel";
 import { useDmTypingSender } from "./useDmTypingSender";
 
 /** Drafts per conversation for this session, oldest first (bounded). */
@@ -164,7 +165,12 @@ export function MessageComposer({
   followRef.current = mention.follow;
 
   const withFiles = tray.selection !== null;
-  const limit = withFiles ? DM_ATTACHMENTS_TEXT_BYTES : MESSAGE_TEXT_MAX_BYTES;
+  // A caption is bounded in bytes; a text DM in characters, as in Spaces.
+  const limit = withFiles ? DM_ATTACHMENTS_TEXT_BYTES : MESSAGE_TEXT_MAX_CHARACTERS;
+  const counter: ComposerCounter = withFiles ? { bytes: true } : { showFrom: MESSAGE_COUNTER_FROM };
+  const limitLabel = withFiles
+    ? composerText.limitBytes(numbers.format(limit))
+    : composerText.limitCharacters(numbers.format(limit));
   const tooLarge = utf8Length(draft) > limit;
 
   // Files that join the tray without the picker: a paste, a drop.
@@ -193,8 +199,8 @@ export function MessageComposer({
     setValue: setDraft,
     edit,
     maxLength: limit,
-    counter: { bytes: true },
-    limitLabel: composerText.limitBytes(numbers.format(limit)),
+    counter,
+    limitLabel,
     longText: true,
     addFiles,
   });
@@ -326,7 +332,7 @@ export function MessageComposer({
         onPickedFiles={async files => { await addFiles(files.map(browserFileSource)); }}
         attachBusy={tray.work?.kind === "picking" || tray.work?.kind === "adding"}
         maxLength={limit}
-        counter={{ bytes: true }}
+        counter={counter}
         attachIcon={glyphs?.attach}
         sendIcon={glyphs?.send}
         placeholder={isMobileRuntime() ? text.mobileComposerPlaceholder : text.composerPlaceholder(peerName)}

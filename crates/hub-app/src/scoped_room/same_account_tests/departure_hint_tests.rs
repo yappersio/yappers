@@ -642,10 +642,14 @@ async fn departed_space_hints_are_reclaimed_at_leave_and_full_caps_recover_witho
         .unwrap();
     let new_channel = RoomChannelId::from_bytes([70; 32]);
     let position = RoomScopedReadMarkerPosition::new(base, RoomOperationId::from_bytes([71; 32]));
-    assert!(matches!(
-        store.advance_room_scoped_read_marker(member.account_id(), active, new_channel, position),
-        Err(hub_store::RoomScopedReadMarkerError::QuotaExceeded)
-    ));
+    // A full marker table takes a new channel's marker by evicting the oldest read
+    // position, one of the fillers.
+    assert_eq!(
+        store
+            .advance_room_scoped_read_marker(member.account_id(), active, new_channel, position)
+            .unwrap(),
+        position
+    );
     let fresh_chain = RoomScopedDeliveryChain {
         author_device_generation: 2,
         ..active_chain

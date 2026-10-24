@@ -5,13 +5,15 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use hub_core::limits::ROOM_LIVE_PROVIDER_HINT_TTL_MS;
 use hub_crypto::VaultPassword;
 use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
 
 use super::*;
 use crate::account_initialization::set_after_relationship_publication_preflight_hook;
 use crate::{AccountInitializationOutcome, DefaultMailboxRoute, InitialVaultProtector};
+
+/// How long past now the routes these tests refresh must stay selected.
+const SELECTION_LIFETIME_MS: u64 = 5 * 60_000;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -219,7 +221,7 @@ async fn route_horizon_reuses_sufficient_route_and_rotates_insufficient_route() 
             node.endpoint(),
             node.signing_device(),
             now_ms,
-            now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+            now_ms + SELECTION_LIFETIME_MS,
         )
         .unwrap();
 
@@ -302,7 +304,7 @@ async fn refresh_and_hub_card_publication_serialize_route_generation_and_admissi
             &first_endpoint,
             &first_device,
             now_ms,
-            now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+            now_ms + SELECTION_LIFETIME_MS,
         )
     });
     prepared_rx.recv().unwrap();
