@@ -299,9 +299,9 @@ export function ScopedSharedContent({
           open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })}
           source={viewerSource}
-          onSystemOpen={mobileAttachmentRuntime() ? (expected) => viewMobileExport(() => scopedExportAttachment(
+          onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(() => scopedExportAttachment(
             spaceId, channelId, viewing.row.origin.createOperationId, viewing.row.origin.attachment.originOperationId, expected),
-            expected, () => viewerSource.actionTarget?.isCurrent() !== false) : undefined}
+            expected, () => viewerSource.actionTarget?.isCurrent() !== false, mime) : undefined}
           received={viewing.row.origin.authorAccountId !== naming.localAccountId}
           onSave={async (expected) => {
             const result = await save(viewing.row, expected);

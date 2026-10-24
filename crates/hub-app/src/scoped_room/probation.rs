@@ -20,7 +20,10 @@ use hub_core::{ids::RoomId, room_scope::RoomScopeIdBody};
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{LaneChainId, NEWCOMER_MENTIONS};
 
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, index};
+use super::{
+    ScopedMessageView, ScopedRoomError, ScopedRoomUseCases, authoring, governance, index,
+    member_profiles::on_newcomer_probation, voice_presence::presence_now_ms,
+};
 
 /// What probation forbids a message (see the module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,41 @@ impl ScopedRoomUseCases {
             return Ok(());
         };
         refuse_on_probation(room_id, until()?, restriction)
+    }
+
+    /// File safety, newcomer rule: whether `view`'s author was a newcomer on
+    /// probation when it sent the message and still is. While it is, a reader
+    /// holds back its risky files ([`crate::newcomer_risky_file`]): no
+    /// download, preview or save. An honest newcomer sends no files at all
+    /// (below); this guards readers against a client that does.
+    pub fn newcomer_holds_files(
+        &self,
+        room_id: RoomId,
+        view: &ScopedMessageView,
+    ) -> Result<bool, ScopedRoomError> {
+        // An unreadable clock holds the file rather than releasing it.
+        match presence_now_ms() {
+            Some(now_ms) => self.newcomer_holds_files_at(room_id, view, now_ms),
+            None => Ok(view.newcomer),
+        }
+    }
+
+    /// [`Self::newcomer_holds_files`] at `now_ms`.
+    pub(super) fn newcomer_holds_files_at(
+        &self,
+        room_id: RoomId,
+        view: &ScopedMessageView,
+        now_ms: u64,
+    ) -> Result<bool, ScopedRoomError> {
+        if !view.newcomer {
+            return Ok(false);
+        }
+        let state = governance::state(&self.app, room_id)?;
+        Ok(on_newcomer_probation(
+            &state,
+            view.author_account_id,
+            now_ms,
+        ))
     }
 
     /// Refuses attachments using the same signed-position judgment.

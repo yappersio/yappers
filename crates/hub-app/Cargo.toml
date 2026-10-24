@@ -30,6 +30,8 @@ hub-room.workspace = true
 hub-store.workspace = true
 hub-viewbase.workspace = true
 image.workspace = true
+# The PNG decoder `image` itself uses, for an 8-bit decode of 16-bit PNGs.
+png = "=0.18.1"
 iroh.workspace = true
 iroh-blobs.workspace = true
 postcard.workspace = true

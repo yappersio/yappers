@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::CommandError;
-use crate::link_image::{LinkImageError, link_image_fetcher};
+use crate::link_image::{LinkImage, LinkImageError, link_image_fetcher};
 use crate::state::{DesktopState, ScopedJoinPreviewResponse};
 
 #[tauri::command]
@@ -48,7 +48,31 @@ pub async fn fetch_link_image(
         Some(id) => fetcher.fetch_request(&url, Some(id)).await?,
         None => fetcher.fetch(&url).await?,
     };
-    Ok(tauri::ipc::Response::new(image.into_response_bytes()))
+    Ok(tauri::ipc::Response::new(
+        clean_link_image(image).await?.into_response_bytes(),
+    ))
+}
+
+/// The webview is handed a clean re-encoding of a fetched PNG, JPEG, WebP or
+/// GIF (`hub_app::clean_image`), never the server's bytes.
+async fn clean_link_image(image: LinkImage) -> Result<LinkImage, LinkImageError> {
+    let key = hub_app::clean_image_cache_key(&[b"link", &image.bytes]);
+    let clean = match crate::state::clean_images::cached(&key) {
+        Some(cached) => cached,
+        None => {
+            crate::state::clean_images::clean_and_cache(
+                key,
+                image.bytes,
+                hub_app::CLEAN_IMAGE_VIEWER_EDGE,
+            )
+            .await
+        }
+    }
+    .map_err(|_| LinkImageError::NotAnImage)?;
+    Ok(LinkImage {
+        content_type: clean.mime_type,
+        bytes: clean.bytes.clone(),
+    })
 }
 
 #[tauri::command]

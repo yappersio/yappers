@@ -117,6 +117,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   attachmentPending: "Bekleniyor…",
   attachmentUnavailable: "Kullanılamıyor",
   attachmentWaitingHolder: "Bu dosyayı tutan biri çevrimiçi olunca inecek",
+  attachmentHeld: "Bekletiliyor",
+  attachmentNewcomerHeld: "Yeni üyelerin bu tür dosyaları bir süre gösterilmez",
   attachmentCancelWait: "İndirmeyi iptal et",
 
   editMessage: "Mesajı düzenle",

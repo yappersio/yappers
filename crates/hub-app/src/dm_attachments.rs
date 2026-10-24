@@ -1155,7 +1155,15 @@ pub async fn export_direct_message_attachment_with_protection(
     })
 }
 
-/// Retains at most 64 KiB while authenticating the complete local container.
+/// The bounded prefix an inspection keeps, and whether the file is a
+/// zip-family archive listing risky entries (G10).
+pub struct DirectMessageAttachmentInspection {
+    pub prefix: Vec<u8>,
+    pub archive_risky: bool,
+}
+
+/// Retains at most 64 KiB (and an archive's directory tail) while
+/// authenticating the complete local container.
 #[allow(clippy::too_many_arguments)]
 pub async fn inspect_direct_message_attachment_prefix(
     app: &HubApp,
@@ -1165,7 +1173,7 @@ pub async fn inspect_direct_message_attachment_prefix(
     peer_account_id: AccountId,
     delivery_id: DeliveryId,
     content_id: ContentId,
-) -> Result<Vec<u8>, DirectMessageAttachmentError> {
+) -> Result<DirectMessageAttachmentInspection, DirectMessageAttachmentError> {
     let opened = open_local_attachment(
         app,
         device,
@@ -1176,7 +1184,7 @@ pub async fn inspect_direct_message_attachment_prefix(
         content_id,
     )
     .await?;
-    let task: BlockingContentTask<Vec<u8>, DirectMessageAttachmentError> =
+    let task: BlockingContentTask<DirectMessageAttachmentInspection, DirectMessageAttachmentError> =
         BlockingContentTask::spawn(move |cancelled| {
             let OpenedAttachment {
                 attachment,
@@ -1191,7 +1199,10 @@ pub async fn inspect_direct_message_attachment_prefix(
                 &cancelled,
             )?;
             require_named_content(&attachment, &verified)?;
-            Ok(sink.bytes)
+            Ok(DirectMessageAttachmentInspection {
+                archive_risky: sink.archive_risky(),
+                prefix: sink.bytes,
+            })
         });
     task.wait().await?
 }

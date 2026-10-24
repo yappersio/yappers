@@ -59,6 +59,31 @@ pub enum StoredAttachmentThumbnailTarget {
     },
 }
 
+impl StoredAttachmentThumbnailTarget {
+    /// The ids that name the attachment, for its clean-image cache key.
+    pub(super) fn cache_parts(&self) -> Vec<&str> {
+        match self {
+            Self::SpaceChannel {
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            } => vec![
+                "space",
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            ],
+            Self::DirectMessage {
+                peer_account_id,
+                delivery_id,
+                content_id,
+            } => vec!["dm", peer_account_id, delivery_id, content_id],
+        }
+    }
+}
+
 impl AttachmentThumbnailTarget {
     pub(super) fn resolve(self) -> Result<SelectionTarget, DesktopStateError> {
         match self {
@@ -140,20 +165,49 @@ impl DesktopState {
         if self.event_account_id() != Some(account_id) {
             return Err(DesktopStateError::StateUnavailable);
         }
-        let bytes = match self.stored_thumbnail_plaintext(target.clone(), false).await {
-            Ok(bytes) => bytes,
-            Err(DesktopStateError::Scoped(ScopedErrorKind::AttachmentPreviewTooLarge))
-            | Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::PreviewTooLarge)) => {
-                return Ok(None);
+        // A list of images mounts and unmounts its rows: each is decrypted and
+        // decoded once, then served from the cache after its authority check.
+        let key =
+            super::clean_images::attachment_key(account_id, "thumbnail", &target.cache_parts());
+        let thumbnail = if let Some(cached) = super::clean_images::cached(&key) {
+            drop(permit);
+            cached.ok().map(|image| AttachmentThumbnailResponse {
+                bytes_base64: BASE64.encode(&image.bytes),
+                mime_type: "image/png",
+                width: image.width,
+                height: image.height,
+            })
+        } else {
+            let bytes = match self.stored_thumbnail_plaintext(target.clone(), false).await {
+                Ok(bytes) => bytes,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::AttachmentPreviewTooLarge))
+                | Err(DesktopStateError::DmAttachment(DmAttachmentErrorKind::PreviewTooLarge)) => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            let thumbnail = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                attachment_thumbnail(&bytes)
+            })
+            .await
+            .unwrap_or(None);
+            match &thumbnail {
+                Some(image) => super::clean_images::remember(
+                    key,
+                    image.png_bytes.clone(),
+                    image.width,
+                    image.height,
+                ),
+                None => super::clean_images::remember_failure(key),
             }
-            Err(error) => return Err(error),
+            thumbnail.map(|image| AttachmentThumbnailResponse {
+                bytes_base64: BASE64.encode(&image.png_bytes),
+                mime_type: "image/png",
+                width: image.width,
+                height: image.height,
+            })
         };
-        let thumbnail = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            thumbnail_response(&bytes)
-        })
-        .await
-        .unwrap_or(None);
         if self.event_account_id() != Some(account_id) {
             return Err(DesktopStateError::StateUnavailable);
         }

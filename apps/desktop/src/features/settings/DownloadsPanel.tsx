@@ -11,6 +11,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import type { CurrentSession } from "../../state/session/currentSession";
+import { visibleAttachmentName } from "../../shared/files/attachmentSafety";
 
 export function DownloadsPanel({ session }: { session: CurrentSession }) {
   const { messages, localeTag } = useI18n(), text = messages.settings;
@@ -74,7 +75,7 @@ export function DownloadsPanel({ session }: { session: CurrentSession }) {
     {loaded && !reading && rows.length === 0 && <p>{more ? text.downloadsContinueHint : text.downloadsEmpty}</p>}
     <ul className="downloads-files">
       {rows.map((row) => <li key={row.key} className="downloads-file">
-        <bdi className="downloads-name" data-type="body">{row.fileName}</bdi>
+        <bdi className="downloads-name" data-type="body">{visibleAttachmentName(row.fileName)}</bdi>
         <div className="downloads-origin" data-type="caption">
           {"space" in row.target && <bdi>{row.sender}</bdi>}
           <bdi>{row.location}</bdi>

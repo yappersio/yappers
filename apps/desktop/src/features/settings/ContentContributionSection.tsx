@@ -1,7 +1,7 @@
 import { Save } from "lucide-react";
 import { DownloadsPanel } from "./DownloadsPanel";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { MobileDataSettings } from "../../mobile/MobileDataSettings";
+import { AutoDownloadSettings } from "./AutoDownloadSettings";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -165,7 +165,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       title={isMobileRuntime() ? text.mobileDataStorage : text.contributionTitle}
       description={text.contributionDescription}
     >
-      {isMobileRuntime() && <MobileDataSettings />}
+      <AutoDownloadSettings />
       <p data-scope="settings-page" data-part="note" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
       >

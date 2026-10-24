@@ -432,6 +432,7 @@ pub struct AttachmentSafetyResponse {
     dangerous: bool,
     mismatch: bool,
     preview_allowed: bool,
+    archive_risky: bool,
 }
 
 impl DesktopState {
@@ -642,6 +643,7 @@ impl DesktopState {
             dangerous: safety.dangerous,
             mismatch: safety.mismatch,
             preview_allowed: safety.preview_allowed,
+            archive_risky: safety.archive_risky,
         })
     }
 

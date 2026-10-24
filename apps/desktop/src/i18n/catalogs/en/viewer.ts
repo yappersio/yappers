@@ -12,6 +12,7 @@ export const viewerMessages = {
   retry: "Try again",
   safety: {
     dangerous: "Potentially dangerous file",
+    archiveRisky: "Contains files that can run programs",
     mismatchLabel: "File details mismatch",
     mismatch: "The file's name, type or size does not match its contents. Save it to open it elsewhere.",
     trust: "Only open files from sources you trust.",
@@ -62,6 +63,7 @@ export const viewerMessages = {
     fit: "Fit to window",
     actualSize: "Actual size",
     hint: "Scroll to zoom, drag to move",
+    stillGif: "This GIF is too large to animate",
     zoomLevel: (percent: string) => `Zoom ${percent}`,
   },
   player: {

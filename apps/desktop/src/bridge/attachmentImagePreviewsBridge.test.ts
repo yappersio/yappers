@@ -18,11 +18,13 @@ const stored = {
 beforeEach(() => { vi.mocked(invoke).mockReset(); });
 
 describe("bounded native image bytes", () => {
-  it("accepts nullable raw GIF/static WebP responses without using claimed MIME", () => {
+  it("accepts nullable GIF or clean PNG/JPEG responses typed by their bytes", () => {
     expect(parseBoundedImageBytes(null)).toBeNull();
     expect(parseBoundedImageBytes(gif())?.mimeType).toBe("image/gif");
-    const webp = new TextEncoder().encode("RIFF1234WEBPVP8L123456").buffer;
-    expect(parseBoundedImageBytes(webp)?.mimeType).toBe("image/webp");
+    expect(parseBoundedImageBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]).buffer)?.mimeType).toBe("image/png");
+    expect(parseBoundedImageBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer)?.mimeType).toBe("image/jpeg");
+    // Native never hands over a WebP's own bytes any more.
+    expect(() => parseBoundedImageBytes(new TextEncoder().encode("RIFF1234WEBPVP8L123456").buffer)).toThrow();
   });
   it.each([{}, [], new Uint8Array([1]), new ArrayBuffer(0),
     new ArrayBuffer(BOUNDED_IMAGE_MAX_BYTES + 1), new TextEncoder().encode("<svg>unsafe</svg>").buffer])(

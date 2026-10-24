@@ -87,7 +87,7 @@ describe("loadPreview", () => {
     const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:still");
     let reduce = false;
     const result = await loadPreview({ ...file, inspectSafety: async () => {
-      reduce = true; return { detectedType: "gif", dangerous: false, mismatch: false, previewAllowed: true };
+      reduce = true; return { detectedType: "gif", dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false };
     } }, { reducedMotion: () => reduce });
     expect(result).toMatchObject({ ok: true, content: { kind: "image", url: "blob:still", gif: true } });
     expect(create).toHaveBeenCalledOnce();

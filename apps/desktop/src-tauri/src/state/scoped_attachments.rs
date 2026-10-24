@@ -114,6 +114,9 @@ const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 32] = [
 pub struct ScopedAttachmentSelectionRef {
     selection_token: String,
     generation: u32,
+    /// The sender agreed to send photos whose metadata cannot be removed.
+    #[serde(default)]
+    allow_unstripped_photos: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -279,6 +282,7 @@ fn scoped_attachment_fetch_error_kind(error: &ScopedAttachmentFetchError) -> Sco
         | E::ReferenceUnresolved
         | E::AttachmentPending
         | E::AttachmentInvalid => ScopedErrorKind::Rejected,
+        E::NewcomerFileHeld => ScopedErrorKind::AttachmentNewcomerHeld,
         E::AlreadyAvailable => ScopedErrorKind::Internal,
         E::BlobStore(_) | E::PhysicalBlob(_) => ScopedErrorKind::StorageUnavailable,
         E::ClockUnavailable => ScopedErrorKind::Internal,
@@ -640,7 +644,15 @@ impl DesktopState {
             .map_err(map_scoped_attachment_selection_error)?;
 
         let result = self
-            .author_scoped_attachment_message(room_id, channel_id, &text, reply_to, &lease, now)
+            .author_scoped_attachment_message(
+                room_id,
+                channel_id,
+                &text,
+                reply_to,
+                &lease,
+                attachment_selection.allow_unstripped_photos,
+                now,
+            )
             .await;
         // BE-03: a committed message consumes the selection, so a retry can
         // never author it again, and nothing after the commit reports it as
@@ -685,6 +697,7 @@ impl DesktopState {
         text: &str,
         reply_to: Option<RoomOperationId>,
         lease: &AttachmentSelectionLease,
+        allow_unstripped_photos: bool,
         now: u64,
     ) -> Result<ScopedMessageSent, DesktopStateError> {
         // Lease first, matching `scoped_set_space_avatar`'s own order
@@ -708,11 +721,19 @@ impl DesktopState {
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let staging_directory = self.scoped_content_staging_directory()?;
+        // Held until the files are staged: photos go from their clean copies.
+        let sources = super::outgoing_photos::outgoing_sources(
+            &lease.files,
+            &staging_directory,
+            allow_unstripped_photos,
+        )
+        .await?;
         let outgoing: Vec<ScopedOutgoingAttachment> = lease
             .files
             .iter()
-            .map(|file| ScopedOutgoingAttachment {
-                source_path: file.source_path.clone(),
+            .zip(&sources.paths)
+            .map(|(file, source_path)| ScopedOutgoingAttachment {
+                source_path: source_path.clone(),
                 file_name: file.file_name.clone(),
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
@@ -1146,6 +1167,15 @@ impl DesktopState {
         drop(_operation);
         let result = async {
             let destination = destination?;
+            self.require_scoped_newcomer_export_release(
+                device.signing_device(),
+                &blobs,
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            )
+            .await?;
             let (protect, protection_failed) =
                 crate::received_file_safety::export_protection_hook();
             self.app
@@ -1277,6 +1307,77 @@ impl DesktopState {
         result
     }
 
+    /// The newcomer rule (`hub_app::ScopedRoomUseCases::newcomer_holds_files`):
+    /// `scoped_attachment_newcomer_held` while `reference` is a risky file,
+    /// by its declared name and type or by `detected_type`, its
+    /// authenticated bytes, and its author is still on probation.
+    fn require_scoped_newcomer_release(
+        &self,
+        room: RoomId,
+        view: &hub_app::ScopedMessageView,
+        reference: &ScopedMessageAttachmentReference,
+        detected_type: Option<&str>,
+    ) -> Result<(), DesktopStateError> {
+        if !hub_app::newcomer_risky_file(&reference.file_name, &reference.media_type, detected_type)
+        {
+            return Ok(());
+        }
+        let held = self
+            .app
+            .scoped_rooms()
+            .newcomer_holds_files(room, view)
+            .map_err(map_scoped_room_error)?;
+        if held {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::AttachmentNewcomerHeld,
+            ));
+        }
+        Ok(())
+    }
+
+    /// [`Self::require_scoped_newcomer_release`] for a save: a newcomer's
+    /// file is judged by its authenticated bytes as well, which only a
+    /// newcomer's file still on probation pays for.
+    #[allow(clippy::too_many_arguments)]
+    async fn require_scoped_newcomer_export_release(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &hub_net::FilesystemBlobStore,
+        room: RoomId,
+        channel: RoomChannelId,
+        create: RoomOperationId,
+        origin: RoomOperationId,
+    ) -> Result<(), DesktopStateError> {
+        let scoped = self.app.scoped_rooms();
+        let (view, reference) = {
+            let _operation = self.operations.lock().await;
+            let view = scoped
+                .scoped_message_view(device, room, channel, create)
+                .map_err(map_scoped_projection_error)?
+                .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
+            let reference = scoped_message_attachment_reference(view.content.clone(), origin)?;
+            (view, reference)
+        };
+        self.require_scoped_newcomer_release(room, &view, &reference, None)?;
+        if !scoped
+            .newcomer_holds_files(room, &view)
+            .map_err(map_scoped_room_error)?
+        {
+            return Ok(());
+        }
+        let inspected = scoped
+            .inspect_scoped_attachment_prefix(device, blobs, room, channel, origin)
+            .await
+            .map_err(map_scoped_room_error)?;
+        let detected = hub_app::attachment_safety(
+            &inspected.prefix,
+            &reference.file_name,
+            &reference.media_type,
+        )
+        .detected_type;
+        self.require_scoped_newcomer_release(room, &view, &reference, Some(detected))
+    }
+
     fn require_scoped_attachment_origin_reference(
         &self,
         room: RoomId,
@@ -1326,6 +1427,34 @@ impl DesktopState {
         let account = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
+        let key = super::clean_images::attachment_key(
+            account,
+            "viewer",
+            &[
+                "space",
+                &space_id,
+                &channel_id,
+                &create_operation_id,
+                &origin_operation_id,
+            ],
+        );
+        if let Some(cached) = super::clean_images::cached(&key) {
+            self.scoped_preview_attachment_within(
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+                true,
+            )
+            .await?;
+            if self.event_account_id() != Some(account) {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            return cached.map(|image| image.bytes.clone()).map_err(|_| {
+                DesktopStateError::Scoped(ScopedErrorKind::AttachmentPreviewUnsupported)
+            });
+        }
         let bytes = self
             .scoped_preview_attachment_within(
                 space_id.clone(),
@@ -1357,13 +1486,26 @@ impl DesktopState {
                 ScopedErrorKind::AttachmentPreviewUnsupported,
             ));
         }
-        if matches!(report.detected_type, "png" | "jpeg" | "gif" | "webp")
+        // A GIF past its frame budget is shown as its first frame instead (below).
+        if matches!(report.detected_type, "png" | "jpeg" | "webp")
             && !hub_app::attachment_preview_image_is_bounded(&bytes)
         {
             return Err(DesktopStateError::Scoped(
                 ScopedErrorKind::AttachmentPreviewUnsupported,
             ));
         }
+        // The viewer is handed a clean copy of a raster image, never the peer's bytes.
+        let bytes = if matches!(report.detected_type, "png" | "jpeg" | "webp" | "gif") {
+            super::clean_images::clean_and_cache(key, bytes, hub_app::CLEAN_IMAGE_VIEWER_EDGE)
+                .await
+                .map_err(|_| {
+                    DesktopStateError::Scoped(ScopedErrorKind::AttachmentPreviewUnsupported)
+                })?
+                .bytes
+                .clone()
+        } else {
+            bytes
+        };
         if self.event_account_id() != Some(account) {
             return Err(DesktopStateError::StateUnavailable);
         }
@@ -1410,17 +1552,23 @@ impl DesktopState {
                 .map_err(map_scoped_projection_error)?
                 .ok_or(DesktopStateError::Scoped(ScopedErrorKind::NotFound))?;
             require_scoped_previewable_attachment(view.content.clone(), origin)?;
-            scoped_available_attachment_reference(view.content, origin)
+            let reference = scoped_available_attachment_reference(view.content.clone(), origin)?;
+            Ok((reference, view))
         };
         let resolved = resolve();
         // Pass-3 D2-03: the prefix inspection authenticates the whole file, so it runs without
         // the global operations lock; the result is checked again under it.
         drop(_operation);
         let result = async {
-            let reference = resolved?;
+            let (reference, view) = resolved?;
             let captured;
-            let (bytes, actual_file_bytes) = if let Some(prefix) = prefix {
-                (prefix, prefix.len() as u64)
+            let (bytes, actual_file_bytes, archive_risky) = if let Some(file) = prefix {
+                // A preview hands in the whole file.
+                (
+                    file,
+                    file.len() as u64,
+                    hub_app::archive_bytes_have_risky_entries(file),
+                )
             } else {
                 let inspected = scoped
                     .inspect_scoped_attachment_prefix(
@@ -1433,11 +1581,12 @@ impl DesktopState {
                     .await
                     .map_err(map_scoped_room_error)?;
                 let file_bytes = inspected.file_bytes;
+                let archive_risky = inspected.archive_risky;
                 captured = inspected.prefix;
-                (captured.as_slice(), file_bytes)
+                (captured.as_slice(), file_bytes, archive_risky)
             };
             let _operation = self.operations.lock().await;
-            let current = resolve()?;
+            let (current, _) = resolve()?;
             if !self.device_binding_is_current(&binding, &device) || current != reference {
                 return Err(scoped_stale_binding());
             }
@@ -1447,6 +1596,15 @@ impl DesktopState {
                 actual_file_bytes,
                 SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
             );
+            safety.archive_risky = archive_risky;
+            // Every preview, open and save inspects first: none reaches a
+            // newcomer's held file.
+            self.require_scoped_newcomer_release(
+                room,
+                &view,
+                &reference,
+                Some(safety.detected_type),
+            )?;
             match self.require_scoped_attachment_origin_reference(room, channel, &reference) {
                 Ok(()) => {}
                 Err(DesktopStateError::AttachmentSaveIntentChanged) => {
@@ -1784,6 +1942,7 @@ mod tests {
         ScopedAttachmentSelectionRef {
             selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
             generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
+            allow_unstripped_photos: false,
         }
     }
 
@@ -1958,6 +2117,7 @@ mod tests {
         let retry = ScopedAttachmentSelectionRef {
             selection_token: selection.selection_token.clone(),
             generation: selection.generation,
+            allow_unstripped_photos: false,
         };
 
         // "é" is two UTF-8 bytes: one over the (odd) bound, then exactly at it.
@@ -2026,6 +2186,7 @@ mod tests {
         let retry = ScopedAttachmentSelectionRef {
             selection_token: selection.selection_token.clone(),
             generation: selection.generation,
+            allow_unstripped_photos: false,
         };
         let own_account = encode_id(state.event_account_id().unwrap().as_bytes());
 
@@ -2135,6 +2296,7 @@ mod tests {
             let retry = ScopedAttachmentSelectionRef {
                 selection_token: second.selection_token.clone(),
                 generation: second.generation,
+                allow_unstripped_photos: false,
             };
             let gate = DesktopAsyncContentTestGate::default();
             state
@@ -2717,17 +2879,34 @@ mod tests {
         let png = include_bytes!("../../icons/icon.png");
         let (space_id, channel_id, create_operation_id, origin_operation_id) =
             send_attachment_named(&state, png, "photo.png").await;
+        let preview = || {
+            state.scoped_preview_attachment(
+                space_id.clone(),
+                channel_id.clone(),
+                create_operation_id.clone(),
+                origin_operation_id.clone(),
+            )
+        };
+        // The viewer gets a clean re-encoding of the same picture, never the original bytes.
+        let clean = preview().await.unwrap();
+        assert_ne!(clean.as_slice(), png.as_slice());
+        assert!(clean.starts_with(&[0x89, b'P', b'N', b'G']));
         assert_eq!(
-            state
-                .scoped_preview_attachment(
-                    space_id,
-                    channel_id,
-                    create_operation_id,
-                    origin_operation_id
-                )
-                .await
-                .unwrap(),
-            png
+            preview().await.unwrap(),
+            clean,
+            "served again from the cache"
+        );
+        state
+            .scoped_delete_message(
+                space_id.clone(),
+                channel_id.clone(),
+                create_operation_id.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            preview().await.is_err(),
+            "a cached copy still rechecks the message's authority"
         );
     }
 
@@ -2912,6 +3091,7 @@ mod tests {
         let bogus = ScopedAttachmentSelectionRef {
             selection_token: "not-a-real-token".to_owned(),
             generation: 0,
+            allow_unstripped_photos: false,
         };
         assert!(matches!(
             state

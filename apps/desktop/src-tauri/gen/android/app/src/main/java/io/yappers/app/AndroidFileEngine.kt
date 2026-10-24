@@ -10,7 +10,6 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
-import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
@@ -184,14 +183,10 @@ class AndroidFileEngine(private val activity: ComponentActivity) {
     viewActive = true
     try {
       view.launch(Intent(Intent.ACTION_VIEW).apply {
-        val declared = mime(args.optString("mime", ""))
-        val resolved = if (declared == "application/octet-stream") {
-          activity.contentResolver.getType(uri)?.let { mime(it) }
-            ?.takeUnless { it == "application/octet-stream" }
-            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase(java.util.Locale.ROOT))
-            ?: declared
-        } else declared
-        setDataAndType(uri, resolved)
+        // The webview hands the type it inspected; an untrusted file comes as octet-stream and
+        // stays so: re-deriving it from the extension would open a disguised package or script
+        // in its handler (file safety G6).
+        setDataAndType(uri, mime(args.optString("mime", "")))
         clipData = ClipData.newRawUri("", uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       })

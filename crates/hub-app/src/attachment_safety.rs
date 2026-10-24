@@ -33,7 +33,56 @@ const INLINE_IMAGE_BUDGET: ImagePreviewBudget = ImagePreviewBudget {
     max_frames: 512,
 };
 
-pub const DANGEROUS_ATTACHMENT_EXTENSIONS: &str = "exe msi msp bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget";
+pub const DANGEROUS_ATTACHMENT_EXTENSIONS: &str = "exe msi msp apk apks xapk aab ipa bat cmd ps1 psm1 psd1 vbs vbe js jse mjs cjs py pyw rb pl perl php lua wsf wsh hta sct msc scf application appref-ms appx appxbundle msix msixbundle xll jar scr com cpl dll so dylib desktop lnk url iso img app dmg pkg sh bash zsh fish ksh csh tcsh command workflow scpt applescript docm dotm xlsm xltm xlam xlsb pptm potm ppam ppsm sldm chm reg inf gadget";
+
+/// Archive types a newcomer's file is held back for, besides the dangerous
+/// list (which already holds the disk images).
+const NEWCOMER_ARCHIVE_EXTENSIONS: &str =
+    "zip rar 7z tar gz tgz bz2 tbz2 xz txz zst lz lzh lha arj ace cab cpio z";
+
+/// File safety, newcomer rule: whether a newcomer's file is of a kind held
+/// back while its author is on probation -- a dangerous or disguised name,
+/// an archive, a script page or a program, by the declared name and type
+/// before download and by `detected_type`, the authenticated bytes, after.
+pub fn newcomer_risky_file(file_name: &str, media_type: &str, detected_type: Option<&str>) -> bool {
+    let extension = extension(file_name);
+    let declared = media_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    attachment_safety(b"", file_name, "").dangerous
+        || NEWCOMER_ARCHIVE_EXTENSIONS
+            .split_whitespace()
+            .any(|candidate| candidate == extension)
+        || expected_type(&extension)
+            .is_some_and(|kind| matches!(kind, "archive" | "executable" | "html"))
+        || mime_type(&declared).is_some_and(|kind| matches!(kind, "archive" | "html"))
+        || [
+            "zip",
+            "compressed",
+            "x-tar",
+            "gzip",
+            "executable",
+            "msdownload",
+        ]
+        .iter()
+        .any(|part| declared.contains(part))
+        || detected_type.is_some_and(|kind| matches!(kind, "archive" | "executable" | "html"))
+}
+
+/// File safety G10: whether an archive entry named `name` can run a program
+/// or is itself an archive -- a dangerous or disguised name, a program, or an
+/// archive extension. Office and OpenDocument parts are not archives here.
+pub(crate) fn runnable_or_archive_name(name: &str) -> bool {
+    let extension = extension(name);
+    attachment_safety(b"", name, "").dangerous
+        || NEWCOMER_ARCHIVE_EXTENSIONS
+            .split_whitespace()
+            .any(|candidate| candidate == extension)
+        || expected_type(&extension) == Some("executable")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentSafety {
@@ -42,6 +91,11 @@ pub struct AttachmentSafety {
     pub mismatch: bool,
     pub preview_allowed: bool,
     pub preview_limit_exceeded: bool,
+    /// File safety G10: a zip-family archive lists an entry that can run a
+    /// program, a nested archive or an escaping path, or could not be
+    /// checked. The prefix alone never knows: the inspection that read the
+    /// whole file sets it.
+    pub archive_risky: bool,
 }
 
 fn extension(name: &str) -> String {
@@ -650,13 +704,21 @@ pub fn attachment_safety(prefix: &[u8], file_name: &str, media_type: &str) -> At
         mismatch,
         preview_allowed,
         preview_limit_exceeded,
+        archive_risky: false,
     }
 }
 
-/// Keeps a fixed prefix, but authenticates the rest without retaining it.
+/// Keeps a fixed prefix, but authenticates the rest without retaining it --
+/// except, for a zip-family archive, its last
+/// [`crate::archive_scan::ARCHIVE_SCAN_TAIL_BYTES`], where its entry names
+/// are (G10).
 pub(crate) struct AttachmentPrefixSink {
     pub(crate) bytes: Vec<u8>,
     cancelled: Arc<AtomicBool>,
+    file_bytes: u64,
+    /// `None` until the prefix shows whether this is an archive, then
+    /// `Some(None)` for anything else.
+    archive_tail: Option<Option<Vec<u8>>>,
 }
 
 impl AttachmentPrefixSink {
@@ -664,6 +726,20 @@ impl AttachmentPrefixSink {
         Self {
             bytes: Vec::with_capacity(ATTACHMENT_SAFETY_PREFIX_BYTES),
             cancelled,
+            file_bytes: 0,
+            archive_tail: None,
+        }
+    }
+
+    /// Whether the authenticated file is a zip-family archive listing risky
+    /// entries (or one that could not be checked). Call after the whole file
+    /// was written.
+    pub(crate) fn archive_risky(&self) -> bool {
+        match &self.archive_tail {
+            Some(Some(tail)) => {
+                crate::archive_scan::archive_tail_has_risky_entries(tail, self.file_bytes)
+            }
+            _ => false,
         }
     }
 }
@@ -680,6 +756,25 @@ impl Write for AttachmentPrefixSink {
             .len()
             .min(ATTACHMENT_SAFETY_PREFIX_BYTES - self.bytes.len());
         self.bytes.extend_from_slice(&bytes[..held]);
+        self.file_bytes += bytes.len() as u64;
+        const TAIL: usize = crate::archive_scan::ARCHIVE_SCAN_TAIL_BYTES;
+        match &mut self.archive_tail {
+            None if self.bytes.len() >= 4 => {
+                self.archive_tail =
+                    Some(crate::archive_scan::is_zip_family(&self.bytes).then(|| {
+                        let mut tail = self.bytes.clone();
+                        tail.extend_from_slice(&bytes[held..]);
+                        tail
+                    }));
+            }
+            Some(Some(tail)) => tail.extend_from_slice(bytes),
+            _ => {}
+        }
+        if let Some(Some(tail)) = &mut self.archive_tail
+            && tail.len() > 2 * TAIL
+        {
+            tail.drain(..tail.len() - TAIL);
+        }
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -721,6 +816,44 @@ pub(crate) fn publish_attachment(
 mod tests {
     use super::*;
     use image::ImageEncoder;
+
+    #[test]
+    fn newcomer_rule_holds_dangerous_names_archives_and_risky_detected_bytes() {
+        for (name, media_type) in [
+            ("setup.exe", "application/octet-stream"),
+            ("photo.jpg.scr", "image/jpeg"),
+            ("photo\u{202e}gpj.exe", "image/jpeg"),
+            ("bundle.zip", "application/octet-stream"),
+            ("bundle.7z", "application/octet-stream"),
+            ("files.tar.gz", "application/gzip"),
+            ("disk.iso", "application/octet-stream"),
+            ("page.html", "text/html"),
+            ("report.docm", "application/octet-stream"),
+            ("archive", "application/zip"),
+            ("archive", "application/x-7z-compressed"),
+        ] {
+            assert!(newcomer_risky_file(name, media_type, None), "{name}");
+        }
+        for (name, media_type) in [
+            ("photo.jpg", "image/jpeg"),
+            ("notes.txt", "text/plain"),
+            ("song.mp3", "audio/mpeg"),
+            ("report.pdf", "application/pdf"),
+        ] {
+            assert!(!newcomer_risky_file(name, media_type, None), "{name}");
+            assert!(
+                !newcomer_risky_file(name, media_type, Some("text")),
+                "{name}"
+            );
+            // A harmless name over a program's or an archive's bytes is held once downloaded.
+            for detected in ["executable", "archive", "html"] {
+                assert!(
+                    newcomer_risky_file(name, media_type, Some(detected)),
+                    "{name} {detected}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn disguised_executables_and_macro_names_are_never_previewed() {
@@ -810,6 +943,31 @@ mod tests {
             sink.write(&[1]).unwrap_err().kind(),
             io::ErrorKind::Interrupted
         );
+    }
+
+    #[test]
+    fn prefix_sink_keeps_only_an_archives_tail_and_finds_its_risky_entries() {
+        let filler = vec![9_u8; 3 * 1024 * 1024];
+        let risky = crate::archive_scan::tests::zip(&[("big.bin", &filler), ("run.exe", b"MZ")]);
+        let clean = crate::archive_scan::tests::zip(&[("big.bin", &filler), ("a.txt", b"a")]);
+        for (file, expected) in [(&risky, true), (&clean, false)] {
+            let mut sink = AttachmentPrefixSink::new(Arc::new(AtomicBool::new(false)));
+            // Odd chunk sizes, the first shorter than a signature.
+            sink.write_all(&file[..3]).unwrap();
+            for chunk in file[3..].chunks(70_001) {
+                sink.write_all(chunk).unwrap();
+            }
+            assert_eq!(sink.archive_risky(), expected);
+            assert_eq!(sink.bytes.len(), ATTACHMENT_SAFETY_PREFIX_BYTES);
+            let Some(Some(tail)) = &sink.archive_tail else {
+                panic!("an archive keeps its tail")
+            };
+            assert!(tail.len() <= 2 * crate::archive_scan::ARCHIVE_SCAN_TAIL_BYTES);
+        }
+        let mut text = AttachmentPrefixSink::new(Arc::new(AtomicBool::new(false)));
+        text.write_all(&filler).unwrap();
+        assert!(!text.archive_risky());
+        assert!(matches!(text.archive_tail, Some(None)));
     }
 
     #[test]

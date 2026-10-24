@@ -68,6 +68,8 @@ pub struct ScopedAttachmentExportOutcome {
 pub struct ScopedAttachmentInspection {
     pub prefix: Vec<u8>,
     pub file_bytes: u64,
+    /// A zip-family archive listing risky entries, or one not checkable (G10).
+    pub archive_risky: bool,
 }
 
 /// One attachment origin resolved fresh from durable state and ready to
@@ -206,6 +208,7 @@ impl ScopedRoomUseCases {
                     &mut sink,
                 )?;
                 Ok(ScopedAttachmentInspection {
+                    archive_risky: sink.archive_risky(),
                     prefix: sink.bytes,
                     file_bytes: verified.file_bytes(),
                 })

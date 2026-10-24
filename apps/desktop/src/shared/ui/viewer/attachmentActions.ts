@@ -2,7 +2,7 @@ import type { MessageCatalog } from "../../../i18n/types";
 import type { Locale } from "../../../i18n/locale";
 import { revealSavedAttachment } from "../../../bridge/attachmentSafetyBridge";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
-import { attachmentMetadataKey, attachmentMetadataSnapshot, attachmentNeedsSaveConfirm, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
+import { attachmentMetadataKey, attachmentMetadataSnapshot, attachmentNeedsSaveConfirm, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata, inspectedAttachmentDangerous } from "../../files/attachmentSafety";
 import type { Confirm } from "../overlay/useConfirm";
 import { PREVIEW_MAX_BYTES, type ViewerSource } from "./previewContent";
 
@@ -30,7 +30,9 @@ export async function saveAttachmentSafely(options: {
   confirm: Confirm;
   text: SafetyCopy;
   previewUnavailable?: boolean;
-  save(expected: ExpectedAttachmentMetadata): Promise<AttachmentSaveResult>;
+  /** G6: the file is handed to another app (a phone's "open with"): a mismatch asks as a danger. */
+  handoff?: boolean;
+  save(expected: ExpectedAttachmentMetadata, safety: AttachmentSafety | null): Promise<AttachmentSaveResult>;
   target?: AttachmentActionTarget;
 }): Promise<AttachmentSaveResult> {
   const { source, confirm, text, save } = options;
@@ -42,17 +44,19 @@ export async function saveAttachmentSafely(options: {
   if (!current()) return { ok: false, message: text.targetChanged };
   const safety = await readAttachmentSafety(snapshot);
   if (!current()) return { ok: false, message: text.targetChanged };
-  const dangerous = dangerousAttachmentName(expected.fileName) || safety?.dangerous === true;
+  const dangerous = inspectedAttachmentDangerous(expected.fileName, safety) ||
+    (options.handoff === true && safety?.mismatch === true);
   const run = async (): Promise<AttachmentSaveResult> => {
     if (!current()) return { ok: false, message: text.targetChanged };
-    const result = await save(expected);
+    const result = await save(expected, safety);
     return current() ? result : { ok: false, message: text.targetChanged };
   };
   if (!attachmentNeedsSaveConfirm(expected.fileName, expected.mediaType, safety,
     options.previewUnavailable === true || expected.plaintextBytes > PREVIEW_MAX_BYTES)) return run();
   const answer = await confirm<AttachmentSaveResult>({
     title: text.saveTitle(visibleAttachmentName(expected.fileName), snapshot.senderName ?? text.sender),
-    description: [safety?.mismatch ? text.mismatch : "", dangerous ? text.dangerTrust : text.trust].filter(Boolean).join(" "),
+    description: [safety?.mismatch ? text.mismatch : "", safety?.archiveRisky ? text.archiveRisky : "",
+      dangerous ? text.dangerTrust : text.trust].filter(Boolean).join(" "),
     confirmLabel: text.confirmSave,
     tone: dangerous ? "danger" : "neutral",
     initialFocus: "cancel",

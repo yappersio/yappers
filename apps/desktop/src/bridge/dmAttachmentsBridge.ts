@@ -98,6 +98,8 @@ export const DM_ATTACHMENT_STATES: readonly DmAttachmentState[] = [
 export interface DmAttachmentSelectionRef {
   selectionToken: string;
   generation: number;
+  /** The sender agreed to send photos whose metadata cannot be removed. */
+  allowUnstrippedPhotos?: true;
 }
 
 /** `fetched` is true both when the call downloaded the file and when this device already held it. */
@@ -398,6 +400,7 @@ export async function dmSendAttachments(
     attachmentSelection: {
       selectionToken: attachmentSelection.selectionToken,
       generation: attachmentSelection.generation,
+      ...(attachmentSelection.allowUnstrippedPhotos === true ? { allowUnstrippedPhotos: true } : {}),
     },
   });
 }

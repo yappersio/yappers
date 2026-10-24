@@ -40,6 +40,7 @@ mod account_sync_runtime;
 mod account_view_publication;
 mod activity;
 mod app_password;
+mod archive_scan;
 mod attachment_fetch_deadline;
 mod attachment_fetch_intent;
 mod attachment_safety;
@@ -48,6 +49,7 @@ mod audio_control_authoring;
 mod audio_runtime;
 mod backoff;
 mod biometric_unlock;
+mod clean_image;
 mod content_blocking;
 mod content_contact;
 mod content_gc;
@@ -119,6 +121,7 @@ mod pairing_service;
 mod pairing_session;
 mod parked_replay;
 mod peer_governance;
+mod photo_metadata;
 mod profile_authoring;
 mod profile_avatar;
 mod profile_photo;
@@ -157,6 +160,10 @@ mod supported_friend_content;
 pub mod swarm_hooks;
 pub mod sync;
 
+pub use archive_scan::{
+    ARCHIVE_SCAN_TAIL_BYTES, archive_bytes_have_risky_entries, archive_tail_has_risky_entries,
+    is_zip_family,
+};
 pub use attachment_fetch_deadline::AttachmentFetchPhase;
 pub use attachment_fetch_intent::{
     AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
@@ -166,10 +173,17 @@ pub use attachment_safety::{
     ATTACHMENT_IMAGE_PREVIEW_MAX_PIXELS, ATTACHMENT_SAFETY_PREFIX_BYTES,
     AttachmentExportProtection, AttachmentSafety, DANGEROUS_ATTACHMENT_EXTENSIONS,
     attachment_inline_image_is_bounded, attachment_preview_image_is_bounded, attachment_safety,
+    newcomer_risky_file,
 };
 pub use attachment_thumbnail::{
     ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES, AttachmentThumbnail, attachment_thumbnail,
 };
+pub use clean_image::{
+    CLEAN_IMAGE_INLINE_EDGE, CLEAN_IMAGE_MAX_PIXELS, CLEAN_IMAGE_VIEWER_EDGE, CleanImage,
+    CleanImageCache, CleanImageError, CleanImageResult, clean_image, clean_image_cache,
+    clean_image_cache_key, image_dimensions,
+};
+pub use photo_metadata::{PhotoStrip, is_photo, strip_photo_metadata, undecodable_photo};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -312,10 +326,11 @@ pub use device_management::{
 pub use dm_attachments::{
     DirectMessageAttachmentError, DirectMessageAttachmentExportOutcome,
     DirectMessageAttachmentFetchError, DirectMessageAttachmentFetchOutcome,
-    DirectMessageOutgoingAttachment, direct_message_attachment, export_direct_message_attachment,
-    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
-    preflight_direct_message_attachment_fetch, preview_direct_message_attachment,
-    release_direct_message_attachments, stage_direct_message_attachments,
+    DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment, direct_message_attachment,
+    export_direct_message_attachment, export_direct_message_attachment_with_protection,
+    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
+    preview_direct_message_attachment, release_direct_message_attachments,
+    stage_direct_message_attachments,
 };
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,

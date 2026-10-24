@@ -49,13 +49,13 @@ function ready(content: PreviewContent): PreviewState {
 }
 
 describe("ViewerBody, by kind (the preview bridge mocked away: the content is handed in)", () => {
-  it("labels inspected SVG as Image and disputed executable or size claims as generic File", () => {
-    const svg: PreviewState = { status: "ready", content: { kind: "image", url: "blob:svg" },
-      safety: { detectedType: "svg", dangerous: false, mismatch: false, previewAllowed: true } };
-    expect(viewerFileInfo(sourceOf("bounded-vector.svg", "image/svg+xml"), svg)).toEqual({ kind: "image", icon: "image", language: null });
+  it("labels inspected SVG as source code and disputed executable or size claims as generic File", () => {
+    const svg: PreviewState = { status: "ready", content: { kind: "code", text: "<svg/>", truncated: false, language: "html" },
+      safety: { detectedType: "svg", dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false } };
+    expect(viewerFileInfo(sourceOf("bounded-vector.svg", "image/svg+xml"), svg)).toEqual({ kind: "code", icon: "code", language: "html" });
     for (const detectedType of ["executable", "unknown", "png"] as const) {
       const disputed: PreviewState = { status: "ready", content: { kind: "other", reason: "mismatch" },
-        safety: { detectedType, dangerous: detectedType === "executable", mismatch: true, previewAllowed: false } };
+        safety: { detectedType, dangerous: detectedType === "executable", mismatch: true, previewAllowed: false, archiveRisky: false } };
       const info = viewerFileInfo(sourceOf("photo.jpg.exe", "image/png"), disputed);
       expect(info).toEqual({ kind: "other", icon: "file", language: null });
       const html = body("photo.jpg.exe", "image/png", disputed);

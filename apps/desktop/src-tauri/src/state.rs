@@ -127,6 +127,8 @@ pub(crate) mod attachment_image_previews;
 pub(crate) mod attachment_safety;
 mod attachment_selections;
 pub(crate) mod attachment_thumbnails;
+pub(crate) mod clean_images;
+mod outgoing_photos;
 use attachment_selections::AttachmentSelectionRegistry;
 pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
@@ -794,6 +796,9 @@ pub enum DesktopStateError {
     InvalidSpaceChannelId,
     SpaceAuthorityUnavailable,
     SpaceAttachmentSelectionInvalid,
+    /// File safety: a photo of the send keeps its metadata (it may carry a
+    /// location) and the sender did not agree to send it as it is.
+    PhotoMetadataUnremovable,
     SpaceAttachmentSelectionExpired,
     SpaceAttachmentSelectionInUse,
     SpaceAttachmentSelectionCapacity,

@@ -12,7 +12,6 @@ import {
 } from "../../files/fileKind";
 import { attachmentPreviewInfo, type AttachmentSafety } from "../../files/attachmentSafety";
 import type { AttachmentActionTarget } from "./attachmentActions";
-import { safeSvgPreview } from "./svgPreview";
 import { MANUAL_STATIC_IMAGE_MAX_AXIS, prepareImageUrl } from "./imagePreview";
 
 /** Never request an attachment over this many bytes: the Save card shows instead (100 MiB). */
@@ -45,7 +44,8 @@ export type PreviewFailure = "not_downloaded" | "too_large" | "unsupported" | "f
 export type PreviewContent =
   | { kind: "text"; text: string; truncated: boolean }
   | { kind: "code"; text: string; truncated: boolean; language: CodeLanguage | null }
-  | { kind: "image" | "audio" | "video"; url: string; gif?: boolean }
+  /** `still`: a GIF too large to animate, handed over as its first frame. */
+  | { kind: "image" | "audio" | "video"; url: string; gif?: boolean; still?: boolean }
   /** No preview for this file; its card offers Save. */
   | { kind: "other"; reason: "unsupported" | "too_large" | "mismatch" };
 
@@ -134,7 +134,6 @@ export async function loadPreview(source: ViewerSource,
   }
   if (!live()) return { ok: false, failure: "not_downloaded" };
   if (buffer.byteLength > PREVIEW_MAX_BYTES) return { ok: true, content: { kind: "other", reason: "too_large" }, ...inspected };
-  if (safety?.detectedType === "svg" && !safeSvgPreview(new Uint8Array(buffer))) return { ok: true, content: { kind: "other", reason: "unsupported" }, ...inspected };
   switch (info.kind) {
     case "text":
     case "code": {
@@ -151,9 +150,16 @@ export async function loadPreview(source: ViewerSource,
       };
     }
     default: {
-      const realMime: Partial<Record<AttachmentSafety["detectedType"], string>> = { png: "image/png", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
-      const type = (safety === undefined ? undefined : realMime[safety.detectedType]) ?? previewBlobType(source.fileName, source.mediaType, info.kind);
+      // Native hands a received image over as a clean copy (PNG, JPEG, or a fresh GIF): type it by its bytes.
+      const cleanType = info.kind === "image" ? cleanImageType(new Uint8Array(buffer)) : null;
+      const type = cleanType ?? previewBlobType(source.fileName, source.mediaType, info.kind);
       const gif = info.kind === "image" && type === "image/gif";
+      // A GIF past the frame budget comes back as its first frame, a PNG or JPEG.
+      if (safety?.detectedType === "gif" && cleanType !== null && !gif) {
+        if (!live()) return { ok: false, failure: "not_downloaded" };
+        const url = URL.createObjectURL(new Blob([buffer], { type: cleanType }));
+        return { ok: true, content: { kind: "image", url, still: true }, ...inspected };
+      }
       if (gif) options.onGif?.();
       const reducedMotion = typeof options.reducedMotion === "function" ? options.reducedMotion() : options.reducedMotion;
       if (gif && reducedMotion) {
@@ -167,6 +173,14 @@ export async function loadPreview(source: ViewerSource,
       return { ok: true, content: { kind: info.kind, url, ...(gif ? { gif: true } : {}) }, ...inspected };
     }
   }
+}
+
+/** The type of a clean native image copy (PNG, JPEG or GIF) by its signature; null for anything else. */
+export function cleanImageType(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/gif" | null {
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return "image/gif";
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  return null;
 }
 
 /** Frees what a loaded preview holds (a media view's object URL). */

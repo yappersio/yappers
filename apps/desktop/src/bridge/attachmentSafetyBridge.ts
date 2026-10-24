@@ -35,9 +35,10 @@ export function validateAttachmentSafetyTarget(target: StoredAttachmentThumbnail
 export async function inspectAttachmentContent(target: StoredAttachmentThumbnailTarget): Promise<AttachmentSafety> {
   validateAttachmentSafetyTarget(target);
   const value = record(await invoke<unknown>("attachment_content_safety", { target }), "Attachment safety");
-  exactKeys(value, ["detectedType", "dangerous", "mismatch", "previewAllowed"], "Attachment safety");
+  exactKeys(value, ["detectedType", "dangerous", "mismatch", "previewAllowed", "archiveRisky"], "Attachment safety");
   if (!DETECTED_ATTACHMENT_TYPES.includes(value.detectedType as AttachmentSafety["detectedType"]) ||
-    typeof value.dangerous !== "boolean" || typeof value.mismatch !== "boolean" || typeof value.previewAllowed !== "boolean") {
+    typeof value.dangerous !== "boolean" || typeof value.mismatch !== "boolean" || typeof value.previewAllowed !== "boolean" ||
+    typeof value.archiveRisky !== "boolean") {
     throw new BridgeValidationError("Attachment safety response is invalid");
   }
   return value as unknown as AttachmentSafety;

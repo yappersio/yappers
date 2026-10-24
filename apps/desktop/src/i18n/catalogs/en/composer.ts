@@ -44,6 +44,12 @@ export const composerMessages = {
 
   // Files that are pasted or dropped (X4, B4).
   filesBusy: "Another file action is still running. Try again in a moment.",
+  // A photo whose location data could not be removed before sending.
+  unstrippedPhotos: {
+    title: "Couldn't remove this photo's location data. Send anyway?",
+    description: (names: string) => `${names} may still show where and when it was taken.`,
+    confirmLabel: "Send anyway",
+  },
   filesNotWhileEditing: "Files can't be added while you edit a message.",
   dropTitle: (count: number) =>
     count === 1 ? "Drop the file to add it to your message" : `Drop ${count} files to add them to your message`,

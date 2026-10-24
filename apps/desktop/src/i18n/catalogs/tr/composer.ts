@@ -38,6 +38,12 @@ export const composerMessages: MessageCatalog["composer"] = {
 
   // Files that are pasted or dropped (X4, B4).
   filesBusy: "Başka bir dosya işlemi sürüyor. Birazdan tekrar dene.",
+  // A photo whose location data could not be removed before sending.
+  unstrippedPhotos: {
+    title: "Bu fotoğrafın konum bilgisi silinemedi. Yine de gönderilsin mi?",
+    description: (names: string) => `${names} hâlâ nerede ve ne zaman çekildiğini gösterebilir.`,
+    confirmLabel: "Yine de gönder",
+  },
   filesNotWhileEditing: "Mesaj düzenlenirken dosya eklenemez.",
   dropTitle: (count: number) =>
     count === 1 ? "Dosyayı mesajına eklemek için bırak" : `${count} dosyayı mesajına eklemek için bırak`,

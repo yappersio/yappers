@@ -251,6 +251,9 @@ impl DmAttachmentTransfers {
 pub struct DmAttachmentSelectionRef {
     selection_token: String,
     generation: u32,
+    /// The sender agreed to send photos whose metadata cannot be removed.
+    #[serde(default)]
+    allow_unstripped_photos: bool,
 }
 
 /// One file a DM carries, as its conversation message and the shared
@@ -624,7 +627,15 @@ impl DesktopState {
             )
             .map_err(map_dm_selection_error)?;
         let result = self
-            .author_dm_attachments(peer_account_id, peer_account, &text, reply_to, &lease, now)
+            .author_dm_attachments(
+                peer_account_id,
+                peer_account,
+                &text,
+                reply_to,
+                &lease,
+                attachment_selection.allow_unstripped_photos,
+                now,
+            )
             .await;
         // A queued DM consumes the selection and is never reported as failed
         // afterwards, not even for a poisoned registry lock (BE-03).
@@ -646,6 +657,7 @@ impl DesktopState {
         text: &str,
         reply_to: Option<DeliveryId>,
         lease: &AttachmentSelectionLease,
+        allow_unstripped_photos: bool,
         now: u64,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let _content_operation = self
@@ -665,11 +677,19 @@ impl DesktopState {
         let staging_directory = self
             .scoped_content_staging_directory()
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
+        // Held until the files are staged: photos go from their clean copies.
+        let sources = super::outgoing_photos::outgoing_sources(
+            &lease.files,
+            &staging_directory,
+            allow_unstripped_photos,
+        )
+        .await?;
         let outgoing = lease
             .files
             .iter()
-            .map(|file| DirectMessageOutgoingAttachment {
-                source_path: file.source_path.clone(),
+            .zip(&sources.paths)
+            .map(|(file, source_path)| DirectMessageOutgoingAttachment {
+                source_path: source_path.clone(),
                 file_name: file.file_name.clone(),
                 media_type: scoped_attachment_media_type(file.file_name.as_str()),
             })
@@ -1191,6 +1211,27 @@ impl DesktopState {
         let account = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
+        let key = super::clean_images::attachment_key(
+            account,
+            "viewer",
+            &["dm", &peer_account_id, &delivery_id, &content_id],
+        );
+        if let Some(cached) = super::clean_images::cached(&key) {
+            self.dm_preview_attachment_within(
+                peer_account_id,
+                delivery_id,
+                content_id,
+                SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES,
+                true,
+            )
+            .await?;
+            if self.event_account_id() != Some(account) {
+                return Err(DesktopStateError::StateUnavailable);
+            }
+            return cached
+                .map(|image| image.bytes.clone())
+                .map_err(|_| dm_error(DmAttachmentErrorKind::PreviewUnsupported));
+        }
         let bytes = self
             .dm_preview_attachment_within(
                 peer_account_id.clone(),
@@ -1211,11 +1252,22 @@ impl DesktopState {
         if !report.preview_allowed {
             return Err(dm_error(DmAttachmentErrorKind::PreviewUnsupported));
         }
-        if matches!(report.detected_type, "png" | "jpeg" | "gif" | "webp")
+        // A GIF past its frame budget is shown as its first frame instead (below).
+        if matches!(report.detected_type, "png" | "jpeg" | "webp")
             && !hub_app::attachment_preview_image_is_bounded(&bytes)
         {
             return Err(dm_error(DmAttachmentErrorKind::PreviewUnsupported));
         }
+        // The viewer is handed a clean copy of a raster image, never the peer's bytes.
+        let bytes = if matches!(report.detected_type, "png" | "jpeg" | "webp" | "gif") {
+            super::clean_images::clean_and_cache(key, bytes, hub_app::CLEAN_IMAGE_VIEWER_EDGE)
+                .await
+                .map_err(|_| dm_error(DmAttachmentErrorKind::PreviewUnsupported))?
+                .bytes
+                .clone()
+        } else {
+            bytes
+        };
         if self.event_account_id() != Some(account) {
             return Err(DesktopStateError::StateUnavailable);
         }
@@ -1270,8 +1322,9 @@ impl DesktopState {
                 return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
             }
             let captured;
-            let bytes = if let Some(prefix) = prefix {
-                prefix
+            let (bytes, archive_risky) = if let Some(file) = prefix {
+                // A preview hands in the whole file.
+                (file, hub_app::archive_bytes_have_risky_entries(file))
             } else {
                 captured = hub_app::inspect_direct_message_attachment_prefix(
                     &self.app,
@@ -1284,7 +1337,7 @@ impl DesktopState {
                 )
                 .await
                 .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
-                &captured
+                (captured.prefix.as_slice(), captured.archive_risky)
             };
             let _operation = self.operations.lock().await;
             let current = direct_message_attachment(
@@ -1308,6 +1361,7 @@ impl DesktopState {
                 &attachment.file_name,
                 &attachment.media_type,
             );
+            safety.archive_risky = archive_risky;
             if attachment.plaintext_bytes > SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES
                 || (safety.detected_type == "svg" && attachment.plaintext_bytes > 1024 * 1024)
             {
@@ -1828,6 +1882,7 @@ mod tests {
             DmAttachmentSelectionRef {
                 selection_token: picked["selectionToken"].as_str().unwrap().to_owned(),
                 generation: u32::try_from(picked["generation"].as_u64().unwrap()).unwrap(),
+                allow_unstripped_photos: false,
             }
         }
 
@@ -2095,7 +2150,9 @@ mod tests {
                     super::super::super::attachment_safety::ReceivedAttachmentExpectedMetadata {
                         file_name: "animation.gif".into(), media_type: "image/gif".into(), plaintext_bytes: gif.len() as u64,
                     }).await.unwrap();
-                assert_eq!(state_b.attachment_stored_image_preview(gif_target).await.unwrap().unwrap(), gif);
+                let clean_gif = hub_app::clean_image(gif, hub_app::CLEAN_IMAGE_INLINE_EDGE).unwrap().bytes;
+                assert_ne!(clean_gif, gif.as_slice(), "the webview never gets the peer's GIF bytes");
+                assert_eq!(state_b.attachment_stored_image_preview(gif_target).await.unwrap().unwrap(), clean_gif);
 
                 assert!(state_a.shutdown_network().await.is_clean());
                 assert!(matches!(

@@ -145,6 +145,10 @@ pub enum ScopedAttachmentFetchError {
     /// verify a download against.
     #[error("this attachment's origin has not synced to this device yet")]
     AttachmentPending,
+    /// A risky file from a newcomer on probation, held back for now
+    /// ([`crate::ScopedRoomUseCases::newcomer_holds_files`]).
+    #[error("a risky file from a newcomer on probation is held back")]
+    NewcomerFileHeld,
     /// [`crate::ScopedAttachmentState::Invalid`]: the reference resolves to
     /// something this device has admitted, but not to a usable `ATTACHMENT`
     /// origin in this channel. Terminal -- retrying never helps.
@@ -629,6 +633,21 @@ fn resolve_not_downloaded_reference(
     )?;
     if reference.state == ScopedAttachmentState::Available {
         return Err(ScopedAttachmentFetchError::AlreadyAvailable);
+    }
+    // The newcomer rule: a risky file a newcomer on probation sent is not
+    // downloaded, judged by its declared name and type (its bytes are judged
+    // again by the desktop's preview and save of a file already held).
+    if crate::newcomer_risky_file(&reference.file_name, &reference.media_type, None) {
+        let scoped = app.scoped_rooms();
+        let view = scoped
+            .scoped_message_view(device, room_id, channel_id, create_operation_id)?
+            .ok_or(ScopedAttachmentFetchError::MessageNotFound)?;
+        if scoped
+            .newcomer_holds_files(room_id, &view)
+            .map_err(ScopedProjectionError::from)?
+        {
+            return Err(ScopedAttachmentFetchError::NewcomerFileHeld);
+        }
     }
     Ok(reference)
 }

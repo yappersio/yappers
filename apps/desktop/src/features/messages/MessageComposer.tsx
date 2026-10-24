@@ -33,6 +33,8 @@ import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue } from "./directSendQueue";
+import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
 import { encodeMessageDraft, MESSAGE_TEXT_MAX_BYTES } from "./messagesModel";
@@ -123,6 +125,9 @@ export function MessageComposer({
   const [notice, setNotice] = useState<string | null>(null);
   // FE-02: a text message is being kept on this device; another submit waits for it.
   const keeping = useRef(false);
+  // The question about a photo's location data is open; another submit waits for it.
+  const asking = useRef(false);
+  const confirm = useConfirm();
   // Another conversation brings its own draft back.
   if (draftKey !== key) {
     setDraftKey(key);
@@ -210,17 +215,31 @@ export function MessageComposer({
     // The answer this message carries; the strip closes with the send.
     const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {
-      if (tooLarge) return;
-      const taken = dmTray.takeForSend(target);
-      if (taken.kind === "unsendable") setNotice(messages.viewer.tray.fixBeforeSending);
-      // "expired" shows through the tray's own error; "busy" is a removal that is still running.
-      if (taken.kind !== "ready") return;
-      // Queued and cleared at once, with the files: the next message can follow while this one is staged.
-      directSendQueue.enqueue({ accountId, peerAccountId, files: taken.files, ...answered }, draft.trim());
-      if (reply !== null) composerReplies.clear(key);
-      setDraft("");
-      typing.stop();
-      if (TRACE_LATENCY) traceLatency("composer.submit", { length: draft.length, outcome: "queued", direct: true, files: true });
+      if (tooLarge || asking.current) return;
+      const held = dmTray.store.getState().trays[dmTrayKey(target)]?.selection ?? null;
+      const submitted = draft;
+      asking.current = true;
+      // A photo whose location data cannot be removed goes only if the sender agrees.
+      void (held === null ? Promise.resolve("send" as const)
+        : askAboutUnstrippedPhotos(confirm, composerText.unstrippedPhotos, { kind: "directMessage", peerAccountId }, held))
+        .then((photos) => {
+          if (photos === "cancel") return;
+          const taken = dmTray.takeForSend(target);
+          if (taken.kind === "unsendable") setNotice(messages.viewer.tray.fixBeforeSending);
+          // "expired" shows through the tray's own error; "busy" is a removal that is still running.
+          if (taken.kind !== "ready") return;
+          const files = photos === "sendAnyway"
+            ? { ...taken.files, selection: { ...taken.files.selection, allowUnstrippedPhotos: true as const } }
+            : taken.files;
+          // Queued and cleared at once, with the files: the next message can follow while this one is staged.
+          directSendQueue.enqueue({ accountId, peerAccountId, files, ...answered }, submitted.trim());
+          if (reply !== null) composerReplies.clear(key);
+          // Only what was sent is cleared: text typed while the question was open stays.
+          setDraft((current) => (current === submitted ? "" : current));
+          typing.stop();
+          if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true, files: true });
+        })
+        .finally(() => { asking.current = false; });
       return;
     }
     if (encodeMessageDraft(draft).kind === "invalid") return;

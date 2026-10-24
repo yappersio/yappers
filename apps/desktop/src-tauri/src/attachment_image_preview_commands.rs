@@ -34,6 +34,22 @@ pub async fn attachment_selection_image_preview(
         .map_err(Into::into)
 }
 
+/// File safety: which of a selection's first `file_count` files are photos
+/// whose metadata cannot be removed, so the composer asks before sending.
+#[tauri::command]
+pub async fn attachment_selection_unstrippable_photos(
+    target: AttachmentThumbnailTarget,
+    selection_token: String,
+    generation: u32,
+    file_count: u32,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<u32>, CommandError> {
+    state
+        .attachment_selection_unstrippable_photos(target, selection_token, generation, file_count)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn attachment_stored_image_preview(
     target: StoredAttachmentThumbnailTarget,
