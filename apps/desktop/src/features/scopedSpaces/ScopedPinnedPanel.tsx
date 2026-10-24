@@ -12,7 +12,7 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 
 import { useDelayed } from "./ScopedChannelView";
 import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
-import { appendPinnedPage } from "./scopedPinnedPages";
+import { appendPinnedPage, pinnedListView } from "./scopedPinnedPages";
 import type { ScopedJumpOutcome } from "./scopedSearchJump";
 import {
   scopedAuthor,
@@ -207,7 +207,7 @@ export function ScopedPinnedPanel({
           />
         )}
 
-        {state.status === "ready" && state.messages.length === 0 && (
+        {state.status === "ready" && pinnedListView(state).empty && (
           <HubEmptyState kind="no-results" size="panel" description={text.pinnedEmpty} />
         )}
 
@@ -252,7 +252,7 @@ export function ScopedPinnedPanel({
           </ul>
         )}
 
-        {state.status === "ready" && state.messages.length > 0 && state.nextCursor !== null && (
+        {state.status === "ready" && pinnedListView(state).more && (
           <div data-scope="space-search" data-part="more"
             className="hub-has-scope hub-scope-space-search hub-has-part hub-part-more"
           >
