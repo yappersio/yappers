@@ -63,6 +63,7 @@ export const viewerMessages = {
     fit: "Fit to window",
     actualSize: "Actual size",
     hint: "Scroll to zoom, drag to move",
+    stillGif: "This GIF is too large to animate",
     zoomLevel: (percent: string) => `Zoom ${percent}`,
   },
   player: {

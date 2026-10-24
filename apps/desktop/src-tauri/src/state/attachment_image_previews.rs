@@ -1,7 +1,6 @@
-//! Inline GIF/WebP images: a WebP is decoded and re-encoded natively
-//! (`hub_app::clean_image`), so only its clean copy reaches the webview; a GIF,
-//! which no native decoder here reads, keeps its original bytes after native
-//! framing and tighter image bounds. Picked files and authorized local
+//! Inline GIF/WebP images: each is decoded and re-encoded natively
+//! (`hub_app::clean_image`), so only its clean copy reaches the webview, a GIF
+//! still animated within its frame budget. Picked files and authorized local
 //! attachments share the existing thumbnail pool.
 
 use super::{
@@ -18,14 +17,14 @@ use super::{
 };
 use hub_app::{CLEAN_IMAGE_INLINE_EDGE, attachment_inline_image_is_bounded};
 
-/// The tighter inline bounds first, so an inline decode stays small; then a
-/// WebP's clean copy, or a GIF's original bytes.
+/// The clean copy of an inline GIF or WebP: a GIF as a fresh animation
+/// within the frame budget (or its first frame, past it), a static WebP after
+/// the tighter inline bounds keep its decode small. Never the original bytes.
 fn bounded_image(bytes: Vec<u8>) -> Option<Vec<u8>> {
-    if !attachment_inline_image_is_bounded(&bytes) {
+    if bytes.len() > hub_app::ATTACHMENT_THUMBNAIL_INPUT_MAX_BYTES
+        || (!bytes.starts_with(b"GIF8") && !attachment_inline_image_is_bounded(&bytes))
+    {
         return None;
-    }
-    if bytes.starts_with(b"GIF8") {
-        return Some(bytes);
     }
     hub_app::clean_image(&bytes, CLEAN_IMAGE_INLINE_EDGE)
         .ok()
@@ -226,6 +225,15 @@ mod tests {
     use super::*;
     use hub_core::ids::{AccountId, RoomChannelId, RoomId};
 
+    /// The clean copy the webview gets of [`GIF`], never `GIF` itself.
+    fn clean_gif() -> Vec<u8> {
+        let clean = hub_app::clean_image(GIF, CLEAN_IMAGE_INLINE_EDGE)
+            .unwrap()
+            .bytes;
+        assert!(clean.starts_with(b"GIF8") && clean != GIF);
+        clean
+    }
+
     const GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
 
     async fn ready_state() -> (tempfile::TempDir, DesktopState) {
@@ -287,7 +295,7 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap(),
-                GIF
+                clean_gif()
             );
             for (token, generation, index, requested) in [
                 ("invalid".to_owned(), 0, 0, target),
@@ -574,7 +582,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap(),
-            GIF
+            clean_gif()
         );
         let mut wrong = target.clone();
         if let StoredAttachmentThumbnailTarget::SpaceChannel {

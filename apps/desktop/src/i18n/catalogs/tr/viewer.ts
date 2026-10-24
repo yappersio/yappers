@@ -63,6 +63,7 @@ export const viewerMessages = {
     fit: "Pencereye sığdır",
     actualSize: "Gerçek boyut",
     hint: "Kaydırarak yakınlaştır, sürükleyerek taşı",
+    stillGif: "Bu GIF hareketli gösterilemeyecek kadar büyük",
     zoomLevel: (percent: string) => `Yakınlaştırma ${percent}`,
   },
   player: {

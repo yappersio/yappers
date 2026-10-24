@@ -10,8 +10,8 @@ import {
 export const BOUNDED_IMAGE_MAX_BYTES = 8 * 1_048_576;
 export type BoundedImageBytes = { bytes: ArrayBuffer; mimeType: "image/gif" | "image/png" | "image/jpeg" };
 
-/** Native has validated every frame/chunk and the complete decoded budget: a GIF's own bytes,
- * or the clean PNG/JPEG copy native made of a WebP. */
+/** Native has decoded and re-encoded the image within its limits: a fresh GIF, or
+ * the clean PNG/JPEG copy of a WebP or of a GIF too large to animate. */
 export function parseBoundedImageBytes(value: unknown): BoundedImageBytes | null {
   if (value === null) return null;
   if (!(value instanceof ArrayBuffer) || value.byteLength === 0 ||

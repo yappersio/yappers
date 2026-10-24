@@ -53,13 +53,9 @@ pub async fn fetch_link_image(
     ))
 }
 
-/// The webview is handed a clean re-encoding of a fetched PNG, JPEG or WebP
-/// (`hub_app::clean_image`), never the server's bytes. A GIF, which no
-/// native decoder here reads, keeps the fetch's own type and size checks.
+/// The webview is handed a clean re-encoding of a fetched PNG, JPEG, WebP or
+/// GIF (`hub_app::clean_image`), never the server's bytes.
 async fn clean_link_image(image: LinkImage) -> Result<LinkImage, LinkImageError> {
-    if image.content_type == "image/gif" {
-        return Ok(image);
-    }
     let key = hub_app::clean_image_cache_key(&[b"link", &image.bytes]);
     let clean = match crate::state::clean_images::cached(&key) {
         Some(cached) => cached,

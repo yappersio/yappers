@@ -1252,13 +1252,14 @@ impl DesktopState {
         if !report.preview_allowed {
             return Err(dm_error(DmAttachmentErrorKind::PreviewUnsupported));
         }
-        if matches!(report.detected_type, "png" | "jpeg" | "gif" | "webp")
+        // A GIF past its frame budget is shown as its first frame instead (below).
+        if matches!(report.detected_type, "png" | "jpeg" | "webp")
             && !hub_app::attachment_preview_image_is_bounded(&bytes)
         {
             return Err(dm_error(DmAttachmentErrorKind::PreviewUnsupported));
         }
         // The viewer is handed a clean copy of a raster image, never the peer's bytes.
-        let bytes = if matches!(report.detected_type, "png" | "jpeg" | "webp") {
+        let bytes = if matches!(report.detected_type, "png" | "jpeg" | "webp" | "gif") {
             super::clean_images::clean_and_cache(key, bytes, hub_app::CLEAN_IMAGE_VIEWER_EDGE)
                 .await
                 .map_err(|_| dm_error(DmAttachmentErrorKind::PreviewUnsupported))?
@@ -2149,7 +2150,9 @@ mod tests {
                     super::super::super::attachment_safety::ReceivedAttachmentExpectedMetadata {
                         file_name: "animation.gif".into(), media_type: "image/gif".into(), plaintext_bytes: gif.len() as u64,
                     }).await.unwrap();
-                assert_eq!(state_b.attachment_stored_image_preview(gif_target).await.unwrap().unwrap(), gif);
+                let clean_gif = hub_app::clean_image(gif, hub_app::CLEAN_IMAGE_INLINE_EDGE).unwrap().bytes;
+                assert_ne!(clean_gif, gif.as_slice(), "the webview never gets the peer's GIF bytes");
+                assert_eq!(state_b.attachment_stored_image_preview(gif_target).await.unwrap().unwrap(), clean_gif);
 
                 assert!(state_a.shutdown_network().await.is_clean());
                 assert!(matches!(

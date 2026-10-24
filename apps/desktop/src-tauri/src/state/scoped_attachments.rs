@@ -1486,7 +1486,8 @@ impl DesktopState {
                 ScopedErrorKind::AttachmentPreviewUnsupported,
             ));
         }
-        if matches!(report.detected_type, "png" | "jpeg" | "gif" | "webp")
+        // A GIF past its frame budget is shown as its first frame instead (below).
+        if matches!(report.detected_type, "png" | "jpeg" | "webp")
             && !hub_app::attachment_preview_image_is_bounded(&bytes)
         {
             return Err(DesktopStateError::Scoped(
@@ -1494,7 +1495,7 @@ impl DesktopState {
             ));
         }
         // The viewer is handed a clean copy of a raster image, never the peer's bytes.
-        let bytes = if matches!(report.detected_type, "png" | "jpeg" | "webp") {
+        let bytes = if matches!(report.detected_type, "png" | "jpeg" | "webp" | "gif") {
             super::clean_images::clean_and_cache(key, bytes, hub_app::CLEAN_IMAGE_VIEWER_EDGE)
                 .await
                 .map_err(|_| {

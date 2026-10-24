@@ -70,6 +70,19 @@ describe("authenticated type before preview", () => {
       safety: { detectedType: "webp", dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false } });
     expect(blobs.map((blob) => blob.type)).toEqual(["image/jpeg"]);
   });
+  it("shows a clean GIF animated, and a GIF too large to animate as a still with its note", async () => {
+    const blobs: Blob[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => { blobs.push(blob as Blob); return "blob:gif"; });
+    const gifSafety = { detectedType: "gif" as const, dangerous: false, mismatch: false, previewAllowed: true, archiveRisky: false };
+    const animated = source({ fileName: "a.gif", mediaType: "image/gif", inspectSafety: async () => gifSafety,
+      load: vi.fn(async () => new TextEncoder().encode("GIF89a\u0001\u0000").buffer as ArrayBuffer) });
+    expect(await loadPreview(animated)).toMatchObject({ ok: true, content: { kind: "image", url: "blob:gif", gif: true } });
+    const still = source({ fileName: "a.gif", mediaType: "image/gif", inspectSafety: async () => gifSafety,
+      load: vi.fn(async () => Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10).buffer) });
+    const result = await loadPreview(still);
+    expect(result).toMatchObject({ ok: true, content: { kind: "image", url: "blob:gif", still: true } });
+    expect(blobs.map((blob) => blob.type)).toEqual(["image/gif", "image/png"]);
+  });
   it("shows an inspected SVG as escaped source, never as an image", async () => {
     const markup = new TextEncoder().encode("<svg onload='x()'/>");
     const file = source({ fileName: "logo.svg", mediaType: "image/svg+xml", load: vi.fn(async () => markup.buffer as ArrayBuffer),

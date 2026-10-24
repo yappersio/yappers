@@ -197,6 +197,7 @@ export function viewerNote(
         ? copy.code.plainLarge
         : null;
     case "image":
+      if (content.still === true) return copy.image.stillGif;
       // Scroll-wheel wording; on a touch screen pinch and drag are self-evident, so no caption.
       return isMobileRuntime() ? null : copy.image.hint;
     default:

@@ -44,7 +44,8 @@ export type PreviewFailure = "not_downloaded" | "too_large" | "unsupported" | "f
 export type PreviewContent =
   | { kind: "text"; text: string; truncated: boolean }
   | { kind: "code"; text: string; truncated: boolean; language: CodeLanguage | null }
-  | { kind: "image" | "audio" | "video"; url: string; gif?: boolean }
+  /** `still`: a GIF too large to animate, handed over as its first frame. */
+  | { kind: "image" | "audio" | "video"; url: string; gif?: boolean; still?: boolean }
   /** No preview for this file; its card offers Save. */
   | { kind: "other"; reason: "unsupported" | "too_large" | "mismatch" };
 
@@ -149,10 +150,16 @@ export async function loadPreview(source: ViewerSource,
       };
     }
     default: {
-      // Native hands a received PNG/JPEG/WebP over as a clean PNG or JPEG copy: type it by its bytes.
-      const type = (info.kind === "image" ? cleanImageType(new Uint8Array(buffer)) : null) ??
-        (safety?.detectedType === "gif" ? "image/gif" : previewBlobType(source.fileName, source.mediaType, info.kind));
+      // Native hands a received image over as a clean copy (PNG, JPEG, or a fresh GIF): type it by its bytes.
+      const cleanType = info.kind === "image" ? cleanImageType(new Uint8Array(buffer)) : null;
+      const type = cleanType ?? previewBlobType(source.fileName, source.mediaType, info.kind);
       const gif = info.kind === "image" && type === "image/gif";
+      // A GIF past the frame budget comes back as its first frame, a PNG or JPEG.
+      if (safety?.detectedType === "gif" && cleanType !== null && !gif) {
+        if (!live()) return { ok: false, failure: "not_downloaded" };
+        const url = URL.createObjectURL(new Blob([buffer], { type: cleanType }));
+        return { ok: true, content: { kind: "image", url, still: true }, ...inspected };
+      }
       if (gif) options.onGif?.();
       const reducedMotion = typeof options.reducedMotion === "function" ? options.reducedMotion() : options.reducedMotion;
       if (gif && reducedMotion) {
@@ -168,8 +175,9 @@ export async function loadPreview(source: ViewerSource,
   }
 }
 
-/** The type of a clean native image copy (PNG or JPEG) by its signature; null for anything else. */
-export function cleanImageType(bytes: Uint8Array): "image/png" | "image/jpeg" | null {
+/** The type of a clean native image copy (PNG, JPEG or GIF) by its signature; null for anything else. */
+export function cleanImageType(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/gif" | null {
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return "image/gif";
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   return null;
