@@ -84,6 +84,8 @@ beforeEach(() => {
   vi.mocked(scopedSpaceChannels).mockReset();
   vi.mocked(scopedSpaceMembersPage).mockReset();
   vi.mocked(scopedSpaceMembersById).mockReset();
+  // A row patch re-queued after a page (load-more) reads by id; it finds no rows unless a test says.
+  vi.mocked(scopedSpaceMembersById).mockResolvedValue([]);
   vi.mocked(scopedPendingJoinRequests).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedSpaceRoles).mockReset();
