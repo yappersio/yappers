@@ -138,6 +138,7 @@ const TOKYO = space("tokyo");
 const ROUTES = {
   home: "/home",
   people: "/people",
+  activity: "/activity",
   tokyoGeneral: `/spaces/${TOKYO}/channels/${channel("tokyo", "general")}`,
   tokyoLounge: `/spaces/${TOKYO}/channels/${channel("tokyo", "lounge")}`,
   messages: "/messages",
@@ -278,8 +279,18 @@ async function retry(action, attempts) {
 /** Installs a fresh recorder on `page`, replacing any earlier one. */
 async function installRecorder(page) {
   await page.evaluate(() => {
-    const state = { loFrames: [], frameTimes: [], running: true, observer: null, rafId: null };
+    const state = { loFrames: [], frameTimes: [], layoutShifts: [], running: true, observer: null, shiftObserver: null, rafId: null };
     window.__hubMotion__ = state;
+    // Layout shifts in the window, input-driven ones included: a click that opens a panel marks its
+    // own shifts `hadRecentInput`, which CLS leaves out, so both sums are kept.
+    try {
+      state.shiftObserver = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) state.layoutShifts.push({ value: entry.value, input: entry.hadRecentInput });
+      });
+      state.shiftObserver.observe({ type: "layout-shift", buffered: false });
+    } catch {
+      state.shiftObserver = null;
+    }
     try {
       state.observer = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
@@ -314,14 +325,16 @@ async function teardownRecorder(page) {
   return page
     .evaluate(() => {
       const state = window.__hubMotion__;
-      if (!state) return { loFrames: [], frameTimes: [], supported: false };
+      if (!state) return { loFrames: [], frameTimes: [], layoutShifts: [], supported: false };
       state.running = false;
       if (state.rafId !== null) cancelAnimationFrame(state.rafId);
       const supported = state.observer !== null;
       state.observer?.disconnect();
-      return { loFrames: state.loFrames, frameTimes: state.frameTimes, supported };
+      state.shiftObserver?.takeRecords().forEach((entry) => state.layoutShifts.push({ value: entry.value, input: entry.hadRecentInput }));
+      state.shiftObserver?.disconnect();
+      return { loFrames: state.loFrames, frameTimes: state.frameTimes, layoutShifts: state.layoutShifts, supported };
     })
-    .catch(() => ({ loFrames: [], frameTimes: [], supported: false }));
+    .catch(() => ({ loFrames: [], frameTimes: [], layoutShifts: [], supported: false }));
 }
 
 async function peekLongFrameCount(page) {
@@ -369,6 +382,33 @@ async function gotoRoute(page, routePath) {
   await waitForPreviewControls(page);
   await page.evaluate((target) => window.__HUB_PREVIEW__.navigate(target), routePath);
   await page.waitForTimeout(250);
+}
+
+/** Waits for the shell root's context column to show docked (`true`) or not (released or none), and its motion to end. */
+async function waitForContext(page, docked) {
+  await page.waitForFunction(
+    (expected) => {
+      const root = document.querySelector('[data-scope="shell"][data-part="root"]');
+      return root !== null && (root.getAttribute("data-context") === "docked") === expected &&
+        root.dataset.contextMotion === undefined;
+    },
+    docked,
+    { timeout: ACTION_TIMEOUT_MS },
+  );
+}
+
+/** Clicks a Space channel header's side-panel button (`members`, `pins`, `shared`). */
+async function clickChannelTool(page, tool) {
+  await page.locator(`[data-scope="channel-header"][data-tool="${tool}"] button`).first().click();
+}
+
+/** Waits for the shell root's route (`data-route`). */
+async function waitForShellRoute(page, route) {
+  await page.waitForFunction(
+    (expected) => document.querySelector('[data-scope="shell"][data-part="root"]')?.getAttribute("data-route") === expected,
+    route,
+    { timeout: ACTION_TIMEOUT_MS },
+  );
 }
 
 /** Waits for P5's voice stage root (`ScopedVoiceStage.tsx`) to report `data-state="joined"` or `"not-joined"`. */
@@ -520,6 +560,65 @@ const TRANSITIONS = {
       await peopleHeading.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
       await page.getByRole("link", { name: /^Home(,|$)/ }).click();
       await peopleHeading.waitFor({ state: "hidden", timeout: ACTION_TIMEOUT_MS });
+    },
+  },
+  // The context column's side panels (ui-panels 2026-10-24): closed and reopened from the channel
+  // header's buttons, each a round trip so warmup and samples start alike. Members is the default
+  // panel, so its round trip closes it first; Pinned starts from a closed column.
+  "members-panel": {
+    world: "app",
+    async setup(page) {
+      await gotoRoute(page, ROUTES.tokyoGeneral);
+      await waitForContext(page, true);
+    },
+    async run(page) {
+      await clickChannelTool(page, "members");
+      await waitForContext(page, false);
+      await clickChannelTool(page, "members");
+      await waitForContext(page, true);
+    },
+  },
+  "pins-panel": {
+    world: "app",
+    async setup(page) {
+      await gotoRoute(page, ROUTES.tokyoGeneral);
+      await waitForContext(page, true);
+      await clickChannelTool(page, "members");
+      await waitForContext(page, false);
+    },
+    async run(page) {
+      await clickChannelTool(page, "pins");
+      await waitForContext(page, true);
+      await clickChannelTool(page, "pins");
+      await waitForContext(page, false);
+    },
+  },
+  // A popover out of its trigger: the composer's emoji picker, opened and closed with Escape.
+  "emoji-popover": {
+    world: "app",
+    async setup(page) {
+      await gotoRoute(page, ROUTES.tokyoGeneral);
+    },
+    async run(page) {
+      await page.locator('button[aria-label="Emoji"]:visible').first().click();
+      const surface = page.locator('[data-scope="popover"][data-part="content"]:visible').first();
+      await surface.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+      await page.keyboard.press("Escape");
+      await page.locator('[data-scope="popover"][data-part="content"]').first()
+        .waitFor({ state: "detached", timeout: ACTION_TIMEOUT_MS });
+    },
+  },
+  // A main page switch: a Space to Activity through the system navigation, and back through the switcher.
+  "space-route-switch": {
+    world: "app",
+    async setup(page) {
+      await gotoRoute(page, ROUTES.tokyoGeneral);
+    },
+    async run(page) {
+      await page.locator(`a[href="${ROUTES.activity}"]:visible`).first().click();
+      await waitForShellRoute(page, "activity");
+      await switcherSpaceButton(page, "tokyo").first().click();
+      await waitForShellRoute(page, "spaces");
     },
   },
   "channel-switch": {
@@ -1126,6 +1225,7 @@ async function runOnce(page, client, name, cpuMultiple, ctx, baseline) {
     longFrames: recorded.loFrames,
     longFramesSupported: recorded.supported,
     frameTimes: recorded.frameTimes,
+    layoutShifts: recorded.layoutShifts ?? [],
     fullDroppedFrames,
     rawFullDroppedFrames,
     partialDroppedFrames,
@@ -1155,6 +1255,11 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
 
   const allFrameTimes = samples.flatMap((sample) => sample.frameTimes).sort((a, b) => a - b);
   const p95FrameMs = percentile(allFrameTimes, 0.95);
+  // Reported, never graded: the most any one sample shifted, all shifts and those without input.
+  const shiftSum = (sample, input) =>
+    (sample.layoutShifts ?? []).filter((entry) => input || !entry.input).reduce((sum, entry) => sum + entry.value, 0);
+  const layoutShift = samples.reduce((max, sample) => Math.max(max, shiftSum(sample, true)), 0);
+  const layoutShiftWithoutInput = samples.reduce((max, sample) => Math.max(max, shiftSum(sample, false)), 0);
 
   const reasons = [];
   if (measured.length === 0) {
@@ -1191,6 +1296,8 @@ function gradeWindow(samples, cpuMultiple, { checkP95 = false } = {}) {
       compositingFailures: compositingReasons,
       compositingBenign,
       p95FrameMs: p95FrameMs === null ? null : Number(p95FrameMs.toFixed(1)),
+      layoutShift: Number(layoutShift.toFixed(4)),
+      layoutShiftWithoutInput: Number(layoutShiftWithoutInput.toFixed(4)),
     },
   };
 }
