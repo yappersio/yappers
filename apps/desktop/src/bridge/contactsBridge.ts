@@ -16,6 +16,8 @@ export interface ContactProfileSnapshot {
   about: string | null;
   status: string | null;
   hasAvatar: boolean;
+  /** R4-C-02: the card photo's hash (hex); `null` without one and for a request's preview. */
+  photoHash: string | null;
   /** C25: the built-in backdrop key the contact's signed card names as its banner. */
   banner: string | null;
   revision: number | null;

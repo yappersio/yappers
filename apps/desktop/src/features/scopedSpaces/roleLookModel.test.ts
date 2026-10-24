@@ -26,6 +26,7 @@ function member(accountId: string, roleIds: string[]): ScopedSpaceMember {
     isAdmin: false,
     roleIds,
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
   };
 }

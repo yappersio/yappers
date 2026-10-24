@@ -35,6 +35,8 @@ pub struct ProfileSnapshot {
     about: Option<String>,
     status: Option<String>,
     has_avatar: bool,
+    /// R4-C-02: the photo's hash (hex), what a view keys its photo read by.
+    photo_hash: Option<String>,
     banner: Option<String>,
     revision: u64,
 }
@@ -58,6 +60,8 @@ pub struct ContactProfileSnapshot {
     about: Option<String>,
     status: Option<String>,
     has_avatar: bool,
+    /// R4-C-02: the card photo's hash (hex); `null` for a request's preview.
+    photo_hash: Option<String>,
     banner: Option<String>,
     revision: Option<u64>,
 }
@@ -208,6 +212,7 @@ fn map_projection(
             about: profile.about,
             status: profile.status,
             has_avatar: profile.has_avatar,
+            photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
             banner: profile.banner,
             revision: profile.revision,
         }),
@@ -231,6 +236,7 @@ fn map_projection(
                     about: profile.about,
                     status: profile.status,
                     has_avatar: profile.has_avatar,
+                    photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
                     banner: profile.banner,
                     revision: profile.revision,
                 }),

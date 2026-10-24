@@ -128,6 +128,8 @@ export interface ProfileSnapshot {
   about: string | null;
   status: string | null;
   hasAvatar: boolean;
+  /** R4-C-02: the photo's hash (hex), what its read is keyed by; `null` without a photo. */
+  photoHash: string | null;
   /** C25: the built-in backdrop key the profile names as its banner; none shows the default. */
   banner: string | null;
   revision: number;

@@ -25,6 +25,7 @@ function member(byte: string, overrides: Partial<ScopedSpaceMember> = {}): Scope
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
     ...overrides,
   };

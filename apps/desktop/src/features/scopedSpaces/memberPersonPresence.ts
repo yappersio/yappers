@@ -1,9 +1,11 @@
 import type { PersonPresence } from "../../shared/presence/personPresence";
-import type { MemberView } from "./memberSections";
+import { stableList, type MemberView } from "./memberSections";
 /** Same accepted friend's visible facts drive its badge, grouping and caption together. */
 export function createMemberPersonPresenceProjection() {
   const cached = new WeakMap<MemberView, { signature: string; view: MemberView }>();
-  return (views: readonly MemberView[], presenceOf: (peer: string) => PersonPresence | null): MemberView[] => views.map(view => {
+  let last: MemberView[] | null = null;
+  // A refresh that changed no row keeps the last list, so the panel does not regroup it (R4-D-02).
+  return (views: readonly MemberView[], presenceOf: (peer: string) => PersonPresence | null): MemberView[] => (last = stableList(last, views.map(view => {
     if (view.isLocal) return view;
     const presence = presenceOf(view.accountId);
     if (presence === null || presence.state === "unknown") return view;
@@ -16,5 +18,5 @@ export function createMemberPersonPresenceProjection() {
     if (previous?.signature === signature) return previous.view;
     const projected = { ...view, presence: state, lastSeenMs, path, rttMs };
     cached.set(view, { signature, view: projected }); return projected;
-  });
+  })));
 }

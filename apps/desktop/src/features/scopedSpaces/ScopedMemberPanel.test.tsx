@@ -101,6 +101,7 @@ const readyEntry: ScopedSpaceMembersEntry = {
       isAdmin: false,
       roleIds: [],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     },
     {
@@ -112,6 +113,7 @@ const readyEntry: ScopedSpaceMembersEntry = {
       isAdmin: false,
       roleIds: [],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     },
     {
@@ -123,6 +125,7 @@ const readyEntry: ScopedSpaceMembersEntry = {
       isAdmin: false,
       roleIds: [],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     },
   ],
@@ -416,6 +419,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
       isAdmin,
       roleIds,
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     });
     return {
@@ -785,6 +789,7 @@ describe("ScopedMemberSections windowing", () => {
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
   }));
   const naming = {

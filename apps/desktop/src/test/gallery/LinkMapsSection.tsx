@@ -72,6 +72,7 @@ function view(person: Person): MemberView {
       isAdmin: false,
       roleIds: [],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     },
   };

@@ -2624,6 +2624,7 @@ fn authority_view(app: &Arc<HubApp>, room_id: RoomId) -> AuthorityView {
             display_name: None,
             has_avatar: false,
             profile_revision: None,
+            photo_hash: None,
             ..member
         })
         .collect();

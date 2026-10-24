@@ -191,7 +191,8 @@ const contactNamesByList = new WeakMap<readonly ContactSnapshot[], ReadonlyMap<s
 /**
  * Accepted friends' display names by account id, blank ones left out: built once per contacts
  * list (the canonical snapshot replaces the array when a contact changes), so naming a roster is
- * one lookup per member, not a scan of the contacts each (R4-D-02).
+ * one lookup per member, not a scan of the contacts each (R4-D-02). Contact arrays are treated
+ * as immutable: a list changed in place would keep its old map.
  */
 export function acceptedContactNames(contacts: readonly ContactSnapshot[]): ReadonlyMap<string, string> {
   let names = contactNamesByList.get(contacts);

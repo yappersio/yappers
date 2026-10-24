@@ -173,6 +173,7 @@ describe("the looks a Space scene hands its rows", () => {
       isAdmin: false,
       roleIds,
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     };
   }

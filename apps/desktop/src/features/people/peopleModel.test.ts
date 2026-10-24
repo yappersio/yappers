@@ -59,7 +59,7 @@ function contact(
             displayName,
             about,
             status,
-            hasAvatar: true, banner: null,
+            hasAvatar: true, photoHash: null, banner: null,
             revision: 1,
           },
   };

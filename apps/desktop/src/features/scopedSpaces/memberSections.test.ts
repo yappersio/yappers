@@ -21,6 +21,7 @@ import {
   memberViews,
   mergeMemberSearch,
   peersPending,
+  stableList,
 } from "./memberSections";
 import { acceptedContactNames, scopedAuthor, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
@@ -41,6 +42,7 @@ function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): 
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
     ...overrides,
   };
@@ -65,7 +67,7 @@ function friend(accountId: string, displayName: string): ContactSnapshot {
     accountId,
     state: "accepted",
     requestId: null,
-    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
     canAccept: false,
     canIgnore: false,
     canBlock: true,
@@ -201,6 +203,18 @@ describe("a presence refresh (R4-D-02)", () => {
     expect(second[0]?.roles).toBe(first[0]?.roles);
     expect(second[0]?.look).toBe(first[0]?.look);
     expect(second).toEqual(memberViews(MEMBERS, refreshed, NAMING, ROLES));
+  });
+
+  it("keeps the list itself when the refresh changed no row, so nothing regroups", () => {
+    const viewsOf = createMemberViewCache();
+    const first = viewsOf(MEMBERS, PRESENCE, NAMING, ROLES);
+    const same = viewsOf(MEMBERS, { ...PRESENCE, members: PRESENCE.members.map((entry) => ({ ...entry })) }, NAMING, ROLES);
+    expect(same).toBe(first);
+    const moved = viewsOf(MEMBERS, { ...PRESENCE, sharing: false }, NAMING, ROLES);
+    expect(moved).not.toBe(first);
+    expect(stableList(first, [...first])).toBe(first);
+    expect(stableList(first, first.slice(1))).not.toBe(first);
+    expect(stableList(null, first)).toBe(first);
   });
 
   it("drops a mirror flag the refreshed row no longer carries", () => {

@@ -142,12 +142,22 @@ export function memberViews(
 }
 
 /**
+ * `next`, or `previous` when it holds the same items in the same order: a refresh that changed no
+ * row keeps the list's identity, so the panel does not group and sort it again.
+ */
+export function stableList<T>(previous: readonly T[] | null, next: T[]): T[] {
+  if (previous === null || previous.length !== next.length) return next;
+  for (let index = 0; index < next.length; index += 1) if (previous[index] !== next[index]) return next;
+  return previous as T[];
+}
+
+/**
  * `memberViews` that keeps each member's view object while nothing it is
  * made from changed (the member row, presence, naming and roles), so a list
  * update re-renders only the rows that did change (their rows are memoized).
  * A presence refresh alone (R4-D-02) redoes no name or role: each held view
  * only takes its own presence facts, and stays the same object when those
- * are the same.
+ * are the same; when no row changed, the list itself is the last one.
  */
 export function createMemberViewCache(): typeof memberViews {
   let last: {
@@ -155,6 +165,7 @@ export function createMemberViewCache(): typeof memberViews {
     naming: ScopedAuthorNaming;
     roles: readonly ScopedRoleSummary[];
     views: WeakMap<ScopedSpaceMember, MemberView>;
+    result: MemberView[];
   } | null = null;
   return (members, presence, naming, roles) => {
     const sameNames =
@@ -182,8 +193,9 @@ export function createMemberViewCache(): typeof memberViews {
       views.set(member, view);
       return view;
     });
-    last = { presence, naming, roles, views };
-    return result;
+    const stable = stableList(last?.result ?? null, result);
+    last = { presence, naming, roles, views, result: stable };
+    return stable;
   };
 }
 

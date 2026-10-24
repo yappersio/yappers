@@ -52,6 +52,7 @@ export function pairedAccount() {
       about: null,
       status: null,
       hasAvatar: false,
+      photoHash: null,
       revision: 1,
     },
     friendInvite: null,

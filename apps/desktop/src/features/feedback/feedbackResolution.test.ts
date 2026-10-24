@@ -43,7 +43,7 @@ function snapshot({
               displayName: "Ada",
               about: "",
               status: "",
-              hasAvatar: false, banner: null,
+              hasAvatar: false, photoHash: null, banner: null,
               revision: profileRevision,
             },
       friendInvite: null,

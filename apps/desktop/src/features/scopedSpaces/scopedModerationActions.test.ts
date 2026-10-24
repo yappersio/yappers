@@ -67,6 +67,7 @@ const OWNER = {
   isAdmin: false,
   roleIds: [],
   hasAvatar: false,
+  photoHash: null,
   profileRevision: null,
 };
 const OWNER_STANDING = {

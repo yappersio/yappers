@@ -1192,6 +1192,8 @@ pub(super) fn member_display_name(
 pub(super) struct PhotoMark {
     pub(super) profile_revision: u64,
     pub(super) has_avatar: bool,
+    /// R4-C-02: the photo's hash, which tells two photos of one revision apart.
+    pub(super) photo_hash: Option<[u8; 32]>,
 }
 
 /// What a member list shows of the current member `account_id` of
@@ -1210,12 +1212,12 @@ pub(super) fn member_name(
             .profile_avatar_reference_for_operation(local_account_id, profile.operation_id)
             .ok()
             .flatten()?;
-        let has_avatar = reference.is_some();
         return Some((
             profile.display_name.as_str().to_owned(),
             PhotoMark {
                 profile_revision: profile.revision,
-                has_avatar,
+                has_avatar: reference.is_some(),
+                photo_hash: reference.map(|reference| reference.hash.into_bytes()),
             },
         ));
     }
@@ -1228,6 +1230,7 @@ pub(super) fn member_name(
                     PhotoMark {
                         profile_revision: name.profile_revision,
                         has_avatar: name.photo.is_some(),
+                        photo_hash: name.photo.map(|photo| photo.hash.into_bytes()),
                     },
                 )
             })

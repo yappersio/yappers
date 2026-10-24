@@ -34,6 +34,9 @@ pub struct AccountProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub has_avatar: bool,
+    /// R4-C-02: the hash of the photo `has_avatar` names, so a view keys its
+    /// read by the photo itself: two concurrent edits can share a revision.
+    pub photo_hash: Option<[u8; 32]>,
     /// C25: the built-in backdrop key the profile names as its banner.
     pub banner: Option<String>,
     pub revision: u64,
@@ -45,6 +48,9 @@ pub struct AccountPeerProfile {
     pub about: Option<String>,
     pub status: Option<String>,
     pub has_avatar: bool,
+    /// R4-C-02: the hash of the card's photo; `None` without one, and for a
+    /// pending request's preview.
+    pub photo_hash: Option<[u8; 32]>,
     /// C25: the built-in backdrop key the contact's signed card names as its banner.
     pub banner: Option<String>,
     pub revision: Option<u64>,
@@ -185,16 +191,15 @@ impl HubApp {
         };
 
         let profile = checkpoint.snapshot.id_body.profile.as_ref().map(|profile| {
-            let has_avatar = self
+            let avatar = self
                 .profile_avatar_reference_for_operation(account_id, profile.operation_id)
                 .ok()
                 .flatten()
-                .flatten()
-                .is_some();
+                .flatten();
             account_profile(
                 profile,
                 self.projected_banner(account_id, profile),
-                has_avatar,
+                avatar.map(|reference| reference.hash.into_bytes()),
             )
         });
         // G7-02: every accepted contact's card in one read, not one checkpoint load each.
@@ -296,7 +301,7 @@ fn contact_action_eligibility(
 fn account_profile(
     profile: &ProfileView,
     banner: Option<String>,
-    has_avatar: bool,
+    photo_hash: Option<[u8; 32]>,
 ) -> AccountProfile {
     AccountProfile {
         display_name: profile.display_name.as_str().to_owned(),
@@ -308,7 +313,8 @@ fn account_profile(
             .status
             .as_ref()
             .map(|value| value.as_str().to_owned()),
-        has_avatar,
+        has_avatar: photo_hash.is_some(),
+        photo_hash,
         banner,
         revision: profile.revision,
     }
@@ -327,6 +333,10 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .as_ref()
             .map(|value| value.as_str().to_owned()),
         has_avatar: profile.ext.small_avatar_ref.is_some(),
+        photo_hash: profile
+            .ext
+            .small_avatar_ref
+            .map(|reference| reference.hash.into_bytes()),
         banner: profile
             .ext
             .banner
@@ -376,6 +386,7 @@ fn request_profile(
             contact.peer_account,
             requested.event_id,
         ),
+        photo_hash: None,
         banner: None,
         revision: None,
     }))

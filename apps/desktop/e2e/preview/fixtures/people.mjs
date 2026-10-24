@@ -192,6 +192,7 @@ export function previewProfile() {
     about: local.about,
     status: local.status,
     hasAvatar: false,
+    photoHash: null,
     banner: "generative-05",
     revision: 3,
   };

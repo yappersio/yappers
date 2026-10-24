@@ -84,6 +84,7 @@ function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): 
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
     ...overrides,
   };

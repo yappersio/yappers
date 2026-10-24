@@ -84,7 +84,7 @@ export const FIFTY_CONTACTS = [...CROWD_PEOPLE.map((person) => person.displayNam
     canAccept: false,
     canIgnore: false,
     canBlock: true,
-    profile: { displayName, about: null, status: null, hasAvatar: false, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, revision: 1 },
   }),
 );
 

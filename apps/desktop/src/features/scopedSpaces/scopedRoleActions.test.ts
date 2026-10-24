@@ -77,6 +77,7 @@ const MEMBER = {
   isAdmin: false,
   roleIds: [ROLE_ID],
   hasAvatar: false,
+  photoHash: null,
   profileRevision: null,
 };
 

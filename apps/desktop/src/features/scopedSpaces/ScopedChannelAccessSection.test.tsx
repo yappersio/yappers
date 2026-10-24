@@ -26,6 +26,7 @@ const LOCAL: ScopedSpaceMember = {
   isAdmin: false,
   roleIds: [],
   hasAvatar: false,
+  photoHash: null,
   profileRevision: null,
 };
 const ALICE: ScopedSpaceMember = {
@@ -37,6 +38,7 @@ const ALICE: ScopedSpaceMember = {
   isAdmin: false,
   roleIds: [],
   hasAvatar: false,
+  photoHash: null,
   profileRevision: null,
 };
 const BOB: ScopedSpaceMember = { ...ALICE, accountId: "4".repeat(64) };

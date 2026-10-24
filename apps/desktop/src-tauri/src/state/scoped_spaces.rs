@@ -414,6 +414,8 @@ pub(super) struct ScopedSpaceMemberDto {
     role_ids: Vec<String>,
     has_avatar: bool,
     profile_revision: Option<u64>,
+    /// R4-C-02: the photo's hash (hex), what a view keys its photo read by.
+    photo_hash: Option<String>,
 }
 
 /// `delivery` is the double tick (ADR 0055 plan slices M07e1 and M07e2,
@@ -640,6 +642,7 @@ pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceM
             .collect(),
         has_avatar: member.has_avatar,
         profile_revision: member.profile_revision,
+        photo_hash: member.photo_hash.map(|hash| encode_id(&hash)),
     }
 }
 
@@ -3081,6 +3084,7 @@ mod tests {
             role_ids: Vec::new(),
             has_avatar: false,
             profile_revision: None,
+            photo_hash: None,
         };
 
         let named = serde_json::to_value(scoped_space_member_dto(member(Some("Ada")))).unwrap();
@@ -3102,6 +3106,7 @@ mod tests {
                 "isLocal",
                 "isOwner",
                 "membershipOperationId",
+                "photoHash",
                 "profileRevision",
                 "roleIds",
             ]
@@ -3110,11 +3115,13 @@ mod tests {
         let with_photo = ScopedSpaceMember {
             has_avatar: true,
             profile_revision: Some(7),
+            photo_hash: Some([9; 32]),
             ..member(Some("Ada"))
         };
         let with_photo = serde_json::to_value(scoped_space_member_dto(with_photo)).unwrap();
         assert_eq!(with_photo["hasAvatar"], true);
         assert_eq!(with_photo["profileRevision"], 7);
+        assert_eq!(with_photo["photoHash"], "09".repeat(32));
     }
 
     #[tokio::test]

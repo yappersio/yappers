@@ -217,8 +217,8 @@ export function ScopedChannelSearchPanel({
         {phase === "ready" && entry !== null && (
           <>
             {results.length === 0 && (
-              <p data-scope="space-search" data-part="end" data-type="caption"
-                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-end"
+              <p data-scope="space-search" data-part="none-yet" data-type="caption"
+                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-none-yet"
               >
                 {text.searchNoneYet}
               </p>

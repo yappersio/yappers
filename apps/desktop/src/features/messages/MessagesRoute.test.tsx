@@ -27,7 +27,7 @@ beforeEach(() => uiLayoutStore.setState({ document: createDefaultUiLayout(ACCOUN
 afterEach(() => uiLayoutStore.setState({ document: savedDocument }));
 function contact(id: string, name: string, state: ContactSnapshot["state"]): ContactSnapshot {
   return { accountId: id.repeat(64), state, requestId: state === "pending" ? "pending-request" : null,
-    profile: { displayName: name, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
+    profile: { displayName: name, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
     canAccept: state === "pending", canIgnore: state === "pending", canBlock: state !== "blocked" };
 }
 function part(node: MarkupNode, scope: string, name: string): MarkupNode | null {

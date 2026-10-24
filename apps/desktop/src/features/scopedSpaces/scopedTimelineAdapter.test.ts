@@ -227,7 +227,7 @@ describe("scopedAuthor", () => {
       accountId,
       state,
       requestId: null,
-      profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: null },
+      profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: null },
       canAccept: false,
       canIgnore: false,
       canBlock: false,
@@ -317,6 +317,7 @@ describe("scopedRoleLabel", () => {
       isAdmin: false,
       roleIds: [],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
       ...overrides,
     };
