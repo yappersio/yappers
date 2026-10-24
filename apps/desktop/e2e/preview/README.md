@@ -103,7 +103,9 @@ readable label, so the same screen renders the same way on every run.
   Admin; categories, an announcement channel with a topic, a private `#mods`,
   unread counts, a mention, the Lounge voice channel with four participants:
   one who speaks, one muted, one deafened and one reached through a relay;
-  two pending join requests, a ban), Istanbul (Deniz owns it; a little
+  two join links (Kenji's and Deniz's own), four pending join requests (Hana through Kenji's
+  link with a note, Deniz's friend Ada through Deniz's link, a new account named "Aiko Tanaka" with
+  a note, an unnamed one), a ban), Istanbul (Deniz owns it; a little
   Turkish), Hub Dev (Deniz holds the Contributor role: a read-only
   `#releases` with a topic and a pinned message, a two-line `#dev` topic
   exercising the `\n` line break, a hidden private channel, a message whose
