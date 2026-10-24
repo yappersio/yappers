@@ -24,6 +24,15 @@
   gap: var(--hub-space-2);
 }
 
+/* The way back to Settings, when Settings opened Devices (F20), then the title. */
+.hub-scope-devices-header.hub-part-lead {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
 /* The section's title and description left, its one action right, on every width. */
 .device-section-heading {
   display: flex;

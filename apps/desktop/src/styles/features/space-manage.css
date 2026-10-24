@@ -103,13 +103,35 @@
 /* ------------------------------------------------------------------ */
 /* Space settings: the name field and the delete zone.                   */
 
+/* The name is a settings row (F02): its label left, the field and its Save right of it, never a
+   Save on a row of its own; a phone puts the label above the field. The field's own parts join
+   this grid. */
 .hub-scope-space-name.hub-part-root {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-1);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  grid-template-areas:
+    "label control actions"
+    ". message message";
+  align-items: center;
+  column-gap: var(--hub-space-2);
+  row-gap: var(--hub-space-1);
+}
+
+:root[data-mobile-runtime] .hub-scope-space-name.hub-part-root {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "label label"
+    "control actions"
+    "message message";
+}
+
+.hub-scope-space-name.hub-part-root > .hub-scope-field.hub-part-root {
+  display: contents;
 }
 
 .hub-scope-space-name.hub-part-actions {
+  grid-area: actions;
   display: flex;
   align-items: center;
   gap: var(--hub-space-3);

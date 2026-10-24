@@ -85,7 +85,7 @@ export function SettingsNotificationsView({
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
           {text.mobileSystemUnavailable}
         </p>
-      </SettingsGroup> : <SettingsGroup title={text.desktopGroup}>
+      </SettingsGroup> : <SettingsGroup>
         <HubSwitch
           checked={preferences.desktop}
           label={text.desktop}

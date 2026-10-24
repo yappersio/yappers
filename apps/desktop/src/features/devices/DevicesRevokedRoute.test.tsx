@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { SnapshotOwner } from "../../app/bootstrap/SnapshotOwner";
 import { I18nProvider } from "../../i18n/I18nProvider";
@@ -13,7 +14,7 @@ const projection: DevicesProjection = { accountId: "a", localDeviceId: "b", loca
     isLocal: deviceId === "b", status: "active", irohEndpointId: null, name: null, platform: null,
     addedAtMs: null, lastActiveAtMs: null })) };
 const render = () => renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
-  <SnapshotOwner><DevicesRoute projection={projection} /></SnapshotOwner></I18nProvider>);
+  <MemoryRouter><SnapshotOwner><DevicesRoute projection={projection} /></SnapshotOwner></MemoryRouter></I18nProvider>);
 describe("Devices with fresh local revocation proof", () => {
   it("replaces stale connection/map activity and pairing actions with the recoverable explanation", () => {
     proof = { accountId: "a", localDeviceId: "b", localDeviceGeneration: 1, sessionId: "1", networkGeneration: "2",

@@ -107,10 +107,14 @@
   color: var(--hub-text-primary);
 }
 
+/* Its buttons stack, at the end, rather than cut a word when a phone has no room for both. */
 .hub-scope-settings-page.hub-part-preview-actions {
   display: flex;
   flex: none;
-  gap: var(--hub-gap-actions);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hub-space-2) var(--hub-gap-actions);
+  max-width: 100%;
 }
 
 /* A panel is one compact card (the spacing standard): its title sits at the card inset, the first
@@ -157,8 +161,9 @@
 }
 
 /* Rows: the label (one line) and its description left, the control right, centered (UI polish
-   pass). The label keeps at least 40% of the row; below 360 px every row stacks the same way, the
-   control under the label at the right. */
+   pass). The label keeps at least 40% of the row. Below 360 px a row keeps its control beside the
+   label while both fit, and only then puts it under the label, at the right (the one shared rule,
+   F02): a switch or a short value stays beside it. */
 .hub-scope-settings-page.hub-part-rows {
   display: grid;
   gap: 0;
@@ -176,7 +181,16 @@
 
 @media (width < 360px) {
   .hub-scope-settings-page.hub-part-row {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  /* The label's one line decides the wrap; it never grows past the row. */
+  .hub-scope-settings-page.hub-part-row > .hub-part-row-label {
+    flex: 1 0 0;
+    min-width: auto;
+    max-width: 100%;
   }
 }
 
@@ -236,6 +250,47 @@
   justify-content: flex-end;
 }
 
+/* A field placed as a row (HubField layout="row", F02): its label, then its description or error
+   and its counter, left of the control, as a SettingsRow; the message measures in its own column.
+   A narrow stage keeps the field's label above the control. */
+@container hub-stage (width >= 560px) {
+  .settings-group .hub-scope-field.hub-part-root[data-layout="row"] {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas:
+      "label control"
+      "message control"
+      "counter control";
+    align-items: start;
+    column-gap: var(--hub-space-4);
+    row-gap: var(--hub-space-1);
+  }
+
+  /* Its message no longer spaces it from the next field: the rows keep a gap of their own. */
+  .settings-group .hub-scope-field.hub-part-root[data-layout="row"] + .hub-scope-field.hub-part-root[data-layout="row"] {
+    margin-block-start: var(--hub-space-3);
+  }
+
+  .settings-group .hub-scope-field.hub-part-root[data-layout="row"] > .hub-part-label {
+    padding-block-start: var(--hub-space-2);
+    color: var(--hub-text-primary);
+  }
+
+  .settings-group .hub-scope-field.hub-part-root[data-layout="row"] > .hub-part-measure {
+    grid-area: message;
+  }
+
+  .settings-group .hub-scope-field.hub-part-root[data-layout="row"] > .hub-part-counter {
+    justify-self: start;
+    align-self: start;
+  }
+
+  /* A key recorder keeps its own width, at the row's end as a switch is. */
+  .settings-group .hub-scope-field.hub-part-root[data-layout="row"] .hub-scope-shortcut-recorder.hub-part-root {
+    justify-self: end;
+  }
+}
+
 /* Filenames and origins use the whole row; only the size and action share a line. */
 .settings-downloads { margin-block-start: var(--hub-space-2); scroll-margin-block: var(--hub-space-6); }
 .downloads-heading, .downloads-file-footer {
@@ -275,9 +330,23 @@
 }
 
 /* Voice: the device pickers' labels read as the input mode's and the key's field labels do (the
-   select's own caption label suits the voice panel's compact popover, not a settings card). */
+   select's own caption label suits the voice panel's compact popover, not a settings card), and
+   in a card each picker is a row too (F02): its label left, the select right. */
 .settings-group .hub-scope-voice-settings .hub-scope-select.hub-part-label {
+  min-width: 0;
+  overflow: hidden;
   font: var(--hub-type-body);
+  color: var(--hub-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container hub-stage (width >= 560px) {
+  .settings-group .hub-scope-voice-settings .hub-scope-select.hub-part-root {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center;
+    column-gap: var(--hub-space-4);
+  }
 }
 
 .hub-scope-settings-page.hub-part-callout-list {

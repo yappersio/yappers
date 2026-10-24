@@ -9,6 +9,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   thisDeviceRevoked: "Bu cihaz kaldırıldı",
   thisDeviceRevokedDetail: "Artık bağlanamaz. Geri girmek için kurtarma kelimelerini ya da başka cihazını kullan.",
   title: "Cihazlar",
+  backToSettings: "Ayarlara dön",
   adminState: "Hesap yönetimi",
   fieldTitle: "Cihaz haritası",
   fieldDescription: "Cihazların ve aralarındaki bağlantılar.",

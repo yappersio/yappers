@@ -214,7 +214,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
 
           <SettingsGroup title={text.resources}>
             <SettingsRow
-              wide
               label={text.cacheSize}
               description={text.cacheSizeDetail(
                 formatBytes(settings.ciphertextBytes, localeTag, messages.common.units),

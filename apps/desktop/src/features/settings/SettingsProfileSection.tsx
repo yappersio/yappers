@@ -287,6 +287,7 @@ export function SettingsProfileSection({
             <HubFieldGroup>
               {!mobile && photoEditor}
               <HubField
+                layout="row"
                 label={messages.profile.displayName}
                 description={copy.displayNameHelp}
                 error={displayNameError}
@@ -307,6 +308,7 @@ export function SettingsProfileSection({
                 />
               </HubField>
               <HubField
+                layout="row"
                 label={messages.profile.about}
                 description={copy.aboutHelp}
                 error={aboutError}
@@ -323,7 +325,7 @@ export function SettingsProfileSection({
                   }}
                 />
               </HubField>
-              <HubField label={messages.profile.status} description={statusHelp} error={statusError}>
+              <HubField layout="row" label={messages.profile.status} description={statusHelp} error={statusError}>
                 <HubCombobox
                   value={status}
                   placeholder={copy.profileStatusPlaceholder}

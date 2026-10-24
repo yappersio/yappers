@@ -5,7 +5,6 @@ import { productLocationState, productRoutePaths } from "../../app/router/routeD
 import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAboutSection } from "./SettingsAboutSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
-import { SettingsDevicesSection } from "./SettingsDevicesSection";
 import { SettingsLanguageSection } from "./SettingsLanguageSection";
 import { SettingsMailboxSection } from "./SettingsMailboxSection";
 import { SettingsNavigator } from "./SettingsNavigator";
@@ -45,6 +44,11 @@ export function SettingsRoute({
     );
   }
 
+  // Devices is the device manager itself (F20).
+  if (section === "devices") {
+    return <Navigate replace to={productRoutePaths.devices} state={productLocationState(account.accountId)} />;
+  }
+
   return (
     <>
       <SettingsNavigator accountId={account.accountId} activeSection={section} />
@@ -65,7 +69,6 @@ export function SettingsRoute({
         {section === "notifications" && <SettingsNotificationsSection />}
         {section === "mailbox" && <SettingsMailboxSection />}
         {section === "network" && <SettingsNetworkSection />}
-        {section === "devices" && <SettingsDevicesSection account={account} />}
         {section === "about" && <SettingsAboutSection backend={snapshot.backend} />}
       </div>
     </>

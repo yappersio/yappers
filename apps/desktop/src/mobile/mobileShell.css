@@ -81,15 +81,15 @@
   /* The greeting is one line (UI polish pass): a long name ends in an ellipsis. */
   .mobile-shell .hub-scope-home-hero.hub-part-greeting { font-size: 24px; line-height: 1.25; max-inline-size: 100%; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-stage-content [data-selectable] { user-select: text; }
-  /* Every switch on a phone: its text left, the switch right of it (owner rule, #46), one 44 px row. */
+  /* Every switch on a phone: its text left, the switch right of it at every width (owner rule, #46,
+     F02), one 44 px row. */
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-root { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; row-gap: 2px; inline-size: 100%; min-block-size: 44px; }
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
-  /* Below 360 px a switch row stacks as every settings row does: the switch under its text, right. */
+  /* Below 360 px a long label keeps its one line by a narrower gap to the switch. */
   @media (width < 360px) {
-    :root[data-mobile-runtime] .hub-scope-switch.hub-part-root { grid-template-columns: minmax(0, 1fr); }
-    :root[data-mobile-runtime] .hub-scope-switch.hub-part-track { grid-column: 1; grid-row: 3; justify-self: end; }
+    :root[data-mobile-runtime] .hub-scope-switch.hub-part-root { column-gap: 8px; }
   }
   .mobile-main-list { flex: 1; min-block-size: 0; overflow-y: auto; padding: var(--hub-space-3); }
   .mobile-shell[data-list="messages"] .mobile-stage-content { display: none; }

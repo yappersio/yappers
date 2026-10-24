@@ -260,6 +260,8 @@ export function ExperiencePickerView({
           >
             <HubSegmented
               aria-labelledby={schemeLabelId}
+              label={copy.schemeLabel}
+              phone={variant === "settings" ? "select" : undefined}
               options={schemeOptions}
               value={row.kind === "choice" ? row.value : ""}
               onValueChange={(value) => {

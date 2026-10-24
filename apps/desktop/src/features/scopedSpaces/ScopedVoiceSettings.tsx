@@ -202,8 +202,10 @@ export function ScopedVoiceSettingsControls({
         onSelectDevices(input, deviceId),
       )}
       {/* A phone holds its on-screen button instead of a key (#30); the key row stays desktop's. */}
-      <HubField label={text.inputMode}>
+      <HubField label={text.inputMode} layout="row">
         <HubSegmented
+          phone="select"
+          label={text.inputMode}
           value={pushToTalk ? PUSH_TO_TALK : VOICE_ACTIVITY}
           disabled={busy}
           options={[
@@ -221,6 +223,7 @@ export function ScopedVoiceSettingsControls({
         <HubField
           label={text.pushToTalkKey}
           description={pushToTalk ? text.pushToTalkKeyHint : text.pushToTalkOff}
+          layout="row"
         >
           <HubShortcutRecorder
             value={keyLabel.split(" + ")}

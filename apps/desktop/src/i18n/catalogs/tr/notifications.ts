@@ -45,7 +45,6 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   hapticsDescription: "Basınca, gönderince ve seçince hafif titreşim. Cihaz ayarına uyar.",
   description:
     "Bu cihazdaki bildirimler, sesler ve Rahatsız etme.",
-  desktopGroup: "Masaüstü bildirimleri",
   desktop: "Masaüstü bildirimleri",
   desktopDescription:
     "Başka yerdeyken yeni mesaj, bahsetme ve istekleri bildirir.",

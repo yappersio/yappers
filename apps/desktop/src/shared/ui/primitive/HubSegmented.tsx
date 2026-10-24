@@ -2,8 +2,10 @@ import { anatomyClass, anatomyProps } from "../anatomy";
 import { useId, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import type { Transition } from "motion/react";
 
+import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { MOTION_PRESETS, springTransition } from "../motion/springs";
 import { useHubMotion } from "../motion/useHubMotion";
+import { HubSelect } from "../overlay/HubSelect";
 import { isAppShortcutChord } from "./toolbarModel";
 import { INDICATOR_SLIDE_STYLE, useIndicatorSlide } from "./useIndicatorSlide";
 
@@ -51,6 +53,12 @@ export interface HubSegmentedProps {
   label?: string;
   disabled?: boolean;
   className?: string;
+  /**
+   * `"select"`: on a phone, a select showing the chosen mode, its options in a sheet, so a settings
+   * row keeps it right of its label (F02); segments there need the row's whole width. Names it by
+   * `label`.
+   */
+  phone?: "select";
   /** `HubField`'s wiring, forwarded to the radiogroup. */
   id?: string;
   "aria-labelledby"?: string;
@@ -64,7 +72,43 @@ export interface HubSegmentedProps {
  * keeps every segment as wide as the widest (Turkish-safe), so the indicator
  * (a `SlidingIndicator`) only ever slides, never resizes.
  */
-export function HubSegmented({
+export function HubSegmented(props: HubSegmentedProps) {
+  return props.phone === "select" && isMobileRuntime() ? <SegmentsAsSelect {...props} /> : <Segments {...props} />;
+}
+
+function SegmentsAsSelect({
+  options,
+  value,
+  onValueChange,
+  label = "",
+  disabled,
+  id,
+  "aria-describedby": describedBy,
+  "aria-invalid": invalid,
+}: HubSegmentedProps) {
+  return (
+    <HubSelect
+      id={id}
+      label={label}
+      labelVisibility="hidden"
+      value={value}
+      placeholder={label}
+      options={options.map((option) => ({
+        value: option.value,
+        label: typeof option.label === "string" ? option.label : option.value,
+        labelNode: typeof option.label === "string" ? undefined : option.label,
+        leading: option.icon,
+        disabled: option.disabled,
+      }))}
+      disabled={disabled}
+      invalid={invalid}
+      describedBy={describedBy}
+      onValueChange={onValueChange}
+    />
+  );
+}
+
+function Segments({
   options,
   value,
   onValueChange,

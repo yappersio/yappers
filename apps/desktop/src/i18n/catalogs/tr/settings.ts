@@ -97,7 +97,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionVoice: "Ses",
   scopeAccount: "Hesap",
   scopeDevice: "Bu cihaz",
-  languageSectionTitle: "Dil ve bölge",
+  languageSectionTitle: "Dil",
   languagePickerLabel: "Uygulama dili",
   languageSystem: (resolved: string): string => `Sistem varsayılanı (${resolved})`,
   languageNames: {
@@ -181,10 +181,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   contributionSaved: "Dosya paylaşımı ayarları kaydedildi.",
   contributionRefreshPending:
     "Ayarlar kaydedilmiş olabilir. Güncel değerler gösteriliyor.",
-  devicesTitle: "Cihazlar",
-  devicesDescription:
-    "Hesabında oturumu açık cihazlar.",
-  manageDevices: "Cihazları yönet",
   voiceTitle: "Ses",
   voiceDescription:
     "Bu cihazdaki mikrofon, hoparlör ve konuşma ayarların.",

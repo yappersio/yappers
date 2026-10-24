@@ -44,6 +44,12 @@ export interface HubFieldProps {
    * changes.
    */
   messageLines?: number;
+  /**
+   * `"row"`: a settings row (F02): the label, then the description or error and the counter, left
+   * of the control, wherever a settings card has the room (features/settings.css; on a phone only
+   * for a control that opens a sheet). By default the label sits above the control.
+   */
+  layout?: "row";
   children: ReactElement<HubFieldControlProps>;
   className?: string;
 }
@@ -76,6 +82,7 @@ export function HubField({
   optionalLabel,
   counter,
   messageLines,
+  layout,
   children,
   className,
 }: HubFieldProps) {
@@ -114,6 +121,7 @@ export function HubField({
       className={anatomyClass("field", "root", ["hub-field", className].filter(Boolean).join(" "))}
       data-scope="field"
       data-part="root"
+      data-layout={layout}
       data-invalid={invalid ? "" : undefined}
       data-required={required === true ? "" : undefined}
     >

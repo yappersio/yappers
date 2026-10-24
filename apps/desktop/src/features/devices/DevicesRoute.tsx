@@ -1,10 +1,13 @@
-import { KeyRound, Link2 } from "lucide-react";
+import { ArrowLeft, KeyRound, Link2 } from "lucide-react";
 import { useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 
 import { useSnapshotCoordinator } from "../../app/bootstrap/SnapshotOwner";
+import { openedFromSettings } from "../../app/router/routeDescriptors";
 import { ContextSlot, StageHeaderSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
@@ -16,6 +19,38 @@ import { useDeviceRevocation } from "./deviceRevocationState";
 import { deviceRevocationProjection } from "./deviceRevocationProjection";
 import { DevicesNav } from "./DevicesNav";
 import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type DeviceTarget } from "./deviceModel";
+
+/** The page's title, after the way back to Settings when Settings' navigator opened it (F20). */
+function DevicesTitle() {
+  const { messages } = useI18n();
+  const location = useLocation();
+  const navigate = useNavigate();
+  // A phone's app bar already has its Back.
+  const back = !isMobileRuntime() && openedFromSettings(location.state);
+  return (
+    <div data-scope="devices-header" data-part="lead"
+      className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-lead"
+    >
+      {back && (
+        <HubIconButton
+          label={messages.devices.backToSettings}
+          icon={<ArrowLeft aria-hidden="true" size={18} />}
+          onClick={() => void navigate(-1)}
+        />
+      )}
+      <h1
+        data-stage-heading=""
+        id="devices-heading"
+        data-scope="devices-header"
+        data-part="title"
+        data-type="channel-title"
+        className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-title"
+      >
+        {messages.devices.title}
+      </h1>
+    </div>
+  );
+}
 
 /**
  * Devices (design-system 10.15): the ledger (N, `DevicesNav`), the header
@@ -46,16 +81,7 @@ export function DevicesRoute({
           <div data-scope="devices-header" data-part="root"
             className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-root"
           >
-            <h1
-              data-stage-heading=""
-              id="devices-heading"
-              data-scope="devices-header"
-              data-part="title"
-              data-type="channel-title"
-              className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-title"
-            >
-              {messages.devices.title}
-            </h1>
+            <DevicesTitle />
           </div>
         </StageHeaderSlot>
         <main className="devices-route hub-empty-body" aria-labelledby="devices-heading">
@@ -133,16 +159,7 @@ export function DevicesRoute({
         <div data-scope="devices-header" data-part="root"
           className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-root"
         >
-          <h1
-            data-stage-heading=""
-            id="devices-heading"
-            data-scope="devices-header"
-            data-part="title"
-            data-type="channel-title"
-            className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-title"
-          >
-            {messages.devices.title}
-          </h1>
+          <DevicesTitle />
           {/* With only this device, the empty state below holds the one Pair action (THEME2: never
               the same button twice on one screen). */}
           {!onlyThisDevice && (

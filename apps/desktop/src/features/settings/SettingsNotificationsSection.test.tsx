@@ -47,7 +47,7 @@ describe("the Notifications settings section", () => {
     const html = render(preferences());
     expect(byRole(html, "heading", "Notifications")).not.toBeNull();
     expect(html).toContain("This device");
-    expect(html).toContain("Desktop notifications");
+    expect(html).toContain("Show desktop notifications");
     expect(html).toContain("Sounds");
     expect(hasPart(html, "settings-page", "root")).toBe(true);
   });

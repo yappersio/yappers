@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { byRole } from "../../test/markup";
 import type { LocalePreference } from "../../i18n/localePreference";
 import { SettingsLanguageSection } from "./SettingsLanguageSection";
 
@@ -45,7 +46,7 @@ describe("SettingsLanguageSection", () => {
     const html = render("system", ["en-US"]);
     const [, systemChunk, englishChunk, turkishChunk] = optionChunks(html);
 
-    expect(html).toContain("Language &amp; region");
+    expect(byRole(html, "heading", "Language")).not.toBeNull();
 
     expect(systemChunk).toContain("System default (English)");
     expect(checked(systemChunk)).toBe(true);
@@ -86,7 +87,7 @@ describe("SettingsLanguageSection", () => {
     const html = render("tr", ["tr-TR"]);
     expect(html).toContain(">English<");
     expect(html).toContain("Türkçe");
-    // The section chrome itself is in Turkish.
-    expect(html).toContain("Dil ve bölge");
+    // The section chrome itself is in Turkish, and names only what it offers (F22).
+    expect(byRole(html, "heading", "Dil")).not.toBeNull();
   });
 });
