@@ -163,7 +163,7 @@ mod queue;
 #[cfg(test)]
 mod queue_tests;
 
-pub(super) use queue::{AdmissionQueues, QueuedAdmissionError, admit_queued};
+pub(super) use queue::{AdmissionQueues, QueuedAdmissionError, admit_queued, arm_trailing_sweep};
 
 /// Typed reason one batch operation is still pending after
 /// [`ScopedRoomUseCases::admit_batch`]. Owner decision 17: evidence that is

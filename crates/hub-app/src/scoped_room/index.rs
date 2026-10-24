@@ -6916,6 +6916,9 @@ pub(super) fn release_due_held(app: &HubApp, room_id: RoomId) -> Result<(), Scop
 pub(super) struct PermissionChunk {
     pub(super) pending: bool,
     pub(super) channels: BTreeSet<RoomChannelId>,
+    /// This chunk cleared the room's last permission marker: what the
+    /// pending buffer took while it stood is judged again at once.
+    pub(super) settled: bool,
 }
 /// One owned, resumable permission chunk. Caller holds the room owner lock.
 /// Queue/markers/cursors and source-sensitive rows land in one deferred writer.
@@ -6949,6 +6952,13 @@ pub(super) fn reconcile_permission_chunk(
     }
     batch.settle_counters()?;
     let pending = batch.permission_work_pending()?;
+    if !pending {
+        // Content admitted while a marker stood waits on no operation that
+        // could wake it: the whole buffer is judged by the next admission,
+        // which the caller starts at once (`ScopedRoomUseCases::settle_permissions`,
+        // the decrypt worker).
+        app.scoped_room_runtime.request_pending_sweep(room_id);
+    }
     let own = batch
         .own_read_candidates
         .iter()
@@ -6959,7 +6969,64 @@ pub(super) fn reconcile_permission_chunk(
     if !pending {
         reconcile_own_read_through(app, room_id, &own, &BTreeSet::new())?;
     }
-    Ok(PermissionChunk { pending, channels })
+    Ok(PermissionChunk {
+        pending,
+        channels,
+        settled: !pending,
+    })
+}
+
+/// How long a write reconciles the permission work it would wait on, chunk by
+/// chunk, before it is refused as waiting ([`settle_permissions_held`]). One
+/// chunk writes at most a drain budget of rows; on a desktop disk it commits in
+/// a few to tens of milliseconds, so this lets a Space whose content fits a few
+/// dozen chunks write at once after an Everyone change, while a write never
+/// holds the room lock for longer than a user would wait for a send.
+pub(super) const PERMISSION_SETTLE_BUDGET: std::time::Duration =
+    std::time::Duration::from_millis(1_000);
+
+/// Before a write in `channel` of `room_id` (`None`: in a channel created by the
+/// write itself, so only the Space's marker can stand): the permission work a
+/// change of the Everyone mask or of a channel override left, which every
+/// content judgment and read of the dirty scopes waits on, reconciled chunk by
+/// chunk until that scope is clean or [`PERMISSION_SETTLE_BUDGET`] passed. The
+/// caller holds the room lock. Returns whether it cleared the room's last
+/// marker. A scope still dirty is left to the worker; the write then waits as
+/// before.
+pub(super) fn settle_permissions_held(
+    app: &HubApp,
+    room_id: RoomId,
+    channel: Option<RoomChannelId>,
+) -> Result<bool, ScopedRoomError> {
+    let started = std::time::Instant::now();
+    let mut settled = false;
+    while permission_target_dirty(app.store(), room_id, channel)? {
+        if !reconcile_index_upgrade_chunk(app, room_id)? {
+            break;
+        }
+        let chunk = reconcile_permission_chunk(app, room_id)?;
+        derived::publish_channels(app, room_id, &chunk.channels);
+        settled |= chunk.settled;
+        if !chunk.pending || started.elapsed() >= PERMISSION_SETTLE_BUDGET {
+            break;
+        }
+    }
+    Ok(settled)
+}
+
+/// Whether a write in `channel` (see [`settle_permissions_held`]) of `room_id`
+/// waits on permission work: the Space's marker, or the channel's own.
+pub(super) fn permission_target_dirty(
+    store: &Store,
+    room_id: RoomId,
+    channel: Option<RoomChannelId>,
+) -> Result<bool, ScopedRoomError> {
+    match channel {
+        Some(channel) => permission_scope_dirty(store, room_id, channel),
+        None => Ok(store
+            .room_scoped_index_get(Table::IndexMeta, &permission_marker_key(room_id, None))?
+            .is_some()),
+    }
 }
 
 /// Whether `operation`, a writer-lane operation, lies at or above its

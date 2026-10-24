@@ -58,6 +58,7 @@ export type ScopedErrorCode =
   | "scoped_newcomer_probation"
   | "scoped_attachment_newcomer_held"
   | "scoped_mirror_not_permitted"
+  | "scoped_busy"
   | "scoped_internal";
 
 export function record(value: unknown, context: string): Record<string, unknown> {

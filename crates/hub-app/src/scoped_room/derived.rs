@@ -1271,6 +1271,7 @@ impl ScopedRoomUseCases {
             return Ok(DecryptChunk {
                 emptied: false,
                 channels: BTreeSet::new(),
+                permissions_settled: false,
             });
         }
         let permissions = index::reconcile_permission_chunk(&self.app, room_id)?;
@@ -1278,8 +1279,10 @@ impl ScopedRoomUseCases {
             return Ok(DecryptChunk {
                 emptied: false,
                 channels: permissions.channels,
+                permissions_settled: false,
             });
         }
+        let permissions_settled = permissions.settled;
         index::drain(&self.app, room_id)?;
         let batch = IndexBatch::new(&self.app, room_id);
         let mut worker = Worker {
@@ -1305,7 +1308,11 @@ impl ScopedRoomUseCases {
         // the queue rows it removed, which the next chunk derives again.
         let delta = worker.batch.into_delta()?;
         self.app.store().commit_room_scoped_index_deferred(&delta)?;
-        Ok(DecryptChunk { emptied, channels })
+        Ok(DecryptChunk {
+            emptied,
+            channels,
+            permissions_settled,
+        })
     }
 }
 
@@ -1318,6 +1325,9 @@ pub(super) struct DecryptChunk {
     pub(super) emptied: bool,
     /// The channels it derived a reaction state or a message's references in.
     pub(super) channels: BTreeSet<RoomChannelId>,
+    /// It cleared the room's last permission marker: the pending buffer is
+    /// judged again at once.
+    pub(super) permissions_settled: bool,
 }
 
 /// Publishes an invalidation of each of `channels` of `room_id` (ADR 0055
@@ -1482,6 +1492,9 @@ async fn work_room(
                     // wake defers it.
                     Ok(Ok(Some(chunk))) => {
                         publish_channels(&app, room_id, &chunk.channels);
+                        if chunk.permissions_settled {
+                            super::admission::arm_trailing_sweep(&app, room_id);
+                        }
                         if chunk.emptied {
                             (None, None)
                         } else {

@@ -531,7 +531,7 @@ async fn admit_off_workers(
 /// admission judged the whole buffer meanwhile, and ends once the buffer is
 /// empty, the sweep ran, or the app or the runtime is gone, holding the app
 /// only while it admits.
-pub(super) fn arm_trailing_sweep(app: &Arc<HubApp>, room_id: RoomId) {
+pub(in crate::scoped_room) fn arm_trailing_sweep(app: &Arc<HubApp>, room_id: RoomId) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };

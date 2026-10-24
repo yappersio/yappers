@@ -99,6 +99,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let emoji = reaction_emoji(emoji)?;
+        self.settle_permissions(room_id, Some(channel_id))?;
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         let target_id = self.reaction_target(&state, room_id, channel_id, message_id)?;
