@@ -824,10 +824,6 @@ const SCOPED_SYNC_PEER_SENT_CAPACITY: usize = 16_384;
 /// repair (`super::repair`).
 pub(super) const SCOPED_SYNC_WANT_ANSWER_OPERATIONS: usize =
     2 * ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS;
-/// ADR 0055 plan slice S37d: how many of a scope's operations one `WantOps`
-/// answer reads one by one before it reads the scope's whole history
-/// instead ([`serve_want_ops`]).
-const SCOPED_SYNC_WANT_POINT_READS: usize = 256;
 /// ADR 0055 plan slice S37d: how long a head this side asked its peer for
 /// holds back the scopes resting on its scope ([`PeerKnowledge::pull_blocked`])
 /// -- one anti-entropy interval, after which the next round asks again.
@@ -5969,8 +5965,9 @@ fn objects_window(
 /// heads round of the scope ([`PeerKnowledge::heads_closure`]) -- nor was
 /// sent in this session are walked, `previous_operation_id` and
 /// `causal_parents` transitively, and sent **oldest first**, reading the
-/// scope's operations one by one up to [`SCOPED_SYNC_WANT_POINT_READS`] and
-/// the scope's whole history past that. Governance goes first; the answer
+/// scope's operations one by one in one read transaction, however long its
+/// history (a 5,000-member Space's governance passes 10,000 records), never
+/// all of it at once. Governance goes first; the answer
 /// carries at most [`SCOPED_SYNC_WANT_ANSWER_OPERATIONS`], and when more
 /// remains, the scopes' heads follow it and the peer asks again. A channel
 /// object goes only to a peer that reads its publication
@@ -6146,8 +6143,8 @@ async fn serve_want_ops(
         };
         let room = SCOPED_SYNC_WANT_ANSWER_OPERATIONS.saturating_sub(answer.len());
         // The peer holds the scope's history up to the heads it showed.
-        let held = peer.heads_closure(store, *scope_id, *scope)?;
-        let mut missing = missing_closure(store, *scope_id, *scope, scope_seeds, peer, &held)?;
+        let held = peer.heads_closure(store, *scope_id)?;
+        let mut missing = missing_closure(store, *scope_id, scope_seeds, peer, &held)?;
         let order = oldest_first(&missing.operations, &missing.seeds);
         if order.len() > room {
             unfinished.push(*scope);
@@ -6900,7 +6897,6 @@ struct MissingClosure {
 fn missing_closure(
     store: &Store,
     scope_id: RoomScopeId,
-    scope: RoomScopeIdBody,
     seeds: Vec<SignedRoomScopedOperation>,
     peer: &PeerKnowledge,
     held: &BTreeSet<RoomOperationId>,
@@ -6914,8 +6910,9 @@ fn missing_closure(
         walk.extend(same_scope_parents(&seed));
         operations.insert(operation_id, seed);
     }
-    let mut whole: Option<BTreeMap<RoomOperationId, SignedRoomScopedOperation>> = None;
-    let mut reads = 0_usize;
+    let reader = store
+        .room_scoped_durable_scope_reader(scope_id)
+        .map_err(ScopedRoomError::from)?;
     while let Some(operation_id) = walk.pop() {
         if operations.contains_key(&operation_id)
             || peer.knows(&operation_id)
@@ -6923,25 +6920,9 @@ fn missing_closure(
         {
             continue;
         }
-        let found = match whole.as_mut() {
-            Some(whole) => whole.remove(&operation_id),
-            None if reads < SCOPED_SYNC_WANT_POINT_READS => {
-                reads += 1;
-                store
-                    .room_scoped_durable_operation(scope_id, operation_id)
-                    .map_err(ScopedRoomError::from)?
-            }
-            None => {
-                let mut history: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
-                    authoring::fetch_scope_operations(store, scope)?
-                        .into_iter()
-                        .map(|operation| (operation.unsigned.operation_id, operation))
-                        .collect();
-                let found = history.remove(&operation_id);
-                whole = Some(history);
-                found
-            }
-        };
+        let found = reader
+            .operation(operation_id)
+            .map_err(ScopedRoomError::from)?;
         let Some(operation) = found else {
             continue;
         };
@@ -6982,43 +6963,27 @@ fn any_held(
     Ok(false)
 }
 
-/// Every operation of `scope` this device holds that is one of `roots` or an
-/// ancestor of one, read one by one up to [`SCOPED_SYNC_WANT_POINT_READS`],
-/// then from the scope's whole history.
+/// Every operation of `scope_id` this device holds that is one of `roots` or
+/// an ancestor of one, read one by one in one read transaction, however long
+/// the scope's history.
 fn scope_ancestors(
     store: &Store,
     scope_id: RoomScopeId,
-    scope: RoomScopeIdBody,
     roots: Vec<RoomOperationId>,
 ) -> Result<BTreeSet<RoomOperationId>, ScopedSyncError> {
     let mut reached = BTreeSet::new();
     let mut walk = roots;
-    let mut whole: Option<BTreeMap<RoomOperationId, SignedRoomScopedOperation>> = None;
-    let mut reads = 0_usize;
+    let reader = store
+        .room_scoped_durable_scope_reader(scope_id)
+        .map_err(ScopedRoomError::from)?;
     while let Some(operation_id) = walk.pop() {
         if reached.contains(&operation_id) {
             continue;
         }
-        let found = match whole.as_ref() {
-            Some(whole) => whole.get(&operation_id).map(same_scope_parents),
-            None if reads < SCOPED_SYNC_WANT_POINT_READS => {
-                reads += 1;
-                store
-                    .room_scoped_durable_operation(scope_id, operation_id)
-                    .map_err(ScopedRoomError::from)?
-                    .map(|operation| same_scope_parents(&operation))
-            }
-            None => {
-                let history: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
-                    authoring::fetch_scope_operations(store, scope)?
-                        .into_iter()
-                        .map(|operation| (operation.unsigned.operation_id, operation))
-                        .collect();
-                let found = history.get(&operation_id).map(same_scope_parents);
-                whole = Some(history);
-                found
-            }
-        };
+        let found = reader
+            .operation(operation_id)
+            .map_err(ScopedRoomError::from)?
+            .map(|operation| same_scope_parents(&operation));
         let Some(parents) = found else {
             continue;
         };
@@ -7835,7 +7800,6 @@ impl PeerKnowledge {
         &mut self,
         store: &Store,
         scope_id: RoomScopeId,
-        scope: RoomScopeIdBody,
     ) -> Result<Arc<BTreeSet<RoomOperationId>>, ScopedSyncError> {
         let heads = self.scope_heads.get(&scope_id).cloned().unwrap_or_default();
         if let Some(cached) = self.held_closures.get(&scope_id) {
@@ -7845,7 +7809,7 @@ impl PeerKnowledge {
                 return Ok(Arc::clone(&cached.held));
             }
         }
-        let held = scope_ancestors(store, scope_id, scope, heads.iter().copied().collect())?;
+        let held = scope_ancestors(store, scope_id, heads.iter().copied().collect())?;
         let provisional = heads
             .iter()
             .filter(|head| !held.contains(*head))
