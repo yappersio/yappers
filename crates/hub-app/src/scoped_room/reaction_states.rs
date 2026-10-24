@@ -23,8 +23,9 @@
 //! channel this device holds, its reactor is a member who reads the channel
 //! and holds `add_reactions`, and it is newer by `(revision, device)` than
 //! the one held. The worker counts its emoji while the message shows
-//! undeleted and the reactor still may react ([`reacts`]), each emoji up to
-//! [`MAX_SCOPED_REACTION_CHIPS`] distinct chips per message. A loss of a
+//! undeleted and the reactor still may react ([`reacts`]), every emoji; a
+//! read shows [`super::MAX_SCOPED_REACTION_CHIPS`] of them, chosen from the counts
+//! alone so every device holding the same states shows the same. A loss of a
 //! reactor (a ban, a kick, a revoked role) recounts that reactor's states; a
 //! permission change of a channel recounts the channel's -- in worker
 //! chunks behind a cursor, never in the admission that records the loss.
@@ -56,8 +57,7 @@ use hub_store::{
 };
 
 use super::{
-    MAX_SCOPED_REACTION_CHIPS, ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases,
-    governance,
+    ScopedReactionSummary, ScopedRoomError, ScopedRoomUseCases, governance,
     index::{IndexBatch, Rows},
 };
 use crate::StateInvalidationScope;
@@ -556,9 +556,11 @@ pub(super) fn run_recount(
 // ---------------------------------------------------------------------------
 
 /// Makes the chips of `target` count `new` of `reactor`'s set in place of
-/// `old`, what they counted. An emoji that would be the message's chip past
-/// [`MAX_SCOPED_REACTION_CHIPS`] is not counted. Returns which of `set` --
-/// `new` is a subset of it -- the chips now count.
+/// `old`, what they counted. Every emoji of `new` is counted, whatever the
+/// message holds: which [`super::MAX_SCOPED_REACTION_CHIPS`] it shows is chosen
+/// when read ([`chips`]), so it never hangs on arrival order (R5-A-01).
+/// Returns which of `set` -- `new` is a subset of it -- the chips now
+/// count.
 pub(super) fn count(
     rows: &mut Rows<'_>,
     topic: RoomScopeId,
@@ -602,7 +604,6 @@ pub(super) fn count(
         );
     }
     let mut mask = 0_u32;
-    let mut chips: Option<usize> = None;
     for (index, (emoji, at)) in set.iter().enumerate() {
         if !new.iter().any(|(wanted, _)| wanted == emoji) {
             continue;
@@ -612,10 +613,8 @@ pub(super) fn count(
             .get(Table::ReactionChips, &key)?
             .map(|raw| Chip::decode(&raw))
             .transpose()?;
-        if old.iter().any(|(was, _)| was == emoji) {
-            if held.is_some() {
-                mask |= 1 << index;
-            }
+        if old.iter().any(|(was, _)| was == emoji) && held.is_some() {
+            mask |= 1 << index;
             continue;
         }
         let chip = match held {
@@ -624,32 +623,11 @@ pub(super) fn count(
                 first: chip.first.min(first(*at)),
                 emoji: chip.emoji,
             },
-            None => {
-                let shown = match chips {
-                    Some(shown) => shown,
-                    None => {
-                        let (start, end) =
-                            prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES);
-                        rows.range(
-                            Table::ReactionChips,
-                            &start,
-                            &end,
-                            MAX_SCOPED_REACTION_CHIPS,
-                        )?
-                        .len()
-                    }
-                };
-                if shown >= MAX_SCOPED_REACTION_CHIPS {
-                    chips = Some(shown);
-                    continue;
-                }
-                chips = Some(shown + 1);
-                Chip {
-                    count: 1,
-                    first: first(*at),
-                    emoji: emoji.clone(),
-                }
-            }
+            None => Chip {
+                count: 1,
+                first: first(*at),
+                emoji: emoji.clone(),
+            },
         };
         rows.put(Table::ReactionChips, &key, chip.encode());
         mask |= 1 << index;
@@ -758,9 +736,10 @@ pub(super) fn stored(
         .transpose()
 }
 
-/// The chips `target` shows `account_id`: each counted emoji with how many
-/// count it and whether `account_id`'s state does, in the order each was
-/// first reacted with, at most `limit`.
+/// The chips `target` shows `account_id`: at most `limit` counted emoji,
+/// chosen by count, then first reaction, then the emoji itself, each with
+/// how many count it and whether `account_id`'s state does, in the order
+/// each was first reacted with.
 pub(super) fn chips(
     store: &Store,
     topic: RoomScopeId,
@@ -777,8 +756,22 @@ pub(super) fn chips(
     if chips.is_empty() {
         return Ok(Vec::new());
     }
-    chips.sort_by_key(|chip| chip.first);
+    // Which chips show is a function of the counted states alone, never of
+    // the order they came in: the most counted first, then the earliest
+    // reacted, then the emoji's bytes. Those shown keep the order each was
+    // first reacted with.
+    chips.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then(a.first.cmp(&b.first))
+            .then(a.emoji.as_bytes().cmp(b.emoji.as_bytes()))
+    });
     chips.truncate(limit);
+    chips.sort_by(|a, b| {
+        a.first
+            .cmp(&b.first)
+            .then(a.emoji.as_bytes().cmp(b.emoji.as_bytes()))
+    });
     let own = stored(store, topic, target, account_id)?
         .map(|own| own.counted_entries())
         .unwrap_or_default();

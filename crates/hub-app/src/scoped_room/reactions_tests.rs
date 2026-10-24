@@ -2050,7 +2050,7 @@ fn a_kicked_reactor_stops_counting() {
 }
 
 /// A reactor holds at most twenty emoji on a message, and a message shows
-/// at most twenty chips: an emoji past the twentieth is not counted.
+/// at most twenty chips: the most counted, then the earliest reacted.
 #[test]
 fn twenty_emoji_per_state_and_twenty_chips_per_message() {
     let owner = TestAccount::create("r51-cap-owner");
@@ -2085,6 +2085,13 @@ fn twenty_emoji_per_state_and_twenty_chips_per_message() {
     assert_eq!(chips.len(), 20);
     assert!(chips.iter().all(|chip| chip.emoji != emoji[20]));
     assert_eq!(chips[0], chip(&emoji[0], 2, true));
+    // R5-A-01: the emoji past the cap still counts, so a chip leaving
+    // shows it, as on any device holding the same states.
+    react(&owner, message, &emoji[1], false, 1_330);
+    let chips = view_of(&owner, message).reactions;
+    assert_eq!(chips.len(), 20);
+    assert!(chips.iter().all(|chip| chip.emoji != emoji[1]));
+    assert_eq!(chips[19], chip(&emoji[20], 1, false));
 }
 
 // ---------------------------------------------------------------------------

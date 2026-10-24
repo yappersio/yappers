@@ -18,8 +18,8 @@
 //!
 //! A message shows the emoji the chips count: each state whose reactor may
 //! react in the channel, while the message shows undeleted, at most
-//! [`MAX_SCOPED_REACTION_CHIPS`] distinct emoji in the order each was first
-//! reacted with. Only what this device decrypted counts. Every read runs one
+//! [`MAX_SCOPED_REACTION_CHIPS`] distinct emoji -- the most counted, then
+//! the earliest reacted -- in the order each was first reacted with. Only what this device decrypted counts. Every read runs one
 //! chunk of the decrypt worker first, and asks its session peers for the
 //! states of the messages it shows (`super::reaction_sync::want`).
 
