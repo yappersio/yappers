@@ -712,6 +712,7 @@ export const scopedSpacesMessages = {
   searchClear: "Clear search",
   searchResultsTitle: (channelName: string) => `Results in #${channelName}`,
   searchResultCount: (count: number) => (count === 1 ? "1 result" : `${count} results`),
+  searchNoneYet: "No matches yet. Older messages are left to search.",
   searchNoMore: "No more results",
   searchMoreFailed: "Couldn't load more results.",
   searchJumpFurther: "This message is further back than the loaded history.",

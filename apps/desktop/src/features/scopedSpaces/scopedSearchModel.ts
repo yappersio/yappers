@@ -73,13 +73,23 @@ export type ScopedSearchPhase = "prompt" | "loading" | "error" | "empty" | "read
  * separates its "load older" control from `scopedListPhase`'s own result --
  * including while `"loadingMore"`, which this still reports as `"ready"`
  * so the already-visible result list stays on screen under the in-flight
- * "more" load.
+ * "more" load. A zero-result page with a cursor (`hasMore`) is `"ready"`
+ * too, never `"empty"`: only the searched part had no match.
  */
 export function scopedSearchPhase(
-  entry: { status: ScopedSearchStatus; errorCode: string | null; resultCount: number } | null,
+  entry: {
+    status: ScopedSearchStatus;
+    errorCode: string | null;
+    resultCount: number;
+    hasMore: boolean;
+  } | null,
 ): ScopedSearchPhase {
   if (entry === null) return "prompt";
   if (entry.resultCount === 0 && entry.status === "loading") return "loading";
+  // A bounded page can come back empty with a cursor to older messages:
+  // that is not the end, so More stays reachable (and a failed More keeps
+  // its cursor for the retry instead of restarting the search).
+  if (entry.hasMore) return "ready";
   if (entry.resultCount === 0 && entry.status === "error") return "error";
   if (entry.resultCount === 0) return "empty";
   return "ready";

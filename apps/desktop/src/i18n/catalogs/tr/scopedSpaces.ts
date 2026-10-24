@@ -686,6 +686,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   searchClear: "Temizle",
   searchResultsTitle: (channelName: string) => `#${channelName} sonuçları`,
   searchResultCount: (count: number) => `${count} sonuç`,
+  searchNoneYet: "Henüz eşleşme yok. Aranacak eski mesajlar var.",
   searchNoMore: "Başka sonuç yok",
   searchMoreFailed: "Daha fazla sonuç yüklenemedi.",
   searchJumpFurther: "Bu mesaj, yüklenen geçmişten daha geride.",
