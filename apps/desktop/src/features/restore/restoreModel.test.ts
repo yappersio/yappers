@@ -44,7 +44,7 @@ describe("the restore step (#32/#34)", () => {
     expect(restorePollMs("backup", null)).toBeNull();
     expect(restorePollMs("idle", { kind: "none" })).toBeNull();
     expect(restorePollMs("backup", { kind: "ended", installed: true })).toBeNull();
-    expect(restorePollMs("backup", { kind: "installed", version: "3", contacts: 1, spaces: 0, ciphertextHash: null,
+    expect(restorePollMs("backup", { kind: "installed", version: "3", contacts: 1, spaces: 0, recordsLeft: 0, ciphertextHash: null,
       preferences: null, settingsSkipped: [] })).toBeNull();
   });
 

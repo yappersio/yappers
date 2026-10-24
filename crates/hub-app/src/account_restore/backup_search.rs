@@ -83,6 +83,9 @@ pub enum RestoreBackupSearchStatus {
         version: u64,
         contacts: usize,
         spaces: usize,
+        /// Signed records and lanes this device could not check yet: they stay out until a
+        /// friend or device syncs them.
+        records_left: usize,
     },
     /// The search ended: skipped, past its window, or after its install.
     Ended { installed: bool },
@@ -255,6 +258,9 @@ impl HubApp {
             version: adoption.version.counter,
             contacts: adoption.contacts,
             spaces: adoption.spaces,
+            records_left: adoption
+                .account_records_left
+                .saturating_add(adoption.lanes_left),
         });
     }
 

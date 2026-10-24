@@ -254,6 +254,31 @@ fn append_restore_activation(
     Ok(())
 }
 
+/// The earlier manifests of the account whose verified history is `complete`, derived from
+/// that history and trusted under its current manifest, already in `catalog`. Records the
+/// account signed under an earlier device roster (a profile, a backup's account records)
+/// verify against these on a device that never held them. A manifest that does not validate
+/// is left out; it never blocks the restore.
+fn derived_manifest_history(
+    catalog: &mut hub_viewbase::ManifestCatalog,
+    complete: &hub_viewbase::CompleteGovernance,
+    operations: &[hub_core::governance::GovernanceEnvelope],
+    current: hub_core::ids::ManifestId,
+) -> Vec<hub_viewbase::ValidatedManifest> {
+    let Ok(anchor) = catalog.trusted_manifest_anchor(current) else {
+        return Vec::new();
+    };
+    hub_viewbase::historical_manifests(complete, operations)
+        .iter()
+        .filter_map(|manifest| {
+            catalog
+                .validate_and_insert_from_trusted_anchor_token(manifest, &anchor)
+                .ok()?;
+            catalog.validated_manifest(manifest.manifest_id)
+        })
+        .collect()
+}
+
 impl Store {
     /// Establishes local usability without claiming a successful remote exchange.
     /// The durable journal remains Activating/Incomplete, never Ready.
@@ -669,13 +694,15 @@ impl Store {
         let trusted = catalog
             .validated_manifest(manifest.manifest_id)
             .ok_or(StoreError::IdentityInitConflict)?;
+        let earlier =
+            derived_manifest_history(&mut catalog, &complete, &operations, manifest.manifest_id);
         crate::governance::merge_closure_in_write(
             &write,
             &operations,
             manifest.id_body.governance_heads.as_slice(),
         )
         .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation closure commit"))?;
-        for validated in [&history.manifest, &trusted] {
+        for validated in [&history.manifest, &trusted].into_iter().chain(&earlier) {
             let prepared =
                 crate::manifest::prepare_trusted_in_write(&write, validated).map_err(|_| {
                     StoreError::IdentityInitCorrupt("root reconciliation manifest prepare")
@@ -886,6 +913,8 @@ impl Store {
         let trusted = catalog
             .validated_manifest(manifest.manifest_id)
             .ok_or(StoreError::IdentityInitCorrupt("restored trusted manifest"))?;
+        let earlier =
+            derived_manifest_history(&mut catalog, &complete, &operations, manifest.manifest_id);
         let write = crate::durable_write(&self.database())?;
         crate::governance::merge_closure_in_write(
             &write,
@@ -893,7 +922,7 @@ impl Store {
             manifest.id_body.governance_heads.as_slice(),
         )
         .map_err(|_| StoreError::IdentityInitCorrupt("restored closure commit"))?;
-        for validated in [&history.manifest, &trusted] {
+        for validated in [&history.manifest, &trusted].into_iter().chain(&earlier) {
             let prepared = crate::manifest::prepare_trusted_in_write(&write, validated)
                 .map_err(|_| StoreError::IdentityInitCorrupt("restored manifest prepare"))?;
             crate::manifest::apply_prepared_trusted_in_write(&write, &prepared)
