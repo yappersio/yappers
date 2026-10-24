@@ -819,6 +819,67 @@ async fn a_slow_drip_peer_ends_at_the_deadline_with_a_cooldown() {
     runtime.shutdown().await.unwrap();
 }
 
+/// The admission backstop: what a catch-up hands in and cannot settle at once is rejected,
+/// never buffered, while a member's buffered operation waiting on it keeps waiting.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_admission_rejects_what_it_cannot_settle_and_keeps_others_waiting() {
+    let owner = TestAccount::create("17f-backstop-owner").await;
+    let member = TestAccount::create("17f-backstop-member").await;
+    let network = MemoryNetwork::new();
+    let (room, _) = joined_then_offline(&owner, &member, &network).await;
+    author_invites(&owner, room, 3, 0xa5);
+    let before = space_ops(&member, room);
+    let mut chain: Vec<_> =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .into_iter()
+            .filter(|op| !before.contains(&op.unsigned.operation_id))
+            .collect();
+    chain.sort_by_key(|op| op.unsigned.id_body.author_seq);
+    let [_parent, settled_later, waiting] = <[_; 3]>::try_from(chain).unwrap();
+    let rooms = member.app.scoped_rooms();
+    // Y: a member's buffered entry, waiting on A.
+    let report = rooms
+        .import_operations(room, vec![waiting.clone()], Vec::new())
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    let y = waiting.unsigned.operation_id;
+    assert_eq!(
+        member.app.scoped_room_runtime.pending_ids(room),
+        BTreeSet::from([y])
+    );
+    // A: handed by a catch-up while its own parent is missing.
+    let a = settled_later.unsigned.operation_id;
+    let report = rooms
+        .for_catch_up(None)
+        .admit_catch_up(room, owner.account_id(), vec![settled_later])
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    // The admission judged the whole buffer again: Y is still reported waiting, A is not.
+    let reported: Vec<_> = report
+        .pending
+        .iter()
+        .map(|pending| pending.operation_id)
+        .collect();
+    assert_eq!(reported, vec![y]);
+    assert!(report.rejected.iter().any(|rejection| {
+        rejection.operation_id == a
+            && rejection.reason
+                == crate::scoped_room::admission::ScopedAdmissionRejectReason::CatchUpUnsettled
+    }));
+    assert!(
+        !report
+            .rejected
+            .iter()
+            .any(|rejection| rejection.operation_id == y)
+    );
+    assert_eq!(
+        member.app.scoped_room_runtime.pending_ids(room),
+        BTreeSet::from([y])
+    );
+    assert_eq!(space_ops(&member, room), before);
+}
+
 #[tokio::test(start_paused = true)]
 async fn strangers_and_invitees_get_busy_without_any_space_data_or_store_writes() {
     for invited in [false, true] {
@@ -1083,7 +1144,7 @@ async fn a_held_handshake_authority_does_not_change_normal_resolution() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
+async fn catch_up_failures_are_bounded_per_room_by_eviction_and_success_has_no_cooldown() {
     let book = CatchUps::default();
     let room = RoomId::from_bytes([1; 32]);
     let other = RoomId::from_bytes([2; 32]);
@@ -1111,15 +1172,23 @@ async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
         success.cool_down = false;
     }
     assert_eq!(book.0.lock().unwrap().rooms[&room].failed.len(), 5);
-    for n in 0..MAX_PAIRS_PER_ROOM - 5 {
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let filler = |n: usize| {
         let mut id = [9; 32];
         id[..8].copy_from_slice(&(n as u64).to_le_bytes());
-        drop(book.begin(room, AccountId::from_bytes(id)).unwrap());
+        AccountId::from_bytes(id)
+    };
+    for n in 0..MAX_PAIRS_PER_ROOM - 5 {
+        drop(book.begin(room, filler(n)).unwrap());
     }
-    assert!(matches!(
-        book.begin(room, AccountId::from_bytes([6; 32])),
-        Err("room_pair_cap")
-    ));
+    // A full book still admits a new peer: the oldest failure makes room.
+    let newcomer = book.begin(room, AccountId::from_bytes([6; 32])).unwrap();
+    assert!(
+        !book.0.lock().unwrap().rooms[&room]
+            .failed
+            .contains_key(&AccountId::from_bytes([1; 32]))
+    );
+    drop(newcomer);
     assert_eq!(
         book.0.lock().unwrap().rooms[&room].failed.len(),
         MAX_PAIRS_PER_ROOM
@@ -1129,12 +1198,9 @@ async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
     drop(other_success);
     assert!(!book.0.lock().unwrap().rooms.contains_key(&other));
     tokio::time::advance(COOLDOWN - Duration::from_millis(1)).await;
-    assert!(matches!(
-        book.begin(room, AccountId::from_bytes([1; 32])),
-        Err("pair_cooldown")
-    ));
+    assert!(matches!(book.begin(room, filler(0)), Err("pair_cooldown")));
     tokio::time::advance(Duration::from_millis(1)).await;
-    let mut success = book.begin(room, AccountId::from_bytes([1; 32])).unwrap();
+    let mut success = book.begin(room, filler(0)).unwrap();
     success.cool_down = false;
     drop(success);
     assert!(book.0.lock().unwrap().rooms.is_empty());

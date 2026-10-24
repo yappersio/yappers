@@ -72,9 +72,18 @@ impl CatchUps {
         if room_book.active.len() >= MAX_PER_ROOM {
             return Err("room_concurrency");
         }
-        // Reserve space for the active attempts too: cancellation may record a failure.
-        if room_book.failed.len() + room_book.active.len() >= MAX_PAIRS_PER_ROOM {
-            return Err("room_pair_cap");
+        // The cap bounds memory, never a new attempt: the oldest failures go first. Space is
+        // reserved for the active attempts too, since cancellation may record a failure.
+        while room_book.failed.len() + room_book.active.len() >= MAX_PAIRS_PER_ROOM {
+            let Some(oldest) = room_book
+                .failed
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(peer, _)| *peer)
+            else {
+                break;
+            };
+            room_book.failed.remove(&oldest);
         }
         room_book.active.insert(peer);
         Ok(Permit {
