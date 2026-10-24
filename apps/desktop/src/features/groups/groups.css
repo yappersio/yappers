@@ -120,3 +120,6 @@
   .group-danger-actions > .hub-scope-button { justify-self: start; }
 }
 @layer hub.mobile-skins { :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header-title[hidden] { display: none; } }
+
+/* Who a group approval is about: the name, then what the reader knows of the account and its code. */
+@layer hub.features { .group-approval-who { display: grid; gap: 4px; flex: 1 1 auto; min-inline-size: 0; } }

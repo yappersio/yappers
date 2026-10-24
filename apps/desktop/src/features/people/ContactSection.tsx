@@ -389,7 +389,7 @@ export function ContactSection({
           {contact.state === "accepted" && (!showProfileDetails || contact.profile?.about === null || contact.profile?.about === undefined) && <span {...anatomyProps("span", { "data-scope": "person-row", "data-part": "presence", "data-type": "caption" })}>{shown.label}</span>}
           {contact.state === "pending" && (
             <span {...anatomyProps("span", { "data-scope": "person-row", "data-part": "about", "data-type": "caption" })}>
-              <AccountIdentityLine accountId={contact.accountId} />
+              <AccountIdentityLine accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
             </span>
           )}
           {contact.state !== "pending" && showProfileDetails && contact.profile?.about !== null && contact.profile?.about !== undefined && (

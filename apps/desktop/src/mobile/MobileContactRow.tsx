@@ -21,7 +21,8 @@ export function MobileContactRow({ contact, name, status, presence, busy, action
     <HubAvatar seed={contact.accountId} name={shownName} size="lg" standalone={false} presence={presence} />
     <button className="mobile-contact-copy" type="button" onClick={onActivate}>
       <strong dir="auto">{shownName}</strong>
-      <small dir="auto">{contact.state === "pending" ? <AccountIdentityLine accountId={contact.accountId} />
+      <small dir="auto">{contact.state === "pending"
+        ? <AccountIdentityLine accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
         : status ?? messages.people.contactState(contact.state)}</small>
     </button>
     <span className="mobile-contact-actions">

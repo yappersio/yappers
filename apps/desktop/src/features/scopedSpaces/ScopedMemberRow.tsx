@@ -6,6 +6,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileMemberRoles } from "../../mobile/MobileMemberRoles";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
+import { useNotFriendMark } from "../../shared/ui/identity/AccountIdentity";
 import {
   Ban,
   Crown,
@@ -90,6 +91,8 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
   const presenceOf = usePersonPresenceLookup(context.readerAccountId);
+  // A friend's name on someone who is not that friend (owner, 2026-10-24).
+  const notFriend = useNotFriendMark(view.accountId, view.nameKind === "member" ? view.name : null);
   const register = context.register;
   const ref = useCallback((element: HTMLElement | null) => register(itemKey, element), [itemKey, register]);
   const [menu, setMenu] = useState<{
@@ -189,6 +192,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             >
               {view.name}
             </span>
+            {notFriend}
             {view.look.badge !== null && view.look.badgeRoleName !== null && (
               <ScopedRoleBadge
                 badge={view.look.badge}

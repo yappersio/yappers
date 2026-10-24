@@ -23,6 +23,7 @@ import { refreshGroups } from "./groupData";
 import { GroupPhoto, GroupPhotoEditor } from "./GroupPhoto";
 import { readChatPreferences, toggleChatFlag, useChatPreferences } from "./chatPreferences";
 import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 
 export function GroupInfoSheet({accountId,info,contacts,members,localName,onClose,onShared}:{accountId:string;info:GroupInfo;contacts:readonly ContactSnapshot[];members:readonly ScopedSpaceMember[];localName:string|null;onClose():void;onShared():void}) {
   const {localeTag}=useI18n();
@@ -103,7 +104,7 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
       </section>
       {admin&&<section className="group-info-section" aria-label={copy.approvals}>
         <div className="group-section-heading"><h3>{copy.approvals}</h3></div>
-        {requests.length===0 ? <p className="group-section-empty">{copy.noRequests}</p> : requests.map(request=><div key={`${request.kind}:${request.operationId}`} className="group-invite-result"><span>{contacts.find(c=>c.accountId===request.target)?.profile?.displayName ?? copy.member}</span><HubButton disabled={busy} onClick={()=>void run(async()=>{if(request.kind==="join"&&request.target)await approveGroupJoin(info.groupId,request.target);else {const result=await approveGroupRequest(info.groupId,request.operationId,request.kind==="invite"?"invite":"link");if(current())setText(result.linkText);}})}>{copy.approve}</HubButton><HubButton disabled={busy} onClick={()=>void run(()=>request.kind==="join"&&request.target ? denyGroupJoin(info.groupId,request.target) : denyGroupRequest(info.groupId,request.operationId))}>{copy.deny}</HubButton></div>)}
+        {requests.length===0 ? <p className="group-section-empty">{copy.noRequests}</p> : requests.map(request=><div key={`${request.kind}:${request.operationId}`} className="group-invite-result"><div className="group-approval-who"><span>{contacts.find(c=>c.accountId===request.target)?.profile?.displayName ?? copy.member}</span>{request.target!==null&&<AccountIdentity accountId={request.target} spaceId={info.groupId}/>}</div><HubButton disabled={busy} onClick={()=>void run(async()=>{if(request.kind==="join"&&request.target)await approveGroupJoin(info.groupId,request.target);else {const result=await approveGroupRequest(info.groupId,request.operationId,request.kind==="invite"?"invite":"link");if(current())setText(result.linkText);}})}>{copy.approve}</HubButton><HubButton disabled={busy} onClick={()=>void run(()=>request.kind==="join"&&request.target ? denyGroupJoin(info.groupId,request.target) : denyGroupRequest(info.groupId,request.operationId))}>{copy.deny}</HubButton></div>)}
       </section>}
     </div>}
     <div className="group-danger-actions">{info.isOwner ? <><p className="group-caption">{copy.ownerLeave}</p><HubButton variant="danger" onClick={()=>void destructive(copy.deleteAsk,copy.delete,async()=>{await groupAction(info.groupId,"delete");onClose();void navigate("/messages/classic",{state:productLocationState(accountId)});})}>{copy.delete}</HubButton></>

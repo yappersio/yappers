@@ -151,6 +151,10 @@ export const peopleMessages: MessageCatalog["people"] = {
     bannedBefore: "Daha önce burada yasaklandı",
     removedBefore: "Daha önce buradan çıkarıldı",
     noteLabel: "Notu",
+    notFriendBefore: "Arkadaşın",
+    notFriendAfter: "değil — aynı ad, başka hesap",
+    notFriendLabel: (name: string) => `Arkadaşın ${name} değil — aynı ad, başka hesap`,
+    sameNameMember: "Burada aynı adda bir üye var",
   },
   contextEmpty: "Profilini görmek için bir kişi seç.",
   contactState: (state: ContactSnapshot["state"]): string => {

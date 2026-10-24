@@ -1,22 +1,29 @@
 // The one identity element of every place the reader decides about someone else's account (owner,
 // 2026-10-24): what the reader's own records vouch for (`useAccountHints`) as hints, then the
 // account's code (`accountFingerprint`), which copies the full account id. A name or a note the
-// person chose shows beside it as their own words; nothing here comes from them.
+// person chose shows beside it as their own words; nothing here comes from them, and a name that
+// reads as a friend's on another account is said to be one (`NotFriendMark` beside names in
+// timelines and member lists).
 
-import { Ban, Fingerprint, History, Link2, UserCheck, UserX, UsersRound } from "lucide-react";
+import { Ban, Fingerprint, History, Link2, TriangleAlert, UserCheck, UserX, UsersRound } from "lucide-react";
 import type { ReactNode } from "react";
 
+import type { ContactSnapshot } from "../../../bridge/backend";
+import type { AccountHint } from "../../../features/people/accountRelations";
+import { impersonatedFriend } from "../../../features/people/nameMatch";
+import { useAccountHints, type AccountHintContext } from "../../../features/people/useAccountHints";
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../../i18n/types";
+import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
 import { writeClipboardText } from "../../browser/writeClipboardText";
 import { accountFingerprint, accountIdGroups } from "../../format/accountFingerprint";
 import { toast } from "../overlay/toast";
 import { HubButton } from "../primitive/HubButton";
 import { HubTooltip } from "../primitive/HubTooltip";
-import type { AccountHint } from "../../../features/people/accountRelations";
-import { useAccountHints, type AccountHintContext } from "../../../features/people/useAccountHints";
 
 type IdentityText = MessageCatalog["people"]["identity"];
+
+const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
 /** A part's anatomy hooks (`data-scope`/`data-part` and their classes), which every look styles. */
 const part = (name: string) => ({
@@ -30,8 +37,9 @@ export function AccountIdentity({
   accountId,
   spaceId = null,
   linkOperationId = null,
+  claimedName = null,
 }: { accountId: string } & AccountHintContext) {
-  const hints = useAccountHints(accountId, { spaceId, linkOperationId });
+  const hints = useAccountHints(accountId, { spaceId, linkOperationId, claimedName });
   return <AccountIdentityView accountId={accountId} hints={hints} />;
 }
 
@@ -73,9 +81,16 @@ function AccountIdentityView({ accountId, hints }: { accountId: string; hints: r
  * One plain line for a list row whose own press opens the person: the strongest hint and the
  * account code. The card the row opens shows the rest and copies the code.
  */
-export function AccountIdentityLine({ accountId }: { accountId: string }) {
+export function AccountIdentityLine({
+  accountId,
+  claimedName = null,
+}: {
+  accountId: string;
+  /** The name the row shows for the account, its own words. */
+  claimedName?: string | null;
+}) {
   const { messages } = useI18n();
-  const first = useAccountHints(accountId)[0];
+  const first = useAccountHints(accountId, { claimedName })[0];
   return (
     <span {...part("line")}>
       {first !== undefined && (
@@ -93,6 +108,34 @@ export function AccountIdentityLine({ accountId }: { accountId: string }) {
       </span>
     </span>
   );
+}
+
+/**
+ * The mark beside a name in a timeline or a member list when its account is not the reader's
+ * friend but shows a friend's name (`impersonatedFriend`): the full warning is its tooltip and its
+ * accessible name.
+ */
+export function NotFriendMark({ friendName }: { friendName: string }) {
+  const { messages } = useI18n();
+  const label = messages.people.identity.notFriendLabel(friendName);
+  return (
+    <HubTooltip kind="label" label={label}>
+      <span {...part("not-friend-mark")} role="img" aria-label={label}>
+        <TriangleAlert aria-hidden="true" size={13} />
+      </span>
+    </HubTooltip>
+  );
+}
+
+/** `NotFriendMark` for `accountId` shown as `name`, or nothing: one memo lookup per render. */
+export function useNotFriendMark(accountId: string, name: string | null): ReactNode {
+  const contacts = useCanonicalStore((state) =>
+    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
+      ? state.loadState.snapshot.account.contacts
+      : NO_CONTACTS,
+  );
+  const friend = impersonatedFriend(contacts, accountId, name);
+  return friend === null ? null : <NotFriendMark friendName={friend.name} />;
 }
 
 /** The account's code as a button: a press copies the full id and says so in a toast. */
@@ -129,12 +172,15 @@ function AccountCode({ accountId }: { accountId: string }) {
         className="hub-account-code"
         data-account-code=""
         translate="no"
-        icon={<Fingerprint aria-hidden="true" size={14} />}
         aria-label={text.copyCode(code)}
         onClick={() => void copy()}
       >
-        <span {...part("code")} data-numeric="">
-          <CodeHalves code={code} />
+        {/* The chip draws itself, so it lines up with the hints while the press target stays whole. */}
+        <span {...part("code-chip")}>
+          <Fingerprint aria-hidden="true" size={14} />
+          <span {...part("code")} data-numeric="">
+            <CodeHalves code={code} />
+          </span>
         </span>
       </HubButton>
     </HubTooltip>
@@ -156,6 +202,8 @@ function hintTone(hint: AccountHint): "trusted" | "warning" | "neutral" {
   switch (hint.kind) {
     case "friend":
       return "trusted";
+    case "notFriend":
+    case "sameNameMember":
     case "blocked":
     case "banned":
     case "bannedBefore":
@@ -170,6 +218,9 @@ function hintTone(hint: AccountHint): "trusted" | "warning" | "neutral" {
 function hintIcon(hint: AccountHint): ReactNode {
   const props = { "aria-hidden": true, size: 14 } as const;
   switch (hint.kind) {
+    case "notFriend":
+    case "sameNameMember":
+      return <TriangleAlert {...props} />;
     case "friend":
       return <UserCheck {...props} />;
     case "blocked":
@@ -194,6 +245,10 @@ function hintWords(hint: AccountHint, text: IdentityText): ReactNode {
     </span>
   );
   switch (hint.kind) {
+    case "notFriend":
+      return <>{text.notFriendBefore} {name(hint.friendName)} {text.notFriendAfter}</>;
+    case "sameNameMember":
+      return text.sameNameMember;
     case "friend":
       return <>{text.friend}{hint.name !== null && <> {name(hint.name)}</>}</>;
     case "blocked":

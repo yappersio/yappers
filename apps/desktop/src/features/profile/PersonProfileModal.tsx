@@ -115,7 +115,7 @@ export function PersonProfileModal({
             >
               <dt data-type="section-label">{text.identity.fieldLabel}</dt>
               <dd>
-                <AccountIdentity accountId={peerAccountId} />
+                <AccountIdentity accountId={peerAccountId} claimedName={friend === null ? name : null} />
               </dd>
             </div>
           }

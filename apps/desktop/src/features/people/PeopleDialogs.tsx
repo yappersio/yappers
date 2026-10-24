@@ -349,7 +349,7 @@ export function AddFriendDialog({
             >
               {shown.displayName ?? codes.previewUnnamed}
             </p>
-            <AccountIdentity accountId={shown.accountId} />
+            <AccountIdentity accountId={shown.accountId} claimedName={shown.displayName} />
           </div>
           <p data-scope="people-code-preview" data-part="question" data-type="caption"
             className="hub-has-scope hub-scope-people-code-preview hub-has-part hub-part-question"

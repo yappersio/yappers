@@ -9,9 +9,11 @@ import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { fnv1a32 } from "../../shared/ui/art/seed";
 import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
+import { NotFriendMark } from "../../shared/ui/identity/AccountIdentity";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
+import { impersonatedFriend } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
 import { ScopedMessageRow } from "./ScopedMessageRow";
@@ -192,9 +194,14 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       const roleIsUserText = roleLabel !== null && roleLabel !== roleLabels.owner && roleLabel !== roleLabels.admin;
       // A role's colour wins over the look's people palette, moved to read in this look.
       const { color, badge: mark } = nameLookFor(memberLooks.get(group.author), effective.look);
+      // A friend's name on an author who is not that friend: once per author and friends list.
+      const copied = author.kind === "member" ? impersonatedFriend(contacts, group.author, author.name) : null;
       const badge =
-        mark === null ? undefined : (
-          <ScopedRoleBadge badge={mark.icon} roleName={mark.roleName} color={color} />
+        mark === null && copied === null ? undefined : (
+          <>
+            {copied !== null && <NotFriendMark friendName={copied.name} />}
+            {mark !== null && <ScopedRoleBadge badge={mark.icon} roleName={mark.roleName} color={color} />}
+          </>
         );
       return (
         <div
@@ -242,6 +249,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       canReact,
       channelId,
       channelName,
+      contacts,
       editingId,
       effective.look,
       localAccountId,

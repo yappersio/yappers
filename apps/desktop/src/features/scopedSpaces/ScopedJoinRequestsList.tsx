@@ -146,7 +146,7 @@ function ScopedJoinRequestRow({
         className="hub-has-scope hub-scope-space-join-requests hub-has-part hub-part-identity"
       >
         <AccountIdentity accountId={request.requesterAccountId} spaceId={spaceId}
-          linkOperationId={request.linkOperationId} />
+          linkOperationId={request.linkOperationId} claimedName={request.displayName} />
       </div>
       {request.note !== null && (
         <blockquote data-scope="space-join-requests" data-part="note" data-user-text="" dir="auto"

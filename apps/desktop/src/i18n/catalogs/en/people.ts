@@ -162,6 +162,10 @@ export const peopleMessages = {
     bannedBefore: "Banned here before",
     removedBefore: "Removed from here before",
     noteLabel: "Their note",
+    notFriendBefore: "Not your friend",
+    notFriendAfter: "— same name, different account",
+    notFriendLabel: (name: string) => `Not your friend ${name} — same name, different account`,
+    sameNameMember: "Same name as a member here",
   },
   contextEmpty: "Select a person to see their profile here.",
   contactState: (state: ContactSnapshot["state"]): string => {

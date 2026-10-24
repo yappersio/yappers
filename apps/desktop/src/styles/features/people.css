@@ -562,11 +562,47 @@
   font-weight: inherit;
 }
 
+/* The code reads as one more chip beside the hints, drawn by its own chip so it lines up with them;
+   the button around it is the press target (44 px tall on a phone) and draws nothing itself. */
 .hub-account-code[data-account-code] {
   min-width: 0;
-  padding-block: 2px;
+  min-height: 22px;
+  padding: 0;
   color: var(--hub-text-tertiary);
   white-space: normal;
+}
+
+.hub-account-code[data-account-code]::before {
+  background: none;
+  box-shadow: none;
+}
+
+.hub-scope-account-identity.hub-part-code-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-width: 0;
+  min-block-size: 22px;
+  padding: 1px var(--hub-space-2);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  transition: background-color var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-scope-account-identity.hub-part-code-chip > svg {
+  flex: none;
+}
+
+.hub-account-code[data-account-code]:hover .hub-part-code-chip {
+  background: var(--hub-action-secondary-bg-hover);
+}
+
+.hub-scope-account-identity.hub-part-not-friend-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-inline-start: var(--hub-space-1);
+  color: var(--hub-warning-ink);
 }
 
 /* The code may take two lines in a narrow column: it breaks between its halves only. */

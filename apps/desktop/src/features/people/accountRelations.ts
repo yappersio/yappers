@@ -3,12 +3,17 @@
 // a nickname"): a friendship, a block, the signed invite link a join request came through, the
 // Spaces the reader shares with them, and the Space's own record of a ban or a removal. Each hint is
 // what the reader's own records say, never what the person wrote about themselves; nothing is
-// shown for what is not known. Pure.
+// shown for what is not known; a name is never trusted, only checked against the names the
+// reader knows (`nameMatch.ts`). Pure.
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ModerationLogRow } from "../../bridge/scopedModerationLogBridge";
 
 export type AccountHint =
+  /** Not the reader's friend, under a name that reads as that friend's (`nameMatch.ts`). */
+  | { kind: "notFriend"; friendName: string }
+  /** A name that reads as a member's of the Space the decision is about, on another account. */
+  | { kind: "sameNameMember" }
   /** An accepted friend, by the name their own signed card gives the reader. */
   | { kind: "friend"; name: string | null }
   | { kind: "blocked" }
@@ -50,13 +55,24 @@ export interface AccountFacts {
   history: SpaceHistory;
   /** The join link a request came through, resolved against the Space's links. */
   link: { creatorAccountId: string; creatorName: string | null } | null;
+  /** The friend whose name the account shows without being them (`impersonatedFriend`). */
+  impersonates: string | null;
+  /** Whether the account shows a name that reads as another member's of the Space. */
+  sameNameMember: boolean;
 }
 
-/** The hints `facts` support, strongest first: a friend, a block, the link, shared Spaces, then a ban or removal. */
+/**
+ * The hints `facts` support, strongest first: a name copied from a friend or a member, a friend,
+ * a block, the link, shared Spaces, then a ban or removal.
+ */
 export function accountHints(facts: AccountFacts): AccountHint[] {
   if (facts.accountId === facts.localAccountId) return [];
   const hints: AccountHint[] = [];
   const contact = facts.contact;
+  if (contact?.state !== "accepted") {
+    if (facts.impersonates !== null) hints.push({ kind: "notFriend", friendName: facts.impersonates });
+    else if (facts.sameNameMember) hints.push({ kind: "sameNameMember" });
+  }
   if (contact?.state === "accepted") {
     const name = contact.profile?.displayName.trim() ?? "";
     hints.push({ kind: "friend", name: name.length > 0 ? name : null });

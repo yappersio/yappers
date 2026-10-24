@@ -3,7 +3,11 @@ import { useStore } from "zustand";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import { SCOPED_SPACE_LIST_KEY, scopedModerationKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  scopedMembersKey,
+  scopedModerationKey,
+} from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import {
   accountHints,
@@ -21,13 +25,18 @@ import {
   requestSpaceHistory,
   spacesKeyOf,
 } from "./accountRelationsStore";
+import { impersonatedFriend, memberNameIndex, sameNameElsewhere } from "./nameMatch";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
-/** Where a decision about an account is made: the Space it is about, and the join link it came through. */
+/**
+ * Where a decision about an account is made: the Space it is about, the join link it came through,
+ * and the name the account shows there (its own words, checked against the names the reader knows).
+ */
 export interface AccountHintContext {
   spaceId?: string | null;
   linkOperationId?: string | null;
+  claimedName?: string | null;
 }
 
 /**
@@ -38,6 +47,7 @@ export interface AccountHintContext {
 export function useAccountHints(accountId: string, context: AccountHintContext = {}): AccountHint[] {
   const spaceId = context.spaceId ?? null;
   const linkOperationId = context.linkOperationId ?? null;
+  const claimedName = context.claimedName ?? null;
   const localAccountId = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.accountId
@@ -51,6 +61,9 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
   const spaceList = useStore(scopedSpaceQueryStore, (state) => state.entries[SCOPED_SPACE_LIST_KEY]);
   const moderation = useStore(scopedSpaceQueryStore, (state) =>
     spaceId === null ? undefined : state.entries[scopedModerationKey(spaceId)],
+  );
+  const members = useStore(scopedSpaceQueryStore, (state) =>
+    spaceId === null || claimedName === null ? undefined : state.entries[scopedMembersKey(spaceId)],
   );
   const membership = useStore(accountRelationsStore, (state) => state.memberships[accountId]);
   const links = useStore(accountRelationsStore, (state) => (spaceId === null ? undefined : state.links[spaceId]));
@@ -74,6 +87,7 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
     const known: KnownSpace[] = (spaces ?? []).map((space) => ({ spaceId: space.spaceId, name: space.name }));
     const creator = linkOperationId === null ? undefined : links?.value[linkOperationId];
     const bans = moderation?.kind === "moderation" ? (moderation.moderation?.bans ?? []) : [];
+    const memberNames = members?.kind === "members" ? memberNameIndex(members.members) : null;
     return accountHints({
       accountId,
       localAccountId,
@@ -86,10 +100,12 @@ export function useAccountHints(accountId: string, context: AccountHintContext =
         creator === undefined
           ? null
           : { creatorAccountId: creator.creatorAccountId, creatorName: linkCreatorName(creator, contacts) },
+      impersonates: impersonatedFriend(contacts, accountId, claimedName)?.name ?? null,
+      sameNameMember: memberNames !== null && sameNameElsewhere(memberNames, accountId, claimedName) !== null,
     });
   }, [
-    accountId, contacts, history, linkOperationId, links, localAccountId, membership, moderation, spaceId, spaces,
-    spacesKey,
+    accountId, claimedName, contacts, history, linkOperationId, links, localAccountId, members, membership,
+    moderation, spaceId, spaces, spacesKey,
   ]);
 }
 

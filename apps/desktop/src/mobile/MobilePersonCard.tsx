@@ -20,7 +20,7 @@ export function MobilePersonCard({ contact, name, status, presence, busy, onMess
     <div className="mobile-person-identity"><HubAvatar seed={contact.accountId} name={shownName} size="xl" standalone={false} presence={presence} />
       <div><h3 dir="auto">{shownName}</h3>{status && <p dir="auto">{status}</p>}</div>
     </div>
-    <AccountIdentity accountId={contact.accountId} />
+    <AccountIdentity accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
     {contact.profile?.about && <p className="mobile-person-about" dir="auto">{contact.profile.about}</p>}
     <div className="mobile-person-actions">
       {contact.state === "accepted" && <><HubButton variant="primary" onClick={onMessage}>{text.message}</HubButton>
@@ -46,7 +46,7 @@ export function MobilePublicProfile({ accountId, name, status, about, banner, pr
     <div className="mobile-person-identity"><HubAvatar seed={accountId} name={shownName} size="xl" standalone={false} presence={presence} />
       <div><h3 dir="auto">{shownName}</h3>{status && <p dir="auto">{status}</p>}</div>
     </div>
-    <AccountIdentity accountId={accountId} />
+    <AccountIdentity accountId={accountId} claimedName={name} />
     {about && <p className="mobile-person-about" dir="auto">{about}</p>}
   </section>;
 }

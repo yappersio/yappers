@@ -36,6 +36,8 @@ function facts(overrides: Partial<AccountFacts> = {}): AccountFacts {
     banned: false,
     history: NO_HISTORY,
     link: null,
+    impersonates: null,
+    sameNameMember: false,
     ...overrides,
   };
 }
@@ -115,6 +117,26 @@ describe("accountHints", () => {
       }),
     ).map((hint) => hint.kind);
     expect(kinds).toEqual(["friend", "inviteLink", "sharedSpaces", "removedBefore"]);
+  });
+
+  it("warns first of a friend's name on another account, and never of a friend's own", () => {
+    const copied = accountHints(facts({ impersonates: "Hana Mori", sameNameMember: true, sharedSpaces: [DEV] }));
+    expect(copied).toEqual([
+      { kind: "notFriend", friendName: "Hana Mori" },
+      { kind: "sharedSpaces", first: "Yappers Dev", more: 0 },
+    ]);
+    expect(accountHints(facts({ contact: contact("accepted"), impersonates: "Hana Mori" }))[0]).toEqual({
+      kind: "friend",
+      name: "Hana Mori",
+    });
+  });
+
+  it("warns of a member's name on another account when no friend's is copied", () => {
+    expect(accountHints(facts({ sameNameMember: true }))).toEqual([{ kind: "sameNameMember" }]);
+    expect(accountHints(facts({ contact: contact("blocked"), sameNameMember: true }))).toEqual([
+      { kind: "sameNameMember" },
+      { kind: "blocked" },
+    ]);
   });
 
   it("has nothing to say about the reader's own account", () => {

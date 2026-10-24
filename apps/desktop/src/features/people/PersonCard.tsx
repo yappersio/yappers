@@ -78,7 +78,7 @@ export function PersonCard({
           >
             <dt data-type="section-label">{text.identity.fieldLabel}</dt>
             <dd>
-              <AccountIdentity accountId={contact.accountId} />
+              <AccountIdentity accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
             </dd>
           </div>
         }
