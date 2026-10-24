@@ -76,6 +76,13 @@ impl From<OwnDeviceReview> for OwnDeviceResponse {
     }
 }
 
+/// What [`DesktopState::restore_backup_search`] handed the webview for one installed copy.
+pub(super) struct DeliveredRestorePreferences {
+    ciphertext_hash: [u8; 32],
+    preferences: Option<FrontendPreferencesResponse>,
+    settings_skipped: Vec<String>,
+}
+
 /// How long "I still use it" silences a device's unused flag.
 const KEEP_SILENCE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
@@ -117,25 +124,13 @@ impl DesktopState {
                 contacts,
                 spaces,
             }) => {
-                let mut settings_skipped = Vec::new();
-                let preferences = match self.app.take_restore_backup_preferences() {
-                    Some(preferences) => Some(
-                        self.install_native_preferences(&preferences, &mut settings_skipped)
-                            .await,
-                    ),
-                    None => None,
-                };
-                let ciphertext_hash = self
-                    .app
-                    .pending_account_backup_adoption()
-                    .ok()
-                    .flatten()
-                    .map(|pending| encode_id(&pending.ciphertext_hash));
+                let (ciphertext_hash, preferences, settings_skipped) =
+                    self.deliver_restore_preferences().await;
                 RestoreBackupSearchResponse::Installed {
                     version: version.to_string(),
                     contacts,
                     spaces,
-                    ciphertext_hash,
+                    ciphertext_hash: ciphertext_hash.map(|hash| encode_id(&hash)),
                     preferences,
                     settings_skipped,
                 }
@@ -146,7 +141,48 @@ impl DesktopState {
         })
     }
 
-    /// "Continue without backup".
+    /// The installed copy's settings for the webview, with the hash its import finishes under.
+    /// Reads are serialized and the native settings apply once per copy; nothing is consumed,
+    /// so every read until `finish_account_backup_import` carries the same documents (G1-01).
+    async fn deliver_restore_preferences(
+        &self,
+    ) -> (
+        Option<[u8; 32]>,
+        Option<FrontendPreferencesResponse>,
+        Vec<String>,
+    ) {
+        let mut delivered = self.restore_preferences.lock().await;
+        let ciphertext_hash = self
+            .app
+            .pending_account_backup_adoption()
+            .ok()
+            .flatten()
+            .map(|pending| pending.ciphertext_hash);
+        if let (Some(hash), Some(held)) = (ciphertext_hash, delivered.as_ref())
+            && held.ciphertext_hash == hash
+        {
+            return (
+                ciphertext_hash,
+                held.preferences.clone(),
+                held.settings_skipped.clone(),
+            );
+        }
+        let mut settings_skipped = Vec::new();
+        let preferences = match self.app.restore_backup_preferences() {
+            Some(preferences) => Some(
+                self.install_native_preferences(&preferences, &mut settings_skipped)
+                    .await,
+            ),
+            None => None,
+        };
+        *delivered = ciphertext_hash.map(|hash| DeliveredRestorePreferences {
+            ciphertext_hash: hash,
+            preferences: preferences.clone(),
+            settings_skipped: settings_skipped.clone(),
+        });
+        (ciphertext_hash, preferences, settings_skipped)
+    }
+
     /// The person's answer to a copy found after "continue without backup": yes unlocks the
     /// root (the person is here) and installs it; no ends the search.
     pub async fn confirm_restore_backup(

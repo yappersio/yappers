@@ -1623,8 +1623,19 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             view.snapshot.id_body.profile.unwrap().display_name.as_str(),
             "Restored from backup"
         );
-        assert!(restored.take_restore_backup_preferences().is_some());
-        assert!(restored.take_restore_backup_preferences().is_none(), "once");
+        // G1-01: reads do not consume the preferences; finishing the adoption does.
+        assert!(restored.restore_backup_preferences().is_some());
+        assert!(restored.restore_backup_preferences().is_some(), "kept");
+        let pending = restored
+            .pending_account_backup_adoption()
+            .unwrap()
+            .expect("the adoption waits for the preferences");
+        assert!(
+            restored
+                .finish_account_backup_adoption(pending.ciphertext_hash)
+                .unwrap()
+        );
+        assert!(restored.restore_backup_preferences().is_none(), "finished");
         assert!(
             !restored.restore_backup_search_open(identity),
             "an install ends it"

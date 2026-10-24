@@ -14,7 +14,7 @@
 //! - **Install.** A friend's hint is answered with the base `retrieve_backup_for_restore`; the
 //!   first verified copy waits [`INSTALL_GRACE`] for newer ones, then the base
 //!   `adopt_account_backup` installs the newest and the search closes. Its preferences wait for
-//!   the embedder ([`HubApp::take_restore_backup_preferences`]).
+//!   the embedder ([`HubApp::restore_backup_preferences`]) until it finishes that adoption.
 //! - **Skip.** "Continue without backup" only lets the person go on and drops the words' root:
 //!   the search keeps looking, since the person may add a trusted friend again later. A copy
 //!   found after that waits for the person ([`RestoreBackupSearchStatus::ConfirmInstall`],
@@ -93,7 +93,8 @@ pub(crate) struct SearchState {
     status: Mutex<Option<RestoreBackupSearchStatus>>,
     poke: tokio::sync::Notify,
     cancel: Mutex<Option<CancellationToken>>,
-    preferences: Mutex<Option<ExportPreferences>>,
+    /// The installed copy's preferences, by its ciphertext hash, until that adoption finishes.
+    preferences: Mutex<Option<([u8; 32], ExportPreferences)>>,
 }
 
 /// The search file: when it opened, until when it runs (0: closed), and whether the person
@@ -249,7 +250,9 @@ impl HubApp {
             .search
             .preferences
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = adoption.preferences;
+            .unwrap_or_else(PoisonError::into_inner) = adoption
+            .preferences
+            .map(|preferences| (adoption.ciphertext_hash, preferences));
         self.close_restore_backup_search(RestoreBackupSearchStatus::Installed {
             version: adoption.version.counter,
             contacts: adoption.contacts,
@@ -263,14 +266,33 @@ impl HubApp {
         self.account_restore.search.poke.notify_one();
     }
 
-    /// The preferences of the copy the search installed, once.
-    pub fn take_restore_backup_preferences(&self) -> Option<ExportPreferences> {
+    /// The preferences of the copy the search installed. Reading does not consume them: they
+    /// stay until [`HubApp::finish_account_backup_adoption`] ends that copy's adoption, so a
+    /// read that does not reach the webview loses nothing.
+    pub fn restore_backup_preferences(&self) -> Option<ExportPreferences> {
         self.account_restore
             .search
             .preferences
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
+            .as_ref()
+            .map(|(_, preferences)| preferences.clone())
+    }
+
+    /// The adoption of the copy with `ciphertext_hash` finished: its preferences are installed.
+    pub(crate) fn forget_restore_backup_preferences(&self, ciphertext_hash: [u8; 32]) {
+        let mut held = self
+            .account_restore
+            .search
+            .preferences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if held
+            .as_ref()
+            .is_some_and(|(hash, _)| *hash == ciphertext_hash)
+        {
+            *held = None;
+        }
     }
 
     fn close_restore_backup_search(&self, status: RestoreBackupSearchStatus) {

@@ -10,8 +10,8 @@
 // 3. Later, anywhere: a copy found after "continue without backup" asks "Your backup was found at
 //    <friend> (<date>). Restore it?" with Restore and Not now (until the next start).
 //
-// The search's state is read every 2 s while the step shows, and otherwise at start, on account
-// invalidations and every minute.
+// The search's state is read at start and on account invalidations (every change of the search
+// publishes one), and every 2 s while the step shows a running search. Reads never overlap.
 
 import { useEffect, useRef, useState } from "react";
 
@@ -34,16 +34,11 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { deviceLabel } from "../devices/deviceModel";
 import { completeRestoreBackupInstall } from "../settings/accountStateExport";
 
-import { preselectedDevices, restoreStepHolds } from "./restoreModel";
-
-const STEP_POLL_MS = 2_000;
-const IDLE_POLL_MS = 60_000;
-
-type Phase = "idle" | "backup" | "devices" | "done";
+import { coalescedReads, preselectedDevices, restorePollMs, restoreStepHolds, type RestorePhase } from "./restoreModel";
 
 export function RestoreOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<RestorePhase>("idle");
   const [status, setStatus] = useState<RestoreBackupSearch | null>(null);
   const [devices, setDevices] = useState<OwnDeviceReview[] | null>(null);
   const reload = useRef(false);
@@ -53,9 +48,12 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
 
+  // The newest effect's read; `readStatus` runs it one at a time across effect restarts.
+  const latestRead = useRef<() => Promise<void>>(async () => undefined);
+  const [readStatus] = useState(() => coalescedReads(() => latestRead.current()));
   useEffect(() => {
     let alive = true;
-    const read = async () => {
+    latestRead.current = async () => {
       let next: RestoreBackupSearch;
       try {
         next = await restoreBackupSearch();
@@ -74,15 +72,25 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
         }
       }
     };
-    void read();
-    const timer = window.setInterval(() => void read(), phaseRef.current === "backup" ? STEP_POLL_MS : IDLE_POLL_MS);
+    void readStatus();
     let unlisten: (() => void) | null = null;
     void listenForInvalidations((event) => {
       if (event.accountId !== null && event.accountId !== accountId) return;
-      if (event.full || event.scopes.some((scope) => scope.kind === "account")) void read();
-    }).then((stop) => { if (alive) unlisten = stop; else stop(); }, () => undefined);
-    return () => { alive = false; window.clearInterval(timer); unlisten?.(); };
-  }, [accountId, phase]);
+      if (event.full || event.scopes.some((scope) => scope.kind === "account")) void readStatus();
+    }).then((stop) => {
+      if (!alive) { stop(); return; }
+      unlisten = stop;
+      // A change between the first read and the subscription.
+      void readStatus();
+    }, () => undefined);
+    return () => { alive = false; unlisten?.(); };
+  }, [accountId, readStatus]);
+  const pollMs = restorePollMs(phase, status);
+  useEffect(() => {
+    if (pollMs === null) return;
+    const timer = window.setInterval(() => void readStatus(), pollMs);
+    return () => window.clearInterval(timer);
+  }, [pollMs, readStatus]);
 
   async function toDevices() {
     setPhase("devices");
