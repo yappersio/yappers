@@ -69,10 +69,10 @@ async fn an_oversized_caption_commits_nothing_and_bounded_or_empty_captions_stil
     let (room, channel) = setup_owned_channel(&owner, 1_000);
     let files = tempfile::tempdir().unwrap();
     let scoped = owner.app.scoped_rooms();
-    // "é" takes two UTF-8 bytes, so the bound (odd) needs one ASCII byte more.
-    let exact = format!("{}x", "é".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 2));
+    // Four-byte characters keep both within the 4,000-character bound.
+    let exact = crate::scoped_room::test_support::text_of_bytes("", CHANNEL_MESSAGE_TEXT_BYTES);
     assert_eq!(exact.len(), CHANNEL_MESSAGE_TEXT_BYTES);
-    let over = "é".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 2 + 1);
+    let over = crate::scoped_room::test_support::text_of_bytes("", CHANNEL_MESSAGE_TEXT_BYTES + 1);
     assert_eq!(over.len(), CHANNEL_MESSAGE_TEXT_BYTES + 1);
 
     let mut now = 2_000;

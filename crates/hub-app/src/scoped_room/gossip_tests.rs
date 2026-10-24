@@ -2890,8 +2890,10 @@ impl StalledPeer {
         let rooms = owner.app.scoped_rooms();
         let stalling: Vec<RoomOperationId> = (0..STALLING_MESSAGES)
             .map(|index| {
-                let mut text = format!("stalling {index} ");
-                text.push_str(&"x".repeat(CHANNEL_MESSAGE_TEXT_BYTES - text.len()));
+                let text = super::test_support::text_of_bytes(
+                    &format!("stalling {index} "),
+                    CHANNEL_MESSAGE_TEXT_BYTES,
+                );
                 rooms
                     .send_text(&owner.device, room_id, channel_id, &text, now_ms + index)
                     .expect("the owner sends a message of the largest text")

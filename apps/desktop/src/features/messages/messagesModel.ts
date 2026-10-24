@@ -2,6 +2,7 @@ import type {
   ContactSnapshot,
   ConversationMessageSnapshot,
 } from "../../bridge/backend";
+import { characterLength, MESSAGE_TEXT_MAX_CHARACTERS } from "../../shared/format/textLimits";
 
 export type ConversationEligibility =
   | { kind: "selection"; accepted: ContactSnapshot[] }
@@ -84,6 +85,7 @@ export function highestIncomingArchiveSequence(
 }
 
 export const MESSAGE_TEXT_CONTENT_TYPE = "text/plain; charset=utf-8";
+/** The DM text's wire byte bound, which every text of `MESSAGE_TEXT_MAX_CHARACTERS` fits. */
 export const MESSAGE_TEXT_MAX_BYTES = 16 * 1024;
 
 export type MessageDraftEncoding =
@@ -95,7 +97,7 @@ export function encodeMessageDraft(draft: string): MessageDraftEncoding {
   if (payload.byteLength === 0) {
     return { kind: "invalid", reason: "empty", byteLength: 0 };
   }
-  if (payload.byteLength > MESSAGE_TEXT_MAX_BYTES) {
+  if (payload.byteLength > MESSAGE_TEXT_MAX_BYTES || characterLength(draft) > MESSAGE_TEXT_MAX_CHARACTERS) {
     return {
       kind: "invalid",
       reason: "too_large",

@@ -1,4 +1,4 @@
-use hub_core::bounded::{BoundedBytes, BoundedString, BoundedVec, LimitError};
+use hub_core::bounded::{BoundedBytes, BoundedString, BoundedVec, LimitError, check_characters};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Deserializer};
@@ -21,6 +21,23 @@ fn bounded_bytes_enforces_minus_one_exact_and_plus_one() {
             limit: 2
         })
     );
+}
+
+#[test]
+fn message_characters_count_code_points_not_bytes() {
+    let limit = hub_core::limits::MESSAGE_TEXT_CHARS;
+    assert_eq!(limit, 4_000);
+    assert!(check_characters(&"\u{15f}".repeat(limit), limit).is_ok());
+    assert!(check_characters(&"\u{1f600}".repeat(limit), limit).is_ok());
+    assert_eq!(
+        check_characters(&"x".repeat(limit + 1), limit),
+        Err(LimitError::Characters {
+            actual: limit + 1,
+            limit
+        })
+    );
+    // Every DM text of the most characters fits the DM's byte bound.
+    assert!("\u{1f600}".repeat(limit).len() <= hub_core::direct_message::DIRECT_MESSAGE_TEXT_BYTES);
 }
 
 #[test]

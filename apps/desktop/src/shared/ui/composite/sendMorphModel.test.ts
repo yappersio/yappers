@@ -142,6 +142,9 @@ describe("counterView", () => {
 
   it("always shows a byte counter and flags the limit", () => {
     expect(counterView("", 10, { bytes: true })).toMatchObject({ visible: true, value: 0 });
+    // A character counter counts code points: an emoji is one character, not two UTF-16 units.
+    expect(counterView("\u{1f600}".repeat(10), 10, { showFrom: 5 })).toMatchObject({ value: 10, over: false });
+    expect(counterView("\u{1f600}".repeat(11), 10, { showFrom: 5 })).toMatchObject({ value: 11, over: true });
     expect(counterView("\u011f".repeat(6), 10, { bytes: true })).toMatchObject({ value: 12, over: true });
   });
 
@@ -194,7 +197,7 @@ describe("limits without a counter", () => {
   it("still limits characters", () => {
     expect(counterView("x".repeat(11), 10, undefined)).toEqual({ visible: false, value: 11, max: 10, over: true });
     expect(inputMaxLength(10, undefined)).toBe(10);
-    expect(inputMaxLength(10, { showFrom: 5 })).toBe(10);
+    expect(inputMaxLength(10, { showFrom: 5 })).toBeUndefined();
     expect(inputMaxLength(10, { bytes: true })).toBeUndefined();
   });
 });

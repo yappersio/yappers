@@ -336,6 +336,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         text: &str,
         reply_to: Option<DeliveryId>,
     ) -> Result<DirectMessageDraft, MessageHistoryError> {
+        hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
         let Some(reply_to) = reply_to else {
             return Ok(DirectMessageDraft {
                 content_type: ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())?,
@@ -494,6 +495,7 @@ impl<'app> MessageHistoryUseCases<'app> {
         if text.trim().is_empty() {
             return Err(MessageHistoryError::EmptyEdit);
         }
+        hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)?;
         if message.body() == ArchivedMessageBody::Attachments
             && text.len() > DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES
         {

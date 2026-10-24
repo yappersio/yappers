@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, type ClipboardEvent } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { characterLength } from "../../shared/format/textLimits";
 import { counterView, type ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 
@@ -66,7 +67,7 @@ export function useComposerPaste(
     async (pasted: string, next: string, start: number, end: number) => {
       const { maxLength, counter, limitLabel } = latest.current;
       const fits = !counterView(next, maxLength, counter).over;
-      const characters = numbers.format(next.length);
+      const characters = numbers.format(characterLength(next));
       const answer = await confirm({
         title: text.longTextTitle,
         description: fits

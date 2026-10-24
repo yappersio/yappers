@@ -1960,8 +1960,9 @@ mod tests {
             generation: selection.generation,
         };
 
-        // "é" is two UTF-8 bytes: one over the (odd) bound, then exactly at it.
-        let over = "é".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 2 + 1);
+        // Four-byte characters, within 4,000 characters: one byte over the bound, then exactly at it.
+        let over = "\u{1f600}".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 4 + 1);
+        assert_eq!(over.len(), CHANNEL_MESSAGE_TEXT_BYTES + 1);
         let refused = state
             .scoped_send_attachments(
                 space_id.clone(),
@@ -1990,7 +1991,8 @@ mod tests {
                 .is_empty()
         );
 
-        let exact = format!("{}x", "é".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 2));
+        let exact = format!("{}xxx", "\u{1f600}".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 4));
+        assert_eq!(exact.len(), CHANNEL_MESSAGE_TEXT_BYTES);
         let sent = state
             .scoped_send_attachments(
                 space_id.clone(),
