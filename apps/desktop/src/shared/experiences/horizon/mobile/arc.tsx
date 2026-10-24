@@ -95,7 +95,7 @@ export function DockItem({ item, current }: MobileSlotProps["MobileDockItem"]) {
         </svg>
       )}
       <span className="mobile-horizon-lens">
-        {picture === null ? <span className="mobile-horizon-lens-code">{item.code}</span>
+        {picture === null ? <span className="mobile-horizon-lens-code" data-user-text="">{item.code}</span>
           : <img src={picture} alt="" draggable={false} />}
       </span>
     </span>

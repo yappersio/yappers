@@ -22,7 +22,7 @@ export function DockItem({ item, current }: MobileSlotProps["MobileDockItem"]) {
   const url = icon ?? (picture.status === "url" ? picture.url : null);
   return <span data-scope="lens-mobile" data-part="dock-lens" data-current={current ? "" : undefined}
     className="mobile-lens-dock" aria-hidden="true"><span className="mobile-lens-dock-glass">
-      {url ? <img src={url} alt="" draggable={false} /> : <span>{item.code}</span>}
+      {url ? <img src={url} alt="" draggable={false} /> : <span data-user-text="">{item.code}</span>}
     </span><i className="mobile-lens-index" /></span>;
 }
 
