@@ -1026,7 +1026,8 @@ async fn a_stored_card_invalidates_its_member_s_row_alone() {
 }
 
 /// Owner 2026-10-24: which of the reader's Spaces list each account, read for a batch of
-/// accounts at once: every Space a member shares, none for a stranger, and never the reader.
+/// accounts at once: every Space a member shares, none for a stranger, never the reader, and no
+/// deleted Space; a Space whose governance no read has loaded is left out, never loaded here.
 #[tokio::test(start_paused = true)]
 async fn shared_spaces_names_each_account_s_spaces_of_the_reader() {
     let owner = TestAccount::create("shared-owner", "Owner").await;
@@ -1035,6 +1036,12 @@ async fn shared_spaces_names_each_account_s_spaces_of_the_reader() {
     let stranger = TestAccount::create("shared-stranger", "Stranger").await;
     let first = space_with_members(&owner, &[&member], 1_000);
     let second = space_with_members(&owner, &[&member, &other], 5_000);
+    let deleted = space_with_members(&owner, &[&member], 9_000);
+    owner
+        .app
+        .scoped_rooms()
+        .archive_space(&owner.device, deleted, 9_900)
+        .expect("the owner deletes a Space");
 
     let shared = owner
         .app
@@ -1063,6 +1070,28 @@ async fn shared_spaces_names_each_account_s_spaces_of_the_reader() {
     assert!(
         spaces(3).is_empty(),
         "the reader is never its own shared account"
+    );
+
+    // A cold room is skipped, not loaded; once any read loads it, it counts again.
+    super::governance::reload(&owner.app, first);
+    let rooms = owner.app.scoped_rooms();
+    let cold = rooms
+        .shared_spaces(&[member.account_id()])
+        .expect("the owner reads its shared Spaces");
+    assert_eq!(cold[0].1, vec![second], "the unloaded room was read");
+    let cold_again = rooms
+        .shared_spaces(&[member.account_id()])
+        .expect("the owner reads its shared Spaces");
+    assert_eq!(cold_again[0].1, vec![second], "the read loaded the room");
+    rooms
+        .space_members_by_id(first, &[member.account_id()])
+        .expect("a member read loads the room");
+    let warm = rooms
+        .shared_spaces(&[member.account_id()])
+        .expect("the owner reads its shared Spaces");
+    assert_eq!(
+        warm[0].1.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([first, second])
     );
 }
 

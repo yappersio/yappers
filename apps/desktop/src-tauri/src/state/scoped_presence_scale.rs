@@ -13,7 +13,8 @@
 //!   `spaceMemberProfiles` invalidation names the members whose card was
 //!   stored, and `scoped_space_members_by_id` reads those rows alone.
 //! - `scoped_shared_spaces` says which of the reader's Spaces list each of a
-//!   batch of accounts, without the operations lock.
+//!   batch of accounts from the governance already in memory, without the
+//!   operations lock.
 //! - `scoped_member_photo` reads the photo a member shows in a Space,
 //!   fetching it from the Space's sessions first when this device does not
 //!   hold it.
@@ -124,8 +125,9 @@ impl DesktopState {
 
     /// Which of the reader's Spaces list each of `account_ids`, at most [`MAX_MEMBER_PAGE`] of
     /// them, for what the window shows of an account the reader decides about (owner,
-    /// 2026-10-24). A read of governance every read already shares, so it never waits for the
-    /// operations lock: a send is never held up by it, and it by no send.
+    /// 2026-10-24). It reads only governance already in memory (`shared_spaces` loads no room
+    /// and waits on no writer), never takes the operations lock, and runs off the async workers
+    /// (`run_store_work`): a send is never held up by it, and it by no send.
     pub fn scoped_shared_spaces(
         &self,
         account_ids: Vec<String>,
@@ -138,10 +140,7 @@ impl DesktopState {
             .map(|account_id| parse_scoped_account_id(account_id))
             .collect::<Result<Vec<AccountId>, _>>()?;
         self.ready_account()?;
-        let shared = self
-            .app
-            .scoped_rooms()
-            .shared_spaces(&accounts)
+        let shared = hub_app::run_store_work(|| self.app.scoped_rooms().shared_spaces(&accounts))
             .map_err(map_scoped_projection_error)?;
         Ok(ScopedSharedSpacesResponse {
             accounts: shared

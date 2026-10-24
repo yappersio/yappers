@@ -1540,10 +1540,11 @@ impl ScopedRoomUseCases {
 
     /// Which of the local account's Spaces list each of `accounts` as a current member, in
     /// `accounts`' order: what the desktop shows of an account it decides about (owner,
-    /// 2026-10-24). One read of the known rooms, then each room's governance as every read
-    /// shares it (in memory once loaded) and a point lookup per account; no member list is read.
-    /// Groups, unnamed rooms and rooms the local account is no member of are left out, and a
-    /// room whose governance cannot be read says nothing about anyone.
+    /// 2026-10-24). One read of the known rooms, then each room's governance only where it is
+    /// already in memory ([`governance::loaded_state`]) and a point lookup per account: a room no
+    /// read has loaded yet is left out rather than folded here, so the answer may be partial and
+    /// never costs a load or a wait on a writer. Groups, unnamed and deleted Spaces and rooms the
+    /// local account is no member of are left out, as the Space list leaves them out.
     pub fn shared_spaces(
         &self,
         accounts: &[AccountId],
@@ -1559,10 +1560,11 @@ impl ScopedRoomUseCases {
             .map(|account_id| (*account_id, Vec::new()))
             .collect();
         for room_id in room_ids {
-            let Ok(state) = governance::state(&self.app, room_id) else {
+            let Some(state) = governance::loaded_state(&self.app, room_id) else {
                 continue;
             };
             if state.name().is_none()
+                || state.is_archived()
                 || !state.is_member(local_account_id)
                 || state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::SPACE)
             {
