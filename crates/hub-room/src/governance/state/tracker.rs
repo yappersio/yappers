@@ -377,6 +377,14 @@ impl Book {
             deps.dedup();
             self.replace_reads(part, deps);
         }
+        // A record's place among its part's moves with its successors and
+        // with the authority it names, so it is judged again each time, as
+        // the current one is.
+        if !self.word_filter.is_empty()
+            && resolve_word_filter(&Ctx::new(graph, cuts, now_ms), &mut self.word_filter)
+        {
+            self.word_filter_changed = true;
+        }
         if self.word_filter_changed {
             self.word_filter_changed = false;
             state.word_filter_versions = Arc::new(self.word_filter.values().cloned().collect());
@@ -1898,7 +1906,55 @@ fn word_filter_version(ctx: &Ctx<'_>, node: NodeId) -> Option<GovernanceWordFilt
         operation_id: record.id(),
         created_at_ms: record.body().created_at_ms,
         part,
+        seen_at_ms: None,
+        rank: 0,
     })
+}
+
+/// Sets each word-filter record's [`GovernanceWordFilterVersion::seen_at_ms`]
+/// and [`GovernanceWordFilterVersion::rank`] among the effective records of
+/// its part, as `current` judges them (R5-D-02). Returns whether any moved.
+fn resolve_word_filter(
+    ctx: &Ctx<'_>,
+    versions: &mut BTreeMap<(u64, RoomOperationId), GovernanceWordFilterVersion>,
+) -> bool {
+    let graph = ctx.graph();
+    let mut parts: BTreeMap<SubjectId, Vec<((u64, RoomOperationId), NodeId)>> = BTreeMap::new();
+    for (key, version) in versions.iter() {
+        let subject = match &version.part {
+            GovernanceWordFilterPart::Settings(_) => {
+                SubjectId::of(&SubjectKey::SpaceField(SpaceField::WordFilter))
+            }
+            GovernanceWordFilterPart::Page { page, .. } => SubjectId::WordFilterPage(*page),
+        };
+        if let Some(node) = graph.get(version.operation_id) {
+            parts.entry(subject).or_default().push((*key, node));
+        }
+    }
+    let mut moved = false;
+    for (subject, records) in parts {
+        let mut ranked: Vec<_> = records
+            .iter()
+            .map(|(key, node)| (conflict_key(ctx, *node), *key, *node))
+            .collect();
+        ranked.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (rank, (_, key, node)) in ranked.iter().enumerate() {
+            let seen_at_ms = records
+                .iter()
+                .filter(|(_, other)| ctx.dominates(*other, subject, *node))
+                .map(|((created_at_ms, _), _)| *created_at_ms)
+                .min();
+            let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+            if let Some(version) = versions.get_mut(key)
+                && (version.seen_at_ms, version.rank) != (seen_at_ms, rank)
+            {
+                version.seen_at_ms = seen_at_ms;
+                version.rank = rank;
+                moved = true;
+            }
+        }
+    }
+    moved
 }
 
 /// The moderation record `node` as the state keeps it (P-MODERATION-SCALE):

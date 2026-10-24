@@ -23,11 +23,14 @@
 //! - **hold**: a message revision the rule in force when it was written
 //!   matches waits for review, hidden from everyone but its author and the
 //!   members who hold `moderate_messages`. The rule in force for a revision
-//!   signed at `t` is, of each part, the latest effective record signed no
-//!   later than `t` plus `ALLOWED_CLOCK_SKEW_MS`: a revision's content
-//!   names no governance head, so its time stands in for its causal past,
-//!   and the skew favours holding. A later change of the rule never releases
-//!   what it held; an approval does;
+//!   signed at `t` is, of each part, the current record as of the effective
+//!   records signed no later than `t` plus `ALLOWED_CLOCK_SKEW_MS`
+//!   ([`GovernanceState::word_filter_at`]): a revision's content names no
+//!   governance head, so its time stands in for its causal past, and the
+//!   skew favours holding. Among those records the causal order and then
+//!   the conflict order decide, as for the current rule, so a change signed
+//!   after a clock went back still replaces the record it saw. A later
+//!   change of the rule never releases what it held; an approval does;
 //! - **block**: as hold, and an honest sender's client refuses to send the
 //!   text, naming the entries ([`ScopedRoomError::WordFilterBlocked`]).
 //!
@@ -70,7 +73,7 @@ mod tests;
 
 use std::{
     cmp::Reverse,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -301,24 +304,9 @@ impl<'a> FilterRule<'a> {
     /// The filter in force for a revision signed at `created_at_ms` (see the
     /// module doc).
     fn at(state: &'a GovernanceState, created_at_ms: u64) -> Self {
-        let bound = created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
-        let mut settings = None;
-        let mut pages: BTreeMap<u8, &'a GovernanceWordFilterVersion> = BTreeMap::new();
-        for version in state.word_filter_versions() {
-            if version.created_at_ms > bound {
-                break;
-            }
-            match &version.part {
-                GovernanceWordFilterPart::Settings(_) => settings = Some(version),
-                GovernanceWordFilterPart::Page { page, .. } => {
-                    pages.insert(*page, version);
-                }
-            }
-        }
-        Self {
-            settings,
-            pages: pages.into_values().collect(),
-        }
+        let (settings, pages) =
+            state.word_filter_at(created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
+        Self { settings, pages }
     }
 
     fn settings(&self) -> Option<&'a RoomWordFilterSetAction> {
@@ -769,8 +757,16 @@ impl ScopedRoomUseCases {
                 message,
             }));
         }
+        // Newest held revision first: its review ends last.
         held.sort_by_key(|item| {
-            Reverse((item.message.created_at_ms, item.message.create_operation_id))
+            Reverse((
+                item.message
+                    .review
+                    .as_ref()
+                    .map(|review| review.expires_at_ms),
+                item.message.created_at_ms,
+                item.message.create_operation_id,
+            ))
         });
         held.truncate(MAX_SCOPED_HELD_MESSAGES);
         Ok(held)
@@ -986,9 +982,12 @@ impl ScopedRoomUseCases {
             .is_some_and(|outcome| outcome.holds.is_empty())
     }
 
-    /// The messages of `channel_id` created at or after `oldest_ms` that
+    /// The messages of `channel_id` whose current revision may wait for
+    /// review -- created, or edited (R5-D-01), at or after `oldest_ms` -- that
     /// wait for review and `reader` is shown, newest first (see
-    /// [`Self::held_messages`]).
+    /// [`Self::held_messages`]). A held edit waits from its own signed time,
+    /// so an edit inside the window of a create older than it is found by the
+    /// channel's edit times, never by scanning older creates.
     #[allow(clippy::too_many_arguments)]
     fn held_in_channel(
         &self,
@@ -1001,37 +1000,84 @@ impl ScopedRoomUseCases {
         reader: &HeldReader,
     ) -> Result<Vec<ScopedMessageView>, ScopedProjectionError> {
         let mut held = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut before = None;
         let mut inspected = 0_usize;
-        loop {
+        'creates: loop {
             let (window, next) =
                 self.timeline_scan(room_id, channel_id, history, before, HELD_SCAN_PAGE)?;
             for (created_at_ms, create_operation_id) in window.iter().rev() {
                 if *created_at_ms < oldest_ms || inspected >= MAX_HELD_SCAN_PER_CHANNEL {
-                    return Ok(held);
+                    break 'creates;
                 }
                 inspected += 1;
-                let Some(message) =
-                    self.resolve_message(room_id, channel_id, *create_operation_id)?
-                else {
-                    continue;
-                };
-                let Some(current) = &message.current else {
-                    continue;
-                };
-                if message.deleted || self.cleared_revision(state, channel_id, current) {
-                    continue;
-                }
-                let view =
-                    self.open_scoped_message_view(device, room_id, channel_id, &message, None)?;
-                if view.review.is_some() && reader.shows(&view) {
-                    held.push(view);
-                }
+                seen.insert(*create_operation_id);
+                held.extend(self.held_view(
+                    device,
+                    room_id,
+                    channel_id,
+                    state,
+                    None,
+                    *create_operation_id,
+                    reader,
+                )?);
             }
             match next {
                 Some(position) => before = Some(position),
-                None => return Ok(held),
+                None => break,
             }
         }
+        for create_operation_id in index::edited_since(
+            self.app.store(),
+            room_id,
+            channel_id,
+            oldest_ms,
+            MAX_HELD_SCAN_PER_CHANNEL,
+        )? {
+            if seen.insert(create_operation_id) {
+                held.extend(self.held_view(
+                    device,
+                    room_id,
+                    channel_id,
+                    state,
+                    Some(history),
+                    create_operation_id,
+                    reader,
+                )?);
+            }
+        }
+        Ok(held)
+    }
+
+    /// The view of the create `create_operation_id` when its current
+    /// revision waits for review and `reader` is shown it; `history`, when
+    /// given, must show the create too.
+    #[allow(clippy::too_many_arguments)]
+    fn held_view(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &GovernanceState,
+        history: Option<ScopedChannelHistory>,
+        create_operation_id: RoomOperationId,
+        reader: &HeldReader,
+    ) -> Result<Option<ScopedMessageView>, ScopedProjectionError> {
+        let Some(message) = self.resolve_message(room_id, channel_id, create_operation_id)? else {
+            return Ok(None);
+        };
+        if history
+            .is_some_and(|history| !history.shows(message.create.unsigned.id_body.created_at_ms))
+        {
+            return Ok(None);
+        }
+        let Some(current) = &message.current else {
+            return Ok(None);
+        };
+        if message.deleted || self.cleared_revision(state, channel_id, current) {
+            return Ok(None);
+        }
+        let view = self.open_scoped_message_view(device, room_id, channel_id, &message, None)?;
+        Ok((view.review.is_some() && reader.shows(&view)).then_some(view))
     }
 }

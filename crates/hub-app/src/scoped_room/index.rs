@@ -3564,6 +3564,18 @@ impl<'a> IndexBatch<'a> {
             &key,
             TouchRow { joined, effect }.encode(row),
         );
+        if row.kind == ContentKind::Edit {
+            self.rows.put(
+                Table::IndexMeta,
+                &edit_time_key(
+                    self.room_id,
+                    row.chain.lane.channel_id,
+                    row.created_at_ms,
+                    operation_id,
+                ),
+                target.as_bytes().to_vec(),
+            );
+        }
         let mut value = target.as_bytes().to_vec();
         value.push(row.kind.code());
         self.rows.put(
@@ -6741,6 +6753,63 @@ fn not_due_of(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomError> {
         .map(RoomOperationId::from_bytes)
         .ok_or_else(corrupt)?;
     Ok((created_at_ms, operation_id))
+}
+
+/// R5-D-01: the IndexMeta key family of a channel's edits by their own
+/// signed time: room ++ tag ++ channel ++ time ++ edit, valued with the
+/// create it edits, so the review queue finds a recent edit of an old
+/// message with one range read from its window's start.
+const EDIT_TIME_TAG: u8 = 0x76;
+const EDIT_TIME_KEY_BYTES: usize = 32 + 1 + 32 + 8 + 32;
+
+fn edit_time_key(
+    room: RoomId,
+    channel: RoomChannelId,
+    created_at_ms: u64,
+    operation_id: RoomOperationId,
+) -> Vec<u8> {
+    let mut key = Vec::with_capacity(EDIT_TIME_KEY_BYTES);
+    key.extend(room.as_bytes());
+    key.push(EDIT_TIME_TAG);
+    key.extend(channel.as_bytes());
+    key.extend(created_at_ms.to_be_bytes());
+    key.extend(operation_id.as_bytes());
+    key
+}
+
+/// R5-D-01: the creates whose edits in `channel_id` this device stores signed
+/// at or after `oldest_ms`, newest edit first, at most `limit` edits read: a
+/// create once per edit.
+pub(super) fn edited_since(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    oldest_ms: u64,
+    limit: usize,
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    let (start, end) = (
+        edit_time_key(
+            room_id,
+            channel_id,
+            oldest_ms,
+            RoomOperationId::from_bytes(ZERO_ID),
+        ),
+        edit_time_key(
+            room_id,
+            channel_id,
+            u64::MAX,
+            RoomOperationId::from_bytes(MAX_ID),
+        ),
+    );
+    store
+        .room_scoped_index_range_reverse(Table::IndexMeta, &start, &end, limit)?
+        .into_iter()
+        .map(|(_, value)| {
+            <[u8; 32]>::try_from(value.as_slice())
+                .map(RoomOperationId::from_bytes)
+                .map_err(|_| corrupt())
+        })
+        .collect()
 }
 
 /// OR-3: the earliest signed time of the content `room_id` holds back as not

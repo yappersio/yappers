@@ -140,6 +140,14 @@ pub struct GovernanceWordFilterVersion {
     pub operation_id: RoomOperationId,
     pub created_at_ms: u64,
     pub part: GovernanceWordFilterPart,
+    /// The earliest signing time of another record of the same part that had
+    /// seen this one, `None` while none has: from then on it gives way to its
+    /// successor whatever their clocks said (R5-D-02).
+    pub seen_at_ms: Option<u64>,
+    /// Its place among the records of its part in the conflict order, the
+    /// greater winning, as [`GovernanceState::word_filter_settings`] and
+    /// [`GovernanceState::word_filter_pages`] choose.
+    pub rank: u32,
 }
 
 /// What one word-filter record sets: the settings, or one page's entries.
@@ -2178,6 +2186,47 @@ impl GovernanceState {
     #[must_use]
     pub fn word_filter_versions(&self) -> &[GovernanceWordFilterVersion] {
         &self.word_filter_versions
+    }
+
+    /// The word filter in force for what was signed no later than
+    /// `bound_ms` (R5-D-02): of each part, among its records signed by then,
+    /// the current one as of those alone -- of those no other one had seen,
+    /// the greatest in the conflict order. Once `bound_ms` passes every
+    /// record, it is [`Self::word_filter_settings`] and
+    /// [`Self::word_filter_pages`]. Returns the settings, then the pages
+    /// ascending.
+    #[must_use]
+    pub fn word_filter_at(
+        &self,
+        bound_ms: u64,
+    ) -> (
+        Option<&GovernanceWordFilterVersion>,
+        Vec<&GovernanceWordFilterVersion>,
+    ) {
+        let mut settings: Option<&GovernanceWordFilterVersion> = None;
+        let mut pages: BTreeMap<u8, &GovernanceWordFilterVersion> = BTreeMap::new();
+        for version in self.word_filter_versions.iter() {
+            if version.created_at_ms > bound_ms {
+                break;
+            }
+            if version.seen_at_ms.is_some_and(|seen| seen <= bound_ms) {
+                continue;
+            }
+            let slot = match &version.part {
+                GovernanceWordFilterPart::Settings(_) => &mut settings,
+                GovernanceWordFilterPart::Page { page, .. } => {
+                    let held = pages.get(page).copied();
+                    if held.is_none_or(|held| held.rank < version.rank) {
+                        pages.insert(*page, version);
+                    }
+                    continue;
+                }
+            };
+            if slot.is_none_or(|held| held.rank < version.rank) {
+                *slot = Some(version);
+            }
+        }
+        (settings, pages.into_values().collect())
     }
 
     /// Every effective moderation record (P-MODERATION-SCALE).
