@@ -3450,6 +3450,7 @@ fn is_verdict(reason: &ScopedAdmissionRejectReason) -> bool {
     !matches!(
         reason,
         ScopedAdmissionRejectReason::PendingBufferFull
+            | ScopedAdmissionRejectReason::CatchUpUnsettled
             | ScopedAdmissionRejectReason::DependencyDropped { .. }
             | ScopedAdmissionRejectReason::GovernanceThrottled
     )
@@ -3579,6 +3580,7 @@ fn lab_rejection_reason(reason: &ScopedAdmissionRejectReason) -> &'static str {
         ScopedAdmissionRejectReason::StaleAuthorityExpired { .. } => "stale-authority-expired",
         ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. } => "revoked-device-uncut",
         ScopedAdmissionRejectReason::PendingBufferFull => "pending-buffer-full",
+        ScopedAdmissionRejectReason::CatchUpUnsettled => "catch-up-unsettled",
         ScopedAdmissionRejectReason::HostileChainCapacity => "hostile-chain-capacity",
         ScopedAdmissionRejectReason::DependencyDropped { .. } => "dependency-dropped",
         ScopedAdmissionRejectReason::RefusedAboveCut => "above-cut",

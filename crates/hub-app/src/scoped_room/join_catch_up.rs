@@ -8,12 +8,13 @@ use hub_core::{
     message::MessageType,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedWantOpsList},
+    room_scoped_support::RoomScopedSupportOperation,
     wire::WireVersion,
 };
 use hub_net::{GenericFrameIoError, ScopedRecvStream, ScopedSendStream};
 use hub_room::GovernanceInput;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -26,6 +27,10 @@ const MAX_READ_BYTES: usize = 4 * MAX_BYTES;
 const DEADLINE: Duration = Duration::from_secs(10);
 /// How long a peer has to show Space heads this device lacks before it takes a catch-up slot.
 const FIRST_HEADS_DEADLINE: Duration = Duration::from_secs(2);
+/// How long a slot is kept, after the first WantOps, for a first verified new operation.
+const FIRST_OPS_DEADLINE: Duration = Duration::from_secs(2);
+/// How many ancestors of its Space heads this device names with them.
+const FRONTIER_ANCESTORS: usize = 64;
 const COOLDOWN: Duration = Duration::from_secs(30);
 const MAX_PAIRS_PER_ROOM: usize = 1024;
 const MAX_PER_ROOM: usize = 4;
@@ -140,15 +145,7 @@ pub(super) async fn recover(
     recv: &mut ScopedRecvStream,
     opening: RoomScopedFrame,
 ) -> Recovered {
-    #[cfg(test)]
-    {
-        // The first catch-up's opening: a redial after BUSY opens with another frame.
-        app.scoped_room_runtime
-            .catch_up_first
-            .lock()
-            .unwrap()
-            .get_or_insert_with(|| opening.kind.clone());
-    }
+    hooks::opening(app, &opening.kind);
     let mut permit = None;
     let deadline = tokio::time::Instant::now() + DEADLINE;
     let outcome = tokio::time::timeout_at(
@@ -193,15 +190,46 @@ async fn write(
 ) -> Result<(), ScopedJoinError> {
     let body = encode_canonical_body(&frame)?;
     hub_net::write_frame_generic(send, MessageType::RoomScoped, &body, DEADLINE).await?;
-    #[cfg(test)]
-    app.scoped_room_runtime
-        .catch_up_sent
-        .lock()
-        .unwrap()
-        .push(frame.kind);
-    #[cfg(not(test))]
-    let _ = app;
+    hooks::sent(app, frame.kind);
     Ok(())
+}
+
+/// Test-only observation and fault injection; empty in every other build.
+#[cfg(test)]
+mod hooks {
+    use crate::HubApp;
+    use hub_core::room_scoped_session::RoomScopedFrameKind;
+
+    /// The first catch-up's opening: a redial after BUSY opens with another frame.
+    pub(super) fn opening(app: &HubApp, kind: &RoomScopedFrameKind) {
+        let mut first = app.scoped_room_runtime.catch_up_first.lock().unwrap();
+        first.get_or_insert_with(|| kind.clone());
+    }
+    pub(super) fn sent(app: &HubApp, kind: RoomScopedFrameKind) {
+        app.scoped_room_runtime
+            .catch_up_sent
+            .lock()
+            .unwrap()
+            .push(kind);
+    }
+    pub(super) fn fault(app: &HubApp) -> Result<(), super::super::ScopedRoomError> {
+        let fault = &app.scoped_room_runtime.catch_up_transient;
+        if fault.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(super::super::ScopedRoomError::StoreReopened);
+        }
+        Ok(())
+    }
+}
+#[cfg(not(test))]
+mod hooks {
+    use crate::HubApp;
+    use hub_core::room_scoped_session::RoomScopedFrameKind;
+
+    pub(super) fn opening(_: &HubApp, _: &RoomScopedFrameKind) {}
+    pub(super) fn sent(_: &HubApp, _: RoomScopedFrameKind) {}
+    pub(super) fn fault(_: &HubApp) -> Result<(), super::super::ScopedRoomError> {
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -218,6 +246,11 @@ async fn pull<'a>(
     let space = authoring::space_scope(room);
     let space_id = hub_core::room_scope::derive_room_scope_id(&space)?;
     let store = app.store();
+    // The one resolver of this catch-up, the handshake's held authority included; it never
+    // reads the pending buffer.
+    let scoped = app
+        .scoped_rooms()
+        .for_catch_up(app.scoped_room_runtime.held_unadmitted(room, peer));
     let held = |id| -> Result<bool, ScopedJoinError> {
         Ok(store
             .room_scoped_durable_operation(space_id, id)
@@ -225,6 +258,8 @@ async fn pull<'a>(
             .is_some())
     };
     let first_heads_deadline = tokio::time::Instant::now() + FIRST_HEADS_DEADLINE;
+    // Set by the first WantOps: a slot is kept only once a verified new operation follows.
+    let mut first_ops_deadline = None;
     let mut staged = BTreeMap::<RoomOperationId, SignedRoomScopedOperation>::new();
     let mut missing = BTreeSet::new();
     let mut asked = BTreeSet::new();
@@ -246,13 +281,19 @@ async fn pull<'a>(
                 let mut limited = (&mut *recv).take(remaining as u64);
                 let reading =
                     hub_net::read_frame_generic(&mut limited, &[MessageType::RoomScoped], DEADLINE);
-                let result = if permit.is_some() {
-                    reading.await
+                let gate = if permit.is_none() {
+                    Some((first_heads_deadline, "no_first_heads"))
+                } else if staged.is_empty() {
+                    first_ops_deadline.map(|at| (at, "no_verified_operation"))
                 } else {
-                    match tokio::time::timeout_at(first_heads_deadline, reading).await {
+                    None
+                };
+                let result = match gate {
+                    None => reading.await,
+                    Some((at, reason)) => match tokio::time::timeout_at(at, reading).await {
                         Ok(result) => result,
-                        Err(_) => return Ok(refused(room, peer, "no_first_heads")),
-                    }
+                        Err(_) => return Ok(refused(room, peer, reason)),
+                    },
                 };
                 let raw = match result {
                     Ok(raw) => raw,
@@ -270,9 +311,6 @@ async fn pull<'a>(
                 decode_canonical_body::<RoomScopedFrame>(raw.body())?
             }
         };
-        if bytes > MAX_BYTES {
-            return Ok(refused(room, peer, "byte_limit"));
-        }
         match frame.kind {
             RoomScopedFrameKind::Heads { scope, heads, .. } if scope == space => {
                 let lacking = crate::run_store_work(|| -> Result<_, ScopedJoinError> {
@@ -288,10 +326,7 @@ async fn pull<'a>(
                     }
                     Ok(lacking)
                 })?;
-                if permit.is_none() {
-                    if lacking.is_empty() {
-                        return Ok(refused(room, peer, "no_new_operations"));
-                    }
+                if permit.is_none() && !lacking.is_empty() {
                     match app.scoped_room_runtime.join_catch_ups.begin(room, peer) {
                         Ok(begun) => *permit = Some(begun),
                         Err(reason) => return Ok(refused(room, peer, reason)),
@@ -304,12 +339,16 @@ async fn pull<'a>(
             }
             // Pushes count only once a slot is taken: before, they are read past unjudged.
             RoomScopedFrameKind::OpsPush { ops, .. } if permit.is_some() => {
-                let limit = crate::run_store_work(|| -> Result<_, ScopedJoinError> {
+                let refusal = crate::run_store_work(|| -> Result<_, ScopedJoinError> {
+                    let mut authorities = BTreeMap::new();
                     for op in ops.into_inner() {
+                        let id = op.unsigned.operation_id;
                         if op.unsigned.id_body.scope != space {
+                            if missing.contains(&id) {
+                                return Ok(Some("foreign_dependency_scope"));
+                            }
                             continue;
                         }
-                        let id = op.unsigned.operation_id;
                         if staged.contains_key(&id) || held(id)? {
                             // Only operations this device lacks count toward the bounds.
                             bytes = bytes.saturating_sub(encode_canonical_body(&op)?.len());
@@ -323,6 +362,34 @@ async fn pull<'a>(
                         let input = GovernanceInput::from_operation(Arc::new(op.clone())).map_err(
                             |_| ScopedJoinError::Protocol("invalid recovery governance header"),
                         )?;
+                        // Nothing counts as new until its author resolves and its signature
+                        // verifies: a catch-up never leaves a forgery waiting on an author.
+                        let author = op.unsigned.id_body.author_account_id;
+                        let authority = match authorities.entry(author) {
+                            btree_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
+                            btree_map::Entry::Vacant(entry) => {
+                                match scoped.resolve_authority(room, author) {
+                                    Ok(authority) => Arc::clone(entry.insert(authority)),
+                                    Err(super::ScopedRoomError::AuthorityUnavailable {
+                                        ..
+                                    }) => {
+                                        return Ok(Some("unknown_author"));
+                                    }
+                                    Err(error) => return Err(error.into()),
+                                }
+                            }
+                        };
+                        let record = RoomScopedSupportOperation {
+                            version: WireVersion::new(),
+                            scope: space,
+                            operation_id: id,
+                        };
+                        if hub_room::verify_scoped_support_signature(&record, &op, &authority)
+                            .is_err()
+                            || hub_room::verify_device_loss_provenance(&op, &authority).is_err()
+                        {
+                            return Ok(Some("unverified_operation"));
+                        }
                         for (parent, _) in input.references() {
                             if !staged.contains_key(&parent) && !held(parent)? {
                                 missing.insert(parent);
@@ -336,13 +403,16 @@ async fn pull<'a>(
                     }
                     Ok(None)
                 })?;
-                if let Some(reason) = limit {
+                if let Some(reason) = refusal {
                     return Ok(refused(room, peer, reason));
                 }
                 missing.retain(|id| !staged.contains_key(id));
             }
             RoomScopedFrameKind::Close { .. } => return Ok(refused(room, peer, "peer_closed")),
             _ => {} // Catalogs, objects, keys and every other scope are ignored.
+        }
+        if bytes > MAX_BYTES {
+            return Ok(refused(room, peer, "byte_limit"));
         }
         if missing.len() > MAX_OPS {
             return Ok(refused(room, peer, "missing_reference_limit"));
@@ -357,24 +427,11 @@ async fn pull<'a>(
             if tokio::time::Instant::now() >= deadline {
                 return Ok(refused(room, peer, "deadline"));
             }
-            // All network input is staged first. Admission then verifies every operation as one
-            // any member sent, so only genuine Space governance lands, whoever the peer is.
-            let authority = app.scoped_room_runtime.held_unadmitted(room, peer);
+            // All network input is staged and verified first. Admission then judges every
+            // operation as one any member sent, and keeps none of them pending.
             let report = crate::run_store_work(|| {
-                #[cfg(test)]
-                if app
-                    .scoped_room_runtime
-                    .catch_up_transient
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-                {
-                    return Err(super::ScopedRoomError::StoreReopened);
-                }
-                app.scoped_rooms().admit_catch_up_with_authority(
-                    room,
-                    peer,
-                    staged.into_values().collect(),
-                    authority,
-                )
+                hooks::fault(app)?;
+                scoped.admit_catch_up(room, peer, staged.into_values().collect())
             })?;
             let member = crate::run_store_work(|| -> Result<bool, super::ScopedRoomError> {
                 let member = governance::state(app, room)?.is_member(peer);
@@ -391,7 +448,6 @@ async fn pull<'a>(
                 ?room,
                 ?peer,
                 admitted = report.admitted.len(),
-                pending = report.pending.len(),
                 rejected = report.rejected.len(),
                 reason = "admission_not_member",
                 "scoped governance catch-up failed"
@@ -400,9 +456,12 @@ async fn pull<'a>(
         }
         let want: Vec<_> = missing.difference(&asked).copied().collect();
         if !want.is_empty() && !heads_sent {
-            // Op ids of this device's Space-governance frontier, nothing else: the peer's
-            // answer stops there instead of walking the history back to genesis.
-            for frame in crate::run_store_work(|| super::sync::heads_frames(store, space))? {
+            // Op ids of this device's Space-governance frontier and a few of their ancestors,
+            // nothing else: the peer's answer stops there instead of walking back to genesis.
+            let frames = crate::run_store_work(|| {
+                super::sync::frontier_frames(store, space, FRONTIER_ANCESTORS)
+            })?;
+            for frame in frames {
                 write(app, send, frame).await?;
             }
             heads_sent = true;
@@ -417,6 +476,8 @@ async fn pull<'a>(
             };
             write(app, send, frame).await?;
             asked.extend(ids);
+            first_ops_deadline
+                .get_or_insert_with(|| tokio::time::Instant::now() + FIRST_OPS_DEADLINE);
         }
     }
 }

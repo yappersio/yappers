@@ -446,6 +446,9 @@ pub(super) const MAX_UNKNOWN_INBOUND_ACCEPTS_PER_SOURCE: usize = 2;
 /// otherwise fill the pool; half of it stays for direct newcomers.
 pub(super) const MAX_UNKNOWN_RELAYED_INBOUND_ACCEPTS: usize = MAX_UNKNOWN_INBOUND_ACCEPTS / 2;
 pub(super) const UNKNOWN_INBOUND_FIRST_STREAM_DEADLINE: Duration = Duration::from_secs(5);
+/// A BUSY this short is a ready-soon answer: no redial yield applies to it.
+const SHORT_BUSY: Duration =
+    Duration::from_millis(super::join::JOIN_NOT_READY_RETRY_AFTER_MS as u64);
 /// Bound on the [`RuntimeCommand`] channel [`ScopedRoomSessionRuntime::redeem_invite`]
 /// sends into. Generous relative to `INBOUND_LINK_CHANNEL_CAPACITY`'s own
 /// single slot: unlike an inbound link (a continuous stream this process
@@ -5200,10 +5203,8 @@ async fn reap_finished_sessions(
                 continue;
             }
             let mut floor = end.floor(key.1.is_sibling());
-            let short_busy =
-                Duration::from_millis(u64::from(super::join::JOIN_NOT_READY_RETRY_AFTER_MS));
             if !dials_first(local_account_id, local_device_id, key.1)
-                && !matches!(end, SessionEnd::Busy(delay) if delay <= short_busy)
+                && !matches!(end, SessionEnd::Busy(delay) if delay <= SHORT_BUSY)
             {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
             }
