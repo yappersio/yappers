@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedChats, badgeLabel, freshChatPreferences, orderedChats, parseChatPreferences, spaceNotificationCount, type ChatRow } from "./chatModel";
+import { archivedChats, badgeLabel, reusableGroupPreview, freshChatPreferences, orderedChats, parseChatPreferences, spaceNotificationCount, type ChatRow } from "./chatModel";
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "../../app/notifications/notificationPreferences";
 const id = (n: number) => n.toString(16).padStart(64,"0");
 const row = (n: number, time: number, group = false): ChatRow => ({ key: `${group ? "group" : "dm"}:${id(n)}`, name: `Chat ${n}`, preview: null, updatedAt: time, unread: n, partial: false });
@@ -39,5 +39,17 @@ describe("chat current schema and mixed list", () => {
     expect(spaceNotificationCount(spaces,DEFAULT_NOTIFICATION_PREFERENCES,{[id(1)]:"all"},true).count).toBe(9);
     expect(spaceNotificationCount(spaces,{...DEFAULT_NOTIFICATION_PREFERENCES,mutedChannels:[`${id(1)}/${id(2)}`]},{},true).count).toBe(0);
     expect(spaceNotificationCount(spaces,{...DEFAULT_NOTIFICATION_PREFERENCES,mutedSpaces:[id(1)]},{},true).count).toBe(0);
+  });
+});
+describe("group preview reuse", () => {
+  const held = { createOperationId: id(7), content: { kind: "available" } };
+  it("reuses a held preview only at the same create and group revision", () => {
+    expect(reusableGroupPreview(held, 4, { previewOperationId: id(7), revision: 4 })).toBe(held);
+    // An edit of the newest message keeps the create id but moves the revision.
+    expect(reusableGroupPreview(held, 4, { previewOperationId: id(7), revision: 5 })).toBeNull();
+    expect(reusableGroupPreview(held, 4, { previewOperationId: id(8), revision: 4 })).toBeNull();
+    expect(reusableGroupPreview(held, undefined, { previewOperationId: id(7), revision: 4 })).toBeNull();
+    expect(reusableGroupPreview(undefined, 4, { previewOperationId: id(7), revision: 4 })).toBeNull();
+    expect(reusableGroupPreview({ ...held, content: { kind: "unavailable" } }, 4, { previewOperationId: id(7), revision: 4 })).toBeNull();
   });
 });

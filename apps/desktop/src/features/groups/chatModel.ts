@@ -55,3 +55,15 @@ export function badgeLabel(value: ModeCount, locale: string): string | null {
   return value.count > 99 ? "99+" : `${new Intl.NumberFormat(locale).format(value.count)}${value.partial ? "+" : ""}`;
 }
 export function chatRoute(key: ChatKey): string { return key.startsWith("group:") ? `/messages/groups/${key.slice(6)}` : `/messages/classic/${key.slice(3)}`; }
+
+/**
+ * A held group preview is reused only while both its create and the group's
+ * store revision are unchanged: an edit keeps the create id but moves the
+ * revision, so the preview is read again instead of showing the old text.
+ */
+export function reusableGroupPreview<T extends { createOperationId: string; content: { kind: string } }>(
+  held: T | undefined, heldRevision: number | undefined, group: { previewOperationId: string | null; revision: number },
+): T | null {
+  return held !== undefined && heldRevision === group.revision && held.createOperationId === group.previewOperationId
+    && held.content.kind === "available" ? held : null;
+}

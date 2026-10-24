@@ -10,8 +10,11 @@ import {
   marksOfMembers,
   marksOfSnapshot,
   personPhotoLoader,
+  photoMarkVersion,
   photoMarks,
   publishPhotoMarks,
+  type PhotoMark,
+  replacesPhotoMark,
   resetPersonPhotos,
   usePersonPhoto,
 } from "./personPhotos";
@@ -27,16 +30,18 @@ const ME = "a".repeat(64);
 const ADA = "b".repeat(64);
 const BOB = "c".repeat(64);
 const CAL = "d".repeat(64);
+const HASH_A = "1".repeat(64);
+const HASH_B = "2".repeat(64);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function profile(revision: number, hasAvatar: boolean): ProfileSnapshot {
-  return { displayName: "Me", about: null, status: null, hasAvatar, banner: null, revision };
+  return { displayName: "Me", about: null, status: null, hasAvatar, photoHash: null, banner: null, revision };
 }
 
 function contact(
   accountId: string,
   state: ContactSnapshot["state"],
-  peer: { hasAvatar: boolean; revision: number | null } | null,
+  peer: { hasAvatar: boolean; revision: number | null, photoHash: null } | null,
 ): ContactSnapshot {
   return {
     accountId,
@@ -88,7 +93,7 @@ function member(accountId: string, hasAvatar: boolean, profileRevision: number |
     membershipOperationId: "e".repeat(64),
     isAdmin: false,
     roleIds: [],
-    hasAvatar,
+    hasAvatar, photoHash: null,
     profileRevision,
   };
 }
@@ -107,35 +112,35 @@ describe("the photo marks", () => {
   it("come from the local profile and every accepted contact that has a revision", () => {
     const marks = marksOfSnapshot(
       snapshot(profile(4, true), [
-        contact(ADA, "accepted", { hasAvatar: true, revision: 2 }),
-        contact(BOB, "accepted", { hasAvatar: false, revision: 5 }),
+        contact(ADA, "accepted", { hasAvatar: true, photoHash: null, revision: 2 }),
+        contact(BOB, "accepted", { hasAvatar: false, photoHash: null, revision: 5 }),
         // A pending request that carried no preview: no revision, no photo held.
-        contact(CAL, "pending", { hasAvatar: false, revision: null }),
+        contact(CAL, "pending", { hasAvatar: false, photoHash: null, revision: null }),
       ]),
     );
     expect(marks).toEqual([
-      [ME, { hasAvatar: true, revision: 4, spaceId: null }],
-      [ADA, { hasAvatar: true, revision: 2, spaceId: null }],
-      [BOB, { hasAvatar: false, revision: 5, spaceId: null }],
+      [ME, { hasAvatar: true, photoHash: null, revision: 4, spaceId: null }],
+      [ADA, { hasAvatar: true, photoHash: null, revision: 2, spaceId: null }],
+      [BOB, { hasAvatar: false, photoHash: null, revision: 5, spaceId: null }],
     ]);
   });
 
   it("mark a pending request's preview below every card, so the accepted friend's photo replaces it", () => {
     const pending = marksOfSnapshot(
       snapshot(profile(1, false), [
-        contact(ADA, "pending", { hasAvatar: true, revision: null }),
-        contact(BOB, "pending", { hasAvatar: false, revision: null }),
-        contact(CAL, "ignored", { hasAvatar: true, revision: null }),
+        contact(ADA, "pending", { hasAvatar: true, photoHash: null, revision: null }),
+        contact(BOB, "pending", { hasAvatar: false, photoHash: null, revision: null }),
+        contact(CAL, "ignored", { hasAvatar: true, photoHash: null, revision: null }),
       ]),
     );
     expect(pending).toEqual([
-      [ME, { hasAvatar: false, revision: 1, spaceId: null }],
-      [ADA, { hasAvatar: true, revision: 0, spaceId: null }],
+      [ME, { hasAvatar: false, photoHash: null, revision: 1, spaceId: null }],
+      [ADA, { hasAvatar: true, photoHash: null, revision: 0, spaceId: null }],
     ]);
     publishPhotoMarks(pending);
-    const accepted = snapshot(profile(1, false), [contact(ADA, "accepted", { hasAvatar: true, revision: 1 })]);
+    const accepted = snapshot(profile(1, false), [contact(ADA, "accepted", { hasAvatar: true, photoHash: null, revision: 1 })]);
     publishPhotoMarks(marksOfSnapshot(accepted));
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, revision: 1, spaceId: null });
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, photoHash: null, revision: 1, spaceId: null });
   });
 
   it("skip an account with no profile yet and a snapshot with no ready account", () => {
@@ -160,33 +165,67 @@ describe("the photo marks", () => {
     expect(
       marksOfMembers("space", [member(ADA, true, 3), member(BOB, false, 1), member(CAL, false, null)]),
     ).toEqual([
-      [ADA, { hasAvatar: true, revision: 3, spaceId: "space" }],
-      [BOB, { hasAvatar: false, revision: 1, spaceId: "space" }],
+      [ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: "space" }],
+      [BOB, { hasAvatar: false, photoHash: null, revision: 1, spaceId: "space" }],
     ]);
   });
 
   it("keep the newest revision of an account, whatever source says otherwise later", () => {
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 2, spaceId: null }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, revision: 3, spaceId: null });
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 2, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, photoHash: null, revision: 3, spaceId: null });
     // A removal is a newer revision.
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 4, spaceId: null }]]);
-    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, revision: 4, spaceId: null });
+    publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 4, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, photoHash: null, revision: 4, spaceId: null });
+  });
+
+  it("take an equal-revision winner from the same source or the account snapshot (R4-C-02)", () => {
+    // Two devices both authored revision 4; the operation-id winner set the photo.
+    publishPhotoMarks([[ME, { hasAvatar: false, photoHash: null, revision: 4, spaceId: null }]]);
+    publishPhotoMarks([[ME, { hasAvatar: true, photoHash: HASH_A, revision: 4, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ME]).toEqual({ hasAvatar: true, photoHash: HASH_A, revision: 4, spaceId: null });
+    // Both set a photo: the winner's is another image at the same revision.
+    publishPhotoMarks([[ME, { hasAvatar: true, photoHash: HASH_B, revision: 4, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ME]?.photoHash).toBe(HASH_B);
+    // A Space's own card settles the same way, and the snapshot outranks it.
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: HASH_A, revision: 2, spaceId: "space" }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: HASH_B, revision: 2, spaceId: "space" }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: true, photoHash: HASH_B, revision: 2, spaceId: "space" });
+    publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 2, spaceId: null }]]);
+    expect(photoMarks.getState().marks[ADA]).toEqual({ hasAvatar: false, photoHash: null, revision: 2, spaceId: null });
+  });
+
+  it("never let another Space's equal-revision card override, nor an older one", () => {
+    const known: PhotoMark = { hasAvatar: true, photoHash: HASH_A, revision: 2, spaceId: null };
+    const mark = (overrides: Partial<PhotoMark>): PhotoMark => ({ ...known, ...overrides });
+    expect(replacesPhotoMark(known, mark({ photoHash: HASH_B, spaceId: "space" }))).toBe(false);
+    expect(replacesPhotoMark(mark({ spaceId: "one" }), mark({ hasAvatar: false, photoHash: null, spaceId: "two" }))).toBe(false);
+    expect(replacesPhotoMark(known, mark({ photoHash: HASH_B, revision: 1 }))).toBe(false);
+    expect(replacesPhotoMark(known, mark({}))).toBe(false);
+    expect(replacesPhotoMark(known, mark({ revision: 3, spaceId: "space" }))).toBe(true);
+    expect(replacesPhotoMark(undefined, known)).toBe(true);
+  });
+
+  it("key a photo's read by its hash, a preview by its revision, and none without a photo", () => {
+    expect(photoMarkVersion({ hasAvatar: true, photoHash: HASH_A, revision: 4, spaceId: null })).toBe(HASH_A);
+    expect(photoMarkVersion({ hasAvatar: true, photoHash: null, revision: 0, spaceId: null })).toBe("revision:0");
+    expect(photoMarkVersion({ hasAvatar: false, photoHash: null, revision: 4, spaceId: null })).toBeNull();
+    expect(photoMarkVersion(undefined)).toBeNull();
   });
 
   it("replace the marks object only when a mark changed, so untouched avatars stay put", () => {
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
     const before = photoMarks.getState().marks;
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 1, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 1, spaceId: null }]]);
     expect(photoMarks.getState().marks).toBe(before);
-    publishPhotoMarks([[BOB, { hasAvatar: true, revision: 1, spaceId: null }]]);
+    publishPhotoMarks([[BOB, { hasAvatar: true, photoHash: null, revision: 1, spaceId: null }]]);
     expect(photoMarks.getState().marks).not.toBe(before);
     expect(photoMarks.getState().marks[ADA]).toBe(before[ADA]);
   });
 
   it("start over when the canonical snapshot is another account's", () => {
-    feedPhotoMarks({ kind: "ready", snapshot: snapshot(profile(1, true), [contact(ADA, "accepted", { hasAvatar: true, revision: 2 })]) });
+    feedPhotoMarks({ kind: "ready", snapshot: snapshot(profile(1, true), [contact(ADA, "accepted", { hasAvatar: true, photoHash: null, revision: 2 })]) });
     expect(Object.keys(photoMarks.getState().marks).sort()).toEqual([ME, ADA]);
 
     const other = "f".repeat(64);
@@ -206,8 +245,8 @@ const urlOf = (accountId: string) =>
   /data-url="([^"]*)"/u.exec(renderToStaticMarkup(<Probe accountId={accountId} />))?.[1];
 
 /** Retains `accountId` at `revision` as a view does and lets the read finish. */
-async function showPhoto(accountId: string, revision: number): Promise<() => void> {
-  const release = personPhotoLoader.retain(accountId, String(revision), accountId);
+async function showPhoto(accountId: string): Promise<() => void> {
+  const release = personPhotoLoader.retain(accountId, photoMarkVersion(photoMarks.getState().marks[accountId]) ?? "", accountId);
   await vi.advanceTimersByTimeAsync(0);
   return release;
 }
@@ -215,7 +254,7 @@ async function showPhoto(accountId: string, revision: number): Promise<() => voi
 describe("usePersonPhoto", () => {
   it("shows nothing for an account with no mark, one without a photo, and an id that is none", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[BOB, { hasAvatar: false, revision: 1, spaceId: null }]]);
+    publishPhotoMarks([[BOB, { hasAvatar: false, photoHash: null, revision: 1, spaceId: null }]]);
     expect(urlOf(ADA)).toBe("none");
     expect(urlOf(BOB)).toBe("none");
     expect(urlOf("short")).toBe("none");
@@ -224,28 +263,28 @@ describe("usePersonPhoto", () => {
 
   it("shows the read photo's object URL once a view has loaded it, keyed by the revision", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
     expect(urlOf(ADA)).toBe("none");
-    const release = await showPhoto(ADA, 3);
+    const release = await showPhoto(ADA);
     expect(urlOf(ADA)).toMatch(/^blob:/u);
     expect(readProfileAvatar).toHaveBeenCalledTimes(1);
     expect(readProfileAvatar).toHaveBeenCalledWith(ADA);
 
     // The photo is removed: the mark says so at a newer revision, and no old picture shows.
-    publishPhotoMarks([[ADA, { hasAvatar: false, revision: 4, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: false, photoHash: null, revision: 4, spaceId: null }]]);
     expect(urlOf(ADA)).toBe("none");
     release();
   });
 
   it("reads a photo that the backend no longer holds as none, and a failed read as none too", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValueOnce(null);
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
-    await showPhoto(ADA, 3);
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
+    await showPhoto(ADA);
     expect(urlOf(ADA)).toBe("none");
 
     vi.mocked(readProfileAvatar).mockRejectedValue({ code: "profile_avatar_unavailable" });
-    publishPhotoMarks([[BOB, { hasAvatar: true, revision: 1, spaceId: null }]]);
-    await showPhoto(BOB, 1);
+    publishPhotoMarks([[BOB, { hasAvatar: true, photoHash: null, revision: 1, spaceId: null }]]);
+    await showPhoto(BOB);
     expect(urlOf(BOB)).toBe("none");
     // The failure is retried after a delay; a later success shows.
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
@@ -257,12 +296,12 @@ describe("usePersonPhoto", () => {
 describe("HubAvatar", () => {
   it("shows a person's photo instead of their initials, keyed by its seed", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
     const before = renderToStaticMarkup(<HubAvatar seed={ADA} name="Ada Lovelace" />);
     expect(before).toContain("AL");
     expect(before).not.toContain("<img");
 
-    const release = await showPhoto(ADA, 3);
+    const release = await showPhoto(ADA);
     const after = renderToStaticMarkup(<HubAvatar seed={ADA} name="Ada Lovelace" />);
     expect(after).toMatch(/<img[^>]*src="blob:/u);
     expect(after).not.toContain(">AL<");
@@ -274,8 +313,8 @@ describe("HubAvatar", () => {
 
   it("lets an explicit picture win over the profile photo", async () => {
     vi.mocked(readProfileAvatar).mockResolvedValue({ bytes: PNG.buffer, mediaType: "image/png" });
-    publishPhotoMarks([[ADA, { hasAvatar: true, revision: 3, spaceId: null }]]);
-    const release = await showPhoto(ADA, 3);
+    publishPhotoMarks([[ADA, { hasAvatar: true, photoHash: null, revision: 3, spaceId: null }]]);
+    const release = await showPhoto(ADA);
     const html = renderToStaticMarkup(<HubAvatar seed={ADA} name="Ada" image="blob:draft" />);
     expect(html).toContain('src="blob:draft"');
     release();

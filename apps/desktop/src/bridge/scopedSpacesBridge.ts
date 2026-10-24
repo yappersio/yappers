@@ -203,6 +203,8 @@ export interface ScopedSpaceMember {
   hasAvatar: boolean;
   /** The profile revision of that card, which moves with every profile change; `null` while this device holds no card of the member. */
   profileRevision: number | null;
+  /** R4-C-02: the photo's hash (hex), what its read is keyed by; `null` without a photo. */
+  photoHash: string | null;
 }
 
 function parseScopedSpaceAvatarSummary(value: unknown): ScopedSpaceAvatarSummary {
@@ -408,6 +410,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
       "roleIds",
       "hasAvatar",
       "profileRevision",
+      "photoHash",
     ],
     "Scoped space member",
   );
@@ -426,6 +429,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
   if (member.profileRevision !== null) {
     assertSafeCount(member.profileRevision, "Scoped space member profileRevision");
   }
+  if (member.photoHash !== null) assertScopedId(member.photoHash, "Scoped space member photoHash");
   return {
     accountId: member.accountId,
     isOwner: member.isOwner,
@@ -436,6 +440,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
     roleIds,
     hasAvatar: member.hasAvatar,
     profileRevision: member.profileRevision as number | null,
+    photoHash: member.photoHash as string | null,
   };
 }
 

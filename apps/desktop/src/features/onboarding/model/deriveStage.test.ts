@@ -239,6 +239,7 @@ function readySnapshot(
         about: null,
         status: null,
         hasAvatar: false,
+        photoHash: null,
         banner: null,
         revision: 1,
       },

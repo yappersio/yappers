@@ -21,8 +21,9 @@ import {
   memberViews,
   mergeMemberSearch,
   peersPending,
+  stableList,
 } from "./memberSections";
-import type { ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { acceptedContactNames, scopedAuthor, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 
 const LOCAL = "c".repeat(64);
 const OWNER = "b".repeat(64);
@@ -41,6 +42,7 @@ function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): 
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
     ...overrides,
   };
@@ -65,7 +67,7 @@ function friend(accountId: string, displayName: string): ContactSnapshot {
     accountId,
     state: "accepted",
     requestId: null,
-    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
     canAccept: false,
     canIgnore: false,
     canBlock: true,
@@ -178,6 +180,69 @@ describe("createMemberViewCache", () => {
     const third = viewsOf(changed, null, NAMING, ROLES);
     expect(third[0]).not.toBe(second[0]);
     expect(third[0]?.presence).toBe("unknown");
+  });
+});
+
+describe("a presence refresh (R4-D-02)", () => {
+  it("keeps every view whose own presence is the same, and moves only the member that changed", () => {
+    const viewsOf = createMemberViewCache();
+    const first = viewsOf(MEMBERS, PRESENCE, NAMING, ROLES);
+    // A new snapshot object, the same facts but one: the stranger comes online over a relay.
+    const refreshed: ScopedSpacePresence = {
+      ...PRESENCE,
+      members: PRESENCE.members.map((entry) =>
+        entry.accountId === STRANGER
+          ? row(STRANGER, { online: true, link: { path: "relayed", rttMs: 90 } })
+          : { ...entry, link: entry.link === null ? null : { ...entry.link } },
+      ),
+    };
+    const second = viewsOf(MEMBERS, refreshed, NAMING, ROLES);
+    for (let index = 1; index < MEMBERS.length; index += 1) expect(second[index]).toBe(first[index]);
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[0]).toMatchObject({ name: first[0]?.name, presence: "online", path: "relayed", rttMs: 90, lastSeenMs: null });
+    expect(second[0]?.roles).toBe(first[0]?.roles);
+    expect(second[0]?.look).toBe(first[0]?.look);
+    expect(second).toEqual(memberViews(MEMBERS, refreshed, NAMING, ROLES));
+  });
+
+  it("keeps the list itself when the refresh changed no row, so nothing regroups", () => {
+    const viewsOf = createMemberViewCache();
+    const first = viewsOf(MEMBERS, PRESENCE, NAMING, ROLES);
+    const same = viewsOf(MEMBERS, { ...PRESENCE, members: PRESENCE.members.map((entry) => ({ ...entry })) }, NAMING, ROLES);
+    expect(same).toBe(first);
+    const moved = viewsOf(MEMBERS, { ...PRESENCE, sharing: false }, NAMING, ROLES);
+    expect(moved).not.toBe(first);
+    expect(stableList(first, [...first])).toBe(first);
+    expect(stableList(first, first.slice(1))).not.toBe(first);
+    expect(stableList(null, first)).toBe(first);
+  });
+
+  it("drops a mirror flag the refreshed row no longer carries", () => {
+    const viewsOf = createMemberViewCache();
+    const mirrored: ScopedSpacePresence = {
+      ...PRESENCE,
+      members: PRESENCE.members.map((entry) => (entry.accountId === ADMIN ? { ...entry, mirror: true } : entry)),
+    };
+    expect(viewsOf(MEMBERS, mirrored, NAMING, ROLES)[3]?.mirror).toBe(true);
+    const plain = viewsOf(MEMBERS, { ...PRESENCE }, NAMING, ROLES);
+    expect(plain[3]).not.toHaveProperty("mirror");
+    expect(plain).toEqual(memberViews(MEMBERS, PRESENCE, NAMING, ROLES));
+  });
+
+  it("names from one contact map per contacts list, the first accepted entry winning", () => {
+    const contacts = [
+      { ...friend(STRANGER, "  "), state: "accepted" as const },
+      friend(STRANGER, "Later"),
+      { ...friend(ADMIN, "Pending"), state: "pending" as const },
+      friend(FRIEND, " Aiko "),
+    ];
+    const names = acceptedContactNames(contacts);
+    expect(acceptedContactNames(contacts)).toBe(names);
+    expect([...names]).toEqual([[FRIEND, "Aiko"]]);
+    const naming = { ...NAMING, contacts, memberNames: new Map([[STRANGER, "Space name"]]) };
+    expect(scopedAuthor(STRANGER, naming)).toEqual({ name: "Space name", kind: "member" });
+    expect(scopedAuthor(ADMIN, naming).kind).toBe("id");
+    expect(scopedAuthor(FRIEND, naming)).toEqual({ name: "Aiko", kind: "contact" });
   });
 });
 

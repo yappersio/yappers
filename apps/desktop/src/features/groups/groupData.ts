@@ -8,6 +8,7 @@ import { scopedSpacesDashboard, type ScopedSpaceDashboard } from "../../bridge/s
 import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
 import { currentSessions } from "../../state/session/currentSession";
 import { readChatPreferences, subscribeChatPreferences } from "./chatPreferences";
+import { reusableGroupPreview } from "./chatModel";
 
 export interface GroupData { accountId: string | null; groups: readonly GroupInfo[]; calls: Readonly<Record<string, GroupCall>>; previews: Readonly<Record<string, ScopedMessage>>; spaces: readonly ScopedSpaceDashboard[]; spacesComplete: boolean; loading: boolean; errorCode: string | null; }
 const EMPTY: GroupData = { accountId: null, groups: [], calls: {}, previews: {}, spaces: [], spacesComplete: false, loading: true, errorCode: null };
@@ -26,6 +27,8 @@ export function useGroupsOwner(accountId: string): void {
     let live = true, running = false, again = false, stopEvents: (() => void) | null = null;
     let attentionEpoch: number | null = null;
     const attention = new Map<string,string>();
+    // The group revision each held preview was read at.
+    let previewRevisions = new Map<string, number>();
     const active = () => live && generation === mine && currentSessions.getSnapshot()?.accountId === accountId;
     emit({ ...EMPTY, accountId });
     async function load() {
@@ -39,6 +42,7 @@ export function useGroupsOwner(accountId: string): void {
         if (!active()) return;
         const groups = groupsResult.status === "fulfilled" ? groupsResult.value : value.groups;
         const previews: Record<string, ScopedMessage> = {}, calls: Record<string, GroupCall> = {};
+        const revisions = new Map<string, number>();
         const queue = [...groups];
         const worker = async () => {
           while (queue.length && active()) {
@@ -54,11 +58,11 @@ export function useGroupsOwner(accountId: string): void {
               if (!active()) return;
               if (group.ongoingCall) calls[group.groupId] = await groupCall(group.groupId);
               if (group.previewOperationId) {
-                const held = value.previews[group.groupId];
-                if (held?.createOperationId === group.previewOperationId && held.content.kind === "available") previews[group.groupId] = held;
+                const held = reusableGroupPreview(value.previews[group.groupId], previewRevisions.get(group.groupId), group);
+                if (held) { previews[group.groupId] = held; revisions.set(group.groupId, group.revision); }
                 else {
                   const page = await scopedChannelMessages(group.groupId, group.textChannelId, null, 1);
-                  if (page.messages[0]?.createOperationId === group.previewOperationId) previews[group.groupId] = page.messages[0];
+                  if (page.messages[0]?.createOperationId === group.previewOperationId) { previews[group.groupId] = page.messages[0]; revisions.set(group.groupId, group.revision); }
                 }
               }
             } catch { /* unavailable keys/standing remain unavailable, never fabricated */ }
@@ -66,6 +70,7 @@ export function useGroupsOwner(accountId: string): void {
         };
         await Promise.all([worker(), worker(), worker(), worker()]);
         if (!active() || !session?.current()) return;
+        previewRevisions = revisions;
         emit({ accountId, groups, calls, previews, spaces: spacesResult.status === "fulfilled" ? spacesResult.value : value.spaces,
           spacesComplete: spacesResult.status === "fulfilled", loading: false,
           errorCode: groupsResult.status === "rejected" ? commandErrorCode(groupsResult.reason) : null });

@@ -56,24 +56,41 @@ describe("scopedSearchPhase", () => {
   });
 
   it("is 'loading' for the first page of a fresh query", () => {
-    expect(scopedSearchPhase({ status: "loading", errorCode: null, resultCount: 0 })).toBe("loading");
+    expect(scopedSearchPhase({ status: "loading", errorCode: null, resultCount: 0, hasMore: false })).toBe("loading");
   });
 
   it("is 'error' when a fresh query failed with no prior results", () => {
-    expect(scopedSearchPhase({ status: "error", errorCode: "scoped_internal", resultCount: 0 })).toBe(
+    expect(scopedSearchPhase({ status: "error", errorCode: "scoped_internal", resultCount: 0, hasMore: false })).toBe(
       "error",
     );
   });
 
   it("is 'empty' once a search completed with zero results", () => {
-    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 0 })).toBe("empty");
+    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 0, hasMore: false })).toBe("empty");
   });
 
   it("is 'ready' once a search completed with results", () => {
-    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 3 })).toBe("ready");
+    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 3, hasMore: true })).toBe("ready");
   });
 
   it("stays 'ready' while a 'more' page loads on top of existing results", () => {
-    expect(scopedSearchPhase({ status: "loadingMore", errorCode: null, resultCount: 3 })).toBe("ready");
+    expect(scopedSearchPhase({ status: "loadingMore", errorCode: null, resultCount: 3, hasMore: true })).toBe("ready");
+  });
+
+  it("is 'ready', not 'empty', when an empty page still has a cursor to older messages", () => {
+    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 0, hasMore: true })).toBe("ready");
+    expect(scopedSearchPhase({ status: "loadingMore", errorCode: null, resultCount: 0, hasMore: true })).toBe(
+      "ready",
+    );
+  });
+
+  it("keeps the cursor reachable when More fails after only empty pages", () => {
+    expect(scopedSearchPhase({ status: "error", errorCode: "scoped_internal", resultCount: 0, hasMore: true })).toBe(
+      "ready",
+    );
+  });
+
+  it("is 'ready' with no cursor once the results end", () => {
+    expect(scopedSearchPhase({ status: "ready", errorCode: null, resultCount: 3, hasMore: false })).toBe("ready");
   });
 });

@@ -14,7 +14,7 @@ function contact(state: ContactSnapshot["state"], displayName: string | null): C
     state,
     requestId: null,
     profile:
-      displayName === null ? null : { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
+      displayName === null ? null : { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
     canAccept: false,
     canIgnore: false,
     canBlock: state !== "blocked",
@@ -37,6 +37,7 @@ function members(names: Record<string, string | null>): ScopedQueryEntry {
       isAdmin: false,
       roleIds: [],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     })),
   };

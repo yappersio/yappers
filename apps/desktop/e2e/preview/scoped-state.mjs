@@ -419,6 +419,7 @@ export function memberView(space, member, account, photos = {}) {
     isAdmin: member.isAdmin,
     roleIds: [...member.roleIds],
     hasAvatar: photo !== undefined,
+    photoHash: null,
     profileRevision: photo === undefined ? null : photo.revision,
   };
 }

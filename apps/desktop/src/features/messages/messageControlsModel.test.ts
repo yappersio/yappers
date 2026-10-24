@@ -23,7 +23,7 @@ const contact: ContactSnapshot = {
     displayName: "Ada",
     about: "About",
     status: "Ready",
-    hasAvatar: true, banner: null,
+    hasAvatar: true, photoHash: null, banner: null,
     revision: 2,
   },
 };

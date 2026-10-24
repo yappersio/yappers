@@ -24,6 +24,7 @@ const MERT_MEMBER: ScopedSpaceMember = {
   isAdmin: false,
   roleIds: [],
   hasAvatar: false,
+  photoHash: null,
   profileRevision: null,
 };
 

@@ -171,6 +171,7 @@ describe("who a Space's message can mention", () => {
       isAdmin: false,
       roleIds: [],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     };
   }
@@ -217,7 +218,7 @@ describe("who a Space's message can mention", () => {
         {
           accountId: AIKO,
           state: "accepted",
-          profile: { displayName: "Aiko-chan", about: "", status: null, hasAvatar: false, revision: 1 },
+          profile: { displayName: "Aiko-chan", about: "", status: null, hasAvatar: false, photoHash: null, revision: 1 },
         } as never,
       ],
     };

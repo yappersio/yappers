@@ -53,6 +53,77 @@ export interface MemberView {
   member: ScopedSpaceMember;
 }
 
+/** What presence says of one member: the fields of its view that a presence refresh can change. */
+type MemberPresenceFacts = Pick<MemberView, "presence" | "lastSeenMs" | "path" | "rttMs" | "mirror">;
+
+function presenceIndex(presence: ScopedSpacePresence | null): ReadonlyMap<string, ScopedMemberPresence> {
+  const byAccount = new Map<string, ScopedMemberPresence>();
+  for (const row of presence?.members ?? []) byAccount.set(row.accountId, row);
+  return byAccount;
+}
+
+function memberPresenceFacts(
+  member: ScopedSpaceMember,
+  presence: ScopedSpacePresence | null,
+  byAccount: ReadonlyMap<string, ScopedMemberPresence>,
+): MemberPresenceFacts {
+  const row = byAccount.get(member.accountId);
+  let state: MemberPresence = "unknown";
+  if (presence !== null) {
+    const online = member.isLocal ? presence.sharing : row?.online === true;
+    state = online ? "online" : "offline";
+  }
+  const link = state === "online" && !member.isLocal ? (row?.link ?? null) : null;
+  return {
+    ...(row?.mirror === undefined ? {} : { mirror: state === "online" && row.mirror }),
+    presence: state,
+    lastSeenMs: state === "offline" ? (row?.lastSeenMs ?? null) : null,
+    path: link?.path ?? null,
+    rttMs: link?.rttMs ?? null,
+  };
+}
+
+function memberView(
+  member: ScopedSpaceMember,
+  facts: MemberPresenceFacts,
+  naming: ScopedAuthorNaming,
+  roles: readonly ScopedRoleSummary[],
+): MemberView {
+  const own = naming.localName?.trim() ?? "";
+  const author = member.isLocal
+    ? { name: own.length > 0 ? own : naming.youLabel, kind: "self" as const }
+    : scopedAuthor(member.accountId, naming);
+  const { mirror, ...rest } = facts;
+  return {
+    accountId: member.accountId,
+    name: author.name,
+    nameKind: author.kind,
+    isLocal: member.isLocal,
+    isOwner: member.isOwner,
+    isAdmin: member.isAdmin,
+    ...(mirror === undefined ? {} : { mirror }),
+    roles: scopedMemberRoles(member, roles),
+    look: resolveMemberLook(member.roleIds, roles),
+    ...rest,
+    member,
+  };
+}
+
+/** `view` with `facts`: the same object when presence says the same of it. */
+function withPresenceFacts(view: MemberView, facts: MemberPresenceFacts): MemberView {
+  if (
+    view.presence === facts.presence &&
+    view.lastSeenMs === facts.lastSeenMs &&
+    view.path === facts.path &&
+    view.rttMs === facts.rttMs &&
+    view.mirror === facts.mirror
+  ) {
+    return view;
+  }
+  const { mirror: _mirror, ...rest } = view;
+  return { ...rest, ...facts };
+}
+
 /**
  * Each member of the Space as the panel names and places it (pure). The
  * local account's row is this device's own, never a peer's word: online
@@ -66,43 +137,27 @@ export function memberViews(
   naming: ScopedAuthorNaming,
   roles: readonly ScopedRoleSummary[],
 ): MemberView[] {
-  const byAccount = new Map<string, ScopedMemberPresence>();
-  for (const row of presence?.members ?? []) byAccount.set(row.accountId, row);
-  const own = naming.localName?.trim() ?? "";
-  return members.map((member) => {
-    const author = member.isLocal
-      ? { name: own.length > 0 ? own : naming.youLabel, kind: "self" as const }
-      : scopedAuthor(member.accountId, naming);
-    const row = byAccount.get(member.accountId);
-    let state: MemberPresence = "unknown";
-    if (presence !== null) {
-      const online = member.isLocal ? presence.sharing : row?.online === true;
-      state = online ? "online" : "offline";
-    }
-    const link = state === "online" && !member.isLocal ? (row?.link ?? null) : null;
-    return {
-      accountId: member.accountId,
-      name: author.name,
-      nameKind: author.kind,
-      isLocal: member.isLocal,
-      isOwner: member.isOwner,
-      isAdmin: member.isAdmin,
-      ...(row?.mirror === undefined ? {} : { mirror: state === "online" && row.mirror }),
-      roles: scopedMemberRoles(member, roles),
-      look: resolveMemberLook(member.roleIds, roles),
-      presence: state,
-      lastSeenMs: state === "offline" ? (row?.lastSeenMs ?? null) : null,
-      path: link?.path ?? null,
-      rttMs: link?.rttMs ?? null,
-      member,
-    };
-  });
+  const byAccount = presenceIndex(presence);
+  return members.map((member) => memberView(member, memberPresenceFacts(member, presence, byAccount), naming, roles));
+}
+
+/**
+ * `next`, or `previous` when it holds the same items in the same order: a refresh that changed no
+ * row keeps the list's identity, so the panel does not group and sort it again.
+ */
+export function stableList<T>(previous: readonly T[] | null, next: T[]): T[] {
+  if (previous === null || previous.length !== next.length) return next;
+  for (let index = 0; index < next.length; index += 1) if (previous[index] !== next[index]) return next;
+  return previous as T[];
 }
 
 /**
  * `memberViews` that keeps each member's view object while nothing it is
  * made from changed (the member row, presence, naming and roles), so a list
  * update re-renders only the rows that did change (their rows are memoized).
+ * A presence refresh alone (R4-D-02) redoes no name or role: each held view
+ * only takes its own presence facts, and stays the same object when those
+ * are the same; when no row changed, the list itself is the last one.
  */
 export function createMemberViewCache(): typeof memberViews {
   let last: {
@@ -110,34 +165,37 @@ export function createMemberViewCache(): typeof memberViews {
     naming: ScopedAuthorNaming;
     roles: readonly ScopedRoleSummary[];
     views: WeakMap<ScopedSpaceMember, MemberView>;
+    result: MemberView[];
   } | null = null;
   return (members, presence, naming, roles) => {
-    const reuse =
+    const sameNames =
       last !== null &&
-      last.presence === presence &&
       last.roles === roles &&
       last.naming.localAccountId === naming.localAccountId &&
       last.naming.localName === naming.localName &&
       last.naming.youLabel === naming.youLabel &&
       last.naming.contacts === naming.contacts &&
       last.naming.memberNames === naming.memberNames;
-    const previous = reuse && last !== null ? last.views : new WeakMap<ScopedSpaceMember, MemberView>();
-    const fresh = memberViews(
-      members.filter((member) => !previous.has(member)),
-      presence,
-      naming,
-      roles,
-    );
+    const previous = sameNames && last !== null ? last.views : new WeakMap<ScopedSpaceMember, MemberView>();
+    const samePresence = sameNames && last?.presence === presence;
+    let byAccount: ReadonlyMap<string, ScopedMemberPresence> | null = null;
+    const factsOf = (member: ScopedSpaceMember) =>
+      memberPresenceFacts(member, presence, (byAccount ??= presenceIndex(presence)));
     const views = new WeakMap<ScopedSpaceMember, MemberView>();
-    let next = 0;
     const result = members.map((member) => {
-      const view = previous.get(member) ?? fresh[next++];
-      if (view === undefined) throw new Error("member view cache out of step");
+      const held = previous.get(member);
+      const view =
+        held === undefined
+          ? memberView(member, factsOf(member), naming, roles)
+          : samePresence
+            ? held
+            : withPresenceFacts(held, factsOf(member));
       views.set(member, view);
       return view;
     });
-    last = { presence, naming, roles, views };
-    return result;
+    const stable = stableList(last?.result ?? null, result);
+    last = { presence, naming, roles, views, result: stable };
+    return stable;
   };
 }
 

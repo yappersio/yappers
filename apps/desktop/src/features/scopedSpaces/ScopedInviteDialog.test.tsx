@@ -34,7 +34,7 @@ function friend(accountId: string, displayName: string): ContactSnapshot {
     accountId,
     state: "accepted",
     requestId: null,
-    profile: { displayName, about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
     canAccept: false,
     canIgnore: false,
     canBlock: true,

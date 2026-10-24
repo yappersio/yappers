@@ -132,6 +132,22 @@ export function scopedModerationRequest(
 }
 
 /**
+ * A moderation refusal as the dialog says it. A member picked from a search can be one the loaded
+ * pages do not hold, so a departure meanwhile is the backend's `scoped_not_member` naming that
+ * member (R5-C-01): said as "no longer a member", not as the reader's own standing.
+ */
+export function scopedModerationErrorMessage(
+  target: ScopedModerationTarget,
+  code: string,
+  name: string,
+  text: MessageCatalog["scopedSpaces"],
+): string {
+  const aboutMember =
+    target.kind === "kick" || target.kind === "appointAdmin" || target.kind === "removeAdmin" || target.kind === "cutUse";
+  return aboutMember && code === "scoped_not_member" ? text.transferNotMember(name) : text.errorMessage(code);
+}
+
+/**
  * Asks for a moderation action's confirmation (`scopedModerationRequest`)
  * and runs it once given. Nothing runs on Cancel or Escape. A leave from a
  * Space whose voice channel the reader is in says the call ends with it (the
@@ -162,7 +178,7 @@ export function useScopedModeration(spaceId: string): (target: ScopedModerationT
           async () => {
             const result = await runScopedModerationAction(scopedSpaceQueryStore, spaceId, target, purge());
             if (result.ok) return { ok: true };
-            return { ok: false, message: text.errorMessage(result.errorCode) };
+            return { ok: false, message: scopedModerationErrorMessage(target, result.errorCode, name, text) };
           },
           {
             callLines: call === null ? [] : [spaceCallLine(calls, call)],

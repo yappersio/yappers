@@ -226,6 +226,7 @@ describe("fetchScopedSpaceMembers", () => {
       isAdmin: false,
       roleIds: ["f".repeat(64)],
       hasAvatar: false,
+      photoHash: null,
       profileRevision: null,
     };
     vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [member], next: null, total: 1 });
@@ -257,6 +258,7 @@ describe("refreshScopedSpaceMemberRows (G7-01)", () => {
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: displayName === null ? null : 2,
   });
 

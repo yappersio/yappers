@@ -17,4 +17,10 @@ describe("member facts stay aligned", () => {
     expect(project([original], () => null)[0]).toBe(original);
     expect(project([original], () => ({ state: "unknown", hidden: false, lastSeenMs: null }))[0]).toBe(original);
   });
+  it("returns the last list while no row changed (R4-D-02)", () => {
+    const project = createMemberPersonPresenceProjection(), original = member();
+    const first = project([original], () => null);
+    expect(project([original], () => null)).toBe(first);
+    expect(project([original], () => ({ state: "offline", hidden: true, lastSeenMs: null }))).not.toBe(first);
+  });
 });

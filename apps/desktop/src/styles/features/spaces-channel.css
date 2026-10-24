@@ -832,6 +832,13 @@
   color: var(--hub-text-tertiary);
 }
 
+.hub-scope-space-search.hub-part-none-yet {
+  margin: 0;
+  padding: var(--hub-space-3) var(--hub-space-3) 0;
+  color: var(--hub-text-tertiary);
+  text-align: center;
+}
+
 .hub-scope-space-search.hub-part-more-error {
   color: var(--hub-danger-ink);
 }

@@ -469,6 +469,9 @@ mod tests {
             .unwrap();
         let encoded = serde_json::to_value(snapshot).unwrap();
         assert_eq!(encoded["account"]["profile"]["hasAvatar"], true);
+        // R4-C-02: the photo's hash keys a view's read of it.
+        let hash = encoded["account"]["profile"]["photoHash"].as_str().unwrap();
+        assert_eq!(hash.len(), 64);
         let account_id = encoded["account"]["accountId"].as_str().unwrap().to_owned();
         assert_eq!(state.profile_avatar(account_id.clone()).unwrap(), photo);
 
@@ -496,6 +499,7 @@ mod tests {
             .unwrap();
         let encoded = serde_json::to_value(snapshot).unwrap();
         assert_eq!(encoded["account"]["profile"]["hasAvatar"], false);
+        assert!(encoded["account"]["profile"]["photoHash"].is_null());
         assert!(state.profile_avatar(account_id).unwrap().is_empty());
         assert!(matches!(
             state.profile_avatar("not an account".to_owned()),

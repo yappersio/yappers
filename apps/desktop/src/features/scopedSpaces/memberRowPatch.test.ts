@@ -14,6 +14,7 @@ function member(byte: string, changes: Partial<ScopedSpaceMember> = {}): ScopedS
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
     ...changes,
   };
@@ -24,10 +25,10 @@ describe("patchMemberRows", () => {
     const members = [member("1"), member("2"), member("3")];
     const patched = patchMemberRows(members, [
       member("3", { displayName: "Cem", profileRevision: 4 }),
-      member("1", { hasAvatar: true, profileRevision: 2 }),
+      member("1", { hasAvatar: true, photoHash: null, profileRevision: 2 }),
     ]);
     expect(patched).toEqual([
-      member("1", { hasAvatar: true, profileRevision: 2 }),
+      member("1", { hasAvatar: true, photoHash: null, profileRevision: 2 }),
       member("2"),
       member("3", { displayName: "Cem", profileRevision: 4 }),
     ]);

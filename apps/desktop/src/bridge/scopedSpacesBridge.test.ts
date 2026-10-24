@@ -470,6 +470,7 @@ describe("scopedSpaceMembersPage", () => {
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
   };
 
@@ -495,8 +496,8 @@ describe("scopedSpaceMembersPage", () => {
   });
 
   it("returns a member's photo mark: whether its card has a photo, and the card's revision", async () => {
-    const withPhoto = { ...member, hasAvatar: true, profileRevision: 7 };
-    const named = { ...member, hasAvatar: false, profileRevision: 3 };
+    const withPhoto = { ...member, hasAvatar: true, photoHash: null, profileRevision: 7 };
+    const named = { ...member, hasAvatar: false, photoHash: null, profileRevision: 3 };
     vi.mocked(invoke).mockResolvedValue({ members: [withPhoto, named, member], next: null, total: 1 });
     const response = await scopedSpaceMembersPage(SPACE_ID, null, 500);
     expect(response.members.map((entry) => [entry.hasAvatar, entry.profileRevision])).toEqual([
@@ -508,9 +509,9 @@ describe("scopedSpaceMembersPage", () => {
 
   it.each([
     ["extra member key", { members: [{ ...member, extra: true }], next: null, total: 1 }],
-    ["missing hasAvatar", { members: [{ ...member, hasAvatar: undefined }], next: null, total: 1 }],
+    ["missing hasAvatar", { members: [{ ...member, hasAvatar: undefined, photoHash: null }], next: null, total: 1 }],
     ["missing profileRevision", { members: [{ ...member, profileRevision: undefined }], next: null, total: 1 }],
-    ["non-boolean hasAvatar", { members: [{ ...member, hasAvatar: 1 }], next: null, total: 1 }],
+    ["non-boolean hasAvatar", { members: [{ ...member, hasAvatar: 1, photoHash: null }], next: null, total: 1 }],
     ["non-numeric profileRevision", { members: [{ ...member, profileRevision: "7" }], next: null, total: 1 }],
     ["negative profileRevision", { members: [{ ...member, profileRevision: -1 }], next: null, total: 1 }],
     ["fractional profileRevision", { members: [{ ...member, profileRevision: 1.5 }], next: null, total: 1 }],

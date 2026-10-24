@@ -1,12 +1,13 @@
 // People's profile photos, for every place a person shows (test round 1, T9). Two parts:
 //
 //   - the marks: what this device knows of each account's photo without reading it -- whether it
-//     has one, and at which profile revision. They come from what the app already holds: the
+//     has one, its hash, and at which profile revision. They come from what the app already holds: the
 //     account snapshot (the local account, its contacts, and the preview a pending request
 //     carried) and the Space member lists
 //     (`ScopedSpaceMember.hasAvatar`/`profileRevision`), so a list of hundreds of members costs no
-//     read per row. The newest revision seen wins, as `HubApp::profile_avatar` picks its source.
-//   - the loader: one shared, cached read per account, keyed by the mark's revision
+//     read per row. The newest revision seen wins, as `HubApp::profile_avatar` picks its source
+//     (`replacesPhotoMark` settles an equal revision).
+//   - the loader: one shared, cached read per account, keyed by the mark's photo hash
 //     (`shared/ui/photo/imageLoader.ts`): `profile_avatar` for the local account and its friends,
 //     `scoped_member_photo` in the mark's Space for a member (P-PRESENCE-SCALE section 3).
 //
@@ -23,10 +24,15 @@ import { createImageLoader, type ImageLoader } from "../../shared/ui/photo/image
 import { useImageUrl } from "../../shared/ui/photo/useImage";
 import { canonicalStore, type LoadState } from "../canonical/canonicalStore";
 
-/** What is known of one account's photo: whether it has one at `revision`, and where to read it. */
+/** What is known of one account's photo: whether it has one at `revision`, which, and where to read it. */
 export interface PhotoMark {
   hasAvatar: boolean;
   revision: number;
+  /**
+   * The photo's hash (R4-C-02): the photo itself, since concurrent edits can share a revision.
+   * `null` without a photo, and for a request's preview, which has no card.
+   */
+  photoHash: string | null;
   /** The Space whose member card named it; `null` for the local account and its friends. */
   spaceId: string | null;
 }
@@ -38,15 +44,36 @@ interface PhotoMarksState {
 export const photoMarks = createStore<PhotoMarksState>(() => ({ marks: {} }));
 
 /**
- * Merges `entries` into the marks, keeping the newest revision of each account; the marks object
- * is replaced only when a mark changed, so views of unchanged accounts do not render again.
+ * Whether `mark` replaces the `known` one. A newer revision always does. Concurrent edits can share
+ * a revision (the backend picks the winner by operation id), so at an equal revision another photo
+ * or none (`hasAvatar`, `photoHash`) replaces it when it comes from the same source, whose latest
+ * word is its current winner, or from the account snapshot (`spaceId` null, the reducer's pick).
+ * Another Space's card at that revision never does, so two sources that disagree for a while
+ * cannot flip the photo back and forth.
+ */
+export function replacesPhotoMark(known: PhotoMark | undefined, mark: PhotoMark): boolean {
+  if (known === undefined || mark.revision > known.revision) return true;
+  if (mark.revision < known.revision) return false;
+  if (mark.hasAvatar === known.hasAvatar && mark.photoHash === known.photoHash) return false;
+  return mark.spaceId === null || mark.spaceId === known.spaceId;
+}
+
+/** The loader version of a mark: the photo's hash, the revision for a preview, `null` without one. */
+export function photoMarkVersion(mark: PhotoMark | undefined): string | null {
+  if (mark === undefined || !mark.hasAvatar) return null;
+  return mark.photoHash ?? `revision:${mark.revision}`;
+}
+
+/**
+ * Merges `entries` into the marks (`replacesPhotoMark`); the marks object is replaced only when a
+ * mark changed, so views of unchanged accounts do not render again.
  */
 export function publishPhotoMarks(entries: Iterable<readonly [string, PhotoMark]>): void {
   const current = photoMarks.getState().marks;
   let next: Record<string, PhotoMark> | null = null;
   for (const [accountId, mark] of entries) {
     const known = (next ?? current)[accountId];
-    if (known !== undefined && known.revision >= mark.revision) continue;
+    if (!replacesPhotoMark(known, mark)) continue;
     next ??= { ...current };
     next[accountId] = mark;
   }
@@ -72,7 +99,8 @@ export function marksOfSnapshot(snapshot: AppSnapshot): [string, PhotoMark][] {
   // what breaks a snapshot (a test's partial one, say).
   const own = account.profile;
   if (own != null) {
-    marks.push([account.accountId, { hasAvatar: own.hasAvatar, revision: own.revision, spaceId: null }]);
+    const photoHash = own.photoHash ?? null;
+    marks.push([account.accountId, { hasAvatar: own.hasAvatar, revision: own.revision, photoHash, spaceId: null }]);
   }
   for (const contact of account.contacts ?? []) {
     const peer = contact.profile;
@@ -80,12 +108,13 @@ export function marksOfSnapshot(snapshot: AppSnapshot): [string, PhotoMark][] {
     if (peer.revision == null) {
       // A pending request has no card: only the preview its request carried shows.
       if (contact.state === "pending" && peer.hasAvatar) {
-        const preview = { hasAvatar: true, revision: REQUEST_PREVIEW_REVISION, spaceId: null };
+        const preview = { hasAvatar: true, revision: REQUEST_PREVIEW_REVISION, photoHash: null, spaceId: null };
         marks.push([contact.accountId, preview]);
       }
       continue;
     }
-    marks.push([contact.accountId, { hasAvatar: peer.hasAvatar, revision: peer.revision, spaceId: null }]);
+    const photoHash = peer.photoHash ?? null;
+    marks.push([contact.accountId, { hasAvatar: peer.hasAvatar, revision: peer.revision, photoHash, spaceId: null }]);
   }
   return marks;
 }
@@ -100,7 +129,7 @@ export function marksOfMembers(
     if (member.profileRevision === null) continue;
     marks.push([
       member.accountId,
-      { hasAvatar: member.hasAvatar, revision: member.profileRevision, spaceId },
+      { hasAvatar: member.hasAvatar, revision: member.profileRevision, photoHash: member.photoHash, spaceId },
     ]);
   }
   return marks;
@@ -140,7 +169,7 @@ feedPhotoMarks(canonicalStore.getState().loadState);
 
 /**
  * The `blob:` URL of `accountId`'s profile photo, or null while there is none to show: the
- * account has no photo, it is not held here, or it is still loading (a newer revision loads behind
+ * account has no photo, it is not held here, or it is still loading (a newer photo loads behind
  * the older photo). Shared by every view of the account.
  */
 export function usePersonPhoto(accountId: string | undefined): string | null {
@@ -149,6 +178,6 @@ export function usePersonPhoto(accountId: string | undefined): string | null {
   // initial state there), so a markup test sees the marks the app holds.
   const readMark = () => (id === null ? undefined : photoMarks.getState().marks[id]);
   const mark = useSyncExternalStore(photoMarks.subscribe, readMark, readMark);
-  const version = mark !== undefined && mark.hasAvatar ? String(mark.revision) : null;
+  const version = photoMarkVersion(mark);
   return useImageUrl(personPhotoLoader, id, version, id ?? "");
 }

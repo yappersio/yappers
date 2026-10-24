@@ -50,6 +50,7 @@ function member(overrides: Partial<ScopedSpaceMember> = {}): ScopedSpaceMember {
     isAdmin: false,
     roleIds: [],
     hasAvatar: false,
+    photoHash: null,
     profileRevision: null,
     ...overrides,
   };

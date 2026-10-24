@@ -4,7 +4,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { spaceCallLine } from "../calls/callImpact";
 
-import { scopedModerationRequest } from "./ScopedModerationDialog";
+import { scopedModerationErrorMessage, scopedModerationRequest } from "./ScopedModerationDialog";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
 
 const MEMBER_ACCOUNT_ID = "b".repeat(64);
@@ -167,5 +167,30 @@ describe("scopedModerationRequest", () => {
       ok: false,
       message: "The Space rejected this action.",
     });
+  });
+});
+
+describe("scopedModerationErrorMessage", () => {
+  const text = enCatalog.scopedSpaces;
+  const member = "f".repeat(64);
+
+  it("says a member who left meanwhile is no longer a member, in both languages (R5-C-01)", () => {
+    for (const kind of ["kick", "appointAdmin", "removeAdmin", "cutUse"] as const) {
+      expect(scopedModerationErrorMessage({ kind, accountId: member }, "scoped_not_member", "Mert", text)).toBe(
+        "Mert is no longer a member of this Space.",
+      );
+    }
+    expect(
+      scopedModerationErrorMessage({ kind: "kick", accountId: member }, "scoped_not_member", "Mert", trCatalog.scopedSpaces),
+    ).toBe("Mert artık bu Space'in üyesi değil.");
+  });
+
+  it("keeps every other refusal, and a leave's, as the common copy says it", () => {
+    expect(scopedModerationErrorMessage({ kind: "leave" }, "scoped_not_member", "Mert", text)).toBe(
+      text.errorMessage("scoped_not_member"),
+    );
+    expect(scopedModerationErrorMessage({ kind: "kick", accountId: member }, "scoped_rejected", "Mert", text)).toBe(
+      text.errorMessage("scoped_rejected"),
+    );
   });
 });

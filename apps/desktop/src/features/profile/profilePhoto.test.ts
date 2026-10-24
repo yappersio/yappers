@@ -20,7 +20,7 @@ const SAVED: ProfileSnapshot = {
   displayName: "Deniz",
   about: "Building Yappers.",
   status: null,
-  hasAvatar: false, banner: null,
+  hasAvatar: false, photoHash: null, banner: null,
   revision: 3,
 };
 

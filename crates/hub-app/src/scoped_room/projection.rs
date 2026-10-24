@@ -323,6 +323,9 @@ pub struct ScopedSpaceMember {
     /// profile -- its photo included -- so it says when a photo read is
     /// stale.
     pub profile_revision: Option<u64>,
+    /// R4-C-02: the hash of that photo, so a view's read follows the photo
+    /// itself rather than a revision two concurrent edits can share.
+    pub photo_hash: Option<[u8; 32]>,
 }
 
 /// P-PRESENCE-SCALE section 3: one page of a Space's members
@@ -1696,6 +1699,7 @@ impl ScopedRoomUseCases {
             role_ids,
             has_avatar: named.as_ref().is_some_and(|(_, mark)| mark.has_avatar),
             profile_revision: named.as_ref().map(|(_, mark)| mark.profile_revision),
+            photo_hash: named.as_ref().and_then(|(_, mark)| mark.photo_hash),
         }
     }
 

@@ -78,7 +78,14 @@ export function ScopedChannelSearchPanel({
   const entry = useScopedSearchQuery(spaceId, channelId);
   const results = entry?.results ?? [];
   const phase = scopedSearchPhase(
-    entry === null ? null : { status: entry.status, errorCode: entry.errorCode, resultCount: results.length },
+    entry === null
+      ? null
+      : {
+          status: entry.status,
+          errorCode: entry.errorCode,
+          resultCount: results.length,
+          hasMore: entry.nextCursor !== null,
+        },
   );
   const timeFormat = useMemo(() => scopedTimeFormat(localeTag), [localeTag]);
   const rows = useRef<(HTMLButtonElement | null)[]>([]);
@@ -209,45 +216,54 @@ export function ScopedChannelSearchPanel({
 
         {phase === "ready" && entry !== null && (
           <>
-            <ul data-scope="space-search" data-part="list" aria-label={text.searchResultsLabel(channelName)}
-              className="hub-has-scope hub-scope-space-search hub-has-part hub-part-list"
-            >
-              {results.map((message, index) => {
-                const author = scopedAuthor(message.authorAccountId, naming);
-                const state = jump?.messageId === message.messageId ? jump : null;
-                return (
-                  <ScopedSearchResultRow
-                    key={message.messageId}
-                    ref={(element) => {
-                      rows.current[index] = element;
-                    }}
-                    author={author.name}
-                    authorId={message.authorAccountId}
-                    time={{
-                      label: timeFormat.format(message.createdAtMs),
-                      dateTime: new Date(message.createdAtMs).toISOString(),
-                    }}
-                    excerpt={scopedMatchExcerpt(scopedExcerpt(message), entry.query)}
-                    busy={state?.busy ?? false}
-                    outcome={state?.outcome ?? null}
-                    onActivate={() => void runJump(message.messageId)}
-                    onKeepLoading={() => void runJump(message.messageId)}
-                    onKeyDown={(event) => moveFocus(index, event)}
-                    blocked={
-                      blockedAuthors.has(message.authorAccountId)
-                        ? {
-                            shown: revealed.has(message.messageId),
-                            onToggle: () =>
-                              setRevealed((current) =>
-                                withRevealed(current, [message.messageId], !current.has(message.messageId)),
-                              ),
-                          }
-                        : null
-                    }
-                  />
-                );
-              })}
-            </ul>
+            {results.length === 0 && (
+              <p data-scope="space-search" data-part="none-yet" data-type="caption"
+                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-none-yet"
+              >
+                {text.searchNoneYet}
+              </p>
+            )}
+            {results.length > 0 && (
+              <ul data-scope="space-search" data-part="list" aria-label={text.searchResultsLabel(channelName)}
+                className="hub-has-scope hub-scope-space-search hub-has-part hub-part-list"
+              >
+                {results.map((message, index) => {
+                  const author = scopedAuthor(message.authorAccountId, naming);
+                  const state = jump?.messageId === message.messageId ? jump : null;
+                  return (
+                    <ScopedSearchResultRow
+                      key={message.messageId}
+                      ref={(element) => {
+                        rows.current[index] = element;
+                      }}
+                      author={author.name}
+                      authorId={message.authorAccountId}
+                      time={{
+                        label: timeFormat.format(message.createdAtMs),
+                        dateTime: new Date(message.createdAtMs).toISOString(),
+                      }}
+                      excerpt={scopedMatchExcerpt(scopedExcerpt(message), entry.query)}
+                      busy={state?.busy ?? false}
+                      outcome={state?.outcome ?? null}
+                      onActivate={() => void runJump(message.messageId)}
+                      onKeepLoading={() => void runJump(message.messageId)}
+                      onKeyDown={(event) => moveFocus(index, event)}
+                      blocked={
+                        blockedAuthors.has(message.authorAccountId)
+                          ? {
+                              shown: revealed.has(message.messageId),
+                              onToggle: () =>
+                                setRevealed((current) =>
+                                  withRevealed(current, [message.messageId], !current.has(message.messageId)),
+                                ),
+                            }
+                          : null
+                      }
+                    />
+                  );
+                })}
+              </ul>
+            )}
             <div data-scope="space-search" data-part="more"
               className="hub-has-scope hub-scope-space-search hub-has-part hub-part-more"
             >

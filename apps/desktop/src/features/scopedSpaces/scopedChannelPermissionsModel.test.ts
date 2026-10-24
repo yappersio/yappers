@@ -43,19 +43,28 @@ describe("scopedChannelCapabilities", () => {
     const space = ["attach_files", "pin_messages", "stream"] as const;
     expect(scopedChannelCapabilities(space, channel(["attach_files"]))).toEqual({
       pin: false,
+      react: false,
       attachFiles: true,
       stream: false,
     });
     expect(scopedChannelCapabilities([], channel(["pin_messages", "stream"]))).toEqual({
       pin: true,
+      react: false,
       attachFiles: false,
       stream: true,
     });
   });
 
+  it("lets a channel's override allow or deny reactions over the Space's word (R5-C-02)", () => {
+    expect(scopedChannelCapabilities([], channel(["add_reactions"])).react).toBe(true);
+    expect(scopedChannelCapabilities(["add_reactions"], channel([])).react).toBe(false);
+    expect(scopedChannelCapabilities(["add_reactions"], null).react).toBe(true);
+  });
+
   it("falls back to the Space's permissions until the channel's answer arrives", () => {
     expect(scopedChannelCapabilities(["pin_messages"], null)).toEqual({
       pin: true,
+      react: false,
       attachFiles: false,
       stream: false,
     });

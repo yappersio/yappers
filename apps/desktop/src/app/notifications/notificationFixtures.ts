@@ -93,7 +93,7 @@ export function contact(overrides: Partial<ContactSnapshot> = {}): ContactSnapsh
     accountId: ALICE,
     state: "accepted",
     requestId: null,
-    profile: { displayName: "Alice", about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
+    profile: { displayName: "Alice", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
     canAccept: false,
     canIgnore: false,
     canBlock: true,

@@ -182,7 +182,7 @@ describe("a direct message", () => {
       contacts: [
         contact({
           accountId: BOB,
-          profile: { displayName: "Bobby", about: null, status: null, hasAvatar: false, banner: null, revision: 1 },
+          profile: { displayName: "Bobby", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
         }),
       ],
     });
@@ -266,7 +266,7 @@ describe("a full invalidation", () => {
   });
 
   it("also looks at a conversation the reader opened, which the watcher never saw an event of", async () => {
-    const bobby = { displayName: "Bobby", about: null, status: null, hasAvatar: false, banner: null, revision: 1 };
+    const bobby = { displayName: "Bobby", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 };
     const harness = createHarness({ contacts: [contact({ accountId: ALICE }), contact({ accountId: BOB, profile: bobby })] });
     await harness.start();
     harness.world.focused = false;

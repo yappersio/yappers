@@ -22,6 +22,7 @@ const MEMBER: ScopedSpaceMember = {
   isAdmin: false,
   roleIds: [MODERATORS_ROLE_ID],
   hasAvatar: false,
+  photoHash: null,
   profileRevision: null,
 };
 

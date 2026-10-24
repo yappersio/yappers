@@ -27,6 +27,7 @@ function sameMember(left: ScopedSpaceMember, right: ScopedSpaceMember): boolean 
   return (
     left.displayName === right.displayName &&
     left.hasAvatar === right.hasAvatar &&
+    left.photoHash === right.photoHash &&
     left.profileRevision === right.profileRevision &&
     left.isOwner === right.isOwner &&
     left.isLocal === right.isLocal &&

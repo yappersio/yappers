@@ -14,8 +14,11 @@
 //! membership, and enforce on their own that a row's card names the row's
 //! room and account and that a row yields only to a card of a higher profile
 //! revision ([`RoomScopedMemberProfilePut`]): a member's shown name never
-//! goes back, and re-greetings never ripple through a Space. A card and its
-//! names row are written and deleted in one transaction.
+//! goes back, and re-greetings never ripple through a Space. Two cards of one
+//! revision that name different things (concurrent profile edits on the
+//! member's devices) settle on the one whose names row sorts last, whatever
+//! order they arrive in, so every device shows the same name and photo. A
+//! card and its names row are written and deleted in one transaction.
 //!
 //! A put is committed without waiting for the disk (redb's
 //! `Durability::None`), riding the next immediately durable commit to this
@@ -281,9 +284,19 @@ fn evict_oldest(
 }
 
 /// Whether `card` replaces `held` (see the module doc): a higher profile
-/// revision.
+/// revision, or at the same revision a names row that sorts after the held
+/// one's -- a total order on what the cards name, so devices that receive two
+/// such cards in either order keep the same, and a card naming the same as
+/// the held one (a re-greeting) never replaces it.
 fn supersedes(card: &RoomMemberProfileCardUnsigned, held: &RoomMemberProfileCardUnsigned) -> bool {
-    card.profile_revision > held.profile_revision
+    match card.profile_revision.cmp(&held.profile_revision) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            encode_name(&RoomScopedMemberName::of(card))
+                > encode_name(&RoomScopedMemberName::of(held))
+        }
+    }
 }
 
 fn encode_key(room_id: RoomId, account_id: AccountId) -> [u8; KEY_BYTES] {
@@ -585,7 +598,8 @@ mod tests {
                 .unwrap(),
             RoomScopedMemberProfilePut::Stored
         );
-        for stale in [card(1, 3, 1, "Old"), card(1, 3, 2, "Same revision")] {
+        // A same-revision card that names what sorts first never moves it either.
+        for stale in [card(1, 3, 1, "Old"), card(1, 3, 2, "Aa")] {
             assert_eq!(
                 store.put_room_scoped_member_profile(&stale).unwrap(),
                 RoomScopedMemberProfilePut::Unchanged
@@ -742,5 +756,39 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cards, vec![held]);
+    }
+
+    /// Two cards of one revision naming different things (concurrent profile
+    /// edits) end as the same stored card in either arrival order.
+    #[test]
+    fn same_revision_cards_settle_alike_in_either_order() {
+        let with_photo = || {
+            let mut card = card(1, 3, 2, "Ada");
+            card.unsigned.ext.photo = Some(MemberPhoto {
+                hash: CiphertextBlobHash::from_bytes([7; 32]),
+                bytes: 512,
+            });
+            card
+        };
+        for (first, second) in [
+            (card(1, 3, 2, "Ada"), card(1, 3, 2, "Ada L.")),
+            (card(1, 3, 2, "Ada"), with_photo()),
+        ] {
+            let mut kept = Vec::new();
+            for (a, b) in [(&first, &second), (&second, &first)] {
+                let temp = tempfile::tempdir().unwrap();
+                let store = Store::open(Some(temp.path())).unwrap();
+                store.put_room_scoped_member_profile(a).unwrap();
+                store.put_room_scoped_member_profile(b).unwrap();
+                let room = RoomId::from_bytes([1; 32]);
+                let cards = store
+                    .room_scoped_member_cards(room, &[AccountId::from_bytes([3; 32])])
+                    .unwrap();
+                let names = store.room_scoped_member_names(room).unwrap();
+                assert_eq!(names, vec![RoomScopedMemberName::of(&cards[0].unsigned)]);
+                kept.push(cards);
+            }
+            assert_eq!(kept[0], kept[1]);
+        }
     }
 }
