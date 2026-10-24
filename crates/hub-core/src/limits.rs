@@ -1433,7 +1433,9 @@ pub const STREAM_DATA_FRAME_PAYLOAD_BYTES: usize = 65_536;
 pub const STREAM_FEATURE_QUEUE_BYTES: usize = 262_144;
 pub const AUDIO_CONTROL_BODY_BYTES: usize = 8_192;
 pub const AUDIO_CONTROL_TTL_MS: u64 = 120_000;
-pub const AUDIO_MAX_DURATION_MS: u64 = 2 * 60 * 60_000;
+/// The longest a DM call runs: owner decision 2026-10-24, a day; a dead call
+/// ends sooner, on its link's liveness checks.
+pub const AUDIO_MAX_DURATION_MS: u64 = 24 * 60 * 60_000;
 pub const AUDIO_CHANNELS: u16 = 1;
 pub const AUDIO_SAMPLE_RATE_HZ: u32 = 48_000;
 pub const AUDIO_FRAME_DURATION_MS: u16 = 20;

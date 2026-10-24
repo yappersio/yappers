@@ -153,11 +153,14 @@ fn ended_session_refuses_replays_until_its_horizon() {
         stop.created_at_ms,
     )
     .unwrap();
-    // The accepted deadline (accept + 20 s) is its latest stamp.
-    let horizon = session_row(&store, &ended).unwrap().retention_horizon_ms();
+    // The stop ends it, so its accepted deadline (accept + 20 s, up to a day for a real call)
+    // keeps nothing: the offer's expiry is its latest stamp.
+    let row = session_row(&store, &ended).unwrap();
+    assert_eq!(row.deadline_ms, Some(base_ms + 22_000));
+    let horizon = row.retention_horizon_ms();
     assert_eq!(
         horizon,
-        base_ms + 22_000 + AUDIO_CONTROL_TTL_MS + ALLOWED_CLOCK_SKEW_MS
+        base_ms + 20_000 + AUDIO_CONTROL_TTL_MS + ALLOWED_CLOCK_SKEW_MS
     );
 
     // Older sessions, past their horizon long before the ended one's; with them the table
