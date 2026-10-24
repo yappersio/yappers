@@ -44,12 +44,16 @@ const JPEG_QUALITY: u8 = 90;
 const GIF_MAX_CANVAS_PIXELS: u64 = 16 * 1024 * 1024;
 /// A GIF animates with at most this many frames.
 pub const GIF_MAX_FRAMES: usize = 300;
-/// The CPU bound: every frame is composed at its full canvas, so frames x
-/// canvas pixels is the work. 1024 x 1024 x 300 fits (measured in release on
-/// the dev PC at about 3.5 s, about 3x that on a mid-range phone); more is a still.
-const GIF_MAX_COMPOSED_PIXELS: u64 = 1024 * 1024 * 300;
+/// The CPU bound: every frame is composed at its full canvas, about 9 ns a
+/// pixel in release on the dev PC (i9-13900K). 1024 x 1024 x 200 frames is
+/// about 2 s of composing there and some 6-8 s on a mid-range phone; more
+/// is a still.
+const GIF_MAX_COMPOSED_PIXELS: u64 = 1024 * 1024 * 200;
 /// Frames x output pixels: the edge is chosen so the animation fits this.
-const GIF_MAX_OUTPUT_PIXELS: u64 = 32 * 1024 * 1024;
+/// A scaled frame takes NeuQuant at about 90 ns an output pixel, so this
+/// bounds the palette work to about 1.5 s on the dev PC, 5-6 s on a phone,
+/// and the output to about one byte a pixel, under the byte cap.
+const GIF_MAX_OUTPUT_PIXELS: u64 = 16 * 1024 * 1024;
 /// The fresh GIF always fits one clean-image cache entry.
 const GIF_MAX_OUTPUT_BYTES: usize = 24 * 1024 * 1024;
 /// NeuQuant's sampling step for a frame of more than 256 colours (1 best, 30 fastest).
@@ -1048,6 +1052,7 @@ mod tests {
             ("498x280x100", 498, 280, 100, false),
             ("640x480x200", 640, 480, 200, false),
             ("800x600x100", 800, 600, 100, false),
+            ("1024x1024x200", 1024, 1024, 200, false),
             ("1024x1024x300", 1024, 1024, 300, false),
             ("sticker 512x512x60 transparent", 512, 512, 60, true),
         ] {
