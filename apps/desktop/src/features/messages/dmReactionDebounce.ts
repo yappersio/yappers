@@ -36,3 +36,33 @@ export function changedReactions(pending: ReadonlyMap<string, PendingReaction>):
   return [...pending].filter(([, toggle]) => toggle.latest !== toggle.initial)
     .map(([emoji, toggle]) => [emoji, toggle.latest]);
 }
+
+/** What sending one window's toggles came to. */
+export interface SentReactions {
+  /** At least one toggle waits in the outbox. */
+  readonly queued: boolean;
+  /** The first toggle that failed, if any; the others were still sent. */
+  readonly error: unknown;
+  readonly failed: boolean;
+}
+
+/**
+ * G2-01: sends every toggle of a window, one after another, whatever happens to the row meanwhile
+ * (leaving the chat unmounts it) and whether an earlier one failed. Only the outcome's display
+ * belongs to the row.
+ */
+export async function sendReactionToggles(
+  toggles: readonly (readonly [string, boolean])[],
+  send: (emoji: string, present: boolean) => Promise<{ readonly outboxPending: boolean }>,
+): Promise<SentReactions> {
+  let queued = false, failed = false, error: unknown = undefined;
+  for (const [emoji, present] of toggles) {
+    try {
+      if ((await send(emoji, present)).outboxPending) queued = true;
+    } catch (cause) {
+      if (!failed) error = cause;
+      failed = true;
+    }
+  }
+  return { queued, error, failed };
+}
