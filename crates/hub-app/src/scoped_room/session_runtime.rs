@@ -5789,6 +5789,13 @@ fn joining_dials(
     plan: &mut PassPlan,
 ) {
     for (room_id, issuer, endpoint) in app.scoped_room_runtime.joining_issuers() {
+        // A join is through another account's device, never a sibling: the key is a member's.
+        debug_assert!(
+            app.scoped_rooms()
+                .local_account_id()
+                .is_ok_and(|local| local != issuer),
+            "a Space is joined through another account's device"
+        );
         let holds_nothing = governance::state(app, room_id)
             .is_ok_and(|state| state.genesis_operation_id().is_none());
         let key = (room_id, SessionPeer::Member(issuer));

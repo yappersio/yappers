@@ -1483,6 +1483,72 @@ async fn a_banned_accounts_operations_keep_no_slot() {
     runtime.shutdown().await.unwrap();
 }
 
+/// SF-1: a just-joined Space waives the proof for the issuer it was joined through alone, and
+/// only while this device holds nothing of it. Once its genesis is held, even that issuer --
+/// and anyone else at any time -- naming a head gets WantOps, never a Heads frame, then BUSY 5000.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_join_waives_the_proof_for_its_issuer_alone_and_only_while_empty() {
+    for holds_genesis in [true, false] {
+        let owner = TestAccount::create("sf1-fresh-owner").await;
+        let fresh = TestAccount::create("sf1-fresh-device").await;
+        let issuer = TestAccount::create("sf1-fresh-issuer").await;
+        let stranger = TestAccount::create("sf1-fresh-stranger").await;
+        let network = MemoryNetwork::new();
+        let (room, _, _) = owner_creates_space_with_history_and_join_link(
+            &owner,
+            RoomScopedJoinPolicy::OPEN,
+            test_now_ms(),
+        );
+        owner
+            .app
+            .scoped_rooms()
+            .set_join_policy(
+                &owner.device,
+                room,
+                RoomScopedJoinPolicy::INVITE_ONLY,
+                test_now_ms(),
+            )
+            .unwrap();
+        // The device that "just joined": the owner itself when it holds the genesis, else a
+        // device that holds nothing of the Space, joined through someone else.
+        let (device, recorded) = if holds_genesis {
+            (&owner, stranger.account_id())
+        } else {
+            (&fresh, issuer.account_id())
+        };
+        device
+            .app
+            .scoped_room_runtime
+            .note_joining(room, recorded, issuer.endpoint_id());
+        let runtime = spawn_runtime(device, &network);
+        let (_link, mut send, mut recv) = stranger_stream(&stranger, device, &network, room).await;
+        write(&mut send, voice(room)).await.unwrap();
+        let head = RoomOperationId::from_bytes([0x72; 32]);
+        write(&mut send, heads(room, vec![head])).await.unwrap();
+        let end = loop {
+            match read(&mut recv).await {
+                RoomScopedFrameKind::WantOps { .. } => {}
+                RoomScopedFrameKind::Heads { .. } => {
+                    panic!("X waived the proof (holds genesis: {holds_genesis})")
+                }
+                other => break other,
+            }
+        };
+        assert!(
+            matches!(
+                end,
+                RoomScopedFrameKind::Close {
+                    code: RoomScopedCloseCode::BUSY,
+                    retry_after_ms: Some(5_000)
+                }
+            ),
+            "{holds_genesis}: {end:?}"
+        );
+        send.shutdown().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    }
+}
+
 /// G3-04: an invite-only stranger learns nothing of this device's frontier or holdings from
 /// heads alone. A head this device holds is asked for as an unknown one is, in a known Space as
 /// in an unknown room; a replayed invite -- every ticket carries one -- unlocks nothing; a held

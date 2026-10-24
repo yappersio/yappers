@@ -930,13 +930,14 @@ impl ScopedRoomRuntime {
         joining.insert(room, (now, issuer, endpoint));
     }
 
-    /// Whether this device joined `room` within [`JOINING_SPAN`] ([`Self::note_joining`]).
-    pub(super) fn joining(&self, room: RoomId) -> bool {
+    /// The issuer this device joined `room` through, within [`JOINING_SPAN`].
+    pub(super) fn joining_issuer(&self, room: RoomId) -> Option<AccountId> {
         self.joining
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&room)
-            .is_some_and(|(at, _, _)| at.elapsed() < JOINING_SPAN)
+            .filter(|(at, _, _)| at.elapsed() < JOINING_SPAN)
+            .map(|(_, issuer, _)| *issuer)
     }
 
     /// Every Space joined within [`JOINING_SPAN`], with the issuer it joined through.
