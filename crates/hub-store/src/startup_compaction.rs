@@ -9,7 +9,8 @@ use crate::{StoreResult, schema::META};
 const DAY: u64 = 24 * 60 * 60;
 /// The wait after a compaction: at most one a day, however the file grows meanwhile.
 const AFTER_SUCCESS: u64 = DAY;
-/// The wait after an attempt that failed, was interrupted or was skipped as too large.
+/// The wait after an attempt that failed, was interrupted, was skipped as too large or
+/// found too little unused space.
 const AFTER_FAILURE: u64 = 7 * DAY;
 /// Compaction runs only when unused pages are at least this share of the file... Below
 /// 4 GiB redb grows a file by doubling it, so the first growth after a compaction leaves it
@@ -82,21 +83,36 @@ fn attempt(
             return Ok(());
         }
     }
-    // The stats walk every table's tree. A file not worth compacting records nothing, so each
-    // start past the wait walks them again until it is.
-    let free = free_bytes(bytes, &write.stats()?);
-    if !worth_compacting(bytes, free, min_free) {
-        return Ok(());
-    }
+    // The file length alone rules a file over the cap out: no walk over every table for it.
     let skipped = bytes > MAX_BYTES;
+    // The stats walk every table's tree. A file not worth compacting records its check too,
+    // so the next start waits like after a failure instead of walking them again.
+    let free = if skipped {
+        0
+    } else {
+        free_bytes(bytes, &write.stats()?)
+    };
+    let worth = !skipped && worth_compacting(bytes, free, min_free);
     {
         let mut meta = write.open_table(META)?;
         meta.insert(ATTEMPT, now)?;
-        meta.insert(OUTCOME, if skipped { 2 } else { 0 })?;
+        meta.insert(
+            OUTCOME,
+            if skipped {
+                2
+            } else if worth {
+                0
+            } else {
+                3
+            },
+        )?;
     }
     write.commit()?; // An interrupted/failed attempt also waits a week.
     if skipped {
         tracing::info!(bytes, "startup compaction skipped: database exceeds 2 GB");
+        return Ok(());
+    }
+    if !worth {
         return Ok(());
     }
     progress(true);
