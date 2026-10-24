@@ -98,7 +98,7 @@
     :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
     :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person {
       flex: 0 0 calc(50% - 6px); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 6px;
-      min-inline-size: 0; padding: 16px 10px 12px; box-sizing: border-box; border: 1px solid var(--hub-line-default);
+      min-inline-size: 0; padding: 20px 10px 12px; box-sizing: border-box; border: 1px solid var(--hub-line-default);
       border-radius: var(--hub-radius-fixed-14); background: var(--hub-surface-raised); box-shadow: var(--hub-shadow-raised);
     }
     :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person[data-speaking] { border-color: var(--hub-voice-speaking); box-shadow: 0 0 0 1px var(--hub-voice-speaking), var(--hub-shadow-raised); }
@@ -121,10 +121,10 @@
       .mobile-lens-reading-glass { display:none; }
     }
   }
-  /* A 320 px phone keeps two cards a row with a smaller lens. */
+  /* A 320 px phone keeps two cards a row with a smaller lens, under the corner flags. */
   @media (max-width: 359.98px) {
     :root.hub-exp-lens[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size: 44px; block-size: 44px; min-inline-size: 44px; max-inline-size: 44px; min-block-size: 44px; max-block-size: 44px; }
-    :root.hub-exp-lens[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { padding: 12px 8px 10px; }
+    :root.hub-exp-lens[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { padding: 24px 8px 10px; }
   }
   .hub-exp-lens .mobile-lens-switch-cover { position: absolute; inset: 0; background: var(--hub-surface-chrome-solid); }
   .hub-exp-lens .mobile-lens-switch-cover canvas { inline-size: 100%; block-size: 100%; object-fit: cover; opacity: .45; }
