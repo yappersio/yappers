@@ -4,6 +4,7 @@ use crate::HubApp;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId, RoomOperationId},
+    limits::ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     message::MessageType,
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind, RoomScopedWantOpsList},
@@ -43,6 +44,7 @@ struct Permit<'a> {
     room: RoomId,
     peer: AccountId,
     succeeded: bool,
+    completed: bool,
 }
 impl CatchUps {
     fn begin(&self, room: RoomId, peer: AccountId) -> Result<Permit<'_>, &'static str> {
@@ -77,6 +79,7 @@ impl CatchUps {
             room,
             peer,
             succeeded: false,
+            completed: false,
         })
     }
 }
@@ -94,7 +97,16 @@ impl Drop for Permit<'_> {
                 book.rooms.remove(&self.room);
             }
         }
+        drop(book);
+        if !self.completed && !self.succeeded {
+            failed(self.room, self.peer, "cancelled");
+        }
     }
+}
+
+fn failed(room: RoomId, peer: AccountId, reason: &'static str) -> bool {
+    tracing::debug!(?room, ?peer, reason, "scoped governance catch-up failed");
+    false
 }
 
 pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
@@ -122,7 +134,7 @@ pub(super) async fn recover(
     }
     let mut permit = match app.scoped_room_runtime.join_catch_ups.begin(room, peer) {
         Ok(permit) => permit,
-        Err(_) => return false,
+        Err(reason) => return failed(room, peer, reason),
     };
     let peer_authority = app.scoped_room_runtime.held_unadmitted(room, peer);
     let deadline = tokio::time::Instant::now() + DEADLINE;
@@ -141,9 +153,24 @@ pub(super) async fn recover(
         ),
     )
     .await;
-    let succeeded = matches!(outcome, Ok(Ok(true)));
-    permit.succeeded = succeeded;
-    succeeded
+    permit.completed = true;
+    match outcome {
+        Ok(Ok(succeeded)) => {
+            permit.succeeded = succeeded;
+            succeeded
+        }
+        Ok(Err(error)) => {
+            tracing::debug!(
+                ?room,
+                ?peer,
+                ?error,
+                reason = "validation_or_store_error",
+                "scoped governance catch-up failed"
+            );
+            false
+        }
+        Err(_) => failed(room, peer, "deadline"),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -173,20 +200,28 @@ async fn pull(
             None => {
                 let remaining = MAX_BYTES.saturating_sub(bytes);
                 if remaining == 0 {
-                    return Ok(false);
+                    return Ok(failed(room, peer, "byte_limit"));
                 }
-                // Count framing too. Take stops the read at the budget boundary even when
-                // the peer declares a frame larger than the remaining allowance.
+                // Take caps bytes read; the generic reader can still allocate the declared
+                // body length, bounded by the protocol's frame maximum.
                 let mut limited = (&mut *recv).take(remaining as u64);
-                let raw =
-                    hub_net::read_frame_generic(&mut limited, &[MessageType::RoomScoped], DEADLINE)
-                        .await?;
+                let raw = match hub_net::read_frame_generic(
+                    &mut limited,
+                    &[MessageType::RoomScoped],
+                    DEADLINE,
+                )
+                .await
+                {
+                    Ok(raw) => raw,
+                    Err(_) if limited.limit() == 0 => return Ok(failed(room, peer, "byte_limit")),
+                    Err(error) => return Err(error.into()),
+                };
                 bytes += remaining - limited.limit() as usize;
                 decode_canonical_body::<RoomScopedFrame>(raw.body())?
             }
         };
         if bytes > MAX_BYTES {
-            return Ok(false);
+            return Ok(failed(room, peer, "byte_limit"));
         }
         match frame.kind {
             RoomScopedFrameKind::Heads { scope, heads, .. } if scope == space => {
@@ -200,6 +235,9 @@ async fn pull(
                         .is_none()
                     {
                         missing.insert(id);
+                        if missing.len() > MAX_OPS {
+                            return Ok(failed(room, peer, "missing_reference_limit"));
+                        }
                         asked.remove(&id); // The member may advertise a partially served closure again.
                     }
                 }
@@ -207,7 +245,7 @@ async fn pull(
             RoomScopedFrameKind::OpsPush { ops, .. } => {
                 count = count.saturating_add(ops.as_slice().len());
                 if count > MAX_OPS {
-                    return Ok(false);
+                    return Ok(failed(room, peer, "operation_limit"));
                 }
                 for op in ops.into_inner() {
                     if op.unsigned.id_body.scope != space {
@@ -238,6 +276,9 @@ async fn pull(
                             .is_none()
                         {
                             missing.insert(parent);
+                            if missing.len() > MAX_OPS {
+                                return Ok(failed(room, peer, "missing_reference_limit"));
+                            }
                         }
                     }
                     missing.remove(&id);
@@ -245,15 +286,15 @@ async fn pull(
                 }
                 missing.retain(|id| !staged.contains_key(id));
             }
-            RoomScopedFrameKind::Close { .. } => return Ok(false),
+            RoomScopedFrameKind::Close { .. } => return Ok(failed(room, peer, "peer_closed")),
             _ => {} // Catalogs, objects, keys and every other scope are ignored.
         }
         if missing.len() > MAX_OPS {
-            return Ok(false);
+            return Ok(failed(room, peer, "missing_reference_limit"));
         }
         if heads_seen && missing.is_empty() {
             if staged.is_empty() {
-                return Ok(false);
+                return Ok(failed(room, peer, "no_new_operations"));
             }
             // All network input is staged before any admission. A bounded detached evaluator
             // checks the complete causal/support closure, including known local dependencies.
@@ -268,8 +309,11 @@ async fn pull(
                     peer_authority.as_ref(),
                 )
             })?;
-            if !ready || tokio::time::Instant::now() >= deadline {
+            if !ready {
                 return Ok(false);
+            } // Preflight logged its specific refusal.
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(failed(room, peer, "deadline"));
             }
             crate::run_store_work(|| {
                 app.scoped_rooms().admit_catch_up_with_authority(
@@ -287,11 +331,11 @@ async fn pull(
                 }
                 Ok(member)
             })?;
-            return Ok(member);
+            return Ok(member || failed(room, peer, "admission_not_member"));
         }
         let want: Vec<_> = missing.difference(&asked).copied().collect();
         // A bounded WantOps identifies only what this peer itself advertised or supplied.
-        for ids in want.chunks(64) {
+        for ids in want.chunks(ROOM_SCOPED_SESSION_WANT_OPERATIONS) {
             let frame = RoomScopedFrame {
                 version: WireVersion::new(),
                 kind: RoomScopedFrameKind::WantOps {
@@ -321,13 +365,13 @@ fn preflight(
     let mut local_bytes = 0usize;
     while let Some(id) = walk.pop() {
         if tokio::time::Instant::now() >= deadline {
-            return Ok(false);
+            return Ok(failed(room, peer, "deadline"));
         }
         if inputs.contains_key(&id) {
             continue;
         }
         if inputs.len() >= MAX_OPS {
-            return Ok(false);
+            return Ok(failed(room, peer, "preflight_operation_limit"));
         }
         let op = match staged.get(&id) {
             Some(op) => op.clone(),
@@ -339,15 +383,15 @@ fn preflight(
                 Some(op) => {
                     local_bytes += encode_canonical_body(&op)?.len();
                     if local_bytes > MAX_BYTES {
-                        return Ok(false);
+                        return Ok(failed(room, peer, "preflight_byte_limit"));
                     }
                     op
                 }
-                None => return Ok(false),
+                None => return Ok(failed(room, peer, "missing_local_reference")),
             },
         };
         if op.unsigned.id_body.scope != space {
-            return Ok(false);
+            return Ok(failed(room, peer, "foreign_dependency_scope"));
         }
         let author = op.unsigned.id_body.author_account_id;
         let authority = match app.scoped_rooms().resolve_authority(room, author) {
@@ -384,70 +428,31 @@ fn preflight(
     }
     let mut evaluator = GovernanceEvaluator::new(room, now_ms);
     let result = evaluator.insert(inputs.into_values().collect());
-    Ok(tokio::time::Instant::now() < deadline
-        && result.refused.is_empty()
-        && result.capped == 0
-        && evaluator
-            .verdicts()
-            .all(|(_, verdict)| verdict.is_admitted())
-        && evaluator.current_state().is_member(peer))
+    if tokio::time::Instant::now() >= deadline {
+        return Ok(failed(room, peer, "deadline"));
+    }
+    if !result.refused.is_empty() || result.capped != 0 {
+        tracing::debug!(?room, ?peer, refused = ?result.refused, capped = result.capped,
+            reason = "preflight_governance_refused", "scoped governance catch-up failed");
+        return Ok(false);
+    }
+    if let Some((operation, verdict)) = evaluator
+        .verdicts()
+        .find(|(_, verdict)| !verdict.is_admitted())
+    {
+        tracing::debug!(
+            ?room,
+            ?peer,
+            ?operation,
+            ?verdict,
+            reason = "preflight_governance_invalid",
+            "scoped governance catch-up failed"
+        );
+        return Ok(false);
+    }
+    Ok(evaluator.current_state().is_member(peer) || failed(room, peer, "preflight_not_member"))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test(start_paused = true)]
-    async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
-        let book = CatchUps::default();
-        let room = RoomId::from_bytes([1; 32]);
-        let other = RoomId::from_bytes([2; 32]);
-        let mut held = Vec::new();
-        for n in 1..=4 {
-            held.push(book.begin(room, AccountId::from_bytes([n; 32])).unwrap());
-        }
-        assert!(matches!(
-            book.begin(room, AccountId::from_bytes([1; 32])),
-            Err("pair_in_flight")
-        ));
-        assert!(matches!(
-            book.begin(room, AccountId::from_bytes([5; 32])),
-            Err("room_concurrency")
-        ));
-        drop(held.pop());
-        assert!(matches!(
-            book.begin(room, AccountId::from_bytes([4; 32])),
-            Err("pair_cooldown")
-        ));
-        drop(book.begin(room, AccountId::from_bytes([5; 32])).unwrap());
-        drop(held);
-        for _ in 0..2 {
-            let mut success = book.begin(room, AccountId::from_bytes([6; 32])).unwrap();
-            success.succeeded = true;
-        }
-        assert_eq!(book.0.lock().unwrap().rooms[&room].failed.len(), 5);
-        for n in 0..MAX_PAIRS_PER_ROOM - 5 {
-            let mut id = [9; 32];
-            id[..8].copy_from_slice(&(n as u64).to_le_bytes());
-            drop(book.begin(room, AccountId::from_bytes(id)).unwrap());
-        }
-        assert!(matches!(
-            book.begin(room, AccountId::from_bytes([6; 32])),
-            Err("room_pair_cap")
-        ));
-        assert_eq!(
-            book.0.lock().unwrap().rooms[&room].failed.len(),
-            MAX_PAIRS_PER_ROOM
-        );
-        let mut other_success = book.begin(other, AccountId::from_bytes([6; 32])).unwrap();
-        other_success.succeeded = true;
-        drop(other_success);
-        assert!(!book.0.lock().unwrap().rooms.contains_key(&other));
-        tokio::time::advance(COOLDOWN - Duration::from_millis(1)).await;
-        assert!(book.begin(room, AccountId::from_bytes([1; 32])).is_err());
-        tokio::time::advance(Duration::from_millis(1)).await;
-        let mut success = book.begin(room, AccountId::from_bytes([1; 32])).unwrap();
-        success.succeeded = true;
-        drop(success);
-        assert!(book.0.lock().unwrap().rooms.is_empty());
-    }
-}
+#[path = "join_catch_up_tests.rs"]
+mod tests;

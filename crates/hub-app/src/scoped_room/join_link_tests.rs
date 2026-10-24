@@ -40,15 +40,15 @@ const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(120);
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. Copied from `session_runtime_tests.rs`'s own `TestAccount`.
-struct TestAccount {
+pub(super) struct TestAccount {
     _dir: tempfile::TempDir,
-    app: Arc<HubApp>,
-    identity: LocalIdentity,
-    device: Arc<DeviceKeyBundle>,
+    pub(super) app: Arc<HubApp>,
+    pub(super) identity: LocalIdentity,
+    pub(super) device: Arc<DeviceKeyBundle>,
 }
 
 impl TestAccount {
-    async fn create(password: &str) -> Self {
+    pub(super) async fn create(password: &str) -> Self {
         let dir = tempfile::tempdir().expect("create test data directory");
         let app = Arc::new(HubApp::open(Some(dir.path())).expect("open app"));
         let vault_password = VaultPassword::new(password);
@@ -76,16 +76,16 @@ impl TestAccount {
         }
     }
 
-    fn account_id(&self) -> AccountId {
+    pub(super) fn account_id(&self) -> AccountId {
         self.identity.account_id()
     }
 
-    fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
+    pub(super) fn endpoint_id(&self) -> hub_core::ids::IrohEndpointId {
         self.identity.iroh_endpoint_id()
     }
 }
 
-fn test_now_ms() -> u64 {
+pub(super) fn test_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -108,7 +108,7 @@ fn loopback_endpoint_hint(id: hub_core::ids::IrohEndpointId) -> super::ScopedEnd
 /// Polls `condition` every 10 virtual ms (auto-advancing the paused clock as
 /// needed) until it becomes true, bounded by [`WAIT_FOR_HARD_BOUND`] of
 /// virtual time. Copied from `session_runtime_tests.rs`'s own helper.
-async fn wait_for(mut condition: impl FnMut() -> bool) {
+pub(super) async fn wait_for(mut condition: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT_FOR_HARD_BOUND;
     loop {
         if condition() {
@@ -125,13 +125,13 @@ async fn wait_for(mut condition: impl FnMut() -> bool) {
 /// Cooperatively yields long enough for any already-queued, non-timer work
 /// to settle, without advancing the clock. Copied from
 /// `session_runtime_tests.rs`'s own helper.
-async fn settle() {
+pub(super) async fn settle() {
     for _ in 0..200 {
         tokio::task::yield_now().await;
     }
 }
 
-fn has_message_text(
+pub(super) fn has_message_text(
     account: &TestAccount,
     room_id: RoomId,
     channel_id: RoomChannelId,
@@ -165,7 +165,7 @@ const PLAIN_LINK: ScopedJoinLinkOptions = ScopedJoinLinkOptions {
 
 /// [`owner_creates_space_with_history_and_link`] with a link of
 /// [`PLAIN_LINK`].
-fn owner_creates_space_with_history_and_join_link(
+pub(super) fn owner_creates_space_with_history_and_join_link(
     owner: &TestAccount,
     policy: RoomScopedJoinPolicy,
     base_ms: u64,
@@ -251,7 +251,10 @@ fn refused(error: &ScopedJoinLinkRedemptionError, refusal: RoomScopedJoinLinkRef
     )
 }
 
-fn spawn_runtime(account: &TestAccount, network: &MemoryNetwork) -> ScopedRoomSessionRuntime {
+pub(super) fn spawn_runtime(
+    account: &TestAccount,
+    network: &MemoryNetwork,
+) -> ScopedRoomSessionRuntime {
     ScopedRoomSessionRuntime::spawn(
         Arc::clone(&account.app),
         account.identity,
@@ -2107,6 +2110,3 @@ async fn p8_expired_relay_entries_do_not_resurrect_or_block_a_fresh_request() {
             .is_some()
     );
 }
-
-#[path = "join_catch_up_tests.rs"]
-mod catch_up_tests;

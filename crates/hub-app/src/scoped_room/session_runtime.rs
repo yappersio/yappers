@@ -5201,7 +5201,7 @@ async fn reap_finished_sessions(
             }
             let mut floor = end.floor(key.1.is_sibling());
             if !dials_first(local_account_id, local_device_id, key.1)
-                && !matches!(end, SessionEnd::Busy(delay) if delay <= Duration::from_millis(500))
+                && !matches!(end, SessionEnd::Busy(delay) if delay <= Duration::from_millis(u64::from(super::join::JOIN_NOT_READY_RETRY_AFTER_MS)))
             {
                 floor = Some(floor.map_or(REDIAL_YIELD, |floor| floor.max(REDIAL_YIELD)));
             }
@@ -7000,7 +7000,7 @@ async fn run_inbound_accept_inner(
                 slot,
                 evict,
             }),
-            Ok(ScopedJoinLinkAnswer::Ended) => {
+            Ok(ScopedJoinLinkAnswer::Ended { .. }) => {
                 pending.served(RoomScopedCloseCode::DONE, b"join finished");
                 None
             }
@@ -7022,7 +7022,7 @@ async fn run_inbound_accept_inner(
     .await
     {
         Ok(ScopedJoinLinkAnswer::Joined(handle)) => handle,
-        Ok(ScopedJoinLinkAnswer::Ended) => {
+        Ok(ScopedJoinLinkAnswer::Ended { .. }) => {
             pending.served(RoomScopedCloseCode::DONE, b"join finished");
             return None;
         }

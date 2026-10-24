@@ -642,7 +642,9 @@ async fn invitee_cannot_send_ops_before_joining() {
 
     assert!(matches!(
         owner_result,
-        Ok(join::ScopedJoinLinkAnswer::Ended)
+        Ok(join::ScopedJoinLinkAnswer::Ended {
+            retry_after_ms: Some(5_000)
+        })
     ));
     assert!(
         !governance::state(&owner.app, room_id)

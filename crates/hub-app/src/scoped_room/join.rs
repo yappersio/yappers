@@ -222,9 +222,10 @@ use super::{
 };
 
 /// 6e E2: how long a link device asks a requester over its verification
-/// rate to wait before it asks again.
+/// rate to wait before it asks again; also the non-member catch-up fallback.
 pub(super) const JOIN_WORK_BUSY_RETRY_AFTER_MS: u32 = 5_000;
-const JOIN_NOT_READY_RETRY_AFTER_MS: u32 = 500;
+/// A short retry after temporary readiness failure or newly learned membership.
+pub(super) const JOIN_NOT_READY_RETRY_AFTER_MS: u32 = 500;
 /// How long a link device waits for the requester to close after it ended
 /// a join-link session (see `linger`).
 const JOIN_LINK_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
@@ -342,22 +343,9 @@ pub async fn establish_and_join_scoped_session(
     invite_ticket: Option<&ScopedInviteTicket>,
     now_ms: u64,
 ) -> Result<ScopedSyncHandle, ScopedJoinError> {
-    match establish_and_join_scoped_session_outcome(
-        app,
-        link,
-        session,
-        device,
-        invite_ticket,
-        now_ms,
-    )
-    .await?
-    {
-        ScopedJoinLinkAnswer::Joined(handle) => Ok(handle),
-        ScopedJoinLinkAnswer::Ended => Err(ScopedJoinError::ClosedByPeer {
-            code: RoomScopedCloseCode::BUSY.code(),
-            retry_after_ms: Some(5_000),
-        }),
-    }
+    establish_and_join_scoped_session_outcome(app, link, session, device, invite_ticket, now_ms)
+        .await?
+        .into_handle()
 }
 
 pub(super) async fn establish_and_join_scoped_session_outcome(
@@ -386,20 +374,18 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
     }
     let is_invitee = visibility == ScopedSessionVisibility::Invitee;
     if local_role == RoomScopedSessionRole::RESPONDER && is_invitee {
-        if matches!(
-            run_issuer_join(
-                &app,
-                &mut send,
-                &mut recv,
-                room_id,
-                peer_account_id,
-                &device,
-                now_ms,
-            )
-            .await?,
-            LinkIssuerOutcome::Ended
-        ) {
-            return Ok(ScopedJoinLinkAnswer::Ended);
+        if let LinkIssuerOutcome::Ended { retry_after_ms } = run_issuer_join(
+            &app,
+            &mut send,
+            &mut recv,
+            room_id,
+            peer_account_id,
+            &device,
+            now_ms,
+        )
+        .await?
+        {
+            return Ok(ScopedJoinLinkAnswer::Ended { retry_after_ms });
         }
     } else if local_role == RoomScopedSessionRole::INITIATOR
         && (is_invitee || invite_ticket.is_some())
@@ -566,7 +552,9 @@ fn link_removal_outcome(outcome: Result<(), ScopedJoinError>) -> LinkIssuerOutco
     if let Err(error) = outcome {
         tracing::debug!(?error, "scoped join removal notice ended");
     }
-    LinkIssuerOutcome::Ended
+    LinkIssuerOutcome::Ended {
+        retry_after_ms: None,
+    }
 }
 
 /// How [`serve_notice`] ended.
@@ -891,7 +879,7 @@ async fn run_issuer_join(
             return Err(ScopedJoinError::Unauthorized);
         }
         _ if super::join_catch_up::member_opening(&request_frame) => {
-            recover_member_opening(
+            let retry_after_ms = recover_member_opening(
                 app,
                 send,
                 recv,
@@ -901,7 +889,9 @@ async fn run_issuer_join(
                 now_ms,
             )
             .await?;
-            return Ok(LinkIssuerOutcome::Ended);
+            return Ok(LinkIssuerOutcome::Ended {
+                retry_after_ms: Some(retry_after_ms),
+            });
         }
         _ => {
             return Err(abort(
@@ -1216,7 +1206,24 @@ async fn run_invitee_join(
 /// stored or refused request ends the session with nothing to install.
 pub(super) enum ScopedJoinLinkAnswer {
     Joined(ScopedSyncHandle),
-    Ended,
+    Ended { retry_after_ms: Option<u32> },
+}
+
+impl ScopedJoinLinkAnswer {
+    fn into_handle(self) -> Result<ScopedSyncHandle, ScopedJoinError> {
+        match self {
+            Self::Joined(handle) => Ok(handle),
+            Self::Ended { retry_after_ms } => Err(ScopedJoinError::ClosedByPeer {
+                code: if retry_after_ms.is_some() {
+                    RoomScopedCloseCode::BUSY
+                } else {
+                    RoomScopedCloseCode::DONE
+                }
+                .code(),
+                retry_after_ms,
+            }),
+        }
+    }
 }
 
 /// Runs the S25b2 join-link exchange for a peer the handshake classified
@@ -1271,7 +1278,9 @@ pub(super) async fn establish_and_answer_join_link(
         }
     };
     match answer {
-        LinkIssuerOutcome::Ended => Ok(ScopedJoinLinkAnswer::Ended),
+        LinkIssuerOutcome::Ended { retry_after_ms } => {
+            Ok(ScopedJoinLinkAnswer::Ended { retry_after_ms })
+        }
         LinkIssuerOutcome::Joined => Ok(ScopedJoinLinkAnswer::Joined(
             sync::spawn_from_established_stream(
                 app,
@@ -1288,7 +1297,7 @@ pub(super) async fn establish_and_answer_join_link(
 }
 
 enum LinkIssuerOutcome {
-    Ended,
+    Ended { retry_after_ms: Option<u32> },
     Joined,
 }
 
@@ -1326,7 +1335,7 @@ struct LinkPeer {
 /// Then the request is stored, admitted at once or refused -- see
 /// `join_request::ScopedRoomUseCases::record_join_request`'s own doc for
 /// exactly how each outcome is decided. `Stored`/`Refused` reply and end the
-/// session cleanly (`LinkIssuerOutcome::Ended`, a normal `DONE` close, never
+/// session cleanly (`LinkIssuerOutcome::Ended`, with the written retry hint when BUSY; never
 /// an error); `ApproveNow` mints an invite through the link and falls through
 /// to [`finish_ticket_join`] exactly like an ordinary ticket holder. Every
 /// other device judges that invite by the link's record alone, never by the
@@ -1366,7 +1375,7 @@ async fn run_link_issuer_join(
             ));
         }
         _ if super::join_catch_up::member_opening(&first_frame) => {
-            recover_member_opening(
+            let retry_after_ms = recover_member_opening(
                 app,
                 send,
                 recv,
@@ -1376,7 +1385,9 @@ async fn run_link_issuer_join(
                 now_ms,
             )
             .await?;
-            return Ok(LinkIssuerOutcome::Ended);
+            return Ok(LinkIssuerOutcome::Ended {
+                retry_after_ms: Some(retry_after_ms),
+            });
         }
         _ => {
             return Err(ScopedJoinError::Protocol(
@@ -1447,15 +1458,18 @@ async fn run_link_issuer_join(
             )
             .await?;
             linger(recv).await;
-            return Ok(LinkIssuerOutcome::Ended);
+            return Ok(LinkIssuerOutcome::Ended {
+                retry_after_ms: Some(JOIN_WORK_BUSY_RETRY_AFTER_MS),
+            });
         }
         WorkCheck::Verify {
             challenge,
             work,
             bits,
         } => {
-            let verified = tokio::task::spawn_blocking(move || {
-                hub_crypto::verify_work(JoinGuard::params(), &challenge, &work, bits)
+            let (verified, work) = tokio::task::spawn_blocking(move || {
+                hub_crypto::verify_work(JoinGuard::params(), &challenge, &work.work, bits)
+                    .map(|verified| (verified, work))
             })
             .await
             .map_err(|_| ScopedJoinError::WorkUnavailable)?
@@ -1465,12 +1479,11 @@ async fn run_link_issuer_join(
                     room_id,
                     join_link.operation_id,
                     peer_account_id,
-                    ext.work.expect("a verified check carries work"),
+                    work,
                     bits,
                     now_ms,
                 );
-            }
-            if !verified {
+            } else {
                 let fresh = guard
                     .check(
                         room_id,
@@ -1502,7 +1515,9 @@ async fn run_link_issuer_join(
         Ok(ScopedJoinRequestRecorded::Stored) => {
             reply_join_link(send, RoomScopedJoinLinkResult::RequestStored).await?;
             end_join_link_session(send, recv).await?;
-            return Ok(LinkIssuerOutcome::Ended);
+            return Ok(LinkIssuerOutcome::Ended {
+                retry_after_ms: None,
+            });
         }
         Ok(ScopedJoinRequestRecorded::ApproveNow) => use_cases.admit_through_link(
             device,
@@ -1572,16 +1587,16 @@ async fn recover_member_opening(
     peer: AccountId,
     opening: RoomScopedFrame,
     now_ms: u64,
-) -> Result<(), ScopedJoinError> {
+) -> Result<u32, ScopedJoinError> {
     let member = super::join_catch_up::recover(app, room, peer, send, recv, opening, now_ms).await;
-    write_close_retry(
-        send,
-        RoomScopedCloseCode::BUSY,
-        if member { 500 } else { 5_000 },
-    )
-    .await?;
+    let retry_after_ms = if member {
+        JOIN_NOT_READY_RETRY_AFTER_MS
+    } else {
+        JOIN_WORK_BUSY_RETRY_AFTER_MS
+    };
+    write_close_retry(send, RoomScopedCloseCode::BUSY, retry_after_ms).await?;
     linger(recv).await;
-    Ok(())
+    Ok(retry_after_ms)
 }
 
 /// The typed refusal a join-link request answers `error` with, `None` for a
@@ -1634,7 +1649,9 @@ async fn ask_join_work(
 ) -> Result<LinkIssuerOutcome, ScopedJoinError> {
     reply_join_link(send, RoomScopedJoinLinkResult::WorkRequired(ask)).await?;
     end_join_link_session(send, recv).await?;
-    Ok(LinkIssuerOutcome::Ended)
+    Ok(LinkIssuerOutcome::Ended {
+        retry_after_ms: None,
+    })
 }
 
 /// Answers a join-link request `refusal` and ends the session cleanly.
@@ -1645,7 +1662,9 @@ async fn refuse_join_link(
 ) -> Result<LinkIssuerOutcome, ScopedJoinError> {
     reply_join_link(send, RoomScopedJoinLinkResult::Refused(refusal)).await?;
     end_join_link_session(send, recv).await?;
-    Ok(LinkIssuerOutcome::Ended)
+    Ok(LinkIssuerOutcome::Ended {
+        retry_after_ms: None,
+    })
 }
 
 async fn reply_join_link(
@@ -2197,6 +2216,22 @@ mod refusal_tests {
         )
     }
 
+    #[test]
+    fn ended_join_returns_the_written_retry_hint() {
+        for (retry_after_ms, expected) in [
+            (Some(500), RoomScopedCloseCode::BUSY),
+            (Some(5_000), RoomScopedCloseCode::BUSY),
+            (None, RoomScopedCloseCode::DONE),
+        ] {
+            let error = ScopedJoinLinkAnswer::Ended { retry_after_ms }
+                .into_handle()
+                .unwrap_err();
+            assert!(
+                matches!(error, ScopedJoinError::ClosedByPeer { code, retry_after_ms: actual } if code == expected.code() && actual == retry_after_ms)
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn transient_join_errors_write_busy_and_drain_before_closing() {
         for error in [
@@ -2316,7 +2351,7 @@ mod refusal_tests {
                     );
                 }
             );
-            assert!(matches!(outcome, LinkIssuerOutcome::Ended));
+            assert!(matches!(outcome, LinkIssuerOutcome::Ended { .. }));
         }
     }
 

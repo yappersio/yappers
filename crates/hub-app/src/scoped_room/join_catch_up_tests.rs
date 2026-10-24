@@ -1,14 +1,24 @@
+use super::super::join_link_tests::{
+    TestAccount, has_message_text, owner_creates_space_with_history_and_join_link, settle,
+    spawn_runtime, test_now_ms, wait_for,
+};
+use super::super::{ScopedJoinLinkRedemption, ScopedRoomSessionRuntime};
 use super::*;
+use crate::ScopedJoinLink;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::RoomOperationId,
     message::MessageType,
     room_scoped_session::{
-        RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList, RoomScopedObjectBatch,
-        RoomScopedOpsList,
+        RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind, RoomScopedHeadsList,
+        RoomScopedObjectBatch, RoomScopedOpsList,
     },
     wire::WireVersion,
 };
+use hub_core::{
+    room_scoped_control::RoomScopedJoinPolicy, room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
+};
+use hub_net::{MemoryNetwork, ScopedDialer, ScopedListener};
 use tokio::io::AsyncWriteExt;
 
 #[tokio::test(start_paused = true)]
@@ -476,4 +486,59 @@ async fn a_held_handshake_authority_does_not_change_normal_resolution() {
         Arc::ptr_eq(&resolved, &known),
         "explicit peer authority must never replace existing local knowledge"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn catch_up_failures_are_bounded_per_room_and_success_has_no_cooldown() {
+    let book = CatchUps::default();
+    let room = RoomId::from_bytes([1; 32]);
+    let other = RoomId::from_bytes([2; 32]);
+    let mut held = Vec::new();
+    for n in 1..=4 {
+        held.push(book.begin(room, AccountId::from_bytes([n; 32])).unwrap());
+    }
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([1; 32])),
+        Err("pair_in_flight")
+    ));
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([5; 32])),
+        Err("room_concurrency")
+    ));
+    drop(held.pop());
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([4; 32])),
+        Err("pair_cooldown")
+    ));
+    drop(book.begin(room, AccountId::from_bytes([5; 32])).unwrap());
+    drop(held);
+    for _ in 0..2 {
+        let mut success = book.begin(room, AccountId::from_bytes([6; 32])).unwrap();
+        success.succeeded = true;
+    }
+    assert_eq!(book.0.lock().unwrap().rooms[&room].failed.len(), 5);
+    for n in 0..MAX_PAIRS_PER_ROOM - 5 {
+        let mut id = [9; 32];
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+        drop(book.begin(room, AccountId::from_bytes(id)).unwrap());
+    }
+    assert!(matches!(
+        book.begin(room, AccountId::from_bytes([6; 32])),
+        Err("room_pair_cap")
+    ));
+    assert_eq!(
+        book.0.lock().unwrap().rooms[&room].failed.len(),
+        MAX_PAIRS_PER_ROOM
+    );
+    let mut other_success = book.begin(other, AccountId::from_bytes([6; 32])).unwrap();
+    other_success.succeeded = true;
+    drop(other_success);
+    assert!(!book.0.lock().unwrap().rooms.contains_key(&other));
+    tokio::time::advance(COOLDOWN - Duration::from_millis(1)).await;
+    assert!(book.begin(room, AccountId::from_bytes([1; 32])).is_err());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let mut success = book.begin(room, AccountId::from_bytes([1; 32])).unwrap();
+    success.succeeded = true;
+    drop(success);
+    assert!(book.0.lock().unwrap().rooms.is_empty());
 }
