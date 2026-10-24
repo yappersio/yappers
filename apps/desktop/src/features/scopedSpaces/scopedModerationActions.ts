@@ -28,6 +28,7 @@ import {
   scopedUnbanMember,
   type ScopedPurgeWindow,
 } from "../../bridge/scopedModerationBridge";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { CALL_NOT_ENDED, endSpaceCall } from "../calls/callImpact";
 
@@ -42,6 +43,7 @@ import {
   fetchScopedSpaceMembers,
   fetchScopedSpaceModeration,
 } from "./scopedSpaceQueries";
+import { scopedMemberPaging } from "./scopedMemberPaging";
 import { SCOPED_SPACE_LIST_KEY, scopedMembersKey } from "./scopedSpaceQueryRuntime";
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -54,6 +56,37 @@ export type ScopedModerationTarget =
   | { kind: "appointAdmin"; accountId: string }
   | { kind: "removeAdmin"; accountId: string }
   | { kind: "cutUse"; accountId: string };
+
+/**
+ * Where `accountId` stands in a Space's loaded member list (R5-C-01): its row while listed;
+ * `"departed"` only once every page is loaded (`complete`) without it; else `"unknown"`. A member
+ * search reaches members the loaded pages do not hold yet, so absence from a partial list proves
+ * nothing, and the backend's own membership check decides.
+ */
+export function rosterStanding(
+  members: readonly ScopedSpaceMember[] | null,
+  complete: boolean,
+  accountId: string,
+): ScopedSpaceMember | "departed" | "unknown" {
+  const listed = members?.find((member) => member.accountId === accountId);
+  if (listed !== undefined) return listed;
+  return members !== null && complete ? "departed" : "unknown";
+}
+
+/** `rosterStanding` over the query store's member list of `spaceId` and its paging. */
+export function scopedRosterStanding(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  accountId: string,
+): ScopedSpaceMember | "departed" | "unknown" {
+  const entry = store.getState().entries[scopedMembersKey(spaceId)];
+  const paging = scopedMemberPaging.getState().pages[spaceId];
+  return rosterStanding(
+    entry?.kind === "members" ? entry.members : null,
+    paging !== undefined && paging.next === null,
+    accountId,
+  );
+}
 
 /**
  * Whether the last settled lists still show what a confirmed target is about: the member (kick and
@@ -81,7 +114,7 @@ export function moderationTargetListed(
     case "cutUse": {
       const members = entries[scopedMembersKey(spaceId)];
       if (members?.kind !== "members" || members.status !== "ready") return true;
-      return members.members.some((member) => member.accountId === target.accountId);
+      return scopedRosterStanding(store, spaceId, target.accountId) !== "departed";
     }
   }
 }

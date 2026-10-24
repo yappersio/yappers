@@ -16,6 +16,7 @@ import {
   kickScopedMemberAction,
   leaveScopedSpaceAction,
   moderationTargetListed,
+  rosterStanding,
   runScopedModerationAction,
   unbanScopedMemberAction,
 } from "./scopedModerationActions";
@@ -25,6 +26,7 @@ import {
   scopedModerationKey,
 } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { resetScopedMemberPaging, setScopedMemberPaging } from "./scopedMemberPaging";
 import { CALL_NOT_ENDED } from "../calls/callImpact";
 
 vi.mock("../../bridge/scopedModerationBridge", () => ({
@@ -251,8 +253,10 @@ describe("moderationTargetListed", () => {
     updateRequired: false,
   };
 
-  function seed(status: "ready" | "refreshing" = "ready", withMember = true, withSpace = true) {
+  function seed(status: "ready" | "refreshing" = "ready", withMember = true, withSpace = true, complete = true) {
     const store = createScopedSpaceQueryStore();
+    resetScopedMemberPaging();
+    setScopedMemberPaging(SPACE_ID, { next: complete ? null : "f".repeat(64), total: 900 });
     store.getState().replace(scopedMembersKey(SPACE_ID), {
       ...base,
       kind: "members",
@@ -285,6 +289,15 @@ describe("moderationTargetListed", () => {
       expect(moderationTargetListed(seed("ready", false), SPACE_ID, target)).toBe(false);
       expect(moderationTargetListed(seed(), SPACE_ID, { ...target, accountId: "f".repeat(64) })).toBe(false);
     }
+  });
+
+  it("never takes a member the loaded pages do not hold yet for gone (R5-C-01)", () => {
+    for (const kind of ["kick", "appointAdmin", "removeAdmin", "cutUse"] as const) {
+      const target = { kind, accountId: "f".repeat(64) };
+      expect(moderationTargetListed(seed("ready", true, true, false), SPACE_ID, target)).toBe(true);
+      expect(moderationTargetListed(seed("ready", true, true, true), SPACE_ID, target)).toBe(false);
+    }
+    resetScopedMemberPaging();
   });
 
   it("follows the settled Space list for a leave", () => {
@@ -362,5 +375,17 @@ describe("runScopedModerationAction", () => {
     expect(scopedRemoveAdmin).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID);
     expect(scopedSpaceMembersPage).toHaveBeenCalledTimes(2);
     expect(scopedKickMember).not.toHaveBeenCalled();
+  });
+});
+
+describe("rosterStanding", () => {
+  const row = { ...OWNER, accountId: MEMBER_ACCOUNT_ID, isOwner: false };
+
+  it("is the row while listed, gone only from a complete list, else unknown", () => {
+    expect(rosterStanding([row], false, MEMBER_ACCOUNT_ID)).toBe(row);
+    expect(rosterStanding([row], true, MEMBER_ACCOUNT_ID)).toBe(row);
+    expect(rosterStanding([row], true, "f".repeat(64))).toBe("departed");
+    expect(rosterStanding([row], false, "f".repeat(64))).toBe("unknown");
+    expect(rosterStanding(null, true, "f".repeat(64))).toBe("unknown");
   });
 });
