@@ -599,7 +599,9 @@
   flex: none;
   min-width: 0;
   max-inline-size: 40%;
-  margin: 0;
+  /* --hub-ink-room keeps a descender or an accent inside the clip at every look's line height. */
+  margin: calc(-1 * var(--hub-ink-room)) 0;
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   color: var(--hub-text-primary);
   font: var(--hub-type-channel-title);
@@ -637,12 +639,16 @@
 .hub-scope-voice-stage.hub-part-meta-space {
   flex-shrink: 100;
   min-width: 0;
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .hub-scope-voice-stage.hub-part-meta-count {
   min-width: 0;
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1020,8 +1026,12 @@
   font: 700 16px/1.2 var(--hub-font-display);
 }
 
+/* Each look sets the name's line box to its concept's; the truncating name keeps --hub-ink-room
+   inside its clip for descenders (Relay's 29 px "Kenji" at a line height of 1). */
 .hub-scope-voice-tile.hub-part-name > [data-truncate] {
   min-width: 0;
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1452,6 +1462,8 @@
 }
 
 .hub-scope-voice-session.hub-part-peer-name > [data-truncate] {
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

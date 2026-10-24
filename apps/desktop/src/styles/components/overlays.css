@@ -747,8 +747,11 @@
   font-stretch: var(--hub-type-dialog-title-stretch);
   letter-spacing: var(--hub-type-dialog-title-tracking);
   text-transform: var(--hub-type-dialog-title-case);
-  /* One line (UI polish pass): our questions are written to fit; a name in one ends in an ellipsis. */
+  /* One line (UI polish pass): our questions are written to fit; a name in one ends in an ellipsis.
+     --hub-ink-room keeps a capital's dot or a descender inside the clip. */
   min-width: 0;
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
