@@ -8,6 +8,6 @@
   <string name="locked_call_speaker">Speaker</string>
   <string name="locked_call_with">Call with %1$s</string>
   <string name="locked_call_in_call">Call</string>
-  <string name="locked_call_answer_failed">Couldn't answer the call</string>
+  <string name="locked_call_answer_failed">Couldn\'t answer the call</string>
   <string name="push_new_message">New message</string>
 </resources>
