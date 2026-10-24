@@ -36,6 +36,14 @@
     .hub-scope-field.hub-part-root[data-layout="row"]:has(> .hub-part-control .mobile-selection-trigger)
   ) > .hub-part-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--mobile-section); color: var(--hub-text-primary); }
   :root[data-mobile-runtime] .mobile-settings-group .hub-scope-field.hub-part-root[data-layout="row"] > .hub-part-label > [data-type] { font: inherit; }
+  /* With nothing to say, the field's message line takes no room: the label centres on the value. */
+  :root[data-mobile-runtime] .mobile-settings-group .hub-scope-field.hub-part-root[data-layout="row"]:has(> .hub-part-message:empty) { grid-template-areas: "label control"; }
+  :root[data-mobile-runtime] .mobile-settings-group .hub-scope-field.hub-part-root[data-layout="row"] > .hub-part-message:empty { display: none; }
+  /* Below 360 px a select whose value would be cut beside its label goes under it, as a row does. */
+  @media (width < 360px) {
+    :root[data-mobile-runtime] .mobile-settings-group .hub-scope-select.hub-part-root:has(> .hub-part-label:not([data-visibility="hidden"])) { display: flex; flex-wrap: wrap; justify-content: flex-end; row-gap: 8px; }
+    :root[data-mobile-runtime] .mobile-settings-group .hub-scope-select.hub-part-root:has(> .hub-part-label:not([data-visibility="hidden"])) > .hub-part-label { flex: 1 0 0; min-inline-size: auto; max-inline-size: 100%; }
+  }
   /* A caption with its one action on the right (the battery optimization hint, #3). */
   :root[data-mobile-runtime] .mobile-settings-hint-row { display: flex; align-items: center; gap: 12px; min-inline-size: 0; }
   :root[data-mobile-runtime] .mobile-settings-hint-row > p { flex: 1; min-inline-size: 0; margin: 0; }

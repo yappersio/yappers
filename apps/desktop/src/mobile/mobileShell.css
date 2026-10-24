@@ -82,6 +82,10 @@
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+  /* Below 360 px a long label keeps its one line by a narrower gap to the switch. */
+  @media (width < 360px) {
+    :root[data-mobile-runtime] .hub-scope-switch.hub-part-root { column-gap: 8px; }
+  }
   .mobile-main-list { flex: 1; min-block-size: 0; overflow-y: auto; padding: var(--hub-space-3); }
   .mobile-shell[data-list="messages"] .mobile-stage-content { display: none; }
   .mobile-shell[data-page="open"] .mobile-stage-content { flex-direction: column; }

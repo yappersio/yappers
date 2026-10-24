@@ -226,13 +226,17 @@
 /* Settings: a settings row (F02), the label left, the control or the note right; on a phone the
    control is a select whose modes open in a sheet. */
 .hub-scope-experience-picker[data-variant="settings"] .hub-part-scheme-row {
+  flex-wrap: wrap;
   justify-content: space-between;
+  row-gap: var(--hub-space-2);
   block-size: auto;
   min-block-size: var(--hub-control-md);
 }
 
+/* At the row's end, and under the label only when the two do not fit. */
 .hub-scope-experience-picker[data-variant="settings"] .hub-part-scheme-slot {
   justify-items: end;
+  margin-inline-start: auto;
 }
 
 .hub-scope-experience-picker .hub-part-scheme-label {
