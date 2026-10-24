@@ -128,9 +128,15 @@
 //! account alone in every channel, and a watcher that falls behind it checks
 //! every member's devices. A watcher's first sweep, as it starts, checks
 //! this device's own account's devices: a sibling paired while this device
-//! was offline gets its keys too. A change of the own account's devices
-//! also states, at once, the loss of each device it revoked once this
-//! device has caught up on the room (ADR 0055 plan slice S37g,
+//! was offline gets its keys too. So does a key that reaches this device's
+//! account only later, sealed in a batch from elsewhere after that first
+//! sweep (an old epoch's seal a slow history pull brought): its channels'
+//! keys are sealed to the account's other devices a few seconds later, the
+//! own account's devices alone, and seals arriving meanwhile join that pass
+//! ([`own_seal_channels`], [`ScopedRoomUseCases::seal_own_devices`]). A
+//! change of the own account's devices also states, at once, the loss of
+//! each device it revoked once this device has caught up on the room (ADR
+//! 0055 plan slice S37g,
 //! [`ScopedRoomUseCases::complete_caught_up_device_losses`]).
 //!
 //! # Who seals a changed account's devices
@@ -166,6 +172,7 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_writer::decode_room_scoped_writer_keys_sealed_v2,
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{AcceptedRoomAccountAuthority, GovernanceState};
@@ -529,6 +536,48 @@ pub(super) fn sweep_trigger(
     Some((target, floor_ms, trigger?.into_bytes()))
 }
 
+/// R2-C-01: the channels where `admission`, a batch this device just admitted,
+/// brought from elsewhere a key sealed to a device of `own`, this device's
+/// account (see the module doc's "The watcher"). What this device authored
+/// itself never counts.
+pub(super) fn own_seal_channels(
+    admission: &ScopedLiveAdmission,
+    own: AccountId,
+) -> BTreeSet<RoomChannelId> {
+    let mut channels = BTreeSet::new();
+    for live in &admission.operations {
+        let body = &live.operation.unsigned.id_body;
+        if live.path == ScopedAdmissionPath::Broadcast
+            || body.operation_kind != RoomOperationKind::WRITER_LANE_CONTROL
+        {
+            continue;
+        }
+        let Some(channel_id) = body.scope.channel_id else {
+            continue;
+        };
+        let Ok(sealed) = decode_room_scoped_writer_keys_sealed_v2(&live.operation) else {
+            continue;
+        };
+        if sealed
+            .groups
+            .as_slice()
+            .iter()
+            .any(|group| group.target_account_id == own)
+        {
+            channels.insert(channel_id);
+        }
+    }
+    channels
+}
+
+/// R2-C-01: the channels whose keys a watcher seals to its own account's other
+/// devices, and when: a few seconds after the first seal that asked, so the
+/// seals one history pull brings are one pass.
+struct OwnSeals {
+    at: Instant,
+    channels: BTreeSet<RoomChannelId>,
+}
+
 /// One room's sweep waiting to run: when, what, the floor of the
 /// `created_at_ms` it authors at, and the trigger its ranks hash (see
 /// [`sweep_trigger`]).
@@ -749,8 +798,11 @@ async fn watch_room(
     // P-SPACE-CHECKPOINTS SC4: when this device writes the Space's due
     // checkpoint, once its rank's wait ends (`super::checkpoint`).
     let mut checkpoint_at: Option<Instant> = None;
+    // R2-C-01: keys that reached this device's account late, for its siblings.
+    let mut own_seals: Option<OwnSeals> = None;
     loop {
         let wake = due.as_ref().map(|due| due.at);
+        let own_seals_wake = own_seals.as_ref().map(|own_seals| own_seals.at);
         let deferred_wake = deferred.as_ref().map(|deferred| deferred.at);
         let ranked_wake = ranked.values().map(|ranked| ranked.at).min();
         tokio::select! {
@@ -787,6 +839,16 @@ async fn watch_room(
                 if let Some(sweep) = due.take() {
                     ranked = off_runtime(&app, &device, ranked, move |app, device, ranked| {
                         run_sweep(app, device, room_id, sweep, ranked);
+                    })
+                    .await;
+                }
+            }
+            () = tokio::time::sleep_until(own_seals_wake.unwrap_or_else(Instant::now)),
+                if own_seals_wake.is_some() =>
+            {
+                if let Some(OwnSeals { channels, .. }) = own_seals.take() {
+                    ranked = off_runtime(&app, &device, ranked, move |app, device, _| {
+                        seal_own_devices(app, device, room_id, &channels);
                     })
                     .await;
                 }
@@ -849,6 +911,16 @@ async fn watch_room(
                 source_retry = true;
                 if let Ok(admission) = &received {
                     attest_checkpoints(&app, &device, room_id, admission);
+                    let sealed = own.map_or_else(BTreeSet::new, |own| {
+                        own_seal_channels(admission, own)
+                    });
+                    if !sealed.is_empty() {
+                        let pending = own_seals.get_or_insert_with(|| OwnSeals {
+                            at: Instant::now() + sweep_jitter(),
+                            channels: BTreeSet::new(),
+                        });
+                        pending.channels.extend(sealed);
+                    }
                 }
                 if checkpoint_at.is_none() && !matches!(received, Err(RecvError::Closed)) {
                     checkpoint_at =
@@ -1003,6 +1075,27 @@ fn complete_device_losses(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: 
         .complete_caught_up_device_losses(device, room_id, now_ms)
     {
         tracing::warn!(room = ?room_id, ?error, "scoped sweep: stating the device losses failed");
+    }
+}
+
+/// R2-C-01: seals `channel_ids`' keys this device holds to its own account's
+/// other devices ([`ScopedRoomUseCases::seal_own_devices`]); a failure is
+/// logged, and the next seal that reaches the account tries again.
+fn seal_own_devices(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    channel_ids: &BTreeSet<RoomChannelId>,
+) {
+    let Some(now_ms) = current_time_ms() else {
+        tracing::warn!(room = ?room_id, "scoped sweep: the local clock is unavailable");
+        return;
+    };
+    if let Err(error) = app
+        .scoped_rooms()
+        .seal_own_devices(device, room_id, channel_ids, now_ms)
+    {
+        tracing::warn!(room = ?room_id, ?error, "scoped sweep: sealing the own devices failed");
     }
 }
 
@@ -1215,6 +1308,43 @@ impl ScopedRoomUseCases {
             deferred.extend(gate.into_deferred());
         }
         Ok(deferred)
+    }
+
+    /// R2-C-01: step 5 for this device's own account alone, in each of
+    /// `channel_ids` of `room_id` it reads: every key of the channel this
+    /// device holds, sealed to each active device of its account lacking it.
+    /// Reads the own devices' grants only, never another account's, and
+    /// nothing at all for an account with no other active device; authors
+    /// nothing where the siblings lack nothing.
+    pub(super) fn seal_own_devices(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_ids: &BTreeSet<RoomChannelId>,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let author = self.local_account_authority(room_id)?;
+        if epoch_rotation::AccountDevices::of(&author).active.len() < 2 {
+            return Ok(());
+        }
+        let store = self.app.store();
+        for &channel_id in channel_ids {
+            let state = governance::state(&self.app, room_id)?;
+            let reads = state
+                .channel_lane_basis(channel_id, author.account_id())
+                .is_some();
+            if !reads || state.is_archived() || state.is_channel_archived(channel_id) {
+                continue;
+            }
+            let holders =
+                epoch_rotation::EpochDeviceHolders::own(store, &state, channel_id, &author)?;
+            let grants =
+                self.seal_account_devices(device, &author, &state, channel_id, &author, &holders)?;
+            self.commit_seals(device, &author, &state, channel_id, grants, now_ms)?;
+        }
+        Ok(())
     }
 
     /// ADR 0055 plan slice S37e: the authority this device holds for each of
