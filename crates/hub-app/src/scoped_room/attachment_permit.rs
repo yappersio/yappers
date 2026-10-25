@@ -64,11 +64,12 @@
 //!
 //! # Not held, or a full permit book
 //!
-//! The wire has one refusal for both, `NOT_CUSTODIED`: either way this device
-//! cannot serve the ciphertext now and the requester asks another holder, or
-//! waits for one (`super::attachment_retries`). Inside the app they stay
-//! apart: a refusal for a file not held here logs at debug, one for a full
-//! book at warn with the quota that was full, and each counts on its own in
+//! A file not held here is refused `NOT_CUSTODIED`, and the requester asks
+//! another holder. A full permit book is refused `BUSY`: this device holds
+//! the file, so the requester asks it again later and other holders
+//! meanwhile (`crate::scoped_attachment_fetch`'s swarm). A refusal for a file
+//! not held here logs at debug, one for a full book at warn with the quota
+//! that was full, and each counts on its own in
 //! [`ScopedRoomUseCases::attachment_serve_stats`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -119,21 +120,21 @@ pub(crate) enum ScopedAttachmentPermitOutcome {
 
 /// How this device answered the live attachment permit requests its sessions
 /// served since the app started, for diagnostics and the bot swarm's report.
-/// The two causes of `NOT_CUSTODIED` stay apart (see the module doc), and a
-/// full permit book is told by the quota that was full.
+/// A full permit book (`BUSY`) is told by the quota that was full (see the
+/// module doc).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScopedAttachmentServeStats {
     /// Permits granted, an identical one still outstanding included.
     pub granted: u64,
     /// `NOT_CUSTODIED`: this device holds no copy of the file.
     pub not_held: u64,
-    /// `NOT_CUSTODIED`: the requesting endpoint's quota was full.
+    /// `BUSY`: the requesting endpoint's quota was full.
     pub endpoint_full: u64,
-    /// `NOT_CUSTODIED`: the requesting account's quota was full.
+    /// `BUSY`: the requesting account's quota was full.
     pub account_full: u64,
-    /// `NOT_CUSTODIED`: the Space's quota was full.
+    /// `BUSY`: the Space's quota was full.
     pub room_full: u64,
-    /// `NOT_CUSTODIED`: the whole book was full.
+    /// `BUSY`: the whole book was full.
     pub global_full: u64,
     /// Every other refusal: no such attachment, no access, a message deleted,
     /// a revoked device.
@@ -426,11 +427,9 @@ impl ScopedRoomUseCases {
     /// duplicate reservation means the identical permit is still
     /// outstanding, so the same grant is answered again. An exhausted quota
     /// (endpoint, account, room or global) answers
-    /// [`RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED`]: this device
-    /// cannot serve the ciphertext right now, and the requester treats
-    /// every refusal alike by trying another holder. The closed refusal
-    /// registry has no "busy" code, and a new code would fail to decode on
-    /// an older peer. Every other permit-book failure is a local fault and
+    /// [`RoomScopedAttachmentPermitRefusal::BUSY`]: this device holds the
+    /// ciphertext but cannot serve it right now, so the requester asks it
+    /// again later. Every other permit-book failure is a local fault and
     /// stays a hard [`ScopedRoomError`].
     ///
     /// `local_device` (ADR 0055 plan slice S23c2a): the sync loop's own
@@ -548,7 +547,7 @@ impl ScopedRoomUseCases {
                     origin = ?origin_operation_id, ?error,
                     "scoped attachment permit refused: permit book full");
                 return Ok(RoomScopedAttachmentPermitResult::Refused(
-                    RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED,
+                    RoomScopedAttachmentPermitRefusal::BUSY,
                 ));
             }
         }

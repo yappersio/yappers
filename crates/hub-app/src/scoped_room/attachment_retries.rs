@@ -782,6 +782,7 @@ mod tests {
             E::Stalled(Phase::Connect),
             E::Stalled(Phase::Transfer),
             refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
+            refused(RoomScopedAttachmentPermitRefusal::BUSY),
             refused(RoomScopedAttachmentPermitRefusal::NOT_AN_ATTACHMENT),
             E::EveryPeerRefused(ScopedAttachmentPermitRequestError::TimedOut),
             transfer(T::Connect),

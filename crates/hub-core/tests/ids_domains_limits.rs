@@ -481,28 +481,12 @@ fn aad_domains_are_closed_transcripts() {
     );
     assert_eq!(AadDomain::ContentChunk.message_type(), MessageType::Content);
     assert_eq!(
-        AadDomain::ContentMetadata.message_type(),
-        MessageType::Content
-    );
-    assert_eq!(
-        AadDomain::ContentKeySlot.message_type(),
-        MessageType::Content
-    );
-    assert_eq!(
         AadDomain::ContentManifest.as_bytes(),
         b"hub.content-manifest-aad.v1"
     );
     assert_eq!(
         AadDomain::ContentChunk.as_bytes(),
         b"hub.content-chunk-aad.v1"
-    );
-    assert_eq!(
-        AadDomain::ContentMetadata.as_bytes(),
-        b"hub.content-metadata-aad.v1"
-    );
-    assert_eq!(
-        AadDomain::ContentKeySlot.as_bytes(),
-        b"hub.content-key-slot-aad.v1"
     );
     assert_ne!(
         aad_transcript(AadDomain::ChannelKeyGrantV2, b"same-body").unwrap(),
@@ -851,8 +835,6 @@ fn reserved_domains_are_never_reused() {
         AadDomain::HpkeKeySlot,
         AadDomain::ContentManifest,
         AadDomain::ContentChunk,
-        AadDomain::ContentMetadata,
-        AadDomain::ContentKeySlot,
         AadDomain::MediaKeyGrant,
         AadDomain::MediaFrame,
         AadDomain::ChannelKeyGrantV2,

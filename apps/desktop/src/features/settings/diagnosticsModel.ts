@@ -485,10 +485,9 @@ function syncLines(snapshot: DiagnosticsSnapshot): string[] {
     `  device sync records: ${sync.deviceSync.length}, newest first`,
   );
   for (const entry of sync.deviceSync) {
-    const failure = entry.failureCode === null ? "" : `, failure code ${entry.failureCode}`;
     lines.push(
       `    ${isoTime(entry.occurredAtMs)} ${word(entry.direction)} ${word(entry.outcome)},` +
-        ` ${entry.byteCount} bytes${failure}`,
+        ` ${entry.byteCount} bytes`,
     );
   }
   return lines;

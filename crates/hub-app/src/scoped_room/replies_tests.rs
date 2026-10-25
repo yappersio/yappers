@@ -11,10 +11,9 @@
 use std::sync::Arc;
 
 use hub_core::{
-    channel_message_payload::{ChannelMessageBody, ChannelMessagePayload},
+    channel_message_payload::ChannelMessageBody,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    codec::decode_canonical_body,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -478,11 +477,10 @@ fn messages_around_holds_the_target_with_newer_messages_above_it() {
     assert!(unknown.is_none());
 }
 
-/// The owner's constraint on replies (T20): a message that answers nothing
-/// encrypts exactly the bare payload it did before replies existed, which a
-/// pre-reply decoder still reads, while a reply's body is no bare payload.
+/// T20: a message that answers nothing decodes with no reply target, and a
+/// reply's encrypted body names the message it answers.
 #[test]
-fn a_message_without_a_reply_keeps_the_pre_reply_plaintext() {
+fn only_a_reply_body_names_a_reply_target() {
     let owner = TestAccount::create("t20-bytes-owner");
     let member = TestAccount::create("t20-bytes-member");
     let (room_id, channel_id) = room_with_member(&owner, &member, 5_000);
@@ -515,20 +513,18 @@ fn a_message_without_a_reply_keeps_the_pre_reply_plaintext() {
         .expect("open the object")
     };
 
-    let plain_bytes = plaintext_of(plain);
-    let payload = decode_canonical_body::<ChannelMessagePayload>(&plain_bytes)
-        .expect("a pre-reply decoder reads a message that answers nothing");
+    let plain_body = ChannelMessageBody::decode(&plaintext_of(plain)).unwrap();
     assert_eq!(
-        payload.text.map(|text| text.into_inner()).as_deref(),
+        plain_body
+            .payload
+            .text
+            .map(|text| text.into_inner())
+            .as_deref(),
         Some("plain")
     );
-    assert_eq!(
-        ChannelMessageBody::decode(&plain_bytes).unwrap().reply_to,
-        None
-    );
+    assert_eq!(plain_body.reply_to, None);
 
     let reply_bytes = plaintext_of(reply);
-    assert!(decode_canonical_body::<ChannelMessagePayload>(&reply_bytes).is_err());
     let body = ChannelMessageBody::decode(&reply_bytes).expect("a reply's body decodes");
     assert_eq!(
         body.reply_to.map(|reply| reply.target_operation_id),

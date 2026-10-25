@@ -20,7 +20,7 @@ pub use diagnostics::LocalDiagnosticQueryError;
 pub use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
     LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
-    LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure, MAX_RECENT_LOCAL_DIAGNOSTICS,
+    LocalDiagnosticRecord, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
 pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
 pub use stream::{

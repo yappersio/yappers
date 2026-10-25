@@ -12,7 +12,8 @@ use crate::{
         ManifestId, OperationId, ScopeId,
     },
     limits::{
-        GOVERNANCE_HEADS_PARENTS, GOVERNANCE_SIGNED_OP_BODY_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        GOVERNANCE_ACTION_PAYLOAD_BYTES, GOVERNANCE_HEADS_PARENTS, GOVERNANCE_SIGNED_OP_BODY_BYTES,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
     message::MessageType,
     validation::{StableDeviceAuthorityIssue, require_nonzero, validate_stable_device_authority},
@@ -24,7 +25,7 @@ use crate::{
 
 pub type GovernanceRefs = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type DomainOperationPayload = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
-pub type GovernanceActionPayload = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
+pub type GovernanceActionPayload = BoundedBytes<GOVERNANCE_ACTION_PAYLOAD_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAuthorizedPayload {
@@ -453,21 +454,21 @@ pub fn derive_document_id(body: &DocumentIdBody) -> Result<DocumentId, Canonical
 canonical_body!(
     DeviceActivatedPayload,
     "device-activated-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    GOVERNANCE_ACTION_PAYLOAD_BYTES,
     DeviceActivatedPayload::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceAuthorizedPayload,
     "device-authorized-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    GOVERNANCE_ACTION_PAYLOAD_BYTES,
     DeviceAuthorizedPayload::validate_shape_without_account;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
     DeviceRevokedWithLanesPayload,
     "device-revoked-with-lanes-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    GOVERNANCE_ACTION_PAYLOAD_BYTES,
     DeviceRevokedWithLanesPayload::validate_freeze_point;
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );

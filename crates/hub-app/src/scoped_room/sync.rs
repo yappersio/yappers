@@ -3243,10 +3243,11 @@ async fn serve_attachment_permit_request(
         }
     };
     match &result {
-        // No copy here, or a full permit book: the grant logged and counted which. Either is a
-        // non-holder's normal answer, and the requester asks the next holder.
+        // No copy here, or a full permit book: the grant logged and counted which. A non-holder's
+        // normal answer, or a busy holder's; the requester asks the next holder.
         RoomScopedAttachmentPermitResult::Refused(reason)
-            if *reason == RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED => {}
+            if *reason == RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED
+                || *reason == RoomScopedAttachmentPermitRefusal::BUSY => {}
         RoomScopedAttachmentPermitResult::Refused(reason) => {
             tracing::warn!(?room_id, peer = ?peer_account_id, origin = ?origin_operation_id, ?reason,
                 "scoped attachment permit refused");

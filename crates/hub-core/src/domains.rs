@@ -13,7 +13,7 @@ const WIRE_VERSION: u16 = 1;
 /// `KEYS_SEALED_V2`); then the signature and identifier domains of the legacy room, join, session,
 /// sibling bootstrap and Space blob preflight protocols and of the content-offer provider claims;
 /// then the signature, AAD and HPKE info strings of the Space attachment key grant (ADR 0045),
-/// retired for the channel object key grant.
+/// retired for the channel object key grant; then the content-offer metadata and key slot AADs.
 pub const RESERVED_DOMAINS: &[&[u8]] = &[
     b"hub.dm-typing-notice-signature.v1",
     b"hub.room-core.actor.v1",
@@ -102,6 +102,8 @@ pub const RESERVED_DOMAINS: &[&[u8]] = &[
     b"hub.space-attachment-key-grant-signature.v1",
     b"hub.space-attachment-key-grant-aad.v1",
     b"hub.space-attachment-key-grant.v1",
+    b"hub.content-metadata-aad.v1",
+    b"hub.content-key-slot-aad.v1",
 ];
 
 /// Error returned when a body cannot be represented by a Hub transcript.
@@ -328,8 +330,6 @@ pub enum AadDomain {
     HpkeKeySlot,
     ContentManifest,
     ContentChunk,
-    ContentMetadata,
-    ContentKeySlot,
     MediaKeyGrant,
     MediaFrame,
     /// P-KEY-BUNDLE: a compact sealed channel key, inline or in a key bundle.
@@ -472,8 +472,6 @@ impl AadDomain {
             Self::HpkeKeySlot => b"hub.hpke-key-slot-aad.v1",
             Self::ContentManifest => b"hub.content-manifest-aad.v1",
             Self::ContentChunk => b"hub.content-chunk-aad.v1",
-            Self::ContentMetadata => b"hub.content-metadata-aad.v1",
-            Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
@@ -486,10 +484,7 @@ impl AadDomain {
     pub const fn message_type(self) -> MessageType {
         match self {
             Self::PacketPayload | Self::HpkeKeySlot => MessageType::Packet,
-            Self::ContentManifest
-            | Self::ContentChunk
-            | Self::ContentMetadata
-            | Self::ContentKeySlot => MessageType::Content,
+            Self::ContentManifest | Self::ContentChunk => MessageType::Content,
             Self::ChannelObjectKeyGrant | Self::ChannelKeyGrantV2 => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
         }

@@ -615,8 +615,6 @@ pub enum FriendPacketAuthoringError {
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
-    ContentOffer(#[from] hub_crypto::ContentOfferError),
-    #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     ContentSource(#[from] hub_crypto::SealedContentSourceError),

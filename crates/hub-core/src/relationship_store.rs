@@ -11,7 +11,7 @@ use crate::{
     codec::{CanonicalWireError, encode_canonical_body},
     document::{RelationshipDocumentIdBody, derive_relationship_document_id},
     ids::{AccountId, DeviceId, DocumentId, OperationId, RelationshipEventId},
-    limits::{RELATIONSHIP_LANE_EVENTS, SIGNED_OP_DOMAIN_PAYLOAD_BYTES},
+    limits::{RELATIONSHIP_LANE_EVENTS, RELATIONSHIP_STORE_BODY_BYTES},
     relationship::SignedRelationshipEvent,
     relationship_policy::{
         RelationshipLaneOverflowWitnessHash, RelationshipSelectorOverflowWitnessHash,
@@ -939,43 +939,43 @@ pub enum RelationshipStoreBuildError {
 canonical_body!(
     RelationshipLaneEventSetHashBody,
     "relationship-lane-event-set-hash-body-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     RelationshipLaneEventSetHashBody::validate_shape
 );
 canonical_body!(
     StoredRelationshipLaneReduction,
     "relationship-lane-reduction-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     StoredRelationshipLaneReduction::validate_shape
 );
 canonical_body!(
     StoredRelationshipLaneQuarantine,
     "relationship-lane-quarantine-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     StoredRelationshipLaneQuarantine::validate_shape
 );
 canonical_body!(
     RelationshipSelectorQuarantine,
     "relationship-selector-quarantine-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     RelationshipSelectorQuarantine::validate_shape
 );
 canonical_body!(
     RelationshipPeerHold,
     "relationship-peer-hold-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     RelationshipPeerHold::validate_shape
 );
 canonical_body!(
     RelationshipPeerSafetyGate,
     "relationship-peer-safety-gate-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     RelationshipPeerSafetyGate::validate_shape
 );
 canonical_body!(
     RelationshipQuarantineEntry,
     "relationship-quarantine-entry-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     RelationshipQuarantineEntry::validate_shape
 );
 canonical_body!(
@@ -987,6 +987,6 @@ canonical_body!(
 canonical_body!(
     RelationshipQuarantineFrontier,
     "relationship-quarantine-frontier-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_STORE_BODY_BYTES,
     RelationshipQuarantineFrontier::validate_shape
 );

@@ -1745,10 +1745,10 @@ fn attachment_permit_response_rejects_zero_selectors_and_malformed_grant() {
 
 #[test]
 fn attachment_permit_refusal_code_is_closed() {
-    for code in [1_u16, 2, 3, 4] {
+    for code in [1_u16, 2, 3, 4, 5] {
         RoomScopedAttachmentPermitRefusal::from_code(code).unwrap();
     }
-    for code in [0_u16, 5, u16::MAX] {
+    for code in [0_u16, 6, u16::MAX] {
         assert!(matches!(
             RoomScopedAttachmentPermitRefusal::from_code(code),
             Err(RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal)

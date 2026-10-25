@@ -1,8 +1,8 @@
 //! P-ACCOUNT-LOG AL6: account checkpoints, account-core rotation and the pruning they allow.
 //!
-//! At runtime start a device declares account-core rotation support once (`DEVICE_FEATURES`,
-//! bit 0); rotation waits until every active device of the manifest has declared it. One
-//! maintenance pass then runs at runtime start and after each account sync:
+//! At runtime start a device declares itself (`DEVICE_FEATURES`: its label and, re-declared at
+//! most daily, the evidence of when it last ran; `own_devices`). One maintenance pass then runs
+//! at runtime start and after each account sync:
 //! 1. B2: this device's newest profile edit that lost to a concurrent rotation is written again
 //!    on top of the current profile, once.
 //! 2. Rotation (D4): when enough superseded account events lie above the applied rotating
@@ -32,8 +32,8 @@ use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountOperationBody, AccountOperationPayload,
-        DEVICE_FEATURE_CORE_ROTATION_V1, DeviceFeatures, OperationCausalParents,
+        AccountCheckpoint, AccountOperationBody, AccountOperationPayload, DeviceFeatures,
+        OperationCausalParents,
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned,
@@ -248,9 +248,9 @@ impl<'app> AccountCheckpointUseCases<'app> {
         Ok(more)
     }
 
-    /// Declares, signed by `device`, that this device supports account-core rotation, unless
-    /// its newest declaration already does. Runs at runtime start.
-    pub fn declare_support(
+    /// Declares this device, signed by `device`, unless its newest declaration already holds
+    /// its label and is less than a day old. Runs at runtime start.
+    pub fn declare_device(
         &self,
         device: &DeviceKeyBundle,
         created_at_ms: u64,
@@ -258,7 +258,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         self.declare(device, created_at_ms, false)
     }
 
-    /// [`Self::declare_support`]; with `refresh_only`, only a device that declared before
+    /// [`Self::declare_device`]; with `refresh_only`, only a device that declared before
     /// declares again.
     fn declare(
         &self,
@@ -280,7 +280,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
             {
                 return Ok(Step::Idle);
             }
-            self.declare_rotation_support(identity, selector, device, created_at_ms, prepared)
+            self.publish_declaration(identity, selector, device, created_at_ms, prepared)
         })
     }
 
@@ -427,8 +427,8 @@ impl<'app> AccountCheckpointUseCases<'app> {
         Err(AccountCheckpointError::ConcurrentSourceUpdates)
     }
 
-    /// Declares this device's account-core rotation support, once.
-    fn declare_rotation_support(
+    /// Declares this device: its label, and at most daily the evidence that it ran.
+    fn publish_declaration(
         &self,
         identity: LocalIdentity,
         selector: SourceSelector,
@@ -443,11 +443,10 @@ impl<'app> AccountCheckpointUseCases<'app> {
         );
         let label = self.app.local_device_label();
         let current = prepared.base.device_features().get(&own);
-        // #34: the declaration doubles as this device's label and its daily "last ran" evidence
-        // for its siblings (`own_devices`).
+        // #34: the declaration is this device's label and its daily "last ran" evidence for its
+        // siblings (`own_devices`).
         if current.is_some_and(|declared| {
-            declared.features & DEVICE_FEATURE_CORE_ROTATION_V1 != 0
-                && declared.label == label
+            declared.label == label
                 && created_at_ms.saturating_sub(declared.created_at_ms)
                     < crate::own_devices::DECLARATION_REFRESH_MS
         }) || rank_in_manifest(prepared, own).is_none()
@@ -456,8 +455,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         }
         let declaration = DeviceFeatures {
             version: WireVersion::new(),
-            features: current.map_or(0, |declared| declared.features)
-                | DEVICE_FEATURE_CORE_ROTATION_V1,
+            features: current.map_or(0, |declared| declared.features),
             ext: hub_core::domain::DeviceFeaturesExt {
                 label,
                 ..Default::default()

@@ -1,7 +1,8 @@
-//! P-ACCOUNT-LOG AL6 maintenance on a real store: the gate, rotation, re-apply, detach and pruning,
-//! across restarts. A sibling's operations reach the store the way device sync delivers them, as
-//! signed operations merged into its account-core documents. Rotation thresholds are injected so
-//! a scenario needs a few profile edits rather than 256; time is fixed.
+//! P-ACCOUNT-LOG AL6 maintenance on a real store: declarations, rotation, re-apply, detach and
+//! pruning, across restarts. A sibling's operations reach the store the way device sync
+//! delivers them, as signed operations merged into its account-core documents. Rotation
+//! thresholds are injected so a scenario needs a few profile edits rather than 256; time is
+//! fixed.
 
 use hub_core::{
     account_state_export::ExportPreferences,
@@ -175,7 +176,7 @@ impl Fixture {
     fn declare(&self, device: &DeviceKeyBundle) -> Option<OperationId> {
         self.app()
             .account_checkpoints()
-            .declare_support(device, NOW)
+            .declare_device(device, NOW)
             .unwrap()
     }
 
@@ -380,7 +381,7 @@ impl Fixture {
             AccountOperationKind::DEVICE_FEATURES,
             encode_canonical_body(&DeviceFeatures {
                 version: WireVersion::new(),
-                features: DEVICE_FEATURE_CORE_ROTATION_V1,
+                features: 0,
                 ext: Default::default(),
             })
             .unwrap(),
@@ -485,7 +486,7 @@ fn generation_one_store_declares_rotates_detaches_and_prunes_across_restarts() {
     assert_eq!(
         fixture.maintain(device),
         AccountCheckpointReport::default(),
-        "no rotation before this device declared support"
+        "one edit supersedes nothing"
     );
     assert!(fixture.declare(device).is_some());
     assert_eq!(fixture.declare(device), None, "declared once");
@@ -569,28 +570,6 @@ fn generation_one_store_declares_rotates_detaches_and_prunes_across_restarts() {
     );
 }
 
-/// Rotation waits for every active device's declaration; a sibling's declaration, arriving by
-/// sync, opens the gate.
-#[test]
-fn rotation_waits_for_every_active_device_to_declare_support() {
-    let fixture = Fixture::new("al6-gate");
-    let mut sibling = fixture.authorize_sibling();
-    let unlocked = fixture.unlock();
-    let device = unlocked.signing_device();
-    for name in ["one", "two", "three"] {
-        fixture.edit(device, name);
-    }
-    assert!(fixture.declare(device).is_some());
-    assert!(
-        fixture.maintain(device).rotated.is_none(),
-        "the sibling has not declared support"
-    );
-    assert_eq!(fixture.core_generations(), vec![1]);
-    fixture.declare_sibling(&mut sibling);
-    assert!(fixture.maintain(device).rotated.is_some());
-    assert_eq!(fixture.core_generations(), vec![1, 2]);
-}
-
 /// B1: a rotated account core holds original signed operations of the account's earlier core
 /// generations, and nothing else. An operation naming a later generation or another of the
 /// account's documents is refused, generation one carries nothing, and a stored container loads
@@ -601,7 +580,7 @@ fn rotated_container_carries_only_earlier_core_generations() {
     let mut sibling = fixture.authorize_sibling();
     let declaration = encode_canonical_body(&DeviceFeatures {
         version: WireVersion::new(),
-        features: DEVICE_FEATURE_CORE_ROTATION_V1,
+        features: 0,
         ext: Default::default(),
     })
     .unwrap();
@@ -1885,8 +1864,8 @@ fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
     let app = fixture.app();
     app.set_local_device_label("CANER-PC", "windows");
     let checkpoints = app.account_checkpoints();
-    assert!(checkpoints.declare_support(device, NOW).unwrap().is_some());
-    assert_eq!(checkpoints.declare_support(device, NOW + 1).unwrap(), None);
+    assert!(checkpoints.declare_device(device, NOW).unwrap().is_some());
+    assert_eq!(checkpoints.declare_device(device, NOW + 1).unwrap(), None);
     let own = (device.device_id(), device.generation());
     let declared = fixture.prepared().base.device_features()[&own].clone();
     assert_eq!(declared.label.unwrap().name.as_str(), "CANER-PC");
@@ -1894,14 +1873,14 @@ fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
     let day = crate::own_devices::DECLARATION_REFRESH_MS;
     assert!(
         checkpoints
-            .declare_support(device, NOW + day)
+            .declare_device(device, NOW + day)
             .unwrap()
             .is_some()
     );
     app.set_local_device_label("CANER-LAPTOP", "windows");
     assert!(
         checkpoints
-            .declare_support(device, NOW + day + 1)
+            .declare_device(device, NOW + day + 1)
             .unwrap()
             .is_some()
     );

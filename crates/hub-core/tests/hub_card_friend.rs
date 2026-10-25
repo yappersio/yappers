@@ -9,7 +9,6 @@ use hub_core::{
         CanonicalBody, CanonicalWireError, decode_canonical_body, decode_wire_frame,
         encode_wire_frame,
     },
-    content::CONTENT_OFFER_CONTENT_TYPE,
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendCarrierError,
         FriendDecisionBody, FriendPacketBody, FriendRequestBody,
@@ -403,29 +402,6 @@ fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
         decode_canonical_body::<FriendDecisionBody>(&vec![0; FRIEND_DECISION_BODY_BYTES + 1]),
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
-}
-
-#[test]
-fn content_offer_friend_packet_requires_content_reference_class() {
-    let card = hub_card();
-    let mut packet = friend_packet(&card, PacketKind::GENERIC);
-    packet.content_type = ContentType::new(CONTENT_OFFER_CONTENT_TYPE.to_owned()).unwrap();
-    packet.payload_class = PayloadClass::CONTENT_REF;
-    refresh_packet_id(&mut packet);
-    let mut body = FriendPacketBody {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        authority: authority(&packet),
-        packet,
-    };
-    assert!(body.validate_shape().is_ok());
-
-    body.packet.payload_class = PayloadClass::INLINE;
-    refresh_packet_id(&mut body.packet);
-    assert_eq!(
-        body.validate_shape(),
-        Err(FriendCarrierError::PacketRoleMismatch)
-    );
 }
 
 #[test]

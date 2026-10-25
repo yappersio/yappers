@@ -195,7 +195,6 @@ try {
     (item) => { item.occurredAtMs = 1; },
     (item) => { item.direction = "sideways"; },
     (item) => { item.outcome = "invented"; },
-    (item) => { item.failureCode = 65_536; },
     (item) => { item.byteCount = -1; },
   ]) {
     const invalid = fixture();
@@ -373,7 +372,6 @@ function fixture() {
           {
             direction: "inbound",
             outcome: "completed",
-            failureCode: null,
             byteCount: 512,
           },
         ],

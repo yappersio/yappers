@@ -740,7 +740,6 @@ impl FriendRequestIngress {
                 direction: LocalDiagnosticDirection::Inbound,
                 protocol: LocalDiagnosticProtocol::FriendRequest,
                 outcome,
-                room_sync_failure: None,
                 byte_count,
                 provider_detail: None,
                 stream_detail: None,

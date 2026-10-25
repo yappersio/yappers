@@ -273,6 +273,8 @@ fn next_job(
     }
     Ok(None)
 }
+/// One page of the safety-net scan: enqueues a cleanup job for each pending row of `account`
+/// that has none. Every pending write enqueues its own job; the scan catches one that did not.
 fn discover(
     write: &redb::WriteTransaction,
     account: AccountId,

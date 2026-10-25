@@ -302,9 +302,8 @@ fn body_with_a_reply_trails_the_reference_after_the_payload() {
     }
 }
 
-/// The owner's constraint on replies (T20): a message without one keeps
-/// the exact bytes it had before replies existed, so every stored message
-/// still decodes, and re-encodes, unchanged.
+/// T20: a message without a reply is its bare payload, byte for byte, and
+/// decodes and re-encodes unchanged.
 #[test]
 fn body_without_a_reply_is_its_bare_payload_byte_for_byte() {
     for name in ["text_only", "attachment_only", "both", "maximum"] {

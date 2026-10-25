@@ -10,7 +10,6 @@ use crate::{
         CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, decode_canonical_body,
         encode_canonical_body, extensions, private,
     },
-    content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE},
     hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
     limits::{
@@ -43,9 +42,9 @@ pub const FRIEND_DECISION_CONTENT_TYPE: &str = "application/vnd.hub.friend-decis
 /// again. The content-offer protocol's offers, provider claims and verified receipts, then the
 /// legacy room invite and join.
 pub const RETIRED_FRIEND_CONTENT_TYPES: [&str; 6] = [
-    CONTENT_OFFER_CONTENT_TYPE,
+    "application/vnd.hub.content-offer.v1",
     "application/vnd.hub.content-provider-claim.v1",
-    CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
+    "application/vnd.hub.content-verified-receipt.v1",
     "application/vnd.hub.room-invite.v1",
     "application/vnd.hub.room-join-request.v1",
     "application/vnd.hub.room-join-granted.v1",
@@ -172,9 +171,7 @@ impl FriendDecisionBody {
 
 impl FriendPacketBody {
     pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
-        let payload_class = if self.packet.content_type.as_str() == CONTENT_OFFER_CONTENT_TYPE {
-            PayloadClass::CONTENT_REF
-        } else if is_stream_control_content_type(self.packet.content_type.as_str())
+        let payload_class = if is_stream_control_content_type(self.packet.content_type.as_str())
             || is_audio_control_content_type(self.packet.content_type.as_str())
         {
             PayloadClass::SESSION_CONTROL

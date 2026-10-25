@@ -10,9 +10,9 @@
 //!   metadata must match the admitted origin.
 //! - **Holders.** [`fetch_from_a_connected_peer`] asks the live session peers that announced
 //!   the file, then the author's devices ([`holder_order`]), up to four at once in 256 KiB
-//!   ranges ([`swarm`]), each range under its own permit. A failing holder is replaced; the
-//!   typed error says whether no peer was connected, every peer refused, or every transfer
-//!   failed.
+//!   ranges ([`swarm`]), each range under its own permit. A failing holder is replaced, and a
+//!   busy one (its permit book full) is asked again later; the typed error says whether no
+//!   peer was connected, every peer refused, or every transfer failed.
 //! - **The GET** is the blob store's verified range fetch. A bare endpoint-id dial works even
 //!   in `LocalOnly` because iroh reuses the live session's known paths for that id across
 //!   ALPNs. Every range a holder serves rides the one connection its first range opened
@@ -33,9 +33,12 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use hub_core::ids::{
-    AccountId, CiphertextBlobHash, ContentId, DeviceId, IrohEndpointId, RoomChannelId, RoomId,
-    RoomOperationId,
+use hub_core::{
+    ids::{
+        AccountId, CiphertextBlobHash, ContentId, DeviceId, IrohEndpointId, RoomChannelId, RoomId,
+        RoomOperationId,
+    },
+    room_scoped_session::RoomScopedAttachmentPermitRefusal,
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
@@ -1424,6 +1427,15 @@ impl SwarmSource for HolderSwarm {
                 .await
                 .map_err(|error| HolderFailure::Transfer(error.into()))
         })
+    }
+
+    fn busy(failure: &HolderFailure) -> bool {
+        matches!(
+            failure,
+            HolderFailure::Refused(ScopedAttachmentPermitRequestError::Refused(
+                RoomScopedAttachmentPermitRefusal::BUSY
+            ))
+        )
     }
 }
 

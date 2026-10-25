@@ -1032,8 +1032,6 @@ async function captureAccountSyncDiagnostic(page) {
       !/^(connected|accepted|rejected|malformed|invalid_signature|timed_out|rate_limited|retry_scheduled|transport_error|progress|completed|cancelled|authority_recovery_required|authority_unavailable|authority_conflict)$/u.test(
         item.outcome,
       ) ||
-      !(item.failureCode === null ||
-        (Number.isSafeInteger(item.failureCode) && item.failureCode >= 0 && item.failureCode <= 0xffff)) ||
       !Number.isSafeInteger(item.byteCount) ||
       item.byteCount < 0
     ) {
@@ -1042,7 +1040,6 @@ async function captureAccountSyncDiagnostic(page) {
     deviceSync.push({
       direction: item.direction,
       outcome: item.outcome,
-      failureCode: item.failureCode,
       byteCount: item.byteCount,
     });
   }

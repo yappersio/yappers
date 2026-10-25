@@ -38,10 +38,8 @@ pub const MAX_MANIFEST_AUTHORITY_PAGES: usize = 2
     * MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES
         .div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES);
 
-/// The Postcard variant index is the wire tag. Indices 5 to 8 belonged to the
-/// retired legacy room session, room join session, sibling Space session and
-/// Space blob preflight subjects; they stay reserved, so a new subject must
-/// not take them.
+/// The Postcard variant index is the wire tag, so a new subject is appended,
+/// never inserted or reordered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ManifestAuthoritySubject {
     Packet(PacketId),

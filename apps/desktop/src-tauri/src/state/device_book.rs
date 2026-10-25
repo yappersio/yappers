@@ -12,8 +12,8 @@
 //! - **Added** is when this machine saw the device join the account, recorded in
 //!   `device-book.json` in the data directory (written durably, `settings_file.rs`): this device
 //!   at its first snapshot as a ready account, which follows its creation, its import or its
-//!   pairing at once, and a device this machine approved, at the approval. A device that predates
-//!   the book, or that another device added, has no time (`null`).
+//!   pairing at once, and a device this machine approved, at the approval. A device the book
+//!   lacks (a lost or unreadable book), or that another device added, has no time (`null`).
 //! - **Last active** is this device's own, and it is now. Nothing the desktop can read observes
 //!   another device's activity, so that is unknown (`null`).
 //!
@@ -38,7 +38,7 @@ const MAX_BOOKED_DEVICES: usize = 64;
 /// The longest host name shown, in characters.
 const MAX_HOST_NAME_CHARS: usize = 64;
 
-/// One device this machine saw join the account, and when: `None` for one that predates the book.
+/// One device this machine saw join the account, and when: `None` for one the book lacked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BookedDevice {
@@ -121,8 +121,8 @@ pub(crate) struct DeviceBook {
 
 impl DeviceBook {
     /// The book read back from `data_dir`. `local`, the ids of this device when the account
-    /// exists already, is booked without a time when the book does not hold it: it was created
-    /// or joined before the book recorded anything.
+    /// exists already, is booked without a time when the book lacks this device (a lost or
+    /// unreadable book): when it was added is not known.
     pub(super) fn open(data_dir: &Path, local: Option<(String, u32)>) -> Self {
         let path = data_dir.join(DEVICE_BOOK_FILE);
         let mut stored = match read_settings_file::<StoredDeviceBook>(&path) {
@@ -132,10 +132,10 @@ impl DeviceBook {
                 StoredDeviceBook::default()
             }
         };
-        let predating = local.is_some_and(|(device_id, device_generation)| {
+        let missing = local.is_some_and(|(device_id, device_generation)| {
             stored.insert(BookedDevice::new(&device_id, device_generation))
         });
-        if predating {
+        if missing {
             save(&path, &stored);
         }
         // Read the machine now, so a snapshot never waits on it.
@@ -326,11 +326,11 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_predates_the_book_has_no_time_and_keeps_none() {
+    fn a_device_the_book_lacks_has_no_time_and_keeps_none() {
         let directory = tempfile::tempdir().unwrap();
         let book = DeviceBook::open(directory.path(), ids(LOCAL_ID, 1));
         assert_eq!(added_at(&book, LOCAL_ID, 1), None);
-        // Its first ready snapshot after the update must not stamp it as new.
+        // Its first ready snapshot after a lost book must not stamp it as new.
         book.note_added(LOCAL_ID, 1, 7_000);
         assert_eq!(added_at(&book, LOCAL_ID, 1), None);
         drop(book);

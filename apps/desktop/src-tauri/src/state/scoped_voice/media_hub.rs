@@ -44,6 +44,8 @@ struct StoredVolume {
 }
 
 /// The file itself: volumes by the account's hex id.
+/// Deliberately tolerant: a missing field is its default and an unknown key is ignored, so
+/// adding a setting never resets the others.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredVolumes {

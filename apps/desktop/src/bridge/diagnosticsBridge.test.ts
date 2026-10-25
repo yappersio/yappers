@@ -130,7 +130,6 @@ function syncDiagnostic(overrides: Record<string, unknown> = {}) {
         occurredAtMs: 1_780_000_000_000,
         direction: "outbound",
         outcome: "completed",
-        failureCode: null,
         byteCount: 2048,
       },
     ],
@@ -282,7 +281,6 @@ describe("getAccountSyncDiagnostic", () => {
           occurredAtMs: 1_780_000_000_000,
           direction: "outbound",
           outcome: "completed",
-          failureCode: null,
           byteCount: 2048,
         },
       ],
@@ -297,13 +295,13 @@ describe("getAccountSyncDiagnostic", () => {
       syncDiagnostic({
         routes: null,
         deviceSync: [
-          { occurredAtMs: 5, direction: "inbound", outcome: "timed_out", failureCode: 7, byteCount: 0 },
+          { occurredAtMs: 5, direction: "inbound", outcome: "timed_out", byteCount: 0 },
         ],
       }),
     );
     await expect(getAccountSyncDiagnostic()).resolves.toMatchObject({
       routes: null,
-      deviceSync: [{ outcome: "timed_out", failureCode: 7 }],
+      deviceSync: [{ outcome: "timed_out" }],
     });
   });
 
@@ -333,7 +331,7 @@ describe("getAccountSyncDiagnostic", () => {
     ["records that are not a list", { deviceSync: null }],
     [
       "a record with a fractional byte count",
-      { deviceSync: [{ occurredAtMs: 5, direction: "inbound", outcome: "accepted", failureCode: null, byteCount: 1.5 }] },
+      { deviceSync: [{ occurredAtMs: 5, direction: "inbound", outcome: "accepted", byteCount: 1.5 }] },
     ],
   ])("rejects %s", async (_, overrides) => {
     vi.mocked(invoke).mockResolvedValue(syncDiagnostic(overrides));

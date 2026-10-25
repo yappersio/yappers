@@ -363,15 +363,11 @@ function validateAccountSyncDiagnostic(value) {
   assert.equal(routesNull || routesBounded, true);
   assert.ok(Array.isArray(value.deviceSync) && value.deviceSync.length <= 8);
   for (const item of value.deviceSync) {
-    assertExactKeys(item, ["direction", "outcome", "failureCode", "byteCount"]);
+    assertExactKeys(item, ["direction", "outcome", "byteCount"]);
     assert.match(item.direction, /^(inbound|outbound|internal)$/u);
     assert.match(
       item.outcome,
       /^(connected|accepted|rejected|malformed|invalid_signature|timed_out|rate_limited|retry_scheduled|transport_error|progress|completed|cancelled|authority_recovery_required|authority_unavailable|authority_conflict)$/u,
-    );
-    assert.ok(
-      item.failureCode === null ||
-        (Number.isSafeInteger(item.failureCode) && item.failureCode >= 0 && item.failureCode <= 0xffff),
     );
     assert.ok(Number.isSafeInteger(item.byteCount) && item.byteCount >= 0);
   }
