@@ -28,9 +28,8 @@
 //! payload followed, only when the message is a reply, by one
 //! [`ChannelMessageReplyReference`] naming the replied-to message's create
 //! operation in the same channel. The reference is a trailing extension, not
-//! a payload field, so a message without one encodes to exactly the bytes a
-//! bare [`ChannelMessagePayload`] always has: every message written before
-//! replies existed decodes unchanged, with no reply. Like the attachment
+//! a payload field, so a message without one encodes to exactly the bytes of
+//! its bare [`ChannelMessagePayload`]. Like the attachment
 //! references, the reference stays inside the encrypted body; which channel
 //! its target lies in is checked where it can be, by the author before it
 //! signs and by each reader against what it holds, never by admission.
