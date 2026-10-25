@@ -49,6 +49,7 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { leaveSpaceMenuEntry } from "./leaveSpaceMenuEntry";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
@@ -671,6 +672,26 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         "data-scope": "space-nav",
         "data-part": "actions",
       })} >
+        {/* Join requests as a key of the header: the dialects without a notice over the list
+            (Horizon) show it, the rest hide it (spaces-channel.css). */}
+        {canInvite && joinRequests > 0 && (
+          <HubIconButton
+            label={text.joinRequestsCount(joinRequests)}
+            size="md"
+            icon={<Inbox aria-hidden="true" />}
+            badge={
+              <HubBadge
+                kind="count"
+                tone="accent"
+                emphasis="solid"
+                size="xs"
+                value={joinRequests}
+              />
+            }
+            data-space-join-requests=""
+            onClick={() => scopedJoinsStore.getState().openSheet(spaceId)}
+          />
+        )}
         {canInvite && (
           <HubIconButton
             label={text.invitePeople}

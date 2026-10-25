@@ -1903,7 +1903,11 @@
   display: none;
 }
 
+/* The dock's keys share one row (`.vd-ctrls`), Share screen among them where this device shares. */
 .hub-exp-horizon .hub-scope-voice-panel.hub-part-controls {
+  grid-template-columns: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
   margin-block-start: 10px;
 }
 

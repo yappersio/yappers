@@ -1363,6 +1363,32 @@
     height: 17px;
   }
 
+  /* Join requests (#36) are a key of the header, an inbox with its count, not a card over the
+     list (the concept's list starts under the header): a card cost the channel list two of its
+     few rows in a call. The phone keeps its notice. */
+  .hub-scope-shell.hub-part-nav
+    .hub-scope-space-nav.hub-part-actions
+    > [data-space-join-requests] {
+    display: inline-grid;
+  }
+
+  /* Its count sits on the corner, clear of the inbox glyph. */
+  [data-space-join-requests] > .hub-scope-icon-button.hub-part-badge {
+    inset-block-start: -5px;
+    inset-inline-end: -7px;
+  }
+
+  .hub-scope-shell.hub-part-nav .hub-scope-join-requests-notice.hub-part-root {
+    display: none;
+  }
+
+  /* The name keeps the room of both keys before the menu. */
+  .hub-scope-shell.hub-part-nav
+    .hub-scope-space-nav.hub-part-header:has(> .hub-part-actions > [data-space-join-requests])
+    .hub-scope-space-header.hub-part-name {
+    margin-inline-end: 64px;
+  }
+
   /* The screen's member count takes the meta line's start while the header has no counts of its own. */
   .hub-scope-space-nav.hub-part-header > .hub-scope-space-nav.hub-part-count {
     position: absolute;

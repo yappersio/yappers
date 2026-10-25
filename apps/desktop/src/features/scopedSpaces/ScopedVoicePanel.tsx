@@ -26,7 +26,11 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import { ScreenSharePanelSection } from "../screenShare/ScreenSharePanelSection";
+import {
+  ScreenSharePanelSection,
+  ShareScreenIconButton,
+} from "../screenShare/ScreenSharePanelSection";
+import { useShareScreenAvailable } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
 import { VoiceClock, useVoicePresence, voiceLinkSignature } from "./ScopedVoiceStage";
@@ -195,6 +199,13 @@ function ConnectedVoicePanel({
   const spacePermissions =
     spaces.find((space) => space.spaceId === channel.spaceId)?.permissions ?? [];
   const canStream = scopedChannelCapabilities(spacePermissions, channelPermissions).stream;
+  const shareDescription =
+    channelName === null ? shareText.goLiveHere : shareText.goLiveIn(channelName);
+  // Horizon's dock keeps its keys on one row (the concept's `.vd-ctrls`), Share screen among them,
+  // so the channel list keeps its height in a call.
+  const experience = useVoiceExperience();
+  const shareAvailable = useShareScreenAvailable();
+  const shareKey = experience === "horizon" && shareAvailable;
   return (
     <ScopedVoicePanel
       voice={voice}
@@ -210,14 +221,24 @@ function ConnectedVoicePanel({
       selfSinceMs={self?.sinceMs ?? null}
       screenShare={
         <ScreenSharePanelSection
-          description={
-            channelName === null ? shareText.goLiveHere : shareText.goLiveIn(channelName)
-          }
+          description={shareDescription}
           canShare={pending !== "join" && canStream}
           nameOf={(member) => scopedAuthor(member, naming).name}
           sharerName={(sharer) => scopedAuthor(sharer.accountId, naming).name}
           onOpenStage={openStage}
+          shareButton={!shareKey}
         />
+      }
+      shareKey={
+        shareKey ? (
+          <ShareScreenIconButton
+            size="md"
+            part="panel-share"
+            voicePart="panel-share"
+            canShare={pending !== "join" && canStream}
+            description={shareDescription}
+          />
+        ) : undefined
       }
       onOpenStage={openStage}
       onToggleMute={() =>
@@ -262,7 +283,7 @@ async function leaveFromPanel(fromFocus: boolean): Promise<void> {
  * forwarders a line of its own says how many people this device relays it
  * to, or offers Try another route. Under it sits the screen sharing
  * (`screenShare`, T13): Share screen, the live section, or the stream being
- * watched.
+ * watched; a dock that keeps Share screen among its keys passes it as `shareKey`.
  */
 export function ScopedVoicePanel({
   voice,
@@ -277,6 +298,7 @@ export function ScopedVoicePanel({
   speaking,
   selfSinceMs,
   screenShare,
+  shareKey,
   onOpenStage,
   onToggleMute,
   onToggleDeafen,
@@ -300,6 +322,8 @@ export function ScopedVoicePanel({
   selfSinceMs: number | null;
   /** The screen sharing section (T13), under the link line. */
   screenShare?: ReactNode;
+  /** Share screen as a key, between Deafen and Voice settings. */
+  shareKey?: ReactNode;
   onOpenStage(): void;
   onToggleMute(): void;
   onToggleDeafen(): void;
@@ -600,6 +624,7 @@ export function ScopedVoicePanel({
           icon={channel.deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
           onClick={onToggleDeafen}
         />
+        {shareKey}
         <ScopedVoiceSettingsPopover part="panel-settings" />
         <HubButton
           variant="danger"

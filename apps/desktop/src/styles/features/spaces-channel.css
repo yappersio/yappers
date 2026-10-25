@@ -73,6 +73,12 @@
   padding-inline-end: var(--hub-space-3);
 }
 
+/* Join requests as a header key: only the skins that drop the notice over the list show it
+   (Horizon, shell-horizon.css). */
+.hub-scope-space-nav.hub-part-actions > [data-space-join-requests] {
+  display: none;
+}
+
 /* ------------------------------------------------------------------ */
 /* Channel list.                                                        */
 
