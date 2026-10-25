@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useNavigate, useParams } from "react-router";
 import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { NavSlot, ContextSlot, useContextColumn } from "../../app/shell/RegionSlots";
+import { usePublishWorkspaceConversation } from "../../app/notifications/workspaceConversation";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -141,7 +142,9 @@ export function WorkspaceRoute(props: Props) {
   }, [gestures.presentation.floating, workspace.focusedId]);
   useWorkspaceRectMotion({ stage, workspaceId: `${props.accountId}:${workspace.id}`, projection: gestures.projection, movingId: gestures.movingId,
     resizing: gestures.resizing, active: gestures.active, origins: origins.current.rects, pendingOrigin: pendingOrigin.current });
-  useWorkspaceOnScreen(ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null);
+  const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
+  useWorkspaceOnScreen(focusedSource);
+  usePublishWorkspaceConversation(focusedSource);
   const metadata = useMemo(() => new Map(catalogue.items.map(item => [sourceKey(item.source), item])), [catalogue.items]);
   const title = (id: string) => { const item = workspace.windows[id]; return item ? metadata.get(sourceKey(item.source))?.title ?? item.title ?? text.unavailable : text.unavailable; };
   const openPicker = useCallback((anchor: HTMLElement | null, direction: WorkspaceDirection = "auto", anchorId?: string, dockEdge?: WorkspaceDockEdge) => { if (!isCurrentOwner(owner)) return; setMenu(null); setPickerQuery(""); setPicker({ anchor, direction, anchorId, dockEdge }); }, [isCurrentOwner, owner]);
