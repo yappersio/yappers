@@ -1903,7 +1903,11 @@
   display: none;
 }
 
+/* The dock's keys share one row (`.vd-ctrls`), Share screen among them where this device shares. */
 .hub-exp-horizon .hub-scope-voice-panel.hub-part-controls {
+  grid-template-columns: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
   margin-block-start: 10px;
 }
 
@@ -2723,7 +2727,9 @@
 }
 
 /* Panel (`.vpanel`): "VOICE CONNECTED" and the round trip, the place and "1 RELAYED", four keys,
- * Leave in words. */
+ * Leave in words. The two top lines size apart, as the concept's two rows do: a long chip
+ * (Turkish "1 SUNUCU ÜZERİNDEN") never pushes the round trip onto the state, and a state too
+ * long for its line sends the round trip to a line of its own. */
 .hub-exp-relay .hub-scope-voice-panel.hub-part-root {
   margin: 0;
   padding: 11px 12px 12px;
@@ -2731,14 +2737,18 @@
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-top {
-  display: grid;
-  grid-template-areas: "signal state ping" "where where chip";
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  flex-wrap: wrap;
   gap: 0 7px;
 }
 
+/* The break between the two lines. */
+.hub-exp-relay .hub-scope-voice-panel.hub-part-top::after {
+  content: "";
+  flex-basis: 100%;
+  order: 2;
+}
+
 .hub-exp-relay .hub-scope-voice-panel.hub-part-signal {
-  grid-area: signal;
   inline-size: auto;
   block-size: 12px;
   border-radius: var(--hub-radius-xs);
@@ -2762,8 +2772,8 @@
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-state {
-  grid-area: state;
-  justify-self: start;
+  flex: none;
+  max-inline-size: 100%;
   font: 700 13px/1 var(--hub-font-display);
   font-stretch: var(--hub-type-display-stretch);
   letter-spacing: 0.1em;
@@ -2772,7 +2782,8 @@
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-ping {
   display: flex;
-  grid-area: ping;
+  order: 1;
+  margin-inline-start: auto;
   color: var(--hub-text-secondary);
   font: 500 9.5px/1 var(--hub-font-mono);
   letter-spacing: 0.12em;
@@ -2784,7 +2795,8 @@
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-where {
-  grid-area: where;
+  flex: 1 1 0;
+  order: 3;
   margin-block-start: 6px;
   color: var(--hub-text-secondary);
   font: 400 12.5px/16px var(--hub-font-ui);
@@ -2800,8 +2812,9 @@
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-relay-chip {
-  grid-area: chip;
+  order: 4;
   align-self: end;
+  margin-inline-start: auto;
   block-size: 16px;
   margin-block-start: 6px;
   padding: 0;
@@ -2832,9 +2845,11 @@
   clip-path: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
 }
 
+/* Leave's word and glyph sit centred with no inset, as in the concept: the 1fr column is about
+ * 70 px at the narrowest window, and an inset left room for one letter. */
 .hub-exp-relay .hub-scope-voice-panel [data-voice-part="panel-leave"] {
   gap: 7px;
-  padding-inline: var(--hub-space-4);
+  padding-inline: 0;
   background: var(--hub-voice-button-bg);
   /* Its orange edge is the danger button's notched ring (styles/skins/relay-notch.css). */
   box-shadow: none;

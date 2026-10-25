@@ -90,6 +90,8 @@ mod update_commands;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "mobile_lifecycle.rs"]
 mod window_lifecycle;

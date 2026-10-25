@@ -173,6 +173,7 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
         })
         .build(app)?;
     app.manage(TrayMenuItems { open, quit });
+    crate::window_bounds::install(app);
     spawn_reveal_watchdog(app.handle().clone());
     #[cfg(all(target_os = "windows", not(debug_assertions)))]
     disable_browser_accelerator_keys(app);
@@ -312,6 +313,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     app.state::<RevealLatch>().mark();
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
+        crate::window_bounds::fit_restored(&window);
         let _ = window.show();
         let _ = window.set_focus();
     }
