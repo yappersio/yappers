@@ -9,6 +9,7 @@ import { useHubFloating, playMorph } from "../../../shared/ui/overlay/useHubFloa
 import { useLayer } from "../../../shared/ui/overlay/layerStack";
 import { useLayerRoot } from "../../../shared/ui/overlay/useLayerRoot";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
+import { AccountIdentity } from "../../../shared/ui/identity/AccountIdentity";
 import { ProfileSummary } from "../../profile/ProfileSummary";
 import { useKnownMemberNames, contactDisplayName } from "../../people/personName";
 import type { WorkspaceSource } from "../model/types";
@@ -38,7 +39,7 @@ function WorkspaceProfilePopover({ accountId, contacts, peerId, anchor, onClose 
   useEffect(() => { if (!open && !floating.mounted) onClose(); }, [open, floating.mounted, onClose]);
   useLayer(floating.mounted, { closing: !open, kind: "popover", modal: false, element: () => content.current, inside: node => anchor?.contains(node) ?? false, onDismiss: close, returnFocus: true });
   useLayoutEffect(() => { if (!open || !floating.isPositioned) return; if (content.current && anchor) playMorph(content.current, anchor.getBoundingClientRect()); content.current?.focus({ preventScroll: true }); }, [anchor, peerId, open, floating.isPositioned]);
-  const node = <div {...floating.positionerProps} data-scope="popover" data-part="positioner"><section ref={content} className="workspace-profile" role="dialog" aria-labelledby={titleId} tabIndex={-1} data-scope="popover" data-part="content" data-size="md" data-status={floating.status} data-side={floating.side}><button type="button" className="workspace-recipient-button" aria-label={messages.common.close} onClick={close}><X size={16} /></button><WorkspaceProfileSummary accountId={accountId} peerId={peerId} contacts={contacts} titleId={titleId} /></section></div>;
+  const node = <div {...floating.positionerProps} data-scope="popover" data-part="positioner" className="hub-has-scope hub-scope-popover hub-has-part hub-part-positioner"><section ref={content} className="workspace-profile hub-has-scope hub-scope-popover hub-has-part hub-part-content" role="dialog" aria-labelledby={titleId} tabIndex={-1} data-scope="popover" data-part="content" data-size="md" data-status={floating.status} data-side={floating.side}><button type="button" className="workspace-recipient-button" aria-label={messages.common.close} onClick={close}><X size={16} /></button><WorkspaceProfileSummary accountId={accountId} peerId={peerId} contacts={contacts} titleId={titleId} /></section></div>;
   return layer === null ? node : createPortal(node, layer);
 }
 
@@ -52,7 +53,12 @@ export function WorkspaceProfileSummary({ accountId, peerId, contacts, titleId }
   const profile = peerId === accountId ? localProfile : friend?.profile;
   const name = peerId === accountId ? profile?.displayName ?? shortId(peerId) : contact !== null ? contactDisplayName(contact, names) : names.get(peerId) ?? shortId(peerId);
   const shown = presence(peerId, profile?.status ?? null);
-  return <section data-scope="person-card" data-part="root" className="hub-scope-person-card"><ProfileSummary scope="person-card" titleId={titleId} accountId={peerId} name={name} presence={profile ? shown.dot : null} status={profile ? shown.label : null} about={profile?.about ?? null} aboutLabel={messages.people.aboutLabel} banner={profile?.banner} /></section>;
+  // The account's hints and code, with the claimed-name check, as PersonProfileModal shows them.
+  const identity = <div data-scope="person-card" data-part="field" data-field="account" className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field">
+    <dt data-type="section-label">{messages.people.identity.fieldLabel}</dt>
+    <dd><AccountIdentity accountId={peerId} claimedName={friend === null ? name : null} /></dd>
+  </div>;
+  return <section data-scope="person-card" data-part="root" className="hub-scope-person-card"><ProfileSummary scope="person-card" titleId={titleId} accountId={peerId} name={name} presence={profile ? shown.dot : null} status={profile ? shown.label : null} about={profile?.about ?? null} aboutLabel={messages.people.aboutLabel} banner={profile?.banner} fields={identity} /></section>;
 }
 
 export function WorkspaceRecipient({ source, onMembers }: { source: WorkspaceSource; onMembers(): void }) {
