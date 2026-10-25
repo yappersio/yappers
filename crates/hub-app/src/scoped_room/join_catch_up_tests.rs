@@ -22,6 +22,9 @@ use hub_net::{MemoryNetwork, ScopedDialer, ScopedListener};
 use std::collections::BTreeSet;
 use tokio::io::AsyncWriteExt;
 
+#[path = "join_catch_up_tests/hidden_space_tests.rs"]
+mod hidden_space_tests;
+
 async fn write(
     send: &mut hub_net::ScopedSendStream,
     kind: RoomScopedFrameKind,

@@ -120,7 +120,11 @@
 //! [`ScopedSessionVisibility::CatchUp`], which may only run the bounded
 //! governance catch-up, in case it is a member this device has not learned
 //! of yet; so is any account dialing for a Space this device does not know,
-//! so that the handshake shows nobody which Spaces this device is in.
+//! so that the handshake shows nobody which Spaces this device is in. Owner
+//! decision (2026-10-25): any other account dialing for a Space the account's
+//! directory hides here (`super::space_directory::space_hidden`) is
+//! [`ScopedSessionVisibility::Hidden`], decided before anything else and
+//! answered as that unknown Space is, whatever it is to the Space.
 //! The initiator applies the same classification to its own account against
 //! its own local state purely for the informational
 //! `EstablishedScopedSession::visibility` it returns (never a gate on
@@ -215,6 +219,7 @@ use hub_net::{
     GenericFrameIoError, ScopedLink, ScopedLinkError, ScopedRecvStream, ScopedSendStream,
 };
 use hub_room::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
+use hub_viewbase::SpaceDirectoryReduction;
 
 use crate::HubApp;
 
@@ -288,6 +293,13 @@ pub enum ScopedSessionVisibility {
     /// pull-only governance catch-up alone (`super::join_catch_up`), which ends
     /// `BUSY`: no join request, no join link and no Space data.
     CatchUp,
+    /// Owner decision (2026-10-25): any account but the local one dialing for
+    /// a Space the account's directory hides here -- a leave or removal
+    /// another device of the account recorded -- member, invitee or stranger
+    /// alike. Its session is a [`Self::CatchUp`] one that reads the Space as
+    /// this device holding nothing of it (`super::join_catch_up::recover`'s
+    /// `blind`), so it sees exactly what a Space this device never held shows.
+    Hidden,
 }
 
 /// One established, authority-checked scoped room session. No sync loop or
@@ -568,8 +580,11 @@ pub(super) async fn scoped_session_initiate_within(
     }
 
     // Informational: the catch-up class is the acceptor's own, as before it.
-    let visibility = match classify_visibility(app, room_id, local_account_id, false, now_ms) {
-        Ok(ScopedSessionVisibility::CatchUp) | Err(_) => ScopedSessionVisibility::Invitee,
+    let visibility = match classify_visibility(app, room_id, local_account_id, false, None, now_ms)
+    {
+        Ok(ScopedSessionVisibility::CatchUp | ScopedSessionVisibility::Hidden) | Err(_) => {
+            ScopedSessionVisibility::Invitee
+        }
         Ok(visibility) => visibility,
     };
 
@@ -621,6 +636,7 @@ pub(super) async fn scoped_session_accept_with_first_stream_deadline(
         now_ms,
         first_stream_deadline,
         &AuthorityAllowance::default(),
+        None,
     )
     .await
 }
@@ -628,7 +644,9 @@ pub(super) async fn scoped_session_accept_with_first_stream_deadline(
 /// [`scoped_session_accept_with_first_stream_deadline`], whose total
 /// deadline -- [`SCOPED_SESSION_ACCEPT_DEADLINE`] -- stretches by what its
 /// authority exchange grants `allowance`, as a caller's own deadline around
-/// it may too (module doc "Timeouts").
+/// it may too (module doc "Timeouts"). `hiding`, the session runtime's Space
+/// directory, classifies a Space it hides [`ScopedSessionVisibility::Hidden`];
+/// `None` hides nothing.
 pub(super) async fn scoped_session_accept_within(
     app: &Arc<HubApp>,
     link: Arc<dyn ScopedLink>,
@@ -636,6 +654,7 @@ pub(super) async fn scoped_session_accept_within(
     now_ms: u64,
     first_stream_deadline: Duration,
     allowance: &AuthorityAllowance,
+    hiding: Option<&SpaceDirectoryReduction>,
 ) -> Result<EstablishedScopedSession, ScopedSessionError> {
     let mut pending = PendingScopedLink::new(Arc::clone(&link));
     let result = allowance
@@ -648,6 +667,7 @@ pub(super) async fn scoped_session_accept_within(
                 now_ms,
                 first_stream_deadline,
                 allowance,
+                hiding,
             ),
         )
         .await
@@ -710,6 +730,7 @@ async fn scoped_session_accept_inner(
     now_ms: u64,
     first_stream_deadline: Duration,
     allowance: &AuthorityAllowance,
+    hiding: Option<&SpaceDirectoryReduction>,
 ) -> Result<EstablishedScopedSession, ScopedSessionError> {
     // `first_stream_deadline` covers the first stream and the whole Hello on
     // it (R03): opening a stream and sending one byte buys no more time.
@@ -726,6 +747,7 @@ async fn scoped_session_accept_inner(
         now_ms,
         hello_deadline,
         allowance,
+        hiding,
         &mut send,
         &mut recv,
     )
@@ -746,6 +768,7 @@ async fn accept_on_stream(
     now_ms: u64,
     hello_deadline: tokio::time::Instant,
     allowance: &AuthorityAllowance,
+    hiding: Option<&SpaceDirectoryReduction>,
     send: &mut ScopedSendStream,
     recv: &mut ScopedRecvStream,
 ) -> Result<EstablishedScopedSession, ScopedSessionError> {
@@ -768,6 +791,7 @@ async fn accept_on_stream(
         room_id,
         initiator_hello.account_id,
         from_own_device,
+        hiding,
         now_ms,
     ) {
         Ok(visibility) => visibility,
@@ -893,7 +917,10 @@ async fn accept_on_stream(
     .await?;
     // R-SYNC-6: an account the Space has not admitted leaves nothing in the store; its
     // authority waits in memory for its join's admission.
-    if visibility == ScopedSessionVisibility::CatchUp {
+    if matches!(
+        visibility,
+        ScopedSessionVisibility::CatchUp | ScopedSessionVisibility::Hidden
+    ) {
         use_cases.hold_catch_up_peer_authority(peer_authority);
     } else if matches!(
         visibility,
@@ -939,14 +966,31 @@ async fn accept_on_stream(
 /// in -- a banned one included -- is [`ScopedSessionVisibility::Removed`],
 /// served the removal once its device authenticated; any other account is
 /// refused at once.
+///
+/// Owner decision (2026-10-25): before all of that, any other account
+/// dialing for a Space `hiding`, the session runtime's Space directory, hides
+/// here is [`ScopedSessionVisibility::Hidden`]: no membership, invite, ban or
+/// policy of the Space is read for it, so its class tells it nothing a Space
+/// this device never held would not. The same reads precede the class of a
+/// Space this device does not know.
 fn classify_visibility(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
     from_own_device: bool,
+    hiding: Option<&SpaceDirectoryReduction>,
     now_ms: u64,
 ) -> Result<ScopedSessionVisibility, ScopedSessionError> {
     let state = governance::state(app, room_id)?;
+    let hidden = !from_own_device
+        && hiding.is_some_and(|directory| {
+            app.scoped_rooms()
+                .local_account_id()
+                .is_ok_and(|local| super::space_directory::space_hidden(directory, &state, local))
+        });
+    if hidden {
+        return Ok(ScopedSessionVisibility::Hidden);
+    }
     if state.is_member(peer_account_id) {
         return Ok(ScopedSessionVisibility::Member);
     }

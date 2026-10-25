@@ -245,7 +245,14 @@ pub(super) fn member_opening(frame: &RoomScopedFrame) -> bool {
 ///
 /// With `prove_first`, for a peer a known invite-only Space never admitted, this device's
 /// heads wait until the peer pushed a Space-governance operation that verifies under an
-/// author this device knows: before, it learns nothing of this device's frontier.
+/// author this device knows: before, it learns nothing of this device's frontier. Nothing a
+/// `prove_first` peer brings a Space this device holds nothing of is admitted: only the issuer
+/// of its fresh join brings it history.
+///
+/// `blind` (owner decision 2026-10-25), for a Space the account's directory hides here: the
+/// attempt reads the Space as one this device holds nothing of -- no operation held, no
+/// member, invitee or past member -- after the same reads, and admits nothing, so the peer
+/// sees what a Space this device never held shows it.
 pub(super) async fn recover(
     app: &Arc<HubApp>,
     (room, peer, endpoint): (RoomId, AccountId, IrohEndpointId),
@@ -253,6 +260,7 @@ pub(super) async fn recover(
     recv: &mut ScopedRecvStream,
     opening: RoomScopedFrame,
     prove_first: bool,
+    blind: bool,
 ) -> Recovered {
     hooks::opening(app, &opening.kind);
     let mut permit = None;
@@ -266,7 +274,7 @@ pub(super) async fn recover(
             recv,
             opening,
             deadline,
-            prove_first,
+            (prove_first, blind),
             &mut permit,
         ),
     )
@@ -520,7 +528,7 @@ async fn pull<'a>(
     recv: &mut ScopedRecvStream,
     opening: RoomScopedFrame,
     deadline: tokio::time::Instant,
-    prove_first: bool,
+    (prove_first, blind): (bool, bool),
     permit: &mut Option<Permit<'a>>,
 ) -> Result<Recovered, ScopedJoinError> {
     let space = authoring::space_scope(room);
@@ -529,23 +537,27 @@ async fn pull<'a>(
     let held_authority = app.scoped_room_runtime.held_unadmitted(room, peer);
     // Only an operation by an author this Space ever admitted, or invites now, proves the peer
     // holds its history: one it or a throwaway account signed keeps no slot and unlocks no
-    // heads.
+    // heads. Blind, the Space reads as one with no genesis: nobody joined, is a member or is
+    // invited.
     let state = crate::run_store_work(|| governance::state(app, room))?;
     let now_ms = super::session_runtime::current_time_ms().unwrap_or_default();
     let invited = |author: AccountId| state.open_invites_to(author, now_ms).next().is_some();
     // Ever joined, or invited now: enough for a held historical operation to unlock heads.
-    let standing = |author: AccountId| state.has_joined(author) || invited(author);
+    let standing = |author: AccountId| !blind && (state.has_joined(author) || invited(author));
     // A current member, or invited now: only that keeps a slot. A removed or banned account
     // still signs operations that verify and are new, and governance rejects them.
-    let current = |author: AccountId| state.is_member(author) || invited(author);
+    let current = |author: AccountId| !blind && (state.is_member(author) || invited(author));
+    let holds_nothing = blind || state.genesis_operation_id().is_none();
     // The one resolver of this catch-up, the handshake's held authority included; it never
     // reads the pending buffer.
     let scoped = app.scoped_rooms().for_catch_up(held_authority.clone());
+    // Blind, every id is looked up as in a Space this device does not know, and none is held.
     let held = |id: RoomOperationId| -> Result<bool, ScopedJoinError> {
-        Ok(store
+        let found = store
             .room_scoped_durable_operation(space_id, id)
             .map_err(super::ScopedRoomError::from)?
-            .is_some())
+            .is_some();
+        Ok(found && !blind)
     };
     let first_heads_deadline = tokio::time::Instant::now() + FIRST_HEADS_DEADLINE;
     // Set by the first WantOps: a slot is kept past it only once `kept`; its expiry still
@@ -869,11 +881,14 @@ async fn pull<'a>(
         Stop::Finish(reason) => reason,
     };
     let batch = pulled.batch();
-    if batch.is_empty() {
+    // A Space this device holds nothing of, or reads so blind, takes no history from a peer
+    // that proves first: no stranger plants a Space here, and a hidden one learns nothing.
+    if batch.is_empty() || (prove_first && holds_nothing) {
         let reason = match reason {
             "complete" if pulled.staged.is_empty() => "no_new_operations",
             // What was staged rests on an author the peer could not vouch for.
-            "complete" => "unknown_author",
+            "complete" if batch.is_empty() => "unknown_author",
+            "complete" => "holds_nothing",
             other => other,
         };
         if kept {

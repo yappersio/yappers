@@ -297,7 +297,13 @@
 //! A Space whose current incarnation the directory lists as left -- a leave
 //! or removal another device of the account recorded -- is hidden unless it
 //! needs sync: its sessions end, dials to it land in nothing, its sweep
-//! watcher stops, and it is dialed for no more. The directory is kept, and
+//! watcher stops, and it is dialed for no more, a fetch's targeted dial
+//! included; this device leaves its voice channel there. Owner decision
+//! (2026-10-25): it must look like a Space this device never held, so any
+//! other account dialing for it, member or not, runs the governance
+//! catch-up a Space this device holds nothing of gets, blind to what it
+//! holds (`super::session::ScopedSessionVisibility::Hidden`); only a device
+//! of the account itself is refused `UNAUTHORIZED`. The directory is kept, and
 //! read again, as the runtime starts and whenever the local account's own
 //! membership or its account view changes
 //! (`ScopedRoomUseCases::reconcile_space_directory`); a change of the local
@@ -4088,7 +4094,9 @@ async fn run(
                     // an ordinary attempt does, so its completion is handled
                     // by the exact same arm below. The local account itself
                     // is no member to fetch from, and a blocked account's
-                    // devices are dialed for nothing (plan slice S40).
+                    // devices are dialed for nothing (plan slice S40), nor is
+                    // anyone for a Space the account's directory hides here
+                    // (owner decision 2026-10-25).
                     Some(RuntimeCommand::EnsureSession {
                         room_id,
                         peer_account_id,
@@ -4102,6 +4110,7 @@ async fn run(
                             .map(|(task_id, _)| *task_id);
                         if peer_account_id == local_account_id
                             || blocks::is_blocked(&app, peer_account_id)
+                            || hidden_here(&app, local_account_id, &directory, room_id)
                         {
                             let _ = reply.send(false);
                         } else if already_live {
@@ -4136,7 +4145,8 @@ async fn run(
                     // attempt dials that device alone, beside any dial of
                     // the member already in flight, which may land on
                     // another of its devices. A device of the local account
-                    // is a sibling, keyed by itself; this one is refused.
+                    // is a sibling, keyed by itself; this one is refused, as
+                    // is any device for a Space the directory hides here.
                     Some(RuntimeCommand::EnsureDeviceSession {
                         room_id,
                         peer_account_id,
@@ -4157,7 +4167,7 @@ async fn run(
                         let refused = match peer {
                             SessionPeer::Sibling(sibling) => sibling == device.device_id(),
                             SessionPeer::Member(account_id) => blocks::is_blocked(&app, account_id),
-                        };
+                        } || hidden_here(&app, local_account_id, &directory, room_id);
                         if refused {
                             let _ = reply.send(false);
                         } else if live {
@@ -4682,7 +4692,9 @@ fn note_local_authority_change(
 /// ADR 0055 plan slice S37c: ends every session of a Space `directory`
 /// hides (`space_directory::space_hidden`): a leave or removal another
 /// device of the local account recorded. No retry follows: the reconcile
-/// pass dials nobody for a hidden Space.
+/// pass dials nobody for a hidden Space. Owner decision (2026-10-25): this
+/// device leaves its voice channel there too, so its voice links answer for
+/// the Space as for one it never held.
 async fn stop_hidden_space_sessions(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
@@ -4692,6 +4704,18 @@ async fn stop_hidden_space_sessions(
     let Some(directory) = directory else {
         return;
     };
+    let use_cases = app.scoped_rooms();
+    if let Some((room_id, _)) = use_cases.local_voice_channel()
+        && space_hidden_here(app, local_account_id, room_id, directory)
+        && let Err(error) = use_cases.leave_voice()
+    {
+        tracing::debug!(
+            account = ?local_account_id,
+            room = ?room_id,
+            ?error,
+            "scoped session runtime: leaving voice in a hidden Space failed"
+        );
+    }
     let rooms: BTreeSet<RoomId> = sessions.keys().map(|slot| slot.0).collect();
     let hidden: BTreeSet<RoomId> = rooms
         .into_iter()
@@ -4830,6 +4854,23 @@ async fn stop_off_screen_excess_sessions(
             }
         }
     }
+}
+
+/// [`space_hidden_here`] by the runtime's last directory read: a Space it
+/// hides is dialed for nothing, whatever asks (owner decision 2026-10-25).
+fn hidden_here(
+    app: &Arc<HubApp>,
+    local_account_id: AccountId,
+    directory: &SharedDirectory,
+    room_id: RoomId,
+) -> bool {
+    let current = directory
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    current
+        .as_deref()
+        .is_some_and(|directory| space_hidden_here(app, local_account_id, room_id, directory))
 }
 
 /// ADR 0055 plan slice S37c: whether `directory`, the local account's Space
@@ -7080,6 +7121,11 @@ async fn run_inbound_accept_inner(
     pending: &mut PendingInboundAccept,
 ) -> Option<InboundEstablished> {
     let now_ms = current_time_ms()?;
+    // The directory the handshake hides Spaces by, and the refusal below.
+    let current_directory = directory
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let session = match super::session::scoped_session_accept_within(
         &app,
         Arc::clone(&link),
@@ -7087,6 +7133,7 @@ async fn run_inbound_accept_inner(
         now_ms,
         first_stream_deadline,
         allowance,
+        current_directory.as_deref(),
     )
     .await
     {
@@ -7124,14 +7171,14 @@ async fn run_inbound_accept_inner(
         return None;
     }
     // ADR 0055 plan slice S37c: a Space the account's directory hides takes
-    // no session, as this device dials nobody for it.
-    let current_directory = directory
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let hidden = current_directory
-        .as_deref()
-        .is_some_and(|directory| space_hidden_here(&app, local_account_id, room_id, directory));
+    // no session from a device of the account itself, as this device dials
+    // nobody for it. Any other account's handshake classed it `Hidden`
+    // (owner decision 2026-10-25): its catch-up below answers it as a Space
+    // this device never held, with no refusal of its own.
+    let hidden = peer_account_id == local_account_id
+        && current_directory
+            .as_deref()
+            .is_some_and(|directory| space_hidden_here(&app, local_account_id, room_id, directory));
     if hidden {
         pending.served(RoomScopedCloseCode::UNAUTHORIZED, b"space hidden");
         tracing::info!(
