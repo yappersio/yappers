@@ -19,9 +19,7 @@ closed_u16_registry!(
         SCOPE_NOT_VISIBLE = 2,
         /// The origin is valid and visible, but this device holds no local
         /// ciphertext custody (`PhysicalBlobOwnerKind::ScopedAttachment`) for
-        /// its content id, or its one-use permit book is full for now: either
-        /// way it cannot serve the ciphertext, and the requester tries another
-        /// holder.
+        /// its content id: the requester tries another holder.
         NOT_CUSTODIED = 3,
         /// This device found no currently admitted, non-deleted message in the
         /// origin's own channel that still references it -- either every such
@@ -30,6 +28,11 @@ closed_u16_registry!(
         /// the same refusal here, since a grantor that cannot prove liveness
         /// must refuse exactly as if it had proven absence.
         NOT_LIVE = 4,
+        /// This device holds the ciphertext and would grant it, but its one-use
+        /// permit book is full for now (the requesting endpoint's, account's or
+        /// Space's quota, or the whole book): the requester asks this holder
+        /// again later, and other holders meanwhile.
+        BUSY = 5,
     }
     error: RoomScopedSessionShapeError = |_| RoomScopedSessionShapeError::UnknownAttachmentPermitRefusal
 );

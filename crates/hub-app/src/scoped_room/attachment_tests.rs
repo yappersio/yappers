@@ -459,8 +459,8 @@ async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
     }
     assert_eq!(
         grant(ENDPOINT_PERMITS).unwrap(),
-        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
-        "a full permit book refuses instead of failing"
+        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::BUSY),
+        "a full permit book answers busy instead of failing"
     );
     assert_eq!(
         grant(0).unwrap(),
@@ -469,9 +469,8 @@ async fn duplicate_and_over_quota_permit_requests_are_answered_not_errors() {
     );
 }
 
-/// A permit refused for a full book and one refused for a file not held here are the same
-/// `NOT_CUSTODIED` on the wire, and apart in the serving device's stats, the full book by the
-/// quota that was full.
+/// A full book answers `BUSY` and a file not held here `NOT_CUSTODIED`, and the serving
+/// device's stats tell them apart, the full book by the quota that was full.
 #[tokio::test]
 async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
     use hub_core::{
@@ -524,8 +523,7 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
             )
             .unwrap()
     };
-    let refused =
-        RoomScopedAttachmentPermitResult::Refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED);
+    let refused = RoomScopedAttachmentPermitResult::Refused;
 
     for start_chunk in 0..ENDPOINT_PERMITS {
         assert!(matches!(
@@ -533,7 +531,11 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
             RoomScopedAttachmentPermitResult::Granted(_)
         ));
     }
-    assert_eq!(grant(ENDPOINT_PERMITS), refused, "the book is full");
+    assert_eq!(
+        grant(ENDPOINT_PERMITS),
+        refused(RoomScopedAttachmentPermitRefusal::BUSY),
+        "the book is full"
+    );
     let stats = owner.app.scoped_rooms().attachment_serve_stats();
     assert_eq!(stats.granted, ENDPOINT_PERMITS);
     assert_eq!((stats.endpoint_full, stats.book_full()), (1, 1));
@@ -541,7 +543,11 @@ async fn book_full_and_not_held_are_told_apart_in_the_serve_stats() {
 
     let reference = message_reference(&owner, room_id, channel_id, sent.operation_id);
     remove_fetch_test_custody(&owner, &reference);
-    assert_eq!(grant(ENDPOINT_PERMITS + 1), refused, "no copy is held here");
+    assert_eq!(
+        grant(ENDPOINT_PERMITS + 1),
+        refused(RoomScopedAttachmentPermitRefusal::NOT_CUSTODIED),
+        "no copy is held here"
+    );
     let stats = owner.app.scoped_rooms().attachment_serve_stats();
     assert_eq!((stats.not_held, stats.book_full()), (1, 1));
 }
