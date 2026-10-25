@@ -28,9 +28,9 @@ use hub_store::{LocalIdentity, RoomScopedIndexTable};
 use crate::{HubApp, InitialVaultProtector, StateInvalidationScope, UnlockedLocalDevice};
 
 use super::{
-    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedNewcomerRestriction,
-    ScopedPurgeWindow, ScopedRoleLook, ScopedRoomError, ScopedSendPace, ScopedSendWait, authoring,
-    governance, index,
+    ScopedAdmissionReport, ScopedMessageContent, ScopedMessagePageRequest,
+    ScopedNewcomerRestriction, ScopedPurgeWindow, ScopedRoleLook, ScopedRoomError, ScopedSendPace,
+    ScopedSendWait, authoring, governance, index,
     member_profiles::{newcomer_until, on_newcomer_probation},
     pacing, purge,
 };
@@ -139,7 +139,7 @@ fn import_scope(
     to: &TestAccount,
     room_id: RoomId,
     scope: RoomScopeIdBody,
-) -> ScopedImportReport {
+) -> ScopedAdmissionReport {
     let operations = authoring::fetch_scope_operations(from.app.store(), scope)
         .expect("read the source scope's operations");
     let objects = objects_of(from, &operations);

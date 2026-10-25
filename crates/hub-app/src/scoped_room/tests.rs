@@ -1645,7 +1645,9 @@ fn non_member_import_is_rejected() {
     assert_eq!(report.rejected[0].operation_id, bogus.unsigned.operation_id);
     assert_eq!(
         report.rejected[0].reason,
-        ScopedRejectReason::WriterMembershipMismatch
+        admission::ScopedAdmissionRejectReason::Authorization(
+            ScopedRejectReason::WriterMembershipMismatch
+        )
     );
 }
 
@@ -1717,7 +1719,14 @@ fn import_out_of_order_becomes_admitted_when_dependency_arrives() {
         .unwrap();
     assert!(report.admitted.is_empty());
     assert!(report.rejected.is_empty());
-    assert_eq!(report.pending, vec![accept_op.unsigned.operation_id]);
+    assert_eq!(
+        report
+            .pending
+            .iter()
+            .map(|pending| pending.operation_id)
+            .collect::<Vec<_>>(),
+        vec![accept_op.unsigned.operation_id]
+    );
 
     let report = third
         .app

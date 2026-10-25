@@ -2125,7 +2125,14 @@ fn inject_forged(
         let imported = rooms.import_operations(room_id, vec![forged.clone()], objects.clone());
         match imported {
             Ok(report) if report.admitted.contains(&operation_id) => outcome.admitted += 1,
-            Ok(report) if report.pending.contains(&operation_id) => outcome.pending += 1,
+            Ok(report)
+                if report
+                    .pending
+                    .iter()
+                    .any(|pending| pending.operation_id == operation_id) =>
+            {
+                outcome.pending += 1
+            }
             // Refused, as a report's rejection or as an error.
             Ok(_) | Err(_) => outcome.rejected += 1,
         }

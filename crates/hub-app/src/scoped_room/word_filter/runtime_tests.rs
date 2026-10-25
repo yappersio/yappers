@@ -30,7 +30,7 @@ use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
 
 use super::super::{
-    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
+    ScopedAdmissionReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
     ScopedRoleLook, ScopedRoomError, ScopedRoomUseCases, authoring,
 };
 use super::{DAY_MS, ScopedWordFilterRule};
@@ -145,7 +145,7 @@ fn import_scope(
     to: &TestAccount,
     room_id: RoomId,
     scope: RoomScopeIdBody,
-) -> ScopedImportReport {
+) -> ScopedAdmissionReport {
     let operations = authoring::fetch_scope_operations(from.app.store(), scope)
         .expect("read the source scope's operations");
     let mut objects = Vec::new();

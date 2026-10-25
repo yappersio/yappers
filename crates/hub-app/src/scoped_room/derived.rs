@@ -129,9 +129,8 @@ use hub_core::{
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, derive_channel_epoch_key_commitment};
 use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::{
-    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, EMOJI_HASH_BYTES,
-    RoomScopedIndexTable as Table, Store, attachment_refs_key, decrypt_queue_key, mentions_key,
-    message_payload_refs_key,
+    ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, RoomScopedIndexTable as Table, Store,
+    attachment_refs_key, decrypt_queue_key, mentions_key, message_payload_refs_key,
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -269,10 +268,6 @@ fn id_at(bytes: &[u8], at: usize) -> Result<[u8; 32], ScopedRoomError> {
 // ---------------------------------------------------------------------------
 // Row encodings. Integers big-endian.
 // ---------------------------------------------------------------------------
-
-/// Where a retired lane reaction sorted; kept in [`PermissionDerivedTask`]'s
-/// encoding only.
-type Position = (u64, RoomOperationId);
 
 fn encode_origins(origins: &BTreeSet<RoomOperationId>) -> Vec<u8> {
     origins
@@ -1238,20 +1233,7 @@ impl ScopedRoomUseCases {
     ) -> Result<DecryptChunk, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.decrypt_chunk_locked(device, room_id, false)
-    }
-
-    /// Test-only: the background worker's transaction
-    /// ([`Self::try_run_decrypt_chunk`]), waiting for the room lock.
-    #[cfg(test)]
-    pub(super) fn run_background_decrypt_chunk(
-        &self,
-        device: &DeviceKeyBundle,
-        room_id: RoomId,
-    ) -> Result<DecryptChunk, ScopedRoomError> {
-        let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.decrypt_chunk_locked(device, room_id, true)
+        self.decrypt_chunk_locked(device, room_id)
     }
 
     /// [`Self::run_decrypt_chunk`] for the room's background worker, which
@@ -1268,17 +1250,15 @@ impl ScopedRoomUseCases {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(None),
         };
-        self.decrypt_chunk_locked(device, room_id, true).map(Some)
+        self.decrypt_chunk_locked(device, room_id).map(Some)
     }
 
     /// One worker transaction over `room_id`; the caller holds the room
-    /// lock. The background worker's (`backfill`) also takes a step of the
-    /// index's backfill (R6-I-01); a read's never does.
+    /// lock.
     fn decrypt_chunk_locked(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        backfill: bool,
     ) -> Result<DecryptChunk, ScopedRoomError> {
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _timer = super::metrics::Timer::start(super::metrics::Phase::DecryptChunk);
@@ -1323,24 +1303,8 @@ impl ScopedRoomUseCases {
         // the queue rows it removed, which the next chunk derives again.
         let delta = worker.batch.into_delta()?;
         self.app.store().commit_room_scoped_index_deferred(&delta)?;
-        // R6-I-01: a step of the index's backfill, behind everything above:
-        // only an old message's chips or review entry show what it writes,
-        // so no read waits on it. A failing step counts itself and stops the
-        // backfill after a few (`index::backfill_index_chunk`); what fails
-        // around it leaves the worker's own work alone and waits for a wake.
-        let backfilled = !backfill
-            || match index::backfill_index_chunk(&self.app, room_id) {
-                Ok(step) => {
-                    channels.extend(step.channel);
-                    step.done
-                }
-                Err(error) => {
-                    tracing::debug!(room = ?room_id, ?error, "decrypt worker: an index backfill step failed");
-                    true
-                }
-            };
         Ok(DecryptChunk {
-            emptied: emptied && backfilled,
+            emptied,
             channels,
             permissions_settled,
         })
@@ -1687,24 +1651,14 @@ mod mention_tests {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PermissionDerivedTask {
     pub target: RoomOperationId,
-    pub operation: Option<RoomOperationId>,
     pub phase: u8,
-    pub hash: [u8; EMOJI_HASH_BYTES],
-    pub emoji: String,
-    pub count: u32,
-    pub first: Option<Position>,
     pub cursor: Option<Vec<u8>>,
 }
 impl PermissionDerivedTask {
-    pub(super) fn new(target: RoomOperationId, operation: Option<RoomOperationId>) -> Self {
+    pub(super) fn new(target: RoomOperationId) -> Self {
         Self {
             target,
-            operation,
-            phase: if operation.is_some() { 4 } else { 0 },
-            hash: [0; EMOJI_HASH_BYTES],
-            emoji: String::new(),
-            count: 0,
-            first: None,
+            phase: 0,
             cursor: None,
         }
     }
