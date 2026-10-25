@@ -48,10 +48,6 @@ const RECOVERY_FILE_NAME: &str = "yappers-recovery-words.txt";
 const ACCOUNT_BACKUP_FILE_NAME: &str = "yappers-account-backup.yabk";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const ACCOUNT_BACKUP_EXTENSION: &str = "yabk";
-/// The extensions an account backup import offers: the current one, and the one builds named
-/// Hub wrote, whose files must stay importable.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const ACCOUNT_BACKUP_IMPORT_EXTENSIONS: [&str; 2] = [ACCOUNT_BACKUP_EXTENSION, "hubabk"];
 /// The file type the backup dialogs name.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const ACCOUNT_BACKUP_FILTER_NAME: &str = "Yappers account backup";
@@ -523,10 +519,7 @@ pub async fn import_account_backup(
             dialog_app
                 .dialog()
                 .file()
-                .add_filter(
-                    ACCOUNT_BACKUP_FILTER_NAME,
-                    &ACCOUNT_BACKUP_IMPORT_EXTENSIONS,
-                )
+                .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
                 .blocking_pick_file()
         })
         .await
@@ -573,10 +566,7 @@ pub async fn stage_restore_account_backup(
         tokio::task::spawn_blocking(move || {
             app.dialog()
                 .file()
-                .add_filter(
-                    ACCOUNT_BACKUP_FILTER_NAME,
-                    &ACCOUNT_BACKUP_IMPORT_EXTENSIONS,
-                )
+                .add_filter(ACCOUNT_BACKUP_FILTER_NAME, &[ACCOUNT_BACKUP_EXTENSION])
                 .blocking_pick_file()
         })
         .await

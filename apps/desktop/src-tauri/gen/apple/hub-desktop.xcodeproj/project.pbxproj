@@ -120,7 +120,6 @@
 		7B884D7BF0F3873873427574 /* single_instance.rs */ = {isa = PBXFileReference; path = single_instance.rs; sourceTree = "<group>"; };
 		7B89720F3F889809E4A0A75C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		7E8EB0CD056627BE64CFFE0D /* composer_attachments.rs */ = {isa = PBXFileReference; path = composer_attachments.rs; sourceTree = "<group>"; };
-		80A88629FDD5659E59357925 /* data_migration.rs */ = {isa = PBXFileReference; path = data_migration.rs; sourceTree = "<group>"; };
 		85684B82D84824853ECC4325 /* scoped_spaces.rs */ = {isa = PBXFileReference; path = scoped_spaces.rs; sourceTree = "<group>"; };
 		8828209279FFEAC891442BF1 /* device_revocation.rs */ = {isa = PBXFileReference; path = device_revocation.rs; sourceTree = "<group>"; };
 		8E9EE7968BBDA1D94874761E /* dm_calls.rs */ = {isa = PBXFileReference; path = dm_calls.rs; sourceTree = "<group>"; };
@@ -241,7 +240,6 @@
 				BEDFF8CF2F840E415F576195 /* commands.rs */,
 				A913BD00BC2694C62851064D /* composer_attachment_commands.rs */,
 				B19C43516ADBC8F95793E03E /* content_signals.rs */,
-				80A88629FDD5659E59357925 /* data_migration.rs */,
 				D29CCD8BF44A971A8BD5CEC4 /* deadhand_commands.rs */,
 				D7CC9F4742FA83724F3F9C28 /* dm_attachment_commands.rs */,
 				2F4D4B13555F8116C3C9A8A4 /* dm_call_commands.rs */,

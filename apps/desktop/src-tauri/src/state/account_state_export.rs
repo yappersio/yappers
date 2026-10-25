@@ -450,7 +450,7 @@ mod tests {
             .own_account_backup_versions()
             .state(identity.account_id())
             .unwrap();
-        let destination = dir.path().join("prior.hubabk");
+        let destination = dir.path().join("prior.yabk");
         std::fs::write(&destination, b"prior-valid-copy").unwrap();
         state.shutting_down.store(true, Ordering::Release);
         let error_value = state
@@ -486,7 +486,7 @@ mod tests {
             .state(identity.account_id())
             .unwrap();
         let export_dir = tempfile::tempdir().unwrap();
-        let destination = export_dir.path().join("prior.hubabk");
+        let destination = export_dir.path().join("prior.yabk");
         std::fs::write(&destination, b"prior-valid-copy").unwrap();
         assert_eq!(
             state
@@ -548,7 +548,7 @@ mod tests {
         let gate = super::super::NetworkOperationTestGate::default();
         state.account_export_gates.lock().await.before_network = Some(gate.clone());
         let worker = Arc::clone(&state);
-        let destination = export_dir.path().join("backup.hubabk");
+        let destination = export_dir.path().join("backup.yabk");
         let export = tokio::spawn(async move {
             worker
                 .save_desktop_account_export(prepared, Some(&destination), None)
@@ -586,7 +586,7 @@ mod tests {
             .unwrap();
         let gate = super::super::NetworkOperationTestGate::default();
         state.account_export_gates.lock().await.before_commit = Some(gate.clone());
-        let destination = export_dir.path().join("backup.hubabk");
+        let destination = export_dir.path().join("backup.yabk");
         std::fs::write(&destination, b"previous-valid-copy").unwrap();
         let worker = Arc::clone(&state);
         let target = destination.clone();
