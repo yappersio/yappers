@@ -32,7 +32,7 @@ fn account(marker: u8) -> AccountId {
 fn declaration() -> DeviceFeatures {
     DeviceFeatures {
         version: WireVersion::new(),
-        features: hub_core::domain::DEVICE_FEATURE_CORE_ROTATION_V1,
+        features: 0,
         ext: Default::default(),
     }
 }
@@ -121,10 +121,10 @@ fn space_directory_contract_names_and_limits_are_exact() {
 fn every_kind_accepts_its_selected_canonical_body() {
     let declaration = hub_core::domain::DeviceFeatures {
         version: WireVersion::new(),
-        features: hub_core::domain::DEVICE_FEATURE_CORE_ROTATION_V1,
+        features: 0,
         ext: Default::default(),
     };
-    assert_eq!(encode_canonical_body(&declaration).unwrap(), [1, 1]);
+    assert_eq!(encode_canonical_body(&declaration).unwrap(), [1, 0]);
     assert_carrier_roundtrip(AccountOperationKind::DEVICE_FEATURES, declaration);
     assert_carrier_roundtrip(
         AccountOperationKind::DEVICE_FEATURES,

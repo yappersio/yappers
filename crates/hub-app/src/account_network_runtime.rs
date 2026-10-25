@@ -682,7 +682,7 @@ impl AccountNetworkRuntime {
             Ok(now) => {
                 if let Err(error) = crate::run_store_work(|| {
                     let checkpoints = app.account_checkpoints();
-                    checkpoints.declare_support(&device, now)?;
+                    checkpoints.declare_device(&device, now)?;
                     checkpoints.maintain(&device, now)
                 }) {
                     tracing::warn!(?error, "account checkpoint maintenance failed");

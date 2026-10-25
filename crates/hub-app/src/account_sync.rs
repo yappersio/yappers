@@ -2179,7 +2179,7 @@ mod sibling_delta_tests {
         let account = app.store().local_identity().unwrap().unwrap().account_id();
         let now = observed_now_ms().unwrap();
         app.account_checkpoints()
-            .declare_support(device, now)
+            .declare_device(device, now)
             .unwrap();
         for name in ["two", "three"] {
             app.profile_authoring()

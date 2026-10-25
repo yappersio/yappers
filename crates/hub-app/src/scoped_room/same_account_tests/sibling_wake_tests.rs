@@ -441,7 +441,7 @@ async fn sibling_wake_interests_and_reads_sync_without_changing_ui_read_marks() 
         .unwrap();
     a.app
         .account_checkpoints()
-        .declare_support(&a.device, at + 503)
+        .declare_device(&a.device, at + 503)
         .unwrap();
     let prepared = a.app.prepare_rebuilt_account_view(a.account_id()).unwrap();
     let current = hub_viewbase::checkpoint::rotating_current_set(&prepared.sources, &[], None);

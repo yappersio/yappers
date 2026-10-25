@@ -124,94 +124,35 @@ fn account_and_document_boundaries_fail_closed() {
 }
 
 #[test]
-fn rotation_gate_requires_latest_accepted_feature_of_every_current_device() {
-    use hub_core::domain::{DEVICE_FEATURE_CORE_ROTATION_V1, DeviceFeatures};
+fn rotation_gate_requires_the_current_governance() {
     use hub_viewbase::reducer::CoreRotationGateError;
     let fixture = Fixture::new();
-    let feature = |device: &DeviceKeyBundle, seq, previous, bits| {
-        fixture.domain_operation(
-            device,
-            seq,
-            previous,
-            AccountOperationKind::DEVICE_FEATURES,
-            &[],
-            encode_canonical_body(&DeviceFeatures {
-                version: WireVersion::new(),
-                features: bits,
-                ext: Default::default(),
-            })
-            .unwrap(),
-            DocumentKind::ACCOUNT_CORE,
-            0,
-        )
-    };
-    let a = feature(&fixture.device_a, 1, None, DEVICE_FEATURE_CORE_ROTATION_V1);
-    let b = feature(
-        &fixture.device_b,
-        1,
-        None,
-        DEVICE_FEATURE_CORE_ROTATION_V1 | (1 << 63),
-    );
-    let fold = |ops: &[SignedOp]| fixture.reduce_sources(&fixture.account_sources(ops));
-    let only_a = fold(std::slice::from_ref(&a));
+    let operations = fixture.profile_operations();
+    let ops = [
+        operations.device_a_first.clone(),
+        operations.device_b.clone(),
+    ];
+    let current = fixture.reduce_sources(&fixture.account_sources(&ops));
     assert_eq!(
-        only_a.core_rotation_readiness(&fixture.governance),
-        Err(CoreRotationGateError::MissingDeclaration {
-            device_id: fixture.device_b.device_id(),
-            device_generation: fixture.device_b.generation(),
-        })
-    );
-    let mut forged_b = b.clone();
-    forged_b.device_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
-    assert_eq!(
-        fold(&[a.clone(), forged_b]).core_rotation_readiness(&fixture.governance),
-        only_a.core_rotation_readiness(&fixture.governance),
-        "unverified sibling support must not open the gate"
-    );
-    for ops in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
-        let ready = fold(&ops)
+        current
             .core_rotation_readiness(&fixture.governance)
-            .unwrap();
-        assert_eq!(
-            ready.manifest_id(),
-            fixture
-                .governance
-                .reduction()
-                .manifest
-                .as_ref()
-                .unwrap()
-                .manifest_id
-        );
-        assert_eq!(ready.declarations().len(), 2);
-        assert_eq!(
-            ready.declarations()[&(fixture.device_b.device_id(), fixture.device_b.generation())]
-                .operation_id,
-            operation_id(&b)
-        );
-    }
-    let cleared = feature(&fixture.device_b, 2, Some(operation_id(&b)), 1 << 63);
-    for ops in [
-        vec![a.clone(), b.clone(), cleared.clone()],
-        vec![cleared.clone(), b.clone(), a.clone()],
-    ] {
-        assert_eq!(
-            fold(&ops).core_rotation_readiness(&fixture.governance),
-            Err(CoreRotationGateError::Unsupported {
-                device_id: fixture.device_b.device_id(),
-                device_generation: fixture.device_b.generation(),
-                operation_id: operation_id(&cleared),
-            }),
-            "an older positive declaration or unknown bit cannot enable rotation"
-        );
-    }
-    let stale = fold(&[a.clone(), b]);
+            .unwrap()
+            .manifest_id(),
+        fixture
+            .governance
+            .reduction()
+            .manifest
+            .as_ref()
+            .unwrap()
+            .manifest_id
+    );
     let revoke = fixture
         .root
         .revoke_device(
             fixture.device_b.device_id(),
             fixture.device_b.generation(),
             2,
-            Some(operation_id(&cleared)),
+            Some(operation_id(&operations.device_b)),
             GovernanceRefs::new(fixture.governance.reduction().governance_heads.clone()).unwrap(),
             2,
         )
@@ -220,7 +161,7 @@ fn rotation_gate_requires_latest_accepted_feature_of_every_current_device() {
     governance_ops.push(revoke);
     let revoked = validate_complete_governance(fixture.account_id, &governance_ops).unwrap();
     assert_eq!(
-        stale.core_rotation_readiness(&revoked),
+        current.core_rotation_readiness(&revoked),
         Err(CoreRotationGateError::StaleGovernance)
     );
     let source_a = reduce_source_generation(
@@ -228,7 +169,7 @@ fn rotation_gate_requires_latest_accepted_feature_of_every_current_device() {
         fixture.device_a.device_id(),
         fixture.device_a.generation(),
         &revoked,
-        &[a],
+        &[operations.device_a_first],
         &fixture.manifests,
     )
     .unwrap();
@@ -239,15 +180,7 @@ fn rotation_gate_requires_latest_accepted_feature_of_every_current_device() {
         documents: &fixture.documents,
     })
     .unwrap();
-    assert_eq!(
-        rebuilt
-            .core_rotation_readiness(&revoked)
-            .unwrap()
-            .declarations()
-            .len(),
-        1,
-        "a revoked device's cleared declaration is no longer a requirement"
-    );
+    assert!(rebuilt.core_rotation_readiness(&revoked).is_ok());
 }
 
 #[test]
@@ -938,9 +871,7 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
 #[test]
 fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction() {
     use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
-    use hub_core::domain::{
-        DEVICE_FEATURE_CORE_ROTATION_V1, DeviceFeatures, derive_account_checkpoint_current_digest,
-    };
+    use hub_core::domain::{DeviceFeatures, derive_account_checkpoint_current_digest};
     use hub_viewbase::{
         account_document::{
             AccountDocumentDescriptor, DocumentLimits, account_document_operation_key,
@@ -985,7 +916,7 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         &fixture.device_b,
         2,
         Some(operation_id(&profiles.device_b)),
-        feature_body(DEVICE_FEATURE_CORE_ROTATION_V1),
+        feature_body(0),
         old.body.clone(),
     );
     let old_ops = vec![

@@ -109,10 +109,6 @@ pub struct ProfileSet {
     pub ext: ProfileSetExt,
 }
 
-/// AL6 capability declaration of the signing device. Unknown feature bits
-/// remain available to newer peers; only declared bits enable local behavior.
-pub const DEVICE_FEATURE_CORE_ROTATION_V1: u64 = 1;
-
 /// The name and platform a device gives itself, shown to its own account's other devices only:
 /// account-core operations travel between the account's devices and in its encrypted backup.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
