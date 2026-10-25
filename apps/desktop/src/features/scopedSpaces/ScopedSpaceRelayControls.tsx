@@ -2,16 +2,19 @@ import { ChevronRight, Network } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useShellDrawer } from "../../app/shell/RegionSlots";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { scopedSetSpaceRelays, scopedSpaceRelays } from "../../bridge/scopedRelayBridge";
+import { scopedSetSpaceRelayTrust, scopedSetSpaceRelays, scopedSpaceRelays } from "../../bridge/scopedRelayBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
+import { loadConnectionPrivacy, useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
+import { spaceRelayTrustRow } from "./spaceRelayTrustModel";
 import "./ScopedSpaceRelayControls.css";
 
 export function ScopedSpaceRelayControls({ spaceId, spaceName, canEdit, mobile = false }: {
@@ -47,6 +50,11 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
   const [relays, setRelays] = useState<string[] | null>(null);
   const [draft, setDraft] = useState(["", "", ""]);
   const [busy, setBusy] = useState(false);
+  // R7-4: whether this device trusts the Space's relays in privacy mode, saved on each change.
+  const [trusted, setTrusted] = useState(false);
+  const [trusting, setTrusting] = useState(false);
+  const privacy = useConnectionPrivacy().settings;
+  const trustRow = spaceRelayTrustRow(relays, privacy?.connectionPrivacy ?? null);
   const generation = useRef(0), editable = useRef(canEdit);
   editable.current = canEdit;
   function refused(error: unknown) {
@@ -57,13 +65,29 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
   }
   useEffect(() => {
     const current = ++generation.current;
-    setRelays(null); setBusy(false);
+    setRelays(null); setBusy(false); setTrusting(false);
+    if (open) void loadConnectionPrivacy();
     if (open) void scopedSpaceRelays(spaceId).then((value) => {
       if (current !== generation.current) return;
-      setRelays(value); setDraft([value[0] ?? "", value[1] ?? "", value[2] ?? ""]);
+      const saved = value.relays;
+      setRelays(saved); setTrusted(value.trusted); setDraft([saved[0] ?? "", saved[1] ?? "", saved[2] ?? ""]);
     }, (error: unknown) => { if (current === generation.current) { refused(error); onClose(); } });
     return () => { generation.current += 1; };
   }, [spaceId, open]);
+
+  async function trust(next: boolean) {
+    if (trusting) return;
+    const current = generation.current;
+    setTrusting(true);
+    try {
+      const value = await scopedSetSpaceRelayTrust(spaceId, next);
+      if (current === generation.current) setTrusted(value.trusted);
+    } catch {
+      if (current === generation.current) {
+        toast.show({ tone: "danger", title: text.trust, description: text.trustFailed, owner: "space-settings" });
+      }
+    } finally { if (current === generation.current) setTrusting(false); }
+  }
 
   async function persist(value: string[]) {
     if (busy || !editable.current) return;
@@ -111,6 +135,9 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
               const value = event.target.value; setDraft((current) => current.map((old, i) => i === index ? value : old));
             }} /> : <output className="space-relay-value" data-user-text="" dir="ltr">{value}</output>}
         </HubField>)}
+        {trustRow.visible && <HubSwitch label={text.trust} checked={trusted} busy={trusting}
+          description={trustRow.hint ? text.trustHint : undefined}
+          onCheckedChange={(next) => { void trust(next); }} />}
       </form>
     </HubDialog>
   );

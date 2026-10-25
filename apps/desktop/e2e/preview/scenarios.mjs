@@ -98,6 +98,8 @@ export const PREVIEW_SCENARIOS = {
   "server-down":
     "Like server-in-use, with the server down: the relays fell back and its mailbox does not answer",
   "message-body": "Like default, with a message-lab channel in Tokyo Crew and Aiko's conversation full of formatted text, links, cards and replies",
+  "space-relays-privacy":
+    "Like default, in privacy mode: a Space's relays offer the trust switch with its one-line hint (R7-4)",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);

@@ -16,6 +16,26 @@ export const SPACES_ADMIN_SCENARIOS = [
     route: `/spaces/${spaceId("crowd-large-space")}`,
   },
   { id: "spaces-space-settings", world: "default", route: `/spaces/${spaceId("tokyo")}` },
+  // R7-4: a member's view of Film Club's relays, with the trust switch; in privacy mode with
+  // its hint, and outside it without.
+  {
+    id: "space-relays-trust",
+    world: "space-relays-privacy",
+    route: `/spaces/${spaceId("film-club")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.relays.title" },
+      { kind: "wait", ms: 700 },
+    ],
+  },
+  {
+    id: "space-relays-trust-standard",
+    world: "default",
+    route: `/spaces/${spaceId("film-club")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.relays.title" },
+      { kind: "wait", ms: 700 },
+    ],
+  },
   // Owner 2026-10-24: who an account is where the reader decides about it (`AccountIdentity`).
   {
     id: "identity-join-requests",

@@ -440,7 +440,15 @@ export function governanceHandlers(context) {
       return { policy: context.memberSpace(args.spaceId).historyPolicy };
     },
     scoped_space_relays(args) {
-      return { relays: [...(context.memberSpace(args.spaceId).relays ?? [])] };
+      const space = context.memberSpace(args.spaceId);
+      return { relays: [...(space.relays ?? [])], trusted: space.relayTrusted === true };
+    },
+    // R7-4: the device-local trust of a Space's relays in privacy mode.
+    scoped_set_space_relay_trust(args) {
+      const space = context.memberSpace(args.spaceId);
+      if (typeof args.trusted !== "boolean") refuse("scoped_invalid_input");
+      space.relayTrusted = args.trusted;
+      return { relays: [...(space.relays ?? [])], trusted: space.relayTrusted };
     },
     scoped_set_space_relays(args) {
       const space = context.memberSpace(args.spaceId);
