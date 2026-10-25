@@ -16,8 +16,7 @@ use hub_core::{
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    ContentOfferError, DeviceKeyBundle, OsEntropy, decrypt_verified_packet,
-    verify_receipt_for_manifest,
+    DeviceKeyBundle, OsEntropy, decrypt_verified_packet, verify_receipt_for_manifest,
 };
 use hub_net::{
     AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError,
@@ -671,8 +670,6 @@ pub enum FriendPacketIngressError {
     #[error("durable persisted receipt lookup failed: {0}")]
     PersistedReceiptLookup(Box<hub_store::InboxStoreError>),
     #[error(transparent)]
-    ContentOffer(#[from] ContentOfferError),
-    #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     Inbox(#[from] hub_store::InboxStoreError),
@@ -785,7 +782,7 @@ impl FriendPacketIngressError {
             | Self::PersistedReceiptLookup(_) => LocalDiagnosticFriendPacketFailure::Receipt,
             Self::PersistedPacketConflict => LocalDiagnosticFriendPacketFailure::Carrier,
             Self::FriendIngress(error) => friend_ingress_diagnostic_failure(error),
-            Self::UnsupportedFriendPacketContent | Self::ContentOffer(_) | Self::Canonical(_) => {
+            Self::UnsupportedFriendPacketContent | Self::Canonical(_) => {
                 LocalDiagnosticFriendPacketFailure::Payload
             }
             Self::Inbox(_) => LocalDiagnosticFriendPacketFailure::DurableIngress,
@@ -891,10 +888,6 @@ mod diagnostic_tests {
             (
                 FriendPacketIngressError::RemoteCrypto(hub_crypto::CryptoError::InvalidSignature),
                 Failure::PacketCrypto,
-            ),
-            (
-                FriendPacketIngressError::ContentOffer(ContentOfferError::InvalidProtocolBody),
-                Failure::Payload,
             ),
             (
                 FriendPacketIngressError::Canonical(CanonicalWireError::NonCanonical),

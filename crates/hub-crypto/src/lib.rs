@@ -78,12 +78,10 @@ pub use channel_object::{
     encrypt_channel_object, open_channel_object,
 };
 pub use content::{
-    ContentCryptoError, ContentKey, ContentOfferError, ContentOfferParameters, EncryptedContent,
-    MAX_SEALED_CONTENT_SOURCE_BYTES, OpenedContentOffer, SealedContentSource,
-    SealedContentSourceError, VerifiedContent, decrypt_content_container_to_staging,
-    decrypt_content_container_to_staging_cancellable, encrypt_content_container,
-    open_content_metadata, open_content_offer, open_content_source, reseal_content_offer,
-    seal_content_metadata, seal_content_offer, seal_content_source,
+    ContentCryptoError, ContentKey, EncryptedContent, MAX_SEALED_CONTENT_SOURCE_BYTES,
+    SealedContentSource, SealedContentSourceError, VerifiedContent,
+    decrypt_content_container_to_staging, decrypt_content_container_to_staging_cancellable,
+    encrypt_content_container, open_content_source, seal_content_source,
 };
 pub use device::{DeviceEncryptionKey, DeviceKeyBundle, DeviceSigningKey};
 pub use endpoint_secret::IrohEndpointSecret;

@@ -173,8 +173,6 @@ const OWNERS: &[&str] = &[
     "CheckpointAttestationUnsigned",
     "ContactBlocked",
     "ContactUnblocked",
-    "ContentOffer",
-    "ContentPrivateMetadata",
     "CurrentCarriageProofUnsigned",
     "DeviceActivatedPayload",
     "DeviceAuthorizedPayload",
