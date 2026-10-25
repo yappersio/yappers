@@ -9,7 +9,9 @@ import { SpaceReplyJumpProvider } from "../../messageBody/replyJump";
 import { ScopedChannelView } from "../../scopedSpaces/ScopedChannelView";
 import { ScopedChannelSearchPanel } from "../../scopedSpaces/ScopedChannelSearchPanel";
 import { loadScopedChannelMessages } from "../../scopedSpaces/scopedChannelMessagesQuery";
-import { scopedChannelMessagesKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
+import { useScopedAuthorMembers } from "../../scopedSpaces/scopedAuthorMembers";
+import { fetchScopedSpaceRoles } from "../../scopedSpaces/scopedSpaceQueries";
+import { scopedChannelMessagesKey, scopedRolesKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "../../scopedSpaces/scopedSearchQuery";
 import { jumpToScopedMessage, type ScopedJumpTarget } from "../../scopedSpaces/scopedSearchJump";
@@ -84,8 +86,14 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
     if (availability !== "ready" || scopedSpaceQueryStore.getState().accountId !== accountId) return;
     const release = scopedSpaceQueryStore.getState().retainWorkspace(accountId, key);
     void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
+    // The Space's roles (a short list) colour and badge the authors, as in the Space view.
+    if (source.kind !== "group" && scopedSpaceQueryStore.getState().entries[scopedRolesKey(spaceId)] === undefined) void fetchScopedSpaceRoles(scopedSpaceQueryStore, spaceId);
     return release;
-  }, [accountId, spaceId, channelId, key, availability]);
+  }, [accountId, spaceId, channelId, key, availability, source.kind]);
+  // The authors on the loaded pages are named from their own member rows, read by id and shared
+  // by every window of the Space: never the whole roster (`scopedAuthorMembers.ts`).
+  const authorIds = useMemo(() => entry?.kind === "messages" ? entry.messages.map(message => message.authorAccountId) : [], [entry]);
+  const shownMembers = useScopedAuthorMembers(accountId, availability === "ready" ? spaceId : "", members?.kind === "members" ? members.members : null, authorIds);
   const composer = useRef<HTMLTextAreaElement>(null);
   const highlight = useWorkspaceHighlight(accountId, spaceId, channelId);
   const setHighlight = useCallback((messageId: string | null) => publishWorkspaceJump(accountId, spaceId, channelId, messageId), [accountId, spaceId, channelId]);
@@ -105,11 +113,11 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   const search = useScopedSearchQuery(spaceId, channelId);
   useEffect(() => { if (query && availability === "ready") void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, query); }, [spaceId, channelId, query, availability]);
   useEffect(() => { onSearchCount?.(query ? search?.results.length ?? 0 : 0); }, [query, search?.results.length, onSearchCount]);
-  const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []) }), [accountId, localName, messages.messages.authorYou, contacts, members]);
+  const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(shownMembers ?? []) }), [accountId, localName, messages.messages.authorYou, contacts, shownMembers]);
   if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;
   if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group?.name ?? channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{localeTag.startsWith("tr") ? "Sohbete dön" : "Back to chat"}</HubButton>}</div>;
   const isGroup = source.kind === "group";
   return <SpaceReplyJumpProvider value={operation => jump({ createOperationId: operation })}>
-    <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: group.name } : channel} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={members?.kind === "members" ? members.members : null} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
+    <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: group.name } : channel} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={shownMembers} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
   </SpaceReplyJumpProvider>;
 }

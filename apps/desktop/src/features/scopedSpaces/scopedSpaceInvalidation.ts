@@ -14,6 +14,7 @@
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { streamers } from "../screenShare/streamersStore";
 
+import { scopedAuthorMembers } from "./scopedAuthorMembers";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import {
   fetchScopedChannelPermissions,
@@ -141,6 +142,7 @@ export function applyScopedInvalidation(
       refetchCachedEntry(store, key);
     }
     streamers.refreshAllCached();
+    scopedAuthorMembers.refreshAll();
     return;
   }
   const keys = new Set<string>();
@@ -162,6 +164,7 @@ export function applyScopedInvalidation(
         // batch of more cards than a scope names reloads the member list, never the roles.
         if (scope.accountIds === null) keys.add(scopedMembersKey(scope.spaceId));
         else void refreshScopedSpaceMemberRows(store, scope.spaceId, scope.accountIds);
+        scopedAuthorMembers.refresh(scope.spaceId, scope.accountIds);
         break;
       case "space":
         keys.add(scopedChannelsKey(scope.spaceId));
@@ -170,6 +173,7 @@ export function applyScopedInvalidation(
         keys.add(scopedModerationKey(scope.spaceId));
         keys.add(scopedRolesKey(scope.spaceId));
         refreshCachedScopedChannelPermissions(store, scope.spaceId);
+        scopedAuthorMembers.refresh(scope.spaceId, null);
         break;
       default:
         break;
