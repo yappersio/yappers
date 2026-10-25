@@ -13,6 +13,7 @@ describe("backed target registry", () => {
       "home",
       "people",
       "messages",
+      "workspaces",
       "spaces",
       "devices",
       "activity",
