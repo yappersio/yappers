@@ -139,14 +139,13 @@
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="root"]:not([data-counter-near]) [data-scope="composer"][data-part="counter"] { display:none; }
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="context"],
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="feedback"] { transition:opacity 120ms var(--hub-ease-standard); }
-  .workspace-route .workspace-window-body .workspace-voice { gap:10px; padding:12px; box-sizing:border-box; overflow:hidden; }
-  .workspace-route .workspace-window-body .workspace-voice-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(74px,1fr)); gap:12px 8px; align-content:start; padding:8px 0; min-height:0; flex:1; overflow:auto; }
-  .workspace-route .workspace-window-body .workspace-voice-person { min-height:74px; min-width:0; list-style:none; position:relative; }
-  .workspace-route .workspace-window-body .workspace-voice-person-trigger { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:7px; width:100%; padding:0; border:0; background:none; color:var(--hub-text-primary); cursor:pointer; font:500 11px/1.3 var(--hub-font-ui); }
-  .workspace-route .workspace-window-body .workspace-voice-person-trigger>span:last-child { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .workspace-route .workspace-window-body .workspace-voice-avatar { position:relative; width:44px; height:44px; flex:none; border-radius:var(--hub-radius-avatar); }
-  .workspace-route .workspace-window-body .workspace-voice-avatar [data-scope="avatar"][data-part="root"] { width:44px; height:44px; inline-size:44px; block-size:44px; font-size:14px; }
-  .workspace-route .workspace-window-body .workspace-voice-person.is-speaking .workspace-voice-avatar { outline:2px solid var(--hub-voice-speaking); outline-offset:2px; }
+  /* The voice stage's own participant cards at a window's pitch: rows of at most four, never under
+     96 px (then they wrap), at most 132 px, measured against the window body (`cqi`). */
+  .workspace-route .workspace-window-body .workspace-voice { gap:10px; padding:12px; box-sizing:border-box; overflow:hidden; container-type:inline-size;
+    --voice-pitch-min:96px; --voice-pitch-max:132px; --voice-gap:8px;
+    --voice-pitch:clamp(var(--voice-pitch-min), calc((100cqi - (var(--voice-row,4) - 1) * var(--voice-gap)) / var(--voice-row,4)), var(--voice-pitch-max)); }
+  .workspace-route .workspace-window-body .workspace-voice-meta { flex:none; margin:0; color:var(--hub-text-secondary); font:var(--hub-type-meta); text-align:center; padding-block:var(--hub-ink-room); margin-block:calc(-1 * var(--hub-ink-room)); }
+  .workspace-route .workspace-window-body .workspace-voice > .hub-scope-voice-stage:is(.hub-part-tiles,.hub-part-list) { flex:0 1 auto; min-block-size:0; overflow:auto; margin:auto; padding-block:4px; }
   .workspace-route .workspace-window-body .workspace-voice-controls { display:flex; align-items:center; justify-content:center; flex:none; gap:7px; margin-top:auto; }
   .workspace-route .workspace-window-body .workspace-voice-controls button { min-width:32px; min-height:32px; width:32px; height:32px; padding:6px; }
   .workspace-route .workspace-window-body .workspace-voice-controls svg { width:16px; height:16px; }
@@ -155,4 +154,26 @@
 @layer hub.a11y {
   :root[data-hub-motion="reduced"] .workspace-route * { animation:none; transition:none; scroll-behavior:auto; }
   @media(prefers-reduced-motion:reduce) { .workspace-route * { animation:none; transition:none; scroll-behavior:auto; } }
+}
+
+/* A window's voice cards are the look's own (skins/voice.css), at the Workspace's compact size: a
+   smaller avatar, inset and type. Only sizes change here; each look keeps its shapes and colours. */
+@layer hub.skins {
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-stage.hub-part-tiles {
+    display:flex; flex-wrap:wrap; justify-content:center; align-items:flex-start; gap:12px var(--voice-gap); grid-auto-rows:auto;
+    max-inline-size:calc(var(--voice-row,4) * var(--voice-pitch) + (var(--voice-row,4) - 1) * var(--voice-gap)); }
+  .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-stage.hub-part-tiles { row-gap:28px; padding-block-start:14px; }
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { inline-size:var(--voice-pitch); block-size:auto; min-block-size:0; padding:10px 6px 8px; }
+  .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { padding:0; }
+  /* The rail runs through the middle of the smaller station. */
+  .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-frame { inset-block-start:25px; }
+  /* The corner line, the path line and the relay sentence are the stage's room to spare; the card keeps
+     the avatar, the name, the state chip and the relay chip, which carry the same facts. */
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile:is(.hub-part-topline,.hub-part-path,.hub-part-relay-note,.hub-part-level,.hub-part-meter) { display:none; }
+  /* Horizon's relay chip rides in the pod's top band. */
+  .hub-exp-horizon .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { padding-block-start:26px; }
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-avatar { margin-block-end:8px; }
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root { inline-size:56px; block-size:56px; font-size:20px; }
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-name { font-size:12px; }
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-state { max-inline-size:100%; block-size:auto; min-block-size:18px; gap:4px; padding-block:2px; font-size:10px; line-height:1.2; text-align:center; white-space:normal; overflow-wrap:normal; word-break:keep-all; }
 }

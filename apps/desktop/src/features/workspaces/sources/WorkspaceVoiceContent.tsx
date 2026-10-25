@@ -1,8 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useStore } from "zustand";
-import { Mic, MicOff, Headphones, HeadphoneOff, PhoneOff, Ban } from "lucide-react";
-import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
-import { useWorkspaceOpenProfile } from "./WorkspaceProfileContext";
+import { Mic, MicOff, Headphones, HeadphoneOff, PhoneOff } from "lucide-react";
 import { ShareScreenIconButton } from "../../screenShare/ScreenSharePanelSection";
 import type { WorkspaceSourceContentProps } from "./WorkspaceSourceContent";
 import { SourceUnavailable } from "./WorkspaceSourceContent";
@@ -11,14 +9,13 @@ import { sourceAvailability } from "./sourceModel";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { shortId } from "../../../shared/format/shortId";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
-import { useVoiceChannelView, useVoiceSpeaking } from "../../scopedSpaces/ScopedVoiceStage";
+import { ConnectedVoiceListRow, ConnectedVoiceTile, useVoiceChannelView } from "../../scopedSpaces/ScopedVoiceStage";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 import { joinScopedVoiceChannel, leaveScopedVoiceChannel, toggleScopedVoiceFlag } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { fetchScopedVoiceParticipants } from "../../scopedSpaces/scopedVoiceParticipantsQuery";
 import { scopedVoiceParticipantsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
-import { watchVoiceTile } from "../../scopedSpaces/scopedScreenShareActions";
-import type { VoiceTileModel } from "../../scopedSpaces/voiceStageModel";
+import { VOICE_STAGE_ROW, voiceStageCrowd } from "../../scopedSpaces/voiceStageModel";
 import { streamers, streamersKey, peerKey } from "../../screenShare/streamersStore";
 import { watchController, watchStageShown } from "../../screenShare/watchController";
 import { useWatchState } from "../../screenShare/useScreenShare";
@@ -31,31 +28,35 @@ export function WorkspaceVoiceContent(props: WorkspaceSourceContentProps) {
   return <VoiceBody accountId={props.accountId} spaceId={data.spaceId} channelId={data.channelId} canStream={data.capabilities.stream} />;
 }
 
+/**
+ * The voice room in a window: the voice stage's own participant cards (every look's tile, empty chip
+ * and "here before joining" line), in the stage's crowd steps (cards, then the compact list), at the
+ * Workspace's compact pitch (`workspaces.css`), with the call controls at the foot.
+ */
 function VoiceBody({ accountId, spaceId, channelId, canStream }: { accountId: string; spaceId: string; channelId: string; canStream: boolean }) {
-  const { messages, localeTag } = useI18n();
+  const { messages } = useI18n();
+  const text = messages.voice;
   const view = useVoiceChannelView(accountId, spaceId, channelId);
-  const [pageIndex, setPageIndex] = useState(0);
-  const pageCount = Math.max(1, Math.ceil(view.tiles.length / 24));
-  const page = Math.min(pageIndex, pageCount - 1);
   useEffect(() => scopedSpaceQueryStore.getState().retainWorkspace(accountId, scopedVoiceParticipantsKey(spaceId, channelId)), [accountId, spaceId, channelId]);
   if (view.status === "loading") return <SourceUnavailable loading />;
   if (view.status === "error") return <SourceUnavailable onRetry={() => void fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId)} />;
-  return <div className="workspace-voice"><ul className="workspace-voice-tiles" aria-label={messages.voice.participantsLabel(view.channel?.name ?? "")}>{view.tiles.slice(page * 24, (page + 1) * 24).map(tile => <VoiceParticipant key={tile.key} tile={tile} spaceId={spaceId} channelId={channelId} />)}</ul>
-    {pageCount > 1 && <div className="workspace-voice-controls"><HubButton size="sm" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>{localeTag.startsWith("tr") ? "Önceki" : "Previous"}</HubButton><HubButton size="sm" disabled={page + 1 >= pageCount} onClick={() => setPageIndex(page + 1)}>{localeTag.startsWith("tr") ? "Sonraki" : "Next"}</HubButton></div>}
+  const crowd = voiceStageCrowd(view.tiles.length);
+  const label = text.participantsLabel(view.channel?.name ?? "");
+  const style = { "--voice-row": Math.max(1, Math.min(view.tiles.length, VOICE_STAGE_ROW)) } as CSSProperties;
+  return <div className="workspace-voice" data-crowd={crowd} style={style}>
+    <p className="workspace-voice-meta" data-truncate="">{crowd === "empty" ? text.emptyTitle : view.joined ? text.stageMeta(view.counts.connected) : text.stageMetaHere(view.counts.connected)}</p>
+    {crowd === "list" ? <ul data-scope="voice-stage" data-part="list" aria-label={label} className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-list">
+      {view.tiles.map(tile => <ConnectedVoiceListRow key={tile.key} tile={tile} spaceId={spaceId} channelId={channelId} />)}
+    </ul> : crowd !== "empty" && <ul data-scope="voice-stage" data-part="tiles" aria-label={label} className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-tiles">
+      {view.tiles.map(tile => <ConnectedVoiceTile key={tile.key} tile={tile} spaceId={spaceId} channelId={channelId} />)}
+    </ul>}
     {view.joined && view.voice?.channel ? <div className="workspace-voice-controls">
-      <HubIconButton size="sm" label={messages.voice.mute} pressed={view.voice.channel.muted} disabled={view.pending !== null} icon={view.voice.channel.muted ? <MicOff size={16} /> : <Mic size={16} />} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute")} />
-      <HubIconButton size="sm" label={messages.voice.deafen} pressed={view.voice.channel.deafened} disabled={view.pending !== null} icon={view.voice.channel.deafened ? <HeadphoneOff size={16} /> : <Headphones size={16} />} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "deafen")} />
+      <HubIconButton size="sm" label={text.mute} pressed={view.voice.channel.muted} disabled={view.pending !== null} icon={view.voice.channel.muted ? <MicOff size={16} /> : <Mic size={16} />} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "mute")} />
+      <HubIconButton size="sm" label={text.deafen} pressed={view.voice.channel.deafened} disabled={view.pending !== null} icon={view.voice.channel.deafened ? <HeadphoneOff size={16} /> : <Headphones size={16} />} onClick={() => void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, "deafen")} />
       {canStream && <ShareScreenIconButton part="workspace-share" canShare={view.pending === null} description={messages.screenShare.goLiveHere} />}
-      <HubIconButton size="sm" label={messages.voice.leaveShort} disabled={view.pending !== null} icon={<PhoneOff size={16} />} onClick={() => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore)} />
-    </div> : <HubButton disabled={view.pending !== null} busy={view.joining} onClick={() => void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)}>{messages.voice.joinVoice}</HubButton>}
+      <HubIconButton size="sm" label={text.leaveShort} disabled={view.pending !== null} icon={<PhoneOff size={16} />} onClick={() => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore)} />
+    </div> : <HubButton disabled={view.pending !== null} busy={view.joining} onClick={() => void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)}>{text.joinVoice}</HubButton>}
   </div>;
-}
-function VoiceParticipant({ tile, spaceId, channelId }: { tile: VoiceTileModel; spaceId: string; channelId: string }) {
-  const { messages, localeTag } = useI18n();
-  const openProfile = useWorkspaceOpenProfile();
-  const speaking = useVoiceSpeaking(spaceId, channelId, tile.key) && tile.baseState === "listening";
-  const stateLabel = tile.blocked ? (localeTag.startsWith("tr") ? "Engellendi" : "Blocked") : tile.deafened ? messages.voice.deafened : tile.muted ? messages.voice.muted : speaking ? messages.voice.speaking : "";
-  return <li className={`workspace-voice-person${speaking ? " is-speaking" : ""}`}><button type="button" className="workspace-voice-person-trigger" aria-label={[tile.name, stateLabel].filter(Boolean).join(" · ")} onClick={event => openProfile?.(tile.accountId, event.currentTarget)}><span className="workspace-voice-avatar"><HubAvatar seed={tile.accountId} name={tile.name} size="md" /></span><span className="workspace-voice-person-name" title={tile.name}>{tile.name}</span>{tile.blocked ? <Ban size={12} aria-hidden="true" /> : tile.deafened ? <HeadphoneOff size={12} aria-hidden="true" /> : tile.muted ? <MicOff size={12} aria-hidden="true" /> : null}</button>{tile.live && !tile.blocked && <HubButton size="sm" onClick={() => void watchVoiceTile(spaceId, channelId, tile)}>{localeTag.startsWith("tr") ? "İzle" : "Watch"}</HubButton>}</li>;
 }
 
 export function WorkspaceShareContent(props: WorkspaceSourceContentProps) {
