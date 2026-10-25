@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createScopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
+import { createScopedSpaceQueryStore, type ScopedChannelMessagesEntry } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { applyScopedInvalidation } from "../../scopedSpaces/scopedSpaceInvalidation";
 import { scopedChannelMessagesKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { loadScopedChannelMessages } from "../../scopedSpaces/scopedChannelMessagesQuery";
@@ -25,7 +25,7 @@ describe("Workspace visible-query leases", () => {
     current(); expect(store.getState().shouldRefresh("messages")).toBe(false);
     store.getState().activateAccount("another"); expect(store.getState().shouldRefresh("messages")).toBe(true);
   });
-  const page = { kind: "messages", spaceId: "space", channelId: "channel", status: "ready", messages: [], nextCursor: null, requestGeneration: 1, errorCode: null } as const;
+  const page: ScopedChannelMessagesEntry = { kind: "messages", spaceId: "space", channelId: "channel", status: "ready", messages: [], nextCursor: null, requestGeneration: 1, errorCode: null };
   const event = [{ kind: "spaceChannel", spaceId: "space", channelId: "channel" }] as const;
   it("invalidation refetches visible Workspace messages and drops hidden ones instead of keeping them stale", () => {
     vi.mocked(loadScopedChannelMessages).mockClear();
