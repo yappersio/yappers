@@ -2,14 +2,18 @@ import { ConnectionPrivacyStep } from "../connectionPrivacy/ConnectionPrivacySte
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileModeChoice } from "../groups/MobileModeChoice";
 import { chooseOnboardingMode } from "../groups/chatPreferences";
+import type { ChatMode } from "../groups/chatModel";
 import { PermissionsStep } from "./PermissionsStep";
+import { clearOnboardingProgress, readOnboardingProgress, saveOnboardingProgress } from "./model/onboardingProgress";
 // The onboarding route inside the shell gate's pre-product frame
 // (design-system 10.13): "Pick your experience" first on every onboarding
 // start, then Entry, create (through the optional password step of test
 // round 1, T30) and backup (with its resume after a restart), import,
 // pairing, and the profile setup every ready account without a display name
-// goes through, however it arrived (owner, 2026-10-22). The picker step
-// is local UI state; everything else follows the backend's onboarding
+// goes through, however it arrived (owner, 2026-10-22). The steps before
+// Entry (the picker, the connection, a phone's chat mode and permissions)
+// are local UI state, kept across a restart shortly after their last answer
+// (`onboardingProgress`); everything else follows the backend's onboarding
 // stage. This module also registers P10's pre-product strip and handoff
 // host into P2A's slots (the gate imports it before it renders anything).
 
@@ -61,10 +65,16 @@ export function OnboardingRoute({
 }) {
   const { messages } = useI18n();
   const copy = messages.onboarding;
-  const [experiencePicked, setExperiencePicked] = useState(false);
-  const [privacyPicked, setPrivacyPicked] = useState(false);
-  const [modePicked, setModePicked] = useState(false);
-  const [permissionsAnswered, setPermissionsAnswered] = useState(false);
+  // A restart in the middle (a phone's permission changed in Settings) resumes where it was.
+  const [resumed] = useState(() => {
+    const progress = readOnboardingProgress();
+    if (progress.mode !== null) chooseOnboardingMode(progress.mode);
+    return progress;
+  });
+  const [experiencePicked, setExperiencePicked] = useState(resumed.experience);
+  const [privacyPicked, setPrivacyPicked] = useState(resumed.privacy);
+  const [pickedMode, setPickedMode] = useState<ChatMode | null>(resumed.mode);
+  const [permissionsAnswered, setPermissionsAnswered] = useState(resumed.permissions);
   /** Create was chosen and the password step is up; the account is made when it is answered. */
   const [passwordStep, setPasswordStep] = useState(false);
   const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">("entry");
@@ -79,6 +89,19 @@ export function OnboardingRoute({
     entrySubstep,
     backupSessionAccountId: backupSession?.accountId ?? null,
   });
+  const uninitialized = isUninitializedOnboardingStage(stage);
+  useEffect(() => {
+    if (!uninitialized) {
+      clearOnboardingProgress();
+      return;
+    }
+    saveOnboardingProgress({
+      experience: experiencePicked,
+      privacy: privacyPicked,
+      mode: pickedMode,
+      permissions: permissionsAnswered,
+    });
+  }, [uninitialized, experiencePicked, privacyPicked, pickedMode, permissionsAnswered]);
 
   const replaceBackupSession = useCallback((next: BackupSecretSession | null) => {
     clearBackupSession(backupSessionRef.current);
@@ -286,18 +309,19 @@ export function OnboardingRoute({
 
   if (isUninitializedOnboardingStage(stage)) {
     // Every onboarding start opens on the picker; a pairing session already
-    // under way (a restart mid-pairing) is not a start and keeps its state.
+    // under way (a restart mid-pairing) is not a start and keeps its state,
+    // nor is a restart shortly after a step was answered.
     if (!experiencePicked && stage.kind === "entry") {
       return <ExperienceStep onContinue={() => setExperiencePicked(true)} />;
     }
     if (!privacyPicked && stage.kind === "entry") {
       return <ConnectionPrivacyStep onContinue={() => setPrivacyPicked(true)} onBack={() => setExperiencePicked(false)} />;
     }
-    if (isMobileRuntime() && !modePicked && stage.kind === "entry") {
-      return <MobileModeChoice onContinue={mode => { chooseOnboardingMode(mode); setModePicked(true); }} />;
+    if (isMobileRuntime() && pickedMode === null && stage.kind === "entry") {
+      return <MobileModeChoice onContinue={mode => { chooseOnboardingMode(mode); setPickedMode(mode); }} />;
     }
     if (isMobileRuntime() && !permissionsAnswered && stage.kind === "entry") {
-      return <PermissionsStep onContinue={() => setPermissionsAnswered(true)} onBack={() => setModePicked(false)} />;
+      return <PermissionsStep onContinue={() => setPermissionsAnswered(true)} onBack={() => setPickedMode(null)} />;
     }
     if (passwordStep && stage.kind === "entry") {
       return (
