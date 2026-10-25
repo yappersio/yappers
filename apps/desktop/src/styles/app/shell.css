@@ -1176,8 +1176,11 @@
   min-width: 0;
 }
 
-/* One row: a long title (Turkish "#general kanalında paylaşılanlar") ends in an ellipsis. */
+/* One row: a long title (Turkish "#general kanalında paylaşılanlar") ends in an ellipsis.
+   --hub-ink-room keeps a capital's dots (Ü, İ) or a descender inside the clip. */
 #hub-shell-context-overlay > header .hub-scope-sheet.hub-part-title {
+  margin-block: calc(-1 * var(--hub-ink-room));
+  padding-block: var(--hub-ink-room);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
