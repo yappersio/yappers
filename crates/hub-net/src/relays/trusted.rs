@@ -7,8 +7,10 @@
 //! [`super::RelayChoice`], which the app fills with trusted Spaces alone in this mode),
 //! and the relays the account's own other devices name in their signed routes
 //! ([`trust_own_device_relays`]): another device of the user's runs on relays the user
-//! chose there. The relays in the endpoint's own relay map are trusted too, whatever put
-//! them there:
+//! chose there. A relay the user hands this device for one attempt, the one a pairing code
+//! names that the user entered or scanned from another device of theirs, is trusted for
+//! that attempt only ([`trust_relays_for_attempt`]). The relays in the endpoint's own relay
+//! map are trusted too, whatever put them there:
 //! its home relay is always one of them, the defaults while the custom relays' fallback
 //! stands in, and n0's relays while the last resort does (`super::last_resort`).
 //!
@@ -35,8 +37,11 @@
 //! relays and the own devices' relays, a few dozen at most.
 
 use std::{
-    collections::{BTreeSet, HashMap},
-    sync::{Mutex, OnceLock, PoisonError},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{
+        Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use iroh::{EndpointAddr, EndpointId, RelayMap, RelayUrl, TransportAddr};
@@ -52,11 +57,16 @@ struct Trusted {
     chosen: BTreeSet<RelayUrl>,
     /// The relays the account's own other devices name in their signed routes.
     own_devices: BTreeSet<RelayUrl>,
+    /// The relays each running attempt the user started trusts, by its guard's token.
+    attempts: BTreeMap<u64, BTreeSet<RelayUrl>>,
 }
 
 impl Trusted {
     fn allows(&self, relay: &RelayUrl) -> bool {
-        self.chosen.contains(relay) || self.own_devices.contains(relay) || self.own.contains(relay)
+        self.chosen.contains(relay)
+            || self.own_devices.contains(relay)
+            || self.own.contains(relay)
+            || self.attempts.values().any(|relays| relays.contains(relay))
     }
 }
 
@@ -80,6 +90,7 @@ pub(crate) fn install(local: EndpointId, own: RelayMap, choice: &RelayChoice) {
                 own,
                 chosen,
                 own_devices: BTreeSet::new(),
+                attempts: BTreeMap::new(),
             },
         );
     });
@@ -114,6 +125,44 @@ pub fn trust_own_device_relays(local: EndpointId, relays: impl IntoIterator<Item
             trusted.own_devices = next;
         }
     });
+}
+
+/// Relays trusted for one attempt the user started; they stop being trusted when this
+/// drops ([`trust_relays_for_attempt`]).
+#[derive(Debug)]
+#[must_use = "the relays are trusted only while the guard lives"]
+pub struct AttemptRelayTrust {
+    local: EndpointId,
+    token: u64,
+}
+
+impl Drop for AttemptRelayTrust {
+    fn drop(&mut self) {
+        with_table(|table| {
+            if let Some(trusted) = table.get_mut(&self.local) {
+                trusted.attempts.remove(&self.token);
+            }
+        });
+    }
+}
+
+/// The privacy-mode endpoint `local` trusts `relays` while the returned guard lives: for
+/// one attempt the user started with them, such as the relay a pairing code names that the
+/// user entered or scanned from another device of theirs. Nothing is trusted for an
+/// endpoint without a policy, nor after a new bind of `local`.
+pub fn trust_relays_for_attempt(
+    local: EndpointId,
+    relays: impl IntoIterator<Item = RelayUrl>,
+) -> AttemptRelayTrust {
+    static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let relays: BTreeSet<RelayUrl> = relays.into_iter().collect();
+    with_table(|table| {
+        if let Some(trusted) = table.get_mut(&local) {
+            trusted.attempts.insert(token, relays);
+        }
+    });
+    AttemptRelayTrust { local, token }
 }
 
 /// Whether `local` may send through `relay`: always without a policy.
@@ -268,6 +317,33 @@ mod tests {
         trust_own_device_relays(local, [sibling.clone()]);
         install(local, RelayMap::from_iter([own.clone()]), &stored);
         assert!(!is_trusted(local, &sibling));
+        forget_endpoint(local);
+    }
+
+    /// A relay trusted for an attempt is trusted while its guard lives, and only then;
+    /// another attempt's guard keeps its own.
+    #[test]
+    fn an_attempts_relay_is_trusted_until_its_guard_drops() {
+        let local = SecretKey::from_bytes(&[0x78; 32]).public();
+        let own = url("https://own.example.org");
+        let (code, other) = (
+            url("https://joiner-relay.example.org"),
+            url("https://second-joiner.example.org"),
+        );
+        install(
+            local,
+            RelayMap::from_iter([own.clone()]),
+            &custom(&[own.as_str()]),
+        );
+        assert!(!is_trusted(local, &code));
+        let attempt = trust_relays_for_attempt(local, [code.clone()]);
+        let second = trust_relays_for_attempt(local, [other.clone()]);
+        assert!(is_trusted(local, &code) && is_trusted(local, &other));
+        drop(attempt);
+        assert!(!is_trusted(local, &code));
+        assert!(is_trusted(local, &other));
+        drop(second);
+        assert!(!is_trusted(local, &other));
         forget_endpoint(local);
     }
 

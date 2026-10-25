@@ -51,6 +51,10 @@ impl AccountNetworkSupervisor {
                 runtime.signing_device(),
             )
         };
+        // R7-4: the user entered or scanned this code from another device of theirs, so the
+        // relay it names is the user's own choice: trusted in privacy mode for this attempt
+        // only, until it returns. The signed manifest's rule takes over once paired.
+        let _code_relays = trust_pairing_code_relays(endpoint.id(), qr);
         let now_ms = wall_time_ms()?;
         let preparing_app = Arc::clone(&app);
         let preparing_endpoint = endpoint.clone();
@@ -226,6 +230,8 @@ impl AccountNetworkSupervisor {
             let runtime = self.active_runtime()?;
             (runtime.endpoint().clone(), runtime.signing_device())
         };
+        // The refresh may have bound the runtime again: the attempt goes on there.
+        let _refreshed_code_relays = trust_pairing_code_relays(endpoint.id(), qr);
         let preparing_bootstrap_app = Arc::clone(&app);
         let prepared_bootstrap = tokio::task::spawn_blocking(move || {
             preparing_bootstrap_app
@@ -351,6 +357,22 @@ impl AccountNetworkSupervisor {
     }
 }
 
+/// R7-4: trusts the relays `qr`, a pairing code the user entered or scanned, names on the
+/// endpoint `local` while the guard lives (`hub_net::trust_relays_for_attempt`).
+fn trust_pairing_code_relays(
+    local: iroh::EndpointId,
+    qr: &PairingQrPayload,
+) -> hub_net::AttemptRelayTrust {
+    hub_net::trust_relays_for_attempt(
+        local,
+        qr.offer
+            .relay_urls
+            .as_slice()
+            .iter()
+            .filter_map(|url| url.as_str().parse::<iroh::RelayUrl>().ok()),
+    )
+}
+
 fn clone_pairing_session_secret(qr: &PairingQrPayload) -> PairingSessionSecret {
     PairingSessionSecret::from_bytes(*qr.session_secret.as_bytes())
 }
@@ -455,6 +477,64 @@ mod approver_crash_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R7-4: in privacy mode the approver trusts the relay a pairing code names, which the
+    /// user entered or scanned from another device of theirs, while the attempt runs, and
+    /// not once it ended, whatever the outcome.
+    #[tokio::test]
+    async fn a_pairing_code_relay_is_trusted_for_the_attempt_only() {
+        use hub_core::{bounded::BoundedString, ids::PairingSessionId, pairing::*, wire::*};
+        use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret};
+        let unserved = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let endpoint = hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0x9d; 32]),
+            hub_net::EndpointMode::RelayOnly,
+        )
+        .relays(hub_net::RelayChoice::Custom(
+            hub_net::CustomRelays::parse(&[format!("https://127.0.0.1:{unserved}")]).unwrap(),
+        ))
+        .test_pkarr_relays(Vec::new())
+        .bind()
+        .await
+        .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let secret = IrohEndpointSecret::from_bytes([0x9e; 32]);
+        let joiner_relay = "https://joiner-relay.example.org/";
+        let qr = PairingQrPayload {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            offer: PairingSessionOffer {
+                version: WireVersion::new(),
+                mode: PairingMode::QR,
+                session_id: PairingSessionId::from_bytes([0x9f; 16]),
+                expires_at_ms: wall_time_ms().unwrap() + 300_000,
+                initiator_endpoint_id: secret.endpoint_id(),
+                initiator_device_id: device.device_id(),
+                proposed_device_generation: 1,
+                signing_public_key: device.signing_key().public_key(),
+                encryption_public_key: device.encryption_key().public_key(),
+                direct_addresses: PairingDirectAddresses::new(vec![]).unwrap(),
+                relay_urls: PairingRelayUrls::new(vec![
+                    BoundedString::new(joiner_relay.to_owned()).unwrap(),
+                ])
+                .unwrap(),
+                initiator_nonce: PairingNonce::from_bytes([0xa0; 32]),
+            },
+            session_secret: PairingSessionSecret::from_bytes([0xa1; 32]),
+        };
+        let joiner = iroh::EndpointId::from_bytes(secret.endpoint_id().as_bytes()).unwrap();
+        let code = iroh::EndpointAddr::new(joiner).with_relay_url(joiner_relay.parse().unwrap());
+        assert!(hub_net::names_only_untrusted_relays(endpoint.id(), &code));
+        let attempt = trust_pairing_code_relays(endpoint.id(), &qr);
+        assert!(!hub_net::names_only_untrusted_relays(endpoint.id(), &code));
+        drop(attempt);
+        assert!(hub_net::names_only_untrusted_relays(endpoint.id(), &code));
+        endpoint.close().await;
+    }
 
     #[cfg(windows)]
     #[tokio::test]

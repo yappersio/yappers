@@ -572,6 +572,67 @@ async fn a_privacy_dial_never_reaches_a_relay_the_peer_chose() {
     our_server.shutdown().await.expect("stop the test relay");
 }
 
+/// R7-4: pairing in privacy mode, the approver's side. The joiner homes on a custom relay
+/// its code names; the user entered that code on this device, so the approver trusts the
+/// relay for that attempt: the dial reaches the joiner there. Once the attempt ends the
+/// relay is untrusted again, and a later attempt that does not get through leaves it so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pairing_attempt_trusts_the_codes_relay_until_it_ends() {
+    let (_map, custom, custom_server) = run_relay_server().await.expect("start a local test relay");
+    let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
+    let down = closed_pkarr_relay();
+    let joiner = config(EndpointMode::RelayOnly, 0xc7, &custom, &down)
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, joiner.online())
+        .await
+        .expect("the joiner reaches its custom relay in time");
+    let accepting = accept_all(&joiner);
+    let approver = config(EndpointMode::RelayOnly, 0xc8, &ours, &down)
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, approver.online())
+        .await
+        .expect("the approver reaches its own relay in time");
+    let code = EndpointAddr::new(joiner.id()).with_relay_url(custom.clone());
+    assert!(crate::relays::names_only_untrusted_relays(
+        approver.id(),
+        &code
+    ));
+
+    let attempt = crate::relays::trust_relays_for_attempt(approver.id(), [custom.clone()]);
+    assert!(!crate::relays::names_only_untrusted_relays(
+        approver.id(),
+        &code
+    ));
+    assert!(
+        reaches(&approver, &code, TEST_TIMEOUT).await,
+        "the pairing dial gets through"
+    );
+    drop(attempt);
+    assert!(crate::relays::names_only_untrusted_relays(
+        approver.id(),
+        &code
+    ));
+
+    // A later attempt whose joiner is gone ends without success: the relay is untrusted again.
+    accepting.abort();
+    joiner.close().await;
+    let attempt = crate::relays::trust_relays_for_attempt(approver.id(), [custom.clone()]);
+    assert!(!reaches(&approver, &code, UNREACHABLE_WAIT).await);
+    drop(attempt);
+    assert!(crate::relays::names_only_untrusted_relays(
+        approver.id(),
+        &code
+    ));
+    assert!(!crate::relays::trusted::is_trusted(approver.id(), &custom));
+    approver.close().await;
+    custom_server.shutdown().await.expect("stop the test relay");
+    our_server.shutdown().await.expect("stop the test relay");
+}
+
 /// R7-4: a relay the user chose stays usable in privacy mode. A trusted Space's pin
 /// reaches a peer homed there, whether the choice named it at the bind or the app's
 /// relay plan trusts it later; the same dial fails while the pin is not trusted. One of
