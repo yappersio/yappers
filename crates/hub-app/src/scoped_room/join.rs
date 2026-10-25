@@ -373,10 +373,15 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
         return Err(ScopedJoinError::Unauthorized);
     }
     // G3-04: a peer admitted to the governance catch-up alone opens as a member, or is
-    // refused; it never reaches a join exchange or the sync loop.
+    // refused; it never reaches a join exchange or the sync loop. A `Hidden` one runs it blind
+    // (owner decision 2026-10-25): as for a Space this device holds nothing of.
     if local_role == RoomScopedSessionRole::RESPONDER
-        && visibility == ScopedSessionVisibility::CatchUp
+        && matches!(
+            visibility,
+            ScopedSessionVisibility::CatchUp | ScopedSessionVisibility::Hidden
+        )
     {
+        let blind = visibility == ScopedSessionVisibility::Hidden;
         let opening = read_frame(&mut recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
         if let RoomScopedFrameKind::Close {
             code,
@@ -408,7 +413,8 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             // A Space this device just joined and holds nothing of yet is its own: the issuer it
             // joined through, dialing it while its history is on the way, brings it with no
             // proof to give first. Anyone else, or once the history came, proves first.
-            !brings_a_fresh_join(&app, room_id, peer_account_id)?,
+            !brings_a_fresh_join(&app, room_id, peer_account_id)? || blind,
+            blind,
         )
         .await?;
         return Ok(ScopedJoinLinkAnswer::Ended {
@@ -949,6 +955,7 @@ async fn run_issuer_join(
                 peer_endpoint,
                 request_frame,
                 false,
+                false,
             )
             .await?;
             return Ok(LinkIssuerOutcome::Ended {
@@ -1451,6 +1458,7 @@ async fn run_link_issuer_join(
                 peer_endpoint,
                 first_frame,
                 false,
+                false,
             )
             .await?;
             return Ok(LinkIssuerOutcome::Ended {
@@ -1671,6 +1679,7 @@ async fn recover_member_opening(
     peer_endpoint: IrohEndpointId,
     opening: RoomScopedFrame,
     prove_first: bool,
+    blind: bool,
 ) -> Result<u32, ScopedJoinError> {
     use super::join_catch_up::Recovered;
     let recovered = super::join_catch_up::recover(
@@ -1680,6 +1689,7 @@ async fn recover_member_opening(
         recv,
         opening,
         prove_first,
+        blind,
     )
     .await;
     let retry_after_ms = match recovered {

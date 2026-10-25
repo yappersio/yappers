@@ -229,6 +229,24 @@ pub(super) fn space_needs_sync(
     })
 }
 
+/// Whether this device's state shows the local account left or was removed
+/// from `room_id`, or the directory hides the Space here ([`space_hidden`]):
+/// a Space code of it joins nobody, and a hidden Space must look like one this
+/// device never held (owner decision 2026-10-25). A Space this device holds
+/// nothing of, or whose state or directory cannot be read, shows no departure.
+pub(crate) fn departed_here(app: &HubApp, room_id: RoomId) -> bool {
+    let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) else {
+        return false;
+    };
+    let Ok(state) = governance::state(app, room_id) else {
+        return false;
+    };
+    if state.has_joined(local) && !state.is_member(local) {
+        return true;
+    }
+    local_space_directory(app).is_ok_and(|directory| space_hidden(&directory, &state, local))
+}
+
 /// [`ScopedRoomUseCases::space_directory`] for a caller that holds only a
 /// `&HubApp`: account sync, which tells the Space list when a synced record
 /// changed the directory.

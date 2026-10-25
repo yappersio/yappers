@@ -235,6 +235,67 @@ async fn the_answering_device_tells_cancelled_expired_and_unknown_invites_apart(
     assert_eq!(unknown_room, RoomJoinPreviewStatus::UNKNOWN);
 }
 
+/// Owner decision (2026-10-25): a Space the account's directory hides here
+/// -- a leave another device of the account recorded, while this device's
+/// state still shows the membership -- previews, for an invite and a join
+/// link alike, byte for byte as a Space this device never held, and the
+/// next republish forgets its Space codes.
+#[tokio::test]
+async fn a_hidden_space_previews_as_one_never_held() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("t8-answer-hidden-owner");
+    let room_id = book_club(&owner, now);
+    let kept_room = book_club(&owner, now + 1);
+    let target = AccountId::from_bytes([0x24; 32]);
+    let (link_text, invite_id) = invite_link(&owner, room_id, target, now + 10);
+    let (kept_text, _) = invite_link(&owner, kept_room, target, now + 11);
+    let use_cases = owner.app.scoped_rooms();
+    use_cases
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::OPEN,
+            now + 20,
+        )
+        .expect("open the Space to requests");
+    open_preview(answer(&owner, room_id, Some(invite_id), now + 30));
+    open_preview(answer(&owner, room_id, None, now + 30));
+    let registry = MemoryShortCodeRegistry::default();
+    let expires_at_ms = now + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
+    let short_codes = owner.app.short_codes();
+    for text in [&link_text, &kept_text] {
+        short_codes
+            .create_space_code(&registry, text, expires_at_ms, now + 30)
+            .await
+            .expect("share a Space code");
+    }
+
+    let state = governance::state(&owner.app, room_id).expect("read the Space");
+    let incarnation = state.membership(owner.account_id()).expect("a member");
+    use_cases
+        .record_space_left(owner.device(), room_id, incarnation, now + 40)
+        .expect("record the leave another device made");
+    let never_held = RoomId::from_bytes([0x78; 32]);
+    for invite in [Some(invite_id), None] {
+        let hidden = answer(&owner, room_id, invite, now + 50);
+        assert_eq!(hidden.status, RoomJoinPreviewStatus::UNKNOWN);
+        let unknown = answer(&owner, never_held, invite, now + 50);
+        assert_eq!(
+            encode_canonical_body(&hidden).expect("encode"),
+            encode_canonical_body(&unknown).expect("encode")
+        );
+    }
+    let report = short_codes
+        .republish(&registry, now + 60)
+        .await
+        .expect("republish");
+    assert_eq!((report.expired, report.published), (1, 1));
+    let left = short_codes.space_codes(room_id, now + 60).expect("codes");
+    assert!(left.is_empty(), "the hidden Space's code is forgotten");
+    let kept = short_codes.space_codes(kept_room, now + 60).expect("codes");
+    assert_eq!(kept.len(), 1, "a Space still held keeps its code");
+}
+
 /// What the local state settles needs no network: a Space the account
 /// belongs to, an invite for another account, one that expired, and input
 /// that is no link. Anything else is unreachable offline, still named by
