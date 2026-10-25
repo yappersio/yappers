@@ -29,7 +29,7 @@
 
 import { measureElement as measureWithEngine, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useDecor } from "../../theme/decorSlots";
 import { useAppearance } from "../../theme/useAppearance";
@@ -95,6 +95,9 @@ import {
 } from "./timelineWindow";
 
 export type { OlderStatus, TimelineGroupInfo };
+
+/** Narrow multi-window surfaces opt into bounded rows and focused-only announcements. */
+export const HubTimelinePolicyContext = createContext<{ windowing: "auto" | "always"; announce: boolean }>({ windowing: "auto", announce: true });
 
 export interface HubTimelineProps<G> {
   /** Oldest first. */
@@ -202,7 +205,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     dayOf,
     newDivider,
     olderCopy,
-    announce,
+    announce: requestedAnnounce,
     keepMounted,
     hasNewer = false,
     newerStatus = "idle",
@@ -212,6 +215,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
     onReaderRow,
     followToken = 0,
   } = props;
+  const policy = useContext(HubTimelinePolicyContext);
+  const announce = policy.announce ? requestedAnnounce : undefined;
   const { effective, reduced } = useAppearance();
   const ArrivalEffect = useDecor("ArrivalEffect");
 
@@ -258,7 +263,7 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   const groupCount = useRef(groups.length);
   groupCount.current = groups.length;
   const total = useMemo(() => groups.reduce((sum, group) => sum + messageCount(group), 0), [groups, messageCount]);
-  const windowed = shouldWindow(total);
+  const windowed = policy.windowing === "always" || shouldWindow(total);
 
   // Heights are cached per experience and width bucket (6.46). Estimates read the rendered
   // scope; measurements are written under the live one, read when they are taken.

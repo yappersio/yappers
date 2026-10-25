@@ -141,6 +141,12 @@
   letter-spacing: 0.05em;
 }
 
+/* Copy, QR and rotation keep one compact row; their full names live in the
+ * IconButton's accessible label and automatic hover/focus tooltip. */
+.hub-scope-friend-code.hub-part-root .hub-scope-short-code.hub-part-actions {
+  flex-wrap: nowrap;
+}
+
 /* The code fields (Add person, Join a Space): the typed code in the mono face. */
 [data-short-code-input] {
   font-family: var(--hub-font-mono);

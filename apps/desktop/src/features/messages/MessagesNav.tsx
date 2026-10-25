@@ -13,11 +13,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 
 import {
   buildConversationRoute,
-  buildMessagesCanvasRoute,
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
@@ -36,19 +35,16 @@ import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import type { UiLayoutDocument } from "../../state/layout/schema";
-import { UI_LAYOUT_MAX_CANVASES } from "../../state/layout/limits";
-import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
-import { useUtilityStore } from "../../state/utility/utilityStore";
+import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 
 export type MessagesNavActive =
   | { type: "classic"; peerAccountId: string | null }
-  | { type: "canvas"; canvasId: string };
+;
 
 /**
  * The Messages route's navigation column (design-system 9.6, 10.9): "Direct
- * messages" -- accepted friends with a search -- and "Canvases" -- up to 12
- * local layouts with their actions and the create button. A person opens
- * with the peer portal; a Canvas is a plain route change.
+ * messages" -- accepted friends with a search. A normal click opens the
+ * inbox through the peer portal; an explicit context action opens a Workspace view.
  */
 export function MessagesNav({
   accountId,
@@ -62,7 +58,8 @@ export function MessagesNav({
   contacts: readonly ContactSnapshot[];
   active: MessagesNavActive;
 }) {
-  const { localeTag, messages } = useI18n();
+  const { locale, localeTag, messages } = useI18n();
+  const navigate = useNavigate();
   const text = messages.messages;
   const mobile = isMobileRuntime();
   const presenceOf = usePersonPresenceLookup(accountId);
@@ -77,9 +74,6 @@ export function MessagesNav({
   const activePeer = active.type === "classic" ? active.peerAccountId : null;
 
   function openPerson(event: MouseEvent<HTMLAnchorElement>, peerAccountId: string) {
-    // On a Canvas the row is a plain link to the classic conversation; the
-    // portal would drop the person into the open Canvas instead.
-    if (active.type === "canvas") return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
       return;
     }
@@ -150,7 +144,11 @@ export function MessagesNav({
                 const status = shown.label;
                 return (
                   <li key={entry.contact.accountId} data-scope="messages-nav" data-part="item" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-item">
-                    <Link
+                    <HubContextMenu label={text.conversationActions(entry.name)} items={[{
+                      id: "open-workspace", label: openWorkspaceLabel(locale), icon: <LayoutGrid size={16} aria-hidden="true" />,
+                      onSelect: () => { openWorkspaceSource({ accountId, source: { kind: "dm", peerId: entry.contact.accountId }, title: entry.name, locale, navigate }); },
+                    }]} renderTarget={(targetProps) => <Link
+                      {...targetProps}
                       to={buildConversationRoute(entry.contact.accountId)}
                       state={productLocationState(accountId)}
                       aria-current={current ? "page" : undefined}
@@ -177,7 +175,7 @@ export function MessagesNav({
                           </>
                         )}
                       </span>
-                    </Link>
+                    </Link>} />
                   </li>
                 );
               })}
@@ -185,193 +183,9 @@ export function MessagesNav({
           )}
         </section>
 
-        {!mobile && <CanvasSection accountId={accountId} document={document} active={active} />}
+        {!mobile && <Link to={productRoutePaths.workspaces} state={productLocationState(accountId)} className="messages-workspace-link"><LayoutGrid size={17} aria-hidden="true" />{messages.shell.routes.workspaces}</Link>}
       <ChatList accountId={accountId} contacts={contacts} groupsOnly />
         </div>}
     </NavSlot>
   );
-}
-
-function CanvasSection({
-  accountId,
-  document,
-  active,
-}: {
-  accountId: string;
-  document: UiLayoutDocument;
-  active: MessagesNavActive;
-}) {
-  const { messages } = useI18n();
-  const text = messages.messages;
-  const moveCanvas = useUiLayoutStore((state) => state.moveCanvas);
-  const openModal = useUtilityStore((state) => state.openModal);
-  const { canvasOrder, canvases } = document.messages;
-  const activeCanvasId = active.type === "canvas" ? active.canvasId : null;
-  const full = canvasOrder.length >= UI_LAYOUT_MAX_CANVASES;
-
-  function canvasItems(canvasId: string): HubMenuEntry[] {
-    const index = canvasOrder.indexOf(canvasId);
-    return [
-      {
-        id: "rename-canvas",
-        label: text.renameCanvas,
-        icon: <Pencil aria-hidden="true" />,
-        onSelect: () => {
-          openModal({
-            kind: "canvas-rename",
-            target: { accountId, canvasId },
-            origin: "canvas-actions-trigger",
-          });
-        },
-      },
-      {
-        id: "move-canvas-backward",
-        label: text.moveCanvasBackward,
-        icon: <ChevronUp aria-hidden="true" />,
-        disabled: index <= 0,
-        onSelect: async () => {
-          if ((await moveCanvas(canvasId, "backward")).status === "committed") focusCanvasRow(canvasId);
-        },
-      },
-      {
-        id: "move-canvas-forward",
-        label: text.moveCanvasForward,
-        icon: <ChevronDown aria-hidden="true" />,
-        disabled: index < 0 || index >= canvasOrder.length - 1,
-        onSelect: async () => {
-          if ((await moveCanvas(canvasId, "forward")).status === "committed") focusCanvasRow(canvasId);
-        },
-      },
-      { kind: "separator", id: "danger" },
-      {
-        id: "delete-canvas",
-        label: text.deleteCanvasEllipsis,
-        tone: "danger",
-        icon: <Trash2 aria-hidden="true" />,
-        onSelect: () => {
-          openModal({
-            kind: "delete-canvas",
-            target: { accountId, canvasId },
-            origin: "canvas-delete-trigger",
-          });
-        },
-      },
-    ];
-  }
-
-  return (
-    <section
-      data-scope="messages-nav"
-      data-part="section"
-      data-section="canvases"
-      aria-labelledby="messages-nav-canvases" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section"
-    >
-      <div data-scope="messages-nav" data-part="section-header" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-header">
-        <h2
-          id="messages-nav-canvases"
-          data-scope="messages-nav"
-          data-part="section-title"
-          data-type="section-label" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-title"
-        >
-          {text.canvasesTitle}
-        </h2>
-        <span data-scope="messages-nav" data-part="section-count" data-type="meta" data-numeric="" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-section-count">
-          {text.canvasCount(canvasOrder.length, UI_LAYOUT_MAX_CANVASES)}
-        </span>
-      </div>
-      {canvasOrder.length > 0 && (
-        <ul data-scope="messages-nav" data-part="list" aria-labelledby="messages-nav-canvases" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-list">
-          {canvasOrder.map((canvasId) => {
-            const canvas = canvases[canvasId];
-            if (canvas === undefined) return null;
-            const current = canvasId === activeCanvasId;
-            const label = text.canvasViewActions(canvas.name);
-            const items = canvasItems(canvasId);
-            return (
-              <li key={canvasId} data-scope="messages-nav" data-part="item" data-row="canvas" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-item">
-                <HubContextMenu
-                  label={label}
-                  items={items}
-                  renderTarget={(props) => (
-                    <Link
-                      {...anatomyProps("a", {
-...(props),
-"aria-label": undefined,
-"to": buildMessagesCanvasRoute(canvasId),
-"state": productLocationState(accountId),
-"aria-current": current ? "page" : undefined,
-"data-scope": "nav-item",
-"data-part": "root",
-"data-selected": current ? "" : undefined,
-"data-row": "canvas",
-"data-focus-target": `canvas:${canvasId}`
-})}
-                    >
-                      <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
-                        <LayoutGrid focusable={false} />
-                      </span>
-                      <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
-                        <span data-scope="messages-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-name">
-                          {canvas.name}
-                        </span>
-                      </span>
-                    </Link>
-                  )}
-                />
-                <span data-scope="messages-nav" data-part="row-actions" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-row-actions">
-                  <HubMenu
-                    label={label}
-                    items={items}
-                    trigger={{
-                      kind: "icon",
-                      size: "compact",
-                      icon: <MoreHorizontal aria-hidden="true" />,
-                    }}
-                  />
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <div data-scope="messages-nav" data-part="create" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-create">
-        <HubButton
-          type="button"
-          variant="quiet"
-          size="sm"
-          icon={<Plus aria-hidden="true" />}
-          disabled={full}
-          data-focus-origin="canvas-create-trigger"
-          onClick={() => {
-            openModal({
-              kind: "canvas-create",
-              target: { accountId },
-              origin: "canvas-create-trigger",
-            });
-          }}
-        >
-          {text.createCanvas}
-        </HubButton>
-        {full && (
-          <p data-scope="messages-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-note">
-            {text.canvasLimitNote(UI_LAYOUT_MAX_CANVASES)}
-          </p>
-        )}
-      </div>
-    </section>
-  );
-}
-
-/**
- * After a row moves, focus follows it: the menu that moved it closes with
- * nothing to return to, and reordering the list drops the focus. A frame
- * later, so the list has rendered in its new order.
- */
-function focusCanvasRow(canvasId: string) {
-  window.requestAnimationFrame(() => {
-    const row = [...window.document.querySelectorAll<HTMLElement>("[data-focus-target]")].find(
-      (candidate) => candidate.dataset.focusTarget === `canvas:${canvasId}`,
-    );
-    row?.focus({ preventScroll: false });
-  });
 }

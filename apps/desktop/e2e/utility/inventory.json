@@ -111,51 +111,6 @@
       "sourceMarkers": ["export function BlockContactModal","useConfirm("]
     },
     {
-      "id": "modal.delete-canvas",
-      "semanticKind": "modal",
-      "descriptorKind": "delete-canvas",
-      "sourceComponent": "src/features/messages/DeleteCanvasModal.tsx",
-      "styleOwners": ["src/styles/components/overlays.css"],
-      "classification": "conforming",
-      "targetPrimitive": "useConfirm",
-      "compactBehavior": "blocking-fit",
-      "scrollOwner": "HubDialog.body",
-      "phase002Invariant": "preserve-modal-session-focus",
-      "nonGoals": ["Canvas deletion"],
-      "coverage": [],
-      "sourceMarkers": ["export function DeleteCanvasModal","useConfirm("]
-    },
-    {
-      "id": "modal.canvas-create",
-      "semanticKind": "modal",
-      "descriptorKind": "canvas-create",
-      "sourceComponent": "src/features/messages/CanvasModalHost.tsx",
-      "styleOwners": ["src/styles/components/overlays.css"],
-      "classification": "conforming",
-      "targetPrimitive": "HubPromptDialog",
-      "compactBehavior": "blocking-fit",
-      "scrollOwner": "HubDialog.body",
-      "phase002Invariant": "preserve-modal-session-focus",
-      "nonGoals": ["Canvas creation"],
-      "coverage": [],
-      "sourceMarkers": ["export function CanvasModalHost","<HubPromptDialog"]
-    },
-    {
-      "id": "modal.canvas-rename",
-      "semanticKind": "modal",
-      "descriptorKind": "canvas-rename",
-      "sourceComponent": "src/features/messages/CanvasModalHost.tsx",
-      "styleOwners": ["src/styles/components/overlays.css"],
-      "classification": "conforming",
-      "targetPrimitive": "HubPromptDialog",
-      "compactBehavior": "blocking-fit",
-      "scrollOwner": "HubDialog.body",
-      "phase002Invariant": "preserve-modal-session-focus",
-      "nonGoals": ["Canvas renaming"],
-      "coverage": [],
-      "sourceMarkers": ["export function CanvasModalHost","<HubPromptDialog"]
-    },
-    {
       "id": "modal.dock-folder-rename",
       "semanticKind": "modal",
       "descriptorKind": "dock-folder-rename",
@@ -289,21 +244,6 @@
       "nonGoals": ["menu semantics","global Utility Layer slot"],
       "coverage": [["floating-portal","src/shared/ui/primitive/HubPopover.tsx","FloatingPortal",1]],
       "sourceMarkers": ["export function HubPopover"]
-    },
-    {
-      "id": "portal.canvas-drag-ghost",
-      "semanticKind": "exception",
-      "descriptorKind": null,
-      "sourceComponent": "src/features/messages/canvas/CanvasViewport.tsx",
-      "styleOwners": ["src/styles/features/messages-base.css"],
-      "classification": "semantic-exception",
-      "targetPrimitive": "CanvasDragLayerPortal",
-      "compactBehavior": "unchanged",
-      "scrollOwner": null,
-      "phase002Invariant": "preserve-canvas-geometry",
-      "nonGoals": ["Canvas layout and pointer math"],
-      "coverage": [["create-portal","src/features/messages/canvas/CanvasViewport.tsx","createPortal(",1]],
-      "sourceMarkers": ["export function CanvasViewport"]
     },
     {
       "id": "feedback.global-host",
@@ -484,21 +424,6 @@
       "nonGoals": ["same-axis wrapper or virtualization"],
       "coverage": [["scroll","src/styles/components/composites.css","overflow-y:auto;",2]],
       "sourceMarkers": ["export function MessageTimeline"]
-    },
-    {
-      "id": "scroll.canvas-viewport",
-      "semanticKind": "scroll-owner",
-      "descriptorKind": null,
-      "sourceComponent": "src/features/messages/canvas/CanvasViewport.tsx",
-      "styleOwners": ["src/styles/features/messages-base.css"],
-      "classification": "conforming",
-      "targetPrimitive": "ExistingDomOwner",
-      "compactBehavior": "unchanged",
-      "scrollOwner": ".canvas-viewport-scroll",
-      "phase002Invariant": "preserve-canvas-geometry",
-      "nonGoals": ["same-axis wrapper"],
-      "coverage": [],
-      "sourceMarkers": ["export function CanvasViewport"]
     },
     {
       "id": "scroll.scoped-space-navigation-rails",

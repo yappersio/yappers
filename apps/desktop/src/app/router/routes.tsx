@@ -1,3 +1,6 @@
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { Navigate } from "react-router";
+import { WorkspaceRoute } from "../../features/workspaces/WorkspaceRoute";
 import { GroupChatPage } from "../../features/groups/GroupChatPage";
 import { House } from "lucide-react";
 import { useNavigate } from "react-router";
@@ -69,7 +72,7 @@ export function PeopleRoute() {
 export function MessagesProductRoute({
   view,
 }: {
-  view: "bare" | "classic" | "canvas";
+  view: "bare" | "classic";
 }) {
   const state = useCanonicalStore((canonical) => canonical.loadState);
   const acceptSnapshot = useCanonicalStore(
@@ -91,6 +94,14 @@ export function MessagesProductRoute({
       onSnapshot={acceptSnapshot}
     />
   );
+}
+
+export function WorkspaceProductRoute() {
+  const state = useCanonicalStore((canonical) => canonical.loadState);
+  const acceptSnapshot = useCanonicalStore((canonical) => canonical.acceptSnapshot);
+  if (state.kind !== "ready" || state.snapshot.account.state !== "ready" || state.snapshot.account.backupPending) return null;
+  if (isMobileRuntime()) return <Navigate replace to={productRoutePaths.messages} state={productLocationState(state.snapshot.account.accountId)} />;
+  return <WorkspaceRoute key={state.snapshot.account.accountId} accountId={state.snapshot.account.accountId} contacts={state.snapshot.account.contacts} canonicalRevision={state.snapshot.revision} onSnapshot={acceptSnapshot} />;
 }
 
 export function DevicesRoute() {

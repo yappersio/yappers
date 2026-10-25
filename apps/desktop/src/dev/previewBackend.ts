@@ -29,6 +29,7 @@ import { installPreviewControls } from "./previewControls";
 import { seedPreviewFullQuality, seedPreviewLook } from "./previewLook";
 import { chooseOnboardingMode } from "../features/groups/chatPreferences";
 import { seedMockupLocalState } from "./previewMockupSeed";
+import { seedWorkspacePreview } from "./previewWorkspaceSeed";
 import { parsePreviewUrl } from "./previewUrl";
 import { installReactTimingRetention } from "./reactTimingRetention";
 
@@ -142,6 +143,7 @@ export function installPreview(root: HTMLElement): boolean {
   const entry = resolveCatalogueScenario(params.scenario);
   const scenario: PreviewScenarioName = entry.world;
   seedMockupLocalState(scenario);
+  seedWorkspacePreview(params.scenario, params.locale ?? "en");
   const { defaultRoute } = installPreviewBackend({
     scenario,
     delayMs: params.delayMs,

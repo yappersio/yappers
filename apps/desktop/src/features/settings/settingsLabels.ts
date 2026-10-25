@@ -33,6 +33,7 @@ export function sectionLabel(
     sectionDevices: string;
     sectionAbout: string;
     sectionVoice: string;
+    sectionWorkspaces: string;
   },
   mailboxSection: string,
   notificationsSection: string,
@@ -46,6 +47,8 @@ export function sectionLabel(
       return messages.sectionAppearance;
     case "language":
       return messages.sectionLanguage;
+    case "workspaces":
+      return messages.sectionWorkspaces;
     case "voice":
       return messages.sectionVoice;
     case "notifications":

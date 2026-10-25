@@ -4,7 +4,7 @@ import { createDefaultUiLayout, parseUiLayoutDocument } from "./schema";
 
 const ACCOUNT = "a".repeat(64);
 
-describe("batch folder/canvas storage format boundaries", () => {
+describe("folder storage and retired Canvas disposal", () => {
   it("the current reader rejects unknown root and dock sync keys", () => {
     const current = createDefaultUiLayout(ACCOUNT);
     expect(parseUiLayoutDocument(current, ACCOUNT)).not.toBeNull();
@@ -32,17 +32,12 @@ describe("batch folder/canvas storage format boundaries", () => {
       .toBeNull();
   });
 
-  it("the current canvas reader rejects a Space-channel pane source", () => {
+  it("discards all retired Canvas payloads without interpreting old pane sources", () => {
     const current = createDefaultUiLayout(ACCOUNT);
-    const panel = { kind: "private-conversation", source: { type: "contact", accountId: "peer-1" },
-      appearanceOverrides: {} };
-    const canvas = { name: "Work", focusedPanelId: "panel-1", appearance: current.messages.defaults.appearance,
-      root: { type: "panel", instanceId: "panel-1" }, panels: { "panel-1": panel } };
-    const messages = { ...current.messages, canvasOrder: ["canvas-1"], canvases: { "canvas-1": canvas } };
-    expect(parseUiLayoutDocument({ ...current, messages }, ACCOUNT)).not.toBeNull();
-    expect(parseUiLayoutDocument({ ...current, messages: { ...messages,
-      canvases: { "canvas-1": { ...canvas, panels: { "panel-1": { ...panel,
-        source: { type: "space-channel", spaceId: "space-1", channelId: "channel-1" } } } } } } }, ACCOUNT))
-      .toBeNull();
+    for (const retired of [null, { legacy: { source: { type: "space-channel" } } }, ["malformed"]]) {
+      const parsed = parseUiLayoutDocument({ ...current, messages: { ...current.messages,
+        lastDestination: { type: "canvas", canvasId: "old" }, canvasOrder: ["old"], canvases: retired } }, ACCOUNT);
+      expect(parsed).toEqual(current);
+    }
   });
 });

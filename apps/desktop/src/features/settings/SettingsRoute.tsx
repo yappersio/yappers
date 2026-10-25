@@ -1,3 +1,4 @@
+import { SettingsWorkspaceSection } from "./SettingsWorkspaceSection";
 import { Navigate, useParams } from "react-router";
 
 import type { AppSnapshot } from "../../bridge/backend";
@@ -34,7 +35,7 @@ export function SettingsRoute({
 
   if (section === undefined && isMobileRuntime()) return <MobileSettingsIndex accountId={account.accountId} />;
 
-  if (!isSettingsSectionId(section)) {
+  if (!isSettingsSectionId(section) || (isMobileRuntime() && section === "workspaces")) {
     return (
       <Navigate
         replace
@@ -66,6 +67,7 @@ export function SettingsRoute({
         {section === "privacy" && <SettingsPrivacySection accountId={account.accountId} />}
         {section === "contribution" && <ContentContributionSection />}
         {section === "voice" && <SettingsVoiceSection />}
+        {section === "workspaces" && <SettingsWorkspaceSection accountId={account.accountId} />}
         {section === "notifications" && <SettingsNotificationsSection />}
         {section === "mailbox" && <SettingsMailboxSection />}
         {section === "network" && <SettingsNetworkSection />}

@@ -6,6 +6,7 @@ import { commandErrorMessage } from "../../commandErrors";
 export const shellMessages = {
   /** Route names: the system navigation, the nav column's name and a portal's origin label. */
   routes: {
+    workspaces: "Workspaces",
     home: "Home",
     people: "People",
     messages: "Messages",

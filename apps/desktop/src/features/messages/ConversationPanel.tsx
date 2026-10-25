@@ -92,12 +92,19 @@ export const ConversationPanel = memo(function ConversationPanel({
   canonicalRevision,
   onSnapshot,
   placement,
+  readEnabled = true,
+  searchQuery = "",
+  onSearchCount,
 }: {
   accountId: string;
   contact: ContactSnapshot;
   canonicalRevision: number;
   onSnapshot(snapshot: AppSnapshot): void;
   placement: "stage" | "panel";
+  readEnabled?: boolean;
+  /** Searches only messages already loaded on this device; no DM search bridge exists. */
+  searchQuery?: string;
+  onSearchCount?(count: number): void;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.messages;
@@ -166,6 +173,7 @@ export const ConversationPanel = memo(function ConversationPanel({
 
   const markVisibleIncoming = useCallback(
     (archiveSeq: string) => {
+      if (!readEnabled || searchQuery.trim().length > 0) return;
       if (
         entry.read.status === "pending" ||
         (entry.readThroughSeq !== null &&
@@ -179,7 +187,7 @@ export const ConversationPanel = memo(function ConversationPanel({
         archiveSeq,
       );
     },
-    [accountId, contact.accountId, entry.read.status, entry.readThroughSeq],
+    [accountId, contact.accountId, entry.read.status, entry.readThroughSeq, readEnabled, searchQuery],
   );
 
   // A confirmed send of this conversation: its snapshot, and its tick at once.
@@ -239,6 +247,10 @@ export const ConversationPanel = memo(function ConversationPanel({
   );
   const returnToNewest = () =>
     void conversationQueryAdapter.returnToNewest(accountId, contact.accountId);
+
+  const query = searchQuery.trim().toLocaleLowerCase(localeTag);
+  const filteredMessages = useMemo(() => query.length === 0 ? entry.messages : entry.messages.filter((row) => row.text.toLocaleLowerCase(localeTag).includes(query)), [entry.messages, localeTag, query]);
+  useEffect(() => { onSearchCount?.(filteredMessages.length); }, [filteredMessages.length, onSearchCount]);
 
   if (entry.status === "idle" || entry.status === "loading") {
     return (
@@ -371,10 +383,10 @@ export const ConversationPanel = memo(function ConversationPanel({
           accountId={accountId}
           selfName={selfName}
           peer={{ accountId: contact.accountId, name: peerName, friend: contact.state === "accepted" }}
-          messages={entry.messages}
-          pending={pending}
+          messages={filteredMessages}
+          pending={query.length > 0 ? [] : pending}
           rowKeys={sendAliases}
-          nextBeforeSeq={entry.nextBeforeSeq}
+          nextBeforeSeq={query.length > 0 ? null : entry.nextBeforeSeq}
           readThroughSeq={entry.readThroughSeq}
           readThroughCreatedAtMs={entry.readThroughCreatedAtMs}
           olderStatus={entry.older.status}
@@ -388,8 +400,8 @@ export const ConversationPanel = memo(function ConversationPanel({
           }
           activityItems={deliveryQuery.items}
           onDeliveryChanged={refreshDelivery}
-          calls={calls}
-          placeholders={placeholders}
+          calls={query.length > 0 ? [] : calls}
+          placeholders={query.length > 0 ? [] : placeholders}
           highlightKey={highlightKey}
           onHighlightEnd={endHighlight}
         />

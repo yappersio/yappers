@@ -3,10 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { createDefaultAppearance } from "./appearanceSchema";
 import { dropDockEntity } from "./dockDrop";
-import {
-  commitMessagesCanvas,
-  createMessagesCanvas,
-} from "./messagesMutations";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
   createDefaultUiLayout,
@@ -152,38 +148,7 @@ describe("layout eligibility reconciliation", () => {
     expect(parseUiLayoutDocument(document, "account-a")).toEqual(document);
   });
 
-  it("removes ineligible panels from every Canvas and normalizes geometry", () => {
-    let document = createMessagesCanvas(
-      createDefaultUiLayout("account-a"),
-      "canvas-a",
-      "Alpha",
-    );
-    const canvas = document.messages.canvases["canvas-a"];
-    document = commitMessagesCanvas(document, "canvas-a", canvas, {
-      ...canvas,
-      focusedPanelId: "panel-deniz",
-      panels: {
-        "panel-ayse": conversationPanel("ayse"),
-        "panel-deniz": conversationPanel("deniz"),
-      },
-      root: {
-        type: "axis",
-        axis: "row",
-        weights: [0.4, 0.6],
-        children: [
-          { type: "panel", instanceId: "panel-ayse" },
-          { type: "panel", instanceId: "panel-deniz" },
-        ],
-      },
-    });
-    const result = reconcileLayoutEligibility(document, [ayse]);
-    expect(result.messages.canvases["canvas-a"]).toMatchObject({
-      focusedPanelId: "panel-ayse",
-      panels: { "panel-ayse": conversationPanel("ayse") },
-      root: { type: "panel", instanceId: "panel-ayse" },
-    });
-    expect(result.layoutRevision).toBe(document.layoutRevision + 1);
-  });
+
 });
 
 describe("account-scoped layout store", () => {
@@ -286,7 +251,7 @@ describe("account-scoped layout store", () => {
     const store = createUiLayoutStore(createMemoryStorage());
 
     await expect(
-      store.getState().createCanvas("canvas-a", "Alpha"),
+      store.getState().rememberClassicAccount("peer-a"),
     ).resolves.toEqual({ status: "unavailable", reason: "not_ready" });
     await expect(store.getState().reset()).resolves.toEqual({
       status: "unavailable",
@@ -299,45 +264,14 @@ describe("account-scoped layout store", () => {
     await store.getState().hydrate("account-a");
 
     await expect(
-      store.getState().createCanvas("canvas-a", "Alpha"),
+      store.getState().rememberClassicAccount("peer-a"),
     ).resolves.toEqual({ status: "committed" });
     await expect(
-      store.getState().createCanvas("canvas-a", "Alpha"),
+      store.getState().rememberClassicAccount("peer-a"),
     ).resolves.toEqual({ status: "noop", reason: "already_applied" });
   });
 
-  it("rejects a stale Canvas replacement instead of overwriting a newer mutation", async () => {
-    const store = createUiLayoutStore(createMemoryStorage());
-    await store.getState().hydrate("account-a");
-    await store.getState().createCanvas("canvas-a", "Alpha");
-    const expected = store.getState().document!.messages.canvases["canvas-a"];
-    const appearance = store.getState().commitAppearance(
-      { scope: "canvas", accountId: "account-a", canvasId: "canvas-a" },
-      { ...expected.appearance, frameTint: "accent" },
-    );
-    const staleLayout = store.getState().commitCanvas(
-      "canvas-a",
-      expected,
-      {
-        ...expected,
-        focusedPanelId: "panel-a",
-        panels: { "panel-a": conversationPanel("peer-a") },
-        root: { type: "panel", instanceId: "panel-a" },
-      },
-    );
 
-    await expect(appearance).resolves.toEqual({ status: "committed" });
-    await expect(staleLayout).resolves.toEqual({
-      status: "noop",
-      reason: "already_applied",
-    });
-    expect(store.getState().document?.messages.canvases["canvas-a"]).toMatchObject({
-      appearance: { frameTint: "accent" },
-      focusedPanelId: null,
-      panels: {},
-      root: null,
-    });
-  });
 
   it("clears the previous account before a switched account read resolves", async () => {
     const storage = createMemoryStorage();
@@ -383,7 +317,7 @@ describe("account-scoped layout store", () => {
     const storage = createMemoryStorage();
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
-    await store.getState().createCanvas("canvas-a", "Alpha");
+    await store.getState().rememberClassicAccount("peer-a");
     const committed = store.getState().document;
     storage.failNextReplacement = true;
 
@@ -415,7 +349,7 @@ describe("account-scoped layout store", () => {
 
     const failure = await store
       .getState()
-      .createCanvas("canvas-a", "Alpha");
+      .rememberClassicAccount("peer-a");
     expect(failure).toMatchObject({
       status: "failed",
       error: { code: "ui_layout_write_failed" },
@@ -426,16 +360,14 @@ describe("account-scoped layout store", () => {
       document: committed,
       errorCode: "ui_layout_write_failed",
     });
-    expect(store.getState().document?.messages.canvasOrder).toEqual([]);
+    expect(store.getState().document?.messages.classic.lastAccountId).toBeNull();
 
     await expect(store.getState().retryWrite()).resolves.toEqual({
       status: "committed",
       retryToken: failure.retryToken,
     });
     expect(store.getState().errorCode).toBeNull();
-    expect(store.getState().document?.messages.canvasOrder).toEqual([
-      "canvas-a",
-    ]);
+    expect(store.getState().document?.messages.classic.lastAccountId).toBe("peer-a");
     expect(JSON.parse(storage.values.get("account-a")!)).toEqual(
       store.getState().document,
     );
@@ -446,7 +378,7 @@ describe("account-scoped layout store", () => {
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
     storage.failNextReplacement = true;
-    const failure = await store.getState().createCanvas("canvas-a", "Alpha");
+    const failure = await store.getState().rememberClassicAccount("peer-a");
     if (failure.status !== "failed" || failure.retryToken === undefined) {
       throw new Error("expected_retryable_failure");
     }
@@ -461,7 +393,7 @@ describe("account-scoped layout store", () => {
       reason: "superseded",
     });
     expect(storage.replacements).toBe(replacementsBefore);
-    expect(store.getState().document?.messages.canvasOrder).toEqual([]);
+    expect(store.getState().document?.messages.classic.lastAccountId).toBeNull();
 
     await expect(store.getState().retryWrite(failure.retryToken)).resolves.toEqual({
       status: "committed",
@@ -475,7 +407,7 @@ describe("account-scoped layout store", () => {
     await store.getState().hydrate("account-a");
     storage.failNextReplacement = true;
     await expect(
-      store.getState().createCanvas("canvas-a", "Alpha"),
+      store.getState().rememberClassicAccount("peer-a"),
     ).resolves.toMatchObject({ status: "failed" });
     await store.getState().hydrate("account-b");
     await expect(store.getState().retryWrite()).resolves.toEqual({
@@ -483,7 +415,7 @@ describe("account-scoped layout store", () => {
       reason: "already_applied",
     });
     expect(store.getState().accountId).toBe("account-b");
-    expect(store.getState().document?.messages.canvasOrder).toEqual([]);
+    expect(store.getState().document?.messages.classic.lastAccountId).toBeNull();
     expect(storage.values.get("account-a")).toBe(
       JSON.stringify(createDefaultUiLayout("account-a")),
     );
@@ -496,7 +428,7 @@ describe("account-scoped layout store", () => {
     storage.failNextReplacement = true;
     const failure = await store
       .getState()
-      .createCanvas("canvas-a", "Alpha");
+      .rememberClassicAccount("peer-a");
     expect(failure).toMatchObject({
       status: "failed",
       retryToken: expect.stringMatching(/^ui-layout-retry-\d+$/u),
@@ -504,7 +436,7 @@ describe("account-scoped layout store", () => {
     if (failure.status !== "failed") throw new Error("expected_failure");
 
     await expect(
-      store.getState().renameCanvas("canvas-a", "Renamed"),
+      store.getState().rememberClassicAccount("peer-b"),
     ).resolves.toEqual({
       status: "failed",
       error: { code: "ui_layout_write_failed" },
@@ -520,9 +452,7 @@ describe("account-scoped layout store", () => {
       status: "committed",
       retryToken: failure.retryToken,
     });
-    expect(store.getState().document?.messages.canvasOrder).toEqual([
-      "canvas-a",
-    ]);
+    expect(store.getState().document?.messages.classic.lastAccountId).toBe("peer-a");
   });
 
   it("gives retry identity only to the mutation whose deferred write failed", async () => {
@@ -545,7 +475,7 @@ describe("account-scoped layout store", () => {
 
     const unrelated = store
       .getState()
-      .createCanvas("canvas-a", "Alpha");
+      .rememberClassicAccount("peer-a");
     await writeStarted.promise;
     const appearance = store.getState().commitAppearance(
       { scope: "classic", accountId: "account-a" },
@@ -584,10 +514,10 @@ describe("account-scoped layout store", () => {
     ).resolves.toEqual({ status: "committed" });
   });
 
-  it("commits canonical full appearance layers for fresh Classic and Canvas targets", async () => {
+  it("commits canonical full appearance layers for Classic and defaults", async () => {
     const store = createUiLayoutStore(createMemoryStorage());
     await store.getState().hydrate("account-a");
-    await store.getState().createCanvas("canvas-a", "Alpha");
+    await store.getState().rememberClassicAccount("peer-a");
     const appearance = {
       ...createDefaultAppearance(),
       frameTint: "accent" as const,
@@ -602,16 +532,15 @@ describe("account-scoped layout store", () => {
     await expect(
       store.getState().commitAppearance(
         {
-          scope: "canvas",
+          scope: "defaults",
           accountId: "account-a",
-          canvasId: "canvas-a",
         },
         appearance,
       ),
     ).resolves.toEqual({ status: "committed" });
     expect(store.getState().document?.messages).toMatchObject({
       classic: { appearance },
-      canvases: { "canvas-a": { appearance } },
+      defaults: { appearance },
     });
   });
 
@@ -634,7 +563,7 @@ describe("account-scoped layout store", () => {
       await replace(accountId, value);
     };
 
-    const pending = store.getState().createCanvas("canvas-a", "Alpha");
+    const pending = store.getState().rememberClassicAccount("peer-a");
     await writeStarted.promise;
     await store.getState().hydrate("account-b");
     releaseWrite.resolve();
@@ -710,13 +639,7 @@ function createMemoryStorage(): UiLayoutStorage & {
   };
 }
 
-function conversationPanel(accountId: string) {
-  return {
-    kind: "private-conversation" as const,
-    source: { type: "contact" as const, accountId },
-    appearanceOverrides: {},
-  };
-}
+
 
 function managedBackground(seed: string) {
   return {

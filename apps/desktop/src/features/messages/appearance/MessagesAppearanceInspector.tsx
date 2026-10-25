@@ -102,7 +102,7 @@ type ImportState =
  * and material follow the look and system.
  * The Dim slider starts at the readability floor. Blur commits wait for a short pause, so a run of key presses
  * bakes once. Undo restores the layer before the last commit; a panel can
- * reset to its Canvas or push its look to the whole Canvas.
+ * preview and commit the inbox appearance.
  */
 export function MessagesAppearanceInspector({
   document,
@@ -257,42 +257,6 @@ export function MessagesAppearanceInspector({
       settleAppearancePreview(target);
     }
     return committed;
-  }
-
-  async function resetPanel() {
-    if (!ownsAppearanceSession(sessionId, target)) return;
-    if (target.scope !== "panel") return;
-    const current = readAppearanceLayer(document, target);
-    const canvas = document.messages.canvases[target.canvasId];
-    if (current === null || canvas === undefined) return;
-    if (!preview(canvas.appearance)) return;
-    await persistIntent({
-      target,
-      expectedLayer: {},
-      undoAfterCommit: { target, appearance: structuredClone(current) },
-      importReadyAfterCommit: false,
-    });
-  }
-
-  async function applyToCanvas() {
-    if (!ownsAppearanceSession(sessionId, target)) return;
-    if (target.scope !== "panel") return;
-    const canvas = document.messages.canvases[target.canvasId];
-    if (canvas === undefined) return;
-    const canvasTarget: MessagesAppearanceTarget = {
-      scope: "canvas",
-      accountId: target.accountId,
-      canvasId: target.canvasId,
-    };
-    await persistIntent({
-      target: canvasTarget,
-      expectedLayer: structuredClone(draftRef.current),
-      undoAfterCommit: {
-        target: canvasTarget,
-        appearance: structuredClone(canvas.appearance),
-      },
-      importReadyAfterCommit: false,
-    });
   }
 
   async function undoLast() {
@@ -738,27 +702,6 @@ export function MessagesAppearanceInspector({
         >
           {text.appearanceUndo}
         </HubButton>
-        {target.scope === "panel" && (
-          <>
-            <HubButton
-              type="button"
-              size="sm"
-              variant="quiet"
-              icon={<RotateCcw aria-hidden="true" />}
-              onClick={() => void resetPanel()}
-            >
-              {text.appearanceResetPanel}
-            </HubButton>
-            <HubButton
-              type="button"
-              size="sm"
-              variant="quiet"
-              onClick={() => void applyToCanvas()}
-            >
-              {text.appearanceApplyCanvas}
-            </HubButton>
-          </>
-        )}
       </footer>
     </section>
   );
@@ -790,11 +733,7 @@ function persistedAppearance(
   target: MessagesAppearanceTarget,
   effective: AppearanceConfig,
 ): AppearanceConfig | AppearanceOverrides {
-  if (target.scope !== "panel") return effective;
-  const canvas = document.messages.canvases[target.canvasId];
-  return canvas === undefined
-    ? {}
-    : appearanceOverridesBetween(canvas.appearance, effective);
+  return effective;
 }
 
 function backgroundChoice(appearance: AppearanceConfig): string {
@@ -804,11 +743,7 @@ function backgroundChoice(appearance: AppearanceConfig): string {
 }
 
 function appearanceTargetKey(target: MessagesAppearanceTarget): string {
-  return target.scope === "panel"
-    ? `${target.accountId}:${target.canvasId}:${target.panelId}`
-    : target.scope === "canvas"
-      ? `${target.accountId}:${target.canvasId}`
-      : `${target.accountId}:${target.scope}`;
+  return `${target.accountId}:${target.scope}`;
 }
 
 function appearanceTargetLabel(
@@ -817,16 +752,10 @@ function appearanceTargetLabel(
   copy: {
     appearanceDefaultsTarget: string;
     appearanceClassicTarget: string;
-    appearanceCanvasTarget: (name: string) => string;
-    appearancePanelTarget: string;
   },
 ): string {
   if (target.scope === "defaults") return copy.appearanceDefaultsTarget;
-  if (target.scope === "classic") return copy.appearanceClassicTarget;
-  const canvas = document.messages.canvases[target.canvasId];
-  return target.scope === "panel"
-    ? copy.appearancePanelTarget
-    : copy.appearanceCanvasTarget(canvas?.name ?? "");
+  return copy.appearanceClassicTarget;
 }
 
 function bubbleOptions(copy: {

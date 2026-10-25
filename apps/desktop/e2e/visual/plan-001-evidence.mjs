@@ -27,7 +27,6 @@ const sheetGroups = [
       "home-ready-attention",
       "people-populated",
       "messages-classic-populated",
-      "messages-canvas-one-panel",
       "settings-root",
       "settings-appearance",
       "activity-empty",
@@ -36,8 +35,6 @@ const sheetGroups = [
       "messages-classic-empty",
       "home-ready-calm",
       "people-accepted-row-focused",
-      "messages-canvas-four-panels",
-      "messages-canvas-sixteen-panels",
     ],
   },
   {

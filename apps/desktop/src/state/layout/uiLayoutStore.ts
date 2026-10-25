@@ -16,14 +16,8 @@ import { dropDockEntity, type DockDragSource, type DockDrop } from "./dockDrop";
 import { dropHomeSpace } from "./homeDockDrop";
 import {
   commitMessagesAppearance,
-  createMessagesCanvas,
-  commitMessagesCanvas,
-  deleteMessagesCanvas,
-  moveMessagesCanvas,
   rememberClassicAccount,
-  renameMessagesCanvas,
   selectMessagesDestination,
-  type CanvasMoveDirection,
 } from "./messagesMutations";
 import type {
   AppearanceConfig,
@@ -31,7 +25,6 @@ import type {
   MessagesAppearanceTarget,
 } from "./appearanceSchema";
 import type { MessagesDestination } from "./messagesSchema";
-import type { CanvasRecord } from "./messagesSchema";
 import { collectManagedBackgroundAssetIds } from "./managedAssetRefs";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
@@ -96,24 +89,6 @@ export interface UiLayoutState {
   ): Promise<UiLayoutCommitResult>;
   removeFromFolder(
     ref: PersistedEntityRef,
-  ): Promise<UiLayoutCommitResult>;
-  createCanvas(
-    canvasId: string,
-    name: string,
-  ): Promise<UiLayoutCommitResult>;
-  renameCanvas(
-    canvasId: string,
-    name: string,
-  ): Promise<UiLayoutCommitResult>;
-  moveCanvas(
-    canvasId: string,
-    direction: CanvasMoveDirection,
-  ): Promise<UiLayoutCommitResult>;
-  deleteCanvas(canvasId: string): Promise<UiLayoutCommitResult>;
-  commitCanvas(
-    canvasId: string,
-    expectedCanvas: CanvasRecord,
-    canvas: CanvasRecord,
   ): Promise<UiLayoutCommitResult>;
   setMessagesDestination(
     destination: MessagesDestination,
@@ -312,18 +287,6 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         commit((document) => moveDockEntityToFolder(document, ref, folderId)),
       removeFromFolder: (ref) =>
         commit((document) => removeDockEntityFromFolder(document, ref)),
-      createCanvas: (canvasId, name) =>
-        commit((document) => createMessagesCanvas(document, canvasId, name)),
-      renameCanvas: (canvasId, name) =>
-        commit((document) => renameMessagesCanvas(document, canvasId, name)),
-      moveCanvas: (canvasId, direction) =>
-        commit((document) => moveMessagesCanvas(document, canvasId, direction)),
-      deleteCanvas: (canvasId) =>
-        commit((document) => deleteMessagesCanvas(document, canvasId)),
-      commitCanvas: (canvasId, expectedCanvas, canvas) =>
-        commit((document) =>
-          commitMessagesCanvas(document, canvasId, expectedCanvas, canvas),
-        ),
       setMessagesDestination: (destination) =>
         commit((document) =>
           selectMessagesDestination(document, destination),

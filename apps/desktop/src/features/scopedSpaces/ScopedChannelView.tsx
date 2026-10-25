@@ -73,6 +73,9 @@ type EmptyVariant = "welcome" | "caption" | "start";
 const EMPTY_VARIANT: Partial<Record<ExperienceId, EmptyVariant>> = {};
 
 export interface ScopedChannelViewProps {
+  /** Panel views mark read only while selected, never merely because the app is focused. */
+  readEnabled?: boolean;
+  placement?: "stage" | "panel";
   accountId: string;
   spaceId: string;
   spaceName: string;
@@ -160,6 +163,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   highlightId,
   onHighlightEnd,
   composerRef,
+  readEnabled = true,
+  placement = "stage",
 }: ScopedChannelViewProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -206,7 +211,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
     requestAnimationFrame(() => traceLatency("row.paint", { newest }));
   }, [newestOperationId]);
   const readOnly = channel.mode === "read_only";
-  useStageComposer(phase !== "error");
+  useStageComposer(placement === "stage" && phase !== "error");
 
   // What was unread when the channel opened decides the divider's place,
   // once, from the first page that arrives.
@@ -229,7 +234,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   // visible): a message that arrives while it is minimised, in the
   // background or hidden stays unread until the reader comes back.
   const markRead = useCallback(() => {
-    if (!windowAttention.attended()) return;
+    if (!readEnabled || !windowAttention.attended()) return;
     void markScopedChannelReadIfNewest(
       scopedSpaceQueryStore,
       spaceId,
@@ -244,7 +249,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           : { ...current, read: true },
       );
     });
-  }, [channelId, newestOperationId, spaceId]);
+  }, [channelId, newestOperationId, spaceId, readEnabled]);
 
   const entryStatus = entry?.status ?? null;
   const settled = entryStatus !== null && entryStatus !== "loading" && entryStatus !== "error";
@@ -289,8 +294,10 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   }, [channelId, showNewest, spaceId]);
   useLayoutEffect(() => {
     const cached = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
-    if (cached?.kind === "messages" && cached.hasNewer === true) showNewest();
-  }, [channelId, showNewest, spaceId]);
+    // Workspace tools can reveal an older message before mounting its conversation.
+    // Keep that loaded window in a panel; ordinary channel navigation still starts newest.
+    if (placement === "stage" && cached?.kind === "messages" && cached.hasNewer === true) showNewest();
+  }, [channelId, showNewest, spaceId, placement]);
   const pendingCount = pendingRows.length;
   const seenPending = useRef(pendingCount);
   const detachedRef = useRef(detached);
@@ -344,8 +351,8 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   // An empty channel the reader can write in puts the caret in the composer.
   const emptyWritable = phase === "empty" && !readOnly;
   useEffect(() => {
-    if (emptyWritable) composerRef.current?.focus({ preventScroll: true });
-  }, [composerRef, emptyWritable]);
+    if (emptyWritable && readEnabled) composerRef.current?.focus({ preventScroll: true });
+  }, [composerRef, emptyWritable, readEnabled]);
 
   // The composer's height, for the skins whose composer floats over the history.
   const root = useRef<HTMLDivElement>(null);

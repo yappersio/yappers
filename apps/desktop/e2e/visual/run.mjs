@@ -69,11 +69,6 @@ const visualFixtures = {
     createState: mockState,
     arrange: arrangeMessagesClassic,
   },
-  "one-local-canvas-with-accepted-contact-panel": {
-    routeOwner: "product-router",
-    createState: mockState,
-    arrange: arrangeMessagesCanvas,
-  },
   "ready-account-settings-general": {
     routeOwner: "product-router",
     createState: mockState,
@@ -113,16 +108,6 @@ const visualFixtures = {
     routeOwner: "product-router",
     createState: mockState,
     arrange: arrangePeopleAcceptedRowFocused,
-  },
-  "four-contact-local-canvas": {
-    routeOwner: "product-router",
-    createState: () => createCanvasState(4),
-    arrange: (page) => arrangeMessagesCanvasPanels(page, 4),
-  },
-  "sixteen-contact-local-canvas": {
-    routeOwner: "product-router",
-    createState: () => createCanvasState(16),
-    arrange: (page) => arrangeMessagesCanvasPanels(page, 16),
   },
   "ready-account-friend-request-modal": {
     routeOwner: "product-router",
@@ -455,16 +440,6 @@ async function arrangeMessagesClassic(page) {
     .waitFor();
 }
 
-async function arrangeMessagesCanvas(page) {
-  await createCanvasWithFirstPanel(page, "Ada", "Planning");
-  await page
-    .locator('[data-scope="messages-canvas"][data-part="viewport"]')
-    .getByText("Private message 12 from encrypted local history", {
-      exact: true,
-    })
-    .waitFor();
-}
-
 async function arrangeSettingsRoot(page) {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page.getByRole("link", { name: "Settings", exact: true }).click();
@@ -620,101 +595,6 @@ async function arrangePeopleAcceptedRowFocused(page) {
   );
 }
 
-async function arrangeMessagesCanvasPanels(page, panelCount) {
-  const names = canvasContactNames(panelCount);
-  await page.setViewportSize({ width: 2560, height: 2400 });
-  await createCanvasWithFirstPanel(page, names[0]);
-  if (panelCount === 4) {
-    await addCanvasPanel(page, names[1], "right");
-    await focusCanvasPanel(page, names[0]);
-    await addCanvasPanel(page, names[2], "below");
-    await focusCanvasPanel(page, names[1]);
-    await addCanvasPanel(page, names[3], "below");
-  } else if (panelCount === 16) {
-    for (const name of names.slice(1, 4)) {
-      await addCanvasPanel(page, name, "right");
-    }
-    let nextName = 4;
-    for (const columnName of names.slice(0, 4)) {
-      await focusCanvasPanel(page, columnName);
-      for (let row = 1; row < 4; row += 1) {
-        await addCanvasPanel(page, names[nextName], "below");
-        nextName += 1;
-      }
-    }
-  } else {
-    throw new Error(`Unsupported visual Canvas panel count: ${panelCount}`);
-  }
-  await page.waitForFunction(
-    (expected) =>
-      document.querySelectorAll("[data-canvas-panel-container-id]").length ===
-      expected,
-    panelCount,
-  );
-  assert.equal(
-    await currentCanvasPanelCount(page),
-    panelCount,
-    `Canvas did not commit exactly ${panelCount} panels`,
-  );
-  await page.setViewportSize({ width: 1280, height: 800 });
-}
-
-async function createCanvasWithFirstPanel(page, name, canvasName = "Workspace") {
-  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  await page.getByRole("link", { name: "Messages", exact: true }).click();
-  await page.getByRole("heading", { name: "Direct messages", exact: true }).waitFor();
-  await page.getByRole("button", { name: "New Canvas", exact: true }).click();
-  await page.getByLabel("Canvas name", { exact: true }).fill(canvasName);
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await page.getByRole("heading", { name: canvasName, exact: true }).waitFor();
-  await choosePanelPerson(page.locator('[data-scope="messages-canvas"][data-part="empty-picker"]'), page, name);
-  await page.getByRole("button", { name: "Add conversation", exact: true }).click();
-  await focusCanvasPanel(page, name);
-}
-
-/** The Canvas header's panel tools: choose the person, then the side of the focused panel. */
-async function addCanvasPanel(page, name, edge) {
-  const tools = page.getByRole("group", { name: "Panel tools", exact: true });
-  await choosePanelPerson(tools, page, name);
-  const labels = {
-    left: "Add to the left",
-    right: "Add to the right",
-    above: "Add above",
-    below: "Add below",
-  };
-  await tools.getByRole("button", { name: labels[edge], exact: true }).click();
-  await focusCanvasPanel(page, name);
-}
-
-async function choosePanelPerson(scope, page, name) {
-  await scope.getByRole("combobox", { name: "Person to add", exact: true }).click();
-  await page.getByRole("option", { name, exact: true }).click();
-}
-
-async function focusCanvasPanel(page, name) {
-  const control = page.getByRole("button", {
-    name: `Focus ${name}'s panel`,
-    exact: true,
-  });
-  await control.waitFor();
-  if ((await control.getAttribute("aria-pressed")) !== "true") await control.click();
-}
-
-async function currentCanvasPanelCount(page) {
-  return page.evaluate(async () => {
-    const { uiLayoutStore } = await import(
-      "/src/state/layout/uiLayoutStore.ts"
-    );
-    const document = uiLayoutStore.getState().document;
-    const destination = document.messages.lastDestination;
-    return destination.type !== "canvas"
-      ? 0
-      : Object.keys(
-          document.messages.canvases[destination.canvasId]?.panels ?? {},
-        ).length;
-  });
-}
-
 async function arrangeFriendRequestModal(page) {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page.getByRole("link", { name: "People", exact: true }).click();
@@ -865,11 +745,6 @@ async function arrangeCompactMessagesClassic(page) {
       .count(),
     1,
     "640px Classic route lost appearance access",
-  );
-  assert.equal(
-    await page.locator(".canvas-functional").count(),
-    0,
-    "compact Classic route rendered a Canvas workspace",
   );
   const viewBounds = await page.locator(".product-view").boundingBox();
   const conversationBounds = await page
@@ -1162,35 +1037,6 @@ function createNoAttentionState() {
       (contact) => contact.state !== "pending",
     );
   return state;
-}
-
-function createCanvasState(panelCount) {
-  const state = mockState();
-  state.conversationPages = [];
-  const accepted = state.snapshot.account.contacts.find(
-    (contact) => contact.state === "accepted",
-  );
-  assert.ok(accepted, "visual Canvas fixture requires an accepted contact");
-  const names = canvasContactNames(panelCount);
-  for (let index = 1; index < names.length; index += 1) {
-    state.snapshot.account.contacts.push({
-      ...structuredClone(accepted),
-      accountId: (index + 12).toString(16).padStart(64, "0"),
-      profile: {
-        ...structuredClone(accepted.profile),
-        displayName: names[index],
-        about: `Local contact ${String(index + 1).padStart(2, "0")}`,
-        revision: accepted.profile.revision + index,
-      },
-    });
-  }
-  return state;
-}
-
-function canvasContactNames(panelCount) {
-  return Array.from({ length: panelCount }, (_, index) =>
-    index === 0 ? "Ada" : `Person ${String(index + 1).padStart(2, "0")}`,
-  );
 }
 
 async function renderedRoute(page, owner) {

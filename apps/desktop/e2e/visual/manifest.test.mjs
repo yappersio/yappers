@@ -21,14 +21,6 @@ const b2aScenarioIds = [
 const b2bScenarioRoutes = new Map([
   ["home-ready-calm", "/home"],
   ["people-accepted-row-focused", "/people"],
-  [
-    "messages-canvas-four-panels",
-    "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
-  ],
-  [
-    "messages-canvas-sixteen-panels",
-    "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
-  ],
   ["utility-friend-request-modal", "/people"],
   ["utility-network-activity-inspector", "/home"],
   ["utility-profile-refresh-feedback", "/home"],
@@ -255,7 +247,7 @@ describe("visual baseline manifest", () => {
     ).toBe(true);
   });
 
-  it("declares the bounded calm, Canvas, and utility matrix", async () => {
+  it("declares the bounded calm and utility matrix", async () => {
     const manifest = await readVisualManifest(
       new URL("./visual-baseline-manifest.json", import.meta.url),
     );

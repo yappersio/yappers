@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { writeClipboardText } from "../../shared/browser/writeClipboardText";
-import { HubButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
+import { HubButton, HubIconButton, type HubButtonState } from "../../shared/ui/primitive/HubButton";
+import { AlertIcon, BusyIcon, SuccessIcon } from "../../shared/ui/icons/HubIcons";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
 
@@ -105,7 +106,17 @@ export function ShortCodeCard({
         <div data-scope="short-code" data-part="actions"
           className="hub-has-scope hub-scope-short-code hub-has-part hub-part-actions"
         >
-          <HubButton
+          {kind === "friend" ? <HubIconButton
+            size="sm"
+            label={copyCode.state === "done" ? text.copied : text.copyCode}
+            aria-label={`${copyCode.state === "done" ? text.copied : text.copyCode} ${code}`}
+            aria-busy={copyCode.state === "busy" || undefined}
+            disabled={copyCode.state === "busy"}
+            data-state={copyCode.state}
+            icon={copyCode.state === "busy" ? <BusyIcon aria-hidden="true" size={16} /> : copyCode.state === "failed" ? <AlertIcon aria-hidden="true" size={16} /> : <Copy aria-hidden="true" size={16} />}
+            iconAlt={<SuccessIcon aria-hidden="true" size={16} />}
+            onClick={() => copyCode.copy(code)}
+          /> : <HubButton
             type="button"
             variant="primary"
             size="sm"
@@ -116,7 +127,7 @@ export function ShortCodeCard({
             onClick={() => copyCode.copy(code)}
           >
             {text.copyCode}
-          </HubButton>
+          </HubButton>}
           {actions}
         </div>
         <p data-scope="short-code" data-part="message" role="status"

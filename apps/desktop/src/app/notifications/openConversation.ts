@@ -3,9 +3,11 @@ import { groupDataSnapshot } from "../../features/groups/groupData";
 // notification for it is redundant while the window is focused (plan slice T5). Only a route that
 // names one counts: `/spaces/:spaceId/channels/:channelId` and `/messages/classic/:peerAccountId`.
 // A Space route without a channel follows in the URL an instant later (the scene lands on a
-// channel and the URL follows), so it names nothing.
+// channel and the URL follows), so it names nothing. On `/workspaces` the focused, visible window's
+// conversation counts (`workspaceConversation.ts`).
 
 import { productRoutePaths } from "../router/routeDescriptors";
+import { workspaceConversation } from "./workspaceConversation";
 
 export type OpenConversation =
   | { kind: "channel"; spaceId: string; channelId: string }
@@ -13,6 +15,7 @@ export type OpenConversation =
 
 const SPACES_SEGMENT = productRoutePaths.spaces.slice(1);
 const MESSAGES_SEGMENT = productRoutePaths.messages.slice(1);
+const WORKSPACES_SEGMENT = productRoutePaths.workspaces.slice(1);
 
 function decode(segment: string): string | null {
   try {
@@ -40,6 +43,7 @@ export function openConversationOf(pathname: string): OpenConversation | null {
     const group = groupDataSnapshot().groups.find(g => g.groupId === id);
     return group ? { kind: "channel", spaceId: group.groupId, channelId: group.textChannelId } : null;
   }
+  if (segments[0] === WORKSPACES_SEGMENT) return workspaceConversation();
   return null;
 }
 

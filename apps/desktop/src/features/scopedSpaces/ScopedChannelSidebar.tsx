@@ -1,7 +1,7 @@
-import { FolderPlus, Hash, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
+import { FolderPlus, Hash, LayoutGrid, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { NavLink } from "react-router";
+import { NavLink, useNavigate } from "react-router";
 
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { ScopedCategorySummary, ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
@@ -46,6 +46,7 @@ import {
 } from "./scopedSpaceViewModel";
 import { useScopedChannelManagement } from "./useScopedChannelManagement";
 import { useScopedSidebarVoice } from "./useScopedSidebarVoice";
+import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 
 /** What the channel list shows of Space voice (plan slice V9), gathered by `useScopedSidebarVoice`. */
 export interface ScopedSidebarVoice {
@@ -409,6 +410,7 @@ function ChannelCategoryRows({
     return channel.channelType === "voice" ? (
       <VoiceRow
         key={channelId}
+        accountId={accountId}
         spaceId={spaceId}
         channel={channel}
         active={activeChannelId === channelId}
@@ -456,6 +458,7 @@ function ChannelCategoryRows({
 }
 
 interface RowBase {
+  accountId: string;
   spaceId: string;
   channel: ScopedChannelSummary;
   active: boolean;
@@ -480,22 +483,28 @@ function useRowMenuEntries(
   manage: RowManage | null,
   channel: ScopedChannelSummary,
   moves: ScopedChannelMoves,
+  accountId: string,
+  spaceId: string,
 ): HubMenuEntry[] {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
+  const navigate = useNavigate();
   const text = messages.scopedSpaces;
   const copy = messages.spaceManage;
   return useMemo(
-    () =>
-      manage === null
-        ? []
-        : scopedChannelMenuEntries({
+    () => {
+      const management = manage === null ? [] : scopedChannelMenuEntries({
             labels: { edit: copy.editChannel, settings: text.channelSettings, remove: copy.deleteChannel },
             edit: () => manage.edit(channel),
             openSettings: () => manage.openSettings(channel.channelId),
             remove: () => manage.remove(channel),
             moves: moves.menuEntries,
-          }),
-    [channel, copy, manage, moves.menuEntries, text],
+          });
+      if (isMobileRuntime()) return management;
+      const workspace: HubMenuEntry = { id: "open-workspace", label: openWorkspaceLabel(locale), icon: <LayoutGrid size={16} aria-hidden="true" />,
+        onSelect: () => { openWorkspaceSource({ accountId, source: { kind: channel.channelType === "voice" ? "voice" : "channel", spaceId, channelId: channel.channelId }, title: channel.name, locale, navigate }); } };
+      return [workspace, ...(management.length ? [{ kind: "separator" as const, id: "workspace-management-separator" }, ...management] : [])];
+    },
+    [accountId, channel, copy, locale, manage, moves.menuEntries, navigate, spaceId, text],
   );
 }
 
@@ -539,7 +548,7 @@ const TextRow = memo(function TextRow({
   const Icon = glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : Hash;
   // The open channel is being read: its count is not shown, and the view marks it read.
   const unread = !active && channel.unreadCount > 0;
-  const entries = useRowMenuEntries(manage, channel, moves);
+  const entries = useRowMenuEntries(manage, channel, moves, accountId, spaceId);
   // The permission taken while the menu is open closes it.
   useEffect(() => {
     if (entries.length === 0) setMenu(null);
@@ -676,6 +685,7 @@ const TextRow = memo(function TextRow({
 });
 
 function VoiceRow({
+  accountId,
   spaceId,
   channel,
   active,
@@ -696,7 +706,7 @@ function VoiceRow({
   const hold = useMemo<RowHold>(() => ({ dragged: () => dragged.current }), []);
   const [dragging, setDragging] = useState(false);
   const connected = voice.connectedChannelId === channel.channelId;
-  const entries = useRowMenuEntries(manage, channel, moves);
+  const entries = useRowMenuEntries(manage, channel, moves, accountId, spaceId);
 
   function endDrag() {
     setDragging(false);

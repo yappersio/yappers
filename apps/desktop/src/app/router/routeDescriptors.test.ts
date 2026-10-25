@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildConversationRoute,
-  buildMessagesCanvasRoute,
+  buildWorkspaceRoute,
   buildMessagesClassicRoute,
   buildProductRoute,
   buildSpaceChannelRoute,
@@ -25,6 +25,7 @@ describe("settings sections", () => {
       "appearance",
       "language",
       "voice",
+      "workspaces",
       "notifications",
       "mailbox",
       "contribution",
@@ -41,6 +42,7 @@ describe("product route descriptors", () => {
     { kind: "home" },
     { kind: "people" },
     { kind: "messages" },
+    { kind: "workspaces" },
     { kind: "spaces" },
     { kind: "devices" },
     { kind: "activity" },
@@ -60,8 +62,8 @@ describe("product route descriptors", () => {
       "/messages/classic/peer%2Fid",
     );
     expect(buildMessagesClassicRoute(null)).toBe("/messages/classic");
-    expect(buildMessagesCanvasRoute("canvas-a")).toBe(
-      "/messages/canvases/canvas-a",
+    expect(buildWorkspaceRoute("workspace-a")).toBe(
+      "/workspaces/workspace-a",
     );
     expect(parseBackedProductRoute("/messages/unknown")).toEqual({
       kind: "messages",

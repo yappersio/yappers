@@ -11,7 +11,7 @@
 //     --look sky-light,night-dark --cpu 1,4 --scale 1,1.5 [--force]
 //
 // Most transition names in hub-rebuild-plan.md 6.4 belong to systems later
-// packages build (the experience packs, the shell, voice, canvas). Until
+// packages build (the experience packs, the shell, voice, Workspaces). Until
 // then, `TRANSITIONS` entries for them report "not wired yet" rather than
 // fabricate a pass. Wired today, each on its own page (`WORLDS`, below):
 // route change and channel switch, still in today's UI pending P2A's shell;
@@ -516,6 +516,19 @@ const WORLDS = {
       await waitForPreviewControls(page);
     },
   },
+  // Six busy channel windows in a balanced Workspace (`dev/previewWorkspaceSeed.ts`).
+  "workspaces-six": {
+    query: (look, locale) => `scenario=workspaces-six-channels&route=%2Fworkspaces&look=${look}&locale=${locale}&quality=full`,
+    async ready(page) {
+      await waitForPreviewControls(page);
+      await page.waitForFunction(
+        () => document.querySelectorAll("[data-workspace-window] [data-scope='message-group']").length >= 6 &&
+          document.querySelector(".workspace-separator.is-x") !== null,
+        null,
+        { timeout: 15_000 },
+      );
+    },
+  },
   "gallery-art": {
     query: (look, locale) => `scenario=gallery-art&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
@@ -591,6 +604,26 @@ const TRANSITIONS = {
       await waitForContext(page, true);
       await clickChannelTool(page, "pins");
       await waitForContext(page, false);
+    },
+  },
+  // A live Workspace seam drag across six channel windows: one move per frame, 160 px out and
+  // back, then the release's commit. Each window's frame, glass and timeline follow the seam.
+  "workspace-seam-resize": {
+    world: "workspaces-six",
+    async run(page) {
+      const seam = page.locator(".workspace-separator.is-x").first();
+      await seam.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+      const box = await seam.boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      for (const offset of [...Array.from({ length: 41 }, (_, i) => -4 * i), ...Array.from({ length: 81 }, (_, i) => -160 + 4 * i), ...Array.from({ length: 41 }, (_, i) => 160 - 4 * i)]) {
+        await page.mouse.move(x + offset, y);
+        await frame();
+      }
+      await page.mouse.up();
+      await page.locator(".workspace-separator.is-x").first().waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
     },
   },
   // A popover out of its trigger: the composer's emoji picker, opened and closed with Escape.
@@ -770,48 +803,6 @@ const TRANSITIONS = {
       await waitForVoiceStageState(page, "not-joined");
       await page.getByRole("button", { name: "Join voice", exact: true }).click();
       await waitForVoiceStageState(page, "joined");
-    },
-  },
-  "canvas-drag": {
-    // P6's own flow (scratchpad/p6/shots.mjs's "drag"): a Canvas with two
-    // panels, then the left one's drag handle dragged toward the right
-    // panel. Measured here as a short round trip on the handle itself
-    // (mousedown, N moves out, N moves back, mouseup at the start point) so
-    // it never actually redocks a panel -- P6's own `measure()` wraps
-    // exactly the mousedown-plus-moves span the same way, and a redock would
-    // leave the layout different for the next warmup or sample run.
-    world: "app",
-    async setup(page) {
-      await gotoRoute(page, ROUTES.messages);
-      await page.getByRole("button", { name: "New Canvas" }).click();
-      await page.getByRole("dialog").getByRole("textbox").fill("Motion check");
-      await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
-      await page.waitForTimeout(500);
-      await page.getByRole("button", { name: "Add conversation" }).click();
-      await page.waitForTimeout(500);
-      await page.getByRole("button", { name: "Add to the right" }).click();
-      await page.waitForTimeout(800);
-      const handle = page.locator('[data-scope="messages-canvas"][data-part="drag-handle"]').first();
-      await handle.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
-    },
-    async run(page) {
-      const handle = page.locator('[data-scope="messages-canvas"][data-part="drag-handle"]').first();
-      const box = await handle.boundingBox();
-      if (box === null) throw new Error("canvas-drag: no drag handle found");
-      const startX = box.x + box.width / 2;
-      const startY = box.y + box.height / 2;
-      const travel = 80;
-      await page.mouse.move(startX, startY);
-      await page.mouse.down();
-      for (let step = 1; step <= 20; step += 1) {
-        await page.mouse.move(startX + (travel * step) / 20, startY);
-        await page.waitForTimeout(16);
-      }
-      for (let step = 19; step >= 0; step -= 1) {
-        await page.mouse.move(startX + (travel * step) / 20, startY);
-        await page.waitForTimeout(16);
-      }
-      await page.mouse.up();
     },
   },
   "ambient-idle": {

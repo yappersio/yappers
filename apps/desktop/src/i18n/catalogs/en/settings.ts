@@ -93,6 +93,7 @@ export const settingsMessages = {
   sectionNetwork: "Relays",
   sectionDevices: "Devices",
   sectionAbout: "About & diagnostics",
+  sectionWorkspaces: "Workspaces",
   sectionVoice: "Voice & audio",
   scopeAccount: "Account",
   scopeDevice: "This device",

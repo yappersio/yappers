@@ -172,6 +172,9 @@ export interface ScopedSpaceQueryState {
   remove(key: string): void;
   /** Protects a visible reader's key until cleanup; several readers may share it. */
   retain(accountId: string, key: string): () => void;
+  /** Workspace-owned cached keys do not refresh while no visible view retains them. */
+  retainWorkspace(accountId: string, key: string): () => void;
+  shouldRefresh(key: string): boolean;
   reset(): void;
 }
 
@@ -185,6 +188,7 @@ export const MAX_SCOPED_QUERY_ENTRIES = 64;
 
 export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
   const leases = new Map<string, Map<string, number>>();
+  const workspaceKeys = new Set<string>();
   return createStore<ScopedSpaceQueryState>()((set, get) => {
     const refresh = createScopedRefreshPolicy(
       (key) => get().entries[key],
@@ -198,6 +202,8 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
         set((state) => {
           if (state.accountId === accountId) return state;
           refresh.clear();
+          leases.clear();
+          workspaceKeys.clear();
           return { accountId, entries: {}, order: [] };
         }),
       replace: (key, entry) =>
@@ -232,9 +238,15 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
           const count = accountLeases.get(key) ?? 0;
           if (count > 1) accountLeases.set(key, count - 1);
           else accountLeases.delete(key);
-          if (accountLeases.size === 0) leases.delete(accountId);
+          if (accountLeases.size === 0 && leases.get(accountId) === accountLeases) leases.delete(accountId);
         };
       },
+      retainWorkspace: (accountId, key) => {
+        if (get().accountId !== accountId) return () => {};
+        workspaceKeys.add(key);
+        return get().retain(accountId, key);
+      },
+      shouldRefresh: (key) => !workspaceKeys.has(key) || (leases.get(get().accountId ?? "")?.get(key) ?? 0) > 0,
       remove: (key) =>
         set((state) => {
           refresh.cancel(key);
@@ -245,6 +257,8 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
         }),
       reset: () => {
         refresh.clear();
+        leases.clear();
+        workspaceKeys.clear();
         set({ accountId: null, entries: {}, order: [] });
       },
     };

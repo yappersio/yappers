@@ -1,0 +1,15 @@
+@layer hub.features {
+.workspace-source-state { display: grid; place-items: center; min-height: 100%; padding: 20px; color: var(--hub-text-secondary); font: var(--hub-type-body); text-align: center; }
+.workspace-source-tool { min-height: 0; height: 100%; overflow: auto; display: flex; flex-direction: column; }
+.workspace-source-tool > [data-part="root"] { min-height: 0; flex: 1; }
+/* A window draws its own header; the docked inspector keeps the panel's title, count, tools and Close. */
+.workspace-window-body .workspace-source-tool [data-scope="space-search"][data-part="header"], .workspace-window-body .workspace-source-tool [data-scope="shared-content"][data-part="header"], .workspace-window-body .workspace-source-tool [data-scope="space-members"][data-part="header"] { display: none; }
+.workspace-source-tool [data-scope="space-members"][data-part="root"] { height: 100%; min-height: 0; }
+.workspace-voice { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 8px; gap: 8px; overflow: auto; }
+.workspace-voice [data-scope="voice-stage-bar"][data-part="root"] { position: static; flex: none; transform: none; margin-top: auto; }
+.workspace-profile { max-height: min(520px,80dvh); overflow: auto; width: min(320px,calc(100vw - 24px)); padding: 16px; }
+.workspace-profile [data-scope="person-card"][data-part="root"] { background: transparent; }
+.workspace-recipient-button { width: 24px; height: 24px; padding: 3px; border: 0; border-radius: var(--hub-radius-control); color: var(--hub-text-secondary); background: transparent; cursor: pointer; }
+.workspace-recipient-button:hover { color: var(--hub-text-primary); background: var(--hub-surface-hover); }
+
+}

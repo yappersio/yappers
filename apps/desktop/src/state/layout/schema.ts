@@ -26,9 +26,6 @@ export type {
   AppearanceBackground,
   AppearanceConfig,
   AppearanceOverrides,
-  CanvasLayoutNode,
-  CanvasPanelInstance,
-  CanvasRecord,
   MessagesDestination,
   MessagesLayout,
 } from "./messagesSchema";

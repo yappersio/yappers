@@ -442,7 +442,7 @@ export function VoiceClock({
 }
 
 /** A tile that reads its own speaking flag, so one speaker change renders one tile. */
-const ConnectedVoiceTile = memo(function ConnectedVoiceTile({
+export const ConnectedVoiceTile = memo(function ConnectedVoiceTile({
   tile,
   spaceId,
   channelId,
@@ -462,7 +462,7 @@ const ConnectedVoiceTile = memo(function ConnectedVoiceTile({
   );
 });
 
-const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
+export const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
   tile,
   spaceId,
   channelId,

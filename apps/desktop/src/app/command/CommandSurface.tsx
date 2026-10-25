@@ -24,7 +24,7 @@
 // The registry is built and ranked only while the palette is open; the
 // last list stays frozen for the exit.
 
-import { Search } from "lucide-react";
+import { LayoutGrid, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
 
@@ -57,6 +57,9 @@ import { portalStore } from "../../shared/ui/portal/portalStore";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
+import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/primitive/HubMenu";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { openWorkspaceLabel, openWorkspaceSource, workspaceSourceFromCommand } from "../../features/workspaces/openWorkspaceSource";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { utilityStore, useUtilityStore } from "../../state/utility/utilityStore";
@@ -121,7 +124,7 @@ function CommandSpaceAvatar({ spaceId, name, avatar }: Pick<ScopedSpaceSummary, 
 }
 
 export function CommandSurface() {
-  const { messages, localeTag } = useI18n();
+  const { locale, messages, localeTag } = useI18n();
   const confirm = useConfirm();
   const navigate = useNavigate();
   const travel = useSpaceTravel();
@@ -142,6 +145,7 @@ export function CommandSurface() {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [recentsRevision, setRecentsRevision] = useState(0);
+  const [workspaceContext, setWorkspaceContext] = useState<{ result: CommandResult; position: ContextMenuPosition; anchor: HTMLElement | null } | null>(null);
 
   const account =
     loadState.kind === "ready" && loadState.snapshot.account.state === "ready" ? loadState.snapshot.account : null;
@@ -301,6 +305,7 @@ export function CommandSurface() {
   }
 
   function close() {
+    setWorkspaceContext(null);
     movedFocus.current = false;
     if (command.status === "open") closeCommand(command.sessionId);
   }
@@ -331,8 +336,32 @@ export function CommandSurface() {
     executeCommandIntent(result.intent, account.accountId, navigate, openInspector, openModal, actions);
   }
 
+  function sourceFor(result: CommandResult) {
+    if (isMobileRuntime()) return null;
+    const intent = result.intent;
+    if ((intent.kind === "open-person" || intent.kind === "open-message") && !account?.contacts.some(contact => contact.accountId === intent.accountId && contact.state === "accepted")) return null;
+    const type = intent.kind === "open-channel" ? channels.find(group => group.spaceId === intent.spaceId)?.channels.find(channel => channel.channelId === intent.channelId)?.channelType : undefined;
+    return workspaceSourceFromCommand(intent, type);
+  }
+  function runInWorkspace(result: CommandResult) {
+    const source = sourceFor(result);
+    if (!source || command.status !== "open" || account === null) return;
+    const outcome = openWorkspaceSource({ accountId: account.accountId, source, title: result.title, locale, navigate });
+    if (outcome.status !== "opened") return;
+    movedFocus.current = true;
+    setWorkspaceContext(null);
+    closeCommand(command.sessionId);
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return;
+    if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && selected !== null && sourceFor(selected)) {
+      event.preventDefault();
+      const anchor = listRef.current?.querySelector<HTMLElement>(`#${CSS.escape(optionDomId(selected.id))}`) ?? inputRef.current;
+      const rect = anchor?.getBoundingClientRect();
+      if (rect) setWorkspaceContext({ result: selected, position: { x: rect.left, y: rect.bottom }, anchor: inputRef.current });
+      return;
+    }
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
@@ -369,6 +398,7 @@ export function CommandSurface() {
       className="hub-has-scope hub-scope-command hub-has-part hub-part-footer"
     >
       <span data-type="caption">{text.closeHint}</span>
+      {selected !== null && sourceFor(selected) && <HubButton size="xs" variant="ghost" icon={<LayoutGrid size={15} aria-hidden="true" />} onClick={() => runInWorkspace(selected)}>{openWorkspaceLabel(locale)}</HubButton>}
       <span data-scope="command" data-part="footer-action" data-state={canClear ? undefined : "hidden"} inert={!canClear || undefined}
         className="hub-has-scope hub-scope-command hub-has-part hub-part-footer-action"
       >
@@ -489,6 +519,11 @@ export function CommandSurface() {
                       if (command.status === "open" && result.id !== selectedId) selectResult(command.sessionId, result.id);
                     }}
                     onClick={(event) => run(result, event.detail === 0)}
+                    onContextMenu={(event) => {
+                      if (!sourceFor(result)) return;
+                      event.preventDefault();
+                      setWorkspaceContext({ result, position: { x: event.clientX, y: event.clientY }, anchor: inputRef.current });
+                    }}
                     className="hub-has-scope hub-scope-command hub-has-part hub-part-item"
                   >
                     <span data-scope="command" data-part="item-icon" aria-hidden="true"
@@ -527,6 +562,10 @@ export function CommandSurface() {
           })
         )}
       </div>
+      {open && workspaceContext !== null && sourceFor(workspaceContext.result) && <HubContextMenuLayer
+        label={workspaceContext.result.title} position={workspaceContext.position} anchor={workspaceContext.anchor}
+        items={[{ id: "open-workspace", label: openWorkspaceLabel(locale), icon: <LayoutGrid size={16} aria-hidden="true" />, onSelect: () => runInWorkspace(workspaceContext.result) }]}
+        onClose={() => setWorkspaceContext(null)} />}
     </HubDialog>
   );
 }

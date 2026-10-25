@@ -4,110 +4,18 @@ export const messagesMessages = {
   mobileNameUnavailable: "Name unavailable",
   mobilePin: "Pin",
   mobileUnpin: "Unpin",
-  // Navigation (design-system 10.9: "Direct messages" and "Canvases").
+  // Direct-message navigation.
   navLabel: "Messages",
   directMessages: "Direct messages",
   searchPeople: "Search people",
   noMatchingPeople: "No one by that name.",
   noAcceptedPeopleNav: "Friends you accept appear here.",
   goToPeople: "Go to People",
-  canvasesTitle: "Canvases",
-  canvasCount: (count: number, limit: number) => `${count}/${limit}`,
-  canvasLimitNote: (limit: number) =>
-    `You can keep up to ${limit} Canvases on this device.`,
-  createCanvas: "New Canvas",
-  createCanvasTitle: "New Canvas",
-  createCanvasDetail:
-    "Shows several conversations side by side. Layout stays on this device.",
-  create: "Create",
-  canvasName: "Canvas name",
-  canvasNamePlaceholder: "Weekend plans",
-  canvasNameInvalid: "Enter a short name without special characters.",
-  canvasCreateFailed: "The Canvas could not be created on this device.",
-  renameCanvas: "Rename Canvas",
-  renameCanvasTitle: "Canvas name",
-  canvasRenameFailed: "The new name could not be saved on this device.",
-  canvasModalUnavailable:
-    "This Canvas is no longer available. Close this dialog and try again.",
-  canvasLimitReached: (limit: number) =>
-    `This device already keeps ${limit} Canvases. Delete one to make another.`,
-  saveCanvasName: "Save name",
-  canvasViewActions: (name: string) => `Actions for ${name}`,
-  moveCanvasBackward: "Move up",
-  moveCanvasForward: "Move down",
-  deleteCanvasEllipsis: "Delete Canvas…",
-
-  // Canvas stage and panels.
-  canvasSubtitle: "Canvas · layout on this device",
-  canvasBlankTitle: "This Canvas is empty",
-  canvasBlankDetail: "Add a conversation to start laying it out.",
-  canvasBlankNoPeople:
-    "Conversations with friends you accept can be added here.",
-  canvasActions: "Panel tools",
-  canvasWorkspace: (name: string) => `${name} Canvas`,
-  compactPanelSwitcher: "Conversation shown",
-  conversationPanel: "Person to add",
-  choosePanelPerson: "Add a person…",
-  placePerson: "Place the person",
-  addPanel: "Add conversation",
-  replaceFocusedPanel: "Replace panel",
-  splitPanelLeft: "Add to the left",
-  splitPanelRight: "Add to the right",
-  splitPanelAbove: "Add above",
-  splitPanelBelow: "Add below",
-  splitPanelWith: (edge: "left" | "right" | "above" | "below", name: string) => {
-    switch (edge) {
-      case "left":
-        return `Add ${name} to the left`;
-      case "right":
-        return `Add ${name} to the right`;
-      case "above":
-        return `Add ${name} above`;
-      case "below":
-        return `Add ${name} below`;
-    }
-  },
-  focusPanel: (name: string) => `Focus ${name}'s panel`,
-  panelActions: (name: string) => `Actions for ${name}'s panel`,
-  movePanelLeft: "Move left",
-  movePanelRight: "Move right",
-  movePanelAbove: "Move up",
-  movePanelBelow: "Move down",
-  swapWithFocused: "Swap panels",
-  equalizePanels: "Make panels equal",
-  closePanel: "Close panel",
-  canvasConstraintRejected:
-    "A conversation would become too small to read. The Canvas was not changed.",
-  dragStarted: (name: string) => `Moving ${name}'s panel.`,
-  dragInvalid: "No place to drop here.",
-  dragTargetSwap: (name: string) => `Drop to swap with ${name}'s panel.`,
-  dragTargetReplace: (name: string) => `Drop to replace ${name}'s panel.`,
-  dragTargetExisting: (name: string) => `${name} already has a panel. Drop to focus it.`,
-  dragTargetEdge: (edge: "left" | "right" | "above" | "below", name: string) =>
-    edge === "left" || edge === "right"
-      ? `Drop to place it to the ${edge} of ${name}'s panel.`
-      : `Drop to place it ${edge} ${name}'s panel.`,
-  dragTargetOuterEdge: (edge: "left" | "right" | "above" | "below") =>
-    edge === "left" || edge === "right"
-      ? `Drop to place it along the ${edge} edge.`
-      : `Drop to place it along the ${edge === "above" ? "top" : "bottom"} edge.`,
-  dragCommitted: "Panel moved.",
-  dragCancelled: "Move cancelled. The layout is as it was.",
-  resizeBetween: (before: string, after: string) => `Resize between ${before} and ${after}`,
-  resizePanelValue: (value: string) => `Divider at ${value}`,
-  resizeStarted: "Resizing panels.",
-  resizeCancelled: "Resize cancelled. The sizes are as they were.",
-  resizeCommitted: "Panel sizes saved.",
-  canvasCommitFailed:
-    "The layout could not be saved. It is back to how it was.",
-
   // Appearance inspector (design-system 10.9).
   appearanceTitle: "Appearance",
   appearanceClose: "Close appearance",
   appearanceDefaultsTarget: "Messages defaults",
   appearanceClassicTarget: "Direct messages view",
-  appearanceCanvasTarget: (name: string) => `${name} Canvas`,
-  appearancePanelTarget: "This panel",
   appearanceGroupSurface: "Surface",
   appearanceGroupMessages: "Messages",
   appearanceGroupBackground: "Background",
@@ -129,11 +37,7 @@ export const messagesMessages = {
   appearanceSoft: "Soft bubble",
   appearanceAccent: "Accent bubble",
   appearanceUndo: "Undo",
-  appearanceResetPanel: "Use the Canvas style",
-  appearanceApplyCanvas: "Apply to Canvas",
-  appearanceOpenCanvas: "Canvas appearance",
   appearanceOpenClassic: "Appearance",
-  appearanceOpenPanel: (name: string) => `Appearance of ${name}'s panel`,
   appearanceImportBackground: "Choose an image",
   appearanceChooseBackground: "JPEG, PNG or WebP. It stays on this device.",
   appearanceImportingBackground: "Preparing image…",
@@ -179,18 +83,6 @@ export const messagesMessages = {
     "This background image is missing or unreadable.",
   appearanceRemoveBackground: "Remove background",
   pixels: (value: string) => `${value} px`,
-
-  // Dialogs.
-  deleteCanvasTitle: "Delete this Canvas?",
-  deleteCanvasDetail: (name: string) =>
-    `${name} and its layout on this device will be removed.`,
-  deleteCanvasBoundary: "Your conversations and their history stay.",
-  confirmDeleteCanvas: "Delete Canvas",
-  retryDeleteCanvas: "Try deleting again",
-  deleteCanvasFailed: (
-    code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
-  ) =>
-    commandErrorMessage("en", code, "messages.deleteCanvasFailed"),
 
   // The classic view.
   choosePerson: "Pick someone to talk to",

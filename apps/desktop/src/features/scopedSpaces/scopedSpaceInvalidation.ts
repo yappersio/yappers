@@ -14,6 +14,7 @@
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { streamers } from "../screenShare/streamersStore";
 
+import { scopedAuthorMembers } from "./scopedAuthorMembers";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
 import {
   fetchScopedChannelPermissions,
@@ -45,6 +46,13 @@ import {
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
+  // A key only a Workspace window read, with no reader left, is not refetched in the background.
+  // It is dropped instead, so a later reader of any kind (the notification watchers, moderation
+  // checks, Space travel) finds nothing cached and fetches fresh rather than reading stale rows.
+  if (!store.getState().shouldRefresh(key)) {
+    store.getState().remove(key);
+    return;
+  }
   if (key === SCOPED_SPACE_LIST_KEY) {
     void fetchScopedSpaceList(store);
     return;
@@ -134,6 +142,7 @@ export function applyScopedInvalidation(
       refetchCachedEntry(store, key);
     }
     streamers.refreshAllCached();
+    scopedAuthorMembers.refreshAll();
     return;
   }
   const keys = new Set<string>();
@@ -155,6 +164,7 @@ export function applyScopedInvalidation(
         // batch of more cards than a scope names reloads the member list, never the roles.
         if (scope.accountIds === null) keys.add(scopedMembersKey(scope.spaceId));
         else void refreshScopedSpaceMemberRows(store, scope.spaceId, scope.accountIds);
+        scopedAuthorMembers.refresh(scope.spaceId, scope.accountIds);
         break;
       case "space":
         keys.add(scopedChannelsKey(scope.spaceId));
@@ -163,6 +173,7 @@ export function applyScopedInvalidation(
         keys.add(scopedModerationKey(scope.spaceId));
         keys.add(scopedRolesKey(scope.spaceId));
         refreshCachedScopedChannelPermissions(store, scope.spaceId);
+        scopedAuthorMembers.refresh(scope.spaceId, null);
         break;
       default:
         break;

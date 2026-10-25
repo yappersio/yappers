@@ -9,3 +9,4 @@
  */
 @import url("../app/shell.css") layer(hub.features);
 @import url("../app/command.css") layer(hub.features);
+@import url("../skins/shell-compact.css") layer(hub.skins);

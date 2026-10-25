@@ -28,7 +28,7 @@ import { dmFetchRetryable } from "../dmAttachmentModel";
 import { dmTransfers, effectiveDmAttachment, useDmTransfer, type DmFileTarget } from "../dmAttachmentStore";
 import { dmAttachmentViewerSource } from "../DmAttachmentView";
 import { conversationKey, useConversationEntry } from "../conversationStore";
-import { showDmMessage } from "../dmJump";
+import { showDmMessage, type DmShowOutcome } from "../dmJump";
 
 import { SharedContentPanel } from "./SharedContentPanel";
 import { createSharedContent } from "./sharedContentController";
@@ -48,12 +48,15 @@ export function DmSharedContent({
   peerAccountId,
   peerName,
   onBack,
+  onShowMessage,
 }: {
   accountId: string;
   peerAccountId: string;
   peerName: string;
   /** Back to the column's own view. */
   onBack(): void;
+  /** Embedded tools may open/focus the conversation before reporting the jump as shown. */
+  onShowMessage?(deliveryId: string): Promise<DmShowOutcome>;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.sharedContent;
@@ -114,7 +117,7 @@ export function DmSharedContent({
     label: text.showInChatFor(name),
     busy: showInChat.busy(row.key),
     onShow: () =>
-      showInChat.run(row.key, () => showDmMessage(accountId, peerAccountId, row.origin.deliveryId)),
+      showInChat.run(row.key, () => onShowMessage ? onShowMessage(row.origin.deliveryId) : showDmMessage(accountId, peerAccountId, row.origin.deliveryId)),
   });
 
   return (

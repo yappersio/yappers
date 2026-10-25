@@ -11,9 +11,6 @@ export const focusOrigins = [
   "device-admin-trigger",
   "conversation-profile-trigger",
   "conversation-clear-trigger",
-  "canvas-create-trigger",
-  "canvas-actions-trigger",
-  "canvas-delete-trigger",
   "people-row-actions-trigger",
   "person-profile-trigger",
   "dock-folder-actions-trigger",
@@ -118,26 +115,14 @@ export type ModalDescriptor =
       target: { accountId: string; peerAccountId: string };
       origin: "person-profile-trigger";
     }
-  | {
-      kind: "canvas-create";
-      target: { accountId: string };
-      origin: "canvas-create-trigger";
-    }
-  | {
-      kind: "canvas-rename";
-      target: { accountId: string; canvasId: string };
-      origin: "canvas-actions-trigger";
-    }
+
+
   | {
       kind: "dock-folder-rename";
       target: { accountId: string; folderId: string };
       origin: "dock-folder-actions-trigger";
     }
-  | {
-      kind: "delete-canvas";
-      target: { accountId: string; canvasId: string };
-      origin: FocusOrigin;
-    };
+;
 
 type ModalDescriptorKind = ModalDescriptor["kind"];
 type ModalDescriptorForKind<Kind extends ModalDescriptorKind> = Extract<
@@ -196,25 +181,10 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     targetIsValid: isConversationTarget,
     focusTarget: () => null,
   },
-  "canvas-create": {
-    origins: ["canvas-create-trigger"],
-    targetIsValid: isAccountTarget,
-    focusTarget: () => null,
-  },
-  "canvas-rename": {
-    origins: ["canvas-actions-trigger"],
-    targetIsValid: isCanvasTarget,
-    focusTarget: (target) => `canvas:${target.canvasId}`,
-  },
   "dock-folder-rename": {
     origins: ["dock-folder-actions-trigger"],
     targetIsValid: isDockFolderTarget,
     focusTarget: (target) => `dock-folder:${target.folderId}`,
-  },
-  "delete-canvas": {
-    origins: ["canvas-delete-trigger"],
-    targetIsValid: isCanvasTarget,
-    focusTarget: (target) => `canvas:${target.canvasId}`,
   },
 };
 
@@ -355,17 +325,6 @@ function isConversationTarget(
     hasExactKeys(value, ["accountId", "peerAccountId"]) &&
     hasNonEmptyString(value, "accountId") &&
     hasNonEmptyString(value, "peerAccountId")
-  );
-}
-
-function isCanvasTarget(
-  value: unknown,
-): value is { accountId: string; canvasId: string } {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, ["accountId", "canvasId"]) &&
-    hasNonEmptyString(value, "accountId") &&
-    hasNonEmptyString(value, "canvasId")
   );
 }
 
@@ -808,18 +767,6 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "person-profile":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "delete-canvas":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "canvas-create":
-      return modalDescriptorRegistry[descriptor.kind].focusTarget(
-        descriptor.target,
-      );
-    case "canvas-rename":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );

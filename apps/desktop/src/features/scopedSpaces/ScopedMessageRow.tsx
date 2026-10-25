@@ -1,3 +1,8 @@
+import { useNavigate } from "react-router";
+import { LayoutGrid } from "lucide-react";
+import { groupDataSnapshot } from "../groups/groupData";
+import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
+import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
 import { Copy, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
@@ -111,7 +116,8 @@ export function ScopedMessageRow({
   metaPlacement = "end",
   pendingId = null,
 }: ScopedMessageRowProps) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
+  const navigate = useNavigate();
   const text = messages.scopedSpaces;
   const composerText = messages.composer;
   const confirm = useConfirm();
@@ -362,6 +368,15 @@ export function ScopedMessageRow({
   if (pending === undefined) {
     menuItems.push({ id: "info", label: messages.messages.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
   }
+  if (!isMobileRuntime() && pendingId === null && live) menuItems.push({
+    id: "open-workspace", label: openWorkspaceLabel(localeTag.startsWith("tr") ? "tr" : "en"), icon: <LayoutGrid aria-hidden="true" />,
+    onSelect: () => {
+      const group = groupDataSnapshot().accountId === localAccountId ? groupDataSnapshot().groups.find(row => row.groupId === spaceId) : undefined;
+      const source = group ? { kind: "group" as const, groupId: spaceId, channelId } : { kind: "channel" as const, spaceId, channelId };
+      const opened = openWorkspaceSource({ accountId: localAccountId, source, title: group?.name ?? channelName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
+      if (opened.status === "opened") publishWorkspaceJump(localAccountId, spaceId, channelId, message.messageId);
+    },
+  });
   if (pinnable) {
     menuItems.push({
       id: "pin",

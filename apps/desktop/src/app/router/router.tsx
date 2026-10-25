@@ -10,6 +10,7 @@ import {
   DevicesRoute,
   HomeProductRoute,
   MessagesProductRoute,
+  WorkspaceProductRoute,
   PeopleRoute,
   ProductNotFoundRoute,
   ScopedSpacesProductRoute,
@@ -44,8 +45,8 @@ const productRoutes: RouteObject[] = [
     element: <MessagesProductRoute view="classic" />,
   },
   {
-    path: `${productRoutePaths.messages.slice(1)}/canvases/:canvasId`,
-    element: <MessagesProductRoute view="canvas" />,
+    path: `${productRoutePaths.workspaces.slice(1)}/:workspaceId?`,
+    element: <WorkspaceProductRoute />,
   },
   {
     path: productRoutePaths.spaces.slice(1),

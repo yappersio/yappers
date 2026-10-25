@@ -1,3 +1,4 @@
+import { useWorkspaceOpenProfile } from "../workspaces/sources/WorkspaceProfileContext";
 import { memo, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
@@ -135,6 +136,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   onHighlightEnd,
 }: ScopedChannelTimelineProps) {
   const { localeTag, messages } = useI18n();
+  const workspaceProfile = useWorkspaceOpenProfile();
+  const openAuthor = workspaceProfile ?? openPersonProfile;
   const text = messages.scopedSpaces;
   // Who is blocked comes from the contacts, current after a Block or an Unblock (cached pages
   // keep the flag they were read with).
@@ -214,7 +217,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
             author={{ name: author.name, seed: group.author, roleLabel, roleIsUserText, color, badge }}
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
-            onOpenAuthor={() => openPersonProfile(group.author)}
+            onOpenAuthor={() => openAuthor(group.author)}
           >
             {group.messages.map((message) => (
               <ScopedMessageRow
@@ -257,6 +260,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       memberLooks,
       metaPlacement,
       naming,
+      openAuthor,
       onEdit,
       ownerAccountId,
       personColor,

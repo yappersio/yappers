@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
@@ -83,10 +83,21 @@ describe("ScopedChannelSidebar: what an account that manages channels sees (T29b
     expect(html.match(/data-part="category-tool"/g)).toHaveLength(2);
   });
 
-  it("shows a reader who may not manage channels no plus, and no menu on any row", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a reader who may not manage channels no plus, and only the desktop Workspace menu on rows", () => {
     const html = render(null);
     expect(html).not.toContain("Create a channel in");
     expect(hasPart(html, "channel-list", "category-tool")).toBe(false);
+    // Every row, voice included, offers "Open in workspace" on the desktop.
+    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(4);
+  });
+
+  it("gives a reader on a phone no menu on any row, since phones have no Workspace", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14)" });
+    const html = render(null);
     expect(html).not.toContain('aria-haspopup="menu"');
   });
 

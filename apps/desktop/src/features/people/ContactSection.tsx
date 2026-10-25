@@ -31,7 +31,6 @@ import { shortId } from "../../shared/format/shortId";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
 import { AccountIdentityLine } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
-import { useMessagesContactPointerSource } from "../../app/targets/useMessagesContactPointerSource";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import type { EmptyArtKind } from "../../shared/theme/decorSlots";
@@ -614,16 +613,12 @@ function ContactMessageAction({
   onMessage(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
-  const pointerSource = useMessagesContactPointerSource(ownerAccountId ?? "", contact.accountId, () =>
-    onMessage(contact),
-  );
   return (
     <button {...anatomyProps("button", {
         "data-scope": "person-row",
         "data-part": "action",
         "type": "button",
-        ...(ownerAccountId === undefined ? {} : pointerSource),
-        "onClick": ownerAccountId === undefined ? () => onMessage(contact) : pointerSource.onClick,
+        "onClick": () => onMessage(contact),
         "aria-label": messages.people.messagePerson(displayName),
         "disabled": disabled,
       })} >
