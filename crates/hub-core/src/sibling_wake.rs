@@ -13,6 +13,13 @@ pub const MAX_WAKE_CHANNELS: usize = 512;
 pub const MAX_WAKE_MUTED_SPACES: usize = 256;
 /// Per signed update, not a retention limit. Checkpoints retain every channel's latest position.
 pub const MAX_WAKE_READS: usize = 128;
+// A full wake state (see `ACCOUNT_OPERATION_BODY_BYTES`) fits an account operation body.
+const _: () = assert!(
+    2 + (2 + MAX_WAKE_CHANNELS * 65)
+        + (2 + MAX_WAKE_MUTED_SPACES * 32)
+        + crate::limits::SMALL_EXTENSION_BYTES
+        <= crate::limits::ACCOUNT_OPERATION_BODY_BYTES
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct WakeChannel {

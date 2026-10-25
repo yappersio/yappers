@@ -13,8 +13,8 @@ use crate::{
     ids::{AccountId, DeviceId, FriendRequestId, OperationId, RelationshipEventId},
     limits::{
         PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, RELATIONSHIP_CAUSAL_PARENTS,
-        RELATIONSHIP_LANE_OVERFLOW_EVENTS, RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES, SMALL_EXTENSION_BYTES,
+        RELATIONSHIP_LANE_OVERFLOW_EVENTS, RELATIONSHIP_POLICY_PAYLOAD_BYTES,
+        RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, SMALL_EXTENSION_BYTES,
     },
     wire::{PrivateRelationshipPolicyCode, WireVersion},
 };
@@ -470,7 +470,7 @@ impl CanonicalBody for PrivateRelationshipPolicyPayload {
     }
 
     const BODY_NAME: &'static str = "private-relationship-policy-v1";
-    const MAX_BODY_BYTES: usize = SIGNED_OP_DOMAIN_PAYLOAD_BYTES;
+    const MAX_BODY_BYTES: usize = RELATIONSHIP_POLICY_PAYLOAD_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         PrivateRelationshipPolicyPayload::validate_shape(self).map_err(|error| match error {
@@ -540,12 +540,12 @@ canonical_body!(
 canonical_body!(
     RelationshipLaneOverflowWitnessBody,
     "relationship-lane-overflow-witness-body-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_POLICY_PAYLOAD_BYTES,
     RelationshipLaneOverflowWitnessBody::validate_shape
 );
 canonical_body!(
     RelationshipSelectorOverflowWitnessBody,
     "relationship-selector-overflow-witness-body-v1",
-    SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+    RELATIONSHIP_POLICY_PAYLOAD_BYTES,
     RelationshipSelectorOverflowWitnessBody::validate_shape
 );

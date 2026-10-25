@@ -104,18 +104,35 @@ pub const INLINE_PLAINTEXT_PAYLOAD_BYTES: usize = 262_144;
 pub const PAYLOAD_CIPHERTEXT_BYTES: usize = 262_160;
 pub const PAYLOAD_AEAD_TAG_BYTES: usize = 16;
 /// A maximal account operation payload: version (1), kind (a `u16` varint, 3: the registry is
-/// open), 32 causal parents (1 + 32 * 32) and the body (a three-byte length and
-/// `ACCOUNT_OPERATION_BODY_BYTES`) = 66,092.
-pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize =
-    1 + 3 + 1 + ACCOUNT_OPERATION_CAUSAL_REFS * 32 + 3 + ACCOUNT_OPERATION_BODY_BYTES;
-/// The account operation body budget, 64,548 bytes and an extension region
-/// (`PROFILE_EXTENSION_BYTES`) = 65,060. A maximal `ProfileSet` core is 9,406 of them: version
-/// (1), revision (10), 32 profile parents (1 + 32 * 32), display name (2 + 128), about and status
-/// (1 + 2 + 4,096 each) and banner (1 + 1 + 40); an `ACCOUNT_CHECKPOINT` fits as well. The
-/// 55,142 bytes the retired inline photo held (1 + 3 + `PROFILE_SMALL_AVATAR_BYTES`) stay in the
-/// budget: `SIGNED_OP_DOMAIN_PAYLOAD_BYTES`, which this sizes, also bounds governance action
-/// payloads, private relationship policies and stored relationship-lane bodies.
-pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 64_548 + PROFILE_EXTENSION_BYTES;
+/// open), 32 causal parents (1 + 32 * 32), the body (a three-byte length and
+/// `ACCOUNT_OPERATION_BODY_BYTES`) and the payload's own extension region
+/// (`SMALL_EXTENSION_BYTES`) = 50,440. The domain payload of a signed operation
+/// (`DomainOperationPayload`) holds one.
+pub const SIGNED_OP_DOMAIN_PAYLOAD_BYTES: usize = 1
+    + 3
+    + 1
+    + ACCOUNT_OPERATION_CAUSAL_REFS * 32
+    + 3
+    + ACCOUNT_OPERATION_BODY_BYTES
+    + SMALL_EXTENSION_BYTES;
+/// The account operation body budget, 48 KiB. The largest body is a full `SiblingWakeState`,
+/// 41,734 bytes: version and flag (2), 512 wake channels (2 + 512 * 65), 256 muted Spaces
+/// (2 + 256 * 32) and its extension region (256). The next are an `AccountCheckpoint` (20,558),
+/// `SiblingWakeReads` (13,827) and a maximal `ProfileSet` (9,918). 7,418 bytes stay free.
+pub const ACCOUNT_OPERATION_BODY_BYTES: usize = 49_152;
+/// The governance action payload budget. The largest is a `DeviceAuthorizedPayload`, 422 bytes:
+/// version (1), device id (32), generation (5), four keys and ids (4 * 32) and its extension
+/// region (256); a `DeviceRevokedWithLanesPayload` is 402 and a `DeviceActivatedPayload` 390.
+pub const GOVERNANCE_ACTION_PAYLOAD_BYTES: usize = 1_024;
+/// The private relationship policy budget. The largest is a `PrivateRelationshipPolicyPayload`,
+/// 2,824 bytes: version (1), kind (3), 32 operation and 32 relationship parents (1 + 32 * 32
+/// each), its policy body (2 + `PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES`) and its extension
+/// region (256). The lane and selector overflow witnesses are 2,183 and 1,287.
+pub const RELATIONSHIP_POLICY_PAYLOAD_BYTES: usize = 4_096;
+/// The stored relationship-lane body budget. The largest is a lane's event-set hash body,
+/// 4,199 bytes: version (1), three ids (3 * 32), generation (5) and 64 entries (1 + 64 * 64);
+/// a stored lane reduction is at most 2,252.
+pub const RELATIONSHIP_STORE_BODY_BYTES: usize = 8_192;
 pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 /// Test round 1, T9: the most pixels a small profile photo may have a side
 /// (`crate::profile_avatar`).

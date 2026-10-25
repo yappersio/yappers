@@ -14,8 +14,8 @@ use hub_core::{
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_BANNER_KEY_BYTES,
         PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
-        SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES, SPACE_DIRECTORY_LEFT_BYTES,
-        SPACE_DIRECTORY_ROOMS,
+        SMALL_EXTENSION_BYTES, SPACE_DIRECTORY_BOOTSTRAP_HINTS, SPACE_DIRECTORY_JOINED_BYTES,
+        SPACE_DIRECTORY_LEFT_BYTES, SPACE_DIRECTORY_ROOMS,
     },
     wire::{AccountOperationKind, ActivityDirection, SpaceDirectoryLeftReason, WireVersion},
 };
@@ -311,14 +311,9 @@ fn maximal_profile_fits_the_account_payload_budget() {
         banner: Some(ProfileBannerKey::new("k".repeat(PROFILE_BANNER_KEY_BYTES)).unwrap()),
         ext: Default::default(),
     };
-    // The bound leaves room for a whole extension region, and still for the retired inline
-    // photo: its tag, a three-byte length and a small avatar's bytes.
-    let retired_photo = 1 + 3 + PROFILE_SMALL_AVATAR_BYTES;
+    // A maximal profile, its extension region full, fits the body budget.
     let profile_bytes = encode_canonical_body(&profile).unwrap();
-    assert_eq!(
-        profile_bytes.len() + PROFILE_EXTENSION_BYTES + retired_photo,
-        ACCOUNT_OPERATION_BODY_BYTES
-    );
+    assert!(profile_bytes.len() + PROFILE_EXTENSION_BYTES <= ACCOUNT_OPERATION_BODY_BYTES);
 
     let causal_parents = (32..64).map(|index| operation_id(index as u8)).collect();
     let payload = AccountOperationPayload {
@@ -329,10 +324,12 @@ fn maximal_profile_fits_the_account_payload_budget() {
         operation_body: AccountOperationBody::new(profile_bytes).unwrap(),
     };
     // A known kind's code is one byte of the three an open kind may take, and the shorter body
-    // takes a two-byte length of the three the bound allows.
+    // takes a two-byte length of the three the bound allows. A maximal body and a full extension
+    // region make up the rest of the bound.
     let encoded = encode_canonical_body(&payload).unwrap();
+    let header = encoded.len() - payload.operation_body.len();
     assert_eq!(
-        encoded.len() + PROFILE_EXTENSION_BYTES + 2 + 1 + retired_photo,
+        header + 2 + 1 + ACCOUNT_OPERATION_BODY_BYTES + SMALL_EXTENSION_BYTES,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES
     );
     assert_eq!(

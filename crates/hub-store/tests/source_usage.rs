@@ -182,7 +182,8 @@ fn deferred_audit_reports_local_log_without_head_and_head_without_log() {
 
 #[test]
 fn local_source_pages_stop_at_byte_budget_and_continue() {
-    const RECORDS: u64 = 300;
+    // More maximal records than one page's byte budget holds.
+    const RECORDS: u64 = (MAX_SOURCE_PAGE_BYTES / SIGNED_OP_DOMAIN_PAYLOAD_BYTES + 32) as u64;
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
