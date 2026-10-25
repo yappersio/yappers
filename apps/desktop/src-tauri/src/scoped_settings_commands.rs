@@ -40,15 +40,17 @@ pub async fn scoped_set_space_relays(
         .map_err(Into::into)
 }
 
-/// R7-4: trusts the Space's own relays in privacy mode, or no longer.
+/// R7-4: trusts the Space's own relays the dialog showed (`relays`) in privacy mode, or no
+/// longer.
 #[tauri::command]
 pub async fn scoped_set_space_relay_trust(
     space_id: String,
+    relays: Vec<String>,
     trusted: bool,
     state: State<'_, DesktopState>,
 ) -> Result<crate::state::ScopedSpaceRelaysResponse, CommandError> {
     state
-        .scoped_set_space_relay_trust(space_id, trusted)
+        .scoped_set_space_relay_trust(space_id, relays, trusted)
         .await
         .map_err(Into::into)
 }

@@ -87,14 +87,17 @@ pub struct ScopedOperationResponse {
 #[derive(Debug, Serialize)]
 pub struct ScopedSpaceRelaysResponse {
     relays: Vec<String>,
-    /// R7-4: whether this device trusts these relays in privacy mode
+    /// R7-4: how this device trusts these relays in privacy mode
     /// (`state/space_relay_trust.rs`).
-    trusted: bool,
+    trust: super::space_relay_trust::ScopedSpaceRelayTrust,
 }
 
 impl ScopedSpaceRelaysResponse {
-    pub(super) const fn new(relays: Vec<String>, trusted: bool) -> Self {
-        Self { relays, trusted }
+    pub(super) const fn new(
+        relays: Vec<String>,
+        trust: super::space_relay_trust::ScopedSpaceRelayTrust,
+    ) -> Self {
+        Self { relays, trust }
     }
 }
 
@@ -640,7 +643,7 @@ impl DesktopState {
             .map_err(map_scoped_room_error)?;
         Ok(ScopedSpaceRelaysResponse::new(
             relays,
-            self.space_relay_trusted(room),
+            self.space_relay_trust_of(room)?,
         ))
     }
 

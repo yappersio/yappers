@@ -983,9 +983,10 @@ fn space_relay_selection_uses_join_order_skips_bad_rooms_and_removes_cleared_or_
 }
 
 /// R7-4 (owner decision 2026-10-25): in privacy mode a Space's pin, which its admin chose,
-/// joins the relay choice only once the user trusts that Space; every other mode takes
-/// every joined Space's pins. Trusting or no longer trusting wakes the relay plan, and the
-/// same set again does not.
+/// joins the relay choice only once the user trusts that relay for that Space; every other
+/// mode takes every joined Space's pins. Trusting or no longer trusting wakes the relay
+/// plan, and the same set again does not. Trust names the relay the user saw: once the
+/// admin pins another one, the new relay is not used until the user trusts it again.
 #[test]
 fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
     let owner = TestAccount::create("relay-trust");
@@ -1047,21 +1048,98 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
         .scoped_room_runtime
         .relay_pin_changes()
         .subscribe();
-    rooms.set_relay_trusted_spaces([ids[1]].into());
+    let trust = |seen: &[&str]| {
+        std::collections::BTreeMap::from([(
+            ids[1],
+            seen.iter().map(|url| (*url).to_owned()).collect::<Vec<_>>(),
+        )])
+    };
+    // The dialog shows the raw pin; trust takes its canonical form.
+    assert_eq!(
+        rooms.space_relay_pins(ids[1]).unwrap(),
+        vec!["https://second.example/".to_owned()]
+    );
+    rooms.set_relay_trusted_spaces(trust(&["https://second.example/"]));
     assert!(wakes.has_changed().unwrap());
     wakes.borrow_and_update();
-    assert!(rooms.is_relay_trusted(ids[1]) && !rooms.is_relay_trusted(ids[0]));
+    assert_eq!(
+        rooms.space_relay_trust(ids[1]).unwrap(),
+        super::SpaceRelayTrust::Trusted
+    );
+    assert_eq!(
+        rooms.space_relay_trust(ids[0]).unwrap(),
+        super::SpaceRelayTrust::Off
+    );
     assert_eq!(pins(private), vec!["https://second.example/".to_owned()]);
     assert_eq!(pins(public), both);
-    rooms.set_relay_trusted_spaces([ids[1]].into());
+    rooms.set_relay_trusted_spaces(trust(&["https://second.example/"]));
     assert!(
         !wakes.has_changed().unwrap(),
         "the same set does not wake the plan"
     );
 
+    // The admin pins another relay: it is not used until the user trusts it again.
+    rooms
+        .set_space_relays(
+            owner.device(),
+            ids[1],
+            &["https://third.example/".to_owned()],
+            2_000,
+        )
+        .unwrap();
+    assert_eq!(
+        rooms.space_relay_trust(ids[1]).unwrap(),
+        super::SpaceRelayTrust::Changed
+    );
+    assert!(pins(private).is_empty(), "the new relay is not used");
+    assert_eq!(
+        pins(public),
+        vec![
+            "https://first.example/".to_owned(),
+            "https://third.example/".to_owned()
+        ]
+    );
+    // Beside the one the user saw, only that one is used.
+    rooms
+        .set_space_relays(
+            owner.device(),
+            ids[1],
+            &[
+                "https://second.example/".to_owned(),
+                "https://third.example/".to_owned(),
+            ],
+            2_001,
+        )
+        .unwrap();
+    assert_eq!(
+        rooms.space_relay_trust(ids[1]).unwrap(),
+        super::SpaceRelayTrust::Changed
+    );
+    assert_eq!(pins(private), vec!["https://second.example/".to_owned()]);
+    rooms.set_relay_trusted_spaces(trust(&[
+        "https://second.example/",
+        "https://third.example/",
+    ]));
+    assert_eq!(
+        rooms.space_relay_trust(ids[1]).unwrap(),
+        super::SpaceRelayTrust::Trusted
+    );
+    assert_eq!(
+        pins(private),
+        vec![
+            "https://second.example/".to_owned(),
+            "https://third.example/".to_owned()
+        ]
+    );
+
+    wakes.borrow_and_update();
     rooms.set_relay_trusted_spaces(Default::default());
     assert!(wakes.has_changed().unwrap());
     assert!(pins(private).is_empty());
+    assert_eq!(
+        rooms.space_relay_trust(ids[1]).unwrap(),
+        super::SpaceRelayTrust::Off
+    );
 }
 
 #[test]
