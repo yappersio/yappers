@@ -195,7 +195,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
       let clicks = unlocked ? pendingClicks.filter { $0["accountId"] as? String == account } : []
       if unlocked { pendingClicks.removeAll() }
       reply(Self.ok(clicks))
-    case "notifications.settings":
+    case "notifications.settings", "app.settings":
       if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
       reply(Self.ok([String: Any]()))
     case "notifications.clear": clearNotifications(); reply(Self.ok([String: Any]()))

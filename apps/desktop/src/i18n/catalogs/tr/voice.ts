@@ -151,6 +151,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   pushToTalkHint: (key: string) => `Bas-konuş: ${key} tuşunu basılı tut`,
   transmitting: "Yayında",
   retryMedia: "Tekrar dene",
+  openSettings: "Ayarları aç",
   // Large calls (P-VOICE-FORWARDERS).
   relayingFor: (count: number) => `${count} kişiye ses aktarılıyor`,
   tryAnotherRoute: "Başka bir yol dene",

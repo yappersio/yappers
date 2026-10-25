@@ -22,6 +22,7 @@ import {
 } from "./scopedVoiceSensitivity";
 import { useScopedVoiceStore } from "./scopedVoiceStore";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { openAppSettings, refusalNeedsSettings } from "../../shared/platform/appSettings";
 
 type VoiceText = MessageCatalog["voice"];
 
@@ -133,8 +134,9 @@ export function ScopedVoiceMicTestControls({
           icon={<TriangleAlert size={16} />}
           title={text.micTestFailed}
           actions={
-            <HubButton size="sm" busy={pending} disabled={unsupported} onClick={onRetry}>
-              {text.retryMedia}
+            <HubButton size="sm" busy={pending} disabled={unsupported}
+              onClick={refusalNeedsSettings(status.error) ? openAppSettings : onRetry}>
+              {refusalNeedsSettings(status.error) ? text.openSettings : text.retryMedia}
             </HubButton>
           }
         >

@@ -46,6 +46,7 @@ import { useDmCallSpeakers } from "./useDmCallSpeakers";
 import { isMobileRuntime } from "../../../shared/platform/mobileRuntime";
 import { MobileDmCallView } from "../../../mobile/MobileDmCallView";
 import { StreamStage } from "../../screenShare/StreamStage";
+import { openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
 
 /**
  * The stage notice slot of the conversation with `peerAccountId` while a call with them is
@@ -365,8 +366,9 @@ export function DmCallStage({
             >
               {voice.mediaError(mediaError)}
             </span>
-            <HubButton variant="link" size="xs" onClick={onRetryMedia}>
-              {voice.retryMedia}
+            <HubButton variant="link" size="xs"
+              onClick={refusalNeedsSettings(mediaError) ? openAppSettings : onRetryMedia}>
+              {refusalNeedsSettings(mediaError) ? voice.openSettings : voice.retryMedia}
             </HubButton>
           </p>
         )}

@@ -61,6 +61,7 @@ import {
 } from "./voiceStageModel";
 import { useScopedChannelPermissions } from "./useScopedChannelPermissions";
 import { useScopedNaming } from "./useScopedNaming";
+import { openAppSettings, refusalNeedsSettings } from "../../shared/platform/appSettings";
 
 const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
 /** A large call's "Reconnecting audio..." shows only once the gap outlasts this. */
@@ -490,9 +491,9 @@ export function ScopedVoicePanel({
                 data-voice-part="media-retry"
                 busy={pending === "devices"}
                 disabled={isMobileRuntime() && voice.mediaError === "unsupported"}
-                onClick={onRetryMedia}
+                onClick={refusalNeedsSettings(voice.mediaError) ? openAppSettings : onRetryMedia}
               >
-                {text.retryMedia}
+                {refusalNeedsSettings(voice.mediaError) ? text.openSettings : text.retryMedia}
               </HubButton>
             )}
           </div>
