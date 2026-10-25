@@ -28,8 +28,8 @@ export interface LinkPolicy {
   version: 1;
   /** Automatic image, player metadata and Space invitation fetches are allowed. */
   previews: boolean;
-  /** null follows this device; absent in legacy v1 documents means an explicit previews value. */
-  previewChoice?: boolean | null;
+  /** The reader's explicit choice; null follows this device. */
+  previewChoice: boolean | null;
   /** The trusted hosts of each account, in the order they were trusted. */
   trusted: Readonly<Record<string, readonly string[]>>;
 }
@@ -41,7 +41,7 @@ export const DEFAULT_LINK_POLICY: LinkPolicy = {
   trusted: {},
 };
 
-const DOCUMENT_KEYS = ["version", "previews", "trusted"] as const;
+const DOCUMENT_KEYS = ["version", "previews", "previewChoice", "trusted"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -65,11 +65,11 @@ export function parseLinkPolicy(input: unknown): LinkPolicy | null {
   if (!isRecord(input)) return null;
   const keys = Object.keys(input);
   if (!DOCUMENT_KEYS.every((key) => keys.includes(key)) ||
-      keys.some((key) => ![...DOCUMENT_KEYS, "previewChoice"].includes(key))) {
+      keys.some((key) => !(DOCUMENT_KEYS as readonly string[]).includes(key))) {
     return null;
   }
   if (input.version !== LINK_POLICY_VERSION || typeof input.previews !== "boolean") return null;
-  if ("previewChoice" in input && input.previewChoice !== null && typeof input.previewChoice !== "boolean") return null;
+  if (input.previewChoice !== null && typeof input.previewChoice !== "boolean") return null;
   if (!isRecord(input.trusted)) return null;
   const accounts = Object.entries(input.trusted);
   if (accounts.length > MAX_TRUSTING_ACCOUNTS) return null;
@@ -81,8 +81,7 @@ export function parseLinkPolicy(input: unknown): LinkPolicy | null {
     if (!hosts.every(validHost) || new Set(hosts).size !== hosts.length) return null;
     trusted[accountId] = hosts;
   }
-  return { version: LINK_POLICY_VERSION, previews: input.previews, trusted,
-    ...("previewChoice" in input ? { previewChoice: input.previewChoice as boolean | null } : {}) };
+  return { version: LINK_POLICY_VERSION, previews: input.previews, previewChoice: input.previewChoice, trusted };
 }
 
 function byteLength(value: string): number {
@@ -178,9 +177,9 @@ export function createLinkPolicyStore(getStorage: () => Storage | null, previewD
   });
 }
 
-/** Legacy documents already contain the reader's choice; new unset documents keep following the device. */
+/** An explicit choice stands; with none, previews follow the device. */
 export function withPreviewDefault(policy: LinkPolicy, enabled: boolean): LinkPolicy {
-  const previews = policy.previewChoice === null ? enabled : policy.previewChoice ?? policy.previews;
+  const previews = policy.previewChoice ?? enabled;
   return previews === policy.previews ? policy : { ...policy, previews };
 }
 

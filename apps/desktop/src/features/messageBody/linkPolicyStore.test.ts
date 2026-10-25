@@ -56,13 +56,15 @@ describe("the link policy document", () => {
   });
 
   it("is strict: an unknown key, a wrong type or a bad host spoils the whole document", () => {
-    const good = { version: 1, previews: true, trusted: { [ALICE]: ["example.com"] } };
+    const good = { version: 1, previews: true, previewChoice: null, trusted: { [ALICE]: ["example.com"] } };
     expect(parseLinkPolicy(good)).not.toBeNull();
     for (const bad of [
       null,
       [],
       { ...good, extra: 1 },
       { version: 1, previews: true },
+      { version: 1, previews: true, trusted: {} },
+      { ...good, previewChoice: "yes" },
       { ...good, version: 2 },
       { ...good, previews: "yes" },
       { ...good, trusted: [] },
@@ -84,7 +86,7 @@ describe("the link policy document", () => {
       expect(read, stored).toBe(DEFAULT_LINK_POLICY);
     }
     const pad = "x".repeat(200_000);
-    const big = JSON.stringify({ version: 1, previews: true, trusted: {}, pad });
+    const big = JSON.stringify({ version: 1, previews: true, previewChoice: null, trusted: {}, pad });
     const read = readLinkPolicy(memoryStorage({ [LINK_POLICY_STORAGE_KEY]: big }));
     expect(read).toBe(DEFAULT_LINK_POLICY);
     const throwing = { getItem: () => { throw new Error("blocked"); } } as unknown as Storage;
