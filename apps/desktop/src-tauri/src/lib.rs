@@ -545,6 +545,7 @@ pub fn run() {
             scoped_settings_commands::scoped_rename_space,
             scoped_settings_commands::scoped_space_relays,
             scoped_settings_commands::scoped_set_space_relays,
+            scoped_settings_commands::scoped_set_space_relay_trust,
             scoped_settings_commands::scoped_delete_space,
             scoped_settings_commands::scoped_search_messages,
             scoped_settings_commands::scoped_set_space_avatar,
