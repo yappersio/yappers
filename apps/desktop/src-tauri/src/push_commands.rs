@@ -85,7 +85,16 @@ pub(crate) async fn run(
     mut changes: tokio::sync::watch::Receiver<()>,
 ) {
     let state = app.state::<DesktopState>();
-    let (generation, privacy, context) = state.push_network_context().await;
+    let (mut generation, mut privacy, mut context) = state.push_network_context().await;
+    // Nothing registers before this device runs an account (owner, 2026-10-25): the native
+    // enable asks for notifications, and the first launch asks for them in onboarding's
+    // permissions step, not over its first screen.
+    while context.is_none() {
+        if changes.changed().await.is_err() {
+            return;
+        }
+        (generation, privacy, context) = state.push_network_context().await;
+    }
     let mut previous = (
         generation,
         privacy,
