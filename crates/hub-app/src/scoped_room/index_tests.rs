@@ -38,7 +38,7 @@ use hub_store::{LocalIdentity, RoomScopedAdmissionObject, RoomScopedIndexTable};
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedImportReport,
+    ScopedAdmissionReport,
     admission::ScopedAdmissionRejectReason,
     authoring, derived, epoch_rotation, governance,
     index::{self, ContentStanding},
@@ -122,7 +122,7 @@ fn import(
     to: &TestAccount,
     room_id: RoomId,
     operations: Vec<SignedRoomScopedOperation>,
-) -> ScopedImportReport {
+) -> ScopedAdmissionReport {
     let objects = operations
         .iter()
         .filter_map(|operation| object_of(from, operation))
@@ -142,7 +142,7 @@ fn import_scope(
     to: &TestAccount,
     room_id: RoomId,
     scope: RoomScopeIdBody,
-) -> ScopedImportReport {
+) -> ScopedAdmissionReport {
     let operations = authoring::fetch_scope_operations(from.app.store(), scope)
         .expect("read the source scope's operations");
     import(from, to, room_id, operations)
@@ -264,7 +264,7 @@ fn import_lanes_of(
     room_id: RoomId,
     channel_id: RoomChannelId,
     author: AccountId,
-) -> ScopedImportReport {
+) -> ScopedAdmissionReport {
     import(
         from,
         to,
@@ -2956,17 +2956,7 @@ fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_witho
     );
     finish_index_upgrade(&app, room);
     assert!(index::index_ready(app.store(), room));
-    // R6-I-01: the job row stays for the backfill, which ends with it.
-    assert_eq!(index::upgrade_phase_for_test(app.store(), room), Some(6));
-    let backfill_lock = app.scoped_rooms().room_owner(room).unwrap();
-    for _ in 0..64 {
-        let held = backfill_lock.lock().unwrap();
-        let step = index::backfill_index_chunk(&app, room).unwrap();
-        drop(held);
-        if step.done {
-            break;
-        }
-    }
+    // The finished re-judge leaves no job row behind.
     assert!(
         app.store()
             .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)

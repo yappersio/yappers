@@ -34,7 +34,7 @@ use hub_store::LocalIdentity;
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
-    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
+    ScopedAdmissionReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
     authoring,
     epoch_rotation::{EpochRefresh, epoch_refresh},
     governance, index,
@@ -124,7 +124,7 @@ fn import_scope(
     to: &TestAccount,
     room_id: RoomId,
     scope: RoomScopeIdBody,
-) -> ScopedImportReport {
+) -> ScopedAdmissionReport {
     let operations = authoring::fetch_scope_operations(from.app.store(), scope)
         .expect("read the source scope's operations");
     let mut objects = Vec::new();

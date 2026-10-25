@@ -39,10 +39,8 @@ const MAX_BOOKED_DEVICES: usize = 64;
 const MAX_HOST_NAME_CHARS: usize = 64;
 
 /// One device this machine saw join the account, and when: `None` for one that predates the book.
-/// A key this build does not know -- the approval and sighting times of the dropped "Never
-/// connected" mark -- is ignored, so a book they wrote keeps its dates.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BookedDevice {
     device_id: String,
     device_generation: u32,
@@ -379,20 +377,6 @@ mod tests {
             book.details("unknown", 1, false, 50_000),
             DeviceDetails::default()
         );
-    }
-
-    #[test]
-    fn a_book_with_keys_of_an_earlier_build_keeps_its_dates() {
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::write(
-            directory.path().join(DEVICE_BOOK_FILE),
-            format!(
-                r#"{{"devices":[{{"deviceId":"{OTHER_ID}","deviceGeneration":1,"addedAtMs":1000,"approvedAtMs":1000,"seenAtMs":4000}}]}}"#
-            ),
-        )
-        .unwrap();
-        let book = DeviceBook::open(directory.path(), None);
-        assert_eq!(added_at(&book, OTHER_ID, 1), Some(1_000));
     }
 
     #[test]

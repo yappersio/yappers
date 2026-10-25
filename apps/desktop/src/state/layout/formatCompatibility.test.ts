@@ -4,7 +4,7 @@ import { createDefaultUiLayout, parseUiLayoutDocument } from "./schema";
 
 const ACCOUNT = "a".repeat(64);
 
-describe("folder storage and retired Canvas disposal", () => {
+describe("the current layout reader is strict", () => {
   it("the current reader rejects unknown root and dock sync keys", () => {
     const current = createDefaultUiLayout(ACCOUNT);
     expect(parseUiLayoutDocument(current, ACCOUNT)).not.toBeNull();
@@ -30,14 +30,5 @@ describe("folder storage and retired Canvas disposal", () => {
     expect(parseUiLayoutDocument({ ...current,
       dock: { ...current.dock, order: [{ kind: "canvas", canvasId: "canvas-1" }] } }, ACCOUNT))
       .toBeNull();
-  });
-
-  it("discards all retired Canvas payloads without interpreting old pane sources", () => {
-    const current = createDefaultUiLayout(ACCOUNT);
-    for (const retired of [null, { legacy: { source: { type: "space-channel" } } }, ["malformed"]]) {
-      const parsed = parseUiLayoutDocument({ ...current, messages: { ...current.messages,
-        lastDestination: { type: "canvas", canvasId: "old" }, canvasOrder: ["old"], canvases: retired } }, ACCOUNT);
-      expect(parsed).toEqual(current);
-    }
   });
 });

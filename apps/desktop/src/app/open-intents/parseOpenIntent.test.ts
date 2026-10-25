@@ -125,7 +125,6 @@ describe("validated app-open intents", () => {
     [`yappers://people/${accountId}%2Fextra`, "invalid-path"],
     [`yappers://messages/${accountId}%2F`, "invalid-path"],
     ["yappers://people/add%2F", "invalid-path"],
-    ["yappers://canvases/canvas-a", "unsupported-destination"],
     ["yappers://spaces/space-a", "unsupported-destination"],
     ["yappers://spaces", "unsupported-destination"],
     ["yappers://spaces/", "unsupported-destination"],

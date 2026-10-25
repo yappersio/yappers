@@ -214,12 +214,7 @@ function routeIntent(
     }
     return failure("unsupported-destination");
   }
-  if (
-    host === "canvases" ||
-    host === "files" ||
-    host === "audio" ||
-    host === "streams"
-  ) {
+  if (host === "files" || host === "audio" || host === "streams") {
     return failure("unsupported-destination");
   }
   return failure("invalid-authority");

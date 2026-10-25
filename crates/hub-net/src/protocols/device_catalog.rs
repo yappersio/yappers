@@ -1096,12 +1096,8 @@ mod tests {
             ProtocolResourceError::AuthorityExchangeByteLimit
         );
         assert_eq!(inbound.used_bytes(), MAX_DEVICE_CATALOG_RESPONSE_BYTES - 1);
-        // The legacy count at maximum entry size still fits. The widened
-        // retained catalog is also subject to the unchanged encoded-byte cap.
-        let legacy_payload_limit = 1536 * MAX_CATALOG_ENTRY_BYTES
-            + MAX_CATALOG_MANIFEST_BYTES
-            + MAX_CATALOG_HUB_CARD_BYTES;
-        assert!(MAX_DEVICE_CATALOG_RESPONSE_BYTES > legacy_payload_limit);
+        // The retained catalog at maximum entry size is subject to the
+        // encoded-byte cap.
         let payload_limit = MAX_CATALOG_ENTRIES * MAX_CATALOG_ENTRY_BYTES
             + MAX_CATALOG_MANIFEST_BYTES
             + MAX_CATALOG_HUB_CARD_BYTES;

@@ -178,7 +178,7 @@ function installImportedPreferences(accountId: string, preferences: NonNullable<
         if (document === null) break;
         const current = readLinkPolicy(storage);
         write(LINK_POLICY_STORAGE_KEY, {
-          ...current, previews: document.previews, previewChoice: document.previewChoice === undefined ? document.previews : document.previewChoice, trusted: { ...current.trusted, [accountId]: document.trusted[accountId] ?? [] },
+          ...current, previews: document.previews, previewChoice: document.previewChoice, trusted: { ...current.trusted, [accountId]: document.trusted[accountId] ?? [] },
         });
         break;
       }

@@ -35,7 +35,7 @@ use crate::{
 };
 
 use super::{
-    ScopedImportReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
+    ScopedAdmissionReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
     ScopedReactionSummary, ScopedRoomError, authoring, governance, index, reaction_states,
 };
 
@@ -180,7 +180,7 @@ fn import_scope(
     to: &TestAccount,
     room_id: RoomId,
     scope: RoomScopeIdBody,
-) -> ScopedImportReport {
+) -> ScopedAdmissionReport {
     let operations = authoring::fetch_scope_operations(from.app.store(), scope)
         .expect("read the source scope's operations");
     let objects = operations

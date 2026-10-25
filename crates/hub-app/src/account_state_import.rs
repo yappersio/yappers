@@ -153,9 +153,6 @@ impl HubApp {
             .account_backup_adoptions()
             .pending(account)?
             .ok_or(AccountBackupImportError::Changed)?;
-        // An existing journal may predate newest-default selection. Preserve its verified
-        // higher floor too before offering the older-file confirmation.
-        self.observe_restore_backup_floor(account, pending.blob())?;
         Ok(pending)
     }
 

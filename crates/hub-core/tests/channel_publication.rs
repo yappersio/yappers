@@ -185,11 +185,13 @@ fn publication_rejects_unknown_encodings_and_wrong_options() {
     assert!(encode_canonical_body(&bad).is_err());
     bad.original_create_operation_id = Some(RoomOperationId::from_bytes([0; 32]));
     assert!(encode_canonical_body(&bad).is_err());
-    // #51: the lane reaction (5) is retired; its old vector decodes as a
-    // publication of a kind this build does not know, never as malformed.
+    // A kind this build does not know (5, the lane reaction retired by #51,
+    // among them) decodes as unknown, never as malformed.
     assert!(ChannelPublicationKind::from_code(5).is_err());
+    let mut unknown = raw.clone();
+    unknown[1] = 5;
     assert!(matches!(
-        decode_canonical_body::<ChannelObjectPublication>(&vector("reaction.publication")),
+        decode_canonical_body::<ChannelObjectPublication>(&unknown),
         Err(hub_core::codec::CanonicalWireError::Unknown(_))
     ));
     assert!(ChannelPublicationKind::from_code(6).is_err());

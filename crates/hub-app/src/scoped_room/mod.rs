@@ -30,6 +30,10 @@ pub use group_calls::ScopedGroupCall;
 mod groups;
 pub use groups::{ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo};
 mod admission;
+pub use admission::{
+    ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,
+    ScopedAdmissionRejection, ScopedAdmissionReport, ScopedLaneGap, ScopedNewlyAdmitted,
+};
 // ADR 0055 plan slice S23b2: the local-path attachment use cases -- author
 // (`attachment_authoring`) and export (`attachment_export`) -- kept as their
 // own siblings of `mod.rs`/`authoring` rather than folded into either: they
@@ -650,31 +654,6 @@ pub struct ScopedRequestSent {
 pub struct ScopedChannelNeighbors {
     pub after: Option<RoomChannelId>,
     pub before: Option<RoomChannelId>,
-}
-
-/// One rejected operation from [`ScopedRoomUseCases::import_operations`].
-/// `reason` narrows [`admission::ScopedAdmissionRejectReason`] down to the
-/// S3 reducer's own [`ScopedRejectReason`] (see
-/// [`admission::legacy_reject_reason`]); an integrity or signature failure
-/// (new in S10) is reported here as [`ScopedRejectReason::InvalidPayload`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopedImportRejection {
-    pub operation_id: RoomOperationId,
-    pub reason: ScopedRejectReason,
-}
-
-/// Outcome of one [`ScopedRoomUseCases::import_operations`] call: the
-/// original S6 report shape, kept for source compatibility over
-/// [`admission::ScopedAdmissionReport`].
-/// `pending` names every operation (from this call or an earlier one) still
-/// waiting on missing evidence or a not-yet-registered author authority; it
-/// remains in the room's bounded pending buffer and is retried by the next
-/// call, including a call that supplies no new operations at all.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct ScopedImportReport {
-    pub admitted: Vec<RoomOperationId>,
-    pub rejected: Vec<ScopedImportRejection>,
-    pub pending: Vec<RoomOperationId>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -4001,38 +3980,13 @@ impl ScopedRoomUseCases {
     /// S46a), so it follows exactly this same pending/rejected treatment --
     /// there is no separate detached grant that this call resolves or
     /// silently drops on its own.
-    ///
-    /// This method's return type is the original, narrower S6 report shape,
-    /// kept for source compatibility: `pending` names only the still-waiting
-    /// operation IDs, and every rejection is narrowed to a
-    /// [`hub_room::ScopedRejectReason`] (see
-    /// [`admission::legacy_reject_reason`]). A caller that needs the exact
-    /// pending reason (unknown authority vs. a named missing reference) or
-    /// the exact rejection stage (integrity vs. signature vs. S3
-    /// authorization) should call [`Self::admit_batch`] directly.
     pub fn import_operations(
         &self,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
         objects: Vec<RoomScopedAdmissionObject>,
-    ) -> Result<ScopedImportReport, ScopedRoomError> {
-        let report = self.admit_batch(room_id, operations, objects)?;
-        Ok(ScopedImportReport {
-            admitted: report.admitted,
-            pending: report
-                .pending
-                .into_iter()
-                .map(|pending| pending.operation_id)
-                .collect(),
-            rejected: report
-                .rejected
-                .into_iter()
-                .map(|rejection| ScopedImportRejection {
-                    operation_id: rejection.operation_id,
-                    reason: admission::legacy_reject_reason(&rejection.reason),
-                })
-                .collect(),
-        })
+    ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
+        self.admit_batch(room_id, operations, objects)
     }
 
     /// Resolves this device's own usable key for `epoch_id` in `channel_id`

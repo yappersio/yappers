@@ -128,7 +128,14 @@ fn a_floored_chain_admits_from_its_floor_and_extends_it_down_by_the_hash_link() 
     );
     // Two below the floor, an operation waits for the one between.
     let report = import(first, first_objects);
-    assert_eq!(report.pending, vec![first.unsigned.operation_id]);
+    assert_eq!(
+        report
+            .pending
+            .iter()
+            .map(|pending| pending.operation_id)
+            .collect::<Vec<_>>(),
+        vec![first.unsigned.operation_id]
+    );
     // The one the floor's operation names as previous extends the floor;
     // the one below it, asked again, then extends it once more.
     let report = import(second, second_objects);

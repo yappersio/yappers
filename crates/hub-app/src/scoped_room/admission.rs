@@ -647,34 +647,6 @@ fn below_floor_landing(
     Ok(landing)
 }
 
-/// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
-/// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
-/// return type. `Integrity`, `Signature`, `InvalidHeader`, `Governance`,
-/// `StaleAuthorityExpired`, `RevokedDeviceUncutExpired`, `RefusedAboveCut`
-/// and `GovernanceThrottled` are admission-pipeline stages `import_operations`
-/// never distinguished before S10, so each folds into
-/// [`ScopedRejectReason::InvalidPayload`]; a caller
-/// that needs the precise reason should call
-/// [`ScopedRoomUseCases::admit_batch`] directly.
-pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> ScopedRejectReason {
-    match reason {
-        ScopedAdmissionRejectReason::WrongRoom => ScopedRejectReason::WrongRoom,
-        ScopedAdmissionRejectReason::Authorization(reason) => *reason,
-        ScopedAdmissionRejectReason::Integrity(_)
-        | ScopedAdmissionRejectReason::Signature(_)
-        | ScopedAdmissionRejectReason::InvalidHeader
-        | ScopedAdmissionRejectReason::Governance(_)
-        | ScopedAdmissionRejectReason::StaleAuthorityExpired { .. }
-        | ScopedAdmissionRejectReason::RevokedDeviceUncutExpired { .. }
-        | ScopedAdmissionRejectReason::PendingBufferFull
-        | ScopedAdmissionRejectReason::CatchUpUnsettled
-        | ScopedAdmissionRejectReason::DependencyDropped { .. }
-        | ScopedAdmissionRejectReason::RefusedAboveCut
-        | ScopedAdmissionRejectReason::HostileChainCapacity
-        | ScopedAdmissionRejectReason::GovernanceThrottled => ScopedRejectReason::InvalidPayload,
-    }
-}
-
 /// `operation`'s own companion object, if it is a `MESSAGE` naming one
 /// present in `carried_objects` -- the pool lookup that lets a still-pending
 /// operation keep exactly its own evidence in the new pending buffer, per
@@ -1114,10 +1086,7 @@ impl ScopedRoomUseCases {
     /// origin (ADR 0055 plan slice S26) and as pulled (ADR 0055 plan slice
     /// M11c), so the gossip driver never re-broadcasts it and nudges every
     /// connected session with its scope's heads instead (plan slice M11d).
-    /// [`Self::import_operations`], the public, source-stable entry point
-    /// every existing test already uses, delegates here -- none of those
-    /// callers has a real peer session to attribute a batch to in the first
-    /// place.
+    /// [`Self::import_operations`], the public entry point, delegates here.
     pub(super) fn admit_batch(
         &self,
         room_id: RoomId,

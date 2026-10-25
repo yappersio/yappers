@@ -174,16 +174,13 @@ fn a_header_or_a_phrase_past_its_bound_is_refused() {
 
 // -- Account backup files --
 
-/// The export suggests a Yappers name, and the import dialogs still offer the `.hubabk` files
-/// builds named Hub wrote: the import reads a file by its contents, so an old file stays
-/// importable once it can be picked.
+/// The export suggests a Yappers name, and the backup dialogs offer its extension alone.
 #[test]
-fn backup_dialogs_say_yappers_and_still_take_old_hubabk_files() {
+fn backup_dialogs_say_yappers() {
     assert_eq!(ACCOUNT_BACKUP_FILE_NAME, "yappers-account-backup.yabk");
     assert!(ACCOUNT_BACKUP_FILE_NAME.ends_with(&format!(".{ACCOUNT_BACKUP_EXTENSION}")));
     assert!(ACCOUNT_BACKUP_FILTER_NAME.starts_with("Yappers"));
     assert!(!ACCOUNT_BACKUP_FILE_NAME.contains("hub"));
-    assert_eq!(ACCOUNT_BACKUP_IMPORT_EXTENSIONS, ["yabk", "hubabk"]);
 }
 
 // -- Writing --

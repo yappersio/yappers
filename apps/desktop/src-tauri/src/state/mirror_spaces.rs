@@ -10,8 +10,7 @@
 //! ([`spawn_revocation_events`]).
 //!
 //! Each mirrored Space keeps a storage limit beside its consent (`limitBytes`, `null` for
-//! unlimited); a Space newly mirrored, or one saved without the field, gets
-//! [`DEFAULT_MIRROR_LIMIT_BYTES`]. Turning a mirror off may also free what it held
+//! unlimited); a Space newly mirrored gets [`DEFAULT_MIRROR_LIMIT_BYTES`]. Turning a mirror off may also free what it held
 //! (`free`, see `ScopedRoomUseCases::free_mirror_on_off`). That choice is saved too
 //! (`mirror-frees.json`) before the mirror turns off, so a restart before the cleanup
 //! ends still frees; it goes once nothing is held, or when the mirror is turned on again.
@@ -49,18 +48,14 @@ const MIN_MIRROR_LIMIT_BYTES: u64 = GIB;
 
 /// One mirrored Space's saved preferences; `limit_bytes` is `None` for unlimited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MirrorPreference {
-    #[serde(default = "default_limit")]
     limit_bytes: Option<u64>,
-}
-fn default_limit() -> Option<u64> {
-    Some(DEFAULT_MIRROR_LIMIT_BYTES)
 }
 impl Default for MirrorPreference {
     fn default() -> Self {
         Self {
-            limit_bytes: default_limit(),
+            limit_bytes: Some(DEFAULT_MIRROR_LIMIT_BYTES),
         }
     }
 }
@@ -125,10 +120,7 @@ impl DesktopMirrorSpaces {
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|(key, value)| {
-                    // A Space saved with no fields reads as the defaults.
-                    let preference = serde_json::from_value::<Option<MirrorPreference>>(value)
-                        .ok()?
-                        .unwrap_or_default();
+                    let preference = serde_json::from_value::<MirrorPreference>(value).ok()?;
                     let room = parse_scoped_room_id(&key).ok()?;
                     (*room.as_bytes() != [0; 32]
                         && key == encode_id(room.as_bytes())
@@ -944,22 +936,6 @@ mod tests {
         set(&owner, &space_id, false).await.unwrap();
         assert_eq!(reopened_limits(&owner), (BTreeSet::new(), BTreeMap::new()));
         set(&owner, &space_id, true).await.unwrap();
-        assert_eq!(
-            reopened_limits(&owner).1,
-            BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
-        );
-
-        // Saved with no fields, a Space reads as the default.
-        let path = owner.app.store().data_dir().join("mirror-spaces.json");
-        std::fs::write(&path, format!("{{\"{space_id}\":null}}")).unwrap();
-        assert_eq!(
-            reopened_limits(&owner),
-            (
-                BTreeSet::from([room]),
-                BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
-            )
-        );
-        std::fs::write(&path, format!("{{\"{space_id}\":{{}}}}")).unwrap();
         assert_eq!(
             reopened_limits(&owner).1,
             BTreeMap::from([(room, DEFAULT_MIRROR_LIMIT_BYTES)])
