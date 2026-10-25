@@ -7,7 +7,9 @@
 //! stays, a server link's own pkarr relay ([`CustomRelays::with_pkarr`]) is
 //! published to and resolved from beside it, and iroh dials a peer's home
 //! relay whether or not that relay is in this device's own relay map, so
-//! devices on different relays still reach each other.
+//! devices on different relays still reach each other. Privacy mode is the
+//! exception: there a device sends only through relays its user chose
+//! ([`trusted`], R7-4).
 //!
 //! With custom relays, [`spawn_relay_fallback`] follows the endpoint's home
 //! relay: while no custom relay is connected, the default relays take the
@@ -26,6 +28,7 @@
 
 mod fallback;
 mod last_resort;
+pub(crate) mod trusted;
 pub(crate) mod unreachable;
 
 use std::{net::IpAddr, time::Duration};
@@ -41,6 +44,10 @@ use url::Url;
 
 pub use fallback::{RelayFallbackTask, avoid_dead_custom_relays, spawn_relay_fallback};
 pub use last_resort::{LastResortTask, LastResortTimings, avoid_dead_relays, spawn_last_resort};
+pub use trusted::{
+    AttemptRelayTrust, names_only_untrusted_relays, trust_own_device_relays, trust_relay_choice,
+    trust_relays_for_attempt,
+};
 
 /// The most custom relays one device names.
 pub const MAX_CUSTOM_RELAYS: usize = 3;

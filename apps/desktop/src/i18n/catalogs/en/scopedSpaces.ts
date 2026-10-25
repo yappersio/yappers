@@ -48,6 +48,11 @@ export const scopedSpacesMessages = {
     invalid: "Enter up to three different HTTPS server addresses without a path.",
     clearTitle: "Clear the Space relays?",
     clearDescription: "Only this Space's server preferences will be cleared.",
+    // R7-4: a device-local switch; privacy mode uses a Space's own relays only once it is on.
+    trust: "Trust this Space's relay",
+    trustHint: "Can make this Space faster. It works without it too.",
+    trustChanged: "This Space's relay changed. Trust it again?",
+    trustFailed: "Your choice wasn't saved. Try again.",
   },
   railTitle: "Spaces",
   railLoading: "Loading Spaces…",

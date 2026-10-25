@@ -544,6 +544,7 @@ pub use scoped_room::{
 };
 pub use scoped_room::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
+pub use scoped_room::{SpaceRelayTrust, canonical_space_relays};
 pub use scoped_session_priorities::{
     ScopedSessionNotificationLevel, ScopedSessionPriorityChannel, ScopedSessionPriorityChannelMute,
     ScopedSessionPriorityChoice, ScopedSessionPriorityChoiceDelta, ScopedSessionPriorityError,

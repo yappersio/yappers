@@ -635,6 +635,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slices S37c and S37d: see [`Self::membership_changes`].
     membership_changes: ScopedMembershipChanges,
     relay_pin_changes: watch::Sender<u64>,
+    /// R7-4: per Space, the pinned relays this device trusts in privacy mode; see
+    /// [`Self::relay_trusted_spaces`].
+    relay_trusted_spaces: Mutex<BTreeMap<RoomId, BTreeSet<iroh::RelayUrl>>>,
     /// #35: see [`Self::outgoing_join_wake`].
     outgoing_join_wake: tokio::sync::Notify,
     /// Review finding 2: see [`Self::note_key_wanted`].
@@ -2221,6 +2224,15 @@ impl ScopedRoomRuntime {
 
     pub(super) const fn relay_pin_changes(&self) -> &watch::Sender<u64> {
         &self.relay_pin_changes
+    }
+
+    /// R7-4: per Space, the pinned relays the user said to trust, a device-local choice
+    /// (`ScopedRoomUseCases::set_relay_trusted_spaces`); in privacy mode only these pins
+    /// join the relay choice (`super::infrastructure::space_relay_choice`).
+    pub(super) const fn relay_trusted_spaces(
+        &self,
+    ) -> &Mutex<BTreeMap<RoomId, BTreeSet<iroh::RelayUrl>>> {
+        &self.relay_trusted_spaces
     }
 
     /// #51: the debounce, forward budget and wants of reaction states

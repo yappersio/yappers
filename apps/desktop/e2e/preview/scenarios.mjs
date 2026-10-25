@@ -98,6 +98,10 @@ export const PREVIEW_SCENARIOS = {
   "server-down":
     "Like server-in-use, with the server down: the relays fell back and its mailbox does not answer",
   "message-body": "Like default, with a message-lab channel in Tokyo Crew and Aiko's conversation full of formatted text, links, cards and replies",
+  "space-relays-privacy":
+    "Like default, in privacy mode: a Space's relays offer the trust switch with its one-line hint (R7-4)",
+  "space-relays-changed":
+    "Like space-relays-privacy, with Film Club's relay changed since this device trusted it: the switch is off and says so",
 };
 
 export const PREVIEW_SCENARIO_NAMES = Object.keys(PREVIEW_SCENARIOS);
@@ -459,6 +463,11 @@ export function buildPreviewWorld(scenario, options = {}) {
   if (scenario === "space-update-required") {
     const tokyo = spaces.find((space) => space.spaceId === spaceId("tokyo"));
     if (tokyo !== undefined) tokyo.updateRequired = true;
+  }
+  // R7-4: this device trusted Film Club's earlier relay; the Space pins another one now.
+  if (scenario === "space-relays-changed") {
+    const filmClub = spaces.find((space) => space.spaceId === spaceId("film-club"));
+    if (filmClub !== undefined) filmClub.trustedRelays = ["https://Old-Relay.Example.org"];
   }
   // No holder of a Space file is online: the itinerary and the menu already wait for one.
   const holdersOffline = scenario === "space-file-waiting";

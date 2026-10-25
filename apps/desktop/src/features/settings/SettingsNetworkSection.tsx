@@ -21,6 +21,7 @@ import {
 import { applyDefaultServer, type ServerLinkApplied } from "../../bridge/serverLinkBridge";
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { loadConnectionPrivacy, useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import type { MessageCatalog } from "../../i18n/types";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
@@ -478,6 +479,9 @@ export function NetworkSettingsView({
 }) {
   const { messages } = useI18n();
   const text = messages.network;
+  // R7-4: privacy mode uses a Space's relay only once the user trusts it.
+  const privacy = useConnectionPrivacy().settings?.connectionPrivacy;
+  useEffect(() => { void loadConnectionPrivacy(); }, []);
   const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-network-title")
     ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading);
 
@@ -490,7 +494,7 @@ export function NetworkSettingsView({
     {
       value: "default",
       label: text.defaultRelays,
-      description: text.defaultRelaysHint,
+      description: privacy === "private" ? text.defaultRelaysHintPrivate : text.defaultRelaysHint,
     },
     { value: "custom", label: text.ownRelays, description: text.ownRelaysHint },
   ];

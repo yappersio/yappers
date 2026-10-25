@@ -109,6 +109,15 @@ impl Peer {
     /// A card whose signed device route was issued `at`, or one without a
     /// route, which never expires.
     fn card_with_route(&self, epoch: u32, at: Option<u64>) -> HubCard {
+        self.card_with_route_relays(epoch, at, &[])
+    }
+
+    /// [`Self::card_with_route`], its route naming `relays`.
+    fn card_with_route_relays(&self, epoch: u32, at: Option<u64>, relays: &[&str]) -> HubCard {
+        let relays = relays
+            .iter()
+            .map(|url| BoundedString::new((*url).to_owned()).unwrap())
+            .collect::<Vec<_>>();
         let route = at.map(|at| {
             self.device
                 .sign_device_route(DeviceRouteUnsigned {
@@ -120,9 +129,13 @@ impl Peer {
                     route_generation: u64::from(epoch),
                     issued_at_ms: at,
                     expires_at_ms: at + 600_000,
-                    hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                    hint_mode: if relays.is_empty() {
+                        DeviceRouteHintMode::ENDPOINT_ONLY
+                    } else {
+                        DeviceRouteHintMode::RELAY_ONLY
+                    },
                     direct_addresses: DeviceRouteDirectAddresses::new(vec![]).unwrap(),
-                    relay_urls: RelayUrls::new(vec![]).unwrap(),
+                    relay_urls: RelayUrls::new(relays.clone()).unwrap(),
                 })
                 .unwrap()
         });
@@ -600,6 +613,127 @@ fn production_seed_counts_a_shared_sibling_endpoint_independently_of_the_peer() 
             .app
             .known_peer_endpoints()
             .contains(&iroh::EndpointId::from_bytes(shared.as_bytes()).unwrap())
+    );
+}
+
+/// R7-4: privacy mode trusts the relays the account's own other devices name in their own
+/// signed routes, read from the account's signed manifest and the routes admitted under it.
+/// A contact's signed route naming its relay never counts, nor does this device's own.
+#[test]
+fn own_device_relays_come_from_the_accounts_own_signed_routes_alone() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let contact_relay = "https://contact-relay.example/";
+    let peer = &fixture.peers[0];
+    fixture
+        .app
+        .import_hub_card(&peer.card_with_route_relays(2, Some(now_ms().unwrap()), &[contact_relay]))
+        .unwrap();
+    let stored = fixture
+        .app
+        .store()
+        .hub_cards()
+        .current(peer.root.account_id())
+        .unwrap()
+        .unwrap();
+    let names_contact_relay = |route: &hub_core::manifest::DeviceRouteEnvelope| {
+        route
+            .unsigned
+            .relay_urls
+            .as_slice()
+            .iter()
+            .any(|url| url.as_str() == contact_relay)
+    };
+    assert!(
+        stored
+            .cards()
+            .iter()
+            .filter_map(|card| card.unsigned.route.as_ref())
+            .chain(stored.device_routes())
+            .any(names_contact_relay),
+        "the contact's signed route names its relay"
+    );
+    assert!(super::relay_plan::own_device_relays(&fixture.app).is_empty());
+
+    // A second device of this account, on a relay of its own.
+    let laptop = DeviceKeyBundle::generate(
+        1,
+        &mut Entropy {
+            seed: 4242,
+            turn: 0,
+        },
+    )
+    .unwrap();
+    let laptop_endpoint =
+        IrohEndpointId::from_bytes(*iroh::SecretKey::from_bytes(&[0x4c; 32]).public().as_bytes());
+    let before = fixture.app.current_manifest_authority(local).unwrap();
+    let parents = before
+        .manifest()
+        .id_body
+        .governance_heads
+        .as_slice()
+        .to_vec();
+    let authorize = fixture
+        .root
+        .authorize_device(
+            &laptop,
+            laptop_endpoint,
+            before.manifest().id_body.mailbox_inbox_id,
+            GovernanceRefs::new(parents.clone()).unwrap(),
+            1,
+        )
+        .unwrap();
+    fixture
+        .app
+        .store()
+        .governance()
+        .append(&authorize, &parents)
+        .unwrap();
+    let current = fixture.app.current_manifest_authority(local).unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog
+        .validate_and_insert(current.manifest(), current.operations())
+        .unwrap();
+    fixture
+        .app
+        .persist_validated_manifest(&catalog, current.manifest().manifest_id)
+        .unwrap();
+    assert!(
+        super::relay_plan::own_device_relays(&fixture.app).is_empty(),
+        "a device without a route names no relay"
+    );
+    let now = now_ms().unwrap();
+    let laptop_relay = "https://laptop-relay.example/";
+    let route = laptop
+        .sign_device_route(DeviceRouteUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: local,
+            device_id: laptop.device_id(),
+            device_generation: laptop.generation(),
+            route_generation: 1,
+            issued_at_ms: now,
+            expires_at_ms: now + 600_000,
+            hint_mode: DeviceRouteHintMode::RELAY_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(vec![]).unwrap(),
+            relay_urls: RelayUrls::new(vec![BoundedString::new(laptop_relay.to_owned()).unwrap()])
+                .unwrap(),
+        })
+        .unwrap();
+    fixture
+        .app
+        .store()
+        .device_routes()
+        .admit(
+            &current.governance().authority_snapshot().unwrap(),
+            &route,
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        super::relay_plan::own_device_relays(&fixture.app),
+        BTreeSet::from([laptop_relay.parse::<iroh::RelayUrl>().unwrap()])
     );
 }
 

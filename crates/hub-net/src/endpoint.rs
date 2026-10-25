@@ -55,8 +55,9 @@ pub enum EndpointMode {
     /// Direct paths and relay assistance with address lookup, for normal
     /// clients.
     Public,
-    /// Relays only, with address lookup, for transport measurement and
-    /// diagnostics.
+    /// Relays only, with address lookup: privacy mode, and transport
+    /// measurement and diagnostics. It sends only through the relays its user
+    /// chose (`crate::relays::trusted`, R7-4).
     RelayOnly,
     /// Loopback-only direct transport with no discovery or relay services.
     LocalOnly,
@@ -75,7 +76,7 @@ pub struct EndpointConfig {
     dht: Option<std::sync::Arc<crate::dht::DhtNode>>,
     /// The pkarr relays a test's endpoint looks addresses up on, in place
     /// of the bundled ones.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pkarr_relays: Option<Vec<Url>>,
 }
 
@@ -103,7 +104,7 @@ impl EndpointConfig {
             relays: RelayChoice::Default,
             tls: RelayTls::PLATFORM,
             dht: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             pkarr_relays: None,
         }
     }
@@ -154,9 +155,11 @@ impl EndpointConfig {
         self
     }
 
-    /// Looks addresses up on the local test pkarr relays at `relays`.
-    #[cfg(test)]
-    pub(crate) fn test_pkarr_relays(mut self, relays: Vec<Url>) -> Self {
+    /// Looks addresses up on the local test pkarr relays at `relays`, none
+    /// for an empty list: a test then reaches no service off this machine.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn test_pkarr_relays(mut self, relays: Vec<Url>) -> Self {
         self.pkarr_relays = Some(relays);
         self
     }
@@ -165,12 +168,12 @@ impl EndpointConfig {
     /// on: the bundled ones (a test's own in tests), then the relay choice's
     /// pkarr relay where it is another.
     fn pkarr_relays(&self) -> Vec<Url> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let mut relays = self
             .pkarr_relays
             .clone()
             .unwrap_or_else(bundled_pkarr_relays);
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let mut relays = bundled_pkarr_relays();
         if let Some(extra) = self.relays.pkarr()
             && !relays.contains(extra)
@@ -239,6 +242,11 @@ impl EndpointConfig {
                 ))
                 .expect("the static loopback bind address is valid"),
         };
+        // R7-4: privacy mode trusts its own map, shared with the endpoint as above.
+        let trusted = match (&relay_mode, self.mode) {
+            (Some(RelayMode::Custom(map)), EndpointMode::RelayOnly) => Some(map.clone()),
+            _ => None,
+        };
         let builder = with_relay_mode(self.tls.apply(builder), relay_mode).hooks(observer.clone());
         // Test-only: the bot swarm's partition (`swarm_hooks`), refusing nobody
         // until the swarm names peers.
@@ -249,6 +257,18 @@ impl EndpointConfig {
         // A fresh bind is a restart of this endpoint: it keeps no refusals (D7).
         crate::peer_protocol::forget_local_endpoint(endpoint.id());
         crate::relays::unreachable::forget_endpoint(endpoint.id());
+        crate::relays::trusted::forget_endpoint(endpoint.id());
+        if let Some(own) = trusted {
+            let local = endpoint.id();
+            let generation = crate::relays::trusted::install(local, own, &self.relays);
+            // The policy goes with the endpoint (an account switch, a network stop); the
+            // future holds no clone of the endpoint.
+            let closed = endpoint.closed();
+            tokio::spawn(async move {
+                closed.await;
+                crate::relays::trusted::forget_bind(local, generation);
+            });
+        }
         Ok(endpoint)
     }
 }

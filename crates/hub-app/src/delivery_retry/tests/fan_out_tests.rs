@@ -259,6 +259,17 @@ impl FanOutFixture {
             .unwrap()
     }
 
+    /// This device in privacy mode on `choice`, with no pkarr lookup, so it reaches no
+    /// service off this machine.
+    async fn privacy_endpoint(&self, choice: &hub_net::RelayChoice) -> IrohEndpoint {
+        EndpointConfig::new(self.local.endpoint_secret.clone(), EndpointMode::RelayOnly)
+            .relays(choice.clone())
+            .test_pkarr_relays(Vec::new())
+            .bind()
+            .await
+            .unwrap()
+    }
+
     /// Runs one attempt with every current peer device as a candidate.
     async fn flush(
         &self,
@@ -940,5 +951,128 @@ async fn a_sender_stopped_after_the_hedge_delay_already_left_its_mailbox_copy() 
     assert_eq!(report.deferred, 1);
     assert_eq!(report.mailbox_acknowledged, 0);
     assert_eq!(report.mailbox_failed, 0);
+    endpoint.close().await;
+}
+
+/// Whether a connection to `listener` waits in its queue, giving the kernel a moment to
+/// finish a handshake just begun.
+fn connection_queued(listener: &std::net::TcpListener) -> bool {
+    for _ in 0..50 {
+        match listener.accept() {
+            Ok(_) => return true,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("the relay stand-in failed: {error}"),
+        }
+    }
+    false
+}
+
+/// R7-4 (owner decision 2026-10-25): in privacy mode a peer whose route names only a relay
+/// this device does not trust (one the peer chose) is unreachable live. Each device's dial,
+/// the friend packet protocol's own, leaves that relay out and never connects to it, and
+/// the message goes to the peer's mailbox with the dials, as for an offline peer: pending,
+/// its copy in the mailbox, which the conversation shows as sent. The hook stands in for
+/// the friend packet send only past its dial, which never connects. Once the user trusts
+/// that relay (here as a Space's pin), the same dial does connect to it, so the queue
+/// would have shown a connection.
+#[tokio::test(start_paused = true)]
+async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mailbox() {
+    let fixture = FanOutFixture::new();
+    // The peer's relay: a port that takes connections and answers none.
+    let untrusted = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    untrusted.set_nonblocking(true).unwrap();
+    let theirs: iroh::RelayUrl = format!(
+        "https://127.0.0.1:{}/",
+        untrusted.local_addr().unwrap().port()
+    )
+    .parse()
+    .unwrap();
+    // This device's own relay: nothing serves it, so nothing is reached through it either.
+    let unserved = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let own = hub_net::RelayChoice::Custom(
+        hub_net::CustomRelays::parse(&[format!("https://127.0.0.1:{unserved}")]).unwrap(),
+    );
+    let endpoint = fixture.privacy_endpoint(&own).await;
+    let untrusted_only = Arc::new(AtomicUsize::new(0));
+    let dial = {
+        let (endpoint, theirs, counted) = (
+            endpoint.clone(),
+            theirs.clone(),
+            Arc::clone(&untrusted_only),
+        );
+        move |destination: IrohEndpointAddr| {
+            let route = destination.with_relay_url(theirs.clone());
+            if hub_net::names_only_untrusted_relays(endpoint.id(), &route) {
+                counted.fetch_add(1, Ordering::AcqRel);
+            }
+            let endpoint = endpoint.clone();
+            async move {
+                hub_net::HubDialer::new(hub_net::HubProtocol::FriendPacket)
+                    .connect(&endpoint, route)
+                    .await
+            }
+        }
+    };
+    let send = dial.clone();
+    let hook: DirectSendHook = Arc::new(move |destination: IrohEndpointAddr| {
+        let dialed = send(destination);
+        Box::pin(async move {
+            match dialed.await {
+                Ok(_) => panic!("the peer is reached only through its own relay"),
+                Err(error) => Err(DirectSendFailure::FriendPacket(Box::new(error.into()))),
+            }
+        })
+    });
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            hook,
+            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            None,
+        )
+        .await;
+
+    assert_eq!(
+        untrusted_only.load(Ordering::Acquire),
+        fixture.peer_endpoints.len(),
+        "every device's route names the untrusted relay alone"
+    );
+    assert!(
+        !connection_queued(&untrusted),
+        "no dial connected to the peer's relay"
+    );
+    let submitted = submitted_at(&submits);
+    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_due(submitted[0], Duration::ZERO);
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.delivered, 0);
+    assert_eq!(report.direct_unreachable, 1);
+    assert_eq!(report.deferred, 1);
+    assert_eq!(report.mailbox_acknowledged, 1);
+    assert_eq!(report.mailbox_failed, 0);
+    // Pending with this revision's copy in the mailbox: the conversation shows it sent
+    // (`mailbox_stored`, as for an offline peer).
+    let delivery = fixture.delivery();
+    assert_eq!(delivery.state, OutboxState::Pending);
+    assert_eq!(
+        delivery.mailbox_copy.map(|copy| copy.delivery_revision),
+        Some(delivery.envelope.delivery_revision)
+    );
+
+    hub_net::trust_relay_choice(endpoint.id(), &own.with_space_relays([theirs.clone()]));
+    let peer = IrohEndpointAddr::new(fixture.peer.endpoint_secret.public());
+    let trusted = dial(peer);
+    let _ = tokio::time::timeout(Duration::from_secs(1), trusted).await;
+    assert!(connection_queued(&untrusted), "a trusted relay is dialed");
     endpoint.close().await;
 }

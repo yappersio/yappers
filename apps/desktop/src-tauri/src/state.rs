@@ -169,11 +169,13 @@ use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 pub(crate) mod mirror_spaces;
 mod presence_settings;
+mod space_relay_trust;
 use mirror_spaces::DesktopMirrorSpaces;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
 };
+use space_relay_trust::DesktopSpaceRelayTrust;
 mod profile;
 pub use profile::{ProfileAvatarInput, ProfileBannerInput};
 mod connection_privacy;
@@ -381,6 +383,9 @@ pub struct DesktopState {
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
+    /// R7-4: the Spaces whose relays this device trusts in privacy mode (see
+    /// `state/space_relay_trust.rs`).
+    space_relay_trust: DesktopSpaceRelayTrust,
     /// What this machine knows of the account's devices beyond the account's own records (see
     /// `state/device_book.rs`).
     device_book: DeviceBook,
@@ -1508,6 +1513,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
+        let space_relay_trust = DesktopSpaceRelayTrust::open(app.store().data_dir());
         let device_book = DeviceBook::open(
             app.store().data_dir(),
             app.store().local_identity().ok().flatten().map(|identity| {
@@ -1608,6 +1614,7 @@ impl DesktopState {
             push_settings,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
+            space_relay_trust,
             device_book,
             app_lock,
             deadhand: DesktopDeadhand::new(false),
@@ -1615,6 +1622,7 @@ impl DesktopState {
         };
         state.apply_presence_settings();
         state.apply_mirror_spaces();
+        state.apply_space_relay_trust();
         Ok(state)
     }
 

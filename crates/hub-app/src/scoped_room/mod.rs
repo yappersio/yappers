@@ -462,6 +462,7 @@ pub(crate) use session_runtime::{
 };
 // `pub(crate)`: account sync (`crate::sync::network`, outside this module)
 // holds only a `&HubApp` and compares the Space directory around a sync.
+pub use infrastructure::{SpaceRelayTrust, canonical_space_relays};
 pub(crate) use infrastructure::{space_relay_choice, space_relay_wakes};
 pub(crate) use space_directory::{departed_here, local_space_directory};
 // `ScopedInviteRedemptionError` (unlike the runtime itself) is `pub`: ADR

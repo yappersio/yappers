@@ -19,6 +19,8 @@ export const SETTINGS_SCENARIOS = [
   // The Relays settings with a self-hosted server (custom relays from 2026-10-18): in use, with
   // its pkarr relay; down, its mailbox not answering; and the question when its relays go.
   { id: "settings-network", world: "default", route: "/settings/network" },
+  // R7-4: in privacy mode the default relays' line says Space relays need trust.
+  { id: "settings-network-privacy", world: "space-relays-privacy", route: "/settings/network" },
   { id: "settings-network-server", world: "server-in-use", route: "/settings/network" },
   {
     id: "settings-network-server-down",

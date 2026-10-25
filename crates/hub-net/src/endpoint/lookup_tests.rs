@@ -111,7 +111,9 @@ async fn a_public_endpoint_publishes_its_record_on_our_pkarr_relay_alone() {
 
 /// A peer on other relays than the dialer's: the dialer's own relay, its
 /// first guess, does not lead there, and only the peer's record on our
-/// pkarr relay does.
+/// pkarr relay does. The dialer is a public endpoint: in privacy mode the
+/// peer's relay is not one its user chose
+/// (`a_privacy_dial_never_reaches_a_relay_the_peer_chose`).
 #[tokio::test]
 async fn a_bare_id_on_other_relays_is_found_through_our_pkarr_relay() {
     let (_map, theirs, their_server) = run_relay_server().await.expect("start a local test relay");
@@ -122,7 +124,7 @@ async fn a_bare_id_on_other_relays_is_found_through_our_pkarr_relay() {
         .await
         .unwrap();
     record_naming(&pkarr, listener.id(), &theirs).await;
-    let dialer = config(EndpointMode::RelayOnly, 0x53, &ours, pkarr.url())
+    let dialer = config(EndpointMode::Public, 0x53, &ours, pkarr.url())
         .bind()
         .await
         .unwrap();
@@ -212,16 +214,16 @@ fn a_custom_choices_pkarr_relay_joins_the_bundled_ones() {
 }
 
 /// A listener on a server link's relays publishes to both pkarr relays, and
-/// a dialer on other relays finds it through the link's pkarr relay while
-/// the bundled one is down.
+/// a public dialer on other relays finds it through the link's pkarr relay
+/// while the bundled one is down.
 #[tokio::test]
 async fn a_server_links_pkarr_relay_publishes_and_resolves_beside_ours() {
     let (_map, theirs, their_server) = run_relay_server().await.expect("start a local test relay");
     let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
     let bundled = LocalPkarrRelay::start().await.unwrap();
     let link_pkarr = LocalPkarrRelay::start().await.unwrap();
-    let on_link = |key: u8, relay: &RelayUrl, bundled: &Url| {
-        EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), EndpointMode::RelayOnly)
+    let on_link = |key: u8, mode: EndpointMode, relay: &RelayUrl, bundled: &Url| {
+        EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), mode)
             .relays(RelayChoice::Custom(
                 CustomRelays::parse(&[relay.as_str()])
                     .unwrap()
@@ -230,11 +232,14 @@ async fn a_server_links_pkarr_relay_publishes_and_resolves_beside_ours() {
             .insecure_test_relays()
             .test_pkarr_relays(vec![bundled.clone()])
     };
-    let listener = on_link(0x58, &theirs, bundled.url()).bind().await.unwrap();
+    let listener = on_link(0x58, EndpointMode::RelayOnly, &theirs, bundled.url())
+        .bind()
+        .await
+        .unwrap();
     record_naming(&bundled, listener.id(), &theirs).await;
     record_naming(&link_pkarr, listener.id(), &theirs).await;
 
-    let dialer = on_link(0x59, &ours, &closed_pkarr_relay())
+    let dialer = on_link(0x59, EndpointMode::Public, &ours, &closed_pkarr_relay())
         .bind()
         .await
         .unwrap();
@@ -393,7 +398,8 @@ async fn a_relay_only_endpoint_puts_nothing_on_the_dht() {
 /// behind them. While the last resort stands in, a relay it marked dead
 /// (`crate::relays::unreachable`) leaves every dialed address: a stream of dials naming it,
 /// as a mailbox route that names our relay keeps making, never holds up a dial over the
-/// relay that works.
+/// relay that works. The dialer is public: in privacy mode a relay it never chose leaves
+/// the address anyway (`crate::relays::trusted`), which would hide what this checks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dials_naming_a_dead_relay_do_not_stall_the_live_one() {
     let (_map, live, live_server) = run_relay_server().await.expect("start a local test relay");
@@ -404,7 +410,7 @@ async fn dials_naming_a_dead_relay_do_not_stall_the_live_one() {
     .parse()
     .unwrap();
     let down = closed_pkarr_relay();
-    let dialer = config(EndpointMode::RelayOnly, 0x5e, &live, &down)
+    let dialer = config(EndpointMode::Public, 0x5e, &live, &down)
         .bind()
         .await
         .unwrap();
@@ -461,4 +467,233 @@ async fn dials_naming_a_dead_relay_do_not_stall_the_live_one() {
     dialer.close().await;
     listener.close().await;
     live_server.shutdown().await.expect("stop the test relay");
+}
+
+/// How long a dial that cannot reach its peer is given before it counts as unreachable.
+const UNREACHABLE_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether `dialer` reaches the peer at `route` on [`LOOKUP_TEST_ALPN`] within `wait`.
+async fn reaches(dialer: &Endpoint, route: &EndpointAddr, wait: Duration) -> bool {
+    let dial = crate::peer_protocol::connect_alpn(dialer, route.clone(), LOOKUP_TEST_ALPN);
+    match tokio::time::timeout(wait, dial).await {
+        Ok(Ok(connection)) => {
+            connection.close(VarInt::from_u32(0), b"done");
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `listener` takes [`LOOKUP_TEST_ALPN`] and completes every connection it gets, holding
+/// each until the task is aborted.
+fn accept_all(listener: &Endpoint) -> JoinHandle<()> {
+    listener.set_alpns(vec![LOOKUP_TEST_ALPN.to_vec()]);
+    let server = listener.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Some(incoming) = server.accept().await {
+            if let Ok(connection) = incoming.await {
+                held.push(connection);
+            }
+        }
+    })
+}
+
+/// R7-4: in privacy mode a relay a peer names for itself is one that peer chose, so a
+/// dial naming it (a device route) and a lookup finding it (the peer's record on our
+/// pkarr relay) both leave it out: the device never connects there, and the peer, on
+/// that relay alone, is unreachable from here. A public endpoint still reaches the peer
+/// there, so the relay's count of clients would show the privacy one had it connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_privacy_dial_never_reaches_a_relay_the_peer_chose() {
+    let (_map, theirs, their_server) = run_relay_server().await.expect("start a local test relay");
+    let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
+    let pkarr = LocalPkarrRelay::start().await.unwrap();
+    let listener = config(EndpointMode::RelayOnly, 0xc0, &theirs, pkarr.url())
+        .bind()
+        .await
+        .unwrap();
+    record_naming(&pkarr, listener.id(), &theirs).await;
+    let accepting = accept_all(&listener);
+    // How many distinct endpoints have connected to the peer's relay.
+    let clients_seen = || their_server.metrics().server.unique_client_keys.get();
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while clients_seen() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the listener connects in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = clients_seen();
+
+    let private = config(EndpointMode::RelayOnly, 0xc1, &ours, pkarr.url())
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, private.online())
+        .await
+        .expect("the privacy endpoint reaches its own relay in time");
+    let route = EndpointAddr::new(listener.id()).with_relay_url(theirs.clone());
+    assert!(crate::relays::names_only_untrusted_relays(
+        private.id(),
+        &route
+    ));
+    assert!(!reaches(&private, &route, UNREACHABLE_WAIT).await);
+    assert!(
+        !reaches(
+            &private,
+            &EndpointAddr::new(listener.id()),
+            UNREACHABLE_WAIT
+        )
+        .await
+    );
+    assert_eq!(
+        clients_seen(),
+        before,
+        "the privacy endpoint never connected to the peer's relay"
+    );
+
+    let public = config(EndpointMode::Public, 0xc2, &ours, pkarr.url())
+        .bind()
+        .await
+        .unwrap();
+    assert!(!crate::relays::names_only_untrusted_relays(
+        public.id(),
+        &route
+    ));
+    assert!(reaches(&public, &route, TEST_TIMEOUT).await);
+    assert_eq!(clients_seen(), before + 1);
+    accepting.abort();
+    for endpoint in [private, public, listener] {
+        endpoint.close().await;
+    }
+    their_server.shutdown().await.expect("stop the test relay");
+    our_server.shutdown().await.expect("stop the test relay");
+}
+
+/// R7-4: pairing in privacy mode, the approver's side. The joiner homes on a custom relay
+/// its code names; the user entered that code on this device, so the approver trusts the
+/// relay for that attempt, toward the joiner alone: the dial reaches the joiner there, and
+/// another peer on that relay is not dialed over it. Once the attempt ends the relay is
+/// untrusted again, and a later attempt that does not get through leaves it so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pairing_attempt_trusts_the_codes_relay_until_it_ends() {
+    let (_map, custom, custom_server) = run_relay_server().await.expect("start a local test relay");
+    let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
+    let down = closed_pkarr_relay();
+    let on_custom = |key: u8| config(EndpointMode::RelayOnly, key, &custom, &down);
+    let joiner = on_custom(0xc7).bind().await.unwrap();
+    // Another peer homed on the same relay, which the code does not name.
+    let stranger = on_custom(0xc9).bind().await.unwrap();
+    for endpoint in [&joiner, &stranger] {
+        tokio::time::timeout(TEST_TIMEOUT, endpoint.online())
+            .await
+            .expect("each peer reaches the custom relay in time");
+    }
+    let accepting = accept_all(&joiner);
+    let stranger_accepting = accept_all(&stranger);
+    let approver = config(EndpointMode::RelayOnly, 0xc8, &ours, &down)
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, approver.online())
+        .await
+        .expect("the approver reaches its own relay in time");
+    let untrusted =
+        |addr: &EndpointAddr| crate::relays::names_only_untrusted_relays(approver.id(), addr);
+    let code = EndpointAddr::new(joiner.id()).with_relay_url(custom.clone());
+    let other = EndpointAddr::new(stranger.id()).with_relay_url(custom.clone());
+    assert!(untrusted(&code));
+
+    let attempt =
+        crate::relays::trust_relays_for_attempt(approver.id(), joiner.id(), [custom.clone()]);
+    assert!(!untrusted(&code));
+    assert!(
+        reaches(&approver, &code, TEST_TIMEOUT).await,
+        "the pairing dial gets through"
+    );
+    assert!(untrusted(&other));
+    assert!(
+        !reaches(&approver, &other, UNREACHABLE_WAIT).await,
+        "another peer naming the code's relay is not dialed over it"
+    );
+    drop(attempt);
+    assert!(untrusted(&code));
+
+    // A later attempt whose joiner is gone ends without success: the relay is untrusted again.
+    accepting.abort();
+    stranger_accepting.abort();
+    joiner.close().await;
+    stranger.close().await;
+    let attempt =
+        crate::relays::trust_relays_for_attempt(approver.id(), joiner.id(), [custom.clone()]);
+    assert!(!reaches(&approver, &code, UNREACHABLE_WAIT).await);
+    drop(attempt);
+    assert!(untrusted(&code));
+    assert!(!crate::relays::trusted::is_trusted(approver.id(), &custom));
+    approver.close().await;
+    custom_server.shutdown().await.expect("stop the test relay");
+    our_server.shutdown().await.expect("stop the test relay");
+}
+
+/// R7-4: a relay the user chose stays usable in privacy mode. A trusted Space's pin
+/// reaches a peer homed there, whether the choice named it at the bind or the app's
+/// relay plan trusts it later; the same dial fails while the pin is not trusted. One of
+/// the user's own relays does too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_privacy_dial_takes_the_users_own_relays_and_trusted_space_pins() {
+    let (_map, space, space_server) = run_relay_server().await.expect("start a local test relay");
+    let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
+    let down = closed_pkarr_relay();
+    let listener = config(EndpointMode::RelayOnly, 0xc3, &space, &down)
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, listener.online())
+        .await
+        .expect("the listener reaches the Space relay in time");
+    let accepting = accept_all(&listener);
+    let route = EndpointAddr::new(listener.id()).with_relay_url(space.clone());
+    let stored = RelayChoice::Custom(CustomRelays::parse(&[ours.as_str()]).unwrap());
+    let trusted = stored.with_space_relays([space.clone()]);
+    let on = |key: u8, choice: &RelayChoice| {
+        EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), EndpointMode::RelayOnly)
+            .relays(choice.clone())
+            .insecure_test_relays()
+            .test_pkarr_relays(vec![down.clone()])
+    };
+
+    let later = on(0xc4, &stored).bind().await.unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, later.online())
+        .await
+        .expect("the dialer reaches its own relay in time");
+    assert!(
+        !reaches(&later, &route, UNREACHABLE_WAIT).await,
+        "an untrusted pin is not used"
+    );
+    crate::relays::trust_relay_choice(later.id(), &trusted);
+    assert!(
+        reaches(&later, &route, TEST_TIMEOUT).await,
+        "a pin trusted later is used"
+    );
+
+    let at_bind = on(0xc5, &trusted).bind().await.unwrap();
+    assert!(
+        reaches(&at_bind, &route, TEST_TIMEOUT).await,
+        "a pin trusted at the bind is used"
+    );
+
+    let own = RelayChoice::Custom(CustomRelays::parse(&[ours.as_str(), space.as_str()]).unwrap());
+    let own = on(0xc6, &own).bind().await.unwrap();
+    assert!(
+        reaches(&own, &route, TEST_TIMEOUT).await,
+        "the user's own relay is used"
+    );
+    accepting.abort();
+    for endpoint in [later, at_bind, own, listener] {
+        endpoint.close().await;
+    }
+    space_server.shutdown().await.expect("stop the test relay");
+    our_server.shutdown().await.expect("stop the test relay");
 }
