@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { alignedWidthBoundary, cornerBoundaries, dockWindow, insertWindow, projectWorkspace, resizeCorner, resizeSplit } from "../model/tree";
-import { paintWorkspaceRect } from "../motion/rectMotion";
+import { heldContentWidth, paintWorkspaceRect } from "../motion/rectMotion";
 import { sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceProjection, type WorkspaceRect, type WorkspaceWindow } from "../model/types";
 import { clampedFloatingRect, droppedWorkspace, gestureProjection, liftedWindowRect, pointInRect, type WorkspaceDropTarget, type WorkspacePoint } from "./interactionModel";
 import { resolveWorkspaceDropIntent, type WorkspaceDropIntent } from "./dropIntent";
@@ -24,6 +24,8 @@ type Gesture = {
   bounds: WorkspaceRect;
   projection: WorkspaceProjection;
   renderedTarget?: string;
+  /** Each window body's width while a live resize holds it (`heldContentWidth`). */
+  bodyWidths: Map<string, number>;
 };
 
 interface GestureVisual {
@@ -51,24 +53,40 @@ export function useWorkspaceGestures(options: Options) {
   const frame = useRef(0);
   const completedAt = useRef(0);
   const [visual, setVisual] = useState<GestureVisual | null>(null);
-  const surfaces = useRef(new Map<string, { content: HTMLElement; material: HTMLElement }>());
+  const surfaces = useRef(new Map<string, { content: HTMLElement; material: HTMLElement; body: HTMLElement | null }>());
 
-  // Pointer frames write only owned geometry. React commits on pickup/target change/end,
-  // so live source bodies and their subscriptions do not re-render for every pixel.
+  // Pointer frames write only owned geometry, and only for windows whose rectangle changed. React
+  // commits on pickup/target change/end, so live source bodies and their subscriptions do not
+  // re-render for every pixel. In a live resize the frame and glass follow the pointer, while the
+  // body holds its width until the frame outgrows it or leaves it 48 px behind (`heldContentWidth`):
+  // its timeline reflows once per step, and not at all on pickup.
   const paintDirect = useCallback((active: Gesture) => {
     for (const [id, rect] of active.projection.rects) {
       if (active.kind === "move" && id !== active.id) continue;
       const pair = surfaces.current.get(id);
       if (!pair) continue;
-      for (const element of [pair.material, pair.content]) paintWorkspaceRect(element, rect, active.kind === "move");
+      paintWorkspaceRect(pair.material, rect, active.kind === "move");
+      const changed = paintWorkspaceRect(pair.content, rect, active.kind === "move");
+      if (changed && active.kind !== "move" && pair.body) {
+        const held = heldContentWidth(active.bodyWidths.get(id) ?? rect.width, rect.width);
+        active.bodyWidths.set(id, held);
+        const width = `${held}px`;
+        if (pair.body.style.width !== width) pair.body.style.width = width;
+      }
     }
+  }, []);
+
+  /** The bodies take their window's width again once a live resize ends. */
+  const releaseBodies = useCallback(() => {
+    for (const { body } of surfaces.current.values()) if (body && body.style.width) body.style.width = "";
   }, []);
 
   useLayoutEffect(() => {
     surfaces.current.clear();
     current.current.stage.current?.querySelectorAll<HTMLElement>("[data-workspace-window]").forEach(content => {
       const material = content.previousElementSibling;
-      if (material instanceof HTMLElement && material.classList.contains("workspace-material")) surfaces.current.set(content.dataset.workspaceWindow!, { content, material });
+      const body = content.querySelector<HTMLElement>(":scope > [data-workspace-body]");
+      if (material instanceof HTMLElement && material.classList.contains("workspace-material")) surfaces.current.set(content.dataset.workspaceWindow!, { content, material, body });
     });
     if (gesture.current?.started && gesture.current.kind !== "move") paintDirect(gesture.current);
   }, [visual, options.workspace.windows, paintDirect]);
@@ -153,6 +171,7 @@ export function useWorkspaceGestures(options: Options) {
     if (frame.current) { cancelAnimationFrame(frame.current); frame.current = 0; }
     if (final) calculate(final);
     gesture.current = null;
+    if (active.kind !== "move") releaseBodies();
     try { if (active.element.hasPointerCapture(active.pointerId)) active.element.releasePointerCapture(active.pointerId); } catch { /* Removed targets release their own capture. */ }
     if (commit && active.started && (active.kind !== "move" || active.original.floating[active.id] || active.target?.kind === "outer" || pointInRect(active.latest, current.current.bounds))) {
       completedAt.current = performance.now();
@@ -160,7 +179,7 @@ export function useWorkspaceGestures(options: Options) {
       current.current.onFocus(active.id);
     }
     setVisual(null);
-  }, [calculate]);
+  }, [calculate, releaseBodies]);
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
@@ -193,8 +212,9 @@ export function useWorkspaceGestures(options: Options) {
     const point = local(event.clientX, event.clientY);
     const original = extra.original ?? workspace;
     const rect = displayedRect(id) ?? projectWorkspace(original, bounds, gap).rects.get(id) ?? { x: point.x - 100, y: point.y - 18, width: Math.min(420, bounds.width), height: Math.min(320, bounds.height) };
+    const projection = projectWorkspace(original, bounds, gap);
     gesture.current = { kind, id, original, start: point, latest: point, pointerId: event.pointerId, element: event.currentTarget, rect, started: false, target: null, intent: null, proposal: original,
-      bounds, projection: projectWorkspace(original, bounds, gap), ...extra };
+      bounds, projection, bodyWidths: new Map([...projection.rects].map(([key, value]) => [key, value.width])), ...extra };
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* Browser-synthesized events need no capture. */ }
     if (!extra.source) current.current.onFocus(id);
     event.preventDefault();
@@ -210,7 +230,7 @@ export function useWorkspaceGestures(options: Options) {
     const rect = existing ? displayedRect(id) ?? projectWorkspace(base, current.current.bounds, current.current.gap).rects.get(id)! : { x: point.x - 100, y: point.y - 18, width: 420, height: 320 };
     const initialRect = rect ?? { x: point.x - 100, y: point.y - 18, width: 420, height: 320 };
     gesture.current = { kind: "move", id, original, start: point, latest: point, pointerId: event.pointerId, element: event.currentTarget, rect: initialRect, started: false, target: null, intent: null, proposal: original,
-      bounds: current.current.bounds, projection: projectWorkspace(original, current.current.bounds, current.current.gap), source: existing ? undefined : window };
+      bounds: current.current.bounds, projection: projectWorkspace(original, current.current.bounds, current.current.gap), bodyWidths: new Map(), source: existing ? undefined : window };
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* See begin. */ }
     // Do not prevent a source row's ordinary click before a drag actually starts.
   }, [local, displayedRect]);

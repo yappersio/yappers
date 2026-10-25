@@ -322,15 +322,24 @@ export function WorkspaceRoute(props: Props) {
     ? { left: text.dockLeft, right: text.dockRight, top: text.dockTop, bottom: text.dockBottom }[dropTarget.edge]
     : `${{ left: text.dropLeft, right: text.dropRight, top: text.dropAbove, bottom: text.dropBelow,
       center: gestures.movingId && !workspace.windows[gestures.movingId] ? text.add : text.dropSwap }[dropTarget.edge]} · ${title(dropTarget.windowId)}`;
-  const filter = (query: string) => catalogue.items.filter(item => `${item.title} ${item.subtitle ?? ""}`.toLocaleLowerCase(locale).includes(query.toLocaleLowerCase(locale)));
-  const spaceRows = () => catalogue.spaces.filter(space => !space.loaded).map(space => <button type="button" key={space.id} className="workspace-space-row" onClick={() => { void catalogue.loadSpace(space.id); }}><span>{space.name}</span><Plus size={13} aria-hidden="true" /></button>);
-  const sourceRows = (query: string, dialog = false) => filter(query).map(item => {
+  // The catalogue can hold thousands of rows. They are built once per catalogue, query or window
+  // count, never for a gesture's re-render (pickup, a new drop target, release); the handlers
+  // read the latest state when they run.
+  const rowState = useRef({ openSource, gestures, picker, windowCount: Object.keys(workspace.windows).length });
+  rowState.current = { openSource, gestures, picker, windowCount: Object.keys(workspace.windows).length };
+  const filter = useCallback((query: string) => catalogue.items.filter(item => `${item.title} ${item.subtitle ?? ""}`.toLocaleLowerCase(locale).includes(query.toLocaleLowerCase(locale))), [catalogue.items, locale]);
+  const spaceRows = useCallback(() => catalogue.spaces.filter(space => !space.loaded).map(space => <button type="button" key={space.id} className="workspace-space-row" onClick={() => { void catalogue.loadSpace(space.id); }}><span>{space.name}</span><Plus size={13} aria-hidden="true" /></button>), [catalogue.spaces, catalogue.loadSpace]);
+  const sourceRows = useCallback((items: typeof catalogue.items, dialog = false) => items.map(item => {
     const Icon = workspaceSourceIcon(item.source.kind);
-    return <button type="button" key={sourceKey(item.source)} className="workspace-source-row" title={item.title} onClick={event => { if (!gestures.justDragged()) openSource(item.source, item.title, dialog ? picker?.direction : undefined, dialog ? picker?.anchorId : undefined, event.currentTarget, dialog ? picker?.dockEdge : undefined); }}
-      onPointerDown={event => { if (!dialog && Object.keys(workspace.windows).length < MAX_WORKSPACE_WINDOWS) gestures.source({ id: `window-${crypto.randomUUID()}`, source: item.source, title: item.title }, event); }}>
+    return <button type="button" key={sourceKey(item.source)} className="workspace-source-row" title={item.title} onClick={event => { const row = rowState.current; if (!row.gestures.justDragged()) row.openSource(item.source, item.title, dialog ? row.picker?.direction : undefined, dialog ? row.picker?.anchorId : undefined, event.currentTarget, dialog ? row.picker?.dockEdge : undefined); }}
+      onPointerDown={event => { const row = rowState.current; if (!dialog && row.windowCount < MAX_WORKSPACE_WINDOWS) row.gestures.source({ id: `window-${crypto.randomUUID()}`, source: item.source, title: item.title }, event); }}>
       <Icon size={16} aria-hidden="true" /><span><strong>{item.title}</strong>{item.subtitle && <small>{item.subtitle}</small>}</span><Plus size={13} aria-hidden="true" />
     </button>;
-  });
+  }), []);
+  const navMatches = useMemo(() => filter(navQuery), [filter, navQuery]);
+  const navList = useMemo(() => <div className="workspace-source-list">{spaceRows()}{catalogue.loading ? <p>{text.sourceLoading}</p> : sourceRows(navMatches)}{!catalogue.loading && navMatches.length === 0 && <p>{text.sourceEmpty}</p>}</div>,
+    [spaceRows, sourceRows, navMatches, catalogue.loading, text.sourceLoading, text.sourceEmpty]);
+  const pickerMatches = picker === null ? [] : filter(pickerQuery);
 
   if (isMobileRuntime()) return <p className="workspace-desktop-only">{text.desktopOnly}</p>;
   if (!ready) return null;
@@ -340,7 +349,7 @@ export function WorkspaceRoute(props: Props) {
         <div className="workspace-name" title={workspace.name}>{workspace.name}</div>
         <div className="workspace-slots">{state.document.order.map((id, index) => <button type="button" key={id} aria-current={id === workspace.id ? "page" : undefined} aria-label={`${index + 1}: ${state.document.workspaces[id].name}`} title={state.document.workspaces[id].name} onClick={() => selectWorkspace(id)}>{index + 1}</button>)}</div>
         <label className="workspace-source-search"><Search size={15} aria-hidden="true" /><input value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} /></label>
-        <div className="workspace-source-list">{spaceRows()}{catalogue.loading ? <p>{text.sourceLoading}</p> : sourceRows(navQuery)}{!catalogue.loading && filter(navQuery).length === 0 && <p>{text.sourceEmpty}</p>}</div>
+        {navList}
       </nav>
     </NavSlot>
     <main className="workspace-route" data-workspace-id={workspace.id}
@@ -376,7 +385,7 @@ export function WorkspaceRoute(props: Props) {
     </main>
     {inspector && workspace.windows[inspector.id] && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={workspace.windows[inspector.id].source} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
-    <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><label className="workspace-source-search"><Search size={15} /><input autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /></label><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerQuery, true)}{filter(pickerQuery).length === 0 && <p>{text.sourceEmpty}</p>}</div></div></HubDialog>
+    <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><label className="workspace-source-search"><Search size={15} /><input autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /></label><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p>{text.sourceEmpty}</p>}</div></div></HubDialog>
     <HubPromptDialog open={form !== null} onClose={() => setForm(null)} title={form?.kind === "save" ? text.save : text.rename} fieldLabel={text.name} value={workspace.name} maxLength={80} submitLabel={form?.kind === "save" ? text.save : text.rename} cancelLabel={text.cancel} morphFrom={form?.anchor} validate={value => value.trim().length ? null : text.emptyName} onSubmit={submitForm} />
   </WorkspaceProfileProvider>;
 }

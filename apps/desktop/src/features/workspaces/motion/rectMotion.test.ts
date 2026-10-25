@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rectMotionPlan } from "./rectMotion";
+import { heldContentWidth, LIVE_CONTENT_STEP, rectMotionPlan } from "./rectMotion";
 
 describe("Workspace material motion", () => {
   it("uses an unscaled maximum envelope for shrinking glass", () => {
@@ -30,5 +30,35 @@ describe("Workspace material motion", () => {
     expect(plan.width).toBe(300);
     expect(plan.height).toBe(800);
     expect(Object.keys(plan.from).sort()).toEqual(["clipPath", "transform"]);
+  });
+});
+
+describe("Workspace live resize content width", () => {
+  it("holds the window's own width on pickup and while the frame shrinks by up to one step", () => {
+    expect(heldContentWidth(466.5, 466.5)).toBe(466.5);
+    expect(heldContentWidth(466.5, 460)).toBe(466.5);
+    expect(heldContentWidth(466.5, 466.5 - LIVE_CONTENT_STEP)).toBe(466.5);
+  });
+  it("takes the next step up once the frame outgrows it or leaves it a step behind", () => {
+    expect(heldContentWidth(466.5, 467)).toBe(480);
+    expect(heldContentWidth(466.5, 400)).toBe(432);
+    expect(heldContentWidth(480, 481)).toBe(528);
+  });
+  it("never lays content out narrower than its frame or than one step", () => {
+    for (const frame of [1, 47, 48, 49, 300, 301.25, 959]) {
+      const held = heldContentWidth(1000, frame);
+      expect(held).toBeGreaterThanOrEqual(frame);
+      expect(held).toBeGreaterThanOrEqual(LIVE_CONTENT_STEP);
+      expect(held - frame).toBeLessThan(LIVE_CONTENT_STEP);
+    }
+  });
+  it("re-lays content out about once per step in a steady drag, not once per frame", () => {
+    let held = 600, layouts = 0;
+    for (let frame = 600; frame >= 300; frame -= 4) {
+      const next = heldContentWidth(held, frame);
+      if (next !== held) layouts += 1;
+      held = next;
+    }
+    expect(layouts).toBeLessThanOrEqual(Math.ceil(300 / LIVE_CONTENT_STEP));
   });
 });

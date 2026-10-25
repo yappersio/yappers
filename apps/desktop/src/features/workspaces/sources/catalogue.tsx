@@ -42,5 +42,6 @@ export function useWorkspaceCatalogue(accountId: string, contacts: readonly Cont
     }
     return [item];
   }), [items, streams, contacts, tr]);
-  return { items: options, loading: list === null || list.status === "loading" || groups.loading, spaces: spaces.map((space, i) => ({ id: space.spaceId, name: space.name, loaded: entries[i]?.kind === "channels" })), loadSpace };
+  const spaceRows = useMemo(() => spaces.map((space, i) => ({ id: space.spaceId, name: space.name, loaded: entries[i]?.kind === "channels" })), [spaces, entries]);
+  return { items: options, loading: list === null || list.status === "loading" || groups.loading, spaces: spaceRows, loadSpace };
 }

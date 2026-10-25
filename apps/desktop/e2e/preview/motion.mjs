@@ -516,6 +516,19 @@ const WORLDS = {
       await waitForPreviewControls(page);
     },
   },
+  // Six busy channel windows in a balanced Workspace (`dev/previewWorkspaceSeed.ts`).
+  "workspaces-six": {
+    query: (look, locale) => `scenario=workspaces-six-channels&route=%2Fworkspaces&look=${look}&locale=${locale}&quality=full`,
+    async ready(page) {
+      await waitForPreviewControls(page);
+      await page.waitForFunction(
+        () => document.querySelectorAll("[data-workspace-window] [data-scope='message-group']").length >= 6 &&
+          document.querySelector(".workspace-separator.is-x") !== null,
+        null,
+        { timeout: 15_000 },
+      );
+    },
+  },
   "gallery-art": {
     query: (look, locale) => `scenario=gallery-art&look=${look}&locale=${locale}&quality=full`,
     async ready(page) {
@@ -591,6 +604,26 @@ const TRANSITIONS = {
       await waitForContext(page, true);
       await clickChannelTool(page, "pins");
       await waitForContext(page, false);
+    },
+  },
+  // A live Workspace seam drag across six channel windows: one move per frame, 160 px out and
+  // back, then the release's commit. Each window's frame, glass and timeline follow the seam.
+  "workspace-seam-resize": {
+    world: "workspaces-six",
+    async run(page) {
+      const seam = page.locator(".workspace-separator.is-x").first();
+      await seam.waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
+      const box = await seam.boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const frame = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      for (const offset of [...Array.from({ length: 41 }, (_, i) => -4 * i), ...Array.from({ length: 81 }, (_, i) => -160 + 4 * i), ...Array.from({ length: 41 }, (_, i) => 160 - 4 * i)]) {
+        await page.mouse.move(x + offset, y);
+        await frame();
+      }
+      await page.mouse.up();
+      await page.locator(".workspace-separator.is-x").first().waitFor({ state: "visible", timeout: ACTION_TIMEOUT_MS });
     },
   },
   // A popover out of its trigger: the composer's emoji picker, opened and closed with Escape.
