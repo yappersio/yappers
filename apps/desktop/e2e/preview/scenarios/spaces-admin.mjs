@@ -28,6 +28,15 @@ export const SPACES_ADMIN_SCENARIOS = [
     ],
   },
   {
+    id: "space-relays-trust-changed",
+    world: "space-relays-changed",
+    route: `/spaces/${spaceId("film-club")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.relays.title" },
+      { kind: "wait", ms: 700 },
+    ],
+  },
+  {
     id: "space-relays-trust-standard",
     world: "default",
     route: `/spaces/${spaceId("film-club")}`,

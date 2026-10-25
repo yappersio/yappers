@@ -16,6 +16,7 @@ export const networkMessages: MessageCatalog["network"] = {
   choicesLabel: "Aktarma sunucularını seç",
   defaultRelays: "Varsayılan sunucular",
   defaultRelaysHint: "Önce Space, ardından Yappers sunucuları (Avrupa, ABD).",
+  defaultRelaysHintPrivate: "Yappers sunucuları (Avrupa, ABD) ve güvendiğin Space sunucuları.",
   ownRelays: "Kendi sunucuların",
   ownRelaysHint: "Senin işlettiğin en fazla üç sunucu.",
   statusOff: "Ağ çalışmadığı için aktarma sunucuları kapalı.",

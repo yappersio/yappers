@@ -2,7 +2,9 @@ import { ChevronRight, Network } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useShellDrawer } from "../../app/shell/RegionSlots";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { scopedSetSpaceRelayTrust, scopedSetSpaceRelays, scopedSpaceRelays } from "../../bridge/scopedRelayBridge";
+import {
+  scopedSetSpaceRelayTrust, scopedSetSpaceRelays, scopedSpaceRelays, type ScopedSpaceRelayTrust,
+} from "../../bridge/scopedRelayBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useI18n } from "../../i18n/I18nProvider";
 import { loadConnectionPrivacy, useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
@@ -50,11 +52,11 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
   const [relays, setRelays] = useState<string[] | null>(null);
   const [draft, setDraft] = useState(["", "", ""]);
   const [busy, setBusy] = useState(false);
-  // R7-4: whether this device trusts the Space's relays in privacy mode, saved on each change.
-  const [trusted, setTrusted] = useState(false);
+  // R7-4: how this device trusts the Space's relays in privacy mode, saved on each change.
+  const [trust, setTrust] = useState<ScopedSpaceRelayTrust>("off");
   const [trusting, setTrusting] = useState(false);
   const privacy = useConnectionPrivacy().settings;
-  const trustRow = spaceRelayTrustRow(relays, privacy?.connectionPrivacy ?? null);
+  const trustRow = spaceRelayTrustRow(relays, trust, privacy?.connectionPrivacy ?? null);
   const generation = useRef(0), editable = useRef(canEdit);
   editable.current = canEdit;
   function refused(error: unknown) {
@@ -63,6 +65,7 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
       description: code === "scoped_invalid_input" ? text.invalid : messages.scopedSpaces.errorMessage(code),
       owner: "space-settings" });
   }
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     const current = ++generation.current;
     setRelays(null); setBusy(false); setTrusting(false);
@@ -70,21 +73,24 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
     if (open) void scopedSpaceRelays(spaceId).then((value) => {
       if (current !== generation.current) return;
       const saved = value.relays;
-      setRelays(saved); setTrusted(value.trusted); setDraft([saved[0] ?? "", saved[1] ?? "", saved[2] ?? ""]);
+      setRelays(saved); setTrust(value.trust); setDraft([saved[0] ?? "", saved[1] ?? "", saved[2] ?? ""]);
     }, (error: unknown) => { if (current === generation.current) { refused(error); onClose(); } });
     return () => { generation.current += 1; };
-  }, [spaceId, open]);
+  }, [spaceId, open, reload]);
 
-  async function trust(next: boolean) {
-    if (trusting) return;
+  // Trust names the relays shown here: when the Space pins others by then, it is refused and
+  // the dialog reads the new ones.
+  async function changeTrust(next: boolean) {
+    if (trusting || relays === null) return;
     const current = generation.current;
     setTrusting(true);
     try {
-      const value = await scopedSetSpaceRelayTrust(spaceId, next);
-      if (current === generation.current) setTrusted(value.trusted);
-    } catch {
+      const value = await scopedSetSpaceRelayTrust(spaceId, relays, next);
+      if (current === generation.current) { setRelays(value.relays); setTrust(value.trust); }
+    } catch (error) {
       if (current === generation.current) {
         toast.show({ tone: "danger", title: text.trust, description: text.trustFailed, owner: "space-settings" });
+        if (commandErrorCode(error) === "scoped_action_changed") setReload((count) => count + 1);
       }
     } finally { if (current === generation.current) setTrusting(false); }
   }
@@ -135,9 +141,9 @@ export function ScopedSpaceRelaysDialog({ spaceId, spaceName, canEdit, open, onC
               const value = event.target.value; setDraft((current) => current.map((old, i) => i === index ? value : old));
             }} /> : <output className="space-relay-value" data-user-text="" dir="ltr">{value}</output>}
         </HubField>)}
-        {trustRow.visible && <HubSwitch label={text.trust} checked={trusted} busy={trusting}
-          description={trustRow.hint ? text.trustHint : undefined}
-          onCheckedChange={(next) => { void trust(next); }} />}
+        {trustRow.visible && <HubSwitch label={text.trust} checked={trustRow.checked} busy={trusting}
+          description={trustRow.note === "changed" ? text.trustChanged : trustRow.note === "hint" ? text.trustHint : undefined}
+          onCheckedChange={(next) => { void changeTrust(next); }} />}
       </form>
     </HubDialog>
   );

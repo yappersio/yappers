@@ -12,6 +12,15 @@ import { ALL_PERMISSIONS, findMember, permissionsOf } from "./scoped-state.mjs";
 /** The permissions a channel overrides (`RoomPermissions::CHANNEL_OVERRIDABLE`). */
 const OVERRIDABLE_PERMISSIONS = ["add_reactions", "attach_files", "pin_messages", "stream"];
 
+/**
+ * R7-4: how this device trusts `space`'s relays: `changed` once it pins one the user did not
+ * trust (`trustedRelays`, the pins when trusted).
+ */
+function relayTrust(space) {
+  if (space.trustedRelays === undefined) return "off";
+  return (space.relays ?? []).every((url) => space.trustedRelays.includes(url)) ? "trusted" : "changed";
+}
+
 function sameTarget(left, right) {
   return left.kind === right.kind && (left.kind !== "role" || left.roleId === right.roleId);
 }
@@ -441,14 +450,21 @@ export function governanceHandlers(context) {
     },
     scoped_space_relays(args) {
       const space = context.memberSpace(args.spaceId);
-      return { relays: [...(space.relays ?? [])], trusted: space.relayTrusted === true };
+      return { relays: [...(space.relays ?? [])], trust: relayTrust(space) };
     },
-    // R7-4: the device-local trust of a Space's relays in privacy mode.
+    // R7-4: the device-local trust of the relays a Space pinned when the user trusted it.
     scoped_set_space_relay_trust(args) {
       const space = context.memberSpace(args.spaceId);
-      if (typeof args.trusted !== "boolean") refuse("scoped_invalid_input");
-      space.relayTrusted = args.trusted;
-      return { relays: [...(space.relays ?? [])], trusted: space.relayTrusted };
+      if (typeof args.trusted !== "boolean" || !Array.isArray(args.relays)) refuse("scoped_invalid_input");
+      const pinned = space.relays ?? [];
+      if (args.trusted) {
+        if (pinned.length === 0) refuse("scoped_invalid_input");
+        if ([...args.relays].sort().join("\n") !== [...pinned].sort().join("\n")) refuse("scoped_action_changed");
+        space.trustedRelays = [...pinned];
+      } else {
+        delete space.trustedRelays;
+      }
+      return { relays: [...pinned], trust: relayTrust(space) };
     },
     scoped_set_space_relays(args) {
       const space = context.memberSpace(args.spaceId);

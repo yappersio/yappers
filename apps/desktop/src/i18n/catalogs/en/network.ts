@@ -20,6 +20,8 @@ export const networkMessages = {
   choicesLabel: "Choose your relays",
   defaultRelays: "Default relays",
   defaultRelaysHint: "Space relays first, then Yappers relays (Europe, US).",
+  // R7-4: privacy mode uses a Space's relay only once the user trusts it.
+  defaultRelaysHintPrivate: "Yappers relays (Europe, US), and Space relays you trust.",
   ownRelays: "Your own relays",
   ownRelaysHint: "Up to three relays you run yourself.",
   statusOff: "Relays are off while the network isn't running.",

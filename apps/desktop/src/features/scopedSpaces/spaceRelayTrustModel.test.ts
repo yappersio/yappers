@@ -1,16 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { spaceRelayTrustRow } from "./spaceRelayTrustModel";
 
+const relays = ["https://relay.example.org/"];
+
 describe("the Space relay trust row", () => {
   it("shows only for a Space whose relays are read and set", () => {
-    expect(spaceRelayTrustRow(null, "private")).toEqual({ visible: false, hint: false });
-    expect(spaceRelayTrustRow([], "private")).toEqual({ visible: false, hint: false });
-    expect(spaceRelayTrustRow(["https://relay.example.org/"], "standard").visible).toBe(true);
+    expect(spaceRelayTrustRow(null, "trusted", "private")).toEqual({ visible: false, checked: false, note: null });
+    expect(spaceRelayTrustRow([], "trusted", "private")).toEqual({ visible: false, checked: false, note: null });
+    expect(spaceRelayTrustRow(relays, "off", "standard").visible).toBe(true);
   });
-  it("explains itself only in privacy mode", () => {
-    const relays = ["https://relay.example.org/"];
-    expect(spaceRelayTrustRow(relays, "private").hint).toBe(true);
-    expect(spaceRelayTrustRow(relays, "standard").hint).toBe(false);
-    expect(spaceRelayTrustRow(relays, null).hint).toBe(false);
+  it("is on only while every pinned relay is trusted", () => {
+    expect(spaceRelayTrustRow(relays, "trusted", "private").checked).toBe(true);
+    expect(spaceRelayTrustRow(relays, "off", "private").checked).toBe(false);
+    expect(spaceRelayTrustRow(relays, "changed", "private").checked).toBe(false);
+  });
+  it("says a changed relay needs trust again, else explains itself only in privacy mode", () => {
+    expect(spaceRelayTrustRow(relays, "changed", "standard").note).toBe("changed");
+    expect(spaceRelayTrustRow(relays, "changed", "private").note).toBe("changed");
+    expect(spaceRelayTrustRow(relays, "off", "private").note).toBe("hint");
+    expect(spaceRelayTrustRow(relays, "trusted", "standard").note).toBe(null);
+    expect(spaceRelayTrustRow(relays, "off", null).note).toBe(null);
   });
 });

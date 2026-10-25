@@ -51,6 +51,7 @@ export const scopedSpacesMessages = {
     // R7-4: a device-local switch; privacy mode uses a Space's own relays only once it is on.
     trust: "Trust this Space's relay",
     trustHint: "Can make this Space faster. It works without it too.",
+    trustChanged: "This Space's relay changed. Trust it again?",
     trustFailed: "Your choice wasn't saved. Try again.",
   },
   railTitle: "Spaces",

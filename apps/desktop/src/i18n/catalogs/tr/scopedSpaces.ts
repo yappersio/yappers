@@ -28,6 +28,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
     clearDescription: "Yalnızca bu Space'in sunucu tercihleri temizlenecek.",
     trust: "Space sunucusuna güven",
     trustHint: "Bu Space'i hızlandırabilir. Onsuz da çalışır.",
+    trustChanged: "Space sunucusu değişti. Yeniden güvenilsin mi?",
     trustFailed: "Seçimin kaydedilmedi. Tekrar dene.",
   },
   railTitle: "Space'ler",

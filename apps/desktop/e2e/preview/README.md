@@ -94,6 +94,7 @@ place in a label).
 | `screen-share-dm` | As `dm-call-in-call`, with Aiko sharing her screen in the call: the DM call view shows "Aiko is sharing their screen" with Watch. |
 | `message-body` | As `default`, with a `#message-lab` channel added to Tokyo Crew and Aiko's conversation replaced (`fixtures/message-body.mjs`): every kind of message text (markup, code blocks, spoilers, quotes, links, an IDN look-alike and a user name in an address, images, a YouTube card, a video card, Space invitation cards in every state, mentions) and replies in every state. Opens `#message-lab`. |
 | `space-relays-privacy` | As `default`, in privacy mode: a Space's relays (Film Club's, opened from its Space relays button) show the "Trust this Space's relay" switch with its one-line hint (R7-4). The catalogue ids `space-relays-trust` and `space-relays-trust-standard` open that dialog in and out of privacy mode. |
+| `space-relays-changed` | As `space-relays-privacy`, with Film Club's relay changed since this device trusted it: the switch is off and says the relay changed. Catalogue id `space-relays-trust-changed`. |
 
 ## Fixtures
 
