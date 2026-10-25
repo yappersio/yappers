@@ -10,7 +10,7 @@
   .workspace-drop-guide-destination {
     z-index:var(--hub-layer-drag);
     border:var(--hub-line-width) var(--hub-focus-style) var(--hub-line-accent);
-    border-radius:var(--hub-radius-stage);
+    border-radius:var(--hub-radius-panel);
     background:color-mix(in srgb,var(--hub-accent) 6%,transparent);
   }
   .workspace-drop-guide[data-drop-edge="center"] .workspace-drop-guide-destination { background:transparent; }

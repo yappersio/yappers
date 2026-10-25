@@ -141,7 +141,7 @@ export function WorkspaceRoute(props: Props) {
     return new Map(ids.map((id, index) => [id, 30 + index * 3]));
   }, [gestures.presentation.floating, workspace.focusedId]);
   useWorkspaceRectMotion({ stage, workspaceId: `${props.accountId}:${workspace.id}`, projection: gestures.projection, movingId: gestures.movingId,
-    resizing: gestures.resizing, active: gestures.active, origins: origins.current.rects, pendingOrigin: pendingOrigin.current });
+    resizing: gestures.resizing, active: gestures.active, origins: origins.current.rects, pendingOrigin: pendingOrigin.current, stageKey: `${bounds.width}x${bounds.height}:${gap}` });
   const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
   useWorkspaceOnScreen(focusedSource);
   usePublishWorkspaceConversation(focusedSource);

@@ -12,6 +12,11 @@ interface Options {
   active: boolean;
   origins: Map<string, WorkspaceRect>;
   pendingOrigin: WorkspaceRect | null;
+  /**
+   * The stage's measured size and gap. A change of it (the app window resized, the inspector
+   * docked, the first measure after mount) re-tiles at once: only a change of the arrangement morphs.
+   */
+  stageKey: string;
 }
 
 interface FrameOwner {
@@ -26,9 +31,10 @@ interface FrameOwner {
 const sameRect = (a: WorkspaceRect, b: WorkspaceRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 /** One read phase precedes every geometry write, so chat reflow cannot split the frame transaction. */
-export function useWorkspaceRectMotion({ stage, workspaceId, projection, movingId, resizing, active, origins, pendingOrigin }: Options): void {
+export function useWorkspaceRectMotion({ stage, workspaceId, projection, movingId, resizing, active, origins, pendingOrigin, stageKey }: Options): void {
   const owners = useRef(new Map<string, FrameOwner>());
   const scope = useRef<string | null>(null);
+  const stageSeen = useRef(stageKey);
 
   useLayoutEffect(() => {
     const element = stage.current;
@@ -44,6 +50,8 @@ export function useWorkspaceRectMotion({ stage, workspaceId, projection, movingI
     });
     const retained = new Set(frames.map(frame => frame.id));
     const removed = [...owners.current.keys()].some(id => !retained.has(id));
+    const stageChanged = stageSeen.current !== stageKey;
+    stageSeen.current = stageKey;
     if (!changedScope && !removed && frames.every(frame => !frame.changed)) return;
 
     // Read every presented rectangle and copy computed values before cancelling
@@ -66,13 +74,13 @@ export function useWorkspaceRectMotion({ stage, workspaceId, projection, movingI
     for (const frame of measured) if (frame.changed) frame.previous?.dispose();
     for (const frame of measured) {
       if (!frame.changed) continue;
-      const duration = frame.directResize ? 0 : 250;
+      const duration = frame.directResize || stageChanged ? 0 : 250;
       const content = animateWorkspaceRect(frame.content, frame.from, frame.target, false, duration, frame.moving, frame.contentSettings);
       const material = animateWorkspaceRect(frame.material, frame.from, frame.target, true, duration, frame.moving, frame.materialSettings);
       owners.current.set(frame.id, { content: frame.content, material: frame.material, target: { ...frame.target }, moving: frame.moving, resizing: frame.directResize,
         dispose: () => { content(); material(); } });
     }
-  }, [stage, workspaceId, projection, movingId, resizing, active, origins, pendingOrigin]);
+  }, [stage, workspaceId, projection, movingId, resizing, active, origins, pendingOrigin, stageKey]);
 
   useLayoutEffect(() => () => {
     for (const owner of owners.current.values()) owner.dispose();
