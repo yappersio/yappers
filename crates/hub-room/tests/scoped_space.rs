@@ -60,13 +60,13 @@ use hub_core::{
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopeProofReference, RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
     room_scoped_writer::{
         RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedV2Action,
-        RoomScopedWriterOpenedAction,
+        RoomScopedWriterOpenedAction, RoomScopedWriterOpenedExtensions,
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     wire::{ContentKeyCiphertext, HpkeEncapsulation, KeyWrapSuite, WireVersion},
@@ -1036,6 +1036,17 @@ fn keys_sealed_operation(
     )
 }
 
+/// An anchor naming the Space head `head` alone (P-SPACE-AUTHZ section 1).
+fn space_anchor(head: RoomOperationId) -> RoomScopedAnchor {
+    RoomScopedAnchor {
+        space: BoundedVec::new(vec![head]).unwrap(),
+        channel: BoundedVec::new(vec![]).unwrap(),
+    }
+}
+
+/// `account`'s `OPENED` of its device lane, written under an anchor naming
+/// its incarnation `membership`, as every honest lane opens (P-SPACE-AUTHZ
+/// section 1): the lane's positions from it on are covered.
 #[allow(
     clippy::too_many_arguments,
     reason = "explicit signed-operation fixture fields"
@@ -1051,6 +1062,65 @@ fn opened_operation(
     previous: Option<RoomOperationId>,
     branch_nonce: [u8; 32],
     created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    opened_operation_under(
+        key,
+        account,
+        manifest,
+        room,
+        channel,
+        membership,
+        author_seq,
+        previous,
+        branch_nonce,
+        created_at_ms,
+        Some(space_anchor(membership)),
+    )
+}
+
+/// `account`'s anchored `OPENED` of its lane in `channel` at position 1
+/// ([`opened_operation`]), signed at `created_at_ms`: what a lane's content
+/// follows.
+fn lane_open(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    membership: RoomOperationId,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    opened_operation(
+        key,
+        account,
+        manifest,
+        room,
+        channel,
+        membership,
+        1,
+        None,
+        [0x0F; 32],
+        created_at_ms,
+    )
+}
+
+/// [`opened_operation`] written under `anchor`, or under none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit signed-operation fixture fields"
+)]
+fn opened_operation_under(
+    key: &DeviceKeyBundle,
+    account: AccountId,
+    manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    membership: RoomOperationId,
+    author_seq: u64,
+    previous: Option<RoomOperationId>,
+    branch_nonce: [u8; 32],
+    created_at_ms: u64,
+    anchor: Option<RoomScopedAnchor>,
 ) -> SignedRoomScopedOperation {
     let lane = RoomScopedWriterLaneIdBody {
         version: WireVersion::new(),
@@ -1069,7 +1139,10 @@ fn opened_operation(
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment,
-        ext: Default::default(),
+        ext: RoomScopedWriterOpenedExtensions {
+            anchor,
+            ..Default::default()
+        },
     };
     build_operation(
         writer_scope(room, channel, account, membership),
@@ -4228,7 +4301,7 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
         Some(member_grant_op.unsigned.operation_id),
         1_055,
     );
-    let owner_message = message_operation(
+    let owner_open = opened_operation(
         &owner_key,
         OWNER,
         OWNER_MANIFEST,
@@ -4237,11 +4310,36 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
         genesis_op.unsigned.operation_id,
         1,
         None,
+        [62; 32],
+        1_057,
+    );
+    let owner_message = message_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        genesis_op.unsigned.operation_id,
+        2,
+        Some(owner_open.unsigned.operation_id),
         [61; 32],
         1_060,
         epoch_id,
     );
     let member_incarnation = accept_op.unsigned.operation_id;
+    let member_open = opened_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        channel,
+        member_incarnation,
+        1,
+        None,
+        [63; 32],
+        1_065,
+    );
+    let member_open_id = member_open.unsigned.operation_id;
     let state = reduce_scoped_space(
         room,
         &[
@@ -4252,7 +4350,9 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
             accept_op,
             member_grant_op,
             epoch_op,
+            owner_open,
             owner_message.clone(),
+            member_open,
         ],
     )
     .unwrap();
@@ -4285,8 +4385,8 @@ fn member_cannot_edit_others_message_even_with_delete_permission() {
         room,
         channel,
         member_incarnation,
-        1,
-        None,
+        2,
+        Some(member_open_id),
         member_message_identity,
         owner_message.unsigned.operation_id,
         [97; 32],
@@ -4304,10 +4404,22 @@ fn edit_of_unarrived_create_is_pending_then_admitted() {
     let world = build_world();
     // A sibling device of OWNER's: "sibling devices may author revisions"
     // (`RoomScopedMessageIdBody`'s own doc comment), and a fresh device's
-    // own writer-lane chain starts at author_seq 1 with no predecessor,
-    // which keeps `validate_direct_dependencies` trivially satisfied so the
-    // only source of a `Pending` verdict below is the missing create itself.
+    // own writer-lane chain opens under its anchor, which keeps
+    // `validate_direct_dependencies` satisfied so the only source of a
+    // `Pending` verdict below is the missing create itself.
     let owner_second_device = device(9);
+    let sibling_open = opened_operation(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_incarnation(),
+        1,
+        None,
+        [72; 32],
+        1_085,
+    );
     let owner_message_identity = RoomScopedMessageIdBody {
         version: WireVersion::new(),
         room_id: world.room,
@@ -4322,8 +4434,8 @@ fn edit_of_unarrived_create_is_pending_then_admitted() {
         world.room,
         world.channel,
         world.owner_incarnation(),
-        1,
-        None,
+        2,
+        Some(sibling_open.unsigned.operation_id),
         owner_message_identity,
         world.owner_message.unsigned.operation_id,
         [71; 32],
@@ -4334,6 +4446,7 @@ fn edit_of_unarrived_create_is_pending_then_admitted() {
     let mut ops_without_create = world.operations();
     ops_without_create
         .retain(|op| op.unsigned.operation_id != world.owner_message.unsigned.operation_id);
+    ops_without_create.push(sibling_open.clone());
     let state_without_create = reduce_scoped_space(world.room, &ops_without_create).unwrap();
     let expected_scope = channel_scope(world.room, world.channel);
     assert_eq!(
@@ -4344,7 +4457,7 @@ fn edit_of_unarrived_create_is_pending_then_admitted() {
     );
 
     let mut ops_with_create = world.operations();
-    ops_with_create.push(edit.clone());
+    ops_with_create.extend([sibling_open, edit.clone()]);
     let state = reduce_scoped_space(world.room, &ops_with_create).unwrap();
     assert!(state.is_admitted(edit.unsigned.operation_id));
     assert_eq!(
@@ -4795,6 +4908,15 @@ fn keys_sealed_admits_after_epoch_and_access_grant() {
         MEMBER_MANIFEST,
         accept_op.unsigned.operation_id,
     );
+    let open = lane_open(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        genesis_op.unsigned.operation_id,
+        1_055,
+    );
     let sealed_op = keys_sealed_operation(
         &owner_key,
         OWNER,
@@ -4804,8 +4926,8 @@ fn keys_sealed_admits_after_epoch_and_access_grant() {
         genesis_op.unsigned.operation_id,
         epoch_id,
         vec![grant],
-        1,
-        None,
+        2,
+        Some(open.unsigned.operation_id),
         1_060,
     );
     let state = reduce_scoped_space(
@@ -4817,11 +4939,12 @@ fn keys_sealed_admits_after_epoch_and_access_grant() {
             invite_op,
             accept_op,
             member_grant_op,
+            open,
             sealed_op.clone(),
         ],
     )
     .unwrap();
-    assert!(state.is_admitted(sealed_op.unsigned.operation_id));
+    assert!(state.is_effective(sealed_op.unsigned.operation_id));
 }
 
 #[test]
@@ -4832,7 +4955,17 @@ fn keys_sealed_is_pending_before_epoch_announcement() {
     let owner_incarnation = genesis_op.unsigned.operation_id;
     let (channel_op, channel) =
         channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
-    let state = reduce_scoped_space(room, &[genesis_op, channel_op]).unwrap();
+    let open = lane_open(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        owner_incarnation,
+        1_015,
+    );
+    let open_id = open.unsigned.operation_id;
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op, open]).unwrap();
     assert!(state.channel_key_epoch(channel).is_none());
 
     // No CHANNEL_KEY_EPOCH has been admitted for this channel at all yet, so
@@ -4856,8 +4989,8 @@ fn keys_sealed_is_pending_before_epoch_announcement() {
         owner_incarnation,
         epoch_id,
         vec![grant],
-        1,
-        None,
+        2,
+        Some(open_id),
         1_020,
     );
     assert_eq!(
@@ -4895,7 +5028,17 @@ fn keys_sealed_naming_an_unknown_incarnation_is_admitted() {
     );
     let epoch_id = derive_channel_key_epoch_id(&epoch_body).unwrap();
     let owner_incarnation = genesis_op.unsigned.operation_id;
-    let base = vec![genesis_op, channel_op, epoch_op];
+    let open = lane_open(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        owner_incarnation,
+        1_017,
+    );
+    let open_id = open.unsigned.operation_id;
+    let base = vec![genesis_op, channel_op, epoch_op, open];
     let state = reduce_scoped_space(room, &base).unwrap();
 
     // Names a real, current epoch, but the target's own membership
@@ -4912,8 +5055,8 @@ fn keys_sealed_naming_an_unknown_incarnation_is_admitted() {
         owner_incarnation,
         epoch_id,
         vec![grant],
-        1,
-        None,
+        2,
+        Some(open_id),
         1_020,
     );
     assert_eq!(
@@ -4936,9 +5079,19 @@ fn keys_sealed_in_an_unknown_channel_waits_like_content() {
     let member_key = device(2);
     let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
     let owner_incarnation = genesis_op.unsigned.operation_id;
-    let state = reduce_scoped_space(room, &[genesis_op]).unwrap();
-
     let unknown_channel = RoomChannelId::from_bytes([250; 32]);
+    let open = lane_open(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        unknown_channel,
+        owner_incarnation,
+        1_015,
+    );
+    let open_id = open.unsigned.operation_id;
+    let state = reduce_scoped_space(room, &[genesis_op, open]).unwrap();
+
     let epoch_id = ChannelKeyEpochId::from_bytes([91; 32]);
     let grant = sealed_group(
         MEMBER,
@@ -4955,8 +5108,8 @@ fn keys_sealed_in_an_unknown_channel_waits_like_content() {
         owner_incarnation,
         epoch_id,
         vec![grant],
-        1,
-        None,
+        2,
+        Some(open_id),
         1_020,
     );
     assert_eq!(
@@ -5006,6 +5159,16 @@ fn keys_sealed_rejects_epoch_mismatch() {
         1_016,
     );
     let owner_incarnation = genesis_op.unsigned.operation_id;
+    let open = lane_open(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        owner_incarnation,
+        1_017,
+    );
+    let open_id = open.unsigned.operation_id;
     let state = reduce_scoped_space(
         room,
         &[
@@ -5014,6 +5177,7 @@ fn keys_sealed_rejects_epoch_mismatch() {
             epoch_op,
             other_channel_op,
             other_epoch_op,
+            open,
         ],
     )
     .unwrap();
@@ -5037,8 +5201,8 @@ fn keys_sealed_rejects_epoch_mismatch() {
         owner_incarnation,
         wrong_epoch_id,
         vec![grant],
-        1,
-        None,
+        2,
+        Some(open_id),
         1_020,
     );
     assert_eq!(
@@ -5108,9 +5272,31 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
     );
     let owner_incarnation = genesis_op.unsigned.operation_id;
     let member_incarnation = accept_op.unsigned.operation_id;
-    let ungranted = vec![genesis_op, channel_op, epoch_op, invite_op, accept_op];
+    let owner_open = lane_open(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        owner_incarnation,
+        1_045,
+    );
+    let owner_open_id = owner_open.unsigned.operation_id;
+    let member_open = lane_open(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        channel,
+        member_incarnation,
+        1_052,
+    );
+    let member_open_id = member_open.unsigned.operation_id;
+    let ungranted = vec![
+        genesis_op, channel_op, epoch_op, invite_op, accept_op, owner_open,
+    ];
     let mut granted = ungranted.clone();
-    granted.push(member_grant_op);
+    granted.extend([member_grant_op, member_open.clone()]);
     let state = reduce_scoped_space(room, &granted).unwrap();
     assert!(
         !state
@@ -5131,8 +5317,8 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
         member_incarnation,
         epoch_id,
         vec![member_self_grant],
-        1,
-        None,
+        2,
+        Some(member_open_id),
         1_055,
     );
     assert_eq!(
@@ -5140,14 +5326,19 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
         ScopedAuthorization::Admit
     );
     // Without the grant, no access source names MEMBER's incarnation yet:
-    // like any content, the seal waits for one.
+    // like any content, the lane's opening waits for one, and the seal
+    // with it.
     let without_grant = reduce_scoped_space(room, &ungranted).unwrap();
     assert_eq!(
-        authorize_scoped_operation(&without_grant, &member_attempt),
+        authorize_scoped_operation(&without_grant, &member_open),
         ScopedAuthorization::Pending {
             missing: Vec::new(),
         }
     );
+    assert!(matches!(
+        authorize_scoped_operation(&without_grant, &member_attempt),
+        ScopedAuthorization::Pending { .. }
+    ));
 
     // OWNER reads every channel: admitted.
     let owner_grant = sealed_group(MEMBER, &member_key, MEMBER_MANIFEST, member_incarnation);
@@ -5160,8 +5351,8 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
         owner_incarnation,
         epoch_id,
         vec![owner_grant],
-        1,
-        None,
+        2,
+        Some(owner_open_id),
         1_055,
     );
     assert_eq!(
@@ -5181,6 +5372,15 @@ fn keys_sealed_needs_access_and_no_permission_bit() {
 fn concurrent_edits_resolve_to_the_greatest_created_at_then_operation_id() {
     let world = build_world();
     let owner_second_device = device(9);
+    let second_open = lane_open(
+        &owner_second_device,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        world.owner_incarnation(),
+        1_085,
+    );
     let owner_message_id = world.owner_message.unsigned.operation_id;
     let owner_message_identity = RoomScopedMessageIdBody {
         version: WireVersion::new(),
@@ -5212,8 +5412,8 @@ fn concurrent_edits_resolve_to_the_greatest_created_at_then_operation_id() {
             world.room,
             world.channel,
             world.owner_incarnation(),
-            1,
-            None,
+            2,
+            Some(second_open.unsigned.operation_id),
             owner_message_identity,
             owner_message_id,
             [72; 32],
@@ -5233,6 +5433,7 @@ fn concurrent_edits_resolve_to_the_greatest_created_at_then_operation_id() {
             .operation_id;
 
         let mut ops = world.operations();
+        ops.push(second_open.clone());
         ops.push(first_edit.clone());
         ops.push(second_edit.clone());
         let state = reduce_scoped_space(world.room, &ops).unwrap();
@@ -5243,6 +5444,104 @@ fn concurrent_edits_resolve_to_the_greatest_created_at_then_operation_id() {
         ops.reverse();
         assert_eq!(reduce_scoped_space(world.room, &ops).unwrap(), state);
     }
+}
+
+/// P-SPACE-AUTHZ section 1 (amended 2026-10-25): a writer-lane position no
+/// anchor covers has no effect, whatever it holds and whoever wrote it --
+/// here OWNER's own devices: a chain a message opens, and one an `OPENED`
+/// naming no anchor opens, with the message after it. An anchored `OPENED`
+/// is covered by its own anchor, and what follows it keeps its effect.
+/// Either order folds alike, and a lane's profile reads the same: nothing
+/// has effect below the chain's first anchor.
+#[test]
+fn a_lane_position_no_anchor_covers_has_no_effect() {
+    let world = build_world();
+    let owner = world.owner_incarnation();
+    let message = |key: &DeviceKeyBundle,
+                   author_seq: u64,
+                   previous: Option<&SignedRoomScopedOperation>,
+                   nonce: u8| {
+        message_operation(
+            key,
+            OWNER,
+            OWNER_MANIFEST,
+            world.room,
+            world.channel,
+            owner,
+            author_seq,
+            previous.map(|previous| previous.unsigned.operation_id),
+            [nonce; 32],
+            1_090 + author_seq,
+            world.epoch_id,
+        )
+    };
+    // A client skipping anchors opens its chain with a message...
+    let unopened = message(&device(9), 1, None, 81);
+    // ... or with an `OPENED` naming no anchor.
+    let bare = device(10);
+    let bare_open = opened_operation_under(
+        &bare,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        owner,
+        1,
+        None,
+        [82; 32],
+        1_090,
+        None,
+    );
+    let after_bare = message(&bare, 2, Some(&bare_open), 83);
+    // An honest device opens its chain under its anchor.
+    let honest = device(11);
+    let honest_open = lane_open(
+        &honest,
+        OWNER,
+        OWNER_MANIFEST,
+        world.room,
+        world.channel,
+        owner,
+        1_090,
+    );
+    let after_honest = message(&honest, 2, Some(&honest_open), 84);
+
+    let mut ops = world.operations();
+    ops.extend([
+        unopened.clone(),
+        bare_open.clone(),
+        after_bare.clone(),
+        honest_open.clone(),
+        after_honest.clone(),
+    ]);
+    let state = reduce_scoped_space(world.room, &ops).unwrap();
+    for skipped in [&unopened, &bare_open, &after_bare] {
+        assert_eq!(
+            state.ineffective_reason(skipped.unsigned.operation_id),
+            Some(&ScopedRejectReason::Unanchored)
+        );
+    }
+    for kept in [&honest_open, &after_honest] {
+        assert!(state.is_effective(kept.unsigned.operation_id));
+    }
+    ops.reverse();
+    assert_eq!(reduce_scoped_space(world.room, &ops).unwrap(), state);
+
+    let chain = LanePosition::of(&after_honest).unwrap().chain;
+    let anchors = state.chain_anchors(&chain);
+    assert_eq!(anchors.anchored_from, Some(1));
+    // Were the chain's first anchor at position 2, position 1 would have
+    // no effect, and the lane would stand from 2 on.
+    let later = ChainAnchors {
+        anchored_from: Some(2),
+        ..anchors
+    };
+    let profile = lane_profile(&state, chain, &later, |_| true);
+    assert_eq!(
+        profile.at(1).reach[ContentNeed::WriteSend.index()],
+        LaneVerdict::NoEffect(ScopedRejectReason::Unanchored)
+    );
+    assert!(profile.at(2).shown(ContentNeed::WriteSend));
 }
 
 /// A second `OPENED` for a device lane that is already open -- here forked
@@ -9657,6 +9956,27 @@ impl ChannelSpace {
             self.epoch_id,
         )
     }
+
+    /// `account`'s anchored `OPENED` of its lane of the channel under
+    /// `membership` ([`lane_open`]): what its messages follow.
+    fn open(
+        &self,
+        key: &DeviceKeyBundle,
+        account: AccountId,
+        manifest: ManifestId,
+        membership: RoomOperationId,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        lane_open(
+            key,
+            account,
+            manifest,
+            self.space.room,
+            self.channel,
+            membership,
+            created_at_ms,
+        )
+    }
 }
 
 fn build_channel_space(permissions: RoomPermissions) -> ChannelSpace {
@@ -9849,12 +10169,19 @@ fn role_access_ends_at_the_unassignments_record() {
         vec![],
         1_070,
     );
+    let lane = fixture.open(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        1_072,
+    );
     let first = fixture.message(
         &space.member_key,
         MEMBER,
         MEMBER_MANIFEST,
         member_accept_id,
-        None,
+        Some(&lane),
         61,
         1_075,
     );
@@ -9869,7 +10196,7 @@ fn role_access_ends_at_the_unassignments_record() {
         1_085,
     );
     let second_id = second.unsigned.operation_id;
-    let granted = [&define, &assign, &role_grant, &first];
+    let granted = [&define, &assign, &role_grant, &lane, &first];
     let state = reduce_scoped_space(space.room, &fixture.with(&granted)).unwrap();
     assert_eq!(state.member_roles(MEMBER), BTreeSet::from([role_id]));
     assert_eq!(
@@ -9925,7 +10252,7 @@ fn role_access_ends_at_the_unassignments_record() {
     let record = fixture.owner_record(
         &unassign,
         MEMBER,
-        vec![chain_cutoff(Some(member_accept_id), &space.member_key, 1)],
+        vec![chain_cutoff(Some(member_accept_id), &space.member_key, 2)],
         &role_grant,
         1_090,
     );
@@ -9982,12 +10309,19 @@ fn an_admin_reads_every_channel_and_loses_a_private_one_at_the_removals_record()
         space.heads(),
         1_060,
     );
+    let lane = fixture.open(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        1_062,
+    );
     let first = fixture.message(
         &space.third_key,
         THIRD,
         THIRD_MANIFEST,
         third_accept_id,
-        None,
+        Some(&lane),
         71,
         1_065,
     );
@@ -10002,7 +10336,7 @@ fn an_admin_reads_every_channel_and_loses_a_private_one_at_the_removals_record()
         1_075,
     );
     let second_id = second.unsigned.operation_id;
-    let appointed = [&open_op, &everyone, &appoint, &first];
+    let appointed = [&open_op, &everyone, &appoint, &lane, &first];
     let state = reduce_scoped_space(space.room, &fixture.with(&appointed)).unwrap();
     assert!(state.is_admin(THIRD));
     assert_eq!(state.channel_access(THIRD, fixture.channel), read_write);
@@ -10048,7 +10382,7 @@ fn an_admin_reads_every_channel_and_loses_a_private_one_at_the_removals_record()
     let record = fixture.owner_record(
         &remove,
         THIRD,
-        vec![chain_cutoff(Some(third_accept_id), &space.third_key, 1)],
+        vec![chain_cutoff(Some(third_accept_id), &space.third_key, 2)],
         &fixture.epoch_op,
         1_080,
     );
@@ -10266,12 +10600,26 @@ fn an_everyone_grant_reaches_every_member_until_its_revocations_records() {
         vec![],
         1_056,
     );
+    let member_lane = fixture.open(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        1_058,
+    );
+    let third_lane = fixture.open(
+        &space.third_key,
+        THIRD,
+        THIRD_MANIFEST,
+        third_accept_id,
+        1_059,
+    );
     let member_first = fixture.message(
         &space.member_key,
         MEMBER,
         MEMBER_MANIFEST,
         member_accept_id,
-        None,
+        Some(&member_lane),
         61,
         1_060,
     );
@@ -10289,7 +10637,7 @@ fn an_everyone_grant_reaches_every_member_until_its_revocations_records() {
         THIRD,
         THIRD_MANIFEST,
         third_accept_id,
-        None,
+        Some(&third_lane),
         71,
         1_062,
     );
@@ -10308,7 +10656,14 @@ fn an_everyone_grant_reaches_every_member_until_its_revocations_records() {
         third_first.unsigned.operation_id,
         third_second.unsigned.operation_id,
     ];
-    let open = [&everyone, &third_grant, &member_first, &third_first];
+    let open = [
+        &everyone,
+        &third_grant,
+        &member_lane,
+        &third_lane,
+        &member_first,
+        &third_first,
+    ];
     let state = reduce_scoped_space(space.room, &fixture.with(&open)).unwrap();
     assert!(!state.is_private(fixture.channel));
     for account in [OWNER, MEMBER, THIRD] {
@@ -10358,7 +10713,7 @@ fn an_everyone_grant_reaches_every_member_until_its_revocations_records() {
     let member_record = fixture.owner_record(
         &revocation,
         MEMBER,
-        vec![chain_cutoff(Some(member_accept_id), &space.member_key, 1)],
+        vec![chain_cutoff(Some(member_accept_id), &space.member_key, 2)],
         &revocation,
         1_080,
     );
@@ -10820,7 +11175,7 @@ fn a_voice_channel_tombstone_profile_refuses_it_as_the_fold_does() {
     );
     assert_eq!(ContentNeed::of(&tombstone), Some(ContentNeed::Tombstone));
     let position = LanePosition::of(&tombstone).expect("a writer-lane position");
-    let anchors = ChainAnchors::default();
+    let anchors = state.chain_anchors(&position.chain);
     let profile = lane_profile(&state, position.chain, &anchors, |_| true);
     let segment = profile.at(position.author_seq);
     assert_eq!(
@@ -10839,7 +11194,7 @@ fn a_voice_channel_tombstone_profile_refuses_it_as_the_fold_does() {
         1_055,
     );
     let state = reduce_scoped_space(text.space.room, &text.with(&[&text_grant, &open])).unwrap();
-    let anchors = ChainAnchors::default();
+    let anchors = state.chain_anchors(&position.chain);
     let profile = lane_profile(&state, position.chain, &anchors, |_| true);
     assert!(
         profile
@@ -11909,12 +12264,19 @@ fn deleting_a_channel_is_terminal_idempotent_and_changes_no_admission() {
         vec![],
         1_065,
     );
+    let lane = fixture.open(
+        &space.member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        member_accept_id,
+        1_067,
+    );
     let message = fixture.message(
         &space.member_key,
         MEMBER,
         MEMBER_MANIFEST,
         member_accept_id,
-        None,
+        Some(&lane),
         61,
         1_070,
     );
@@ -11930,6 +12292,7 @@ fn deleting_a_channel_is_terminal_idempotent_and_changes_no_admission() {
         &owner_archive,
         &member_archive,
         &member_rename,
+        &lane,
         &message,
     ]);
     let state = reduce_scoped_space(space.room, &ops).unwrap();

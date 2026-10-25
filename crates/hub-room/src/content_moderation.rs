@@ -12,8 +12,7 @@
 //! - **Purge** (`MEMBER_PURGED`, decision D1): every create of the subject,
 //!   in every channel, signed at or after the purge's `since_ms` and written
 //!   before the purge -- where its lane's anchor at its position does not
-//!   hold the purge, or, for a lane never anchored there, where it is signed
-//!   no later than the purge plus `ALLOWED_CLOCK_SKEW_MS`.
+//!   hold the purge.
 //! - **Prune** (`CONTENT_PRUNED`): every create of the channel signed before
 //!   its `before_ms`, but the pinned creates it keeps.
 //! - **Slow mode** (`CHANNEL_SLOW_MODE_SET`, decisions D4 and D5): a create
@@ -30,9 +29,10 @@
 //! - **Lane times**: a create signed earlier than its predecessor in its
 //!   lane chain.
 //!
-//! The rate limit and lane times apply to anchored lane positions only, so
-//! no message stored before anchors loses its effect on upgrade; slow mode
-//! and the wait bind nothing signed before their first record.
+//! Every rule binds every create alike. A create at a lane position no anchor
+//! covers has no effect before any of them (P-SPACE-AUTHZ section 1, the
+//! content judge's `Unanchored`), so each one reads an anchor. Slow mode and
+//! the wait bind nothing signed before their first record.
 
 use std::collections::BTreeMap;
 
@@ -72,19 +72,12 @@ pub struct ModerationPurge {
 
 impl ModerationPurge {
     /// Whether it covers a create of its subject signed at `created_at_ms`
-    /// (decision D1). `anchor_holds` is how the anchor in force at the
-    /// create's lane position judges the purge: `Some(true)` when it holds
-    /// it -- the create was written after it -- `Some(false)` when it does
-    /// not, `None` for a position no anchor covers.
+    /// (decision D1). `anchor_holds` is whether the anchor in force at the
+    /// create's lane position holds the purge: the create was written after
+    /// it.
     #[must_use]
-    pub fn covers(&self, created_at_ms: u64, anchor_holds: Option<bool>) -> bool {
-        if created_at_ms < self.since_ms {
-            return false;
-        }
-        match anchor_holds {
-            Some(holds) => !holds,
-            None => created_at_ms <= self.created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS),
-        }
+    pub fn covers(&self, created_at_ms: u64, anchor_holds: bool) -> bool {
+        created_at_ms >= self.since_ms && !anchor_holds
     }
 }
 
@@ -226,7 +219,7 @@ impl SpaceModeration {
         &self,
         account_id: AccountId,
         created_at_ms: u64,
-        mut anchor_holds: impl FnMut(RoomOperationId) -> Result<Option<bool>, E>,
+        mut anchor_holds: impl FnMut(RoomOperationId) -> Result<bool, E>,
     ) -> Result<Option<RoomOperationId>, E> {
         for purge in self.purges_of(account_id) {
             if created_at_ms < purge.since_ms {

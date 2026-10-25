@@ -13,13 +13,19 @@
 use std::sync::Arc;
 
 use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
+    codec::encode_canonical_body,
     ids::{AccountId, RoomChannelId, RoomId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
-    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_operation::{
+        RoomScopedOperationUnsigned, SignedRoomScopedOperation, derive_room_scoped_operation_id,
+    },
+    room_scoped_writer::{decode_room_scoped_writer_anchored, decode_room_scoped_writer_opened},
+    wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::{NEWCOMER_PROBATION_MS, ScopedRejectReason};
@@ -676,6 +682,117 @@ fn a_create_signed_before_its_lane_predecessor_has_no_effect() {
             .expect("read the index"),
         "it is not forwarded"
     );
+}
+
+/// `account`'s chain of `scope`, oldest first, re-signed by its device as a
+/// client skipping anchoring writes it: its `OPENED` naming no anchor, its
+/// `ANCHORED` operations left out, and every other operation linked after
+/// the one before it, naming no other parent.
+fn without_anchors(
+    account: &TestAccount,
+    scope: RoomScopeIdBody,
+) -> Vec<SignedRoomScopedOperation> {
+    let mut chain = authoring::fetch_scope_operations(account.app.store(), scope)
+        .expect("read the source scope's operations");
+    chain.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let mut skipped: Vec<SignedRoomScopedOperation> = Vec::new();
+    for operation in chain {
+        if decode_room_scoped_writer_anchored(&operation).is_ok() {
+            continue;
+        }
+        let mut body = operation.unsigned.id_body.clone();
+        if let Ok(mut opened) = decode_room_scoped_writer_opened(&operation) {
+            opened.ext.anchor = None;
+            body.operation_body =
+                BoundedBytes::new(encode_canonical_body(&opened).expect("encode the OPENED"))
+                    .expect("bound the OPENED");
+        }
+        body.author_seq = skipped.len() as u64 + 1;
+        body.previous_operation_id = skipped
+            .last()
+            .map(|previous: &SignedRoomScopedOperation| previous.unsigned.operation_id);
+        body.causal_parents = BoundedVec::new(Vec::new()).expect("no causal parent");
+        let unsigned = RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&body).expect("derive the id"),
+            id_body: body,
+        };
+        skipped.push(
+            account
+                .device()
+                .sign_room_scoped_operation(unsigned)
+                .expect("re-sign the operation"),
+        );
+    }
+    skipped
+}
+
+/// P-SPACE-AUTHZ section 1 (amended 2026-10-25): a modified client that
+/// skips anchoring gains nothing by it. A member's burst of six creates
+/// within five seconds, then one signed before its predecessor: on the
+/// owner, which holds the chain as the member wrote it, under the lane's
+/// anchor, the sixth is over the rate limit and the backdated one goes back
+/// in lane time, as anyone's would. On a reader holding the same chain
+/// re-signed with no anchor, nothing of it has effect (`Unanchored`): no
+/// create shows, no object is kept and nothing is pushed on gossip.
+#[test]
+fn an_author_skipping_anchors_gains_nothing() {
+    let owner = TestAccount::create("unanchored-owner");
+    let member = TestAccount::create("unanchored-member");
+    let reader = TestAccount::create("unanchored-reader");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member, &reader], 1_000);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    for index in 0..6 {
+        member.send(room_id, channel_id, &format!("m{index}"), 10_000 + index);
+    }
+    // Before the burst's window, so only its lane time binds it.
+    member.send(room_id, channel_id, "backdated", 4_000);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    let member_lane = lane_of(&member, room_id, channel_id, member.account_id());
+
+    import_scope(&member, &owner, room_id, member_lane);
+    let paced = texts(&["m0", "m1", "m2", "m3", "m4"]);
+    assert_eq!(owner.texts(room_id, channel_id), paced);
+    let sent = messages_of(&member, member_lane);
+    assert_eq!(held_objects(&owner, &sent), 5);
+
+    let skipped = without_anchors(&member, member_lane);
+    assert!(
+        skipped
+            .iter()
+            .all(|operation| decode_room_scoped_writer_opened(operation)
+                .map_or(true, |opened| opened.ext.anchor.is_none())),
+        "the copy names no anchor"
+    );
+    let objects = objects_of(&member, &skipped);
+    assert_eq!(objects.len(), 7, "every create's object travels with it");
+    let report = reader
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, skipped.clone(), objects)
+        .expect("import the chain");
+    assert!(report.rejected.is_empty(), "import rejected: {report:?}");
+    assert!(reader.texts(room_id, channel_id).is_empty());
+    assert_eq!(
+        held_objects(&reader, &skipped),
+        0,
+        "no object of it is held"
+    );
+    for operation in &skipped {
+        assert_eq!(
+            index::stored_standing(reader.app.store(), operation.unsigned.operation_id)
+                .expect("read the index"),
+            Some(index::ContentStanding::NoEffect(
+                ScopedRejectReason::Unanchored
+            )),
+            "every operation of the chain is without effect"
+        );
+        assert!(
+            !index::gossip_forwards(&reader.app, room_id, operation.unsigned.operation_id)
+                .expect("read the index"),
+            "it is not forwarded"
+        );
+    }
 }
 
 /// P-MODERATION-SCALE section 5: slow mode refuses a member's message within

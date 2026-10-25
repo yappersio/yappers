@@ -18,15 +18,20 @@
 //! another keeps, so a position `Reach` admits is admitted or waiting in
 //! `Kept`, never without effect.
 //!
-//! **Anchors (P-SPACE-AUTHZ sections 2 and 6).** A lane's `ANCHORED`
-//! operations name the governance its later positions are written under
-//! ([`ChainAnchors`]). Where the channel holds no statement of a loss for the
-//! lane's account, a position whose anchor holds the loss is cut by it at
-//! once, whatever the loss. A statement-free loss -- a role or Admin loss, an
-//! access revocation, an ownership transfer or a leave that states nothing
-//! in channels -- takes from no other position: it never waits, and a
-//! position no anchor covers, stored before anchors, keeps what it took. A
-//! statement, an on-demand cut included, still decides where it exists.
+//! **Anchors (P-SPACE-AUTHZ sections 1, 2 and 6).** A lane's `ANCHORED`
+//! operations, and an `OPENED` naming an anchor, name the governance its
+//! positions from there on are written under ([`ChainAnchors`]). Every
+//! position needs one: a position no anchor covers -- below its chain's
+//! first anchor -- has no effect, whatever it holds (`Unanchored`). An honest
+//! author opens every chain with an anchored `OPENED`, so only a client that
+//! skips anchoring writes such a position, and skipping gains it nothing.
+//! Where the channel holds no statement of a loss for the lane's account, a
+//! position whose anchor holds the loss is cut by it at once, whatever the
+//! loss. A statement-free loss -- a role or Admin loss, an access
+//! revocation, an ownership transfer or a leave that states nothing in
+//! channels -- takes from no other position: one whose anchor does not hold
+//! it was written concurrently with it, and it never waits. A statement, an
+//! on-demand cut included, still decides where it exists.
 
 use std::collections::BTreeMap;
 
@@ -149,11 +154,12 @@ pub trait GovernanceView {
 }
 
 /// What a writer lane chain's anchors hold (P-SPACE-AUTHZ sections 1 and 2):
-/// the first position an `ANCHORED` operation of it anchors, and for each
+/// the first position an anchor of it covers -- an `OPENED` or `ANCHORED`
+/// naming one, at its own position -- and for each
 /// loss reaching the lane an anchor of it holds, the first position whose
 /// anchor does. Anchors only move forward along a chain, so every later
 /// position's anchor holds the loss too. Empty for a chain never anchored,
-/// whose positions no statement-free loss takes from.
+/// none of whose positions has effect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChainAnchors {
     pub anchored_from: Option<u64>,
@@ -161,25 +167,18 @@ pub struct ChainAnchors {
 }
 
 impl ChainAnchors {
-    /// How the anchor in force at `author_seq` judges the loss `loss_id`:
-    /// `None` below the chain's first anchor, else whether it holds it.
-    pub(super) fn verdict(
-        &self,
-        author_seq: u64,
-        loss_id: RoomOperationId,
-    ) -> Option<RecordVerdict> {
-        if self.anchored_from.is_none_or(|from| author_seq < from) {
-            return None;
-        }
-        let holds = self
-            .holds_from
+    /// Whether an anchor is in force at `author_seq`: the chain's first lies
+    /// at or below it.
+    #[must_use]
+    pub fn covers(&self, author_seq: u64) -> bool {
+        self.anchored_from.is_some_and(|from| from <= author_seq)
+    }
+
+    /// Whether the anchor in force at `author_seq` holds the loss `loss_id`.
+    pub(super) fn holds(&self, author_seq: u64, loss_id: RoomOperationId) -> bool {
+        self.holds_from
             .get(&loss_id)
-            .is_some_and(|from| author_seq >= *from);
-        Some(if holds {
-            RecordVerdict::Cuts
-        } else {
-            RecordVerdict::Keeps
-        })
+            .is_some_and(|from| author_seq >= *from)
     }
 
     /// Every position from which what the anchors hold changes.
@@ -424,8 +423,8 @@ impl LaneStanding {
 /// position ([`lane_permission_at`]), mapped to each need; content a voice
 /// channel carries none of is refused whatever the lane's standing
 /// (`VoiceChannelContent`, plan milestone M12); and last the losses of the
-/// author's device, which cut only what would otherwise be admitted
-/// ([`lane_device_cut`]).
+/// author's device, which cut only what would otherwise be admitted, or
+/// what no anchor covers ([`lane_device_cut`]).
 pub fn lane_standing_at<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
@@ -433,8 +432,12 @@ pub fn lane_standing_at<G: GovernanceView>(
     reading: StatementReading,
 ) -> LaneStanding {
     let cut = lane_device_cut(view, anchors, position, reading);
+    let unanchored = ScopedAuthorization::NoEffect(ScopedRejectReason::Unanchored);
     let verdicts = need_verdicts(view, anchors, position, reading).map(|verdict| match verdict {
         ScopedAuthorization::Admit => cut.clone().unwrap_or(ScopedAuthorization::Admit),
+        // A device loss decides before the missing anchor a cut of the
+        // chain's anchor leaves.
+        verdict if verdict == unanchored => cut.clone().unwrap_or(verdict),
         verdict => verdict,
     });
     LaneStanding(verdicts)
@@ -471,8 +474,9 @@ pub(super) fn need_verdicts<G: GovernanceView>(
 
 /// How a statement of the loss `loss_id` judges `position`: at or below its
 /// lane cutoff it keeps it, above it it cuts it. Without a statement, an
-/// anchor holding the loss cuts it, a statement-free loss keeps it, and
-/// otherwise `reading` decides (see "Anchors" in the module documentation).
+/// anchor holding the loss cuts it, a statement-free loss it does not hold
+/// keeps it, and otherwise `reading` decides (see "Anchors" in the module
+/// documentation).
 fn record_verdict<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
@@ -482,7 +486,7 @@ fn record_verdict<G: GovernanceView>(
 ) -> RecordVerdict {
     let chain = &position.chain;
     let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
-        if anchors.verdict(position.author_seq, loss_id) == Some(RecordVerdict::Cuts) {
+        if anchors.holds(position.author_seq, loss_id) {
             return RecordVerdict::Cuts;
         }
         if view.statement_free(loss_id) {
@@ -513,8 +517,11 @@ fn record_verdict<G: GovernanceView>(
 /// that took it cuts -- each one that ended it or, while none did, each ban
 /// of its author in force: above any of their statements' cutoffs for its
 /// lane the operation has no effect. Below them it needs access to the
-/// channel ([`lane_access`]),
-/// and it waits (`Pending`, never shown or relayed) until each such denial's
+/// channel ([`lane_access`]) and an anchor in force at its position: one no
+/// anchor covers has no effect (`Unanchored`, see "Anchors" in the module
+/// documentation), the owner's included, though without any source of
+/// access it waits for one first. It then waits (`Pending`, never shown or
+/// relayed) until each such denial's
 /// statement in this channel is admitted -- in the `Kept` reading; `Reach`
 /// reads a missing statement as keeping. Otherwise its author holds there
 /// the Space's default member mask and what its incarnation's role and Admin
@@ -534,8 +541,16 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
             ScopedRejectReason::IneffectiveReference,
         ));
     }
+    let unanchored = Err(ScopedAuthorization::NoEffect(
+        ScopedRejectReason::Unanchored,
+    ));
+    let anchored = anchors.covers(position.author_seq);
     if view.owner() == Some((chain.account_id, chain.membership)) {
-        return Ok(Standing::OWNER);
+        return if anchored {
+            Ok(Standing::OWNER)
+        } else {
+            unanchored
+        };
     }
     let verdict =
         |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id, reading);
@@ -554,6 +569,9 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
     let sources = view.access_sources(chain.channel_id, chain.account_id, chain.membership);
     let access = channel_access(&sources, &verdict);
     lane_access(view, chain, &access)?;
+    if !anchored {
+        return unanchored;
+    }
     if missing {
         return Err(ScopedAuthorization::Pending {
             missing: Vec::new(),
@@ -602,16 +620,16 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
 ///   statement's cutoff in the channel, or by the anchor in force there
 ///   (`StatementReading::Reach`, what content rows store);
 /// - a source counts only when `source_held` says the position rests on it
-///   -- the lane's anchor holds it, or for a position no anchor covers, it
-///   was signed no later than the position -- so a grant made after the
-///   position gives it nothing: the ownership the owner holds the Space by
-///   (as [`GovernanceView::owner_record`] names it), each role assignment
-///   and Admin appointment of the lane's incarnation, and the Space's
-///   Everyone mask.
+///   -- the lane's anchor holds it -- so a grant made after the position
+///   gives it nothing: the ownership the owner holds the Space by (as
+///   [`GovernanceView::owner_record`] names it), each role assignment and
+///   Admin appointment of the lane's incarnation, and the Space's Everyone
+///   mask.
 ///
-/// A role's mask and the Everyone mask are read as they stand now: an
-/// update that adds one of `bits` reaches positions that rest on the
-/// assignment, or on the genesis, already.
+/// A position no anchor covers holds nothing: it has no effect at all. A
+/// role's mask and the Everyone mask are read as they stand now: an update
+/// that adds one of `bits` reaches positions that rest on the assignment,
+/// or on the genesis, already.
 pub fn lane_holds_at<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
@@ -645,7 +663,9 @@ fn lane_holds<G: GovernanceView>(
 ) -> bool {
     let chain = &position.chain;
     let reading = StatementReading::Reach;
-    if !view.incarnation_effective(chain.account_id, chain.membership) {
+    if !view.incarnation_effective(chain.account_id, chain.membership)
+        || !anchors.covers(position.author_seq)
+    {
         return false;
     }
     let any = |held: RoomPermissions| held.intersection(bits) != RoomPermissions::NONE;

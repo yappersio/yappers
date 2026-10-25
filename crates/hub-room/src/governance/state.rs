@@ -1987,8 +1987,7 @@ impl GovernanceState {
 
     /// How `epoch_id` stands for content of `channel_id` binding it, the
     /// channel having been on `at_line` at the content's anchor
-    /// ([`GovernanceEvaluator::channel_line_at`]; the line now,
-    /// [`Self::channel_line`], for content naming no anchor): `Admit` for an
+    /// ([`GovernanceEvaluator::channel_line_at`]): `Admit` for an
     /// effective epoch of the channel's own line, or of the Space's when the
     /// channel was on it there, so history written while a channel was
     /// everyone's stays readable once it is not; `Reject(ChannelKeyEpochMismatch)`

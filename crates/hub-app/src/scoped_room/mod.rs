@@ -3875,11 +3875,19 @@ impl ScopedRoomUseCases {
                 device_generation: device.generation(),
             };
             // The lane was anchored at this device's governance just now
-            // (`Self::ensure_writer_lane`), so only statements decide here;
-            // the content index has the last word (`index::require_content`).
+            // (`Self::ensure_writer_lane`), so the position's anchor holds
+            // every loss of the lane this device holds; the content index
+            // has the last word (`index::require_content`).
+            let anchors = hub_room::ChainAnchors {
+                anchored_from: Some(author_seq),
+                holds_from: hub_room::lane_losses(&*state, &lane)
+                    .into_iter()
+                    .map(|loss| (loss, author_seq))
+                    .collect(),
+            };
             let standing = hub_room::lane_standing_at(
                 &*state,
-                &hub_room::ChainAnchors::default(),
+                &anchors,
                 &lane.at(author_seq),
                 StatementReading::Kept,
             );

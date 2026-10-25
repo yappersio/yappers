@@ -635,6 +635,10 @@ pub enum ScopedRejectReason {
     /// announcement's anchor its own does not hold.
     #[error("the content's anchor does not hold the anchor of its epoch's announcement")]
     AnchorBehindEpoch,
+    /// P-SPACE-AUTHZ section 1: a writer-lane operation at a position no
+    /// anchor covers, below its chain's first `OPENED` or `ANCHORED` anchor.
+    #[error("the writer-lane operation was written under no anchor")]
+    Unanchored,
     /// P-SPACE-CHECKPOINTS section 3: fewer than
     /// `GOVERNANCE_CHECKPOINT_DUE_RECORDS` records and
     /// `GOVERNANCE_CHECKPOINT_DUE_BYTES` lie above the previous checkpoint,

@@ -28,7 +28,7 @@ use hub_core::{
     },
     room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopeProofReference, RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
@@ -318,7 +318,8 @@ impl Space {
     }
 
     /// `device`'s creation of the channel `channel`, named `name`: the first
-    /// record of its chain in the channel's scope, signed at `at`.
+    /// record of its chain in the channel's scope, signed at `at` and
+    /// anchored at the Space's genesis (P-SPACE-AUTHZ section 1).
     fn channel_creation(
         &self,
         device: &DeviceKeyBundle,
@@ -345,7 +346,11 @@ impl Space {
                 icon: None,
                 ext: Default::default(),
             })
-            .unwrap(),
+            .unwrap()
+            .anchored(RoomScopedAnchor {
+                space: BoundedVec::new(vec![self.history[0].unsigned.operation_id]).unwrap(),
+                channel: BoundedVec::new(Vec::new()).unwrap(),
+            }),
         )
     }
 
