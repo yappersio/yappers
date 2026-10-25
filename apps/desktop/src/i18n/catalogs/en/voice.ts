@@ -178,6 +178,7 @@ export const voiceMessages = {
   pushToTalkHint: (key: string) => `Push to talk: hold ${key}`,
   transmitting: "Transmitting",
   retryMedia: "Try again",
+  openSettings: "Open Settings",
   // Large calls (P-VOICE-FORWARDERS).
   relayingFor: (count: number) =>
     count === 1 ? "Relaying audio for 1 person" : `Relaying audio for ${count} people`,

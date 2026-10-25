@@ -92,6 +92,7 @@ import {
   type VoiceStageCounts,
   type VoiceTileModel,
 } from "./voiceStageModel";
+import { openAppSettings, refusalNeedsSettings } from "../../shared/platform/appSettings";
 
 // ---------------------------------------------------------------------------
 // This device's presence facts per Space (`scoped_space_presence`,
@@ -998,8 +999,9 @@ export function ScopedVoiceStageView({
             icon={<TriangleAlert size={16} />}
             title={text.connectedNoAudio}
             actions={
-              <HubButton size="sm" busy={view.pending === "devices"} disabled={isMobileRuntime() && mediaError === "unsupported"} onClick={onRetryMedia}>
-                {text.retryMedia}
+              <HubButton size="sm" busy={view.pending === "devices"} disabled={isMobileRuntime() && mediaError === "unsupported"}
+                onClick={refusalNeedsSettings(mediaError) ? openAppSettings : onRetryMedia}>
+                {refusalNeedsSettings(mediaError) ? text.openSettings : text.retryMedia}
               </HubButton>
             }
           >

@@ -29,6 +29,7 @@ import {
 } from "./dmCallModel";
 import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
+import { openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
 
 /**
  * The call panel in the nav footer (with the voice panel: at most one of the two shows) while a
@@ -230,9 +231,9 @@ export function DmCallPanel({
                 variant="link"
                 size="xs"
                 data-voice-part="media-retry"
-                onClick={onRetryMedia}
+                onClick={refusalNeedsSettings(mediaError) ? openAppSettings : onRetryMedia}
               >
-                {voice.retryMedia}
+                {refusalNeedsSettings(mediaError) ? voice.openSettings : voice.retryMedia}
               </HubButton>
             )}
           </div>

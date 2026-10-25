@@ -134,8 +134,25 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
     case "photos.pick": photos.pick(reply: reply)
     case "qr.scan", "qr.cancel": qr.handle(method, args: args, reply: reply)
     case let value where value.hasPrefix("notifications."): handleNotification(value, args: args, reply: reply)
+    case "app.settings": Self.openSettings(); reply(Self.ok([String: Any]()))
+    case "microphone.status": reply(Self.ok(Self.microphoneStatus()))
+    case "microphone.permission":
+      // Asks while undetermined; once decided it answers at once with the standing grant.
+      AVAudioSession.sharedInstance().requestRecordPermission { _ in
+        DispatchQueue.main.async { reply(Self.ok(Self.microphoneStatus())) }
+      }
     default: reply(Self.failure("ios_native_unavailable"))
     }
+  }
+
+  private static func microphoneStatus() -> [String: Any] {
+    let permission = AVAudioSession.sharedInstance().recordPermission
+    return ["permissionGranted": permission == .granted, "canRequest": permission == .undetermined]
+  }
+
+  // This app's page in Settings, where its notifications and microphone are both granted.
+  private static func openSettings() {
+    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
   }
 
   private static func trusted(_ url: URL, origin: WKSecurityOrigin) -> Bool {
@@ -195,9 +212,7 @@ private final class IOSNativeBridge: NSObject, WKScriptMessageHandler, UNUserNot
       let clicks = unlocked ? pendingClicks.filter { $0["accountId"] as? String == account } : []
       if unlocked { pendingClicks.removeAll() }
       reply(Self.ok(clicks))
-    case "notifications.settings":
-      if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-      reply(Self.ok([String: Any]()))
+    case "notifications.settings": Self.openSettings(); reply(Self.ok([String: Any]()))
     case "notifications.clear": clearNotifications(); reply(Self.ok([String: Any]()))
     default: reply(Self.failure("ios_native_unavailable"))
     }

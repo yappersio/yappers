@@ -34,6 +34,7 @@ class MainActivity : TauriActivity() {
   private var updateEngine: AndroidUpdateEngine? = null
   private var notificationEngine: AndroidNotificationEngine? = null
   private var qrScope: AndroidQrScanScope? = null
+  private var microphone: AndroidMicrophonePermission? = null
   private val pendingUrls = java.util.ArrayDeque<String>()
   private var urlOverflow = false
   private var lastHaptic = 0L
@@ -66,6 +67,7 @@ class MainActivity : TauriActivity() {
     updateEngine = AndroidUpdateEngine(this)
     notificationEngine = AndroidNotificationEngine(this)
     qrScope = AndroidQrScanScope(this)
+    microphone = AndroidMicrophonePermission(this)
     networkMonitor = AndroidNetworkMonitor(this, changed = {
       runOnUiThread { activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:mobile-network'))", null) }
     }, routed = {
@@ -208,7 +210,7 @@ class MainActivity : TauriActivity() {
           val performed = effect >= 0 && now - lastHaptic >= 60 && view.performHapticFeedback(effect)
           if (effect >= 0) lastHaptic = now
           reply(JSONObject().put("ok", true).put("value", JSONObject().put("performed", performed)))
-        } else if (updateEngine?.handle(method, args, reply) != true && fileEngine?.handle(method, args, reply) != true && notificationEngine?.handle(method, args, reply) != true && qrScope?.handle(method, args, reply) != true) {
+        } else if (updateEngine?.handle(method, args, reply) != true && fileEngine?.handle(method, args, reply) != true && notificationEngine?.handle(method, args, reply) != true && qrScope?.handle(method, args, reply) != true && microphone?.handle(method, args, reply) != true) {
           reply(JSONObject().put("ok", false).put("error", "android_native_unavailable"))
         }
       } catch (_: Exception) { /* Invalid requests never echo native exception details or supplied data. */ }
@@ -318,6 +320,7 @@ class MainActivity : TauriActivity() {
     updateEngine?.close()
     notificationEngine?.close()
     qrScope?.close()
+    microphone?.close()
     drawerGesturesWanted=false
     activeWebView?.let { view ->view.removeOnLayoutChangeListener(drawerLayout);if(Build.VERSION.SDK_INT>=29)view.systemGestureExclusionRects=emptyList() }
     activeWebView = null
