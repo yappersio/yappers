@@ -29,8 +29,11 @@
 //! invite is unknown, which the asker shows as invalid; an invite that was
 //! cancelled, no longer lets its target join, expired or was accepted says
 //! so; a join link under an invite-only policy, or on a device whose account
-//! left the Space, is revoked. Only a link that can join is answered with
-//! the details. The answering device need not be the inviter's own: any
+//! left the Space, is revoked. A Space the account's directory hides here (a
+//! leave or removal another device of the account recorded) is unknown,
+//! after the same reads, as one this device never held (owner decision
+//! 2026-10-25). Only a link that can join is answered with the details. The
+//! answering device need not be the inviter's own: any
 //! member device the link names answers from the same state, which is all
 //! a link can reach, since it names exactly one device.
 //!
@@ -637,10 +640,14 @@ fn answer_preview(
         return closed(RoomJoinPreviewStatus::UNKNOWN);
     };
     let room_id = request.room_id;
+    let directory = use_cases.space_directory().ok();
     let Ok(state) = governance::state(app, room_id) else {
         return closed(RoomJoinPreviewStatus::UNKNOWN);
     };
-    if state.genesis_operation_id().is_none() {
+    let hidden = directory.as_deref().is_some_and(|directory| {
+        super::space_directory::space_hidden(directory, &state, local_account_id)
+    });
+    if hidden || state.genesis_operation_id().is_none() {
         return closed(RoomJoinPreviewStatus::UNKNOWN);
     }
     if !state.is_member(local_account_id) || state.is_archived() {

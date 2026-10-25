@@ -80,7 +80,10 @@
 //! [`SHORT_CODE_MAX_LIFETIME_MS`]. The republisher
 //! ([`spawn_short_code_republisher`]) publishes every kept code again every
 //! [`SHORT_CODE_REPUBLISH_EVERY`], a friend code only when the registry did
-//! not take it within that time, and forgets a Space code once it expires.
+//! not take it within that time, and forgets a Space code once it expires,
+//! or once this device's state shows the account left or was removed from
+//! its Space, or the account's directory hides it here
+//! (`crate::scoped_room::departed_here`).
 //! Failed passes retry after one second, backing off to one minute. A code
 //! nobody republishes lapses at the relay. Rotating a friend code keeps only
 //! the new one, and revoking a Space code, or cancelling the invite it
@@ -332,6 +335,8 @@ pub struct SpaceShortCode {
 pub struct ShortCodeRepublishReport {
     pub published: usize,
     pub failed: usize,
+    /// Space codes forgotten: expired, or of a Space the account departed
+    /// here.
     pub expired: usize,
     /// Whether the short friend code was made anew.
     pub renewed_friend_code: bool,
@@ -1042,9 +1047,17 @@ impl<'app> ShortCodes<'app> {
         let mut report = ShortCodeRepublishReport::default();
         let mut failed_keys = Vec::new();
         let mut renewal = Ok(());
+        let rooms: Vec<RoomId> = self.book()?.as_ref().map_or_else(Vec::new, |book| {
+            book.space.iter().map(|kept| kept.room_id).collect()
+        });
+        let departed: Vec<RoomId> = rooms
+            .into_iter()
+            .filter(|room_id| crate::scoped_room::departed_here(self.app, *room_id))
+            .collect();
         self.update(|book| {
             let before = book.space.len();
-            book.space.retain(|kept| kept.short.is_live(now_ms));
+            book.space
+                .retain(|kept| kept.short.is_live(now_ms) && !departed.contains(&kept.room_id));
             report.expired = before - book.space.len();
             if !selected(KeptKey::Friend) {
                 return;
