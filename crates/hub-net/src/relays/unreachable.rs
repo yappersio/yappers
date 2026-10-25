@@ -1,5 +1,6 @@
 //! The relays an endpoint must not send through (Wave R3): ours while the last resort
-//! stands in for them, and the custom ones while their fallback has dropped them.
+//! stands in for them, and the custom ones while their fallback has dropped them. In
+//! privacy mode every relay the user did not choose joins them (`super::trusted`, R7-4).
 //!
 //! iroh 1.3 sends a dial's first packets to every path it knows toward the peer, and its
 //! relay actor forwards relay datagrams one at a time: a datagram for a relay that does not
@@ -78,17 +79,19 @@ pub(crate) fn forget_endpoint(local: EndpointId) {
     with_table(|table| table.remove(&local));
 }
 
-/// Whether `local` must not send through `relay`.
+/// Whether `local` must not send through `relay`: a monitor found it dead, or privacy mode
+/// does not trust it (`super::trusted`).
 #[must_use]
 pub(crate) fn is_unreachable(local: EndpointId, relay: &RelayUrl) -> bool {
     with_table(|table| {
         table
             .get(&local)
             .is_some_and(|sets| sets.values().any(|relays| relays.contains(relay)))
-    })
+    }) || !super::trusted::is_trusted(local, relay)
 }
 
-/// `addr` without the relays `local` must not send through; unchanged while there are none.
+/// `addr` without the relays `local` must not send through: the dead ones, and in privacy
+/// mode every relay it does not trust (`super::trusted`); unchanged while there are none.
 #[must_use]
 pub(crate) fn reachable_addr(local: EndpointId, mut addr: EndpointAddr) -> EndpointAddr {
     with_table(|table| {
@@ -99,6 +102,7 @@ pub(crate) fn reachable_addr(local: EndpointId, mut addr: EndpointAddr) -> Endpo
             });
         }
     });
+    super::trusted::retain_trusted(local, &mut addr.addrs);
     addr
 }
 
