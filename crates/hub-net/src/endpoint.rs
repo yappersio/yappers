@@ -259,7 +259,15 @@ impl EndpointConfig {
         crate::relays::unreachable::forget_endpoint(endpoint.id());
         crate::relays::trusted::forget_endpoint(endpoint.id());
         if let Some(own) = trusted {
-            crate::relays::trusted::install(endpoint.id(), own, &self.relays);
+            let local = endpoint.id();
+            let generation = crate::relays::trusted::install(local, own, &self.relays);
+            // The policy goes with the endpoint (an account switch, a network stop); the
+            // future holds no clone of the endpoint.
+            let closed = endpoint.closed();
+            tokio::spawn(async move {
+                closed.await;
+                crate::relays::trusted::forget_bind(local, generation);
+            });
         }
         Ok(endpoint)
     }

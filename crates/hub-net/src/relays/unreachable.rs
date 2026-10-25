@@ -102,7 +102,7 @@ pub(crate) fn reachable_addr(local: EndpointId, mut addr: EndpointAddr) -> Endpo
             });
         }
     });
-    super::trusted::retain_trusted(local, &mut addr.addrs);
+    super::trusted::retain_trusted(local, addr.id, &mut addr.addrs);
     addr
 }
 

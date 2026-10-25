@@ -38,6 +38,17 @@ pub enum SpaceRelayTrust {
     Changed,
 }
 
+/// R7-4: the relays `pins`, a Space's raw pin entries as [`ScopedRoomUseCases::space_relays`]
+/// answers them, name, canonical, as trust names them. Entries that name no relay are left
+/// out.
+#[must_use]
+pub fn canonical_space_relays(pins: &[String]) -> Vec<String> {
+    pinned_relay_urls(pins.iter().map(String::as_str))
+        .into_iter()
+        .map(|url| url.to_string())
+        .collect()
+}
+
 /// The relays a pin's raw entries name, canonical, as the relay choice takes them.
 fn pinned_relay_urls<'a>(entries: impl IntoIterator<Item = &'a str>) -> Vec<iroh::RelayUrl> {
     entries
@@ -91,16 +102,6 @@ impl ScopedRoomUseCases {
                 .map(|url| url.as_str().to_owned())
                 .collect()
         }))
-    }
-
-    /// R7-4: the relays `room` pins now, canonical, as trust names them; for a member
-    /// only, like [`Self::space_relays`].
-    pub fn space_relay_pins(&self, room_id: RoomId) -> Result<Vec<String>, ScopedRoomError> {
-        let pins = self.space_relays(room_id)?;
-        Ok(pinned_relay_urls(pins.iter().map(String::as_str))
-            .into_iter()
-            .map(|url| url.to_string())
-            .collect())
     }
 
     /// R7-4: the relays this device trusts in privacy mode, per Space: the pins the user saw

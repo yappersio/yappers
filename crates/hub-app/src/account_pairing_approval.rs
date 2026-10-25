@@ -358,19 +358,23 @@ impl AccountNetworkSupervisor {
 }
 
 /// R7-4: trusts the relays `qr`, a pairing code the user entered or scanned, names on the
-/// endpoint `local` while the guard lives (`hub_net::trust_relays_for_attempt`).
+/// endpoint `local`, toward the joiner the code names alone, while the guard lives
+/// (`hub_net::trust_relays_for_attempt`). A code whose joiner id is no endpoint id trusts
+/// nothing.
 fn trust_pairing_code_relays(
     local: iroh::EndpointId,
     qr: &PairingQrPayload,
-) -> hub_net::AttemptRelayTrust {
-    hub_net::trust_relays_for_attempt(
+) -> Option<hub_net::AttemptRelayTrust> {
+    let joiner = iroh::EndpointId::from_bytes(qr.offer.initiator_endpoint_id.as_bytes()).ok()?;
+    Some(hub_net::trust_relays_for_attempt(
         local,
+        joiner,
         qr.offer
             .relay_urls
             .as_slice()
             .iter()
             .filter_map(|url| url.as_str().parse::<iroh::RelayUrl>().ok()),
-    )
+    ))
 }
 
 fn clone_pairing_session_secret(qr: &PairingQrPayload) -> PairingSessionSecret {
@@ -528,9 +532,16 @@ mod tests {
         };
         let joiner = iroh::EndpointId::from_bytes(secret.endpoint_id().as_bytes()).unwrap();
         let code = iroh::EndpointAddr::new(joiner).with_relay_url(joiner_relay.parse().unwrap());
+        let stranger = iroh::EndpointAddr::new(iroh::SecretKey::from_bytes(&[0xa2; 32]).public())
+            .with_relay_url(joiner_relay.parse().unwrap());
         assert!(hub_net::names_only_untrusted_relays(endpoint.id(), &code));
         let attempt = trust_pairing_code_relays(endpoint.id(), &qr);
+        assert!(attempt.is_some());
         assert!(!hub_net::names_only_untrusted_relays(endpoint.id(), &code));
+        assert!(
+            hub_net::names_only_untrusted_relays(endpoint.id(), &stranger),
+            "only the joiner the code names may use its relay"
+        );
         drop(attempt);
         assert!(hub_net::names_only_untrusted_relays(endpoint.id(), &code));
         endpoint.close().await;

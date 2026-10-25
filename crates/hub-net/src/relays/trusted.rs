@@ -9,7 +9,8 @@
 //! ([`trust_own_device_relays`]): another device of the user's runs on relays the user
 //! chose there. A relay the user hands this device for one attempt, the one a pairing code
 //! names that the user entered or scanned from another device of theirs, is trusted for
-//! that attempt only ([`trust_relays_for_attempt`]). The relays in the endpoint's own relay
+//! that attempt and toward its one peer only ([`trust_relays_for_attempt`]): another peer
+//! naming the same relay is not dialed over it. The relays in the endpoint's own relay
 //! map are trusted too, whatever put them there:
 //! its home relay is always one of them, the defaults while the custom relays' fallback
 //! stands in, and n0's relays while the last resort does (`super::last_resort`).
@@ -34,7 +35,8 @@
 //! [`trust_relay_choice`] and [`trust_own_device_relays`] afterwards; a bind starts
 //! afresh. An endpoint of another mode has none, and every relay passes. At most one
 //! entry per bound relay-only endpoint id: the endpoint's shared relay map, the chosen
-//! relays and the own devices' relays, a few dozen at most.
+//! relays and the own devices' relays, a few dozen at most. The entry goes once the
+//! endpoint closes, unless a newer bind of the same id replaced it meanwhile.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -51,22 +53,32 @@ use super::RelayChoice;
 /// What one privacy-mode endpoint trusts.
 #[derive(Debug)]
 struct Trusted {
+    /// Which bind of the endpoint id installed this, so the close of an older bind never
+    /// removes a newer one's policy.
+    generation: u64,
     /// The endpoint's own relay map, shared with it, so its changes count at once.
     own: RelayMap,
     /// The defaults and every relay of the user's choice, in the map or not.
     chosen: BTreeSet<RelayUrl>,
     /// The relays the account's own other devices name in their signed routes.
     own_devices: BTreeSet<RelayUrl>,
-    /// The relays each running attempt the user started trusts, by its guard's token.
-    attempts: BTreeMap<u64, BTreeSet<RelayUrl>>,
+    /// Each running attempt the user started, by its guard's token: its one peer and the
+    /// relays trusted toward it.
+    attempts: BTreeMap<u64, (EndpointId, BTreeSet<RelayUrl>)>,
 }
 
 impl Trusted {
-    fn allows(&self, relay: &RelayUrl) -> bool {
+    /// Whether `relay` may carry traffic toward `remote`; with no remote, toward any peer,
+    /// which an attempt's relay never does.
+    fn allows(&self, relay: &RelayUrl, remote: Option<EndpointId>) -> bool {
         self.chosen.contains(relay)
             || self.own_devices.contains(relay)
             || self.own.contains(relay)
-            || self.attempts.values().any(|relays| relays.contains(relay))
+            || remote.is_some_and(|remote| {
+                self.attempts
+                    .values()
+                    .any(|(peer, relays)| *peer == remote && relays.contains(relay))
+            })
     }
 }
 
@@ -80,13 +92,16 @@ fn chosen(choice: &RelayChoice) -> BTreeSet<RelayUrl> {
 }
 
 /// `local`, bound in privacy mode on `own` with `choice`, sends only through trusted
-/// relays from now on.
-pub(crate) fn install(local: EndpointId, own: RelayMap, choice: &RelayChoice) {
+/// relays from now on. Answers the bind's generation, for [`forget_bind`].
+pub(crate) fn install(local: EndpointId, own: RelayMap, choice: &RelayChoice) -> u64 {
+    static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     let chosen = chosen(choice);
     with_table(|table| {
         table.insert(
             local,
             Trusted {
+                generation,
                 own,
                 chosen,
                 own_devices: BTreeSet::new(),
@@ -94,11 +109,25 @@ pub(crate) fn install(local: EndpointId, own: RelayMap, choice: &RelayChoice) {
             },
         );
     });
+    generation
 }
 
 /// `local` was bound again: it keeps no policy until its bind sets one.
 pub(crate) fn forget_endpoint(local: EndpointId) {
     with_table(|table| table.remove(&local));
+}
+
+/// The bind of `local` that installed `generation` closed: its policy goes, unless a newer
+/// bind of `local` installed its own meanwhile.
+pub(crate) fn forget_bind(local: EndpointId, generation: u64) {
+    with_table(|table| {
+        if table
+            .get(&local)
+            .is_some_and(|trusted| trusted.generation == generation)
+        {
+            table.remove(&local);
+        }
+    });
 }
 
 /// The privacy-mode endpoint `local` now runs on `choice`, as the app's relay plan
@@ -146,12 +175,15 @@ impl Drop for AttemptRelayTrust {
     }
 }
 
-/// The privacy-mode endpoint `local` trusts `relays` while the returned guard lives: for
-/// one attempt the user started with them, such as the relay a pairing code names that the
-/// user entered or scanned from another device of theirs. Nothing is trusted for an
-/// endpoint without a policy, nor after a new bind of `local`.
+/// The privacy-mode endpoint `local` trusts `relays` toward `remote` alone while the
+/// returned guard lives: for one attempt the user started with that peer, such as the
+/// relay a pairing code names that the user entered or scanned from another device of
+/// theirs, toward the joiner the code names. Another peer naming the same relay is not
+/// dialed over it. Nothing is trusted for an endpoint without a policy, nor after a new
+/// bind of `local`.
 pub fn trust_relays_for_attempt(
     local: EndpointId,
+    remote: EndpointId,
     relays: impl IntoIterator<Item = RelayUrl>,
 ) -> AttemptRelayTrust {
     static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -159,24 +191,24 @@ pub fn trust_relays_for_attempt(
     let relays: BTreeSet<RelayUrl> = relays.into_iter().collect();
     with_table(|table| {
         if let Some(trusted) = table.get_mut(&local) {
-            trusted.attempts.insert(token, relays);
+            trusted.attempts.insert(token, (remote, relays));
         }
     });
     AttemptRelayTrust { local, token }
 }
 
-/// Whether `local` may send through `relay`: always without a policy.
+/// Whether `local` may send through `relay` toward any peer: always without a policy.
 #[must_use]
 pub(crate) fn is_trusted(local: EndpointId, relay: &RelayUrl) -> bool {
     with_table(|table| {
         table
             .get(&local)
-            .is_none_or(|trusted| trusted.allows(relay))
+            .is_none_or(|trusted| trusted.allows(relay, None))
     })
 }
 
-/// Whether `addr` names relays and `local` trusts none of them: the peer's known
-/// route leaves this endpoint no relay to reach it by.
+/// Whether `addr` names relays and `local` trusts none of them toward its peer: the
+/// peer's known route leaves this endpoint no relay to reach it by.
 #[must_use]
 pub fn names_only_untrusted_relays(local: EndpointId, addr: &EndpointAddr) -> bool {
     let mut relays = addr.relay_urls().peekable();
@@ -184,17 +216,23 @@ pub fn names_only_untrusted_relays(local: EndpointId, addr: &EndpointAddr) -> bo
         && with_table(|table| {
             table
                 .get(&local)
-                .is_some_and(|trusted| relays.all(|relay| !trusted.allows(relay)))
+                .is_some_and(|trusted| relays.all(|relay| !trusted.allows(relay, Some(addr.id))))
         })
 }
 
-/// `addrs` without the relays `local` does not trust; unchanged without a policy.
-pub(super) fn retain_trusted(local: EndpointId, addrs: &mut BTreeSet<TransportAddr>) {
+/// `addrs`, toward the peer `remote`, without the relays `local` does not trust toward it;
+/// unchanged without a policy.
+pub(super) fn retain_trusted(
+    local: EndpointId,
+    remote: EndpointId,
+    addrs: &mut BTreeSet<TransportAddr>,
+) {
     with_table(|table| {
         if let Some(trusted) = table.get(&local) {
-            addrs.retain(
-                |address| !matches!(address, TransportAddr::Relay(url) if !trusted.allows(url)),
-            );
+            addrs.retain(|address| {
+                !matches!(address, TransportAddr::Relay(url)
+                    if !trusted.allows(url, Some(remote)))
+            });
         }
     });
 }
@@ -249,7 +287,7 @@ mod tests {
         }
 
         let mut addrs = addr.addrs.clone();
-        retain_trusted(local, &mut addrs);
+        retain_trusted(local, peer, &mut addrs);
         let kept: BTreeSet<_> = addrs.iter().collect();
         assert!(kept.contains(&TransportAddr::Relay(own.clone())));
         assert!(kept.contains(&TransportAddr::Relay(pinned.clone())));
@@ -320,11 +358,15 @@ mod tests {
         forget_endpoint(local);
     }
 
-    /// A relay trusted for an attempt is trusted while its guard lives, and only then;
-    /// another attempt's guard keeps its own.
+    /// A relay trusted for an attempt carries traffic toward that attempt's peer alone, while
+    /// its guard lives: another peer naming the same relay leaves it out, and so does the
+    /// peer once the guard dropped. Another attempt's guard keeps its own.
     #[test]
-    fn an_attempts_relay_is_trusted_until_its_guard_drops() {
+    fn an_attempts_relay_is_trusted_toward_its_peer_until_its_guard_drops() {
         let local = SecretKey::from_bytes(&[0x78; 32]).public();
+        let joiner = SecretKey::from_bytes(&[0x79; 32]).public();
+        let stranger = SecretKey::from_bytes(&[0x7a; 32]).public();
+        let second_joiner = SecretKey::from_bytes(&[0x7b; 32]).public();
         let own = url("https://own.example.org");
         let (code, other) = (
             url("https://joiner-relay.example.org"),
@@ -335,16 +377,59 @@ mod tests {
             RelayMap::from_iter([own.clone()]),
             &custom(&[own.as_str()]),
         );
+        let to = |peer: EndpointId, relay: &RelayUrl| {
+            EndpointAddr::new(peer).with_relay_url(relay.clone())
+        };
+        assert!(names_only_untrusted_relays(local, &to(joiner, &code)));
+        let attempt = trust_relays_for_attempt(local, joiner, [code.clone()]);
+        let second = trust_relays_for_attempt(local, second_joiner, [other.clone()]);
+        assert!(!names_only_untrusted_relays(local, &to(joiner, &code)));
+        assert!(!names_only_untrusted_relays(
+            local,
+            &to(second_joiner, &other)
+        ));
+        // Toward any other peer, and toward no peer in particular, the relay stays untrusted.
+        assert!(names_only_untrusted_relays(local, &to(stranger, &code)));
+        assert!(names_only_untrusted_relays(local, &to(joiner, &other)));
         assert!(!is_trusted(local, &code));
-        let attempt = trust_relays_for_attempt(local, [code.clone()]);
-        let second = trust_relays_for_attempt(local, [other.clone()]);
-        assert!(is_trusted(local, &code) && is_trusted(local, &other));
+        let mut addrs = to(stranger, &code).addrs;
+        retain_trusted(local, stranger, &mut addrs);
+        assert!(addrs.is_empty());
+        let mut addrs = to(joiner, &code).addrs;
+        retain_trusted(local, joiner, &mut addrs);
+        assert_eq!(addrs.len(), 1);
         drop(attempt);
-        assert!(!is_trusted(local, &code));
-        assert!(is_trusted(local, &other));
+        assert!(names_only_untrusted_relays(local, &to(joiner, &code)));
+        assert!(!names_only_untrusted_relays(
+            local,
+            &to(second_joiner, &other)
+        ));
         drop(second);
-        assert!(!is_trusted(local, &other));
+        assert!(names_only_untrusted_relays(
+            local,
+            &to(second_joiner, &other)
+        ));
         forget_endpoint(local);
+    }
+
+    /// The close of a bind removes its policy, but never a newer bind's of the same id.
+    #[test]
+    fn a_closed_bind_forgets_only_its_own_policy() {
+        let local = SecretKey::from_bytes(&[0x7c; 32]).public();
+        let (own, theirs) = (
+            url("https://own.example.org"),
+            url("https://theirs.example.org"),
+        );
+        let stored = custom(&[own.as_str()]);
+        let old = install(local, RelayMap::from_iter([own.clone()]), &stored);
+        let new = install(local, RelayMap::from_iter([own.clone()]), &stored);
+        forget_bind(local, old);
+        assert!(
+            !is_trusted(local, &theirs),
+            "the newer bind keeps its policy"
+        );
+        forget_bind(local, new);
+        assert!(is_trusted(local, &theirs), "no policy once the bind closed");
     }
 
     #[test]

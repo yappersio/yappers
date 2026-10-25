@@ -4,7 +4,9 @@
 //! relay choice it rebuilds (`hub_net::trust_relay_choice`), and the relays the account's
 //! own other devices name in their signed routes ([`own_device_relays`],
 //! `hub_net::trust_own_device_relays`), read at the start and again whenever the
-//! account's routes change.
+//! account's routes change or its signed governance moves (a device added or revoked).
+//! The governance check reads only the persisted frontier row, so the account projection
+//! invalidations it rides on cost one row each.
 use super::*;
 use tokio_util::sync::CancellationToken;
 
@@ -58,6 +60,16 @@ fn trust_own_devices(app: &HubApp, endpoint: &IrohEndpoint, mode: EndpointMode) 
     if mode == EndpointMode::RelayOnly {
         hub_net::trust_own_device_relays(endpoint.id(), own_device_relays(app));
     }
+}
+
+/// The account's persisted governance frontier: a cheap token that moves with every
+/// change of its signed manifest, never authority by itself.
+fn own_governance_token(app: &HubApp) -> Option<Vec<hub_core::ids::GovernanceOpId>> {
+    let identity = app.store().local_identity().ok()??;
+    app.store()
+        .governance()
+        .persisted_frontier_token(identity.account_id())
+        .ok()
 }
 
 pub(super) struct RelayRouteTasks {
@@ -162,6 +174,8 @@ async fn run(
 ) -> Result<(), tokio::task::JoinError> {
     let configured = config.relays.configured();
     let mut monitors = Some(initial);
+    // A revoked sibling's relay leaves the trusted set as the manifest changes.
+    let mut governance = own_governance_token(&app);
     let mut keys = None;
     let mut dirty = true;
     loop {
@@ -225,7 +239,16 @@ async fn run(
             event = invalidations.recv() => match event {
                 Ok(event) => {
                     let scopes = event.scopes.as_slice();
-                    if scopes.contains(&crate::StateInvalidationScope::NetworkRoutes) {
+                    let mut own_devices =
+                        scopes.contains(&crate::StateInvalidationScope::NetworkRoutes);
+                    if mode == EndpointMode::RelayOnly
+                        && scopes.contains(&crate::StateInvalidationScope::AccountProjection)
+                    {
+                        let token = own_governance_token(&app);
+                        own_devices |= token != governance;
+                        governance = token;
+                    }
+                    if own_devices {
                         trust_own_devices(&app, &endpoint, mode);
                     }
                     scopes.contains(&crate::StateInvalidationScope::SpaceList)

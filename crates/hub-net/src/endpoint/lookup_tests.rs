@@ -574,21 +574,25 @@ async fn a_privacy_dial_never_reaches_a_relay_the_peer_chose() {
 
 /// R7-4: pairing in privacy mode, the approver's side. The joiner homes on a custom relay
 /// its code names; the user entered that code on this device, so the approver trusts the
-/// relay for that attempt: the dial reaches the joiner there. Once the attempt ends the
-/// relay is untrusted again, and a later attempt that does not get through leaves it so.
+/// relay for that attempt, toward the joiner alone: the dial reaches the joiner there, and
+/// another peer on that relay is not dialed over it. Once the attempt ends the relay is
+/// untrusted again, and a later attempt that does not get through leaves it so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pairing_attempt_trusts_the_codes_relay_until_it_ends() {
     let (_map, custom, custom_server) = run_relay_server().await.expect("start a local test relay");
     let (_map, ours, our_server) = run_relay_server().await.expect("start a local test relay");
     let down = closed_pkarr_relay();
-    let joiner = config(EndpointMode::RelayOnly, 0xc7, &custom, &down)
-        .bind()
-        .await
-        .unwrap();
-    tokio::time::timeout(TEST_TIMEOUT, joiner.online())
-        .await
-        .expect("the joiner reaches its custom relay in time");
+    let on_custom = |key: u8| config(EndpointMode::RelayOnly, key, &custom, &down);
+    let joiner = on_custom(0xc7).bind().await.unwrap();
+    // Another peer homed on the same relay, which the code does not name.
+    let stranger = on_custom(0xc9).bind().await.unwrap();
+    for endpoint in [&joiner, &stranger] {
+        tokio::time::timeout(TEST_TIMEOUT, endpoint.online())
+            .await
+            .expect("each peer reaches the custom relay in time");
+    }
     let accepting = accept_all(&joiner);
+    let stranger_accepting = accept_all(&stranger);
     let approver = config(EndpointMode::RelayOnly, 0xc8, &ours, &down)
         .bind()
         .await
@@ -596,37 +600,37 @@ async fn a_pairing_attempt_trusts_the_codes_relay_until_it_ends() {
     tokio::time::timeout(TEST_TIMEOUT, approver.online())
         .await
         .expect("the approver reaches its own relay in time");
+    let untrusted =
+        |addr: &EndpointAddr| crate::relays::names_only_untrusted_relays(approver.id(), addr);
     let code = EndpointAddr::new(joiner.id()).with_relay_url(custom.clone());
-    assert!(crate::relays::names_only_untrusted_relays(
-        approver.id(),
-        &code
-    ));
+    let other = EndpointAddr::new(stranger.id()).with_relay_url(custom.clone());
+    assert!(untrusted(&code));
 
-    let attempt = crate::relays::trust_relays_for_attempt(approver.id(), [custom.clone()]);
-    assert!(!crate::relays::names_only_untrusted_relays(
-        approver.id(),
-        &code
-    ));
+    let attempt =
+        crate::relays::trust_relays_for_attempt(approver.id(), joiner.id(), [custom.clone()]);
+    assert!(!untrusted(&code));
     assert!(
         reaches(&approver, &code, TEST_TIMEOUT).await,
         "the pairing dial gets through"
     );
+    assert!(untrusted(&other));
+    assert!(
+        !reaches(&approver, &other, UNREACHABLE_WAIT).await,
+        "another peer naming the code's relay is not dialed over it"
+    );
     drop(attempt);
-    assert!(crate::relays::names_only_untrusted_relays(
-        approver.id(),
-        &code
-    ));
+    assert!(untrusted(&code));
 
     // A later attempt whose joiner is gone ends without success: the relay is untrusted again.
     accepting.abort();
+    stranger_accepting.abort();
     joiner.close().await;
-    let attempt = crate::relays::trust_relays_for_attempt(approver.id(), [custom.clone()]);
+    stranger.close().await;
+    let attempt =
+        crate::relays::trust_relays_for_attempt(approver.id(), joiner.id(), [custom.clone()]);
     assert!(!reaches(&approver, &code, UNREACHABLE_WAIT).await);
     drop(attempt);
-    assert!(crate::relays::names_only_untrusted_relays(
-        approver.id(),
-        &code
-    ));
+    assert!(untrusted(&code));
     assert!(!crate::relays::trusted::is_trusted(approver.id(), &custom));
     approver.close().await;
     custom_server.shutdown().await.expect("stop the test relay");

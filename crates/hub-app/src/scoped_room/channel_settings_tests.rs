@@ -1056,7 +1056,7 @@ fn privacy_mode_takes_only_the_pins_of_trusted_spaces() {
     };
     // The dialog shows the raw pin; trust takes its canonical form.
     assert_eq!(
-        rooms.space_relay_pins(ids[1]).unwrap(),
+        super::canonical_space_relays(&rooms.space_relays(ids[1]).unwrap()),
         vec!["https://second.example/".to_owned()]
     );
     rooms.set_relay_trusted_spaces(trust(&["https://second.example/"]));

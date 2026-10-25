@@ -189,9 +189,11 @@ impl DesktopState {
             if !same_relays(&relays, &pinned) {
                 return Err(DesktopStateError::Scoped(ScopedErrorKind::ActionChanged));
             }
-            let canonical = rooms
-                .space_relay_pins(room)
-                .map_err(map_scoped_room_error)?;
+            // The very pins compared above, never a second read that could differ.
+            let canonical = hub_app::canonical_space_relays(&pinned);
+            if canonical.is_empty() {
+                return Err(scoped_invalid_input());
+            }
             self.space_relay_trust.save(room, Some(canonical))?;
             self.apply_space_relay_trust();
             return Ok(ScopedSpaceRelaysResponse::new(
