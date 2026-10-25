@@ -4,8 +4,11 @@
 //! sees the device's IP address, so the user picks it: the build's own relays
 //! ([`super::default_relay_map`]), the user's own ([`super::CustomRelays`]), and the
 //! pinned relays of the Spaces the user said to trust (the Space tier of
-//! [`super::RelayChoice`], which the app fills with trusted Spaces alone in this mode).
-//! The relays in the endpoint's own relay map are trusted too, whatever put them there:
+//! [`super::RelayChoice`], which the app fills with trusted Spaces alone in this mode),
+//! and the relays the account's own other devices name in their signed routes
+//! ([`trust_own_device_relays`]): another device of the user's runs on relays the user
+//! chose there. The relays in the endpoint's own relay map are trusted too, whatever put
+//! them there:
 //! its home relay is always one of them, the defaults while the custom relays' fallback
 //! stands in, and n0's relays while the last resort does (`super::last_resort`).
 //!
@@ -25,10 +28,11 @@
 //! either.
 //!
 //! The policy is set when a relay-only endpoint binds (`crate::EndpointConfig::bind`) and
-//! follows the relay choice the app hands [`trust_relay_choice`] afterwards; a bind
-//! starts afresh. An endpoint of another mode has none, and every relay passes. At most
-//! one entry per bound relay-only endpoint id: the endpoint's shared relay map and the
-//! chosen relays, a few at most.
+//! follows the relay choice and the own devices' relays the app hands
+//! [`trust_relay_choice`] and [`trust_own_device_relays`] afterwards; a bind starts
+//! afresh. An endpoint of another mode has none, and every relay passes. At most one
+//! entry per bound relay-only endpoint id: the endpoint's shared relay map, the chosen
+//! relays and the own devices' relays, a few dozen at most.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -46,11 +50,13 @@ struct Trusted {
     own: RelayMap,
     /// The defaults and every relay of the user's choice, in the map or not.
     chosen: BTreeSet<RelayUrl>,
+    /// The relays the account's own other devices name in their signed routes.
+    own_devices: BTreeSet<RelayUrl>,
 }
 
 impl Trusted {
     fn allows(&self, relay: &RelayUrl) -> bool {
-        self.chosen.contains(relay) || self.own.contains(relay)
+        self.chosen.contains(relay) || self.own_devices.contains(relay) || self.own.contains(relay)
     }
 }
 
@@ -68,7 +74,14 @@ fn chosen(choice: &RelayChoice) -> BTreeSet<RelayUrl> {
 pub(crate) fn install(local: EndpointId, own: RelayMap, choice: &RelayChoice) {
     let chosen = chosen(choice);
     with_table(|table| {
-        table.insert(local, Trusted { own, chosen });
+        table.insert(
+            local,
+            Trusted {
+                own,
+                chosen,
+                own_devices: BTreeSet::new(),
+            },
+        );
     });
 }
 
@@ -86,6 +99,19 @@ pub fn trust_relay_choice(local: EndpointId, choice: &RelayChoice) {
     with_table(|table| {
         if let Some(trusted) = table.get_mut(&local) {
             trusted.chosen = next;
+        }
+    });
+}
+
+/// The privacy-mode endpoint `local` belongs to an account whose other devices name
+/// `relays` in their own signed routes, as the app read them from the account's signed
+/// manifest and device route records, never from a peer: it trusts those in place of the
+/// last ones. Nothing changes for an endpoint without a policy.
+pub fn trust_own_device_relays(local: EndpointId, relays: impl IntoIterator<Item = RelayUrl>) {
+    let next: BTreeSet<RelayUrl> = relays.into_iter().collect();
+    with_table(|table| {
+        if let Some(trusted) = table.get_mut(&local) {
+            trusted.own_devices = next;
         }
     });
 }
@@ -217,6 +243,31 @@ mod tests {
 
         trust_relay_choice(local, &stored);
         assert!(!is_trusted(local, &pinned));
+        forget_endpoint(local);
+    }
+
+    /// A relay the account's own other device names is trusted, until the app hands a
+    /// set without it; a new bind starts with none.
+    #[test]
+    fn the_own_devices_relays_are_trusted_as_the_app_names_them() {
+        let local = SecretKey::from_bytes(&[0x77; 32]).public();
+        let (own, sibling) = (
+            url("https://own.example.org"),
+            url("https://laptop-relay.example.org"),
+        );
+        let stored = custom(&[own.as_str()]);
+        install(local, RelayMap::from_iter([own.clone()]), &stored);
+        assert!(!is_trusted(local, &sibling));
+        trust_own_device_relays(local, [sibling.clone()]);
+        assert!(is_trusted(local, &sibling));
+        // A relay choice change keeps them.
+        trust_relay_choice(local, &stored);
+        assert!(is_trusted(local, &sibling));
+        trust_own_device_relays(local, []);
+        assert!(!is_trusted(local, &sibling));
+        trust_own_device_relays(local, [sibling.clone()]);
+        install(local, RelayMap::from_iter([own.clone()]), &stored);
+        assert!(!is_trusted(local, &sibling));
         forget_endpoint(local);
     }
 

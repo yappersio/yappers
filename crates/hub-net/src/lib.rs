@@ -127,7 +127,8 @@ pub use relays::{
     MAX_CUSTOM_RELAYS, RelayChoice, RelayFallbackTask, RelayFallbackTimings, RelayProbeError,
     RelayRouteStatus, RelayStatusPublisher, RelayStatusUpdate, avoid_dead_custom_relays,
     avoid_dead_relays, default_relay_map, last_resort_relay_map, names_only_untrusted_relays,
-    probe_relay, spawn_last_resort, spawn_relay_fallback, trust_relay_choice,
+    probe_relay, spawn_last_resort, spawn_relay_fallback, trust_own_device_relays,
+    trust_relay_choice,
 };
 pub use request_work::solve_request_work;
 pub use resources::{
