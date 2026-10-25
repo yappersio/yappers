@@ -29,7 +29,6 @@ const discovery = {
 const requiredExceptions = [
   ["modal.command", "src/app/command/CommandSurface.tsx", "export function CommandSurface"],
   ["exception.recovery-gate", "src/features/recovery/AccountRecoveryGate.tsx", "export function AccountRecoveryGate"],
-  ["portal.canvas-drag-ghost", "src/features/messages/canvas/CanvasViewport.tsx", 'data-part="drag-ghost"'],
   // P10 replaced OnboardingHandoff with the portal director's HandoffHost;
   // it still owns the cover and must never be treated as a generic dialog.
   ["exception.onboarding-handoff", "src/features/onboarding/visual/HandoffHost.tsx", '<OnboardingStage role="handoff">'],
