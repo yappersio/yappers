@@ -106,7 +106,7 @@ async fn run(
     let mut dirty = true;
     loop {
         if dirty {
-            match crate::scoped_room::space_relay_choice(&app, &configured) {
+            match crate::scoped_room::space_relay_choice(&app, &configured, mode) {
                 Ok(next) => {
                     keys = directory_keys(&app);
                     if next != config.relays {
@@ -119,6 +119,8 @@ async fn run(
                             old.shutdown().await?;
                         }
                         config.relays = next;
+                        // R7-4: a privacy endpoint trusts the new choice's relays alone.
+                        hub_net::trust_relay_choice(endpoint.id(), &config.relays);
                         config.start_on_last_resort = engaged;
                         let primary = match config.relays.configured() {
                             RelayChoice::Custom(custom) => custom.urls().to_vec(),
