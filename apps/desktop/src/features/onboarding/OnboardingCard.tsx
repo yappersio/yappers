@@ -45,6 +45,7 @@ export type OnboardingStep =
   | "experience"
   | "connection-privacy"
   | "chat-mode"
+  | "permissions"
   | "account"
   | "password"
   | "backup"
@@ -108,6 +109,8 @@ function stepLabel(step: OnboardingStep, copy: Catalog): string {
       return copy.stepExperience;
     case "chat-mode":
       return copy.stepChatMode;
+    case "permissions":
+      return copy.stepPermissions;
     case "connection-privacy":
       return copy.stepConnectionPrivacy;
     case "account":
@@ -134,7 +137,7 @@ export function stepperSteps(
   copy: Catalog,
   mobile = false,
 ): HubStepperStep[] {
-  const steps = mobile ? PATHS[path].flatMap(id => id === "connection-privacy" ? [id, "chat-mode" as const] : [id]) : PATHS[path];
+  const steps = mobile ? PATHS[path].flatMap(id => id === "connection-privacy" ? [id, "chat-mode" as const, "permissions" as const] : [id]) : PATHS[path];
   const current = steps.indexOf(step);
   return steps.map((id, index) => ({
     id,

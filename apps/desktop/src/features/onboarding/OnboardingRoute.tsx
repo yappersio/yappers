@@ -2,6 +2,7 @@ import { ConnectionPrivacyStep } from "../connectionPrivacy/ConnectionPrivacySte
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileModeChoice } from "../groups/MobileModeChoice";
 import { chooseOnboardingMode } from "../groups/chatPreferences";
+import { PermissionsStep } from "./PermissionsStep";
 // The onboarding route inside the shell gate's pre-product frame
 // (design-system 10.13): "Pick your experience" first on every onboarding
 // start, then Entry, create (through the optional password step of test
@@ -63,6 +64,7 @@ export function OnboardingRoute({
   const [experiencePicked, setExperiencePicked] = useState(false);
   const [privacyPicked, setPrivacyPicked] = useState(false);
   const [modePicked, setModePicked] = useState(false);
+  const [permissionsAnswered, setPermissionsAnswered] = useState(false);
   /** Create was chosen and the password step is up; the account is made when it is answered. */
   const [passwordStep, setPasswordStep] = useState(false);
   const [entrySubstep, setEntrySubstep] = useState<"entry" | "import">("entry");
@@ -293,6 +295,9 @@ export function OnboardingRoute({
     }
     if (isMobileRuntime() && !modePicked && stage.kind === "entry") {
       return <MobileModeChoice onContinue={mode => { chooseOnboardingMode(mode); setModePicked(true); }} />;
+    }
+    if (isMobileRuntime() && !permissionsAnswered && stage.kind === "entry") {
+      return <PermissionsStep onContinue={() => setPermissionsAnswered(true)} onBack={() => setModePicked(false)} />;
     }
     if (passwordStep && stage.kind === "entry") {
       return (

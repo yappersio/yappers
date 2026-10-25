@@ -9,6 +9,7 @@ export const onboardingMessages = {
   // The pre-product frame and the stepper (design-system 10.13).
   progressLabel: "Setup progress",
   stepChatMode: "Chat mode",
+  stepPermissions: "Permissions",
   stepConnectionPrivacy: "Connection",
   stepExperience: "Experience",
   stepAccount: "Account",
@@ -22,6 +23,16 @@ export const onboardingMessages = {
   experienceTitle: "Pick your experience",
   experienceSubtitle: "You can change your look in Settings.",
   continue: "Continue",
+  // Permissions (phone only, owner 2026-10-25): asked once here, before the first call or message.
+  permissionsTitle: "Allow the microphone and notifications",
+  permissionsLead: "Calls and voice rooms need the microphone, and notifications bring new messages. You can change both later in Settings.",
+  permissionMicrophone: "Microphone",
+  permissionMicrophoneHint: "For calls and voice rooms",
+  permissionNotifications: "Notifications",
+  permissionNotificationsHint: "For messages while Yappers is closed",
+  permissionAllow: "Allow",
+  permissionAllowed: "Allowed",
+  permissionOpenSettings: "Open Settings",
   // Entry (10.13.2).
   welcomeTitle: "Welcome to Yappers",
   welcomeLead: "Start fresh, or bring your account to this device.",

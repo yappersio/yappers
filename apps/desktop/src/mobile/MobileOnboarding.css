@@ -164,4 +164,23 @@
   :root[data-mobile-runtime][data-mobile-keyboard="open"] .hub-scope-onboarding.hub-part-profile-preview {
     display: none;
   }
+  /* The permissions step (owner, 2026-10-25): one row a grant, its control at the end. */
+  :root[data-mobile-runtime] .onboarding-permissions { display: grid; gap: var(--hub-space-3); margin: 0; padding: 0; list-style: none; }
+  :root[data-mobile-runtime] .onboarding-permission {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px var(--hub-space-3);
+    padding: var(--hub-space-3) var(--hub-space-4);
+    border: 1px solid var(--hub-line-default);
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-reading-solid);
+    color: var(--hub-text-primary);
+  }
+  :root[data-mobile-runtime] .onboarding-permission > svg { grid-row: span 2; color: var(--hub-accent); }
+  :root[data-mobile-runtime] .onboarding-permission > strong { grid-column: 2; min-inline-size: 0; }
+  :root[data-mobile-runtime] .onboarding-permission > span { grid-column: 2; min-inline-size: 0; color: var(--hub-text-secondary); font: var(--hub-type-caption); }
+  :root[data-mobile-runtime] .onboarding-permission-control { grid-column: 3; grid-row: 1 / span 2; display: flex; align-items: center; }
+  :root[data-mobile-runtime] .onboarding-permission-granted { display: inline-flex; align-items: center; gap: var(--hub-space-1); color: var(--hub-positive); font: var(--hub-type-caption); }
+  :root[data-mobile-runtime] .onboarding-permission-granted > svg { inline-size: 16px; block-size: 16px; }
 }
