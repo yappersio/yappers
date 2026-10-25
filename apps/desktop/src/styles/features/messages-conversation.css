@@ -60,12 +60,7 @@
   justify-content: flex-end;
   min-block-size: 100%;
 }
-
-/*
- * A notice (design-system 8.1, 10.1): one compact line over the top of the
- * history (or of the Canvas), reserving nothing, moving nothing.
- */
-:is(.hub-scope-messages-conversation, .hub-scope-messages-canvas).hub-part-notice {
+.hub-scope-messages-conversation.hub-part-notice {
   position: absolute;
   inset-block-start: var(--hub-space-2);
   inset-inline-start: 50%;
@@ -90,14 +85,14 @@
   }
 }
 
-:is(.hub-scope-messages-conversation, .hub-scope-messages-canvas).hub-part-notice-icon {
+.hub-scope-messages-conversation.hub-part-notice-icon {
   flex: none;
   inline-size: var(--hub-icon-sm);
   block-size: var(--hub-icon-sm);
   color: var(--hub-warning-ink);
 }
 
-:is(.hub-scope-messages-conversation, .hub-scope-messages-canvas).hub-part-notice-text {
+.hub-scope-messages-conversation.hub-part-notice-text {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -267,18 +262,17 @@
 /* ------------------------------------------------------------------------------------------ */
 /* Bubbles: plain rows by default; the view's own appearance (its nearest surface) may ask     */
 /* for soft or accent bubbles. The surface's direct conversation child is matched, so a        */
-/* Canvas's own setting never reaches into a panel that sets its own.                          */
 
-:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel) {
+.hub-scope-messages-surface {
   --messages-bubble-pad-block: var(--hub-space-1-5);
   --messages-bubble-pad-inline: var(--hub-space-3);
 }
 
-:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel):is([data-appearance-incoming="soft"], [data-appearance-incoming="accent"])
+.hub-scope-messages-surface:is([data-appearance-incoming="soft"], [data-appearance-incoming="accent"])
   > .hub-scope-messages-conversation
   .hub-scope-message-row.hub-part-row:not([data-own]):not([data-emoji-only])
   :is(.hub-part-body, .hub-part-attachments),
-:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel):is([data-appearance-outgoing="soft"], [data-appearance-outgoing="accent"])
+.hub-scope-messages-surface:is([data-appearance-outgoing="soft"], [data-appearance-outgoing="accent"])
   > .hub-scope-messages-conversation
   .hub-scope-message-row.hub-part-row[data-own]:not([data-emoji-only])
   :is(.hub-part-body, .hub-part-attachments) {
@@ -293,20 +287,20 @@
   clip-path: var(--messages-bubble-clip, none);
 }
 
-:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-incoming="soft"]
+.hub-scope-messages-surface[data-appearance-incoming="soft"]
   > .hub-scope-messages-conversation
   .hub-scope-message-row.hub-part-row:not([data-own]),
-:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-outgoing="soft"]
+.hub-scope-messages-surface[data-appearance-outgoing="soft"]
   > .hub-scope-messages-conversation
   .hub-scope-message-row.hub-part-row[data-own] {
   --messages-bubble-fill: var(--hub-surface-sunken);
   --messages-bubble-edge: var(--hub-line-subtle);
 }
 
-:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-incoming="accent"]
+.hub-scope-messages-surface[data-appearance-incoming="accent"]
   > .hub-scope-messages-conversation
   .hub-scope-message-row.hub-part-row:not([data-own]),
-:is(.hub-scope-messages-surface, .hub-scope-messages-canvas.hub-part-panel)[data-appearance-outgoing="accent"]
+.hub-scope-messages-surface[data-appearance-outgoing="accent"]
   > .hub-scope-messages-conversation
   .hub-scope-message-row.hub-part-row[data-own] {
   --messages-bubble-fill: var(--messages-accent-fill, var(--hub-accent-soft));

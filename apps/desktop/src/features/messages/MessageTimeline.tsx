@@ -1,3 +1,9 @@
+import { useNavigate } from "react-router";
+import { LayoutGrid } from "lucide-react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
+import { showDmMessage } from "./dmJump";
+import { useWorkspaceOpenProfile } from "../workspaces/sources/WorkspaceProfileContext";
 import { Ban, Copy, Info, Pencil, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
 import {
   memo,
@@ -234,6 +240,8 @@ export function MessageTimeline({
   onHighlightEnd,
 }: MessageTimelineProps) {
   const { localeTag, messages } = useI18n();
+  const workspaceProfile = useWorkspaceOpenProfile();
+  const openAuthor = workspaceProfile ?? openPersonProfile;
   const text = messages.messages;
   const { effective } = useAppearance();
   // Delivery state stays in the row's trailing column, clear of wrapping message text.
@@ -319,7 +327,7 @@ export function MessageTimeline({
               dateTime: new Date(group.startedAtMs).toISOString(),
             }}
             own={group.own}
-            onOpenAuthor={() => openPersonProfile(seed)}
+            onOpenAuthor={() => openAuthor(seed)}
           >
             {group.messages.map((message) => (
               <DirectMessageRow
@@ -344,6 +352,7 @@ export function MessageTimeline({
     [
       accountId,
       deliveryStore,
+      openAuthor,
       metaPlacement,
       onDeliveryChanged,
       peer.accountId,
@@ -595,6 +604,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
   pendingId,
 }: DirectMessageRowProps) {
   const { localeTag, messages } = useI18n();
+  const navigate = useNavigate();
   const editTimeFormat = useMemo(
     () => new Intl.DateTimeFormat(localeTag, { dateStyle: "long", timeStyle: "medium" }),
     [localeTag],
@@ -820,6 +830,13 @@ const DirectMessageRow = memo(function DirectMessageRow({
       items.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
     }
     items.push({ id: "info", label: text.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
+    if (!isMobileRuntime() && pendingId === null) items.push({
+      id: "open-workspace", label: openWorkspaceLabel(localeTag.startsWith("tr") ? "tr" : "en"), icon: <LayoutGrid aria-hidden="true" />,
+      onSelect: () => {
+        const opened = openWorkspaceSource({ accountId, source: { kind: "dm", peerId: message.peerAccountId }, title: peerName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
+        if (opened.status === "opened") void showDmMessage(accountId, message.peerAccountId, message.deliveryId);
+      },
+    });
     if (changeable) {
       items.push({ id: "edit", label: text.editMessage, icon: <Pencil aria-hidden="true" />, onSelect: startEdit });
     }

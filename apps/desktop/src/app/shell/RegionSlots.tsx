@@ -27,11 +27,11 @@ import type { WidthClass } from "../../shared/theme/breakpoints";
 import type { SwitcherOrientation } from "./useSwitcherKeyboard";
 
 /** The system destinations (design-system 9.4), Settings aside. */
-export type SystemDestination = "home" | "messages" | "people" | "spaces" | "activity" | "devices";
+export type SystemDestination = "home" | "messages" | "workspaces" | "people" | "spaces" | "activity" | "devices";
 
 const SYSTEM_DESTINATIONS: readonly SystemDestination[] = [
   "home",
-  "messages",
+  "messages", "workspaces",
   "people",
   "spaces",
   "activity",

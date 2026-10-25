@@ -64,17 +64,7 @@ export function appearanceAttributes(appearance: AppearanceConfig) {
 // only on release. No React render runs per input. Discrete choices
 // (selects) commit at once and render normally.
 
-/** Which layer a surface shows: the classic view, a Canvas, or one panel of it (with its own overrides). */
-export type AppearanceSurfaceScope =
-  | { scope: "classic"; accountId: string }
-  | { scope: "canvas"; accountId: string; canvasId: string }
-  | {
-      scope: "panel";
-      accountId: string;
-      canvasId: string;
-      panelId: string;
-      overrides: AppearanceOverrides;
-    };
+export type AppearanceSurfaceScope = { scope: "classic"; accountId: string };
 
 /** A managed background's preview hooks (`ManagedBackgroundLayer`). */
 export interface BackgroundPreviewHandle {
@@ -114,20 +104,7 @@ function derivedAppearance(
       return null;
     case "classic":
       return scope.scope === "classic" ? resolveAppearance(appearance) : null;
-    case "canvas":
-      if (scope.scope === "canvas" && scope.canvasId === target.canvasId) {
-        return resolveAppearance(appearance);
-      }
-      if (scope.scope === "panel" && scope.canvasId === target.canvasId) {
-        return resolveAppearance(appearance, scope.overrides);
-      }
-      return null;
-    case "panel":
-      return scope.scope === "panel" &&
-        scope.canvasId === target.canvasId &&
-        scope.panelId === target.panelId
-        ? resolveAppearance(appearance)
-        : null;
+
   }
 }
 

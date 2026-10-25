@@ -1,5 +1,4 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { Paintbrush, Users } from "lucide-react";
 import {
   useCallback,
@@ -13,7 +12,6 @@ import { Link, Navigate, useNavigate, useParams } from "react-router";
 
 import {
   buildConversationRoute,
-  buildMessagesCanvasRoute,
   buildMessagesClassicRoute,
   productLocationState,
   productRoutePaths,
@@ -37,12 +35,6 @@ import { ConversationHeader } from "./ConversationHeader";
 import { ConversationPanel } from "./ConversationPanel";
 import { ConversationProfileDrawer } from "./ConversationProfileDrawer";
 import { MessagesNav } from "./MessagesNav";
-import { CanvasViewport } from "./canvas/CanvasViewport";
-import {
-  canvasFocusedPeer,
-  canvasSharedContact,
-  type CanvasFocusReport,
-} from "./canvas/canvasSharedTarget";
 import { DmSharedContent } from "./sharedContent/DmSharedContent";
 import { sharedPanelOpen, toggleSharedPanel } from "./sharedContextModel";
 import { conversationEligibility } from "./messagesModel";
@@ -63,7 +55,7 @@ import {
  * What the context column shows (design-system 9.6): the conversation
  * profile by default, the conversation's shared media, files and links
  * (test round 1, T23), or the appearance inspector of one view -- the
- * classic view, the Canvas ("canvas") or one of its panels (a panel id).
+ * classic view.
  */
 type ContextView =
   | { kind: "profile" }
@@ -85,7 +77,7 @@ export function MessagesRoute({
   canonicalRevision,
   onSnapshot,
 }: {
-  view: "bare" | "classic" | "canvas";
+  view: "bare" | "classic";
   accountId: string;
   contacts: ContactSnapshot[];
   canonicalRevision: number;
@@ -93,9 +85,8 @@ export function MessagesRoute({
 }) {
   const { messages } = useI18n();
   const text = messages.messages;
-  const { peerAccountId, canvasId } = useParams<{
+  const { peerAccountId } = useParams<{
     peerAccountId?: string;
-    canvasId?: string;
   }>();
   const document = useUiLayoutStore((state) => state.document);
   const setDestination = useUiLayoutStore(
@@ -108,36 +99,19 @@ export function MessagesRoute({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const keyboard = useKeyboardModality();
   const [context, setContext] = useState<ContextView>(PROFILE);
-  // Whose panel the Canvas presents in focus, as its viewport reports it.
-  const [canvasFocus, setCanvasFocus] = useState<CanvasFocusReport | null>(null);
   const acceptedIds = new Set(
     contacts
       .filter((contact) => contact.state === "accepted")
       .map((contact) => contact.accountId),
   );
-  const canvas =
-    view === "canvas" && canvasId !== undefined
-      ? document?.messages.canvases[canvasId]
-      : undefined;
-  const viewKey =
-    view === "canvas" ? `canvas:${canvasId ?? ""}` : view === "classic" ? "classic" : "bare";
+  const viewKey = view;
   const routeKey =
     view === "classic" ? `classic:${peerAccountId ?? ""}` : viewKey;
 
-  // A Canvas and the classic view each keep their own context: leaving one
-  // closes an open appearance inspector.
+  // Leaving the inbox view closes its appearance inspector.
   const [contextView, setContextView] = useState(viewKey);
   if (contextView !== viewKey) {
     setContextView(viewKey);
-    setContext(PROFILE);
-  }
-
-  // A Canvas's shared content is its focused person's: another focused person retargets the
-  // panel (keyed by account and person below), and none, or one no longer a friend, closes it.
-  const canvasPeer =
-    view === "canvas" ? canvasFocusedPeer(canvasFocus, accountId, canvasId) : null;
-  const canvasShared = canvasSharedContact(contacts, canvasPeer);
-  if (view === "canvas" && context.kind === "shared" && canvasShared === undefined) {
     setContext(PROFILE);
   }
 
@@ -165,11 +139,10 @@ export function MessagesRoute({
       if (peerAccountId !== undefined && acceptedIds.has(peerAccountId)) {
         void rememberClassicAccount(peerAccountId);
       }
-    } else if (!isMobileRuntime() && view === "canvas" && canvasId !== undefined && canvas !== undefined) {
-      void setDestination({ type: "canvas", canvasId });
+
     }
     // `acceptedIds` is derived from `contacts` on every render.
-  }, [accountId, canvas, canvasId, document, peerAccountId, rememberClassicAccount, setDestination, view]);
+  }, [accountId, document, peerAccountId, rememberClassicAccount, setDestination, view]);
 
   const contextRef = useRef(context);
   contextRef.current = context;
@@ -183,7 +156,7 @@ export function MessagesRoute({
   }, []);
 
   // The shared-content panel: the header's button and Ctrl+Shift+F open and close it, in a
-  // conversation or for a Canvas's focused person only.
+  // conversation only.
   const columnRef = useRef(contextColumn);
   columnRef.current = contextColumn;
   const toggleShared = useCallback(() => {
@@ -207,7 +180,7 @@ export function MessagesRoute({
     });
   }, []);
   const inConversation = view === "classic" && peerAccountId !== undefined && acceptedIds.has(peerAccountId);
-  const sharedAvailable = inConversation || canvasShared !== undefined;
+  const sharedAvailable = inConversation;
   const sharedAvailableRef = useRef(sharedAvailable);
   sharedAvailableRef.current = sharedAvailable;
   useEffect(
@@ -248,25 +221,7 @@ export function MessagesRoute({
 
   if (document === null || document.accountId !== accountId) return null;
 
-  // Canvas is a desktop workspace in mobile v1, including restored destinations and direct links.
-  if (isMobileRuntime() && view === "canvas") {
-    return <Navigate replace to={buildMessagesClassicRoute(null)} state={productLocationState(accountId)} />;
-  }
-
   if (view === "bare") {
-    const destination = document.messages.lastDestination;
-    if (
-      !isMobileRuntime() && destination.type === "canvas" &&
-      document.messages.canvases[destination.canvasId] !== undefined
-    ) {
-      return (
-        <Navigate
-          replace
-          to={buildMessagesCanvasRoute(destination.canvasId)}
-          state={productLocationState(accountId)}
-        />
-      );
-    }
     const lastAccountId = document.messages.classic.lastAccountId;
     return (
       <Navigate
@@ -292,83 +247,6 @@ export function MessagesRoute({
         />
       </ContextSlot>
     ) : null;
-
-  if (view === "canvas") {
-    if (canvasId === undefined || canvas === undefined) {
-      return (
-        <Navigate
-          replace
-          to={buildMessagesClassicRoute(null)}
-          state={productLocationState(accountId)}
-        />
-      );
-    }
-    const canvasTarget: MessagesAppearanceTarget = { scope: "canvas", accountId, canvasId };
-    const focusedContact =
-      canvasPeer === null
-        ? undefined
-        : contacts.find((contact) => contact.accountId === canvasPeer);
-    return (
-      <>
-        <MessagesNav accountId={accountId} document={document} contacts={contacts} active={{ type: "canvas", canvasId }} />
-        <ViewSurface
-          accountId={accountId}
-          view="canvas"
-          scope={{ scope: "canvas", accountId, canvasId }}
-          appearance={resolveAppearance(canvas.appearance)}
-          onRemoveBackground={() =>
-            void commitAppearance(canvasTarget, {
-              ...canvas.appearance,
-              background: { kind: "none" },
-            })
-          }
-        >
-          <CanvasViewport
-            accountId={accountId}
-            canvasId={canvasId}
-            canvas={canvas}
-            contacts={contacts}
-            canonicalRevision={canonicalRevision}
-            onSnapshot={onSnapshot}
-            headingRef={headingRef}
-            appearanceTarget={appearanceKey}
-            onToggleAppearance={(key, trigger) =>
-              toggleAppearance(
-                key,
-                key === "canvas"
-                  ? canvasTarget
-                  : { scope: "panel", accountId, canvasId, panelId: key },
-                trigger,
-              )
-            }
-            shared={{
-              open: sharedOpen,
-              available: canvasShared !== undefined,
-              onToggle: toggleShared,
-            }}
-            onFocusReport={setCanvasFocus}
-          />
-        </ViewSurface>
-        {inspector ??
-          (context.kind === "shared" && canvasShared !== undefined ? (
-            <SharedContext
-              key={`${accountId}:${canvasShared.accountId}`}
-              accountId={accountId}
-              contact={canvasShared}
-              onBack={backFromShared}
-            />
-          ) : (
-            focusedContact !== undefined && (
-              <ProfileContext
-                accountId={accountId}
-                contact={focusedContact}
-                onSnapshot={onSnapshot}
-              />
-            )
-          ))}
-      </>
-    );
-  }
 
   const eligibility = conversationEligibility(contacts, peerAccountId);
   if (eligibility.kind === "ineligible") {
@@ -537,7 +415,7 @@ function ViewSurface({
   children,
 }: {
   accountId: string;
-  view: "classic" | "canvas";
+  view: "classic";
   scope: AppearanceSurfaceScope;
   appearance: AppearanceConfig;
   onRemoveBackground(): void;

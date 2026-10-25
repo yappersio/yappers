@@ -94,6 +94,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionNetwork: "Aktarma sunucuları",
   sectionDevices: "Cihazlar",
   sectionAbout: "Hakkında",
+  sectionWorkspaces: "Çalışma alanları",
   sectionVoice: "Ses",
   scopeAccount: "Hesap",
   scopeDevice: "Bu cihaz",

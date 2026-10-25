@@ -1,3 +1,4 @@
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 // System navigation (design-system 9.4, owner decision D12): Home, Messages
 // (unread direct messages), People (pending friend requests), Activity
 // (items that need attention, 1 to 99+) and Devices, then Settings as a gear
@@ -20,7 +21,7 @@
 // (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a
 // second list after the status, so the focus order is the visual order.
 
-import { Activity, Boxes, ContactRound, House, Laptop, MessageCircle, Settings, type LucideIcon } from "lucide-react";
+import { Activity, Boxes, ContactRound, House, Laptop, MessageCircle, PanelsTopLeft, Settings, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { useStore } from "zustand";
@@ -42,6 +43,7 @@ type Destination = SystemDestination;
 const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
   { id: "home", icon: House },
   { id: "messages", icon: MessageCircle },
+  { id: "workspaces", icon: PanelsTopLeft },
   { id: "people", icon: ContactRound },
   { id: "spaces", icon: Boxes },
   { id: "activity", icon: Activity },
@@ -199,7 +201,7 @@ export function SystemNav({
   const text = messages.shell;
   const trailing = placement === "trailing";
   const counts: Partial<Record<Destination, number>> = { people: pending, activity: attention, messages: unread };
-  const shown = DESTINATIONS.filter(({ id }) => trailingDestinations.includes(id) === trailing);
+  const shown = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()) && trailingDestinations.includes(id) === trailing);
   const entries = shown.map(({ id, icon }) => (
     <DestinationEntry key={id} id={id} icon={icon} accountId={accountId} count={counts[id] ?? 0} />
   ));

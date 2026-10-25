@@ -8,6 +8,7 @@ export const productRoutePaths = {
   home: backedRoutePath("home"),
   people: backedRoutePath("people"),
   messages: backedRoutePath("messages"),
+  workspaces: backedRoutePath("workspaces"),
   spaces: backedRoutePath("spaces"),
   devices: backedRoutePath("devices"),
   activity: backedRoutePath("activity"),
@@ -23,6 +24,7 @@ export const productSettingsSections = [
   "appearance",
   "language",
   "voice",
+  "workspaces",
   "notifications",
   "mailbox",
   "contribution",
@@ -47,6 +49,8 @@ export function buildProductRoute(route: BackedProductRoute): string {
       return productRoutePaths.people;
     case "messages":
       return productRoutePaths.messages;
+    case "workspaces":
+      return productRoutePaths.workspaces;
     case "spaces":
       return productRoutePaths.spaces;
     case "devices":
@@ -70,8 +74,8 @@ export function buildMessagesClassicRoute(
     : `${productRoutePaths.messages}/classic/${encodeURIComponent(peerAccountId)}`;
 }
 
-export function buildMessagesCanvasRoute(canvasId: string): string {
-  return `${productRoutePaths.messages}/canvases/${encodeURIComponent(canvasId)}`;
+export function buildWorkspaceRoute(workspaceId?: string): string {
+  return workspaceId ? `${productRoutePaths.workspaces}/${encodeURIComponent(workspaceId)}` : productRoutePaths.workspaces;
 }
 
 export function buildSpaceRoute(spaceId: string): string {

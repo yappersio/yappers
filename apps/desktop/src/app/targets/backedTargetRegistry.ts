@@ -2,6 +2,7 @@ export const backedRouteTargets = [
   { kind: "home", path: "/home", placement: "anchored" },
   { kind: "people", path: "/people", placement: "anchored" },
   { kind: "messages", path: "/messages", placement: "entity" },
+  { kind: "workspaces", path: "/workspaces", placement: "anchored" },
   { kind: "spaces", path: "/spaces", placement: "entity" },
   { kind: "devices", path: "/devices", placement: "entity" },
   { kind: "activity", path: "/activity", placement: "anchored" },
@@ -33,6 +34,7 @@ export function backedRouteKind(pathname: string): BackedRouteKind | null {
         target.path === normalized ||
         (target.kind === "messages" &&
           normalized.startsWith(`${target.path}/`)) ||
+        (target.kind === "workspaces" && normalized.startsWith(`${target.path}/`)) ||
         (target.kind === "spaces" &&
           normalized.startsWith(`${target.path}/`)) ||
         (target.kind === "settings" &&

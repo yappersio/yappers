@@ -12,39 +12,17 @@ import {
 } from "./appearanceTarget";
 
 describe("appearance targets", () => {
-  it("resolves defaults, Canvas, and sparse panel inheritance", () => {
+  it("resolves Classic and defaults only for the matching account", () => {
     const document = createDefaultUiLayout("account-a");
-    document.messages.canvasOrder = ["canvas-a"];
-    document.messages.canvases["canvas-a"] = {
-      name: "Alpha",
-      focusedPanelId: "panel-a",
-      appearance: {
-        ...document.messages.defaults.appearance,
-        frameTint: "accent",
-      },
-      root: { type: "panel", instanceId: "panel-a" },
-      panels: {
-        "panel-a": {
-          kind: "private-conversation",
-          source: { type: "contact", accountId: "peer-a" },
-          appearanceOverrides: { panelRadius: 8 },
-        },
-      },
-    };
-    const target = {
-      scope: "panel" as const,
-      accountId: "account-a",
-      canvasId: "canvas-a",
-      panelId: "panel-a",
-    };
-    expect(readAppearanceLayer(document, target)).toEqual({ panelRadius: 8 });
-    expect(resolveAppearanceTarget(document, target)).toMatchObject({
-      frameTint: "accent",
-      panelRadius: 8,
-    });
+    document.messages.classic.appearance.frameTint = "accent";
+    const target = { scope: "classic" as const, accountId: "account-a" };
+    expect(readAppearanceLayer(document, target)).toEqual(document.messages.classic.appearance);
+    expect(resolveAppearanceTarget(document, target)?.frameTint).toBe("accent");
+    expect(readAppearanceLayer(document, { scope: "defaults", accountId: "account-a" })).toEqual(document.messages.defaults.appearance);
+    expect(resolveAppearanceTarget(document, { ...target, accountId: "other" })).toBeNull();
   });
 
-  it("derives only values that differ from inherited Canvas style", () => {
+  it("derives only values that differ from inherited appearance", () => {
     const inherited = createDefaultUiLayout("account-a").messages.defaults
       .appearance;
     expect(

@@ -53,8 +53,8 @@ export function changeFriendCodeRequest(
  * the network starts, and while the code is made, the look's
  * `NetworkLoader` stands in (C27); only a real failure says why, with Try
  * again. `showTitle` false leaves the title to a surrounding panel
- * (Home); `compact` (People's narrow nav) keeps every action on one line,
- * Show QR and Change code as labelled icon buttons. While this device shares
+ * (Home); every sharing action is a labelled icon button in the same row,
+ * including in People's compact nav. While this device shares
  * its screen (`useFriendCodeMasked`) the code, its actions and an open QR
  * dialog are simply gone, the card keeping its height; only a screen reader
  * hears why (owner 2026-10-03: no caption about it).
@@ -148,39 +148,21 @@ export function FriendCodeCard({
           kind="friend"
           code={code}
           caption={text.friendCodeDetail}
-          utility={compact ? undefined : (
-            <HubIconButton size="sm" label={text.changeCode}
-              icon={<RefreshCw aria-hidden="true" size={16} />} onClick={changeCode} />
-          )}
           actions={
-            compact ? (
-              <>
-                <HubIconButton
-                  size="sm"
-                  label={text.showQr}
-                  icon={<QrCode aria-hidden="true" size={16} />}
-                  onClick={() => setQrOpen(true)}
-                />
-                <HubIconButton
-                  size="sm"
-                  label={text.changeCode}
-                  icon={<RefreshCw aria-hidden="true" size={16} />}
-                  onClick={changeCode}
-                />
-              </>
-            ) : (
-              <>
-                <HubButton
-                  type="button"
-                  variant="quiet"
-                  size="sm"
-                  icon={<QrCode aria-hidden="true" size={14} />}
-                  onClick={() => setQrOpen(true)}
-                >
-                  {text.showQr}
-                </HubButton>
-              </>
-            )
+            <>
+              <HubIconButton
+                size="sm"
+                label={text.showQr}
+                icon={<QrCode aria-hidden="true" size={16} />}
+                onClick={() => setQrOpen(true)}
+              />
+              <HubIconButton
+                size="sm"
+                label={text.changeCode}
+                icon={<RefreshCw aria-hidden="true" size={16} />}
+                onClick={changeCode}
+              />
+            </>
           }
         />
         <HubDialog

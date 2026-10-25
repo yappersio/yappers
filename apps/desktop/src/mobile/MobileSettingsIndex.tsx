@@ -20,7 +20,7 @@ export function MobileSettingsIndex({ accountId }: { accountId: string }) {
     </section>
     {settingsGroupIds.map(group => <section key={group}>
       <h2>{groupLabel(group, messages.settings)}</h2>
-      {settingsSectionsOf(group).map(({ id, icon: Icon }) => <button key={id} type="button"
+      {settingsSectionsOf(group).filter(({id}) => id !== "workspaces").map(({ id, icon: Icon }) => <button key={id} type="button"
         onClick={() => void navigate(buildSettingsRoute(id), { state: productLocationState(accountId) })}>
         <Icon size={22} aria-hidden="true" /><span>{id === "contribution" ? messages.settings.mobileDataStorage : sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section)}</span><ChevronRight size={20} aria-hidden="true" />
       </button>)}

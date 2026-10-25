@@ -1,13 +1,4 @@
-// P6's scenario catalogue (hub-rebuild-plan.md 6.3): direct messages and
-// Canvases (design-system 10.9). Steps address controls by role and catalog
-// key, so they run in either locale.
-//
-// Not expressible with today's step kinds, and covered by P6's own browser
-// script instead (the rebuild log names it): a Canvas with panels (creating
-// one needs a typed name), the Blur slider and a background image (a file
-// has to be picked), a drag between panels, and the delivery ticks after a
-// send (the preview's direct-message mock answers a send with a delivery id
-// its history never shows, so no own message carries a tick in the preview).
+// Messages and desktop Workspaces preview catalogue. Fixture-only entry points.
 
 import { accountId } from "../ids.mjs";
 
@@ -67,13 +58,8 @@ export const MESSAGES_SCENARIOS = [
       { kind: "wait", ms: 600 },
     ],
   },
-  {
-    id: "messages-new-canvas",
-    world: "default",
-    route: "/messages",
-    steps: [
-      { kind: "click", role: "button", nameKey: "messages.createCanvas" },
-      { kind: "wait", ms: 600 },
-    ],
-  },
+  { id: "workspaces-empty", world: "default", route: "/workspaces" },
+  { id: "workspaces-three", world: "voice-connected", route: "/workspaces" },
+  { id: "workspaces-six-channels", world: "default", route: "/workspaces" },
+  { id: "settings-workspaces", world: "default", route: "/settings/workspaces" },
 ];

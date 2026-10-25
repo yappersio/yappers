@@ -1,0 +1,56 @@
+@layer hub.features {
+  /* No wrapper stacking context: the active edge stays in the drag layer,
+   * while its one label can remain legible above the lifted pane. */
+  .workspace-drop-guide { position:absolute; inset:0; pointer-events:none; }
+  .workspace-drop-guide * { pointer-events:none; animation:none; transition:none; }
+  .workspace-drop-guide-destination,
+  .workspace-drop-guide-zone,
+  .workspace-drop-guide-anchor { position:absolute; box-sizing:border-box; }
+
+  .workspace-drop-guide-destination {
+    z-index:var(--hub-layer-drag);
+    border:var(--hub-line-width) var(--hub-focus-style) var(--hub-line-accent);
+    border-radius:var(--hub-radius-stage);
+    background:color-mix(in srgb,var(--hub-accent) 6%,transparent);
+  }
+  .workspace-drop-guide[data-drop-edge="center"] .workspace-drop-guide-destination { background:transparent; }
+  .workspace-drop-guide-zone { z-index:var(--hub-layer-drag); }
+  .workspace-drop-guide[data-drop-edge="center"] .workspace-drop-guide-zone {
+    border:var(--hub-focus-width) var(--hub-focus-style) var(--hub-line-accent);
+    border-radius:var(--hub-radius-control);
+    background:color-mix(in srgb,var(--hub-accent) 6%,transparent);
+  }
+  .workspace-drop-guide:not([data-drop-edge="center"]) .workspace-drop-guide-zone::after {
+    content:""; position:absolute; background:var(--hub-accent); border-radius:var(--hub-radius-xs);
+  }
+  .workspace-drop-guide:is([data-drop-edge="left"],[data-drop-edge="right"]) .workspace-drop-guide-zone::after {
+    inset-block:0; inset-inline-start:50%; inline-size:var(--hub-focus-width); transform:translateX(-50%);
+  }
+  .workspace-drop-guide:is([data-drop-edge="top"],[data-drop-edge="bottom"]) .workspace-drop-guide-zone::after {
+    inset-inline:0; inset-block-start:50%; block-size:var(--hub-focus-width); transform:translateY(-50%);
+  }
+
+  .workspace-drop-guide-label {
+    position:absolute; z-index:var(--hub-layer-modal-2); display:flex; align-items:center; gap:var(--hub-space-1);
+    max-inline-size:32ch; min-block-size:var(--hub-control-xs); padding:var(--hub-space-1) var(--hub-space-2);
+    border:var(--hub-line-width) solid var(--hub-line-accent); border-radius:var(--hub-radius-control);
+    background:var(--hub-surface-overlay); color:var(--hub-text-primary); box-shadow:var(--hub-shadow-raised);
+    font:var(--hub-type-caption); text-transform:none; white-space:nowrap;
+  }
+  .workspace-drop-guide-label>svg { flex:none; inline-size:var(--hub-icon-sm); block-size:var(--hub-icon-sm); color:var(--hub-accent-ink); }
+  .workspace-drop-guide-label>span { min-inline-size:0; overflow:hidden; text-overflow:ellipsis; }
+  .workspace-drop-guide[data-drop-edge="left"] .workspace-drop-guide-label { inset-inline-start:var(--hub-space-2); inset-block-start:50%; transform:translateY(-50%); }
+  .workspace-drop-guide[data-drop-edge="right"] .workspace-drop-guide-label { inset-inline-end:var(--hub-space-2); inset-block-start:50%; transform:translateY(-50%); }
+  .workspace-drop-guide[data-drop-edge="top"] .workspace-drop-guide-label { inset-inline-start:50%; inset-block-start:calc(100% + var(--hub-space-2)); transform:translateX(-50%); }
+  .workspace-drop-guide[data-drop-edge="bottom"] .workspace-drop-guide-label { inset-inline-start:50%; inset-block-end:calc(100% + var(--hub-space-2)); transform:translateX(-50%); }
+  .workspace-drop-guide[data-drop-edge="center"] .workspace-drop-guide-label { inset-inline-start:50%; inset-block-start:50%; transform:translate(-50%,-50%); }
+
+  @media(prefers-reduced-motion:reduce) { .workspace-drop-guide,.workspace-drop-guide * { animation:none; transition:none; } }
+  @media(forced-colors:active) {
+    .workspace-drop-guide-destination,
+    .workspace-drop-guide[data-drop-edge="center"] .workspace-drop-guide-zone { border-color:Highlight; background:transparent; }
+    .workspace-drop-guide-zone::after { background:Highlight; }
+    .workspace-drop-guide-label { background:Canvas; color:CanvasText; border-color:Highlight; box-shadow:none; }
+    .workspace-drop-guide-label>svg { color:Highlight; }
+  }
+}

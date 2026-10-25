@@ -115,7 +115,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   useEffect(() => {
     let cancelled = false;
     // The Dock holds Spaces only (D12 as amended); the accepted people keep
-    // their Canvas panels.
+    // the ordinary inbox preferences.
     const eligibleRefs: PersistedEntityRef[] = account.contacts
       .filter((contact) => contact.state === "accepted")
       .map((contact) => ({

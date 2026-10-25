@@ -8,7 +8,6 @@
  */
 
 /* ------------------------------------------------------------------------------------------ */
-/* The view's appearance as variables. Every surface -- the classic view, a Canvas and each of */
 /* its panels -- carries its own resolved attributes and inline variables, and each derives    */
 /* its values from its own, so the nearest surface always wins.                                */
 
@@ -64,20 +63,6 @@
   outline-offset: calc(-1 * var(--hub-line-width));
   box-shadow: var(--messages-plate-rim);
   clip-path: var(--messages-plate-clip, none);
-}
-
-/* A Canvas panel's plate: its own fill under its own plate, its own frame. */
-.hub-scope-messages-canvas.hub-part-panel::before {
-  border-radius: var(--messages-plate-radius, var(--messages-panel-radius, var(--hub-radius-panel)));
-  background: linear-gradient(var(--messages-plate), var(--messages-plate)), var(--messages-fill);
-  outline: var(--hub-line-width) solid var(--messages-frame);
-  outline-offset: calc(-1 * var(--hub-line-width));
-  box-shadow: var(--messages-plate-rim);
-  clip-path: var(--messages-plate-clip, none);
-}
-
-.hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
-  outline-color: var(--hub-line-accent);
 }
 
 /* ------------------------------------------------------------------------------------------ */

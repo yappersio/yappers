@@ -44,41 +44,9 @@ const APPEARANCE_KEYS = [
   "bubbleRadius",
 ] as const;
 
-export type MessagesAppearanceTarget =
-  | { scope: "defaults"; accountId: string }
-  | { scope: "classic"; accountId: string }
-  | { scope: "canvas"; accountId: string; canvasId: string }
-  | {
-      scope: "panel";
-      accountId: string;
-      canvasId: string;
-      panelId: string;
-    };
-
-export function sameMessagesAppearanceTarget(
-  current: MessagesAppearanceTarget,
-  next: MessagesAppearanceTarget,
-): boolean {
-  if (
-    current.scope !== next.scope ||
-    current.accountId !== next.accountId
-  ) {
-    return false;
-  }
-  if (current.scope === "defaults" || current.scope === "classic") {
-    return true;
-  }
-  if (
-    next.scope === "defaults" ||
-    next.scope === "classic" ||
-    current.canvasId !== next.canvasId
-  ) {
-    return false;
-  }
-  return (
-    current.scope === "canvas" ||
-    (next.scope === "panel" && current.panelId === next.panelId)
-  );
+export type MessagesAppearanceTarget = { scope: "defaults" | "classic"; accountId: string };
+export function sameMessagesAppearanceTarget(current: MessagesAppearanceTarget, next: MessagesAppearanceTarget): boolean {
+  return current.scope === next.scope && current.accountId === next.accountId;
 }
 
 export function createDefaultAppearance(): AppearanceConfig {

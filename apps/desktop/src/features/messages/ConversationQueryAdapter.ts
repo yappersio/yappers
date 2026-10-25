@@ -47,7 +47,7 @@ const AROUND_OLDER = 24;
 export class ConversationQueryAdapter {
   private readonly visible = new Map<
     string,
-    { accountId: string; peerAccountId: string }
+    { accountId: string; peerAccountId: string; readers: number }
   >();
   private readonly staleRevision = new Map<string, number>();
   private readonly reactionRefreshes = new Map<string, object>();
@@ -301,7 +301,9 @@ export class ConversationQueryAdapter {
 
   open(accountId: string, peerAccountId: string): Promise<boolean> {
     const key = conversationKey(accountId, peerAccountId);
-    this.visible.set(key, { accountId, peerAccountId });
+    const held = this.visible.get(key);
+    this.visible.set(key, { accountId, peerAccountId, readers: (held?.readers ?? 0) + 1 });
+    if (held !== undefined) return this.running.get(key) ?? Promise.resolve(true);
     const staleRevision = this.staleRevision.get(key);
     const appliedRevision =
       this.store.getState().entries[key]?.newestInvalidationRevision ?? -1;
@@ -316,6 +318,9 @@ export class ConversationQueryAdapter {
 
   close(accountId: string, peerAccountId: string) {
     const key = conversationKey(accountId, peerAccountId);
+    const held = this.visible.get(key);
+    if (held === undefined) return;
+    if (held.readers > 1) { this.visible.set(key, { ...held, readers: held.readers - 1 }); return; }
     this.visible.delete(key);
     queueMicrotask(() => {
       if (!this.visible.has(key)) {

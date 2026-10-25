@@ -8,127 +8,18 @@ export const messagesMessages: MessageCatalog["messages"] = {
   mobileNameUnavailable: "İsim bilinmiyor",
   mobilePin: "Sabitle",
   mobileUnpin: "Çıkar",
-  // Navigation (design-system 10.9: "Direct messages" and "Canvases").
+  // Direct-message navigation.
   navLabel: "Mesajlar",
   directMessages: "Özel mesajlar",
   searchPeople: "Kişi ara",
   noMatchingPeople: "Bu adla kimse yok.",
   noAcceptedPeopleNav: "Kabul ettiğin arkadaşlar burada görünür.",
   goToPeople: "Kişiler'e git",
-  canvasesTitle: "Tuvaller",
-  canvasCount: (count: number, limit: number) => `${count}/${limit}`,
-  canvasLimitNote: (limit: number) =>
-    `Bu cihazda en fazla ${limit} tuval olabilir.`,
-  createCanvas: "Yeni tuval",
-  createCanvasTitle: "Yeni tuval",
-  createCanvasDetail:
-    "Tuval birkaç sohbeti yan yana gösterir. Düzeni bu cihazda kalır.",
-  create: "Oluştur",
-  canvasName: "Tuval adı",
-  canvasNamePlaceholder: "Hafta sonu planları",
-  canvasNameInvalid: "Özel karakter içermeyen kısa bir ad gir.",
-  canvasCreateFailed: "Tuval bu cihazda oluşturulamadı.",
-  renameCanvas: "Yeniden adlandır",
-  renameCanvasTitle: "Tuval adı",
-  canvasRenameFailed: "Yeni ad bu cihaza kaydedilemedi.",
-  canvasModalUnavailable:
-    "Bu tuval artık yok. Pencereyi kapatıp tekrar dene.",
-  canvasLimitReached: (limit: number) =>
-    `Bu cihazda zaten ${limit} tuval var. Yenisi için birini sil.`,
-  saveCanvasName: "Adı kaydet",
-  canvasViewActions: (name: string) => `${name} işlemleri`,
-  moveCanvasBackward: "Yukarı taşı",
-  moveCanvasForward: "Aşağı taşı",
-  deleteCanvasEllipsis: "Tuvali sil…",
-
-  // Canvas stage and panels.
-  canvasSubtitle: "Tuval · düzen bu cihazda",
-  canvasBlankTitle: "Bu tuval boş",
-  canvasBlankDetail: "Başlamak için bir sohbet ekle.",
-  canvasBlankNoPeople:
-    "Arkadaşlarınla sohbetleri buraya ekleyebilirsin.",
-  canvasActions: "Panel araçları",
-  canvasWorkspace: (name: string) => `${name} tuvali`,
-  compactPanelSwitcher: "Gösterilen sohbet",
-  conversationPanel: "Eklenecek kişi",
-  choosePanelPerson: "Bir kişi ekle…",
-  placePerson: "Kişiyi yerleştir",
-  addPanel: "Sohbet ekle",
-  replaceFocusedPanel: "Paneli değiştir",
-  splitPanelLeft: "Sola ekle",
-  splitPanelRight: "Sağa ekle",
-  splitPanelAbove: "Üste ekle",
-  splitPanelBelow: "Alta ekle",
-  splitPanelWith: (edge: "left" | "right" | "above" | "below", name: string) => {
-    switch (edge) {
-      case "left":
-        return `${name} kişisini sola ekle`;
-      case "right":
-        return `${name} kişisini sağa ekle`;
-      case "above":
-        return `${name} kişisini üste ekle`;
-      case "below":
-        return `${name} kişisini alta ekle`;
-    }
-  },
-  focusPanel: (name: string) => `${name} paneline odaklan`,
-  panelActions: (name: string) => `${name} paneli işlemleri`,
-  movePanelLeft: "Sola taşı",
-  movePanelRight: "Sağa taşı",
-  movePanelAbove: "Yukarı taşı",
-  movePanelBelow: "Aşağı taşı",
-  swapWithFocused: "Yer değiştir",
-  equalizePanels: "Panelleri eşitle",
-  closePanel: "Paneli kapat",
-  canvasConstraintRejected:
-    "Bir sohbet okunamayacak kadar küçülürdü. Tuval değişmedi.",
-  dragStarted: (name: string) => `${name} paneli taşınıyor.`,
-  dragInvalid: "Buraya bırakılamaz.",
-  dragTargetSwap: (name: string) => `${name} paneliyle yer değiştirmek için bırak.`,
-  dragTargetReplace: (name: string) => `${name} panelinin yerine koymak için bırak.`,
-  dragTargetExisting: (name: string) =>
-    `${name} için zaten bir panel var. Ona odaklanmak için bırak.`,
-  dragTargetEdge: (edge: "left" | "right" | "above" | "below", name: string) => {
-    switch (edge) {
-      case "left":
-        return `${name} panelinin soluna yerleştirmek için bırak.`;
-      case "right":
-        return `${name} panelinin sağına yerleştirmek için bırak.`;
-      case "above":
-        return `${name} panelinin üstüne yerleştirmek için bırak.`;
-      case "below":
-        return `${name} panelinin altına yerleştirmek için bırak.`;
-    }
-  },
-  dragTargetOuterEdge: (edge: "left" | "right" | "above" | "below") => {
-    switch (edge) {
-      case "left":
-        return "Sol kenara yerleştirmek için bırak.";
-      case "right":
-        return "Sağ kenara yerleştirmek için bırak.";
-      case "above":
-        return "Üst kenara yerleştirmek için bırak.";
-      case "below":
-        return "Alt kenara yerleştirmek için bırak.";
-    }
-  },
-  dragCommitted: "Panel taşındı.",
-  dragCancelled: "Taşıma iptal edildi. Düzen eskisi gibi.",
-  resizeBetween: (before: string, after: string) =>
-    `${before} ile ${after} arasını yeniden boyutlandır`,
-  resizePanelValue: (value: string) => `Ayırıcı ${value} konumunda`,
-  resizeStarted: "Paneller yeniden boyutlandırılıyor.",
-  resizeCancelled: "Boyutlandırma iptal edildi. Boyutlar eskisi gibi.",
-  resizeCommitted: "Panel boyutları kaydedildi.",
-  canvasCommitFailed: "Düzen kaydedilemedi, eski hâline döndü.",
-
   // Appearance inspector (design-system 10.9).
   appearanceTitle: "Görünüm",
   appearanceClose: "Görünümü kapat",
   appearanceDefaultsTarget: "Mesajlar varsayılanları",
   appearanceClassicTarget: "Özel mesajlar görünümü",
-  appearanceCanvasTarget: (name: string) => `${name} tuvali`,
-  appearancePanelTarget: "Bu panel",
   appearanceGroupSurface: "Yüzey",
   appearanceGroupMessages: "Mesajlar",
   appearanceGroupBackground: "Arka plan",
@@ -150,11 +41,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   appearanceSoft: "Yumuşak balon",
   appearanceAccent: "Vurgulu balon",
   appearanceUndo: "Geri al",
-  appearanceResetPanel: "Tuvalin stilini kullan",
-  appearanceApplyCanvas: "Tüm tuvale uygula",
-  appearanceOpenCanvas: "Tuval görünümü",
   appearanceOpenClassic: "Görünüm",
-  appearanceOpenPanel: (name: string) => `${name} panelinin görünümü`,
   appearanceImportBackground: "Görsel seç",
   appearanceChooseBackground: "JPEG, PNG ya da WebP. Bu cihazda kalır.",
   appearanceImportingBackground: "Görsel hazırlanıyor…",
@@ -199,18 +86,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   appearanceBackgroundUnavailable: "Bu arka plan görseli eksik ya da okunamıyor.",
   appearanceRemoveBackground: "Arka planı kaldır",
   pixels: (value: string) => `${value} px`,
-
-  // Dialogs.
-  deleteCanvasTitle: "Bu tuval silinsin mi?",
-  deleteCanvasDetail: (name: string) =>
-    `${name} ve bu cihazdaki düzeni kaldırılacak.`,
-  deleteCanvasBoundary: "Sohbetlerin ve geçmişleri yerinde kalır.",
-  confirmDeleteCanvas: "Tuvali sil",
-  retryDeleteCanvas: "Tekrar dene",
-  deleteCanvasFailed: (
-    code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
-  ) =>
-    commandErrorMessage("tr", code, "messages.deleteCanvasFailed"),
 
   // The classic view.
   choosePerson: "Konuşacak birini seç",

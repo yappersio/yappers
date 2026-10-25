@@ -1,13 +1,4 @@
-/*
- * Messages (design-system 10.9): the navigation column, the stage headers,
- * the chooser, the conversation profile and the Canvas. Imported into
- * hub.features by styles/imports/p6.css; the experiences' dialects live in
- * styles/skins/messages.css. Geometry comes from the experience's layout
- * tokens, so a direct message sits in the same frame as a Space's channel.
- */
-
 /* ------------------------------------------------------------------------------------------ */
-/* Navigation column: "Direct messages" and "Canvases"                                         */
 
 .hub-scope-messages-nav.hub-part-root {
   display: grid;
@@ -92,32 +83,6 @@
   stroke-width: var(--hub-icon-stroke);
 }
 
-/* A Canvas row leaves room at its end for the actions button, shown on hover and focus. */
-.hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[data-row="canvas"] {
-  padding-inline-end: calc(var(--hub-control-sm) + var(--hub-space-1));
-}
-
-.hub-scope-messages-nav.hub-part-row-actions {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: var(--hub-space-0-5);
-  display: grid;
-  place-items: center;
-  opacity: 0;
-  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
-}
-
-.hub-scope-messages-nav.hub-part-item:is(:hover, :focus-within) .hub-scope-messages-nav.hub-part-row-actions,
-.hub-scope-messages-nav.hub-part-row-actions:has([aria-expanded="true"]) {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .hub-scope-messages-nav.hub-part-row-actions {
-    opacity: 1;
-  }
-}
-
 .hub-scope-messages-nav.hub-part-create {
   display: grid;
   gap: var(--hub-space-1);
@@ -136,7 +101,6 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Stage headers: the conversation, the chooser and the Canvas                                 */
 
 .hub-scope-messages-header.hub-part-root {
   display: flex;
@@ -285,8 +249,6 @@
   inline-size: 11.5rem;
   margin-inline-end: var(--hub-space-1);
 }
-
-/* A narrow stage: the person picker gives the Canvas name its room (the placing tools are one menu). */
 .hub-scope-messages-header.hub-part-panel-tools[data-compact] > .hub-scope-select {
   inline-size: 8.5rem;
 }
@@ -450,351 +412,22 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Canvas (design-system 10.9): the tiling viewport over the stage surface                    */
-
-.hub-scope-messages-canvas.hub-part-root {
-  position: relative;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-height: 0;
-  block-size: 100%;
-}
-
-.hub-scope-messages-canvas.hub-part-compact-switcher {
-  padding: var(--hub-space-2) var(--hub-space-3) 0;
-}
-
-.hub-scope-messages-canvas.hub-part-scroll {
-  grid-row: 2;
-  display: grid;
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  padding: var(--hub-space-2);
-}
-
-.hub-scope-messages-canvas.hub-part-viewport {
-  position: relative;
-  min-width: var(--canvas-viewport-min-inline-size);
-  min-height: var(--canvas-viewport-min-block-size);
-}
-
-.hub-scope-messages-canvas.hub-part-viewport[data-empty] {
-  display: grid;
-  place-items: center;
-}
-
-.hub-scope-messages-canvas.hub-part-empty-picker {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: var(--hub-space-2);
-}
-
-.hub-scope-messages-canvas.hub-part-empty-picker > .hub-scope-select {
-  inline-size: 14rem;
-}
-
-/* A panel: a surface placed by the Canvas's percentages, with a 4 px gutter to its neighbours. */
-.hub-scope-messages-canvas.hub-part-panel {
-  position: absolute;
-  inset-inline-start: var(--canvas-inline-start);
-  inset-block-start: var(--canvas-block-start);
-  inline-size: var(--canvas-inline-size);
-  block-size: var(--canvas-block-size);
-  box-sizing: border-box;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-width: 0;
-  min-height: 0;
-  padding: var(--hub-space-1);
-  isolation: isolate;
-  outline: none;
-}
-
-/* The plate itself (fill, frame, rim, shape) is the panel's appearance: messages-appearance.css. */
-.hub-scope-messages-canvas.hub-part-panel::before {
-  content: "";
-  position: absolute;
-  inset: var(--hub-space-1);
-  z-index: var(--hub-layer-local-behind);
-  pointer-events: none;
-}
 
 /*
  * While a panel is dragged the live panels keep their committed places; the
  * layout the drop would make shows as outline boxes (one per panel), laid
  * out for real only on the drop.
  */
-.hub-scope-messages-canvas.hub-part-preview-box {
-  position: absolute;
-  z-index: var(--hub-layer-local-overlay);
-  inset-inline-start: var(--canvas-inline-start);
-  inset-block-start: var(--canvas-block-start);
-  inline-size: var(--canvas-inline-size);
-  block-size: var(--canvas-block-size);
-  box-sizing: border-box;
-  display: grid;
-  place-items: center;
-  padding: var(--hub-space-1);
-  pointer-events: none;
-}
 
-.hub-scope-messages-canvas.hub-part-preview-box::before {
-  content: "";
-  position: absolute;
-  inset: var(--hub-space-1);
-  border-radius: var(--messages-plate-radius, var(--hub-radius-panel));
-  background: color-mix(in srgb, var(--hub-accent-soft) 70%, transparent);
-  outline: var(--hub-focus-width) dashed var(--hub-line-accent);
-  outline-offset: calc(-1 * var(--hub-focus-width));
-}
-
-.hub-scope-messages-canvas.hub-part-preview-box[data-moving]::before {
-  outline-style: solid;
-  background: var(--hub-accent-soft);
-}
-
-.hub-scope-messages-canvas.hub-part-preview-name {
-  position: relative;
-  max-inline-size: 90%;
-  padding: var(--hub-space-1) var(--hub-space-3);
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-overlay-solid);
-  color: var(--hub-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The plate's notched edge, drawn only by a look that notches its plates (relay-notch.css). */
-.hub-scope-messages-canvas.hub-part-panel-ring {
-  display: none;
-}
-
-.hub-scope-messages-canvas.hub-part-panel > .hub-scope-messages-background.hub-part-root {
-  inset: var(--hub-space-1);
-  border-radius: var(--messages-panel-radius, var(--hub-radius-panel));
-}
-
-.hub-scope-messages-canvas.hub-part-panel-header {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-0-5);
-  min-width: 0;
-  min-height: var(--hub-control-lg);
-  padding: var(--hub-space-1) var(--hub-space-1) var(--hub-space-1) var(--hub-space-2);
-  border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
-}
-
-.hub-scope-messages-canvas.hub-part-panel-name {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--hub-space-2);
-  min-width: 0;
-  padding: var(--hub-space-1) var(--hub-space-1-5);
-  border-radius: var(--hub-radius-control);
-  color: var(--hub-text-primary);
-  text-align: start;
-}
-
-.hub-scope-messages-canvas.hub-part-panel-name:hover:not(:disabled) {
-  background: var(--hub-surface-hover);
-}
-
-.hub-scope-messages-canvas.hub-part-panel-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-messages-canvas.hub-part-drag-handle {
-  display: grid;
-  place-items: center;
-  inline-size: var(--hub-control-sm);
-  block-size: var(--hub-control-sm);
-  border-radius: var(--hub-radius-control);
-  color: var(--hub-text-tertiary);
-  cursor: grab;
-  touch-action: none;
-}
-
-.hub-scope-messages-canvas.hub-part-drag-handle:hover:not(:disabled) {
-  background: var(--hub-surface-hover);
-  color: var(--hub-text-secondary);
-}
-
-.hub-scope-messages-canvas.hub-part-drag-handle:active {
-  cursor: grabbing;
-}
-
-.hub-scope-messages-canvas.hub-part-drag-handle svg {
-  inline-size: var(--hub-icon-md);
-  block-size: var(--hub-icon-md);
-}
-
-.hub-scope-messages-canvas.hub-part-panel > .hub-scope-messages-conversation {
-  min-height: 0;
-}
-
-/* The seam a drag would open, grown by the controller's progress (opacity only). */
-.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)::after {
-  content: "";
-  position: absolute;
-  z-index: var(--hub-layer-local-overlay);
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-accent);
-  opacity: var(--canvas-seam-progress, 0);
-  pointer-events: none;
-}
-
-.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel):is([data-drag-edge="left"], [data-drag-edge="right"])::after {
-  inset-block: var(--hub-space-2);
-  inline-size: var(--hub-space-1);
-}
-
-.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="left"]::after {
-  inset-inline-start: 0;
-}
-
-.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="right"]::after {
-  inset-inline-end: 0;
-}
-
-.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel):is([data-drag-edge="above"], [data-drag-edge="below"])::after {
-  inset-inline: var(--hub-space-2);
-  block-size: var(--hub-space-1);
-}
-
-.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="above"]::after {
-  inset-block-start: 0;
-}
-
-.hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)[data-drag-edge="below"]::after {
-  inset-block-end: 0;
-}
-
-/* A resize handle: a 16 px target over the gutter, a hairline that thickens while held. */
-.hub-scope-messages-canvas.hub-part-resize-handle {
-  position: absolute;
-  z-index: var(--hub-layer-local-raised);
-  inset-inline-start: var(--canvas-resize-inline-start);
-  inset-block-start: var(--canvas-resize-block-start);
-  inline-size: var(--canvas-resize-inline-size);
-  block-size: var(--canvas-resize-block-size);
-  padding: 0;
-  touch-action: none;
-  outline: none;
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="row"] {
-  inline-size: var(--hub-space-4);
-  transform: translateX(-50%);
-  cursor: col-resize;
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="column"] {
-  block-size: var(--hub-space-4);
-  transform: translateY(-50%);
-  cursor: row-resize;
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle::after {
-  content: "";
-  position: absolute;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-accent);
-  opacity: 0;
-  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="row"]::after {
-  inset-block: var(--hub-space-3);
-  inset-inline-start: calc(50% - var(--hub-space-0-5));
-  inline-size: var(--hub-space-1);
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle[data-resize-axis="column"]::after {
-  inset-inline: var(--hub-space-3);
-  inset-block-start: calc(50% - var(--hub-space-0-5));
-  block-size: var(--hub-space-1);
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle:is(:hover, :focus-visible, [data-resizing])::after {
-  opacity: 1;
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle:focus-visible::after {
-  box-shadow: var(--hub-shadow-features-messages-base-2);
-}
-
-.hub-scope-messages-canvas.hub-part-resize-handle:disabled {
-  cursor: default;
-}
-
-/* Forced colours drop fills and shadows: plates, cards and the drag chip keep a system-coloured edge, no shape clips it. */
+/* Forced colours keep chooser cards and the active conversation visibly outlined. */
 @media (forced-colors: active) {
-  .hub-scope-messages-canvas.hub-part-panel::before,
-  .hub-scope-messages-chooser.hub-part-card,
-  .hub-scope-messages-canvas.hub-part-drag-ghost {
+  .hub-scope-messages-chooser.hub-part-card {
     outline: var(--hub-line-width) solid CanvasText;
     outline-offset: calc(-1 * var(--hub-line-width));
     clip-path: none;
   }
-
-  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
-    outline: var(--hub-focus-width) solid Highlight;
-  }
-
-  .hub-scope-messages-canvas:is(.hub-part-viewport, .hub-part-panel)::after,
-  .hub-scope-messages-canvas.hub-part-resize-handle::after {
-    background: Highlight;
-  }
-
-  /* The open conversation or Canvas in the nav column. */
   .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
     outline: var(--hub-focus-width) solid Highlight;
     outline-offset: calc(-1 * var(--hub-focus-width));
-  }
-}
-
-/* The drag preview, in the drag layer: a chip that follows the pointer by transform only. */
-.hub-scope-messages-canvas.hub-part-drag-ghost {
-  position: fixed;
-  inset-block-start: 0;
-  inset-inline-start: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  max-inline-size: 16rem;
-  margin: var(--hub-space-3) 0 0 var(--hub-space-3);
-  padding: var(--hub-space-1-5) var(--hub-space-3) var(--hub-space-1-5) var(--hub-space-1-5);
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-overlay-solid);
-  outline: var(--hub-line-width) solid var(--hub-line-default);
-  outline-offset: calc(-1 * var(--hub-line-width));
-  box-shadow: var(--hub-shadow-float);
-  color: var(--hub-text-primary);
-  pointer-events: none;
-  animation: messages-ghost-in var(--hub-motion-micro) var(--hub-ease-emphasis) both;
-}
-
-.hub-scope-messages-canvas.hub-part-drag-ghost > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-messages-canvas.hub-part-drag-ghost[data-reduced] {
-  animation: none;
-}
-
-@keyframes messages-ghost-in {
-  from {
-    opacity: 0;
   }
 }

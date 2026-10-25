@@ -24,9 +24,7 @@ import { analyzeProfileDraft } from "../../features/onboarding/create/profileDra
 import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
 import { PairDeviceModal } from "../../features/devices/PairingFlow";
 import { ClearConversationModal } from "../../features/messages/ClearConversationModal";
-import { CanvasModalHost } from "../../features/messages/CanvasModalHost";
 import { DockFolderModalHost } from "../../features/dock/DockFolderModalHost";
-import { DeleteCanvasModal } from "../../features/messages/DeleteCanvasModal";
 import { useI18n } from "../../i18n/I18nProvider";
 import { feedbackStore } from "../../state/utility/feedbackStore";
 import {
@@ -191,45 +189,6 @@ export function ModalAccountHost({
           null
         }
         onClose={() => void closeModal(modal.sessionId, "user")}
-      />
-    );
-  }
-
-  if (modal.descriptor.kind === "delete-canvas") {
-    const target = modal.descriptor.target;
-    if (account.accountId !== target.accountId) {
-      return <CloseInvalidModal sessionId={modal.sessionId} />;
-    }
-    return (
-      <DeleteCanvasModal
-        key={modal.sessionId}
-        sessionId={modal.sessionId}
-        accountId={target.accountId}
-        canvasId={target.canvasId}
-        onClose={() => void closeModal(modal.sessionId, "user")}
-        onInvalidTarget={() =>
-          void closeModal(modal.sessionId, "invalid-target-or-system")
-        }
-      />
-    );
-  }
-
-  if (
-    modal.descriptor.kind === "canvas-create" ||
-    modal.descriptor.kind === "canvas-rename"
-  ) {
-    if (account.accountId !== modal.descriptor.target.accountId) {
-      return <CloseInvalidModal sessionId={modal.sessionId} />;
-    }
-    return (
-      <CanvasModalHost
-        key={modal.sessionId}
-        sessionId={modal.sessionId}
-        descriptor={modal.descriptor}
-        onClose={() => void closeModal(modal.sessionId, "user")}
-        onInvalidTarget={() =>
-          void closeModal(modal.sessionId, "invalid-target-or-system")
-        }
       />
     );
   }

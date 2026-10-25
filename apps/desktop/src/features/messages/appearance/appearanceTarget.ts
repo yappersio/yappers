@@ -17,10 +17,7 @@ export function readAppearanceLayer(
   if (target.scope === "classic") {
     return document.messages.classic.appearance;
   }
-  const canvas = document.messages.canvases[target.canvasId];
-  if (canvas === undefined) return null;
-  if (target.scope === "canvas") return canvas.appearance;
-  return canvas.panels[target.panelId]?.appearanceOverrides ?? null;
+  return null;
 }
 
 export function resolveAppearanceTarget(
@@ -29,10 +26,6 @@ export function resolveAppearanceTarget(
 ): AppearanceConfig | null {
   const layer = readAppearanceLayer(document, target);
   if (layer === null) return null;
-  if (target.scope === "panel") {
-    const canvas = document.messages.canvases[target.canvasId];
-    return resolveAppearance(canvas.appearance, layer);
-  }
   return resolveAppearance(layer as AppearanceConfig);
 }
 

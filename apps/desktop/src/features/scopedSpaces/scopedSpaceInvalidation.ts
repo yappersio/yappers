@@ -45,6 +45,7 @@ import {
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
+  if (!store.getState().shouldRefresh(key)) return;
   if (key === SCOPED_SPACE_LIST_KEY) {
     void fetchScopedSpaceList(store);
     return;

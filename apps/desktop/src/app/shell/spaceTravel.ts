@@ -49,7 +49,6 @@ import {
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { uiSound } from "../sounds/uiSounds";
-import { dispatchCanvasContactIntent } from "../targets/messagesContactHandoff";
 import {
   buildConversationRoute,
   buildSpaceChannelRoute,
@@ -398,7 +397,7 @@ export function useSpaceTravel(): (target: SpaceTravelTarget) => void {
 
 /**
  * Opens a conversation with the peer portal (design-system 5.3.7): an open
- * Canvas takes the person first, as the Dock's contacts did.
+ * Explicit Workspace handoffs use their own action; this opens the inbox.
  */
 export function usePeerTravel(): (target: PeerTravelTarget) => void {
   const navigate = useNavigate();
@@ -417,7 +416,6 @@ export function usePeerTravel(): (target: PeerTravelTarget) => void {
         void navigateRef.current(buildConversationRoute(target.peerAccountId), { state: productLocationState(accountId) });
         return;
       }
-      if (dispatchCanvasContactIntent(accountId, { kind: "open-message", accountId: target.peerAccountId })) return;
       const route = buildConversationRoute(target.peerAccountId);
       // The conversation is already on screen: nothing to travel to.
       if (latestPath.current === route) return;

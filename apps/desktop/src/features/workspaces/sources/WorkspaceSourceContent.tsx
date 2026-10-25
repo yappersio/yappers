@@ -1,0 +1,115 @@
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
+import { useI18n } from "../../../i18n/I18nProvider";
+import { placeOfSpace } from "../../../app/shell/spaceTravel";
+import { HubTimelinePolicyContext } from "../../../shared/ui/composite/HubTimeline";
+import { HubButton } from "../../../shared/ui/primitive/HubButton";
+import { ConversationPanel } from "../../messages/ConversationPanel";
+import { SpaceReplyJumpProvider } from "../../messageBody/replyJump";
+import { ScopedChannelView } from "../../scopedSpaces/ScopedChannelView";
+import { ScopedChannelSearchPanel } from "../../scopedSpaces/ScopedChannelSearchPanel";
+import { loadScopedChannelMessages } from "../../scopedSpaces/scopedChannelMessagesQuery";
+import { scopedChannelMessagesKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
+import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
+import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } from "../../scopedSpaces/scopedSearchQuery";
+import { jumpToScopedMessage, type ScopedJumpTarget } from "../../scopedSpaces/scopedSearchJump";
+import { scopedMemberNames } from "../../scopedSpaces/scopedTimelineAdapter";
+import { showOnScreen, leaveOnScreen } from "../../scopedSpaces/scopedOnScreen";
+import type { ConversationSource, WorkspaceSource } from "../model/types";
+import { sourceAvailability, scopedSourceIds } from "./sourceModel";
+import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
+import { WorkspaceVoiceContent, WorkspaceShareContent } from "./WorkspaceVoiceContent";
+import { WorkspaceSourceInspector } from "./WorkspaceSourceTools";
+import { useWorkspaceHighlight, publishWorkspaceJump } from "./workspaceJumps";
+import "./workspaceSources.css";
+
+export interface WorkspaceSourceContentProps {
+  source: WorkspaceSource;
+  accountId: string;
+  contacts: readonly ContactSnapshot[];
+  canonicalRevision: number;
+  onSnapshot(snapshot: AppSnapshot): void;
+  focused: boolean;
+  /** Submitted query; Space search is backend-powered, DM search covers loaded rows. */
+  searchQuery?: string;
+  onSearchCount?(count: number): void;
+  onSearchClose?(): void;
+  onOpenSource?(source: ConversationSource): boolean | void;
+}
+
+/** Route owner calls once with its focused visible source; never once per tile. */
+export function useWorkspaceOnScreen(source: WorkspaceSource | null): void {
+  const ids = source === null ? null : scopedSourceIds(source);
+  const spaceId = ids?.spaceId ?? null, channelId = ids?.channelId ?? null;
+  useEffect(() => {
+    if (spaceId === null || channelId === null) return;
+    showOnScreen(spaceId, channelId);
+    return () => leaveOnScreen(spaceId);
+  }, [spaceId, channelId]);
+}
+
+/** Only mount for visible windows. Unmounting releases query readers, not the account call. */
+export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
+  const policy = useMemo(() => ({ windowing: "always" as const, announce: props.focused }), [props.focused]);
+  const { source } = props;
+  return <HubTimelinePolicyContext.Provider value={policy}>
+    {source.kind === "dm" ? <DirectContent {...props} peerId={source.peerId} />
+      : source.kind === "channel" || source.kind === "group" ? <ChannelContent {...props} />
+      : source.kind === "voice" || source.kind === "stage" ? <WorkspaceVoiceContent {...props} />
+      : source.kind === "share" ? <WorkspaceShareContent {...props} />
+      : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} onClose={() => {}} />}
+  </HubTimelinePolicyContext.Provider>;
+}
+
+export function SourceUnavailable({ loading = false, blocked = false, onRetry }: { loading?: boolean; blocked?: boolean; onRetry?(): void }) {
+  const { localeTag } = useI18n();
+  const tr = localeTag.startsWith("tr");
+  return <div className="workspace-source-state" role="status">{loading ? (tr ? "Yükleniyor…" : "Loading…") : blocked ? (tr ? "Bu kişi engellendi." : "This person is blocked.") : onRetry ? (tr ? "Bu pencere yüklenemedi." : "Could not load this window.") : (tr ? "Bu pencerenin kaynağı artık kullanılamıyor." : "This window’s source is no longer available.")}{onRetry && <HubButton size="sm" onClick={onRetry}>{tr ? "Yeniden dene" : "Try again"}</HubButton>}</div>;
+}
+
+function DirectContent({ accountId, contacts, canonicalRevision, onSnapshot, focused, peerId, searchQuery = "", onSearchCount }: WorkspaceSourceContentProps & { peerId: string }) {
+  const contact = contacts.find(row => row.accountId === peerId);
+  if (contact?.state !== "accepted") return <SourceUnavailable blocked={contact?.state === "blocked"} />;
+  return <ConversationPanel accountId={accountId} contact={contact} canonicalRevision={canonicalRevision} onSnapshot={onSnapshot} placement="panel" readEnabled={focused} searchQuery={searchQuery} onSearchCount={onSearchCount} />;
+}
+
+function ChannelContent({ source, accountId, contacts, focused, searchQuery = "", onSearchCount, onSearchClose }: WorkspaceSourceContentProps) {
+  const { messages, localeTag } = useI18n();
+  const data = useWorkspaceScopedData(accountId, source);
+  const { spaceId, channelId, channel, group, space, members, roles, localName } = data;
+  const key = scopedChannelMessagesKey(spaceId, channelId);
+  const entry = useScopedSpaceQuery(accountId, key);
+  const availability = sourceAvailability(source, { contacts, spaces: data.list?.kind === "spaceList" ? data.list.spaces : undefined, groups: data.groups.loading ? undefined : data.groups.groups, channels: data.channels?.kind === "channels" ? data.channels.channels : undefined });
+  useEffect(() => {
+    if (availability !== "ready" || scopedSpaceQueryStore.getState().accountId !== accountId) return;
+    const release = scopedSpaceQueryStore.getState().retainWorkspace(accountId, key);
+    void loadScopedChannelMessages(scopedSpaceQueryStore, spaceId, channelId);
+    return release;
+  }, [accountId, spaceId, channelId, key, availability]);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const highlight = useWorkspaceHighlight(accountId, spaceId, channelId);
+  const setHighlight = useCallback((messageId: string | null) => publishWorkspaceJump(accountId, spaceId, channelId, messageId), [accountId, spaceId, channelId]);
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current++; }, [accountId, spaceId, channelId]);
+  const jump = useCallback(async (target: ScopedJumpTarget) => {
+    const mine = ++generation.current;
+    const result = await jumpToScopedMessage({ store: scopedSpaceQueryStore, spaceId, channelId, target, isCurrent: () => mine === generation.current && scopedSpaceQueryStore.getState().accountId === accountId });
+    if (result === "loaded" && mine === generation.current) {
+      const rows = scopedSpaceQueryStore.getState().entries[key];
+      if (rows?.kind === "messages") setHighlight(rows.messages.find(row => "messageId" in target ? row.messageId === target.messageId : row.createOperationId === target.createOperationId)?.messageId ?? null);
+      onSearchClose?.();
+    }
+    return result;
+  }, [accountId, spaceId, channelId, key, onSearchClose, setHighlight]);
+  const query = searchQuery.trim();
+  const search = useScopedSearchQuery(spaceId, channelId);
+  useEffect(() => { if (query && availability === "ready") void searchScopedChannelMessages(scopedSearchStore, spaceId, channelId, query); }, [spaceId, channelId, query, availability]);
+  useEffect(() => { onSearchCount?.(query ? search?.results.length ?? 0 : 0); }, [query, search?.results.length, onSearchCount]);
+  const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []) }), [accountId, localName, messages.messages.authorYou, contacts, members]);
+  if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;
+  if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group?.name ?? channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{localeTag.startsWith("tr") ? "Sohbete dön" : "Back to chat"}</HubButton>}</div>;
+  const isGroup = source.kind === "group";
+  return <SpaceReplyJumpProvider value={operation => jump({ createOperationId: operation })}>
+    <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: group.name } : channel} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={members?.kind === "members" ? members.members : null} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
+  </SpaceReplyJumpProvider>;
+}

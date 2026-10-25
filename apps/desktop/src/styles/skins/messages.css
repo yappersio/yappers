@@ -1,13 +1,3 @@
-/*
- * P6 Messages skins: one block per experience, nested under .hub-exp-<id> (design-system 2.5);
- * imported into hub.skins by styles/imports/p6.css. The conversation itself is a chat surface:
- * its timeline, rows, dividers, ticks and composer are the Space channel's own rules
- * (styles/skins/spaces.css, [data-chat-surface]) and its header tools the channel header's. What
- * is left here is Messages' own furniture in each look: the nav column's current row, the
- * chooser's cards, the shape of plates and chosen bubbles (rounded, chamfered or pixel-framed),
- * and the Canvas panels' focus.
- */
-
 /* Open Sky: soft white cards on the sky, rounded everything. */
 .hub-exp-sky {
   .hub-scope-messages-conversation.hub-part-loading {
@@ -30,10 +20,6 @@
 
   .hub-scope-messages-chooser.hub-part-card:hover {
     box-shadow: var(--hub-shadow-skins-messages-3);
-  }
-
-  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
-    box-shadow: var(--hub-glow-accent);
   }
 }
 
@@ -59,18 +45,12 @@
     pointer-events: none;
   }
 
-  .hub-scope-messages-chooser.hub-part-card,
-  .hub-scope-messages-canvas.hub-part-panel::before {
+  .hub-scope-messages-chooser.hub-part-card {
     box-shadow: var(--hub-shadow-float);
   }
 
   .hub-scope-messages-chooser.hub-part-card:hover {
     background: var(--hub-surface-raised);
-  }
-
-  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
-    outline: var(--hub-focus-width) solid var(--hub-line-accent);
-    outline-offset: calc(-1 * var(--hub-focus-width));
   }
 }
 
@@ -107,8 +87,7 @@
     color: var(--hub-text-primary);
   }
 
-  .hub-scope-messages-chooser.hub-part-card,
-  .hub-scope-messages-canvas.hub-part-drag-ghost {
+  .hub-scope-messages-chooser.hub-part-card {
     border-radius: 0;
     outline: none;
     box-shadow:
@@ -119,10 +98,7 @@
     background: var(--hub-surface-hover);
   }
 
-  .hub-scope-messages-header.hub-part-person,
-  .hub-scope-messages-canvas:is(.hub-part-panel-name, .hub-part-drag-handle),
-  .hub-scope-messages-canvas.hub-part-resize-handle::after,
-  .hub-scope-messages-canvas.hub-part-preview-name {
+  .hub-scope-messages-header.hub-part-person {
     border-radius: 0;
   }
 
@@ -139,16 +115,10 @@
     );
   }
 
-  .hub-scope-messages-canvas.hub-part-panel::before,
   .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) > .hub-scope-messages-conversation {
     outline-width: var(--hub-px);
     outline-offset: calc(-1 * var(--hub-px));
     box-shadow: var(--hub-shadow-skins-messages-6);
-  }
-
-  .hub-scope-messages-canvas.hub-part-panel[data-focused]::before {
-    outline-color: var(--hub-accent);
-    box-shadow: var(--hub-shadow-skins-messages-7);
   }
 
   .hub-scope-message-row.hub-part-row :is(.hub-part-body, .hub-part-attachments) {
@@ -190,8 +160,7 @@
     background: var(--hub-accent);
   }
 
-  .hub-scope-messages-chooser.hub-part-card,
-  .hub-scope-messages-canvas.hub-part-drag-ghost {
+  .hub-scope-messages-chooser.hub-part-card {
     border-radius: 0;
     clip-path: var(--messages-plate-clip);
   }
@@ -199,10 +168,7 @@
   /* The card's edge, lime on hover, and its focus ring inside the chamfer (design-system 6.3)
      are one notched ring (styles/skins/relay-notch.css). */
 
-  .hub-scope-messages-header.hub-part-person,
-  .hub-scope-messages-canvas:is(.hub-part-panel-name, .hub-part-drag-handle),
-  .hub-scope-messages-canvas.hub-part-resize-handle::after,
-  .hub-scope-messages-canvas.hub-part-preview-name {
+  .hub-scope-messages-header.hub-part-person {
     border-radius: 0;
   }
 
