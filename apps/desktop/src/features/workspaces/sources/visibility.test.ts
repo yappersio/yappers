@@ -25,16 +25,36 @@ describe("Workspace visible-query leases", () => {
     current(); expect(store.getState().shouldRefresh("messages")).toBe(false);
     store.getState().activateAccount("another"); expect(store.getState().shouldRefresh("messages")).toBe(true);
   });
-  it("invalidation refetches visible Workspace messages but suspends hidden ones", () => {
+  const page = { kind: "messages", spaceId: "space", channelId: "channel", status: "ready", messages: [], nextCursor: null, requestGeneration: 1, errorCode: null } as const;
+  const event = [{ kind: "spaceChannel", spaceId: "space", channelId: "channel" }] as const;
+  it("invalidation refetches visible Workspace messages and drops hidden ones instead of keeping them stale", () => {
     vi.mocked(loadScopedChannelMessages).mockClear();
     const store = createScopedSpaceQueryStore(); store.getState().activateAccount("account");
     const key = scopedChannelMessagesKey("space", "channel");
-    store.getState().replace(key, { kind: "messages", spaceId: "space", channelId: "channel", status: "ready", messages: [], nextCursor: null, requestGeneration: 1, errorCode: null });
+    store.getState().replace(key, page);
     const release = store.getState().retainWorkspace("account", key);
-    const event = [{ kind: "spaceChannel", spaceId: "space", channelId: "channel" }] as const;
     applyScopedInvalidation(store, event); expect(loadScopedChannelMessages).toHaveBeenCalledTimes(1);
+    expect(store.getState().entries[key]).toBeDefined();
     release(); applyScopedInvalidation(store, event); expect(loadScopedChannelMessages).toHaveBeenCalledTimes(1);
-    const ordinary = store.getState().retain("account", key);
+    // A non-reactive reader (a notification watcher, Space travel) now finds nothing, not the stale page.
+    expect(store.getState().entries[key]).toBeUndefined();
+    expect(store.getState().order).not.toContain(key);
+    // The next reader loads its own page, and from then on that page is refreshed while it reads.
+    const ordinary = store.getState().retain("account", key); store.getState().replace(key, page);
     applyScopedInvalidation(store, event); expect(loadScopedChannelMessages).toHaveBeenCalledTimes(2); ordinary();
+  });
+  it("a full invalidation drops every hidden Workspace key and keeps the rest", () => {
+    vi.mocked(loadScopedChannelMessages).mockClear();
+    const store = createScopedSpaceQueryStore(); store.getState().activateAccount("account");
+    const hidden = scopedChannelMessagesKey("space", "hidden"), shown = scopedChannelMessagesKey("space", "shown");
+    store.getState().replace(hidden, { ...page, channelId: "hidden" }); store.getState().replace(shown, { ...page, channelId: "shown" });
+    store.getState().retainWorkspace("account", hidden)();
+    const visible = store.getState().retainWorkspace("account", shown);
+    applyScopedInvalidation(store, [], true);
+    expect(store.getState().entries[hidden]).toBeUndefined();
+    expect(store.getState().entries[shown]).toBeDefined();
+    expect(loadScopedChannelMessages).toHaveBeenCalledTimes(1);
+    expect(loadScopedChannelMessages).toHaveBeenCalledWith(store, "space", "shown");
+    visible();
   });
 });

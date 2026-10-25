@@ -45,7 +45,13 @@ import {
 import type { ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 function refetchCachedEntry(store: ScopedSpaceQueryStore, key: string): void {
-  if (!store.getState().shouldRefresh(key)) return;
+  // A key only a Workspace window read, with no reader left, is not refetched in the background.
+  // It is dropped instead, so a later reader of any kind (the notification watchers, moderation
+  // checks, Space travel) finds nothing cached and fetches fresh rather than reading stale rows.
+  if (!store.getState().shouldRefresh(key)) {
+    store.getState().remove(key);
+    return;
+  }
   if (key === SCOPED_SPACE_LIST_KEY) {
     void fetchScopedSpaceList(store);
     return;
