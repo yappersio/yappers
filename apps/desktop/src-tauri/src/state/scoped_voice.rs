@@ -116,6 +116,8 @@ const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 /// What persists of voice (see the module doc's "Settings"). A missing field
 /// is its default: the AI noise suppression on, the gate wide open.
+/// Deliberately tolerant: a missing field is its default and an unknown key is ignored, so
+/// adding a setting never resets the others.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct VoiceSettings {

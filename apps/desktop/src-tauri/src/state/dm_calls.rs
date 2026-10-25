@@ -282,6 +282,9 @@ struct CallLog {
     ended: broadcast::Sender<DmCallEndedDto>,
 }
 
+/// The call log as it persists.
+/// Deliberately tolerant: a missing field is its default and an unknown key is ignored, so
+/// adding a setting never resets the others.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct CallLogFile {

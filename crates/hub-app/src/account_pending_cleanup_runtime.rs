@@ -55,6 +55,7 @@ async fn run(
     progress_tx: watch::Sender<(bool, usize, usize)>,
 ) {
     let mut working = true;
+    // The startup safety-net scan: every pending row gets a cleanup job if it has none.
     let mut rescan = true;
     let mut removed = 0;
     let mut scanned = 0;
@@ -190,8 +191,8 @@ mod tests {
         })
         .await
         .unwrap();
-        let legacy_scanned = progress.borrow().2;
-        assert_eq!(legacy_scanned, 1);
+        let startup_scanned = progress.borrow().2;
+        assert_eq!(startup_scanned, 1);
         app.store()
             .message_archive()
             .admit_copied_edit(
@@ -245,7 +246,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(progress.borrow().2, legacy_scanned);
+        assert_eq!(progress.borrow().2, startup_scanned);
         progress.borrow_and_update();
         app.notify_dm_history_changed(account);
         timeout(Duration::from_secs(10), progress.changed())
@@ -254,8 +255,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             progress.borrow().2,
-            legacy_scanned,
-            "ordinary wake must not restart the completed legacy scan"
+            startup_scanned,
+            "ordinary wake must not restart the completed startup scan"
         );
         worker.shutdown().await;
         assert!(

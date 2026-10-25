@@ -245,8 +245,9 @@ fn relay_settings_for(
     }
 }
 
-/// What persists of screen sharing (see the module doc). A missing field is
-/// its default.
+/// What persists of screen sharing (see the module doc).
+/// Deliberately tolerant: a missing field is its default and an unknown key is ignored, so
+/// adding a setting never resets the others.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ScreenShareSettingsFile {
@@ -265,6 +266,8 @@ impl Default for ScreenShareSettingsFile {
 
 /// The stream volume as it persists: a gain in percent, as sent at 100, and
 /// a local mute.
+/// Deliberately tolerant: a missing field is its default and an unknown key is ignored, so
+/// adding a setting never resets the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct StreamVolumeFile {

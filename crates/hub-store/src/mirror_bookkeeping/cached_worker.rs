@@ -394,8 +394,10 @@ impl Store {
 }
 
 impl Store {
-    /// Both auxiliary fences bootstrap in one bounded writer; existing malformed
-    /// counters remain poisoned. The boolean reports actual legacy initialization.
+    /// Repairs a room's custody and governance fences when a row of either is
+    /// missing (`begin_mirror_epoch` creates both on a room's first epoch, so only
+    /// a lost row needs this), in one bounded writer; existing malformed counters
+    /// remain poisoned. The boolean reports whether a fence was created.
     pub fn bootstrap_cached_mirror_fences(
         &self,
         room: RoomId,
