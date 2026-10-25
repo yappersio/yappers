@@ -2,7 +2,8 @@
 .workspace-source-state { display: grid; place-items: center; min-height: 100%; padding: 20px; color: var(--hub-text-secondary); font: var(--hub-type-body); text-align: center; }
 .workspace-source-tool { min-height: 0; height: 100%; overflow: auto; display: flex; flex-direction: column; }
 .workspace-source-tool > [data-part="root"] { min-height: 0; flex: 1; }
-.workspace-source-tool [data-scope="space-search"][data-part="header"], .workspace-source-tool [data-scope="shared-content"][data-part="header"], .workspace-source-tool [data-scope="space-members"][data-part="header"] { display: none; }
+/* A window draws its own header; the docked inspector keeps the panel's title, count, tools and Close. */
+.workspace-window-body .workspace-source-tool [data-scope="space-search"][data-part="header"], .workspace-window-body .workspace-source-tool [data-scope="shared-content"][data-part="header"], .workspace-window-body .workspace-source-tool [data-scope="space-members"][data-part="header"] { display: none; }
 .workspace-source-tool [data-scope="space-members"][data-part="root"] { height: 100%; min-height: 0; }
 .workspace-voice { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 8px; gap: 8px; overflow: auto; }
 .workspace-voice-tiles { display: grid; grid-template-columns: repeat(auto-fit,minmax(86px,1fr)); align-content: start; gap: 8px; list-style: none; margin: 0; padding: 0; }
