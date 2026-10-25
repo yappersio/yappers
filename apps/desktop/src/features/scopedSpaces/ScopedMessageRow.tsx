@@ -1,6 +1,5 @@
 import { useNavigate } from "react-router";
 import { LayoutGrid } from "lucide-react";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { groupDataSnapshot } from "../groups/groupData";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";

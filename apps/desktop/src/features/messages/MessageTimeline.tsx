@@ -1,6 +1,5 @@
 import { useNavigate } from "react-router";
 import { LayoutGrid } from "lucide-react";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { showDmMessage } from "./dmJump";
 import { useWorkspaceOpenProfile } from "../workspaces/sources/WorkspaceProfileContext";
