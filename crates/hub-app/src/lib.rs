@@ -250,11 +250,10 @@ pub use activity::{
     ActivityQueryCursor, ActivityQueryError, ActivityQueryPage, LocalDeliveryDetails,
     LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
     LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
-    LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure,
-    LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError,
-    NetworkActivityItem, NetworkActivityReason, NetworkActivityState, NetworkActivityUseCases,
-    StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
-    StreamActivityTransportPath,
+    LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
+    MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityReason,
+    NetworkActivityState, NetworkActivityUseCases, StreamActivityError, StreamActivityItem,
+    StreamActivityObservation, StreamActivityState, StreamActivityTransportPath,
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};

@@ -1389,7 +1389,6 @@ fn record_provider_activity(
         direction: LocalDiagnosticDirection::Outbound,
         protocol: LocalDiagnosticProtocol::ContentProvider,
         outcome,
-        room_sync_failure: None,
         byte_count,
         provider_detail: Some(LocalDiagnosticProviderDetail {
             content_id_prefix: content_id.map(|content_id| prefix(content_id.as_bytes())),

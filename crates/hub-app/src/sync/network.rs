@@ -931,7 +931,6 @@ fn record_sync_diagnostic(
             direction,
             protocol: LocalDiagnosticProtocol::DeviceSync,
             outcome,
-            room_sync_failure: None,
             byte_count,
             provider_detail: None,
             stream_detail: None,

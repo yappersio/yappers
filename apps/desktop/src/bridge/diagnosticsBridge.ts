@@ -156,7 +156,6 @@ export interface DeviceSyncRecord {
   occurredAtMs: number;
   direction: string;
   outcome: string;
-  failureCode: number | null;
   byteCount: number;
 }
 
@@ -363,7 +362,6 @@ function parseDeviceSyncRecord(value: unknown, context: string): DeviceSyncRecor
     occurredAtMs: entry.u64("occurredAtMs"),
     direction: entry.code("direction"),
     outcome: entry.code("outcome"),
-    failureCode: entry.optionalU16("failureCode"),
     byteCount: entry.u64("byteCount"),
   };
 }

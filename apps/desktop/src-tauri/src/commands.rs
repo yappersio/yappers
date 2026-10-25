@@ -587,7 +587,6 @@ pub struct DeviceSyncDiagnostic {
     occurred_at_ms: u64,
     direction: &'static str,
     outcome: &'static str,
-    failure_code: Option<u16>,
     byte_count: u64,
 }
 
@@ -747,10 +746,6 @@ fn sync_diagnostic(record: hub_app::LocalDiagnosticRecord) -> DeviceSyncDiagnost
             hub_app::LocalDiagnosticOutcome::AuthorityUnavailable => "authority_unavailable",
             hub_app::LocalDiagnosticOutcome::AuthorityConflict => "authority_conflict",
         },
-        failure_code: record
-            .observation
-            .room_sync_failure
-            .map(hub_app::LocalDiagnosticRoomSyncFailure::code),
         byte_count: record.observation.byte_count,
     }
 }
