@@ -3007,6 +3007,14 @@ async fn run(
                 }
                 refresh_directory(&app, local_account_id, &directory);
                 mark_directory_changes(&directory, &mut booked_directory, &mut room_work);
+            } else if directory
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none()
+            {
+                // No read succeeded yet: every pass reads again until one does.
+                refresh_directory(&app, local_account_id, &directory);
+                mark_directory_changes(&directory, &mut booked_directory, &mut room_work);
             }
             if room_work.initialized() && !room_work.dirty_rooms().is_empty() {
                 let rooms = room_work.dirty_rooms().clone();
@@ -4595,8 +4603,18 @@ fn reconcile_directory(
 /// that cannot be read keeps the last directory read until the next read
 /// succeeds -- a failed read once dropped it, and with it every Space this
 /// device knew from the directory alone, which then nothing fetched; none
-/// read yet hides and fetches nothing by it.
+/// read yet fetches nothing by it, and every pass reads again until one
+/// succeeds. Meanwhile the accept path and targeted dials read one of their
+/// own ([`directory_now`]), so a hidden Space is never served unhidden.
 fn refresh_directory(app: &Arc<HubApp>, local_account_id: AccountId, directory: &SharedDirectory) {
+    #[cfg(test)]
+    if app
+        .scoped_room_runtime
+        .runtime_directory_unread
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
     match app.scoped_rooms().space_directory() {
         Ok(read) => *directory.lock().unwrap_or_else(PoisonError::into_inner) = Some(read),
         Err(error) => tracing::debug!(
@@ -4856,21 +4874,32 @@ async fn stop_off_screen_excess_sessions(
     }
 }
 
-/// [`space_hidden_here`] by the runtime's last directory read: a Space it
-/// hides is dialed for nothing, whatever asks (owner decision 2026-10-25).
+/// [`space_hidden_here`] by [`directory_now`]: a Space it hides is dialed
+/// for nothing, whatever asks (owner decision 2026-10-25).
 fn hidden_here(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
     directory: &SharedDirectory,
     room_id: RoomId,
 ) -> bool {
+    directory_now(app, directory)
+        .as_deref()
+        .is_some_and(|directory| space_hidden_here(app, local_account_id, room_id, directory))
+}
+
+/// The runtime's last Space directory read, else one read now: until the
+/// runtime's own read succeeds -- its first can fail -- the accept path and a
+/// targeted dial still hide what the directory hides (owner decision
+/// 2026-10-25). `None` only while no read succeeds.
+fn directory_now(
+    app: &Arc<HubApp>,
+    directory: &SharedDirectory,
+) -> Option<Arc<SpaceDirectoryReduction>> {
     let current = directory
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    current
-        .as_deref()
-        .is_some_and(|directory| space_hidden_here(app, local_account_id, room_id, directory))
+    current.or_else(|| app.scoped_rooms().space_directory().ok())
 }
 
 /// ADR 0055 plan slice S37c: whether `directory`, the local account's Space
@@ -7122,10 +7151,7 @@ async fn run_inbound_accept_inner(
 ) -> Option<InboundEstablished> {
     let now_ms = current_time_ms()?;
     // The directory the handshake hides Spaces by, and the refusal below.
-    let current_directory = directory
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let current_directory = directory_now(&app, &directory);
     let session = match super::session::scoped_session_accept_within(
         &app,
         Arc::clone(&link),

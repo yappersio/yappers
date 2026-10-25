@@ -210,6 +210,31 @@ async fn a_hidden_space_answers_strangers_and_members_as_an_unknown_room() {
     runtime.shutdown().await.unwrap();
 }
 
+/// The session runtime's own directory read fails, so it holds none, and the Space's own
+/// member dials in at once: the accept path reads the directory itself, and the hidden Space
+/// still answers exactly as a room id this device never held.
+#[tokio::test(start_paused = true)]
+async fn a_hidden_space_answers_as_unknown_before_the_runtime_holds_a_directory() {
+    let owner = TestAccount::create("hidden-unread-owner").await;
+    let member = TestAccount::create("hidden-unread-member").await;
+    let network = MemoryNetwork::new();
+    let (room, _) = joined_then_offline(&owner, &member, &network).await;
+    hide(&member, room);
+    member
+        .app
+        .scoped_room_runtime
+        .runtime_directory_unread
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let runtime = spawn_runtime(&member, &network);
+    let unknown = RoomId::from_bytes([0x5e; 32]);
+    for opening in [Opening::JoinLink, Opening::NoHeads, Opening::FakeHead] {
+        let hidden = probe(&owner, &member, &network, room, &opening).await;
+        let never_held = probe(&owner, &member, &network, unknown, &opening).await;
+        assert_eq!(hidden, never_held, "{opening:?}");
+    }
+    runtime.shutdown().await.unwrap();
+}
+
 /// A member of a Space hidden here, pushing the Space's genuine genesis, gets exactly what a
 /// device that never held the Space gives it: WantOps for what it named, no heads of this
 /// device's frontier, no authority asked for, nothing admitted, BUSY 5000 and a cooldown.
