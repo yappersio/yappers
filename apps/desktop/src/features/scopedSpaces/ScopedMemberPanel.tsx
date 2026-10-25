@@ -833,9 +833,6 @@ export function MeshFoot({
               {admin.relayedCount(relayed)}
             </span>
           )}
-          <abbr data-scope="space-members" data-part="mesh-fact" title={admin.endToEnd} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-fact">
-            {messages.scopedSpaces.e2eeAbbreviation}
-          </abbr>
         </span>
         <ChevronDown
           aria-hidden="true"

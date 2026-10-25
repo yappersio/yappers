@@ -651,25 +651,24 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(foot).toContain(">Connected to 15 people<");
     expect(foot).toContain(">12 direct<");
     expect(foot).toContain(">3 through a relay<");
-    // Relayed sessions are end-to-end encrypted too: the row still says so (R3-07, D2).
-    expect(foot).toMatch(/through a relay<\/span><abbr[^>]*title="End-to-end encrypted"[^>]*>E2EE<\/abbr>/);
+    // Owner, 2026-10-25: the row leaves "E2EE" to the open card, which says it in full.
+    expect(foot).not.toContain(">E2EE</abbr>");
     expect(foot).not.toContain('data-part="sync-card"');
     // The row's glyph draws the same capped mesh, small.
     expect(foot).toContain('data-size="glyph"');
     expect(foot.split('data-part="mesh-node"').length - 1).toBe(12);
   });
 
-  it("says E2EE in the row, and opens the card it controls", () => {
+  it("keeps the row to its links, and opens the card it controls", () => {
     const closed = renderMeshFoot(1, 0, false);
     expect(closed).toContain(">Connected to 1 person<");
     expect(closed).toContain(">1 direct<");
-    expect(closed).toMatch(/<abbr[^>]*title="End-to-end encrypted"[^>]*>E2EE<\/abbr>/);
+    expect(closed).not.toContain(">E2EE</abbr>");
     expect(closed).not.toContain("data-open");
     // With nothing linked the row says so, without a "0 direct".
     const alone = renderMeshFoot(0, 0, false);
     expect(alone).toContain(">No live links right now<");
     expect(alone).not.toContain("0 direct");
-    expect(alone).toContain(">E2EE</abbr>");
     const open = renderMeshFoot(1, 0, true);
     expect(open).toContain("data-open");
     const controls = open.match(/aria-expanded="true" aria-controls="([^"]+)"/)?.[1];
