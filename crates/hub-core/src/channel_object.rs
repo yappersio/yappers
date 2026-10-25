@@ -43,15 +43,14 @@ impl RoomScopedMessageIdBody {
 }
 
 closed_u16_registry!(
+    /// Code 4, the lane reaction's object retired by #51 (reactions are
+    /// latest-state records now), is reserved.
     ChannelObjectKind {
         CHANNEL_METADATA = 1,
         MESSAGE_REVISION = 2,
         ATTACHMENT = 3,
-        /// Retired by #51 (reactions are latest-state records now): code 4 still
-        /// decodes, so an old reaction publication reads as a kind this build
-        /// does not use, never as malformed. Nothing authors it.
-        RETIRED_REACTION = 4,
     }
+    reserved [4]
     error: ChannelObjectShapeError = |_| ChannelObjectShapeError::UnknownKind
 );
 

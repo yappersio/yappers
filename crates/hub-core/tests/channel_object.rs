@@ -268,13 +268,10 @@ fn channel_object_id_binds_each_valid_identity_field() {
 }
 #[test]
 fn channel_object_rejects_unknown_and_noncanonical_encodings() {
-    // 4 named the lane reaction's object, retired by #51: it decodes, and no
-    // identity of it is well formed.
-    for kind in [0, 5, u16::MAX] {
+    // 4 named the lane reaction's object, retired by #51.
+    for kind in [0, 4, 5, u16::MAX] {
         assert!(ChannelObjectKind::from_code(kind).is_err());
     }
-    let retired = ChannelObjectKind::from_code(4).unwrap();
-    assert!(identity(retired).validate_shape().is_err());
     let bytes = vector("message.identity");
     for version in [0, 2] {
         let mut bad = bytes.clone();
