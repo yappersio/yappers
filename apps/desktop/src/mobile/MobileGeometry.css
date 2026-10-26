@@ -22,6 +22,7 @@
     --hub-radius-sm: var(--mobile-radius-control);
     --hub-radius-xl: var(--mobile-radius-panel);
     --hub-motion-utility: 140ms;
+    --hub-motion-morph: 140ms;
   }
   :root.hub-exp-night[data-mobile-runtime] { --mobile-tab-case: uppercase; --mobile-tab-tracking: .04em; --mobile-tab-font: 600 13px/20px var(--night-font-sign); --mobile-tab-fill: transparent; --mobile-radius-control: 4px; --mobile-radius-panel: 8px; --mobile-paper-opacity: 94%; }
   :root.hub-exp-lens[data-mobile-runtime] { --mobile-radius-control: 6px; --mobile-radius-panel: 12px; --mobile-paper-opacity: 92%; }
@@ -34,6 +35,6 @@
   [data-mobile-place-image][data-art-ready] { opacity: 1; }
   @media (prefers-reduced-motion: reduce) { [data-mobile-place-image] { transition: none; } }
   :root[data-hub-motion="reduced"] [data-mobile-place-image] { transition: none; }
-  :root[data-mobile-runtime][data-hub-motion="reduced"] { --hub-motion-utility: 0ms; }
-  @media (prefers-reduced-motion: reduce) { :root[data-mobile-runtime] { --hub-motion-utility: 0ms; } }
+  :root[data-mobile-runtime][data-hub-motion="reduced"] { --hub-motion-utility: 0ms; --hub-motion-morph: 0ms; }
+  @media (prefers-reduced-motion: reduce) { :root[data-mobile-runtime] { --hub-motion-utility: 0ms; --hub-motion-morph: 0ms; } }
 }

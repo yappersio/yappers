@@ -169,33 +169,27 @@ function PortaledDialog(
   // and initial focus moves (one opening). Tab stays inside through the
   // stack's trap.
   const opened = useRef(false);
-  const [openerBox] = useState(() => {
-    const pressed = recentPress();
-    if (pressed) return pressed.getBoundingClientRect();
-    const active = document.activeElement;
-    return active instanceof HTMLElement ? active.closest('button, a, [role="button"]')?.getBoundingClientRect() ?? null : null;
-  });
   const propsRef = useRef(props);
   propsRef.current = props;
   const attachFrame = useCallback(
     (frame: HTMLDivElement | null) => {
       frameRef.current = frame;
-      layerStack.refresh();
       const content = contentRef.current;
-      if (frame === null || content === null || opened.current) return;
+      if (frame === null || content === null || opened.current) { layerStack.refresh(); return; }
       opened.current = true;
       const { morphFrom, initialFocus, role } = propsRef.current;
-      const origin = morphFrom === undefined ? openerBox : morphFrom;
-      if (origin !== null) {
-        playMorph(content, origin instanceof HTMLElement ? origin.getBoundingClientRect() : origin);
-      }
+      // Read the real, recent trigger during commit, before the modal makes its page inert.
+      const origin = morphFrom === undefined ? recentPress(element => !frame.contains(element)) : morphFrom;
+      const box = origin instanceof Element ? origin.getBoundingClientRect() : origin;
+      layerStack.refresh();
+      if (box) playMorph(content, box);
       const requested =
         initialFocus === "close"
           ? content.querySelector<HTMLElement>('[data-scope="dialog"][data-part="close"]')
           : (initialFocus?.current ?? null);
       (requested ?? firstFocus(content, role ?? "dialog")).focus({ preventScroll: true });
     },
-    [contentRef, frameRef, openerBox],
+    [contentRef, frameRef],
   );
 
   const root = resolveLayerRoot({ modalDepth: 0, roots: null }, depth === 2 ? "modal-2" : "modal-1");

@@ -239,7 +239,7 @@ export function playMorph(element: HTMLElement, from: DOMRect): Animation | null
   const to = element.getBoundingClientRect();
   if (to.width === 0 || to.height === 0) return null;
   const style = getComputedStyle(element);
-  const duration = Math.min(140, tokenTime(element, "--hub-motion-utility"));
+  const duration = tokenTime(element, "--hub-motion-morph");
   if (duration === 0) return null;
   const easing = style.getPropertyValue("--hub-ease-settle").trim() || "ease-out";
   // Map the box onto `from` about the element's own transform origin, so no
@@ -270,7 +270,7 @@ export function playFrameMorph(element: HTMLElement, from: DOMRect, direction: "
   if (document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
   const to = element.getBoundingClientRect();
   if (to.width === 0 || to.height === 0) return [];
-  const duration = Math.min(140, tokenTime(element, direction === "in" ? "--hub-motion-utility" : "--hub-motion-control"));
+  const duration = tokenTime(element, "--hub-motion-morph");
   if (duration === 0) return [];
   const style = getComputedStyle(element);
   const ease = easingCurve(style.getPropertyValue(direction === "in" ? "--hub-ease-standard" : "--hub-ease-in").trim());
