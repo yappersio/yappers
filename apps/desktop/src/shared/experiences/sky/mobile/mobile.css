@@ -22,7 +22,7 @@
     .mobile-shell[data-platform="mobile"] .mobile-header-search :is(.hub-scope-space-search-field.hub-part-root,.hub-scope-space-search-field.hub-part-trigger,.hub-scope-space-search-field.hub-part-field,.hub-scope-search-field.hub-part-control,.hub-scope-search-field.hub-part-input) { block-size:var(--mobile-sky-lane); min-block-size:var(--mobile-sky-lane); max-block-size:var(--mobile-sky-lane); }
     .mobile-header-search { --hub-field-bg:var(--hub-surface-chrome-solid); --hub-field-bg-hover:var(--hub-surface-chrome-solid); }
     .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-trigger { grid-template:1fr / 1fr; place-content:center; justify-content:center; padding:0; border-radius:var(--mobile-radius-panel); }
-    .mobile-header-search .hub-scope-search-field.hub-part-control::before { border-radius:var(--mobile-radius-panel); }
+    .mobile-header-search .hub-scope-search-field.hub-part-control::before { border-radius:var(--mobile-radius-control); }
     .mobile-stage { margin:0 6px 6px; border-radius:var(--mobile-radius-panel); border:1px solid var(--hub-line-default); background:transparent; box-shadow:var(--sky-shadow-glass); }
     .mobile-sky-backdrop, .mobile-sky-world, .mobile-sky-world canvas, .mobile-sky-light { position:absolute; inset:0; inline-size:100%; block-size:100%; }
     .mobile-sky-world { overflow:hidden; transform-origin:50% 35%; }

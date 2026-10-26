@@ -4,14 +4,14 @@ import type { MobileSlotProps } from "../../../theme/mobileKit";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useMobileAmbientLoop } from "../../../ui/motion/mobileAmbient";
 import { VoiceStageDecor } from "../decor/VoiceStageDecor";
-import { MobilePlaceCanvas } from "../../../../mobile/MobilePlaceCanvas";
+import { MobilePlaceImage } from "../../../../mobile/MobilePlaceImage";
 import { irisPaths } from "../portal/iris";
 
 const HERO_IRIS = irisPaths(.3);
 
 export function HeaderArt({ place, surface }: MobileSlotProps["MobileHeaderArt"]) {
   return surface === "system" ? null : <div data-scope="lens-mobile" data-part="header-art" className="mobile-lens-header" data-surface={surface}>
-    <MobilePlaceCanvas place={place} className="mobile-lens-header-picture" />
+    <MobilePlaceImage place={place} className="mobile-lens-header-picture" />
     <span className="mobile-lens-header-scale" />
   </div>;
 }
@@ -32,7 +32,7 @@ export function TabMarker(_props: MobileSlotProps["MobileTabMarker"]) {
 
 export function HomeHero({ place, children }: MobileSlotProps["MobileHomeHero"]) {
   return <section data-scope="lens-mobile" data-part="hero" className="mobile-lens-hero">
-    <div className="mobile-lens-hero-art" aria-hidden="true"><MobilePlaceCanvas place={place} /></div>
+    <div className="mobile-lens-hero-art" aria-hidden="true"><MobilePlaceImage place={place} /></div>
     <span className="mobile-lens-hero-dial" aria-hidden="true"><svg viewBox="-500 -500 1000 1000" focusable="false">
       <circle r="480" fill="var(--lens-graphite)" /><path d={HERO_IRIS.blades} fill="var(--hub-text-secondary)" />
       <path d={HERO_IRIS.alt} fill="var(--lens-graphite)" /><path d={HERO_IRIS.edge} fill="none" stroke="var(--lens-mark-glyph)" strokeWidth="8" />
@@ -43,8 +43,7 @@ export function HomeHero({ place, children }: MobileSlotProps["MobileHomeHero"])
 
 export function Backdrop({ place }: MobileSlotProps["MobileBackdrop"]) {
   return <div data-scope="lens-mobile" data-part="backdrop" className="mobile-lens-backdrop">
-    <MobilePlaceCanvas place={place} />
-    <MobilePlaceCanvas place={place} glass className="mobile-lens-reading-glass" />
+    <MobilePlaceImage place={place} />
   </div>;
 }
 

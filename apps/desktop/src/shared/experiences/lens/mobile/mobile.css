@@ -21,7 +21,7 @@
 
     /* One sheet, with the frame visible on all four sides. Chat keeps opaque paper. */
     .mobile-stage { margin: 8px; border-radius: var(--mobile-radius-panel); box-shadow: var(--hub-shadow-panel); background:transparent; border:1px solid var(--hub-line-default); }
-    .mobile-lens-backdrop, .mobile-lens-backdrop canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; }
+    .mobile-lens-backdrop, .mobile-lens-backdrop img { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-lens-reading-glass { opacity:.9; }
     .mobile-shell[data-channel="open"] .mobile-stage::after { content:""; position:absolute; inset-block:12px; inset-inline-end:0; inline-size:4px; pointer-events:none; background:repeating-linear-gradient(180deg,var(--hub-line-strong) 0 1px,transparent 1px 8px); }
     .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
@@ -62,7 +62,7 @@
     .mobile-lens-hero { position:relative; flex:none; display:flex; align-items:end; min-block-size:184px; overflow:hidden; border:3px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control); background:var(--lens-graphite); box-shadow:var(--lens-drop); }
     .mobile-lens-hero-art { position:absolute; inset:0; }
     .mobile-lens-hero-art .mobile-lens-window { border-radius:0; box-shadow:none; }
-    .mobile-lens-hero-art canvas { inline-size:100%; block-size:100%; object-fit:cover; object-position:center 58%; }
+    .mobile-lens-hero-art img { inline-size:100%; block-size:100%; object-fit:cover; object-position:center 58%; }
     .mobile-lens-hero-art::after { content:""; position:absolute; inset:0; background:linear-gradient(180deg,transparent 0 25%,color-mix(in srgb,var(--lens-graphite) 25%,transparent) 45%,color-mix(in srgb,var(--lens-graphite) 92%,transparent) 100%); }
     .mobile-lens-hero-dial { position:absolute; inset-block-start:12px; inset-inline-end:12px; display:grid; place-items:center; inline-size:48px; block-size:48px; padding:3px; border-radius:50%; background:var(--lens-metal); box-shadow:var(--lens-drop); }
     .mobile-lens-hero-dial svg { inline-size:100%; block-size:100%; clip-path:circle(48% at 50% 50%); }

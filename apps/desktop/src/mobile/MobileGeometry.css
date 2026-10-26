@@ -64,5 +64,10 @@
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-bed { block-size: 10px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-limb { block-size: 12px; }
   :root.hub-exp-pixel[data-mobile-runtime] .mobile-header { border-block-end: 2px solid var(--hub-line-strong); }
-  :root.hub-exp-lens[data-mobile-runtime] .mobile-lens-reading-glass { display: none; }
+  [data-mobile-place-image] { opacity: 0; transition: opacity 140ms ease-out; }
+  [data-mobile-place-image][data-art-ready] { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { [data-mobile-place-image] { transition: none; } }
+  :root[data-hub-motion="reduced"] [data-mobile-place-image] { transition: none; }
+  :root[data-mobile-runtime][data-hub-motion="reduced"] { --hub-motion-utility: 0ms; }
+  @media (prefers-reduced-motion: reduce) { :root[data-mobile-runtime] { --hub-motion-utility: 0ms; } }
 }
