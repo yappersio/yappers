@@ -6,7 +6,7 @@
     --mobile-section: 600 15px/22px var(--hub-font-display);
 
     .mobile-shell { background: var(--hub-surface-chrome-solid); }
-    .mobile-shell[data-platform="mobile"] .mobile-header { padding-block: 4px; border: 0; }
+    .mobile-shell[data-platform="mobile"] .mobile-header { border: 0; }
     .mobile-header:has(.mobile-lens-header[data-surface="place"]) { --mobile-header-ink:var(--hub-text-on-art); --hub-focus-ring:var(--hub-text-on-art); background:var(--lens-graphite); }
     .mobile-lens-header { position: absolute; inset: 0; }
     .mobile-lens-header::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg,color-mix(in srgb,var(--lens-graphite) 82%,transparent),color-mix(in srgb,var(--lens-graphite) 55%,transparent)); }

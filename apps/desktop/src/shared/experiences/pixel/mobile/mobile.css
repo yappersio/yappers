@@ -4,7 +4,7 @@
     
     --mobile-pixel-lane:48px;
     
-    --mobile-header-surface: var(--pixel-roof-900);
+    --mobile-header-surface: var(--pixel-bar-1);
     --mobile-header-ink: var(--pixel-sign-ink);
     --mobile-navigation-surface: var(--pixel-dock);
     --mobile-section: 700 15px/22px var(--hub-font-display);
