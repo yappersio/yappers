@@ -826,6 +826,15 @@ async function capture(browser, group, options, defects, notes) {
       if (index > 0) {
         await page.setViewportSize({ width: testCase.width, height: testCase.height });
         await page.waitForTimeout(RESIZE_SETTLE_MS);
+        // A field visible at 812px can fall below the fold after resizing to 640px.
+        // Keep explicitly scrolled specimens on their requested control at every size.
+        for (const step of scenarioSteps) {
+          if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
+          else if (step.kind === "scroll") {
+            const name = await page.evaluate(key => window.__HUB_PREVIEW__.t(key), step.nameKey);
+            await page.getByRole(step.role, { name, exact: true }).first().scrollIntoViewIfNeeded();
+          }
+        }
       }
       // Text layout depends on the look's web fonts: measure only once they are in.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
