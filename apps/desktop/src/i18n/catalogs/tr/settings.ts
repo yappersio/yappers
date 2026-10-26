@@ -3,6 +3,7 @@ import type { ContentResourceSettings } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
 export const settingsMessages: MessageCatalog["settings"] = {
+  blockedPeople: "Engellenen kişiler",
   downloadsTitle: "İndirilenler",
   downloadsDm: "Özel mesaj",
   downloadsRefresh: "Yenile",

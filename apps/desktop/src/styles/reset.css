@@ -130,10 +130,6 @@ textarea {
   resize: none;
 }
 
-/* legacy controls only; removed in P1A-z */
-:where(input[type="checkbox"], input[type="radio"]):not(.hub-has-part) {
-  appearance: auto;
-}
 
 mark {
   background: none;

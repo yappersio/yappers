@@ -77,7 +77,6 @@ export function SettingsNotificationsView({
       titleId="settings-notifications-title"
       scope={messages.settings.scopeDevice}
       title={text.title}
-      description={mobile ? text.mobileDescription : text.description}
     >
       {mobile && <SettingsPushGroup />}
       {isAndroidRuntime() ? <MobileNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : isIosRuntime() ? <IOSNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : mobile ? <SettingsGroup title={text.mobileSystemTitle}>
@@ -89,7 +88,6 @@ export function SettingsNotificationsView({
         <HubSwitch
           checked={preferences.desktop}
           label={text.desktop}
-          description={text.desktopDescription}
           onCheckedChange={(desktop) => onUpdate({ desktop })}
         />
         <HubSwitch
@@ -160,7 +158,6 @@ export function SettingsNotificationsView({
           checked={interfaceSounds.clickSounds}
           disabled={!interfaceSounds.uiSounds}
           label={text.clickSounds}
-          description={text.clickSoundsDescription}
           onCheckedChange={(clickSounds) => onUpdateInterfaceSounds({ clickSounds })}
         />
       </SettingsGroup>

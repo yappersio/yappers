@@ -21,6 +21,6 @@ export function MobileChatModeRow({ accountId }: { accountId: string }) {
     <HubSwitch checked={!lite} onCheckedChange={on => setChatMode(accountId, on ? "spaces" : "lite")}
       label={<>{copy.spacesTab}{badge !== null && <><span className="mobile-settings-mode-badge" aria-hidden="true">{badge}</span>
         <span className="hub-visually-hidden">{`${copy.unread}: ${badge}`}</span></>}</>}
-      description={copy.spacesTabHint} />
+ />
   </section>;
 }

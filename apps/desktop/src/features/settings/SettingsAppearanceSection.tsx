@@ -218,7 +218,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.density} description={text.densityDescription}>
+        <SettingsRow label={text.density}>
           <HubSegmented
             phone="select"
             label={text.density}

@@ -254,7 +254,6 @@ export function SettingsProfileSection({
       titleId="settings-profile-title"
       scope={messages.settings.scopeAccount}
       title={messages.settings.profileTitle}
-      description={messages.settings.profileDescription}
     >
       <form data-scope="settings-profile" data-part="form" onSubmit={submit}
         className="hub-has-scope hub-scope-settings-profile hub-has-part hub-part-form"
@@ -310,7 +309,6 @@ export function SettingsProfileSection({
               <HubField
                 layout="row"
                 label={messages.profile.about}
-                description={copy.aboutHelp}
                 error={aboutError}
                 counter={copy.displayNameCount(draftAnalysis.aboutBytes, MAX_PROFILE_TEXT_BYTES)}
               >

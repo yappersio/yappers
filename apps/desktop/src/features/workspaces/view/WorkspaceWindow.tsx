@@ -1,3 +1,4 @@
+import { HubTextField } from "../../../shared/ui/primitive/HubTextField";
 import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { File, Hash, Headphones, MessageCircle, MoreHorizontal, PanelsTopLeft, PanelTop, Pin, Search, Users, Video, X } from "lucide-react";
 import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
@@ -76,12 +77,12 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
             onClick={() => props.onToggleFloating(window.id)}
           />
           {window.source.kind === "dm" ? <WorkspaceRecipient source={window.source} onMembers={() => {}} /> : window.source.kind !== "files" && window.source.kind !== "pins" && <HubIconButton label={text.members} size="compact" onClick={event => props.onMembers(window.id, event.currentTarget)}><Users size={14} /></HubIconButton>}
-          {chat && <HubIconButton ref={searchTrigger} label={searchLabel} size="compact" pressed={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}><Search size={14} /></HubIconButton>}
+          {chat && <HubIconButton ref={searchTrigger} data-workspace-tool="search" label={searchLabel} size="compact" pressed={searchOpen} onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}><Search size={14} /></HubIconButton>}
           <HubIconButton label={text.menu} size="compact" onClick={event => props.onMenu(window.id, event)}><MoreHorizontal size={14} /></HubIconButton>
           <HubIconButton label={text.close} size="compact" className="workspace-window-close" onClick={() => props.onClose(window.id)}><X size={14} /></HubIconButton>
         </div>
         {searchOpen && <form className="workspace-window-search" onSubmit={event => { event.preventDefault(); event.stopPropagation(); setQuery(typedQuery.trim()); }}>
-          <Search size={13} aria-hidden="true" /><input ref={searchInput} value={typedQuery} aria-label={`${searchLabel}: ${props.title}`} placeholder={searchLabel} onChange={event => setTypedQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSearch(); } }} />
+          <HubTextField leading={<Search size={13} aria-hidden="true" />} ref={searchInput} value={typedQuery} aria-label={`${searchLabel}: ${props.title}`} placeholder={searchLabel} onChange={event => setTypedQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSearch(); } }} />
           {matches !== null && query && <output aria-live="polite">{matches}</output>}<button type="button" aria-label={text.cancel} onClick={closeSearch}><X size={13} /></button>
         </form>}
       </header>

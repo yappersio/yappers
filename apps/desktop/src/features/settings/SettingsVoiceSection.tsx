@@ -24,7 +24,6 @@ export function SettingsVoiceSection() {
       titleId="settings-voice-title"
       scope={text.scopeDevice}
       title={text.voiceTitle}
-      description={text.voiceDescription}
     >
       <SettingsGroup>
         <ScopedVoiceSettings />

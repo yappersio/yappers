@@ -1,6 +1,6 @@
 import { SettingsConnectionPrivacyGroup } from "./SettingsConnectionPrivacyGroup";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { Globe, KeyRound, RotateCcw, Users } from "lucide-react";
+import { Ban, ChevronRight, Globe, KeyRound, RotateCcw, Users } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
@@ -30,8 +30,8 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
       scope={text.scopeAccount}
       title={text.privacyTitle}
     >
-      {onOpenBlocked && <HubButton variant="quiet" onClick={onOpenBlocked}>
-        {messages.people.blocked}
+      {onOpenBlocked && <HubButton variant="quiet" className="settings-blocked-link" icon={<Ban size={18} />} trailing={<ChevronRight size={18} />} onClick={onOpenBlocked}>
+        {text.blockedPeople}
       </HubButton>}
       <SettingsConnectionPrivacyGroup />
       <SettingsPresenceGroup />

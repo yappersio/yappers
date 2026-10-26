@@ -1,3 +1,4 @@
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
@@ -348,7 +349,7 @@ export function WorkspaceRoute(props: Props) {
       <nav className="workspace-nav" aria-label={text.workspaces}>
         <div className="workspace-name" title={workspace.name}>{workspace.name}</div>
         <div className="workspace-slots">{state.document.order.map((id, index) => <button type="button" key={id} aria-current={id === workspace.id ? "page" : undefined} aria-label={`${index + 1}: ${state.document.workspaces[id].name}`} title={state.document.workspaces[id].name} onClick={() => selectWorkspace(id)}>{index + 1}</button>)}</div>
-        <label className="workspace-source-search"><Search size={15} aria-hidden="true" /><input value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} /></label>
+        <HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} />
         {navList}
       </nav>
     </NavSlot>
@@ -385,7 +386,7 @@ export function WorkspaceRoute(props: Props) {
     </main>
     {inspector && workspace.windows[inspector.id] && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={workspace.windows[inspector.id].source} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
-    <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><label className="workspace-source-search"><Search size={15} /><input autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /></label><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p>{text.sourceEmpty}</p>}</div></div></HubDialog>
+    <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p>{text.sourceEmpty}</p>}</div></div></HubDialog>
     <HubPromptDialog open={form !== null} onClose={() => setForm(null)} title={form?.kind === "save" ? text.save : text.rename} fieldLabel={text.name} value={workspace.name} maxLength={80} submitLabel={form?.kind === "save" ? text.save : text.rename} cancelLabel={text.cancel} morphFrom={form?.anchor} validate={value => value.trim().length ? null : text.emptyName} onSubmit={submitForm} />
   </WorkspaceProfileProvider>;
 }

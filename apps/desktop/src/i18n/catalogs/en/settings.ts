@@ -2,6 +2,7 @@ import { commandErrorMessage } from "../../commandErrors";
 import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
+  blockedPeople: "Blocked people",
   downloadsTitle: "Downloads",
   downloadsDm: "Direct message",
   downloadsRefresh: "Refresh",

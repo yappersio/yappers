@@ -207,7 +207,7 @@ function MobileSpaceRow({ accountId, space }: { accountId: string; space: Scoped
       }}>
       <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
       <span className="mobile-space-row-copy">
-        <strong data-user-text="" title={space.name}>{space.name}</strong>
+        <strong data-user-text="">{space.name}</strong>
         {people > 0 && <small><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, new Intl.NumberFormat(localeTag).format(people))}</small>}
       </span>
       <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
