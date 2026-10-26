@@ -140,7 +140,7 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       aria-busy={loading || undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-root">
       {mobile && <MobileTabHeader tab="spaces" search={{ value: query, onValueChange: setQuery, label: mobileCopy.searchSpaces,
         clearLabel: messages.ui.searchField.clear }} action={<>
-        <HubMenu label={sortLabels[sort]} items={[{ kind: "radio-group", id: "space-sort", label: text.dashboardSort, labelHidden: true, value: sort,
+        <HubMenu label={text.dashboardSort} items={[{ kind: "radio-group", id: "space-sort", label: text.dashboardSort, labelHidden: true, value: sort,
           items: SORTS.map(value => ({ value, label: sortLabels[value] })),
           onValueChange: value => { if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort); },
         }]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={text.dashboardSort}
