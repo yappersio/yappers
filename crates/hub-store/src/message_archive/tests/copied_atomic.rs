@@ -1,0 +1,176 @@
+//! Prepared sibling effects share a caller-owned transaction and preserve live dedup.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+use super::super::{CopiedArchiveMessage, admission, sibling_changes};
+use super::*;
+use hub_core::{
+    dm_history::{DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt},
+    wire::ActivityDirection,
+};
+
+fn copied(account: AccountId, peer: AccountId) -> CopiedArchiveMessage<'static> {
+    let _ = account;
+    CopiedArchiveMessage {
+        sibling_device_id: DeviceId::from_bytes([99; 32]),
+        sibling_device_generation: 1,
+        peer_account_id: peer,
+        direction: LocalMessageDirection::Outgoing,
+        delivery_id: DeliveryId::from_bytes([31; 16]),
+        packet_id: PacketId::from_bytes([31; 32]),
+        created_at_ms: 1000,
+        content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+        body: b"atomic sibling body",
+    }
+}
+fn edit() -> DmHistoryEdit {
+    DmHistoryEdit {
+        target: DeliveryId::from_bytes([31; 16]),
+        edit_delivery_id: DeliveryId::from_bytes([32; 16]),
+        edit_packet_id: PacketId::from_bytes([32; 32]),
+        edited_at_ms: 2000,
+        text: DirectMessageText::new("edited sibling body".to_owned()).unwrap(),
+        ext: DmHistoryEditExt {
+            direction: Some(ActivityDirection::SENT),
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn copied_message_rolls_back_with_caller_and_live_retry_deduplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let device = test_device(31);
+    let account = test_account(31);
+    let peer = test_account(32);
+    let copied = copied(account, peer);
+    let prepared = admission::prepare_copied_message(
+        &store,
+        &device,
+        account,
+        copied,
+        3000,
+        &mut TestEntropy(31),
+    )
+    .unwrap();
+    let db = store.database();
+    let tx = crate::durable_write(&db).unwrap();
+    assert!(matches!(
+        admission::apply_copied_message_in_write(&tx, &prepared).unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    drop(tx);
+    assert!(
+        store
+            .message_archive()
+            .message(account, copied.delivery_id)
+            .unwrap()
+            .is_none()
+    );
+    let tx = crate::durable_write(&db).unwrap();
+    admission::apply_copied_message_in_write(&tx, &prepared).unwrap();
+    tx.commit().unwrap();
+    assert!(matches!(
+        store
+            .message_archive()
+            .admit_copied(&device, account, copied, 3001, &mut TestEntropy(32))
+            .unwrap(),
+        MessageArchiveInsertOutcome::AlreadyPresent { .. }
+    ));
+    assert_eq!(
+        store
+            .message_archive()
+            .usage(account, peer)
+            .unwrap()
+            .conversation_messages,
+        1
+    );
+}
+
+#[test]
+fn copied_edit_compares_replay_rows_before_shared_writer_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let device = test_device(41);
+    let account = test_account(41);
+    let peer = test_account(42);
+    store
+        .message_archive()
+        .admit_copied(
+            &device,
+            account,
+            copied(account, peer),
+            3000,
+            &mut TestEntropy(41),
+        )
+        .unwrap();
+    let edit = edit();
+    let prepared = sibling_changes::prepare_copied_edit(
+        &store,
+        &device,
+        account,
+        peer,
+        &edit,
+        3001,
+        &mut TestEntropy(42),
+    )
+    .unwrap();
+    assert!(
+        store
+            .message_archive()
+            .admit_copied_edit(&device, account, peer, &edit, 3002, &mut TestEntropy(43))
+            .unwrap()
+    );
+    let db = store.database();
+    let tx = crate::durable_write(&db).unwrap();
+    assert!(matches!(
+        sibling_changes::apply_copied_edit_in_write(&tx, &prepared),
+        Err(MessageArchiveStoreError::PreparedStateChanged)
+    ));
+    drop(tx);
+    assert!(
+        !store
+            .message_archive()
+            .admit_copied_edit(&device, account, peer, &edit, 3003, &mut TestEntropy(44))
+            .unwrap()
+    );
+}
+
+#[test]
+fn copied_edit_of_deleted_original_keeps_the_existing_idempotent_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let device = test_device(51);
+    let account = test_account(51);
+    let peer = test_account(52);
+    let delete = DmHistoryDelete {
+        target: DeliveryId::from_bytes([31; 16]),
+        deleted_at_ms: 3000,
+        ext: Default::default(),
+    };
+    assert!(
+        store
+            .message_archive()
+            .admit_copied_delete(account, peer, &delete, 4000)
+            .unwrap()
+    );
+    let mut edit = edit();
+    edit.ext.direction = None;
+    assert!(
+        !store
+            .message_archive()
+            .admit_copied_edit(&device, account, peer, &edit, 4001, &mut TestEntropy(51))
+            .unwrap()
+    );
+    assert!(matches!(
+        store.message_archive().admit_copied_edit(
+            &device,
+            account,
+            test_account(53),
+            &edit,
+            4001,
+            &mut TestEntropy(52)
+        ),
+        Err(MessageArchiveStoreError::DeliveryConflict)
+    ));
+}

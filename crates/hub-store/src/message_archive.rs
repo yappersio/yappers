@@ -7,9 +7,16 @@ mod audit;
 mod carrier;
 mod changes;
 mod codec;
+mod copied_history;
 mod copied_tombstones;
+pub(crate) use copied_history::{
+    CopiedHistorySource, PreparedCopiedHistory, apply_copied_history_in_write,
+    prepare_copied_history,
+};
 mod history;
+mod mailbox_source;
 pub(crate) use history::record_cursor_in_write;
+pub(crate) use mailbox_source::current_history_source;
 mod keys;
 mod model;
 mod pending_cleanup;
@@ -25,6 +32,7 @@ pub use carrier::{
     DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, DmSiblingCarrierSubject,
 };
 pub use pending_cleanup::PendingArchiveCleanupProgress;
+pub(crate) use reactions::incoming_history_suppressed;
 pub use reactions::{ArchivedReaction, MAX_DM_REACTION_EMOJI, MAX_DM_REACTION_ROWS};
 
 pub use model::{
@@ -37,7 +45,9 @@ pub use model::{
 
 #[cfg(test)]
 pub(crate) use admission::insert_in_write;
-pub(crate) use admission::{apply_prepared_direct_message_in_write, prepare_direct_message};
+pub(crate) use admission::{
+    PreparedDirectMessage, apply_prepared_direct_message_in_write, prepare_direct_message,
+};
 pub(crate) use attachments::dm_source_revision;
 pub(crate) use audit::audit;
 pub(crate) use carrier::{carrier_mark_in_write, note_carrier_in_write};

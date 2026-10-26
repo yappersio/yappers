@@ -78,6 +78,8 @@ mod identity_init;
 mod inbox;
 mod local_diagnostics;
 mod local_packet_activity;
+/// Current mailbox client repositories, prepared without product runtime wiring.
+pub mod mailbox_next;
 mod mailbox_receipt_obligation;
 mod mailbox_terminal;
 mod manifest;

@@ -1,3 +1,10 @@
+//! Shared packet preparation and transactional archive admission.
+
+mod copied;
+pub(crate) use copied::{
+    PreparedCopiedMessage, apply_copied_message_in_write, prepare_copied_message,
+};
+
 use std::borrow::Cow;
 
 // Re-preparation releases the writer; concurrent archive allocation cannot turn
@@ -14,7 +21,7 @@ use hub_core::{
     },
     ids::{AccountId, DeliveryId, PacketId},
     packet::PacketEnvelope,
-    wire::{ActivityDirection, ContentType, PacketKind, PayloadClass},
+    wire::{PacketKind, PayloadClass},
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
@@ -38,10 +45,9 @@ use super::{
         timeline_key, validate_conversation,
     },
     model::{
-        ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, CopiedArchiveMessage,
-        GlobalUsage, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome,
-        MessageArchiveRepository, MessageArchiveStoreError, PreparedMessageArchiveInsert,
-        PreparedRecord,
+        ArchivedAttachmentRef, ArchivedMessage, ArchivedMessageBody, GlobalUsage,
+        MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveInsertOutcome, MessageArchiveStoreError,
+        PreparedMessageArchiveInsert, PreparedRecord,
     },
     usage::{
         load_conversation_usage_in_write, load_global_usage_in_read, load_global_usage_in_write,
@@ -74,99 +80,6 @@ impl ArchiveIdentity {
             created_at_ms: envelope.created_at_ms,
         }
     }
-}
-
-impl MessageArchiveRepository<'_> {
-    /// Admits a DM a sibling device of `account_id` holds (P-MULTI-DEVICE-DM, D2): its body is
-    /// validated as packet admission validates one, then sealed with this device's own key under
-    /// the identity it has on the sibling, which the record keeps. An outgoing DM another device
-    /// of the account sent admits here although this device did not author it; packet admission
-    /// keeps refusing that. The same identity and body again is
-    /// [`MessageArchiveInsertOutcome::AlreadyPresent`]; anything else under the delivery is
-    /// [`MessageArchiveStoreError::DeliveryConflict`]. Like every admission it keeps the DM. A
-    /// new copy is also packet activity sent or received on the sibling (P-ACCOUNT-LOG D2).
-    pub fn admit_copied(
-        &self,
-        device: &DeviceKeyBundle,
-        account_id: AccountId,
-        copied: CopiedArchiveMessage<'_>,
-        admitted_at_ms: u64,
-        entropy: &mut impl EntropySource,
-    ) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
-        if copied.created_at_ms == 0
-            || admitted_at_ms == 0
-            || copied.delivery_id.as_bytes().iter().all(|byte| *byte == 0)
-            || copied.packet_id.as_bytes().iter().all(|byte| *byte == 0)
-        {
-            return Err(MessageArchiveStoreError::InvalidEnvelope);
-        }
-        validate_conversation(account_id, copied.peer_account_id)?;
-        let body = archive_body(copied.content_type, copied.delivery_id, copied.body)?;
-        let identity = ArchiveIdentity {
-            peer_account_id: copied.peer_account_id,
-            direction: copied.direction,
-            delivery_id: copied.delivery_id,
-            packet_id: copied.packet_id,
-            created_at_ms: copied.created_at_ms,
-        };
-        for attempt in 0..MAX_COPIED_PREPARED_ATTEMPTS {
-            let prepared = prepare_validated_record(
-                self.store,
-                device,
-                account_id,
-                identity,
-                &body,
-                admitted_at_ms,
-                true,
-                entropy,
-            )?;
-            let write = crate::durable_write(&self.store.database())?;
-            let outcome = match apply_prepared_in_write(&write, &prepared, true) {
-                Err(MessageArchiveStoreError::PreparedStateChanged)
-                    if attempt + 1 < MAX_COPIED_PREPARED_ATTEMPTS =>
-                {
-                    drop(write);
-                    continue;
-                }
-                result => result?,
-            };
-            if matches!(outcome, MessageArchiveInsertOutcome::Inserted { .. }) {
-                crate::local_packet_activity::insert_in_write(
-                    &write,
-                    &copied_activity(account_id, &copied)?,
-                )?;
-            }
-            write.commit()?;
-            return Ok(outcome);
-        }
-        Err(MessageArchiveStoreError::PreparedStateChanged)
-    }
-}
-
-/// The packet-activity row of a DM copied from `copied`'s sibling, which sent or received it.
-fn copied_activity(
-    account_id: AccountId,
-    copied: &CopiedArchiveMessage<'_>,
-) -> Result<crate::PacketActivityRecord, MessageArchiveStoreError> {
-    Ok(crate::PacketActivityRecord {
-        account_id,
-        direction: match copied.direction {
-            LocalMessageDirection::Outgoing => ActivityDirection::SENT,
-            LocalMessageDirection::Incoming => ActivityDirection::RECEIVED,
-        },
-        author_device_id: copied.sibling_device_id,
-        author_device_generation: copied.sibling_device_generation,
-        peer_account: copied.peer_account_id,
-        delivery_id: copied.delivery_id,
-        packet_id: copied.packet_id,
-        delivery_revision: 0,
-        packet_kind: PacketKind::GENERIC,
-        content_type: ContentType::new(copied.content_type.to_owned())
-            .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?,
-        byte_count: u64::try_from(copied.body.len())
-            .map_err(|_| MessageArchiveStoreError::InvalidEnvelope)?,
-        created_at_ms: copied.created_at_ms,
-    })
 }
 
 /// What one DM packet does to the archive, prepared outside the write: archives a message, or

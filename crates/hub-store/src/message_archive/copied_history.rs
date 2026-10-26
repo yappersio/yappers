@@ -1,0 +1,185 @@
+//! Shared prepared history effects for authenticated sibling transports (I03).
+//! This composes the existing archive reducers inside the caller's transaction.
+
+#![deny(missing_docs)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use super::{admission, reactions, sibling_changes};
+use crate::{CopiedArchiveMessage, MessageArchiveInsertOutcome, MessageArchiveStoreError, Store};
+use hub_core::{
+    dm_history::{DecodedDmHistoryEntry, DmHistoryDelete},
+    ids::{AccountId, DeliveryId, DeviceId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
+    wire::ActivityDirection,
+};
+use hub_crypto::{DeviceKeyBundle, EntropySource, LocalMessageDirection};
+
+/// Already-authenticated source scope, never a new signed or wire format.
+pub(crate) struct CopiedHistorySource {
+    pub(crate) account: AccountId,
+    pub(crate) peer: AccountId,
+    pub(crate) sibling: DeviceId,
+    pub(crate) generation: u32,
+    pub(crate) admitted_at_ms: u64,
+}
+
+/// Local encrypted preparation with no authority or network side effects.
+pub(crate) struct PreparedCopiedHistory {
+    source: CopiedHistorySource,
+    effect: Effect,
+}
+
+enum Effect {
+    Message(Box<admission::PreparedCopiedMessage>),
+    Edit(Box<sibling_changes::PreparedCopiedEdit>),
+    Reaction(Box<reactions::PreparedCopiedReaction>),
+    Delete(DmHistoryDelete),
+    Read(u64),
+    Clear(u64),
+}
+
+/// Durable semantic outcome; caller publishes notifications only after its commit.
+pub(crate) struct CopiedHistoryCommit {
+    pub(crate) changed: bool,
+    pub(crate) cancelled: Option<DeliveryId>,
+}
+
+/// Prepares an understood canonical history entry through the shared effect owner.
+pub(crate) fn prepare_copied_history(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    source: CopiedHistorySource,
+    entry: &DecodedDmHistoryEntry,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedCopiedHistory, MessageArchiveStoreError> {
+    super::keys::validate_conversation(source.account, source.peer)?;
+    if source.admitted_at_ms == 0 || source.generation == 0 {
+        return Err(MessageArchiveStoreError::InvalidHistoryRequest);
+    }
+    let effect = match entry {
+        DecodedDmHistoryEntry::Message(message) => {
+            let direction = match message.direction {
+                ActivityDirection::SENT => LocalMessageDirection::Outgoing,
+                ActivityDirection::RECEIVED => LocalMessageDirection::Incoming,
+                _ => return Err(MessageArchiveStoreError::InvalidPlaintext),
+            };
+            Effect::Message(Box::new(admission::prepare_copied_message(
+                store,
+                device,
+                source.account,
+                CopiedArchiveMessage {
+                    sibling_device_id: source.sibling,
+                    sibling_device_generation: source.generation,
+                    peer_account_id: source.peer,
+                    direction,
+                    delivery_id: message.delivery_id,
+                    packet_id: message.packet_id,
+                    created_at_ms: message.created_at_ms,
+                    content_type: message.content_type.as_str(),
+                    body: message.body.as_slice(),
+                },
+                source.admitted_at_ms,
+                entropy,
+            )?))
+        }
+        DecodedDmHistoryEntry::Edit(edit) => {
+            Effect::Edit(Box::new(sibling_changes::prepare_copied_edit(
+                store,
+                device,
+                source.account,
+                source.peer,
+                edit,
+                source.admitted_at_ms,
+                entropy,
+            )?))
+        }
+        DecodedDmHistoryEntry::Reaction(reaction) => {
+            if reaction.reactor != source.account && reaction.reactor != source.peer {
+                return Err(MessageArchiveStoreError::InvalidPlaintext);
+            }
+            Effect::Reaction(Box::new(reactions::prepare_copied_reaction(
+                store,
+                device,
+                source.account,
+                source.peer,
+                reaction,
+                source.admitted_at_ms,
+                entropy,
+            )?))
+        }
+        DecodedDmHistoryEntry::Delete(delete) => Effect::Delete(delete.clone()),
+        DecodedDmHistoryEntry::Read(read) => Effect::Read(read.through_created_at_ms),
+        DecodedDmHistoryEntry::Clear(clear) => Effect::Clear(clear.through_created_at_ms),
+    };
+    Ok(PreparedCopiedHistory { source, effect })
+}
+
+impl PreparedCopiedHistory {
+    /// Delete target whose delivery lock must cover preparation/commit at the app boundary.
+    pub(crate) fn delete_target(&self) -> Option<DeliveryId> {
+        match &self.effect {
+            Effect::Delete(body) => Some(body.target),
+            _ => None,
+        }
+    }
+}
+
+/// Applies exactly the live-history reducer and deletion/cancellation rules in `write`.
+pub(crate) fn apply_copied_history_in_write(
+    store: &Store,
+    write: &redb::WriteTransaction,
+    prepared: &PreparedCopiedHistory,
+) -> Result<CopiedHistoryCommit, MessageArchiveStoreError> {
+    let source = &prepared.source;
+    let mut cancelled = None;
+    let changed = match &prepared.effect {
+        Effect::Message(effect) => matches!(
+            admission::apply_copied_message_in_write(write, effect)?,
+            MessageArchiveInsertOutcome::Inserted { .. }
+        ),
+        Effect::Edit(effect) => sibling_changes::apply_copied_edit_in_write(write, effect)?,
+        Effect::Reaction(effect) => reactions::apply_copied_reaction_in_write(write, effect)?,
+        Effect::Delete(body) => {
+            let (changed, was_cancelled) = store
+                .message_archive()
+                .admit_copied_delete_and_cancel_pending_in_write(
+                    write,
+                    source.account,
+                    source.peer,
+                    body,
+                    source.admitted_at_ms,
+                )?;
+            if was_cancelled {
+                cancelled = Some(body.target);
+            }
+            changed || was_cancelled
+        }
+        Effect::Read(through) => {
+            let max = source.admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+            sibling_changes::read_through_in_write(
+                write,
+                source.account,
+                source.peer,
+                (*through).min(max),
+                max,
+            )?
+        }
+        Effect::Clear(through) => {
+            let max = source.admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+            sibling_changes::clear_through_in_write(
+                write,
+                source.account,
+                source.peer,
+                (*through).min(max),
+                max,
+            )?
+            .1
+        }
+    };
+    Ok(CopiedHistoryCommit { changed, cancelled })
+}

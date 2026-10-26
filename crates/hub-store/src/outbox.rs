@@ -163,6 +163,8 @@ struct Usage {
 }
 
 struct MessageArchiveHook<'message> {
+    /// Optional current mailbox intent committed with this already-existing authoring path.
+    mailbox: Option<crate::mailbox_next::send_intent::PacketSendOptions>,
     local_device: &'message DeviceKeyBundle,
     plaintext: &'message [u8],
     admitted_at_ms: u64,
@@ -179,6 +181,7 @@ pub struct OutboxRepository<'store> {
 
 mod audit;
 mod codec;
+mod mailbox_next;
 mod pending_index;
 mod repository;
 mod support;
@@ -199,6 +202,9 @@ use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
+    /// The compact mailbox intent could not join this authoring transaction.
+    #[error(transparent)]
+    Mailbox(Box<crate::mailbox_next::MailboxError>),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -290,6 +296,7 @@ store_error_from_redb!(OutboxStoreError);
 
 #[cfg(test)]
 mod tests {
+    mod mailbox_next;
     use super::*;
     use hub_core::{
         account_view::{
