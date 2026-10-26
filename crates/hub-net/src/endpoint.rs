@@ -1,3 +1,6 @@
+mod unpublished;
+use unpublished::{DiscoveryMode, trusted_relay_map};
+
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
@@ -199,6 +202,10 @@ impl EndpointConfig {
 
     /// Binds without silently replacing the caller-owned stable endpoint key.
     pub async fn bind(self) -> Result<Endpoint, BindError> {
+        self.bind_with_discovery(DiscoveryMode::Published).await
+    }
+
+    async fn bind_with_discovery(self, discovery: DiscoveryMode) -> Result<Endpoint, BindError> {
         let observer = crate::connection_observer::ConnectionObserverHook::new();
         let relay_mode = self.relay_mode();
         let lookup = AddressLookupConfig {
@@ -217,14 +224,14 @@ impl EndpointConfig {
         };
         let builder = match self.mode {
             EndpointMode::Public => pin_ip_port(
-                lookup
-                    .apply(Endpoint::builder(presets::Minimal))
+                discovery
+                    .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
                     .secret_key(self.secret_key)
                     .transport_config(hub_transport_config()),
                 self.bind_port,
             ),
-            EndpointMode::RelayOnly => lookup
-                .apply(Endpoint::builder(presets::Minimal))
+            EndpointMode::RelayOnly => discovery
+                .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
                 .secret_key(self.secret_key)
                 .transport_config(hub_transport_config())
                 .addr_filter(AddrFilter::relay_only())
@@ -243,10 +250,7 @@ impl EndpointConfig {
                 .expect("the static loopback bind address is valid"),
         };
         // R7-4: privacy mode trusts its own map, shared with the endpoint as above.
-        let trusted = match (&relay_mode, self.mode) {
-            (Some(RelayMode::Custom(map)), EndpointMode::RelayOnly) => Some(map.clone()),
-            _ => None,
-        };
+        let trusted = trusted_relay_map(self.mode, &relay_mode);
         let builder = with_relay_mode(self.tls.apply(builder), relay_mode).hooks(observer.clone());
         // Test-only: the bot swarm's partition (`swarm_hooks`), refusing nobody
         // until the swarm names peers.

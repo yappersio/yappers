@@ -16,6 +16,8 @@ pub mod live_audio;
 #[cfg(any(test, feature = "swarm-hooks"))]
 pub mod local_pkarr;
 mod mailbox_probe;
+/// Signed current mailbox discovery, compiled before product integration.
+pub mod mailbox_probe_next;
 pub mod peer_protocol;
 pub mod protocols;
 pub mod push;
@@ -91,6 +93,8 @@ pub use peer_protocol::{
     PEER_LACKS_PROTOCOL_MAX_BLOCK, PeerLacksProtocol, connect_alpn, forget_local_endpoint,
     note_peer_refused_protocol, note_peer_speaks_protocol, peer_lacks_protocol,
 };
+/// Current mailbox adapters, retained under the preparation name until integration.
+pub use protocols::mailbox_next;
 pub use protocols::{
     ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
     DeviceCatalogService, DeviceCatalogServiceError, FetchedRecoveryClosure, FriendControlBody,

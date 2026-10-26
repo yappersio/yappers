@@ -4,6 +4,8 @@ mod device_catalog;
 mod friend_packet;
 mod friend_request;
 mod mailbox;
+/// Current mailbox adapters, compiled separately until product integration.
+pub mod mailbox_next;
 mod manifest_refresh;
 mod pairing;
 mod pairing_dispatch;

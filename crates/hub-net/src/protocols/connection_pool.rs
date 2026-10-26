@@ -88,6 +88,11 @@ impl Deref for PooledRequest {
     }
 }
 impl PooledRequest {
+    /// Retains the exact exporter-bearing connection for connection-scoped reader state.
+    pub(crate) fn connection(&self) -> Arc<HubConnection> {
+        Arc::clone(&self.connection)
+    }
+
     pub(crate) fn next_typing_sequence(&self) -> Option<u64> {
         self.typing_sequence
             .fetch_update(
