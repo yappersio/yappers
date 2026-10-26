@@ -198,7 +198,7 @@ export function ContactSection({
   const rows = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
-  const [metrics, setMetrics] = useState<WindowMetrics>(() => mobile ? { ...FIRST_METRICS, row: 80, gap: 8 } : FIRST_METRICS);
+  const [metrics, setMetrics] = useState<WindowMetrics>(() => mobile ? { ...FIRST_METRICS, row: 72, gap: 0 } : FIRST_METRICS);
 
   // The stage's scrolling area and the list's place in it, measured only in
   // ResizeObserver callbacks, never in a commit.
@@ -485,6 +485,7 @@ export function ContactSection({
         "data-scope": "person-row",
         "data-part": "root",
         "aria-busy": busy || undefined,
+        className: mobile ? "mobile-list-row" : undefined,
         "aria-current": selectedContactId === contact.accountId ? ("true" as const) : undefined,
         "data-contact-account-id": contact.accountId,
         "data-people-search-result": searchResult ? "" : undefined,

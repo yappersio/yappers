@@ -1,19 +1,18 @@
 @layer hub.mobile {
-  .mobile-friends-filter-icon { display: none; }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-collections button { text-transform: none; letter-spacing: 0; }
+  .mobile-shell[data-platform="mobile"] .mobile-friends-collections button { text-transform: var(--mobile-tab-case); letter-spacing: var(--mobile-tab-tracking); }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) { flex-direction: column; }
-  .mobile-shell[data-platform="mobile"] .mobile-friends-toolbar { flex: none; padding: 0 8px; gap: var(--hub-space-1); }
+  .mobile-shell[data-platform="mobile"] .mobile-friends-toolbar { flex: none; padding: 0; gap: var(--hub-space-1); }
   .mobile-shell[data-platform="mobile"] .mobile-friends-collections { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; overflow: visible; }
   .mobile-shell[data-platform="mobile"] .mobile-friends-collections button {
-    display: flex; align-items: center; justify-content: center; gap: 4px; min-inline-size: 0;
-    min-block-size: 48px; padding: 4px 2px; border: 0; border-radius: 0;
-    border-block-end: 3px solid transparent; background: transparent; box-shadow: none;
-    font: 500 13px/20px var(--hub-font-ui); white-space: nowrap;
+    display: flex; align-items: center; justify-content: center; gap: var(--hub-space-1); min-inline-size: 0;
+    min-block-size: var(--hub-hit-min); padding: var(--hub-space-1) var(--hub-space-1); border: var(--mobile-tab-border-width) solid transparent; border-radius: var(--mobile-tab-radius);
+    border-block-end: var(--mobile-tab-indicator-width) var(--mobile-tab-indicator-style) transparent; background: transparent; box-shadow: none;
+    font: var(--mobile-tab-font); white-space: nowrap;
   }
   .mobile-shell[data-platform="mobile"] .mobile-friends-collections button[aria-selected="true"] {
-    border-block-end-color: var(--hub-accent); color: var(--hub-accent-ink); background: var(--hub-surface-selected);
+    border-color: var(--mobile-tab-selected-border); border-block-end-color: var(--hub-accent); color: var(--hub-accent-ink); background: var(--mobile-tab-fill);
   }
-  .mobile-friends-collections small { font: 600 10px/16px var(--hub-font-ui); }
+  .mobile-friends-collections small { font: var(--mobile-caption); }
   /* Keep the stage-content scroll owner used by ContactSection's virtualizer. */
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body { flex: 1 0 auto; min-block-size: 0; width: 100%; box-sizing: border-box; }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body:has(> .hub-scope-person-section.hub-part-root > .hub-scope-person-section.hub-part-empty) { flex: 1 1 0; min-block-size: 0; }
@@ -21,6 +20,5 @@
 }
 
 @layer hub.a11y {
-  :root[data-mobile-font="large"] .mobile-friends-filter-icon { display: inline; }
-  :root[data-mobile-font="large"] .mobile-friends-collections button > span { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  :root[data-mobile-font="large"] .mobile-friends-collections button { white-space: normal; overflow-wrap: anywhere; }
 }

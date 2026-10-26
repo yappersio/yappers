@@ -1,4 +1,4 @@
-import { Clock3, EyeOff, Plus, Users } from "lucide-react";
+import { Plus } from "lucide-react";
 import type { PeopleCollection } from "../features/people/peopleModel";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
@@ -13,7 +13,6 @@ export function MobileFriendsToolbar({ active, count, query, onQueryChange, onSe
   const { messages } = useI18n();
   const text = messages.people;
   const collections = [["accepted", text.accepted], ["pending", text.pending], ["ignored", text.ignored]] as const;
-  const icons = { accepted: Users, pending: Clock3, ignored: EyeOff };
   return <section className="mobile-friends-toolbar" aria-label={text.title}>
     {/* The search and Add person live in the shared tab bar (Telegram, WhatsApp); the collections stay on the page. */}
     <MobileTabHeader tab="people"
@@ -29,11 +28,10 @@ export function MobileFriendsToolbar({ active, count, query, onQueryChange, onSe
         event.preventDefault(); onSelect(collections[next]![0]);
         event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
       }}>{collections.map(([value, label]) => {
-      const Icon = icons[value];
       return <button key={value} type="button" role="tab" id={`mobile-people-${value}`} aria-controls="mobile-people-collection"
-        tabIndex={value === active ? 0 : -1} title={label} aria-label={value === "pending" && count > 0 ? `${label} (${count})` : label}
+        tabIndex={value === active ? 0 : -1} aria-label={value === "pending" && count > 0 ? `${label} (${count})` : label}
         aria-selected={value === active} onClick={() => onSelect(value)}>
-        <Icon className="mobile-friends-filter-icon" size={22} aria-hidden="true" /><span>{label}</span>
+        <span>{label}</span>
         {value === "pending" && count > 0 && <small aria-hidden="true">{count}</small>}
       </button>;
     })}</div>

@@ -23,6 +23,7 @@ import { useMobileDrawer } from "./useMobileDrawer";
 import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
 import "./MobileGeometry.css";
+import "./MobileList.css";
 import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
 import { MobileVoiceBar, MobileVoiceContext } from "./MobileVoiceBar";

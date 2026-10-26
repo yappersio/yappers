@@ -190,19 +190,19 @@ function MobileSpaceRow({ accountId, space }: { accountId: string; space: Scoped
   const people = space.channels?.filter(channel => channel.channelType === "voice")
     .reduce((total, channel) => total + channel.participants.length, 0) ?? 0;
   return <li className="mobile-space-row" data-space-id={space.spaceId}>
-    <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare}
+    <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare} className="mobile-list-row"
       onClick={event => {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         event.preventDefault();
         travel({ spaceId: space.spaceId, origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
       }}>
       <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
-      <span className="mobile-space-row-copy">
-        <strong data-user-text="">{space.name}</strong>
-        {people > 0 && <small><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, new Intl.NumberFormat(localeTag).format(people))}</small>}
+      <span className="mobile-space-row-copy mobile-list-copy">
+        <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
+        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, new Intl.NumberFormat(localeTag).format(people))}</small>}
       </span>
-      <ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
-      <ChevronRight size={18} aria-hidden="true" />
+      <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
+      <ChevronRight size={18} aria-hidden="true" /></span>
     </Link>
   </li>;
 }

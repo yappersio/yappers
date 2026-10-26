@@ -7,16 +7,9 @@
     display: flex; flex-direction: column; gap: 0; padding: 0; margin: 0; inline-size: 100%; min-inline-size: 0;
   }
   .mobile-space-row { inline-size: 100%; min-inline-size: 0; border-block-end: 1px solid var(--hub-line-default); }
-  .mobile-space-row > a {
-    display: grid; grid-template-columns: 48px minmax(0, 1fr) auto 18px; align-items: center;
-    min-block-size: 80px; gap: 12px; padding: 12px 16px; color: var(--hub-text-body); text-decoration: none;
-  }
   .mobile-space-row > a:active { background: var(--hub-surface-pressed); }
-  .mobile-space-row > a > .hub-scope-avatar { inline-size: 48px; block-size: 48px; }
-  .mobile-space-row-copy { display: grid; gap: 4px; min-inline-size: 0; }
-  .mobile-space-row-copy strong { font: 600 16px/24px var(--hub-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mobile-space-row-copy small { display: flex; align-items: center; gap: 6px; font: var(--mobile-caption); color: var(--hub-text-secondary); }
-  .mobile-space-row .hub-part-badges { position: static; display: flex; flex-wrap: wrap; justify-content: end; gap: 4px; max-inline-size: 84px; }
+  .mobile-space-row-copy small { display: flex; align-items: center; gap: var(--hub-space-1); }
+  .mobile-space-row .hub-part-badges { position: static; display: flex; flex-wrap: wrap; justify-content: end; gap: var(--hub-space-1); max-inline-size: 5.25rem; }
   .mobile-space-row > a > svg { color: var(--hub-text-tertiary); }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-feedback, .hub-part-voice-feedback):empty { display: none; }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-no-match { padding: 24px 16px; }
