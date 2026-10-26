@@ -25,6 +25,10 @@ use crate::{
     message::MessageType,
 };
 
+mod children;
+pub use children::{CanonicalBytes, Code};
+pub(crate) use children::{ValidateField, bounded_bytes, child_error, without_signature};
+
 pub(crate) mod private {
     pub trait Sealed {}
 }
