@@ -829,6 +829,18 @@ async function capture(browser, group, options, defects, notes) {
       }
       // Text layout depends on the look's web fonts: measure only once they are in.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      // Presence is read asynchronously after the route mounts (and may be throttled after
+      // StrictMode's first subscription). Compare the rendered dots with the fixture DTO;
+      // a fixed delay can capture the empty reading as Offline in the slower look packs.
+      if (await page.locator('[data-contact-account-id]').count()) {
+        const presence = await page.evaluate(() => window.__HUB_PREVIEW__.backend.invoke("contact_presence", {}));
+        await page.waitForFunction(expected => expected.people.every(person => {
+          const row = document.querySelector(`[data-contact-account-id="${person.accountId}"]`);
+          if (!row) return true;
+          const dot = row.querySelector('[data-scope="avatar"][data-part="presence"]');
+          return person.state === "unknown" ? dot === null : dot?.getAttribute("data-presence") === person.state;
+        }), presence, { timeout: READY_TIMEOUT_MS });
+      }
       if (options.zoom !== null) {
         await page.evaluate((zoom) => {
           document.documentElement.style.zoom = String(zoom);
