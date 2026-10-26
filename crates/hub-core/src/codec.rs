@@ -25,6 +25,8 @@ use crate::{
     message::MessageType,
 };
 
+mod child_stream;
+pub use child_stream::{CanonicalChildIoError, read_canonical_child, write_canonical_child};
 mod children;
 pub use children::{CanonicalBytes, Code};
 pub(crate) use children::{ValidateField, bounded_bytes, child_error, without_signature};
