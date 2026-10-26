@@ -51,6 +51,7 @@ export type PreviewStep =
       readonly meta?: boolean;
     }
   | { readonly kind: "wait"; readonly ms: number }
+  | { readonly kind: "wait-for" | "click-target"; readonly selector: string }
   | { readonly kind: "pairing-script"; readonly name: string }
   | { readonly kind: "portal-freeze"; readonly portalKind: PortalKind; readonly p: number };
 
@@ -67,6 +68,9 @@ export interface PreviewControls {
   readonly restore?: { set(kind: string): void };
   /** Resolves once fonts are loaded, every present image has decoded, and a couple of frames have settled. */
   readonly ready: Promise<void>;
+  /** The requested scenario has reached its final visible state. */
+  scenarioReady?: Promise<void>;
+  currentRoute(): string;
   /** A dotted path into the active locale's catalog (e.g. `"common.cancel"`); throws on a missing or non-string leaf. */
   t(key: string): string;
   run(steps: readonly PreviewStep[]): Promise<void>;
@@ -240,6 +244,16 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       case "wait":
         await new Promise((resolve) => window.setTimeout(resolve, step.ms));
         break;
+      case "wait-for":
+      case "click-target": {
+        const deadline = performance.now() + 15_000;
+        while (!document.querySelector(step.selector)) {
+          if (performance.now() >= deadline) throw new Error(`Preview state missing: ${step.selector}`);
+          await new Promise(resolve => window.setTimeout(resolve, 50));
+        }
+        if (step.kind === "click-target") document.querySelector<HTMLElement>(step.selector)?.click();
+        break;
+      }
       case "pairing-script":
         window.__HUB_PREVIEW__?.pairing?.setNextPairingScript(step.name);
         break;
@@ -395,6 +409,7 @@ export function installPreviewControls(base: {
     deadhand,
     restore,
     ready: createReadySignal(),
+    currentRoute: () => productRouter.state.location.pathname,
     t,
     run: runSteps,
     freeze,

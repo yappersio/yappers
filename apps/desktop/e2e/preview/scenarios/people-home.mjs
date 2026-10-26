@@ -5,6 +5,10 @@
 // screens.
 
 export const PEOPLE_HOME_SCENARIOS = [
+  { id: "mobile-people-search", world: "default", route: "/people", steps: [
+    { kind: "click", role: "button", nameKey: "people.search" },
+    { kind: "wait-for", selector: '.mobile-tab-search input' },
+  ] },
   { id: "home", world: "default", route: "/home" },
   { id: "home-no-profile", world: "empty", route: "/home" },
   { id: "people-friends", world: "default", route: "/people" },

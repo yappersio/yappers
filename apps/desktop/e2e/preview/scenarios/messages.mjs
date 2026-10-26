@@ -5,6 +5,26 @@ import { accountId } from "../ids.mjs";
 const aiko = `/messages/classic/${accountId("aiko")}`;
 
 export const MESSAGES_SCENARIOS = [
+  { id: "workspaces-custom-search", world: "voice-connected", route: "/workspaces", steps: [
+    { kind: "click-target", selector: '[data-workspace-tool="search"]' },
+    { kind: "wait-for", selector: '.workspace-window-search input' },
+  ] },
+  { id: "mobile-group-form", world: "default", route: "/messages", steps: [
+    { kind: "click-target", selector: '.mobile-header-tools button[aria-haspopup="menu"]' },
+    { kind: "click-target", selector: '[data-mobile-menu-row="group"]' },
+    { kind: "wait-for", selector: '.group-create-people' },
+    { kind: "click-target", selector: '[data-scope="dialog"][data-part="footer"] button[data-variant="primary"]' },
+    { kind: "wait-for", selector: '[data-scope="dialog"] textarea' },
+  ] },
+  { id: "mobile-emoji", world: "default", route: aiko, steps: [
+    { kind: "click", role: "button", nameKey: "composer.emojiButton" },
+    { kind: "wait-for", selector: '.mobile-emoji-sheet [data-scope="emoji-picker"][data-state="ready"]' },
+  ] },
+  { id: "mobile-emoji-empty-recents", world: "default", route: aiko, steps: [
+    { kind: "click", role: "button", nameKey: "composer.emojiButton" },
+    { kind: "wait-for", selector: '.mobile-emoji-sheet [data-scope="emoji-picker"][data-state="ready"]' },
+    { kind: "click", role: "button", nameKey: "composer.emojiRecent" },
+  ] },
   { id: "messages-chooser", world: "default", route: "/messages" },
   { id: "messages-no-friends", world: "empty", route: "/messages" },
   { id: "messages-classic", world: "default", route: aiko },

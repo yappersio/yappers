@@ -161,6 +161,9 @@ export function installPreview(root: HTMLElement): boolean {
     openRouteOnActivation(route);
   }
 
-  void runCatalogueSteps(entry, params.run);
+  const scenarioSteps = params.run === null ? entry.steps : entry.runs?.[params.run];
+  if (window.__HUB_PREVIEW__ && params.run !== "none" && scenarioSteps?.length) {
+    window.__HUB_PREVIEW__.scenarioReady = runCatalogueSteps(entry, params.run);
+  }
   return true;
 }

@@ -736,11 +736,33 @@ async function capture(browser, group, options, defects, notes) {
     }
     await page
       .evaluate(
-        (ms) => Promise.race([window.__HUB_PREVIEW__?.ready, new Promise((resolve) => setTimeout(resolve, ms))]),
+        (ms) => Promise.race([
+          Promise.all([window.__HUB_PREVIEW__?.ready, window.__HUB_PREVIEW__?.scenarioReady]),
+          new Promise((resolve, reject) => setTimeout(() => window.__HUB_PREVIEW__?.scenarioReady
+            ? reject(new Error("Scenario did not finish before capture")) : resolve(), ms)),
+        ]),
         READY_TIMEOUT_MS,
       )
-      .catch(() => undefined);
+      .catch((error) => errors.push(`Scenario readiness: ${error.message}`));
     await page.waitForTimeout(options.settleMs);
+    // Account activation may settle after the first route request. Bare route captures must
+    // prove the requested screen, never silently save Home under a different filename.
+    const expectedRoute = new URL(first.url).searchParams.get("route");
+    const entry = SCENARIO_CATALOGUE[first.scenario];
+    if (expectedRoute && !entry?.steps?.length && first.scenario !== "onboarding") {
+      const actualRoute = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
+      if (actualRoute && actualRoute !== expectedRoute) {
+        await page.evaluate(route => window.__HUB_PREVIEW__.navigate(route), expectedRoute);
+        await page.waitForTimeout(options.settleMs);
+      }
+      const reached = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
+      // Settings and Messages have intentional default-section redirects.
+      if (reached && reached !== expectedRoute &&
+          !(expectedRoute === "/settings" && reached.startsWith("/settings/")) &&
+          !(expectedRoute === "/messages" && reached.startsWith("/messages/"))) {
+        errors.push(`Expected route ${expectedRoute}, reached ${reached}`);
+      }
+    }
     // An unknown lock status keeps private app children unmounted. Its named, visible,
     // opaque loading cover is a real surface in a separate portal; an empty root alone
     // is not enough to call that state a crashed app. An empty/hidden cover still fails.
