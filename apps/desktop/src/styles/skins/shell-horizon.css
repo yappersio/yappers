@@ -1235,7 +1235,7 @@
     padding: 0 8px 8px;
   }
 
-  .hub-scope-shell.hub-part-stage {
+  .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
     border-radius: var(--hub-radius-stage);
     background: none;
     box-shadow: none;

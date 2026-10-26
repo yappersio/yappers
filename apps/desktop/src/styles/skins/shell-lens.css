@@ -190,7 +190,7 @@
   }
 
   /* `.chat`: square; the sheet's radius clips it. */
-  [data-layout="lens"] .hub-scope-shell.hub-part-stage {
+  [data-layout="lens"] .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
     flex: 1 1 auto;
     border-radius: 0;
     background: none;

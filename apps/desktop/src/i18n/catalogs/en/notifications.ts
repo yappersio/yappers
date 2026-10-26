@@ -43,7 +43,6 @@ export const notificationsMessages = {
   iosSoundScope: "Notification sounds follow iOS settings.",
   mobileSystemUnavailable: "System notifications aren't available yet. Sounds below play while Yappers is open.",
   mobileDoNotDisturbDescription: "Silences notifications here. Interface sounds and touch feedback stay on.",
-  hapticsGroup: "Touch feedback",
   haptics: "Haptic feedback",
 
   description:

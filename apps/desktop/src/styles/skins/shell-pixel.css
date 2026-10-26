@@ -1197,7 +1197,7 @@
 /* ======================================================================
    STAGE AND CONTEXT (the mockup's .main and .peers).
    ====================================================================== */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-stage {
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
   border-radius: 0;
   background: var(--pixel-surface-chat);
   box-shadow: none;

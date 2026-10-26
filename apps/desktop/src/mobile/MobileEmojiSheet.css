@@ -1,34 +1,31 @@
 @layer hub.mobile {
   .mobile-emoji-overlay { position: fixed; inset: 0; block-size: var(--hub-mobile-viewport-height, 100dvh); display: flex; align-items: end; }
   .mobile-emoji-scrim { position: absolute; inset: 0; border: 0; background: var(--hub-surface-scrim); }
-  .mobile-emoji-sheet { position: relative; display: flex; flex-direction: column; inline-size: 100%; min-inline-size: 0;
-    block-size: min(640px, calc(var(--hub-mobile-viewport-height, 100dvh) - var(--hub-mobile-safe-top, env(safe-area-inset-top)) - 16px));
+  .mobile-emoji-sheet { --mobile-emoji-cell-size: var(--hub-space-10); --mobile-emoji-gap: var(--hub-space-0-5); --mobile-emoji-row-gap: var(--hub-space-1); position: relative; display: flex; flex-direction: column; inline-size: 100%; min-inline-size: 0;
+    block-size: min(40rem, calc(var(--hub-mobile-viewport-height, 100dvh) - var(--hub-mobile-safe-top, env(safe-area-inset-top)) - var(--hub-space-4)));
     padding: var(--hub-space-2) var(--hub-space-3) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
-    border-block-start: 1px solid var(--hub-line-strong); border-radius: var(--hub-radius-lg) var(--hub-radius-lg) 0 0;
+    border-block-start: var(--hub-space-px) solid var(--hub-line-strong); border-radius: var(--hub-radius-lg) var(--hub-radius-lg) 0 0;
     background: var(--hub-surface-overlay-solid); color: var(--hub-text-body); overflow: hidden; }
-  .mobile-emoji-grabber { display: grid; place-items: center; flex: none; inline-size: 100%; block-size: 48px; padding: 0; border: 0; background: transparent; touch-action: none; }
-  .mobile-emoji-grabber > span { inline-size: 32px; block-size: 4px; border-radius: var(--mobile-radius-control); background: var(--hub-line-strong); }
+  .mobile-emoji-grabber { display: grid; place-items: center; flex: none; inline-size: 100%; block-size: var(--hub-hit-min); padding: 0; border: 0; background: transparent; touch-action: none; }
+  .mobile-emoji-grabber > span { inline-size: var(--hub-space-8); block-size: var(--hub-space-1); border-radius: var(--mobile-radius-control); background: var(--hub-line-strong); }
   .mobile-emoji-sheet > .hub-scope-emoji-picker.hub-part-root { flex: 1; min-block-size: 0; inline-size: 100%; display: flex; flex-direction: column; gap: var(--hub-space-2); }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-search { display: flex; gap: var(--hub-space-1); align-items: center; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-search > .hub-scope-search-field { flex: 1; min-inline-size: 0; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-scroll { flex: 1; block-size: auto; min-block-size: 0; max-block-size: none; inline-size: 100%; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-loading { block-size: auto; max-block-size: none; min-block-size: 0; }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { font-size: 24px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-row { gap: var(--mobile-emoji-gap); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { font-size: var(--hub-space-6); }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji:active { background: var(--hub-surface-pressed); }
-  .mobile-emoji-sheet :is(button, [role="radio"]) { min-block-size: 48px; min-inline-size: 48px; }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories { overflow-x: auto; flex: none; min-block-size: 52px; padding: 2px; mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-root { display: flex; flex: none; inline-size: max-content; gap: 4px; padding-inline-end: 24px; }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-item { flex: 0 0 48px; inline-size: 48px; }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones .hub-scope-segmented.hub-part-root { min-inline-size: 0; display: grid; grid-template-columns: repeat(6, minmax(48px, 1fr)); gap: 0; padding: 2px; }
+  .mobile-emoji-sheet :is(button, [role="radio"]) { min-block-size: var(--hub-hit-min); min-inline-size: var(--hub-hit-min); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories { overflow-x: auto; flex: none; min-block-size: calc(var(--hub-hit-min) + var(--hub-space-1)); padding: var(--hub-space-0-5); mask-image: linear-gradient(to right, #000 calc(100% - var(--hub-space-6)), transparent); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-root { display: flex; flex: none; inline-size: max-content; gap: var(--hub-space-1); padding-inline-end: var(--hub-space-6); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-item { flex: 0 0 var(--hub-hit-min); inline-size: var(--hub-hit-min); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones .hub-scope-segmented.hub-part-root { min-inline-size: 0; display: grid; grid-template-columns: repeat(6, minmax(var(--hub-hit-min), 1fr)); gap: 0; padding: var(--hub-space-0-5); }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones { min-inline-size: 0; overflow-x: auto; }
   :root[data-mobile-keyboard="open"] .mobile-emoji-sheet .hub-scope-emoji-picker:is(.hub-part-categories, .hub-part-tones, .hub-part-preview) { display: none; }
 }
 
-/* Dense emoji cells are the deliberate 40px exception; sheet actions stay 48px. */
+/* Dense emoji cells use the compact cell token; sheet actions keep the touch minimum. */
 @layer hub.a11y {
-  :root[data-mobile-runtime] .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { min-inline-size: 40px; min-block-size: 40px; inline-size: 100%; block-size: 40px; }
-}
-
-@layer hub.mobile-skins {
-  .hub-exp-relay .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-accent); border-radius: var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0; }
+  :root[data-mobile-runtime] .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { min-inline-size: var(--mobile-emoji-cell-size); min-block-size: var(--mobile-emoji-cell-size); inline-size: 100%; block-size: var(--mobile-emoji-cell-size); }
 }
