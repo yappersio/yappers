@@ -30,6 +30,33 @@ impl Store {
         now: u64,
     ) -> Result<usize> {
         self.install_waiting_slots_tx(tx, allocation, now)?;
+        let cursor_key = [b"current-scan".as_slice(), allocation.as_bytes()].concat();
+        let cursor = tables::raw_get(tx, schema::MAINTENANCE, &cursor_key)?;
+        let mut slots = match self.active_slots(tx, allocation) {
+            Ok(slots) => slots,
+            Err(StoreError::Rebuild) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        slots.sort_by_key(|(slot, _)| {
+            (
+                cursor
+                    .as_ref()
+                    .is_some_and(|last| slot.as_bytes().as_slice() <= last.as_slice()),
+                *slot,
+            )
+        });
+        // Establish the new reader's bits before any predecessor can release
+        // the last resident bit. Each captured sweep is bounded and finite;
+        // opaque rows park at completion rather than holding this priority.
+        for (slot, row) in &slots {
+            if row.state == SlotState::REACTIVATING
+                || (row.state == SlotState::ACTIVE
+                    && replay_after_upgrade(tx, allocation, *slot, row)?)
+            {
+                tables::raw_put(tx, schema::MAINTENANCE, &cursor_key, slot.as_bytes())?;
+                return backfill_slot_tx(tx, allocation, *slot, now);
+            }
+        }
         let removed_cursor = [b"removed-scan".as_slice(), allocation.as_bytes()].concat();
         let after = tables::raw_get(tx, schema::MAINTENANCE, &removed_cursor)?;
         let removed = tables::scan_prefix(
@@ -60,15 +87,33 @@ impl Store {
             }
             schedule_removed_tx(tx, allocation, slot, now)?;
             let cleared = clear_turn(tx, allocation, slot, true)?;
+            if slots.is_empty()
+                && tables::raw_get(
+                    tx,
+                    schema::MAINTENANCE,
+                    &progress_key(b"clear", allocation, slot),
+                )?
+                .is_some()
+                && tables::raw_get(
+                    tx,
+                    schema::MAINTENANCE,
+                    &progress_key(b"blocked", allocation, slot),
+                )?
+                .is_none()
+            {
+                // With every position occupied, complete one predecessor
+                // before clearing the same prefix across all old positions.
+                // Otherwise a body can lose every bit before any new slot fits.
+                if let Some(after) = after.as_deref() {
+                    tables::raw_put(tx, schema::MAINTENANCE, &removed_cursor, after)?;
+                } else {
+                    tables::delete(tx, schema::MAINTENANCE, &removed_cursor)?;
+                }
+            }
             self.install_waiting_slots_tx(tx, allocation, now)?;
             return Ok(cleared);
         }
         tables::delete(tx, schema::MAINTENANCE, &removed_cursor)?;
-        let slots = match self.active_slots(tx, allocation) {
-            Ok(slots) => slots,
-            Err(StoreError::Rebuild) => return Ok(0),
-            Err(error) => return Err(error),
-        };
         let anchor = slots
             .iter()
             .max_by(|(left_id, left), (right_id, right)| {
@@ -78,22 +123,7 @@ impl Store {
             })
             .map(|(id, _)| *id);
         let today = u32::try_from(now / DAY_MS).map_err(|_| StoreError::Clock)?;
-        let cursor_key = [b"current-scan".as_slice(), allocation.as_bytes()].concat();
-        let cursor = tables::raw_get(tx, schema::MAINTENANCE, &cursor_key)?;
-        let mut slots = slots;
-        slots.sort_by_key(|(slot, _)| {
-            (
-                cursor
-                    .as_ref()
-                    .is_some_and(|last| slot.as_bytes().as_slice() <= last.as_slice()),
-                *slot,
-            )
-        });
         for (slot, row) in slots {
-            if row.state == SlotState::REACTIVATING {
-                tables::raw_put(tx, schema::MAINTENANCE, &cursor_key, slot.as_bytes())?;
-                return backfill_slot_tx(tx, allocation, slot, now);
-            }
             if row.state == SlotState::DORMANT
                 && tables::raw_get(
                     tx,
@@ -104,10 +134,6 @@ impl Store {
             {
                 tables::raw_put(tx, schema::MAINTENANCE, &cursor_key, slot.as_bytes())?;
                 return clear_slot_turn_tx(tx, allocation, slot);
-            }
-            if row.state == SlotState::ACTIVE && replay_after_upgrade(tx, allocation, slot, &row)? {
-                tables::raw_put(tx, schema::MAINTENANCE, &cursor_key, slot.as_bytes())?;
-                return backfill_slot_tx(tx, allocation, slot, now);
             }
             if Some(slot) != anchor
                 && row.state == SlotState::ACTIVE

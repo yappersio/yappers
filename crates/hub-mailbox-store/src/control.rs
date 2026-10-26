@@ -383,3 +383,6 @@ mod reuse_tests;
 
 #[cfg(test)]
 mod floor_tests;
+
+#[cfg(test)]
+mod terminal_tests;
