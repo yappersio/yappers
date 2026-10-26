@@ -2086,9 +2086,10 @@ impl ScopedRoomUseCases {
         }
         #[cfg(any(test, feature = "swarm-hooks"))]
         drop(_objectless_timer);
-        // RH: a seed whose anchor this batch did not record leaves the
-        // positions above it judged under no anchor, unlike on a device that
-        // holds the whole chain: its page does not land.
+        // RH: a seed whose anchor this batch did not record leaves no anchor
+        // covering the positions above it, which then have no effect here,
+        // unlike on a device that holds the whole chain: its page does not
+        // land.
         let mut seeds_anchored = true;
         if let Some(context) = &history {
             for seed in &context.seeds {

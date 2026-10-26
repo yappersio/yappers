@@ -1,9 +1,14 @@
 use super::*;
 
+/// A device-loss history whose fold holds unsettled revocations and an epoch
+/// the model holds: the oracle's bounded loss-cycle boundary marks the epoch
+/// unsettled by itself, and every record left in the comparison matches.
+/// Random histories move with every rule that changes what one admits, so
+/// the seed is the one that shows this today.
 #[test]
-fn group_current_space_device_seed_32_matches_fold() {
+fn group_current_space_device_seed_212_matches_fold() {
     let cast = cast();
-    let (room, history) = random_mixed_history(&cast, 32, true, true, true, false);
+    let (room, history) = random_mixed_history(&cast, 212, true, true, true, false);
     let state = reduce_scoped_space(room, &history).unwrap();
     let derivation = derive(&history, &state);
     let evaluated = evaluate(&derivation.inputs);
@@ -32,7 +37,10 @@ fn group_current_space_device_seed_32_matches_fold() {
         .0
         .unsigned
         .operation_id;
-    assert_eq!(differences.get(&held_epoch), Some(&Difference::Unsettled));
+    assert!(differences.contains_key(&held_epoch));
+    let mut unsettled = BTreeMap::new();
+    mark_unsettled(&records, &derivation, &state, &mut unsettled);
+    assert_eq!(unsettled.get(&held_epoch), Some(&Difference::Unsettled));
 
     taint(&records, &derivation, &state, &evaluated, &mut differences);
     for (record, _) in &records.list {

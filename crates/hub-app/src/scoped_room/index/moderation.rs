@@ -24,9 +24,7 @@ use std::cell::RefCell;
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     ids::ChannelObjectCommitmentDigest,
-    limits::{
-        ALLOWED_CLOCK_SKEW_MS, SPACE_MESSAGE_RATE_LIMIT_CREATES, SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS,
-    },
+    limits::{SPACE_MESSAGE_RATE_LIMIT_CREATES, SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS},
     room_permissions::RoomPermissions,
 };
 use hub_room::{
@@ -180,44 +178,50 @@ impl IndexBatch<'_> {
         Ok(times)
     }
 
-    /// The anchor in force at `row`'s lane position, if any: its chain's
-    /// latest `ANCHORED` or `OPENED` anchor at or below it.
-    fn anchor_at(&self, row: &ContentRow) -> Result<Option<RoomScopedAnchor>, ScopedRoomError> {
+    /// The heads of the anchor in force at `row`'s lane position: its
+    /// chain's latest `ANCHORED` or `OPENED` anchor at or below it.
+    fn anchor_at(&self, row: &ContentRow) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
         self.anchor_for(row.chain.lane.at(row.seq))
     }
 
-    fn anchor_for(
+    /// The heads of the anchor in force at `position`. A position no anchor
+    /// covers has no effect (the content judge's `Unanchored`), so content
+    /// read here has one; while its re-judgment is still due it reads as
+    /// naming no head, which holds nothing: nothing exempts it, every purge
+    /// of its author covers it, and it rests on no epoch announcement.
+    pub(super) fn anchor_for(
         &self,
         position: LanePosition,
-    ) -> Result<Option<RoomScopedAnchor>, ScopedRoomError> {
+    ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
         let chain = IndexChain::of(self.room_id, position.chain)?;
         let (start, _) = chain.positions(0, 0);
         let end = chain.position_key(position.author_seq, RoomOperationId::from_bytes(MAX_ID));
-        self.rows
+        Ok(self
+            .rows
             .last(Table::LaneAnchors, &start, &end)?
             .map(|(_, value)| decode_canonical_body::<RoomScopedAnchor>(&value))
-            .transpose()
-            .map_err(Into::into)
+            .transpose()?
+            .as_ref()
+            .map(anchor_heads)
+            .unwrap_or_default())
     }
 
-    /// Whether the author of the create stored as `row`, anchored by
-    /// `anchor`, was exempt from pacing where it rests (decision D5,
+    /// Whether the author of the create stored as `row`, under the anchor
+    /// naming `heads`, was exempt from pacing where it rests (decision D5,
     /// `hub_room::lane_holds_at`): a later demotion leaves an earlier burst
     /// shown, and a later promotion leaves an earlier paced create hidden.
-    /// A source counts when the lane's anchor there holds it or, for a
-    /// position no anchor covers, when it was signed no later than the create
-    /// plus the skew. An account that never held an exempting bit costs no
-    /// more than a look at its grants.
+    /// A source counts when the lane's anchor there holds it. An account
+    /// that never held an exempting bit costs no more than a look at its
+    /// grants.
     fn exempt_at(
         &mut self,
         row: &ContentRow,
-        anchor: Option<&RoomScopedAnchor>,
+        heads: &[RoomOperationId],
         state: &GovernanceState,
     ) -> Result<bool, ScopedRoomError> {
         self.held_at(
             row.chain.lane.at(row.seq),
-            row.created_at_ms,
-            anchor,
+            heads,
             state,
             MODERATION_EXEMPT,
             false,
@@ -231,8 +235,7 @@ impl IndexBatch<'_> {
     fn held_at(
         &mut self,
         position: LanePosition,
-        created_at_ms: u64,
-        anchor: Option<&RoomScopedAnchor>,
+        heads: &[RoomOperationId],
         state: &GovernanceState,
         bits: RoomPermissions,
         roles_only: bool,
@@ -248,19 +251,13 @@ impl IndexBatch<'_> {
             return Ok(false);
         }
         let anchors = self.chain_anchors(&IndexChain::of(self.room_id, *lane)?, state)?;
-        let heads = anchor.map(anchor_heads);
         let failure = RefCell::new(None);
         let (app, room_id) = (self.app, self.room_id);
-        let source_held = |source: RoomOperationId| match &heads {
-            Some(heads) => {
-                governance::anchor_holds(app, room_id, heads, source).unwrap_or_else(|error| {
-                    failure.borrow_mut().get_or_insert(error);
-                    false
-                })
-            }
-            None => state.created_at(source).is_some_and(|signed| {
-                signed <= created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
-            }),
+        let source_held = |source: RoomOperationId| {
+            governance::anchor_holds(app, room_id, heads, source).unwrap_or_else(|error| {
+                failure.borrow_mut().get_or_insert(error);
+                false
+            })
         };
         let held = if roles_only {
             lane_role_holds_at(state, &anchors, &position, bits, source_held)
@@ -323,22 +320,14 @@ impl IndexBatch<'_> {
         if !within_newcomer_probation(created_at_ms, joined, minutes) {
             return Ok(None);
         }
-        let anchor = self.anchor_for(position)?;
-        if self.held_at(
-            position,
-            created_at_ms,
-            anchor.as_ref(),
-            &state,
-            MODERATION_EXEMPT,
-            false,
-        )? {
+        let heads = self.anchor_for(position)?;
+        if self.held_at(position, &heads, &state, MODERATION_EXEMPT, false)? {
             return Ok(None);
         }
         // Explicit attach_files roles vouch only where this lane position holds them.
         let vouched = self.held_at(
             position,
-            created_at_ms,
-            anchor.as_ref(),
+            &heads,
             &state,
             RoomPermissions::ATTACH_FILES,
             true,
@@ -363,15 +352,11 @@ impl IndexBatch<'_> {
         let state = self.state()?;
         let moderation = state.moderation();
         let lane = &row.chain.lane;
-        let anchor = self.anchor_at(row)?;
+        let heads = self.anchor_at(row)?;
         if !moderation.purges_of(lane.account_id).is_empty() {
-            let heads = anchor.as_ref().map(anchor_heads);
             let (app, room_id) = (self.app, self.room_id);
             let purge = moderation.purge_covering(lane.account_id, row.created_at_ms, |purge| {
-                heads
-                    .as_deref()
-                    .map(|heads| governance::anchor_holds(app, room_id, heads, purge))
-                    .transpose()
+                governance::anchor_holds(app, room_id, &heads, purge)
             })?;
             if let Some(purge) = purge {
                 return Ok(Some(ModerationCover::Purged(purge)));
@@ -382,15 +367,14 @@ impl IndexBatch<'_> {
         {
             return Ok(Some(ModerationCover::Pruned(prune)));
         }
-        // The rate limit and lane times bind anchored positions only, so no
-        // message stored before anchors loses its effect. Moderators are
-        // exempt from the pacing rules, as from slow mode (decision D5).
+        // Moderators are exempt from the pacing rules, as from slow mode
+        // (decision D5).
         #[cfg(test)]
         let exempt = self.app.scoped_room_runtime.index_knobs().paces_freely()
-            || self.exempt_at(row, anchor.as_ref(), &state)?;
+            || self.exempt_at(row, &heads, &state)?;
         #[cfg(not(test))]
-        let exempt = self.exempt_at(row, anchor.as_ref(), &state)?;
-        if anchor.is_some() && !exempt {
+        let exempt = self.exempt_at(row, &heads, &state)?;
+        if !exempt {
             if self
                 .predecessor_time(operation_id, row)?
                 .is_some_and(|previous| row.created_at_ms < previous)
@@ -635,8 +619,11 @@ pub(in crate::scoped_room) fn covered_objects_page(
 
 impl IndexBatch<'_> {
     /// Whether this batch keeps no object for the stored publication
-    /// `operation_id`: a create a moderation rule covers, or an edit of one (P-MODERATION-SCALE: admission stores no object for
-    /// content without effect).
+    /// `operation_id`: a create a moderation rule covers, or an edit of one
+    /// (P-MODERATION-SCALE: admission stores no object for content without
+    /// effect), and any publication no anchor covers (P-SPACE-AUTHZ section
+    /// 1), so a flood written under no anchor costs no more than one over
+    /// the rate limit.
     pub(in crate::scoped_room) fn object_moderated(
         &mut self,
         operation_id: RoomOperationId,
@@ -644,6 +631,9 @@ impl IndexBatch<'_> {
         let Some(row) = self.content(operation_id)? else {
             return Ok(false);
         };
+        if row.standing == ContentStanding::NoEffect(ScopedRejectReason::Unanchored) {
+            return Ok(true);
+        }
         let (create_id, create) = match row.kind {
             ContentKind::Create => (operation_id, row),
             ContentKind::Edit => {

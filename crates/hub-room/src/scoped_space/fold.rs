@@ -1299,6 +1299,23 @@ pub struct ScopedSpaceState {
 }
 
 impl ScopedSpaceState {
+    /// `chain`'s anchors as this fold reads them (P-SPACE-AUTHZ): its
+    /// admitted `OPENED` and `ANCHORED` operations naming one, on every
+    /// branch of it.
+    #[must_use]
+    pub fn chain_anchors(&self, chain: &LaneChainId) -> ChainAnchors {
+        chain_anchors(self, chain, None)
+    }
+
+    /// The anchors this fold judges the writer-lane operation `operation`
+    /// under: those on its own predecessor path, itself included; `None`
+    /// for an operation of another scope.
+    #[must_use]
+    pub fn anchors_of(&self, operation: &SignedRoomScopedOperation) -> Option<ChainAnchors> {
+        let chain = LaneChainId::of(operation)?;
+        Some(chain_anchors(self, &chain, Some(operation)))
+    }
+
     fn empty(room_id: RoomId) -> Self {
         Self {
             room_id,
@@ -3397,6 +3414,11 @@ pub fn authorize_scoped_operation(
         ScopedAuthorization::Admit => {
             device_cut(state, operation).unwrap_or(ScopedAuthorization::Admit)
         }
+        // A device loss decides before the missing anchor a cut of the
+        // chain's anchor leaves, as the content judge's lane standing does.
+        ScopedAuthorization::NoEffect(ScopedRejectReason::Unanchored) => {
+            device_cut(state, operation).unwrap_or(verdict)
+        }
         verdict => verdict,
     }
 }
@@ -3411,7 +3433,8 @@ pub fn authorize_scoped_operation(
 /// the channel's authority scope by their causal past, in a writer lane by
 /// sequence. A cut wins over a missing record, since a record can only
 /// lower what another keeps. Rejections, waits and verdicts without effect
-/// stand as they are: a cut takes only effect away.
+/// stand as they are -- a cut takes only effect away -- but for a position
+/// no anchor covers, which a cut names.
 fn device_cut(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -3431,7 +3454,7 @@ fn device_cut(
         && let Some(membership) = body.scope.authority_grant_id
     {
         let chain = LaneChainId::in_lane(operation, channel_id, membership);
-        let anchors = chain_anchors(state, &chain);
+        let anchors = chain_anchors(state, &chain, Some(operation));
         return lane_device_cut(
             state,
             &anchors,
@@ -7494,7 +7517,7 @@ fn lane_standing(
     membership: RoomOperationId,
 ) -> Result<Standing, ScopedAuthorization> {
     let chain = LaneChainId::in_lane(operation, channel_id, membership);
-    let anchors = chain_anchors(state, &chain);
+    let anchors = chain_anchors(state, &chain, Some(operation));
     lane_permission_at(
         state,
         &anchors,
@@ -7504,13 +7527,28 @@ fn lane_standing(
 }
 
 /// `chain`'s anchors as the content index reads them (P-SPACE-AUTHZ): its
-/// admitted `OPENED` and `ANCHORED` operations naming one, each anchor
-/// holding a loss reaching the lane when the loss is one of its heads or lies
-/// in a head's causal past.
-fn chain_anchors(state: &ScopedSpaceState, chain: &LaneChainId) -> ChainAnchors {
-    let mut anchored: Vec<(u64, Vec<RoomOperationId>)> = state
-        .admitted
-        .values()
+/// `OPENED` and `ANCHORED` operations naming one -- for a `judged`
+/// operation, those on its own predecessor path, itself included, since an
+/// anchor-bearing operation is written under its own anchor and what an
+/// operation rests on is admitted before it, whatever order the fold takes
+/// the chain's other branches in; else every admitted one -- each anchor
+/// holding a loss reaching the lane when the loss is one of its heads or
+/// lies in a head's causal past.
+fn chain_anchors(
+    state: &ScopedSpaceState,
+    chain: &LaneChainId,
+    judged: Option<&SignedRoomScopedOperation>,
+) -> ChainAnchors {
+    let operations: Vec<&SignedRoomScopedOperation> = match judged {
+        Some(judged) => std::iter::successors(Some(judged), |operation| {
+            let previous = operation.unsigned.id_body.previous_operation_id?;
+            state.admitted.get(&previous).map(Arc::as_ref)
+        })
+        .collect(),
+        None => state.admitted.values().map(Arc::as_ref).collect(),
+    };
+    let mut anchored: Vec<(u64, Vec<RoomOperationId>)> = operations
+        .into_iter()
         .filter_map(|operation| {
             if LaneChainId::of(operation) != Some(*chain) {
                 return None;

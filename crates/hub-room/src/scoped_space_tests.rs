@@ -37,7 +37,7 @@ use hub_core::{
         ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
     },
     channel_tombstone::ChannelMessageTombstone,
-    codec::encode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_PREFIX_BYTES,
         CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind, content_chunk_count,
@@ -81,13 +81,13 @@ use hub_core::{
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::{
-        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopeProofReference, RoomScopedAnchor, RoomScopedGrantKind, RoomScopedGrantReference,
         RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
         SignedRoomScopedOperation, derive_room_scoped_operation_id,
     },
     room_scoped_writer::{
         RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterKeysSealedV2Action,
-        RoomScopedWriterOpenedAction,
+        RoomScopedWriterOpenedAction, RoomScopedWriterOpenedExtensions,
     },
     room_target_join::RoomTargetJoinRequestUnsigned,
     wire::{ContentKeyCiphertext, HpkeEncapsulation, KeyWrapSuite, WireVersion},
@@ -95,8 +95,8 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
 use super::{
-    ChainAnchors, ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition,
-    LaneVerdict, ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceReduction,
+    ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition, LaneVerdict,
+    ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceReduction,
     ScopedSpaceState, StatementReading, StatementTip, apply_admitted_operation,
     apply_ineffective_operation, authorize_scoped_operation, canonical_operation_order,
     content_fingerprint, extend_scoped_space, is_message_kind, lane_profile, lane_standing_at,
@@ -396,8 +396,22 @@ fn publication_payload(
     .unwrap()
 }
 
-/// An `OPENED` of `author`'s own device lane in `writer`.
-fn opened_payload(writer: RoomScopeIdBody, author: &Author, branch_nonce: [u8; 32]) -> Vec<u8> {
+/// An anchor naming the Space head `head` alone (P-SPACE-AUTHZ section 1).
+fn head_anchor(head: RoomOperationId) -> RoomScopedAnchor {
+    RoomScopedAnchor {
+        space: BoundedVec::new(vec![head]).unwrap(),
+        channel: BoundedVec::new(vec![]).unwrap(),
+    }
+}
+
+/// An `OPENED` of `author`'s own device lane in `writer`, written under
+/// `anchor`.
+fn opened_payload(
+    writer: RoomScopeIdBody,
+    author: &Author,
+    branch_nonce: [u8; 32],
+    anchor: RoomScopedAnchor,
+) -> Vec<u8> {
     encode_canonical_body(&RoomScopedWriterOpenedAction {
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
@@ -413,7 +427,10 @@ fn opened_payload(writer: RoomScopeIdBody, author: &Author, branch_nonce: [u8; 3
             predecessor_segment_ids: BoundedVec::new(vec![]).unwrap(),
             branch_nonce,
         },
-        ext: Default::default(),
+        ext: RoomScopedWriterOpenedExtensions {
+            anchor: Some(anchor),
+            ..Default::default()
+        },
     })
     .unwrap()
 }
@@ -653,7 +670,31 @@ impl HistoryBuilder<'_> {
     }
 
     /// [`HistoryBuilder::sign`] at a place [`HistoryBuilder::place`] chose.
+    /// A channel-scope governance record naming no anchor is written under
+    /// one naming the Space's genesis, as every honest author anchors one
+    /// (P-SPACE-AUTHZ section 1); it holds no loss.
     fn sign_at(
+        &mut self,
+        author: usize,
+        mut draft: Draft,
+        place: (u64, Option<RoomOperationId>),
+    ) -> (RoomOperationId, bool) {
+        let channel_record = draft.kind == RoomOperationKind::GOVERNANCE
+            && draft.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
+        if channel_record && let Some(genesis) = self.operations.first() {
+            let mut record: GovernanceRecord = decode_canonical_body(&draft.payload).unwrap();
+            if record.action.anchor().is_none() {
+                record.action = record
+                    .action
+                    .anchored(head_anchor(genesis.unsigned.operation_id));
+                draft.payload = encode_canonical_body(&record).unwrap();
+            }
+        }
+        self.sign_exactly_at(author, draft, place)
+    }
+
+    /// [`HistoryBuilder::sign_at`], signing `draft` exactly as it is.
+    fn sign_exactly_at(
         &mut self,
         author: usize,
         draft: Draft,
@@ -1424,10 +1465,16 @@ impl HistoryBuilder<'_> {
         let nonce = self.nonce();
         let epoch_id = self.bound_epoch(channel_id);
         let mut created = None;
-        let (kind, payload) = match self.rng.below(8) {
+        // As an honest author does, a chain opens under an anchor
+        // (P-SPACE-AUTHZ section 1): one naming the lane's incarnation.
+        let fresh = !self
+            .chains
+            .contains_key(&(derive_room_scope_id(&writer).unwrap(), author));
+        let draw = if fresh { 0 } else { self.rng.below(8) };
+        let (kind, payload) = match draw {
             0 => (
                 RoomOperationKind::WRITER_LANE_CONTROL,
-                opened_payload(writer, &cast[author], nonce),
+                opened_payload(writer, &cast[author], nonce, head_anchor(membership)),
             ),
             1 => (
                 RoomOperationKind::MESSAGE,
@@ -3022,13 +3069,15 @@ fn lane_forks_keep_only_a_stored_tip_path_from_the_fork_on() {
 
 /// Design test 5 (ADR 0055 plan slice S46b) for one history, against any
 /// [`GovernanceView`]: every lane chain's profile equals judging each of its
-/// positions alone, up to one past its last signed one. A segment's
+/// positions alone, up to one past its last signed one, under the anchors
+/// `fold`, the history's fold, reads for it. A segment's
 /// verdicts are the `Reach` judgment of every position it holds, a position
 /// `Reach` admits waits at most in the `Kept` judgment, and a position is
 /// shown exactly where `Kept` admits it and no statement's tip at or above it
 /// is missing. Returns whether some profile has more than one segment.
 fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
     view: &G,
+    fold: &ScopedSpaceState,
     history: &[SignedRoomScopedOperation],
     seed: u64,
 ) -> bool {
@@ -3043,7 +3092,7 @@ fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
     }
     let mut split = false;
     for (chain, last) in chains {
-        let anchors = ChainAnchors::default();
+        let anchors = fold.chain_anchors(&chain);
         let profile = lane_profile(view, chain, &anchors, |operation_id| {
             stored.contains(&operation_id)
         });
@@ -3098,8 +3147,7 @@ fn profile_equals_per_op_judgment() {
     for seed in 1..=DEVICE_SEEDS {
         let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
         let state = reduce_scoped_space(room, &history).unwrap();
-        saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &history, seed);
-        let mut profiles = BTreeMap::new();
+        saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &state, &history, seed);
         for operation in &history {
             let (Some(position), Some(need)) =
                 (LanePosition::of(operation), ContentNeed::of(operation))
@@ -3110,9 +3158,11 @@ fn profile_equals_per_op_judgment() {
                 continue;
             }
             saw_effective_content = true;
-            let profile = profiles.entry(position.chain).or_insert_with(|| {
-                lane_profile(&state, position.chain, &ChainAnchors::default(), |_| true)
-            });
+            // Under the anchors the fold judged it under: its own path's.
+            let anchors = state
+                .anchors_of(operation)
+                .expect("a writer-lane operation");
+            let profile = lane_profile(&state, position.chain, &anchors, |_| true);
             assert!(
                 profile.at(position.author_seq).shown(need),
                 "seed {seed}: {position:?} is effective but not shown for {need:?}"
@@ -3149,8 +3199,11 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
                 continue;
             }
             saw_unchanged = true;
-            let profiles = [&earlier, &later]
-                .map(|state| lane_profile(state, chain, &ChainAnchors::default(), |_| true));
+            // Anchors are lane content, re-judged by their own arrival: both
+            // states are read under the same ones.
+            let anchors = later.chain_anchors(&chain);
+            let profiles =
+                [&earlier, &later].map(|state| lane_profile(state, chain, &anchors, |_| true));
             assert_eq!(profiles[0], profiles[1], "seed {seed}: {chain:?}");
         }
     }

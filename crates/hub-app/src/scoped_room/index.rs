@@ -209,10 +209,9 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// profile, the content fingerprint or the content judge would make an index
 /// built under an older version read differently. A room whose meta row
 /// names any other version, or none, rebuilds before this device serves
-/// another read of it ([`ensure_index_ready`]). Version 7: a permission
-/// fallout's derived task row holds only its target, phase and cursor, and
-/// no upgrade leaves a backfill job behind its re-judge.
-const INDEX_VERSION: u32 = 7;
+/// another read of it ([`ensure_index_ready`]). Version 8: a lane position
+/// no anchor covers has no effect, and pacing binds every create.
+const INDEX_VERSION: u32 = 8;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -352,7 +351,7 @@ impl<'a> RowReader<'a> {
 /// The reasons a stored row or a profile verdict can carry, by code: what
 /// the content judge, an epoch and a fork give. Any other reason, which none
 /// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
-const REASONS: [ScopedRejectReason; 20] = [
+const REASONS: [ScopedRejectReason; 21] = [
     ScopedRejectReason::IneffectiveReference,
     ScopedRejectReason::AfterDenialCutoff,
     ScopedRejectReason::PermissionRevoked,
@@ -373,6 +372,7 @@ const REASONS: [ScopedRejectReason; 20] = [
     ScopedRejectReason::GroupSettingsInvalid,
     ScopedRejectReason::GroupInviteRequired,
     ScopedRejectReason::GroupApprovalRequired,
+    ScopedRejectReason::Unanchored,
 ];
 
 fn reason_code(reason: ScopedRejectReason) -> u8 {
@@ -2471,11 +2471,14 @@ impl<'a> IndexBatch<'a> {
         chain: IndexChain,
         chain_state: ChainState,
     ) -> Result<(), ScopedRoomError> {
-        // A profile that moved holds or releases positions of the channel.
+        // A profile that moved holds or releases positions of the channel,
+        // but for a chain that stored nothing yet, which lists nothing: its
+        // first operation -- an anchor, which moves it from no effect
+        // (`Unanchored`) -- changes no count.
         if self
             .chains
             .get(&chain)
-            .is_some_and(|old| old.profile != chain_state.profile)
+            .is_some_and(|old| old.tip.is_some() && old.profile != chain_state.profile)
         {
             self.counter_stale(chain.lane.channel_id);
         }
@@ -2675,7 +2678,11 @@ impl<'a> IndexBatch<'a> {
         } else {
             chain_state.profile.at(seq).reach[kind.need().index()]
         };
+        // P-SPACE-AUTHZ section 1: a position no anchor covers has no effect,
+        // decided after its chain's forks.
+        let unanchored = reach == LaneVerdict::NoEffect(ScopedRejectReason::Unanchored);
         match reach {
+            _ if unanchored => {}
             LaneVerdict::NoEffect(reason) => return Ok(ContentStanding::NoEffect(reason)),
             // A stored operation whose author lost every source of access
             // later has no effect (design section 3.2).
@@ -2688,11 +2695,16 @@ impl<'a> IndexBatch<'a> {
         }
         // A losing fork cannot borrow an anchor from its former effect.
         // Judge the selected predecessor path before epoch-dependent reads;
-        // removal of its anchor must not rename the same signed fork.
+        // removal of its anchor must not rename the same signed fork, so a
+        // fork's verdict stands before the missing anchor its removal leaves,
+        // which, unlike it, withholds the operation's object for good.
         if chain_state.fork_floor.is_some()
             && let Some(reason) = self.forks(chain, chain_state)?.verdict(operation_id, seq)
         {
             return Ok(ContentStanding::NoEffect(reason));
+        }
+        if unanchored {
+            return Ok(ContentStanding::NoEffect(ScopedRejectReason::Unanchored));
         }
         if let Some(epoch_id) = epoch {
             // A Space root is a grant carrier, never a shared content key. Only
@@ -2730,27 +2742,19 @@ impl<'a> IndexBatch<'a> {
     }
 
     /// P-KEY-BUNDLE: the key line `chain`'s channel was on at the anchor in
-    /// force at `seq` -- the Space's while the channel was everyone's there
-    /// -- or, at a position no anchor covers, the line it is on now.
+    /// force at `seq` -- the Space's while the channel was everyone's there.
     fn line_at_anchor(
         &self,
         state: &GovernanceState,
         chain: &IndexChain,
         seq: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
-        let channel = chain.lane.channel_id;
-        let (start, end) = chain.positions(0, seq);
-        let in_force = self.rows.last(Table::LaneAnchors, &start, &end)?;
-        let Some((_, value)) = in_force else {
-            return Ok(state.channel_line(channel).unwrap_or(channel));
-        };
-        let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
         governance::channel_line_at(
             &self.app,
             self.room_id,
-            channel,
+            chain.lane.channel_id,
             state.space_line(),
-            &anchor_heads(&anchor),
+            &self.anchor_for(chain.lane.at(seq))?,
         )
     }
 
@@ -2758,8 +2762,7 @@ impl<'a> IndexBatch<'a> {
     /// under `epoch_id`, rests on the epoch's announcement -- the anchor in
     /// force there holds every Space head the announcement's anchor names,
     /// so it holds every loss the announcer had admitted when it rotated. An
-    /// announcement naming no anchor asks nothing; a position no anchor
-    /// covers rests on none.
+    /// announcement naming no anchor asks nothing.
     fn rests_on_epoch(
         &self,
         state: &GovernanceState,
@@ -2775,13 +2778,8 @@ impl<'a> IndexBatch<'a> {
         else {
             return Ok(true);
         };
-        let (start, end) = chain.positions(0, seq);
-        let in_force = self.rows.last(Table::LaneAnchors, &start, &end)?;
-        let Some((_, value)) = in_force else {
-            return Ok(false);
-        };
-        let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
-        governance::anchor_covers(&self.app, self.room_id, &anchor_heads(&anchor), &required)
+        let heads = self.anchor_for(chain.lane.at(seq))?;
+        governance::anchor_covers(&self.app, self.room_id, &heads, &required)
     }
 
     /// Whether `operation`'s previous operation and causal parents are
@@ -3308,8 +3306,9 @@ impl<'a> IndexBatch<'a> {
         // A governance change that holds or releases positions changes what
         // the channel counts unread. `write_chain` sees that only for a chain
         // this batch read through `chain_state`; a chain planned straight
-        // from its row is compared here, against the state it had.
-        if old.profile != recomputed.profile {
+        // from its row is compared here, against the state it had. A chain
+        // that stored nothing yet lists nothing to count.
+        if old.tip.is_some() && old.profile != recomputed.profile {
             self.counter_stale(chain.lane.channel_id);
         }
         if recomputed.store_floor != old.store_floor {
@@ -7434,7 +7433,9 @@ pub(super) fn history_next_chain(
 /// position carries the governance every later one is judged under until
 /// the next anchor, so a device holding the chain from there judges each of
 /// those positions as a device holding the whole chain does. `None` for a
-/// chain held from an unanchored floor, which seeds no other device. A
+/// chain held from a floor whose anchor this device no longer records --
+/// its operation lost its effect, and no anchor covers the positions above
+/// it here -- which seeds no other device. A
 /// chain's lower segment below its floor is never served: its anchors are
 /// passed over, and the floor's own position is the lowest one served.
 pub(super) fn history_seed(
@@ -8035,10 +8036,11 @@ pub(super) fn chain_positions_after(
 /// Whether gossip forwards the stored operation `operation_id` of `room_id`
 /// (ADR 0055 plan slice S46g, design section 6.1): every one but a
 /// writer-lane operation this device holds back -- one on an epoch not
-/// announced yet, at a position its chain's profile holds, or a create a
+/// announced yet, at a position its chain's profile holds, a create a
 /// moderation rule leaves without effect (P-MODERATION-SCALE, so a flood
-/// stops at the first honest hop) -- which travels by anti-entropy alone.
-/// An operation the judge gave no effect is forwarded.
+/// stops at the first honest hop), or one no anchor covers (P-SPACE-AUTHZ
+/// section 1, likewise) -- which travels by anti-entropy alone. Any other
+/// operation the judge gave no effect is forwarded.
 pub(super) fn gossip_forwards(
     app: &HubApp,
     room_id: RoomId,
@@ -8060,7 +8062,11 @@ pub(super) fn gossip_forwards(
         return Ok(false);
     }
     match row.standing {
-        ContentStanding::EpochUnknown | ContentStanding::NotDue => return Ok(false),
+        // P-SPACE-AUTHZ section 1: content no anchor covers is held as chain
+        // evidence and served on request, as content over the rate limit.
+        ContentStanding::EpochUnknown
+        | ContentStanding::NotDue
+        | ContentStanding::NoEffect(ScopedRejectReason::Unanchored) => return Ok(false),
         ContentStanding::NoEffect(_) => return Ok(true),
         ContentStanding::Effective => {}
     }

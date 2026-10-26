@@ -34,47 +34,44 @@ fn setting(byte: u8, created_at_ms: u64, value: u16) -> ModerationSetting {
     }
 }
 
-fn unanchored(_: RoomOperationId) -> Result<Option<bool>, Infallible> {
-    Ok(None)
+fn not_held(_: RoomOperationId) -> Result<bool, Infallible> {
+    Ok(false)
 }
 
-/// A purge covers its subject's creates signed in its window and before it:
-/// an unanchored create up to the purge's time plus the skew, none signed
-/// before the window, and no other account's.
+/// A purge covers its subject's creates signed in its window and written
+/// before it, none signed before the window, and no other account's.
 #[test]
 fn purge_covers_the_subjects_content_in_the_window_and_before_it() {
     let purge_at = 10_000_000;
     let moderation = SpaceModeration::from_records(&[purge(1, purge_at, purge_at - 3_600_000)]);
-    let covered = |at| moderation.purge_covering(SUBJECT, at, unanchored).unwrap();
+    let covered = |at| moderation.purge_covering(SUBJECT, at, not_held).unwrap();
     assert_eq!(covered(purge_at - 3_600_000), Some(id(1)));
     assert_eq!(covered(purge_at - 1), Some(id(1)));
-    assert_eq!(covered(purge_at + ALLOWED_CLOCK_SKEW_MS), Some(id(1)));
-    assert_eq!(covered(purge_at + ALLOWED_CLOCK_SKEW_MS + 1), None);
     assert_eq!(covered(purge_at - 3_600_001), None);
     let other = AccountId::from_bytes([3; 32]);
     assert_eq!(
         moderation
-            .purge_covering(other, purge_at - 1, unanchored)
+            .purge_covering(other, purge_at - 1, not_held)
             .unwrap(),
         None
     );
     // "All": a window from 0 reaches the first message ever signed.
     let all = SpaceModeration::from_records(&[purge(2, purge_at, 0)]);
     assert_eq!(
-        all.purge_covering(SUBJECT, 0, unanchored).unwrap(),
+        all.purge_covering(SUBJECT, 0, not_held).unwrap(),
         Some(id(2))
     );
 }
 
-/// Decision D1: an anchored create is before the purge exactly when its
-/// anchor does not hold it, whatever its signed time says; one anchored past
-/// the purge stays, even backdated into the window.
+/// Decision D1: a create is before the purge exactly when its anchor does
+/// not hold it, whatever its signed time says; one anchored past the purge
+/// stays, even backdated into the window, and one dated far past the purge
+/// under an anchor that does not hold it is covered all the same.
 #[test]
 fn content_anchored_past_the_purge_stays() {
     let purge_at = 1_000_000;
     let moderation = SpaceModeration::from_records(&[purge(1, purge_at, 0)]);
-    let held = |_: RoomOperationId| -> Result<Option<bool>, Infallible> { Ok(Some(true)) };
-    let not_held = |_: RoomOperationId| -> Result<Option<bool>, Infallible> { Ok(Some(false)) };
+    let held = |_: RoomOperationId| -> Result<bool, Infallible> { Ok(true) };
     assert_eq!(moderation.purge_covering(SUBJECT, 5, held).unwrap(), None);
     assert_eq!(
         moderation.purge_covering(SUBJECT, 5, not_held).unwrap(),

@@ -693,15 +693,18 @@ impl Graph {
         Ok(())
     }
 
-    /// Whether a channel-scope record's anchor holds the anchor of every
-    /// parent it names in its scope (P-SPACE-AUTHZ rule 3): each of that
-    /// anchor's heads is one of its own, or lies in one's causal past. A
-    /// record of another scope, and one whose parents name no anchor, holds
-    /// them all.
+    /// Whether a channel-scope record names an anchor (P-SPACE-AUTHZ section
+    /// 1), and it holds the anchor of every parent it names in its scope
+    /// (rule 3): each of that anchor's heads is one of its own, or lies in
+    /// one's causal past. A record of another scope needs none: its parents
+    /// are its anchor.
     fn anchor_covers_parents(&self, node: NodeId) -> bool {
         let record = &self.nodes[node];
         if record.channel().is_none() {
             return true;
+        }
+        if record.anchor.is_none() {
+            return false;
         }
         let own: Vec<RoomOperationId> = record.anchor_heads().collect();
         record

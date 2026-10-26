@@ -28,6 +28,7 @@ use hub_core::{
     },
     room_scoped_writer::{
         RoomScopedSegmentIdBody, RoomScopedWriterActionKind, RoomScopedWriterOpenedAction,
+        RoomScopedWriterOpenedExtensions,
     },
     wire::WireVersion,
 };
@@ -882,8 +883,9 @@ fn a_hold_writes_no_rows_and_a_snapshot_ignores_what_arrived_during_it() {
 }
 
 /// The member's second `OPENED` of its lane under `membership` in
-/// `channel_id` at position 1, beside its genuine one: a fork of its chain,
-/// as a device restored from an old backup writes.
+/// `channel_id` at position 1, beside its genuine one, under the anchor it
+/// holds now: a fork of its chain, as a device restored from an old backup
+/// writes.
 fn forked_opened(
     member: &TestAccount,
     room_id: RoomId,
@@ -904,11 +906,17 @@ fn forked_opened(
         predecessor_segment_ids: BoundedVec::new(Vec::new()).expect("no predecessor"),
         branch_nonce: [77; 32],
     };
+    let state = governance::state(&member.app, room_id).expect("the member's governance");
+    let anchor = authoring::current_anchor(member.app.store(), &state, room_id, Some(channel_id))
+        .expect("the member's anchor");
     let action = RoomScopedWriterOpenedAction {
         version: WireVersion::new(),
         kind: RoomScopedWriterActionKind::OPENED,
         next_segment: segment,
-        ext: Default::default(),
+        ext: RoomScopedWriterOpenedExtensions {
+            anchor: Some(anchor),
+            ..Default::default()
+        },
     };
     let manifest_id = member
         .app

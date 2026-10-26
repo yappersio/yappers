@@ -1075,11 +1075,15 @@ fn taint(
     loop {
         let before = differences.len();
         let mut tainted_accounts = BTreeSet::new();
+        let mut joined_apart = BTreeSet::new();
         for (operation, action) in &records.list {
             let operation_id = operation.unsigned.operation_id;
             if differences.contains_key(&operation_id) {
                 if differs(operation_id) {
                     tainted_accounts.extend(loss_subjects(records, operation, action));
+                    if let Action::TargetInviteAccepted(acceptance) = action {
+                        joined_apart.insert(acceptance.target_account_id);
+                    }
                 }
                 continue;
             }
@@ -1112,7 +1116,17 @@ fn taint(
                         tainted_accounts.contains(&invite.unsigned.id_body.author_account_id)
                     })
             );
-            if tainted_accounts.contains(&body.author_account_id) || issued_by_tainted {
+            // A channel's record of a loss rests on its subject's membership,
+            // which an acceptance the two judge apart changes.
+            let about_joined_apart = matches!(
+                action,
+                Action::RevocationCutoff(cutoff)
+                    if joined_apart.contains(&cutoff.subject_account_id)
+            );
+            if tainted_accounts.contains(&body.author_account_id)
+                || issued_by_tainted
+                || about_joined_apart
+            {
                 differences
                     .entry(operation.unsigned.operation_id)
                     .or_insert(Difference::Tainted);
@@ -1904,7 +1918,7 @@ fn profile_equals_per_op_judgment_over_the_subject_model() {
         let state = reduce_scoped_space(room, &history).unwrap();
         let derivation = derive(&history, &state);
         let snapshot = evaluate(&derivation.inputs).snapshot();
-        assert_profile_equals_per_op_judgment(&*snapshot, &history, seed);
+        assert_profile_equals_per_op_judgment(&*snapshot, &state, &history, seed);
     }
 }
 
@@ -5269,7 +5283,8 @@ fn space_anchor(mut space: Vec<RoomOperationId>) -> RoomScopedAnchor {
     }
 }
 
-/// `author`'s rename of `channel` written under `anchor`, or none.
+/// `author`'s rename of `channel` written under `anchor`, or under none, as
+/// a client skipping anchors writes it.
 fn rename_under(
     story: &mut Story<'_>,
     author: usize,
@@ -5285,11 +5300,19 @@ fn rename_under(
         icon: None,
         ext: Default::default(),
     };
-    let mut control = RoomScopedControlAction::channel_updated(&action).unwrap();
-    if let Some(anchor) = anchor {
-        control = control.anchored(anchor);
-    }
-    story.channel_record(author, channel, &control, parents)
+    let control = RoomScopedControlAction::channel_updated(&action).unwrap();
+    let Some(anchor) = anchor else {
+        // Signed exactly as it is: the builder anchors what names none.
+        let draft = story.builder.channel_draft(channel, &control);
+        let place = story.next(author, &draft.scope);
+        let draft = Draft {
+            parents,
+            name_heads: false,
+            ..draft
+        };
+        return story.builder.sign_exactly_at(author, draft, place).0;
+    };
+    story.channel_record(author, channel, &control.anchored(anchor), parents)
 }
 
 /// The owner's unassignment of `assignment`, statement-free or not.
@@ -5406,28 +5429,44 @@ fn anchor_must_be_monotonic_along_a_chain() {
     );
 }
 
-/// P-SPACE-AUTHZ section 6: a statement-free loss never takes from a record
-/// no anchor covers, stored before anchors existed; an older loss, which
-/// states its records, leaves the same record waiting for one.
+/// P-SPACE-AUTHZ section 6 (amended 2026-10-25): a channel-scope record
+/// naming no anchor is refused, whatever the losses, so a client skipping
+/// anchors gains nothing by it -- not even what a concurrent record keeps.
+/// One anchored before a statement-free unassignment keeps its effect, as
+/// honest concurrency does; one anchored before an unassignment that states
+/// its records waits for its record there. Every arrival order agrees.
 #[test]
-fn statement_free_loss_never_takes_from_unanchored_history() {
+fn a_channel_record_naming_no_anchor_is_refused() {
     let cast = cast();
     for (seed, statement_free) in [(83, true), (84, false)] {
         let mut story = Story::new(&cast, seed, plain_member_bits());
         let (_, channel, grant, assignment) = channel_crew(&mut story);
         let unassignment = unassign_as(&mut story, assignment, statement_free, vec![assignment]);
-        let unanchored = rename_under(&mut story, 2, channel, None, vec![grant]);
+        // MEMBER's two devices: one skips anchoring, the other anchors
+        // before the unassignment.
+        let unanchored = rename_under(&mut story, 3, channel, None, vec![grant]);
+        let concurrent = rename_under(
+            &mut story,
+            2,
+            channel,
+            Some(space_anchor(vec![assignment])),
+            vec![grant],
+        );
         let evaluator = assert_order_independent(&story, seed);
         assert_eq!(
             verdict(&evaluator, unassignment),
             GovernanceVerdict::Effective
+        );
+        assert_eq!(
+            verdict(&evaluator, unanchored),
+            GovernanceVerdict::Reject(GovernanceRejectReason::InvalidAnchor)
         );
         let expected = if statement_free {
             GovernanceVerdict::Effective
         } else {
             GovernanceVerdict::Held
         };
-        assert_eq!(verdict(&evaluator, unanchored), expected);
+        assert_eq!(verdict(&evaluator, concurrent), expected);
     }
 }
 
@@ -7194,7 +7233,12 @@ fn signed_everyone_edit_keeps_one_shared_layer_with_500_members_and_only_require
             scope: writer,
             authority: super::writer_authority(history.story.room(), channel, *membership),
             kind: RoomOperationKind::WRITER_LANE_CONTROL,
-            payload: super::opened_payload(writer, &authors[author], history.story.builder.nonce()),
+            payload: super::opened_payload(
+                writer,
+                &authors[author],
+                history.story.builder.nonce(),
+                super::head_anchor(*membership),
+            ),
             parents: Vec::new(),
             name_heads: false,
         };
