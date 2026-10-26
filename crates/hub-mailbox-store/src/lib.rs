@@ -70,7 +70,11 @@ mod startup_tests;
 #[cfg(test)]
 mod test_hooks;
 
+#[cfg(test)]
+mod crash_tests;
 
 #[cfg(test)]
 mod fault_tests;
 
+#[cfg(test)]
+mod model_tests;
