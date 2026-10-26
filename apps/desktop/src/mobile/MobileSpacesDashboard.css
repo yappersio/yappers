@@ -12,6 +12,6 @@
   .mobile-space-row .hub-part-badges { position: static; display: flex; flex-wrap: wrap; justify-content: end; gap: var(--hub-space-1); max-inline-size: 5.25rem; }
   .mobile-space-row > a > svg { color: var(--hub-text-tertiary); }
   :root[data-mobile-runtime] .hub-scope-spaces-dashboard:is(.hub-part-feedback, .hub-part-voice-feedback):empty { display: none; }
-  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-no-match { padding: 24px 16px; }
+  :root[data-mobile-runtime] .hub-scope-spaces-dashboard.hub-part-no-match { padding: var(--hub-space-6) var(--hub-space-4); }
   :root[data-mobile-runtime] .hub-scope-space-edge.hub-part-root .hub-scope-space-edge.hub-part-cards { grid-template-columns: minmax(0, 1fr); }
 }

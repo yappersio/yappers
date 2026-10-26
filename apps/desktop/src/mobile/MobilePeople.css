@@ -1,4 +1,5 @@
 @layer hub.mobile {
+  .mobile-contact-actions:has(.mobile-contact-unblock) { --mobile-list-tail-max: none; }
   .mobile-contact-copy { display: grid; gap: 4px; min-inline-size: 0; padding: 0; border: 0; background: transparent; color: var(--hub-text-body); text-align: start; }
   .mobile-contact-copy :is(strong, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: normal; }
   .mobile-contact-actions { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 0; align-items: center; }

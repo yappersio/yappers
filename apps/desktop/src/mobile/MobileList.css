@@ -25,7 +25,7 @@
   :root[data-mobile-runtime] .mobile-list-name { font: var(--mobile-title); min-inline-size: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: normal; }
   :root[data-mobile-runtime] .mobile-list-secondary { font: var(--mobile-caption); color: var(--hub-text-secondary); min-inline-size: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   :root[data-mobile-runtime] .mobile-list-secondary:empty { display: none; }
-  :root[data-mobile-runtime] .mobile-list-tail { min-inline-size: var(--hub-hit-min); max-inline-size: 7rem; justify-self: end; }
+  :root[data-mobile-runtime] .mobile-list-tail { min-inline-size: var(--hub-hit-min); max-inline-size: var(--mobile-list-tail-max, 7rem); justify-self: end; }
   :root[data-mobile-runtime] .mobile-space-row { border: 0; }
   :root[data-mobile-runtime] .mobile-space-row .mobile-list-tail { display: flex; align-items: center; justify-content: end; gap: var(--hub-space-1); }
   :root[data-mobile-runtime] .hub-scope-people-stage.hub-part-body { inline-size: 100%; padding: 0; gap: 0; }
