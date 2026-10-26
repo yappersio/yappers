@@ -844,11 +844,14 @@ mod start_route_tests {
         // the custom relay and every default one (here the stand-ins), which a
         // dead custom relay leaves to home on.
         // No last resort either: nothing outside this machine is reached.
-        let pending = PendingDevicePairing::start_on(
-            app,
-            EndpointMode::Public,
-            attended,
-            &iroh::RelayMap::empty(),
+        let pending = EndpointConfig::with_local_test_network(
+            None,
+            PendingDevicePairing::start_on(
+                app,
+                EndpointMode::Public,
+                attended,
+                &iroh::RelayMap::empty(),
+            ),
         )
         .await
         .unwrap();
@@ -874,6 +877,7 @@ mod start_route_tests {
             EndpointMode::RelayOnly,
         )
         .relays(unserved_relays())
+        .test_pkarr_relays(Vec::new())
         .bind()
         .await
         .unwrap();

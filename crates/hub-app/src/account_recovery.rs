@@ -524,7 +524,27 @@ mod tests {
 
     /// #20: a password vault opens on every platform, so these tests run off Windows too.
     fn seeded(app: &HubApp) -> crate::AccountInitializationOutcome {
+        app.short_codes().use_registry(Arc::new(
+            hub_net::short_code_registry::MemoryShortCodeRegistry::default(),
+        ));
         app.create_seeded_password_account_fixture(MNEMONIC, &VaultPassword::new(PASSWORD))
+    }
+
+    async fn public_server(app: Arc<HubApp>) -> AccountProtocolServer {
+        let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let relays = hub_net::RelayChoice::Custom(
+            hub_net::CustomRelays::parse(&[format!("https://127.0.0.1:{port}")]).unwrap(),
+        );
+        hub_net::EndpointConfig::with_local_test_network(
+            Some(relays),
+            AccountProtocolServer::start(app, EndpointMode::Public),
+        )
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -608,12 +628,8 @@ mod tests {
             .derive_recovery_material()
             .unwrap();
         let first_context = AccountRecoveryContext::load(&first, material.clone()).unwrap();
-        let first_server = AccountProtocolServer::start(Arc::clone(&first), EndpointMode::Public)
-            .await
-            .unwrap();
-        let second_server = AccountProtocolServer::start(Arc::clone(&second), EndpointMode::Public)
-            .await
-            .unwrap();
+        let first_server = public_server(Arc::clone(&first)).await;
+        let second_server = public_server(Arc::clone(&second)).await;
         let mut first_invalidations = first.subscribe_state_invalidations();
         let mut second_invalidations = second.subscribe_state_invalidations();
 
@@ -693,12 +709,8 @@ mod tests {
         let third = Arc::new(HubApp::open(Some(third_directory.path())).unwrap());
         let third_identity = seeded(&third).account().identity();
         let third_context = AccountRecoveryContext::load(&third, material).unwrap();
-        let second_server = AccountProtocolServer::start(Arc::clone(&second), EndpointMode::Public)
-            .await
-            .unwrap();
-        let third_server = AccountProtocolServer::start(Arc::clone(&third), EndpointMode::Public)
-            .await
-            .unwrap();
+        let second_server = public_server(Arc::clone(&second)).await;
+        let third_server = public_server(Arc::clone(&third)).await;
         recover_from_endpoint(
             &third,
             third_server.endpoint(),

@@ -228,7 +228,11 @@ impl AccountRecoveryDiscoveryRuntime {
 fn bind_socket() -> Result<tokio::net::UdpSocket, io::Error> {
     let mut last_error = None;
     for offset in 0..DISCOVERY_PORT_COUNT {
-        let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT_START + offset);
+        #[cfg(not(test))]
+        let bind_ip = Ipv4Addr::UNSPECIFIED;
+        #[cfg(test)]
+        let bind_ip = Ipv4Addr::LOCALHOST;
+        let address = SocketAddrV4::new(bind_ip, DISCOVERY_PORT_START + offset);
         let bound = UdpSocket::bind(address).and_then(|socket| {
             socket.set_nonblocking(true)?;
             socket.set_broadcast(true)?;
@@ -403,6 +407,7 @@ async fn announce(socket: &tokio::net::UdpSocket, advertisement: &[u8; DISCOVERY
         let _ = socket
             .send_to(advertisement, SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
             .await;
+        #[cfg(not(test))]
         let _ = socket
             .send_to(advertisement, SocketAddrV4::new(Ipv4Addr::BROADCAST, port))
             .await;
@@ -615,6 +620,9 @@ mod tests {
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     fn seeded(app: &HubApp) {
+        app.short_codes().use_registry(Arc::new(
+            hub_net::short_code_registry::MemoryShortCodeRegistry::default(),
+        ));
         app.create_seeded_password_account_fixture(
             MNEMONIC,
             &hub_crypto::VaultPassword::new("discovery test"),
@@ -651,12 +659,26 @@ mod tests {
             .unwrap();
         let first_context = AccountRecoveryContext::load(&first, material.clone()).unwrap();
         let second_context = AccountRecoveryContext::load(&second, material).unwrap();
-        let first_server = AccountProtocolServer::start(Arc::clone(&first), EndpointMode::Public)
-            .await
-            .unwrap();
-        let second_server = AccountProtocolServer::start(Arc::clone(&second), EndpointMode::Public)
-            .await
-            .unwrap();
+        let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let relays = hub_net::RelayChoice::Custom(
+            hub_net::CustomRelays::parse(&[format!("https://127.0.0.1:{port}")]).unwrap(),
+        );
+        let first_server = hub_net::EndpointConfig::with_local_test_network(
+            Some(relays.clone()),
+            AccountProtocolServer::start(Arc::clone(&first), EndpointMode::Public),
+        )
+        .await
+        .unwrap();
+        let second_server = hub_net::EndpointConfig::with_local_test_network(
+            Some(relays),
+            AccountProtocolServer::start(Arc::clone(&second), EndpointMode::Public),
+        )
+        .await
+        .unwrap();
         let first_discovery = AccountRecoveryDiscoveryRuntime::spawn(
             Arc::clone(&first),
             first_server.endpoint().clone(),
