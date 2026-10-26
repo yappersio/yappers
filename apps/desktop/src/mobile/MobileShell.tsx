@@ -22,6 +22,7 @@ import { setMobileDrawerGestureEligible } from "./nativeMetrics";
 import { useMobileDrawer } from "./useMobileDrawer";
 import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
+import "./MobileGeometry.css";
 import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
 import { MobileVoiceBar, MobileVoiceContext } from "./MobileVoiceBar";

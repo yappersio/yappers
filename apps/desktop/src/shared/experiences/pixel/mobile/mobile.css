@@ -1,6 +1,6 @@
 @import url("../../../../styles/tokens/recipes/shared-experiences-pixel-mobile-mobile.css") layer(hub.tokens);
 @layer hub.mobile-skins {
-  :root.hub-exp-pixel[data-mobile-runtime] {
+  :where(:root.hub-exp-pixel)[data-mobile-runtime] {
     --m-header-h: 84px;
     --mobile-pixel-lane:48px;
     --m-card-radius: 0px;

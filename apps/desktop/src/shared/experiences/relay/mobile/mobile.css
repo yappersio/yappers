@@ -1,5 +1,5 @@
 @layer hub.mobile-skins {
-  :root.hub-exp-relay[data-mobile-runtime] {
+  :where(:root.hub-exp-relay)[data-mobile-runtime] {
     --m-header-h:64px; --m-card-radius:0px; --m-dock-surface:var(--hub-surface-chrome-solid);
     --mobile-navigation-surface:var(--hub-surface-chrome-solid);
     --mobile-section:600 18px/24px var(--hub-font-display);

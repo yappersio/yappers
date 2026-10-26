@@ -1,0 +1,68 @@
+/* Mobile skins own materials and motifs; this contract owns their shared geometry.
+   Page surfaces are continuous. Only controls and overlays have shaped corners. */
+@layer hub.mobile-skins {
+  :root[data-mobile-runtime] {
+    --mobile-radius-control: 12px;
+    --mobile-radius-panel: 20px;
+    --mobile-border-width: 1px;
+    --mobile-paper-opacity: 90%;
+    --hub-radius-control: var(--mobile-radius-control);
+    --hub-radius-panel: var(--mobile-radius-panel);
+    --hub-radius-lg: var(--mobile-radius-panel);
+    --hub-radius-md: var(--mobile-radius-control);
+    --hub-motion-utility: 140ms;
+  }
+  :root.hub-exp-night[data-mobile-runtime] { --mobile-radius-control: 4px; --mobile-radius-panel: 8px; --mobile-paper-opacity: 94%; }
+  :root.hub-exp-lens[data-mobile-runtime] { --mobile-radius-control: 6px; --mobile-radius-panel: 12px; --mobile-paper-opacity: 92%; }
+  :root.hub-exp-horizon[data-mobile-runtime] { --mobile-paper-opacity: 88%; }
+  :root.hub-exp-pixel[data-mobile-runtime] { --mobile-radius-control: 0px; --mobile-radius-panel: 0px; --mobile-border-width: 2px; --mobile-paper-opacity: 96%; }
+  :root.hub-exp-relay[data-mobile-runtime] { --mobile-radius-control: 2px; --mobile-radius-panel: 4px; --mobile-border-width: 2px; --mobile-paper-opacity: 96%; }
+  :root[data-mobile-runtime][data-hub-material="solid"] { --mobile-paper-opacity: 100%; }
+
+  .mobile-main { box-sizing: border-box; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-stage {
+    margin: 0; border: 0; border-radius: 0; box-shadow: none;
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"][data-backdrop] .mobile-stage-paper {
+    background: color-mix(in srgb, var(--hub-surface-reading-solid) var(--mobile-paper-opacity), transparent);
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-main-list { position: relative; z-index: var(--hub-layer-local-raised); padding: 0; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-dm-list { padding: 0; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-dm-list > ul {
+    border: 0; border-radius: 0; box-shadow: none; background: transparent;
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-dm-surface { background: transparent; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-dm-link { min-block-size: 72px; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header {
+    --m-header-h: 60px;
+    padding-inline: 8px; gap: 0;
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header :is(.mobile-header-title, .mobile-header-search:not([hidden]), .mobile-header-action-space),
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header > button,
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header-tools button {
+    border: 0; border-radius: var(--mobile-radius-control); box-shadow: none; background: transparent;
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header-title { padding-inline: 4px; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-search { background: var(--hub-surface-reading-solid); }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-trigger { border-radius: var(--mobile-radius-control); }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-tabs.mobile-navigation {
+    box-sizing: border-box; margin: 0; border: 0; border-block-start: var(--mobile-border-width) solid var(--hub-line-default);
+    border-radius: 0; box-shadow: none; min-block-size: 0;
+    padding: 12px 8px calc(4px + var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom, 0px)));
+    background: var(--mobile-navigation-surface);
+  }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation-bed { inset: 0 0 auto; block-size: 8px; overflow: hidden; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation-marker { border-radius: var(--mobile-radius-control); }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop { min-block-size: 56px; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation-label { text-overflow: clip; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-horizon-beacon-sun { inset-block-start: -5px; }
+  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-horizon-beacon-halo { opacity: .25; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-header { z-index: 2; overflow: visible; contain: none; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-stage { margin-block-start: -12px; padding-block-start: 12px; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-header-art { overflow: visible; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header-limb { inset-block-end: -12px; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-bed { block-size: 10px; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-limb { block-size: 12px; }
+  :root.hub-exp-pixel[data-mobile-runtime] .mobile-header { border-block-end: 2px solid var(--hub-line-strong); }
+  :root.hub-exp-lens[data-mobile-runtime] .mobile-lens-reading-glass { display: none; }
+}
