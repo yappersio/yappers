@@ -1,4 +1,5 @@
 import { SettingsConnectionPrivacyGroup } from "./SettingsConnectionPrivacyGroup";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { Globe, KeyRound, RotateCcw, Users } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -19,7 +20,7 @@ import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
  * test round 1, T44; on phones without the panic shortcut, #30), then the existing privacy statements as a list of info Callouts
  * (design-system 10.12.6).
  */
-export function SettingsPrivacySection({ accountId }: { accountId: string }) {
+export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId: string; onOpenBlocked?(): void }) {
   const { messages } = useI18n();
   const text = messages.settings;
 
@@ -28,8 +29,10 @@ export function SettingsPrivacySection({ accountId }: { accountId: string }) {
       titleId="settings-privacy-title"
       scope={text.scopeAccount}
       title={text.privacyTitle}
-      description={text.privacyDescription}
     >
+      {onOpenBlocked && <HubButton variant="quiet" onClick={onOpenBlocked}>
+        {messages.people.blocked}
+      </HubButton>}
       <SettingsConnectionPrivacyGroup />
       <SettingsPresenceGroup />
       <SettingsFriendRequestsGroup />

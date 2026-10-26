@@ -1237,10 +1237,16 @@
 }
 
 .hub-scope-spaces-dashboard.hub-part-banner > img {
+  position: absolute;
+  inset: 0;
   inline-size: 100%;
   block-size: 100%;
   object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
+
+.hub-scope-spaces-dashboard.hub-part-banner > img[data-art-ready] { opacity: 1; }
 
 .hub-scope-spaces-dashboard.hub-part-banner:has(> img)::after {
   content: "";
