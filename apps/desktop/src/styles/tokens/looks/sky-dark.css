@@ -6,20 +6,21 @@
  */
 .hub-look-sky-dark {
   color-scheme: dark;
-  --hub-panel-opacity: 90%;
-  --hub-bg-window: #0f2442;
+  --hub-panel-opacity: 94%;
+  --sky-world-grade: color-mix(in srgb, var(--hub-surface-reading-solid) 76%, transparent);
+  --hub-bg-window: #24374b;
   --hub-surface-chrome: color-mix(in srgb, var(--hub-surface-chrome-solid) var(--hub-panel-opacity), transparent);
-  --hub-surface-chrome-solid: #151d31;
+  --hub-surface-chrome-solid: #223246;
   --hub-surface-nav: color-mix(in srgb, var(--hub-surface-nav-solid) var(--hub-panel-opacity), transparent);
-  --hub-surface-nav-solid: #151d31;
+  --hub-surface-nav-solid: #213044;
   --hub-surface-reading: color-mix(in srgb, var(--hub-surface-reading-solid) var(--hub-panel-opacity), transparent);
-  --hub-surface-reading-solid: #111a2e;
+  --hub-surface-reading-solid: #1b293c;
   --hub-surface-aside: color-mix(in srgb, var(--hub-surface-aside-solid) var(--hub-panel-opacity), transparent);
-  --hub-surface-aside-solid: #151d31;
-  --hub-surface-raised: #1b2640;
-  --hub-surface-sunken: #0c1424;
+  --hub-surface-aside-solid: #213044;
+  --hub-surface-raised: #293b50;
+  --hub-surface-sunken: #172336;
   --hub-surface-overlay: var(--hub-surface-overlay-solid);
-  --hub-surface-overlay-solid: #1b2640;
+  --hub-surface-overlay-solid: #243449;
   --hub-surface-scrim: rgba(4, 9, 20, 0.66);
   --hub-surface-hover: rgba(169, 200, 238, 0.07);
   --hub-surface-nav-hover: rgba(169, 200, 238, 0.08);
@@ -139,7 +140,7 @@
   --hub-slider-thumb: #eef3fb;
   --hub-slider-thumb-edge: none;
   --hub-menu-item-hover: rgba(169, 200, 238, 0.09);
-  --hub-menu-danger-fg: #f17b71;
+  --hub-menu-danger-fg: #ffbac3;
   --hub-tooltip-bg: #26324d;
   --hub-tooltip-fg: #eef3fb;
   --hub-tooltip-edge: 0 0 0 1px rgba(169, 200, 238, 0.16);

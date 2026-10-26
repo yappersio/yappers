@@ -69,7 +69,7 @@
 
 /* Round items (Horizon, Lens): the open folder is a capsule, its ends fully round. */
 :is(.hub-exp-horizon, .hub-exp-lens) .hub-scope-switcher-folder-frame.hub-part-frame {
-  border-radius: var(--hub-radius-fixed-9999);
+  border-radius: var(--hub-radius-panel);
 }
 
 .hub-exp-horizon .hub-scope-switcher-folder-frame.hub-part-frame {

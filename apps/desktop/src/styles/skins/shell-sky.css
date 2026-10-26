@@ -43,9 +43,9 @@
   /* .place:focus-visible */
   --sky-window-focus: 0 0 0 3px #0f2442, 0 0 0 5px #fff;
   /* .place--add .place__window */
-  --sky-window-add: rgba(255, 252, 244, 0.26);
-  --sky-window-add-edge: rgba(255, 255, 255, 0.9);
-  --sky-window-add-fg: #fff;
+  --sky-window-add: var(--hub-surface-chrome-solid);
+  --sky-window-add-edge: var(--hub-text-tertiary);
+  --sky-window-add-fg: var(--hub-text-primary);
   /* .place .unreaddot */
   --sky-unread-dot: #fff;
   --sky-unread-dot-ring: 0 0 0 2px #2f6fc0, 0 2px 4px rgba(12, 32, 64, 0.4);
@@ -64,7 +64,7 @@
   /* .dot--online halo */
   --sky-online-halo: 0 0 0 3px rgba(28, 138, 82, 0.14);
   /* .peek__win and .peek::before radii (no look radius matches) */
-  --sky-peek-picture-radius: 16px;
+  --sky-peek-picture-radius: var(--hub-radius-panel);
   --sky-peek-nub-radius: 3px;
   /* .peek__win::after and .peek__name */
   --sky-peek-shade: linear-gradient(180deg, transparent 45%, rgba(8, 26, 54, 0.6));
@@ -109,8 +109,8 @@
   --sky-voice-level: #3fcf84;
   /* .composer box-shadow, .send and .role radii (P3's composer and role badge) */
   --sky-composer-shadow: 0 0 0 1px rgba(19, 35, 59, 0.14), 0 10px 24px -18px rgba(12, 32, 64, 0.5);
-  --sky-send-radius: 11px;
-  --sky-role-radius: 5px;
+  --sky-send-radius: var(--hub-radius-control);
+  --sky-role-radius: var(--hub-radius-control);
   /* .e2ee: the end-to-end encryption chip's ink and wash (P3's channel header, P5's stage title) */
   --sky-e2ee-ink: #146b43;
   --sky-e2ee-bg: rgba(28, 138, 82, 0.09);
@@ -148,7 +148,7 @@
   --sky-world-shadow: radial-gradient(closest-side, rgba(4, 9, 20, 0.26), rgba(4, 9, 20, 0.1) 60%, transparent);
   --sky-world-soft-mask: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.75) 46.43%, #000 82.14%);
   --sky-online-halo: 0 0 0 3px rgba(74, 192, 128, 0.18);
-  --sky-peek-picture-radius: 16px;
+  --sky-peek-picture-radius: var(--hub-radius-panel);
   --sky-peek-nub-radius: 3px;
   --sky-peek-shade: linear-gradient(180deg, transparent 45%, rgba(4, 9, 20, 0.66));
   --sky-peek-name-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
@@ -177,8 +177,8 @@
   --sky-sync-ink: #a9c8ee;
   --sky-window-focus-current: 0 0 0 7px #0f2442, 0 0 0 9px #fff1cf;
   --sky-composer-shadow: 0 0 0 1px rgba(169, 200, 238, 0.16), 0 10px 24px -18px rgba(0, 0, 0, 0.6);
-  --sky-send-radius: 11px;
-  --sky-role-radius: 5px;
+  --sky-send-radius: var(--hub-radius-control);
+  --sky-role-radius: var(--hub-radius-control);
   --sky-e2ee-ink: #86d6a6;
   --sky-e2ee-bg: rgba(74, 192, 128, 0.14);
   --sky-dock-button: rgba(169, 200, 238, 0.08);
@@ -217,6 +217,8 @@
     background: var(--hub-bg-window);
     pointer-events: none;
   }
+
+  .hub-scope-world.hub-part-root::after { background: var(--sky-world-grade); }
 
   .hub-scope-world.hub-part-slot {
     position: absolute;
@@ -350,7 +352,7 @@
       .hub-scope-sysnav.hub-part-root,
       .hub-scope-window-controls.hub-part-root
     ) {
-    border: 1px solid var(--sky-line-glass);
+    border: var(--hub-line-width) solid var(--sky-line-glass);
     background: var(--hub-surface-chrome);
     box-shadow: var(--sky-shadow-glass);
   }
@@ -389,7 +391,7 @@
   .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
     width: 38px;
     height: 38px;
-    border: 1px solid var(--sky-line-glass);
+    border: var(--hub-line-width) solid var(--sky-line-glass);
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-secondary);
     background: var(--hub-surface-chrome);
@@ -577,7 +579,7 @@
   }
 
   .hub-scope-status-pill.hub-part-root {
-    border: 1px solid var(--sky-line-glass);
+    border: var(--hub-line-width) solid var(--sky-line-glass);
     background: var(--hub-surface-chrome);
     box-shadow: var(--sky-shadow-glass);
   }
@@ -1094,6 +1096,9 @@
   }
 
   @container hub-shell (width < 900px) {
+    .hub-scope-shell.hub-part-titlebar {
+      gap: var(--hub-space-1);
+    }
     .hub-scope-shell.hub-part-layout[data-layout="sky"] {
       --_nav-w: 0px;
       --_nav-gap: 0px;
@@ -1473,6 +1478,14 @@
   .hub-scope-onboarding-stage.hub-part-backdrop {
     overflow: hidden;
     background: var(--hub-bg-window);
+  }
+
+  .hub-scope-onboarding-stage.hub-part-backdrop::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--sky-world-grade);
+    pointer-events: none;
   }
 
   .hub-scope-onboarding-stage.hub-part-backdrop > .hub-scope-world.hub-part-world-layer {

@@ -52,10 +52,10 @@
 .hub-exp-lens {
   --hub-floating-radius: var(--hub-radius-lg);
   --hub-dialog-radius: var(--hub-radius-xl);
-  --hub-tooltip-radius: calc(var(--hub-radius-sm) - 1px);
+  --hub-tooltip-radius: var(--hub-radius-control);
   --hub-toast-radius: var(--hub-radius-lg);
   --hub-sheet-radius: var(--hub-radius-xl);
-  --hub-row-radius: calc(var(--hub-radius-sm) - 1px);
+  --hub-row-radius: var(--hub-radius-control);
   --hub-close-radius: var(--hub-radius-sm);
 }
 

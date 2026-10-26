@@ -39,10 +39,10 @@
   }
 }
 
-/* Horizon: a floating glass pill (a stadium while one line tall); round send 40. */
+/* Horizon: a floating glass panel using the shared panel shape; round send 40. */
 .hub-exp-horizon {
   .hub-scope-composer.hub-part-root {
-    --hub-composer-radius: calc(var(--hub-layout-composer-h) / 2);
+    --hub-composer-radius: var(--hub-radius-panel);
     --hub-composer-send-size: var(--hub-control-lg);
     --hub-composer-shadow: var(--hub-shadow-float);
   }

@@ -366,17 +366,32 @@
   white-space: nowrap;
 }
 
-/* The parts never squeeze into each other: the rows have a fixed height, so in a narrow column
-   the line ends at the row's edge (the round trip goes first) instead of "via relay" running over
-   "Online". */
+/* Fixed-height rows truncate each fact explicitly; translated relay labels must not
+   run outside the member column. The full line remains available in its tooltip. */
 .hub-scope-space-members.hub-part-sub > * {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hub-scope-space-members:is(.hub-part-sub-path, .hub-part-sub-rtt) {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  display: block;
+}
+
+.hub-scope-space-members.hub-part-sub-status {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.hub-scope-space-members.hub-part-sub-rtt {
+  flex-shrink: 10;
+}
+
+.hub-scope-space-members.hub-part-sub-path > svg {
+  display: inline-block;
+  margin-inline-end: var(--hub-space-1);
+  vertical-align: text-bottom;
 }
 
 .hub-scope-space-members:is(.hub-part-sub-path, .hub-part-sub-rtt)::before {

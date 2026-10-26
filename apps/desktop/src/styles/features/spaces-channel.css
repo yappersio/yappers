@@ -1219,8 +1219,8 @@
 .hub-scope-spaces-dashboard.hub-part-action-card { display:grid;place-items:center;min-block-size:0; }
 .hub-scope-spaces-dashboard.hub-part-identity { display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--hub-space-2);padding:var(--hub-space-2); }
 
-/* The Space's backdrop fills its whole card (and a picture from the look's catalog fills Create's
- * and Join's) under a 50% dark scrim; the text over it reads light in every look. */
+/* Space artwork fills the card. Looks can use their reading tint and ink;
+ * the default photographic treatment keeps the original dark scrim. */
 .hub-scope-spaces-dashboard:is(.hub-part-card, .hub-part-action-card) {
   position: relative;
   isolation: isolate;
@@ -1252,16 +1252,16 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--hub-paint-features-spaces-channel-20);
+  background: var(--hub-dashboard-art-scrim, var(--hub-paint-features-spaces-channel-20));
 }
 
 .hub-scope-spaces-dashboard:is(.hub-part-card, .hub-part-action-card):has(.hub-part-banner > img) {
-  --hub-text-primary: var(--hub-paint-features-spaces-channel-21);
-  --hub-text-body: var(--hub-paint-features-spaces-channel-21);
-  --hub-text-secondary: var(--hub-paint-features-spaces-channel-22);
-  --hub-text-tertiary: var(--hub-paint-features-spaces-channel-23);
+  --hub-text-primary: var(--hub-dashboard-ink, var(--hub-paint-features-spaces-channel-21));
+  --hub-text-body: var(--hub-dashboard-ink, var(--hub-paint-features-spaces-channel-21));
+  --hub-text-secondary: var(--hub-dashboard-secondary, var(--hub-paint-features-spaces-channel-22));
+  --hub-text-tertiary: var(--hub-dashboard-tertiary, var(--hub-paint-features-spaces-channel-23));
   color: var(--hub-text-primary);
-  text-shadow: var(--hub-paint-features-spaces-channel-24);
+  text-shadow: var(--hub-dashboard-text-shadow, var(--hub-paint-features-spaces-channel-24));
 }
 
 .hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-banner > img) .hub-scope-spaces-dashboard.hub-part-space-link {

@@ -95,8 +95,8 @@ export const ROLE_TEXT_CONTRAST = 4.7;
  * files in step.
  */
 export const ROLE_TEXT_SURFACES: Readonly<Record<LookId, readonly string[]>> = {
-  "sky-light": ["#ffffff", "#fcf8ef", "#fffdf8"],
-  "sky-dark": ["#111a2e", "#151d31", "#1b2640"],
+  "sky-light": ["#f0f3ef", "#e8eeeb"],
+  "sky-dark": ["#1b293c", "#213044", "#243449"],
   "night-dark": ["#070b16", "#080c19", "#111a2e"],
   "lens-light": ["#ffffff", "#efeeea"],
   "lens-dark": ["#1a1b1e", "#121315", "#222327"],

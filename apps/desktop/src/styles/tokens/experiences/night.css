@@ -7,17 +7,17 @@
 .hub-exp-night {
   /* shape (3.5) */
   --hub-corner: round;
-  --hub-radius-xs: 4px;
-  --hub-radius-sm: 6px;
-  --hub-radius-md: 8px;
-  --hub-radius-lg: 10px;
-  --hub-radius-xl: 12px;
-  --hub-radius-panel: 14px;
-  --hub-radius-stage: 14px;
-  --hub-radius-pill: 999px;
+  --hub-radius-xs: var(--hub-radius-control);
+  --hub-radius-sm: var(--hub-radius-control);
+  --hub-radius-md: var(--hub-radius-control);
+  --hub-radius-lg: var(--hub-radius-panel);
+  --hub-radius-xl: var(--hub-radius-panel);
+  --hub-radius-panel: 8px;
+  --hub-radius-stage: var(--hub-radius-panel);
+  --hub-radius-pill: var(--hub-radius-control);
   --hub-radius-badge: 999px;
-  --hub-radius-control: 8px;
-  --hub-radius-row: 8px;
+  --hub-radius-control: 4px;
+  --hub-radius-row: var(--hub-radius-control);
   --hub-radius-avatar: 50%;
   --hub-cut-s: 0;
   --hub-cut-m: 0;
@@ -32,6 +32,9 @@
   --hub-voice-speaking-gap: 2px;
   --hub-voice-speaking-width-stage: 6px;
   --hub-voice-speaking-gap-stage: 4px;
+  --hub-radius-technical: var(--hub-radius-control);
+  --hub-radius-floating: var(--hub-radius-panel);
+  --hub-radius-capsule: var(--hub-radius-control);
   /* layout (3.5) */
   --hub-layout-chrome-h: 52px;
   --hub-layout-switcher-extent: 52px;

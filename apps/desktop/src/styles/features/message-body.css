@@ -292,7 +292,7 @@
   block-size: calc(50% + var(--hub-space-2));
   border-inline-start: 2px solid var(--msg-reply-line, var(--hub-line-strong));
   border-block-start: 2px solid var(--msg-reply-line, var(--hub-line-strong));
-  border-start-start-radius: var(--msg-reply-radius, var(--hub-radius-fixed-8));
+  border-start-start-radius: var(--msg-reply-radius, var(--hub-radius-control));
   pointer-events: none;
 }
 

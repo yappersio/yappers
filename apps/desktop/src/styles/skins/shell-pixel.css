@@ -369,8 +369,8 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) .hub-part-wordmark {
-  margin-inline-start: 14px;
-  width: 50px;
+  margin-inline-start: 24px;
+  width: 40px;
 }
 
 /* The personal dock (the system navigation) at (94, 18): four 36 x 32 keys on a cream plate. */
@@ -378,7 +378,7 @@
   --_nc: var(--pixel-dock);
   position: absolute;
   top: 18px;
-  left: 94px;
+  left: var(--pixel-dock-start);
   z-index: var(--hub-layer-local-raised);
   height: 32px;
   background: var(--pixel-dock);
@@ -397,10 +397,15 @@
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-item {
   justify-content: center;
-  width: 36px;
+  width: var(--pixel-dock-target);
   height: 32px;
   padding: 0;
   border-radius: 0;
+  color: var(--hub-text-secondary);
+}
+
+/* The menu shares the destination plate, including its light-look ink. */
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav [data-destination="overflow"] > .hub-scope-icon-button {
   color: var(--hub-text-secondary);
 }
 
@@ -474,7 +479,8 @@
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-root {
   position: absolute;
   top: 0;
-  left: 270px;
+  /* Five system destinations plus their four grid seams and one clear gap. */
+  left: calc(var(--pixel-dock-start) + 5 * var(--pixel-dock-target) + 4 * var(--hub-px) + var(--hub-space-4));
   right: 0;
   z-index: var(--hub-layer-local-raised);
   height: var(--hub-layout-chrome-h);

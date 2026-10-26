@@ -152,7 +152,7 @@
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
     /* The look sets every radius to nothing; the count is a circle all the same. */
-    border-radius: var(--hub-radius-fixed-999);
+    border-radius: var(--hub-radius-badge);
     font: 700 10px/1 var(--hub-font-mono);
   }
 

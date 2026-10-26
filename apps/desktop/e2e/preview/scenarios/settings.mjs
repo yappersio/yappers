@@ -9,7 +9,7 @@ export const SETTINGS_SCENARIOS = [
     { kind: "scroll", role: "region", nameKey: "settings.renderingTitle" },
   ] },
   { id: "mobile-notification-sounds", world: "default", route: "/settings/notifications", steps: [
-    { kind: "scroll", role: "switch", nameKey: "notifications.sounds" },
+    { kind: "scroll-target", selector: '[data-scope="slider"][data-part="root"]' },
   ] },
   { id: "settings-downloads", world: "downloads", route: "/settings/contribution",
     steps: [{ kind: "wait", ms: 900 }, { kind: "scroll", role: "region", nameKey: "settings.downloadsTitle" }] },

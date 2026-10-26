@@ -141,8 +141,8 @@
   /* .search: the channel search's edge (P3) */
   --horizon-search-edge: rgba(255, 255, 255, 0.06);
   /* .ch .cnt and .msg radii (P3) */
-  --horizon-radius-count: 9px;
-  --horizon-radius-message: 16px;
+  --horizon-radius-count: var(--hub-radius-control);
+  --horizon-radius-message: var(--hub-radius-panel);
   /* .role (P3) */
   --horizon-role-bg: rgba(255, 255, 255, 0.08);
   /* .att-file .ft: the file tile and its ink (P3) */
@@ -639,7 +639,7 @@
     height: auto;
     padding: 3px 6px;
     border: 0;
-    border-radius: var(--hub-radius-fixed-7);
+    border-radius: var(--hub-radius-control);
     color: var(--hub-text-secondary);
     font: 400 10.5px/1.35 var(--hub-font-mono);
     background: var(--horizon-kbd);
@@ -940,7 +940,7 @@
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
-    border-radius: var(--hub-radius-fixed-9);
+    border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-fg);
     font: 700 10.5px/18px var(--hub-font-ui);
     text-align: center;
@@ -1123,7 +1123,7 @@
     z-index: var(--hub-layer-local-tooltip);
     width: var(--_dock-w);
     padding: 6px;
-    border-radius: var(--hub-radius-fixed-26);
+    border-radius: var(--hub-radius-panel);
   }
 
   .hub-scope-sysnav.hub-part-list {
@@ -1141,7 +1141,7 @@
     width: calc(var(--_dock-w) - 12px);
     height: 40px;
     padding: 0 11px;
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-control);
     color: var(--hub-text-secondary);
     white-space: nowrap;
   }
@@ -1156,7 +1156,7 @@
   }
 
   .hub-scope-sysnav.hub-part-indicator {
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-control);
     background: var(--horizon-tab-active);
     box-shadow: var(--horizon-tab-active-edge);
   }
@@ -1189,7 +1189,7 @@
     inline-size: auto;
     block-size: 16px;
     padding: 0 4px;
-    border-radius: var(--hub-radius-fixed-8);
+    border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-fg);
     font: 700 10px/16px var(--hub-font-ui);
     background: var(--hub-badge-bg);
@@ -1256,7 +1256,7 @@
     min-height: 60px;
     height: 60px;
     padding: 0 8px 0 10px;
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-card);
     box-shadow: var(--horizon-card-edge), var(--hub-shadow-raised);
   }
@@ -1518,7 +1518,7 @@
   .hub-scope-hover-card.hub-part-content:has(> .hub-scope-space-peek.hub-part-root) {
     padding: 0;
     border: 0;
-    border-radius: var(--hub-radius-fixed-18);
+    border-radius: var(--hub-radius-panel);
     background: none;
     box-shadow: none;
   }
@@ -1527,7 +1527,7 @@
     display: block;
     width: 236px;
     padding: 12px;
-    border-radius: var(--hub-radius-fixed-18);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-peek);
     box-shadow: var(--hub-shadow-float), var(--horizon-peek-edge);
   }
@@ -1614,7 +1614,7 @@
     gap: 12px;
     min-height: 128px;
     padding: 14px 14px 12px;
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-sync-bg);
     box-shadow: var(--horizon-sync-rim);
   }
@@ -2071,7 +2071,7 @@
     display: block;
     min-height: 0;
     overflow: visible;
-    border-radius: var(--hub-radius-fixed-26);
+    border-radius: var(--hub-radius-panel);
   }
 
   .hub-scope-home-hero.hub-part-art {
@@ -2080,7 +2080,7 @@
     z-index: auto;
     height: 220px;
     overflow: hidden;
-    border-radius: var(--hub-radius-fixed-26);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-world);
   }
 

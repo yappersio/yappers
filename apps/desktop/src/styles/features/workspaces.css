@@ -43,7 +43,7 @@
   .workspace-separator.is-x { cursor:col-resize; }.workspace-separator.is-y { cursor:row-resize; }
   .workspace-separator:hover,.workspace-separator:focus-visible { background:var(--hub-accent-soft); outline:none; }
   /* No marks at rest: a seam shows its grip only under the pointer or keyboard focus. */
-  .workspace-separator::after { content:""; position:absolute; border-radius:2px; background:var(--hub-line-strong); opacity:0; transition:opacity 120ms var(--hub-ease-standard); }
+  .workspace-separator::after { content:""; position:absolute; border-radius:var(--hub-radius-control); background:var(--hub-line-strong); opacity:0; transition:opacity 120ms var(--hub-ease-standard); }
   .workspace-separator:hover::after,.workspace-separator:focus-visible::after { opacity:1; }
   .workspace-separator.is-x::after { width:2px; height:24px; left:calc(50% - 1px); top:calc(50% - 12px); }.workspace-separator.is-y::after { width:24px; height:2px; left:calc(50% - 12px); top:calc(50% - 1px); }
   .workspace-corner { position:absolute; z-index:8; width:14px; height:14px; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; opacity:0; touch-action:none; }

@@ -279,7 +279,7 @@
   .hub-scope-space-members.hub-part-row {
     gap: 10px;
     padding: 0 8px 0 10px;
-    border-radius: var(--hub-radius-fixed-12);
+    border-radius: var(--hub-radius-control);
   }
 
   .hub-scope-space-members.hub-part-row:is(:hover, :focus-within) {
@@ -352,7 +352,7 @@
   }
 
   .hub-scope-space-members:is(.hub-part-mesh-summary, .hub-part-sync-card) {
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-sync-bg, var(--hub-surface-raised));
     box-shadow: var(--horizon-sync-rim, inset 0 0 0 1px var(--hub-line-subtle));
   }
@@ -600,7 +600,7 @@
   .hub-scope-space-members.hub-part-row {
     gap: 10px;
     padding: 0 8px;
-    border-radius: var(--hub-radius-fixed-9);
+    border-radius: var(--hub-radius-control);
   }
 
   .hub-scope-space-members.hub-part-avatar[data-size="32"] > .hub-scope-avatar {
