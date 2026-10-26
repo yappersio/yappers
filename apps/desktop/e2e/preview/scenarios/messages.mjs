@@ -5,6 +5,13 @@ import { accountId } from "../ids.mjs";
 const aiko = `/messages/classic/${accountId("aiko")}`;
 
 export const MESSAGES_SCENARIOS = [
+  { id: "mobile-group-invite-controls", world: "default", route: "/messages", steps: [
+    { kind: "seed-group-controls" },
+    { kind: "click-target", selector: '.group-chat-inline-header .group-header-identity:not([disabled])' },
+    { kind: "click-target", selector: '.group-info-tabs button:nth-child(2)' },
+    { kind: "wait-for", selector: '[role="spinbutton"]' },
+    { kind: "scroll-target", selector: '[role="spinbutton"]' },
+  ] },
   { id: "workspaces-custom-search", world: "voice-connected", route: "/workspaces", steps: [
     { kind: "click-target", selector: '[data-workspace-tool="search"]' },
     { kind: "wait-for", selector: '.workspace-window-search input' },

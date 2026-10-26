@@ -28,7 +28,7 @@ describe("moderation log view", () => {
     for (const status of Object.values(words.statuses)) expect(text).toContain(status);
     expect(text).toContain(words.authorTime); expect(text).toContain(words.partial); expect(text).toContain(words.next);
     expect(text).toContain("Current member"); expect(text).toContain("Current channel"); expect(text).toContain("Current role");
-    expect(html).toContain('title="' + "e".repeat(64) + '"');
+    expect(html).toContain('aria-label="' + "e".repeat(64) + '"');
     expect(html).toContain('data-part="viewport"'); expect(text).not.toContain("Rejected");
   });
   it("does not make an empty partial scan a claim that no moderation happened", () => {
@@ -48,7 +48,7 @@ describe("moderation log view", () => {
   it("uses the stable identity when a departed target has no currently known name", () => {
     const html = render({ phase: "ready", page: { ...page, rows: [{ ...page.rows[0]!,
       targetAccountId: "9".repeat(64), channelId: null, roleId: null }] }, pending: false, errorCode: null, stale: false });
-    expect(html).toContain('title="' + "9".repeat(64) + '"');
+    expect(html).toContain('aria-label="' + "9".repeat(64) + '"');
     expect(html).not.toContain("Current member");
     expect(html).not.toContain("Current channel");
   });

@@ -1,3 +1,4 @@
+import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { HubTextField } from "../../../shared/ui/primitive/HubTextField";
 import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { File, Hash, Headphones, MessageCircle, MoreHorizontal, PanelsTopLeft, PanelTop, Pin, Search, Users, Video, X } from "lucide-react";
@@ -65,7 +66,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         onContextMenu={event => { event.preventDefault(); event.stopPropagation(); props.onMenu(window.id, event); }}
         onKeyDown={event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); event.stopPropagation(); props.onMenu(window.id, event); } }}>
         <Icon aria-hidden="true" className="workspace-window-kind" />
-        <div className="workspace-window-identity"><span className="workspace-window-title" title={props.title}>{props.title}</span>{props.subtitle && <span className="workspace-window-subtitle" title={props.subtitle}>{props.subtitle}</span>}</div>
+        <div className="workspace-window-identity"><HubTooltip kind="truncation" label={props.title}><span className="workspace-window-title">{props.title}</span></HubTooltip>{props.subtitle && <HubTooltip kind="truncation" label={props.subtitle}><span className="workspace-window-subtitle">{props.subtitle}</span></HubTooltip>}</div>
         <div className="workspace-window-actions">
           <HubIconButton
             label={props.floating ? text.tile : text.float}

@@ -148,7 +148,9 @@ function hasText(value: unknown): boolean {
   return typeof value === "string" ? value.length > 0 : value !== undefined && value !== null;
 }
 
-export interface HubTextFieldProps extends Omit<HubTextFieldChromeProps, "scope"> {}
+export interface HubTextFieldProps extends Omit<HubTextFieldChromeProps, "scope" | "type"> {
+  type?: "text" | "search" | "email" | "url" | "tel" | "password";
+}
 
 /** A plain single-line text field (design-system 6.11). */
 export const HubTextField = forwardRef<HTMLInputElement, HubTextFieldProps>(function HubTextField(props, ref) {

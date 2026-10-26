@@ -64,6 +64,9 @@
   .mobile-voice-view[data-kit-stage] { position: relative; isolation: isolate; }
   .mobile-voice-stage-art { position: absolute; inset: 0; z-index: var(--hub-layer-local-behind); overflow: hidden; pointer-events: none; contain: strict; }
   .mobile-stage-content { display: flex; flex: 1; min-inline-size: 0; min-block-size: 0; overflow-y: auto; overscroll-behavior-y: contain; }
+  /* Touch lists scroll without reserving a desktop scrollbar gutter. */
+  .mobile-stage-content, .mobile-main-list { scrollbar-width: none; }
+  .mobile-stage-content::-webkit-scrollbar, .mobile-main-list::-webkit-scrollbar { display: none; }
   .mobile-stage-content > * { min-inline-size: 0; inline-size: 100%; }
   .mobile-shell :is(.hub-scope-timeline.hub-part-viewport, .mobile-stage-content, .mobile-main-list, .mobile-nav-body, .mobile-context-body) {
     touch-action: pan-y; overscroll-behavior-x: none;

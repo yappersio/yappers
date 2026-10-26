@@ -52,7 +52,7 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
             provider={provider.label} glyph={provider.glyph} thumbnail={poster.thumbnail}
             label={text.playingInWindow} disabled onPlay={onPlay} />
         ) : active ? (
-          <iframe src={url} title={text.providerPlayer(provider.label)}
+          <iframe src={url}
             aria-label={text.providerPlayer(provider.label)}
             allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen
             referrerPolicy="strict-origin-when-cross-origin"

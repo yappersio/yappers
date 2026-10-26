@@ -1,3 +1,5 @@
+import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
+import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useEffect, useRef, useState } from "react";
@@ -27,7 +29,7 @@ import { notificationPreferencesStore } from "../../app/notifications/notificati
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 
 export function GroupInfoSheet({accountId,info,contacts,members,localName,onClose,onShared}:{accountId:string;info:GroupInfo;contacts:readonly ContactSnapshot[];members:readonly ScopedSpaceMember[];localName:string|null;onClose():void;onShared():void}) {
-  const {localeTag}=useI18n();
+  const {localeTag,messages}=useI18n();
   const copy=useGroupsCopy(), confirm=useConfirm(), navigate=useNavigate();
   const [tab,setTab]=useState<"members"|"invite"|"settings">("members"), [busy,setBusy]=useState(false), [error,setError]=useState<string|null>(null);
   const [name,setName]=useState(info.name), [description,setDescription]=useState(info.description ?? "");
@@ -77,7 +79,7 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
         return <li key={member.accountId}><HubAvatar seed={member.accountId} name={nameOf(member)} size="lg" standalone={false}/><span dir="auto">{nameOf(member)}<small>{member.isOwner?copy.owner:member.isAdmin?copy.admin:copy.member}</small></span>{items.length>0&&<HubMenu label={copy.info} items={items} trigger={{kind:"icon",icon:<MoreHorizontal size={18}/>}}/>}</li>;
       })}</ul></>
     : tab==="settings" ? <div className="group-form">
-      {info.canEditInfo&&<><GroupPhotoEditor accountId={accountId} info={info}/><label>{copy.name}<HubTextField value={name} maxLength={128} onChange={e=>{infoDirty.current.add("name");setName(e.target.value);}}/></label><label>{copy.description}<HubTextArea value={description} maxLength={1024} rowsMin={3} onChange={e=>{infoDirty.current.add("description");setDescription(e.target.value);}}/></label>
+      {info.canEditInfo&&<><GroupPhotoEditor accountId={accountId} info={info}/><HubField label={copy.name}><HubTextField value={name} maxLength={128} onChange={e=>{infoDirty.current.add("name");setName(e.target.value);}}/></HubField><HubField label={copy.description}><HubTextArea value={description} maxLength={1024} rowsMin={3} onChange={e=>{infoDirty.current.add("description");setDescription(e.target.value);}}/></HubField>
       <HubButton disabled={busy || !name.trim() || new TextEncoder().encode(name.trim()).length>128 || new TextEncoder().encode(description.trim()).length>1024 || (name.trim()===info.name&&description.trim()===(info.description??""))} onClick={()=>void run(async()=>{await updateGroupInfo(info.groupId,name.trim()===info.name ? null : name.trim(),description.trim()===(info.description??"")?null:description.trim());infoDirty.current.clear();})}>{copy.save}</HubButton></>}
       {admin&&<><HubSwitch label={copy.everyoneInvites} checked={flags.invites} onCheckedChange={v=>flag("invites",v)}/><HubSwitch label={copy.everyoneEdits} checked={flags.edits} onCheckedChange={v=>flag("edits",v)}/><HubSwitch label={copy.approval} checked={flags.approval} onCheckedChange={v=>flag("approval",v)}/>{!flags.approval&&<p className="group-caption">{copy.approvalOff}</p>}<HubSwitch label={copy.fullHistory} description={!flags.history ? copy.fromJoin : undefined} checked={flags.history} onCheckedChange={v=>flag("history",v)}/>
       <HubButton disabled={busy||dirty.current.size===0} onClick={()=>void run(async()=>{await setGroupSettings(info.groupId,flags.invites,flags.edits,flags.approval,flags.history);dirty.current.clear();})}>{copy.save}</HubButton></>}
@@ -90,7 +92,9 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
         <div className="group-section-heading"><h3>{copy.createLink}</h3><p>{copy.linkHint}</p></div>
         <div className="group-form">
           <HubSelect label={copy.expiry} value={expiry} onValueChange={setExpiry} placeholder={copy.expiry} options={[{value:"1",label:copy.oneDay},{value:"7",label:copy.sevenDays},{value:"30",label:copy.thirtyDays},{value:"none",label:copy.never}]}/>
-          <label>{copy.useLimit}<HubTextField type="number" min={1} max={65535} placeholder={copy.unlimited} value={limit} onChange={e=>setLimit(e.target.value)}/></label>
+          <HubField label={copy.useLimit}><HubNumberField value={limit === "" ? 0 : Number(limit)} min={0} max={65535}
+            format={value => value === 0 ? copy.unlimited : String(value)} onCommit={value => setLimit(value === 0 ? "" : String(value))}
+            decrementLabel={messages.ui.numberField.decrement} incrementLabel={messages.ui.numberField.increment} /></HubField>
           <HubSwitch label={copy.linkApproval} description={copy.linkApprovalHint} checked={linkApproval} onCheckedChange={setLinkApproval}/>
         </div>
         <div className="group-section-actions"><HubButton variant="primary" disabled={busy || (limit!=="" && (!Number.isInteger(Number(limit)) || Number(limit)<1 || Number(limit)>65535))} onClick={()=>void run(async()=>{const link=await createGroupLink(info.groupId,expiry==="none" ? null : Number(expiry)*24*60*60*1000,limit==="" ? null : Number(limit),linkApproval);if(current()){setText(link.linkText);if(link.pendingApproval)setError(copy.pending);}})}>{copy.createLink}</HubButton></div>

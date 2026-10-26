@@ -132,7 +132,6 @@ export function HomeRoute({
                   <span
                     data-scope="home-hero"
                     data-part="greeting-name"
-                    title={profile.displayName ?? undefined}
                     data-user-text=""
                     className={
                       "hub-has-scope " +
