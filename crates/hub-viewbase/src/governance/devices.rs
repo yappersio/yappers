@@ -1,0 +1,205 @@
+//! Shared governance devices implementation.
+
+use super::*;
+
+pub(super) fn establish_mailbox<F: Family>(
+    accepted_ids: &[GovernanceOpId],
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+) -> Option<MailboxInboxId> {
+    accepted_ids
+        .iter()
+        .filter_map(|id| {
+            let node = nodes.get(id)?;
+            match &node.action {
+                Action::Authorize(payload) if node.body().logical_height == 0 => {
+                    payload.mailbox().map(|mailbox| (*id, mailbox))
+                }
+                _ => None,
+            }
+        })
+        .min_by_key(|(id, _)| *id)
+        .map(|(_, mailbox)| mailbox)
+}
+
+pub(super) fn reduce_devices<F: Family>(
+    accepted_ids: &[GovernanceOpId],
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    mailbox: Option<MailboxInboxId>,
+    max_ancestry_steps: usize,
+    work: &mut usize,
+    only_device: Option<DeviceId>,
+) -> Result<Vec<DeviceGovernanceState<F::Authorization>>, GovernanceReduceError> {
+    if F::REQUIRES_MAILBOX && mailbox.is_none() {
+        return Ok(Vec::new());
+    }
+    let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
+    let mut reachability = Reachability::<F>::new(nodes, &accepted, max_ancestry_steps);
+    reachability.steps = *work;
+    let mut authorizations: BTreeMap<(DeviceId, u32), Vec<(GovernanceOpId, F::Authorization)>> =
+        BTreeMap::new();
+    let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();
+    for id in accepted_ids {
+        match &node(nodes, id)?.action {
+            Action::Authorize(payload)
+                if (!F::REQUIRES_MAILBOX || payload.mailbox() == mailbox)
+                    && only_device.is_none_or(|device| device == payload.device_id()) =>
+            {
+                authorizations
+                    .entry((payload.device_id(), payload.generation()))
+                    .or_default()
+                    .push((*id, payload.as_ref().clone()));
+            }
+            Action::RevokeWithLanes(payload)
+                if only_device.is_none_or(|device| device == payload.device_id) =>
+            {
+                revocations
+                    .entry((payload.device_id, payload.device_generation))
+                    .or_default()
+                    .push(Revocation {
+                        governance_op_id: *id,
+                        frozen_seq: payload.frozen_seq,
+                        frozen_head: payload.frozen_head,
+                        relationship_lane_map_root: payload.relationship_lane_map_root,
+                        room_lane_map_root: payload.room_lane_map_root,
+                    });
+            }
+            Action::Authorize(_) | Action::Activate(_) | Action::RevokeWithLanes(_) => {}
+        }
+    }
+
+    let device_ids: BTreeSet<_> = authorizations.keys().map(|key| key.0).collect();
+    let mut devices = Vec::new();
+    for device_id in device_ids {
+        let mut generations = Vec::new();
+        let mut prior_evidence = Vec::new();
+        let mut expected_generation = 1_u32;
+        loop {
+            let Some(candidates) = authorizations.get(&(device_id, expected_generation)) else {
+                break;
+            };
+            let mut eligible = Vec::new();
+            for candidate in candidates {
+                if reachability.contains_all_ancestors(candidate.0, &prior_evidence)? {
+                    eligible.push(candidate.clone());
+                }
+            }
+            if eligible.is_empty() {
+                break;
+            }
+
+            let effectful = generation_roots::<F>(&eligible, &mut reachability)?;
+            let frontier = &effectful;
+            let authorization_ids: Vec<_> = effectful.iter().map(|(id, _)| *id).collect();
+            let identical = frontier
+                .iter()
+                .zip(frontier.iter().skip(1))
+                .all(|(a, b)| a.1 == b.1);
+            let (selected_authorization_id, authorization, conflicting_authorizations) =
+                if identical {
+                    let selected = frontier
+                        .iter()
+                        .min_by_key(|(id, _)| *id)
+                        .ok_or(GovernanceReduceError::InternalInvariant)?;
+                    (Some(selected.0), Some(selected.1.clone()), false)
+                } else {
+                    (None, None, true)
+                };
+
+            let mut freezes = Vec::new();
+            for revocation in revocations
+                .get(&(device_id, expected_generation))
+                .into_iter()
+                .flatten()
+            {
+                let mut stateful = false;
+                for (authorize_id, _) in &effectful {
+                    if !reachability.is_ancestor(revocation.governance_op_id, *authorize_id)? {
+                        stateful = true;
+                        break;
+                    }
+                }
+                if stateful {
+                    freezes.push(FreezeConstraint {
+                        governance_op_id: revocation.governance_op_id,
+                        frozen_seq: revocation.frozen_seq,
+                        frozen_head: revocation.frozen_head,
+                        relationship_lane_map_root: revocation.relationship_lane_map_root,
+                        room_lane_map_root: revocation.room_lane_map_root,
+                    });
+                }
+            }
+            let mut conflict_resolved = !conflicting_authorizations;
+            if !conflict_resolved {
+                for freeze in &freezes {
+                    if reachability
+                        .contains_all_ancestors(freeze.governance_op_id, &authorization_ids)?
+                    {
+                        conflict_resolved = true;
+                        break;
+                    }
+                }
+            }
+
+            prior_evidence.extend(eligible.iter().map(|(id, _)| *id));
+            prior_evidence.extend(freezes.iter().map(|freeze| freeze.governance_op_id));
+            prior_evidence.sort_unstable();
+            prior_evidence.dedup();
+            let activation_id = selected_authorization_id.and_then(|authorization_id| {
+                accepted_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        nodes.get(id).is_some_and(|node| {
+                            matches!(&node.action, Action::Activate(payload)
+                        if payload.device_id == device_id
+                            && payload.device_generation == expected_generation
+                            && payload.authorization_op_id == authorization_id)
+                        })
+                    })
+                    .min()
+            });
+            generations.push(DeviceGenerationState {
+                device_generation: expected_generation,
+                authorization_ids,
+                selected_authorization_id,
+                authorization,
+                conflicting_authorizations,
+                conflict_resolved,
+                freezes,
+                activation_id,
+                pending: false,
+                active: false,
+            });
+            if generations
+                .last()
+                .is_some_and(|generation| generation.freezes.is_empty())
+            {
+                break;
+            }
+            let Some(next) = expected_generation.checked_add(1) else {
+                break;
+            };
+            expected_generation = next;
+        }
+
+        if let Some(last) = generations.last_mut() {
+            let eligible = last.authorization.is_some()
+                && !last.conflicting_authorizations
+                && last.freezes.is_empty();
+            let requires_activation = last
+                .selected_authorization_id
+                .and_then(|id| nodes.get(&id))
+                .is_some_and(|node| node.body().action_schema_version == 2);
+            last.pending = eligible && requires_activation && last.activation_id.is_none();
+            last.active = eligible && (!requires_activation || last.activation_id.is_some());
+        }
+        if !generations.is_empty() {
+            devices.push(DeviceGovernanceState {
+                device_id,
+                generations,
+            });
+        }
+    }
+    *work = reachability.steps;
+    Ok(devices)
+}

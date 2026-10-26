@@ -52,6 +52,7 @@ pub use error::{
     GovernanceBufferReason, GovernanceReduceError, GovernanceRejectionReason, ManifestError,
 };
 pub use governance::{
+    MailboxAuthorityError, ValidatedMailboxAuthority,
     AcceptedGovernanceNode, BufferedGovernanceNode, CompleteGovernance, CompleteGovernanceError,
     DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, GovernanceAuthoritySnapshot,
     GovernanceReduction, MAX_DERIVED_MANIFESTS, RejectedGovernanceNode, historical_manifests,

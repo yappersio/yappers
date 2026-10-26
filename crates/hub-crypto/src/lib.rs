@@ -92,8 +92,9 @@ pub use envelope::decrypt_packet;
 #[cfg(feature = "internal-test-hooks")]
 pub use envelope::encrypt_packet_with_recipient_wrap_key_override_for_test;
 pub use envelope::{
-    PacketMetadata, VerifiedPacket, decrypt_verified_packet, encrypt_packet,
-    encrypt_packet_for_devices, encrypt_packet_with_nonce, open_kept_packet,
+    PacketMetadata, VerifiedPacket, decrypt_verified_mailbox_packet, decrypt_verified_packet,
+    encrypt_mailbox_packet, encrypt_mailbox_packet_for_devices, encrypt_packet,
+    encrypt_packet_for_devices, encrypt_packet_with_nonce, local_mailbox_receipt, open_kept_packet,
 };
 pub use error::{CryptoError, EntropyError};
 pub use governance::{
