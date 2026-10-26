@@ -1,0 +1,47 @@
+//! Aligned, finite writer and wake counters updated only with successful admission.
+//! No clocks or commits are owned here; exact retries bypass these counters (I08).
+
+use crate::transaction::WriteTransaction;
+use crate::{Result, StoreError, quota::Scope, schema, tables};
+use hub_core::mailbox_next::storage_types::data_rows::RateRow;
+
+pub(crate) struct Limit {
+    pub(crate) category: u8,
+    pub(crate) window_ms: u64,
+    pub(crate) items: u32,
+    pub(crate) bytes: u64,
+}
+
+pub(crate) fn take(
+    tx: &WriteTransaction,
+    scope: Scope,
+    limit: Limit,
+    now: u64,
+    bytes: u64,
+) -> Result<bool> {
+    let mut key = vec![limit.category];
+    key.extend_from_slice(&scope.key());
+    let window = now
+        .checked_div(limit.window_ms)
+        .ok_or(StoreError::Integrity)?;
+    let mut row: RateRow = tables::get(tx, schema::RATES, &key)?.unwrap_or(RateRow {
+        window,
+        items: 0,
+        bytes: 0,
+        ext: Default::default(),
+    });
+    if row.window != window {
+        row.window = window;
+        row.items = 0;
+        row.bytes = 0;
+    }
+    let next_items = row.items.checked_add(1).ok_or(StoreError::Integrity)?;
+    let next_bytes = row.bytes.checked_add(bytes).ok_or(StoreError::Integrity)?;
+    if next_items > limit.items || next_bytes > limit.bytes {
+        return Ok(false);
+    }
+    row.items = next_items;
+    row.bytes = next_bytes;
+    tables::put(tx, schema::RATES, &key, &row)?;
+    Ok(true)
+}

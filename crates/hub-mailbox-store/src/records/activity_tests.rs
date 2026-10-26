@@ -1,0 +1,221 @@
+//! Successful record traffic refreshes dormant slots, including exact publication retries.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::{
+    fixtures::{publication, publish},
+    policy::DAY_MS,
+};
+use crate::{schema, tables, test_support::Fixture};
+use hub_core::mailbox_next::{
+    inbox::Pending,
+    records::RecordKind,
+    requests::RecordGet,
+    storage_types::slots::{SlotRecord, SlotState},
+};
+
+fn row(fixture: &Fixture) -> SlotRecord {
+    fixture
+        .store
+        .read(|tx| {
+            Ok(tables::get(
+                tx,
+                schema::SLOTS,
+                &schema::slot_key(fixture.allocation, fixture.slots[0]),
+            )?
+            .unwrap())
+        })
+        .unwrap()
+}
+
+fn dormant(fixture: &mut Fixture) {
+    for _ in 0..4 {
+        fixture
+            .store
+            .maintain_slots(fixture.clock, fixture.allocation)
+            .unwrap()
+            .into_outcome();
+    }
+    fixture.clock.wall_ms += 14 * DAY_MS;
+    fixture.clock.monotonic_ms += 14 * DAY_MS;
+    fixture
+        .store
+        .pending(
+            fixture.clock,
+            &fixture.actors[1],
+            &fixture.context(1, 70),
+            &Pending {
+                after_seq: 0,
+                limit: 64,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+        .into_outcome();
+    for _ in 0..8 {
+        fixture
+            .store
+            .maintain_slots(fixture.clock, fixture.allocation)
+            .unwrap()
+            .into_outcome();
+    }
+    assert_eq!(row(fixture).state, SlotState::DORMANT);
+}
+
+fn assert_recent(fixture: &Fixture) {
+    let slot = row(fixture);
+    assert_eq!(slot.state, SlotState::REACTIVATING);
+    assert_eq!(
+        u64::from(slot.last_seen_day),
+        fixture.clock.wall_ms / DAY_MS
+    );
+    assert!(slot.backfill.is_some());
+}
+
+#[test]
+fn identical_record_put_refreshes_activity_before_completed_retry_response() {
+    let mut fixture = Fixture::new(2);
+    let requests = publication(&fixture, RecordKind::RECOVERY, 1, 1, None, &[vec![1; 49]]);
+    publish(&fixture, &requests);
+    dormant(&mut fixture);
+    for (request_id, elapsed) in [(71, 0), (72, DAY_MS)] {
+        fixture.clock.wall_ms += elapsed;
+        fixture.clock.monotonic_ms += elapsed;
+        let committed = fixture
+            .store
+            .record_put(
+                fixture.clock,
+                &fixture.actors[0],
+                &fixture.context(0, request_id),
+                &requests[0],
+            )
+            .unwrap();
+        assert!(committed.outcome().complete);
+        assert_recent(&fixture);
+    }
+    let fixture = fixture.reopen();
+    assert_recent(&fixture);
+}
+
+#[test]
+fn owner_record_get_commits_activity_and_repeated_reads_refresh_last_seen_day() {
+    let mut fixture = Fixture::new(2);
+    publish(
+        &fixture,
+        &publication(&fixture, RecordKind::RECOVERY, 1, 1, None, &[vec![1; 49]]),
+    );
+    dormant(&mut fixture);
+    let request = RecordGet {
+        kind: RecordKind::RECOVERY,
+        record_id: None,
+        page_index: 0,
+        read_proof: None,
+        ext: Default::default(),
+    };
+    for (request_id, elapsed) in [(73, 0), (74, DAY_MS)] {
+        fixture.clock.wall_ms += elapsed;
+        fixture.clock.monotonic_ms += elapsed;
+        let committed = fixture
+            .store
+            .record_get(
+                fixture.clock,
+                Some(&fixture.actors[0]),
+                &fixture.context(0, request_id),
+                &request,
+            )
+            .unwrap();
+        assert_eq!(committed.outcome().page.as_slice(), &[1; 49]);
+        assert_recent(&fixture);
+    }
+    let fixture = fixture.reopen();
+    assert_recent(&fixture);
+}
+
+#[test]
+fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::{CanonicalBytes, encode_canonical_body},
+        mailbox_next::{
+            grants::{AuthorityReadGrant, GrantKind, GrantState, GrantUpdate},
+            requests::{GrantBatch, RecordReadProof},
+        },
+        wire::Ed25519Signature,
+    };
+    let mut fixture = Fixture::new(2);
+    publish(
+        &fixture,
+        &publication(
+            &fixture,
+            RecordKind::ACCOUNT_AUTHORITY,
+            1,
+            1,
+            None,
+            &[vec![1; 40]],
+        ),
+    );
+    let store = fixture.store.config().store_id;
+    let id =
+        hub_crypto::mailbox_next::authority_read_id(store, fixture.writer.public_key()).unwrap();
+    let grant = AuthorityReadGrant {
+        id,
+        read_key: fixture.writer.public_key().into_bytes(),
+        revision: 1,
+        state: GrantState::ACTIVE,
+        ext: Default::default(),
+    };
+    fixture
+        .store
+        .grant_batch(
+            &fixture.actors[1],
+            &fixture.context(1, 75),
+            &GrantBatch {
+                grants: BoundedVec::new(vec![
+                    CanonicalBytes::from_value(&GrantUpdate {
+                        kind: GrantKind::AUTHORITY_READ,
+                        id,
+                        payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+                        ext: Default::default(),
+                    })
+                    .unwrap(),
+                ])
+                .unwrap(),
+                ext: Default::default(),
+            },
+            fixture.clock,
+        )
+        .unwrap()
+        .into_outcome();
+    dormant(&mut fixture);
+    let previous = row(&fixture);
+    let context = fixture.context(1, 76);
+    let request = fixture
+        .writer
+        .sign_record_get(
+            store,
+            RecordGet {
+                kind: RecordKind::ACCOUNT_AUTHORITY,
+                record_id: None,
+                page_index: 0,
+                read_proof: Some(
+                    CanonicalBytes::from_value(&RecordReadProof {
+                        grant_id: id,
+                        signature: Ed25519Signature::from_bytes([0; 64]),
+                        ext: Default::default(),
+                    })
+                    .unwrap(),
+                ),
+                ext: Default::default(),
+            },
+            &context.exporter,
+            &context.request_id,
+        )
+        .unwrap();
+    let committed = fixture
+        .store
+        .record_get(fixture.clock, Some(&fixture.actors[0]), &context, &request)
+        .unwrap();
+    assert_eq!(committed.outcome().page.as_slice(), &[1; 40]);
+    let after = row(&fixture);
+    assert_eq!(after.state, SlotState::DORMANT);
+    assert_eq!(after.last_seen_day, previous.last_seen_day);
+}

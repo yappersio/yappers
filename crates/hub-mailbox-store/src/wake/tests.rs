@@ -1,0 +1,215 @@
+//! Existing R5 envelopes remain slot-owned and separate call/message work coalesces.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+use super::*;
+use crate::{
+    put::tests::{copy_request, submit},
+    test_support::Fixture,
+};
+use hub_core::{
+    bounded::BoundedBytes,
+    codec::encode_canonical_body,
+    push::{PushGatewayKeyId, PushWakeClass, PushWakeResult, SealedPushRegistration},
+    wire::WireVersion,
+};
+
+fn registration(byte: u8) -> BoundedBytes<640> {
+    BoundedBytes::new(
+        encode_canonical_body(&SealedPushRegistration {
+            version: WireVersion::new(),
+            gateway_key_id: PushGatewayKeyId([byte; 8]),
+            hpke_enc: [byte; 32],
+            ciphertext: BoundedBytes::new(vec![byte; 272]).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    )
+    .unwrap()
+}
+fn register(f: &Fixture, byte: u8) {
+    let _ = f
+        .store
+        .push_set(
+            f.clock,
+            &f.actors[0],
+            &f.context(0, 80),
+            &PushSet {
+                registration: Some(registration(byte)),
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+}
+fn take(f: &Fixture) -> Vec<WakeDispatch> {
+    let first = f.store.take_wakes(f.clock).unwrap().into_outcome();
+    if first.is_empty() {
+        f.store.take_wakes(f.clock).unwrap().into_outcome()
+    } else {
+        first
+    }
+}
+
+#[test]
+fn message_coalescing_does_not_delay_a_real_call_or_repeat_a_put() {
+    let mut f = Fixture::new(2);
+    register(&f, 1);
+    let message = copy_request(&f, 81, Wake::MESSAGE);
+    submit(&f, &message);
+    submit(&f, &message);
+    assert!(take(&f).is_empty());
+    submit(&f, &copy_request(&f, 82, Wake::CALL));
+    let calls = take(&f);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].wake().class, PushWakeClass::CALL);
+    let _ = f
+        .store
+        .complete_wake(f.clock, &calls[0], PushWakeResult::SENT, 0)
+        .unwrap();
+    f.clock.wall_ms += 3000;
+    f.clock.monotonic_ms += 3000;
+    let messages = take(&f);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].wake().class, PushWakeClass::MESSAGE);
+    let _ = f
+        .store
+        .complete_wake(f.clock, &messages[0], PushWakeResult::SENT, 0)
+        .unwrap();
+    assert!(take(&f).is_empty());
+    submit(&f, &message);
+    assert!(take(&f).is_empty());
+}
+
+#[test]
+fn stale_invalid_token_reply_cannot_remove_a_rotated_registration() {
+    let f = Fixture::new(1);
+    register(&f, 1);
+    submit(&f, &copy_request(&f, 83, Wake::CALL));
+    let claims = take(&f);
+    assert_eq!(claims.len(), 1);
+    register(&f, 2);
+    let _ = f
+        .store
+        .complete_wake(f.clock, &claims[0], PushWakeResult::GONE, 0)
+        .unwrap();
+    let row = f
+        .store
+        .read(|tx| {
+            Ok(tables::get::<SlotRecord>(
+                tx,
+                schema::SLOTS,
+                &schema::slot_key(f.allocation, f.slots[0]),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    assert_eq!(
+        row.push_registration.unwrap().as_slice(),
+        registration(2).as_slice()
+    );
+}
+
+#[test]
+fn provider_failure_has_bounded_retries_and_never_changes_custody() {
+    let mut f = Fixture::new(1);
+    register(&f, 1);
+    submit(&f, &copy_request(&f, 84, Wake::CALL));
+    let claims = take(&f);
+    let deadline = claims[0].deadline();
+    let _ = f
+        .store
+        .complete_wake(f.clock, &claims[0], PushWakeResult::RETRY, u32::MAX)
+        .unwrap();
+    f.clock.monotonic_ms += deadline - f.clock.wall_ms;
+    f.clock.wall_ms = deadline;
+    assert!(take(&f).is_empty());
+    assert!(crate::put::tests::meta(&f, 84).is_some());
+    let row = f
+        .store
+        .read(|tx| {
+            Ok(tables::get::<SlotRecord>(
+                tx,
+                schema::SLOTS,
+                &schema::slot_key(f.allocation, f.slots[0]),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    assert!(row.push_registration.is_some());
+}
+
+#[test]
+fn unknown_optional_r5_registration_never_blocks_the_inbox_or_produces_a_wake() {
+    use hub_core::mailbox_next::inbox::Pending;
+    let mut f = Fixture::new(1);
+    register(&f, 1);
+    // First create eligible dirty work, then simulate a newer writer's canonical token.
+    submit(&f, &copy_request(&f, 85, Wake::CALL));
+    let mut future = registration(1).into_inner();
+    future.extend_from_slice(&[3, 3, 1, 9]);
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let key = schema::slot_key(f.allocation, f.slots[0]);
+            let mut slot: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.unwrap();
+            slot.push_registration = Some(BoundedBytes::new(future.clone()).unwrap());
+            tables::put(tx, schema::SLOTS, &key, &slot)
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(take(&f).is_empty());
+    let pending = f
+        .store
+        .pending(
+            f.clock,
+            &f.actors[0],
+            &f.context(0, 86),
+            &Pending {
+                after_seq: 0,
+                limit: 64,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+        .into_outcome();
+    assert_eq!(pending.items.len(), 1);
+    submit(&f, &copy_request(&f, 86, Wake::MESSAGE));
+    f.clock.wall_ms += 3000;
+    f.clock.monotonic_ms += 3000;
+    assert!(take(&f).is_empty());
+    let slot = f
+        .store
+        .read(|tx| {
+            Ok(tables::get::<SlotRecord>(
+                tx,
+                schema::SLOTS,
+                &schema::slot_key(f.allocation, f.slots[0]),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    assert_eq!(slot.push_registration.unwrap().as_slice(), future);
+}
+
+#[test]
+fn an_inflight_success_preserves_fresh_dirtiness_without_renewing_its_horizon() {
+    let mut f = Fixture::new(1);
+    register(&f, 1);
+    let first = copy_request(&f, 87, Wake::CALL);
+    submit(&f, &first);
+    let claim = take(&f).pop().unwrap();
+    let deadline = claim.deadline();
+    f.clock.wall_ms += 1_000;
+    f.clock.monotonic_ms += 1_000;
+    submit(&f, &copy_request(&f, 88, Wake::CALL));
+    f.store
+        .complete_wake(f.clock, &claim, PushWakeResult::SENT, 0)
+        .unwrap()
+        .into_outcome();
+    let newer = take(&f).pop().unwrap();
+    assert_eq!(newer.deadline(), deadline);
+    // Exact retry does not introduce another dirty generation.
+    submit(&f, &first);
+    f.store
+        .complete_wake(f.clock, &newer, PushWakeResult::SENT, 0)
+        .unwrap()
+        .into_outcome();
+    assert!(take(&f).is_empty());
+}

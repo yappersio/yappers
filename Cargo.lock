@@ -3143,6 +3143,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-mailbox-store"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "hub-core",
+ "hub-crypto",
+ "redb",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "hub-net"
 version = "0.1.0"
 dependencies = [

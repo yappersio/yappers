@@ -1,0 +1,153 @@
+//! Separate public/invitation admission with atomic work spending. Current policy
+//! precedes retained-ID success; retries do not consume rates, work or quota again.
+
+use crate::transaction::WriteTransaction;
+use crate::{
+    ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, auth, data,
+    put::Placement, quota::Scope, rate, request_pool, request_work, schema, tables,
+};
+use hub_core::{
+    codec::decode_canonical_body,
+    mailbox_next::{
+        ids::AllocationId,
+        records::RecoveryEnabled,
+        replies::{PutReply, PutState},
+        requests::RequestPut,
+        storage_types::data_rows::PoolKind,
+        work::{AdmissionKind, WorkProof},
+    },
+};
+use hub_crypto::mailbox_next::request_work_binding;
+
+impl Store {
+    /// Admits a fixed-class public request or invitation after Immediate commit.
+    /// The service invokes this synchronous operation in its bounded work executor.
+    pub fn request_put(
+        &self,
+        clock: ClockSample,
+        context: &RequestContext,
+        request: &RequestPut,
+    ) -> Result<StoreCommit<PutReply>> {
+        self.write(clock, true, |tx, now| {
+            self.request_put_tx(tx, context, request, now)
+        })
+    }
+
+    pub(crate) fn request_put_tx(
+        &self,
+        tx: &WriteTransaction,
+        context: &RequestContext,
+        request: &RequestPut,
+        now: u64,
+    ) -> Result<PutReply> {
+        auth::understood(request)?;
+        if context.request_id == [0; 16] {
+            return Err(StoreError::Auth);
+        }
+        let copy = request.copy.decode()?;
+        let header = copy.header.decode()?;
+        let owner = tables::raw_get(tx, schema::REQUEST_INDEX, header.grant_id.as_bytes())?
+            .ok_or(StoreError::Denied)?;
+        let allocation = AllocationId::from_bytes(
+            owner
+                .as_slice()
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?,
+        );
+        let current = self.current_allocation(tx, allocation)?;
+        let roster = current.roster.decode()?;
+        let policy = request_pool::current_policy(tx, allocation)?.ok_or(StoreError::Denied)?;
+        let bootstrap = policy.bootstrap.decode()?;
+        if policy.enabled != RecoveryEnabled::ENABLED
+            || policy.entry_id != header.grant_id.into_bytes()
+            || bootstrap.epoch != header.epoch
+        {
+            return Err(StoreError::Denied);
+        }
+        if data::retained(tx, header.copy_id, now)? {
+            return Ok(PutReply {
+                state: PutState::COMMITTED,
+                ext: Default::default(),
+            });
+        }
+        let admission = request.admission.decode()?;
+        let (pool, offer, limit) = match admission.kind {
+            AdmissionKind::INVITATION => {
+                let supplied: [u8; 32] = admission
+                    .payload
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| StoreError::Denied)?;
+                // Hash's fixed-array PartialEq uses constant_time_eq_32. This
+                // wraps the raw token bytes; it does not hash or log the token.
+                if blake3::Hash::from(bootstrap.invitation_token) != supplied {
+                    return Err(StoreError::Denied);
+                }
+                (
+                    PoolKind::INVITATION,
+                    None,
+                    policy.invitation_per_hour.min(32),
+                )
+            }
+            AdmissionKind::WORK => {
+                let proof = decode_canonical_body::<WorkProof>(admission.payload.as_slice())?;
+                let binding = request_work_binding(request.copy.as_bytes())?;
+                let offer = request_work::verify_request_work(
+                    tx,
+                    &self.config,
+                    context,
+                    now,
+                    &binding,
+                    &proof,
+                )?;
+                (
+                    PoolKind::PUBLIC,
+                    Some(offer),
+                    policy.stranger_per_hour.min(6),
+                )
+            }
+            _ => return Err(StoreError::Denied),
+        };
+        let scope = if pool == PoolKind::PUBLIC {
+            Scope::Public(allocation)
+        } else {
+            Scope::Invitation(allocation)
+        };
+        if !rate::take(
+            tx,
+            scope,
+            rate::Limit {
+                category: 3,
+                window_ms: 3_600_000,
+                items: u32::from(limit),
+                bytes: u64::MAX,
+            },
+            now,
+            0,
+        )? {
+            return Err(StoreError::RetryLater);
+        }
+        let plan = roster.plan.decode()?;
+        let reply = self.admit_copy_tx(
+            tx,
+            &copy,
+            Placement {
+                allocation,
+                plan: &plan,
+                epoch: bootstrap.epoch,
+                author_slot: None,
+                grant: None,
+                pool,
+            },
+            now,
+        )?;
+        if let Some(offer) = offer {
+            request_work::spend_work(tx, &offer)?;
+        }
+        request_work::cleanup_work(tx, now)?;
+        Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests;
