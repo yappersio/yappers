@@ -199,6 +199,7 @@ function parseArgs(argv) {
     forcedColors: false,
     reducedMotion: false,
     mobile: false,
+    safeArea: null,
     overflowReport: false,
     wrapReport: false,
     flexWrapReport: false,
@@ -239,6 +240,10 @@ function parseArgs(argv) {
     }
     const value = argv[index + 1];
     switch (flag) {
+      case "--safe-area":
+        options.safeArea = value.split(",").map(Number);
+        if (options.safeArea.length !== 2 || options.safeArea.some(n => !Number.isFinite(n) || n < 0)) throw new Error("--safe-area needs top,bottom pixels");
+        break;
       case "--port":
         options.port = Number(value);
         break;
@@ -333,6 +338,7 @@ function casesForScenario(scenarioId, options) {
             for (const scheme of options.schemes) {
               const [width, height] = viewport.split("x").map(Number);
               const query = new URLSearchParams({ scenario: scenarioId });
+              if (catalogueEntry?.steps?.length) query.set("run", "none");
               if (route !== null) query.set("route", route);
               if (look !== null) query.set("look", look);
               // Always explicit, never the machine's own system locale
@@ -707,6 +713,13 @@ async function capture(browser, group, options, defects, notes) {
     ...(options.mobile ? { userAgent: MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
+  if (options.safeArea) await page.addInitScript(([top, bottom]) => {
+    const apply = () => {
+      document.documentElement?.style.setProperty("--hub-mobile-safe-top", `${top}px`);
+      document.documentElement?.style.setProperty("--hub-mobile-safe-bottom", `${bottom}px`);
+    };
+    apply(); document.addEventListener("DOMContentLoaded", apply);
+  }, options.safeArea);
   // `--layout-shift`: every layout shift from the first paint on, the scenario's own steps included.
   if (options.layoutShift) {
     await page.addInitScript(() => {
@@ -744,6 +757,21 @@ async function capture(browser, group, options, defects, notes) {
         READY_TIMEOUT_MS,
       )
       .catch((error) => errors.push(`Scenario readiness: ${error.message}`));
+    const scenarioSteps = SCENARIO_CATALOGUE[first.scenario]?.steps ?? [];
+    for (const step of scenarioSteps) {
+      if (step.kind === "click" || step.kind === "scroll") {
+        const name = await page.evaluate(key => window.__HUB_PREVIEW__.t(key), step.nameKey);
+        const target = page.getByRole(step.role, { name, exact: true }).first();
+        if (step.kind === "scroll") await target.scrollIntoViewIfNeeded(); else await target.click();
+      } else if (step.kind === "click-named") {
+        const scope = step.scope ? page.locator(`[data-scope="${step.scope}"]`) : page;
+        await scope.getByRole(step.role, { name: step.name, exact: true }).first().click();
+      } else if (step.kind === "click-target") await page.locator(step.selector).first().click();
+      else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
+      else if (step.kind === "wait") await page.waitForTimeout(step.ms);
+      else if (step.kind === "key") await page.keyboard.press([step.ctrl && "Control", step.alt && "Alt", step.shift && "Shift", step.meta && "Meta", step.key].filter(Boolean).join("+"));
+      else await page.evaluate(step => window.__HUB_PREVIEW__.run([step]), step);
+    }
     await page.waitForTimeout(options.settleMs);
     // Account activation may settle after the first route request. Bare route captures must
     // prove the requested screen, never silently save Home under a different filename.
@@ -759,7 +787,8 @@ async function capture(browser, group, options, defects, notes) {
       // Settings and Messages have intentional default-section redirects.
       if (reached && reached !== expectedRoute &&
           !(expectedRoute === "/settings" && reached.startsWith("/settings/")) &&
-          !(expectedRoute === "/messages" && reached.startsWith("/messages/"))) {
+          !(expectedRoute === "/messages" && reached.startsWith("/messages/")) &&
+          !(/^\/spaces\/[^/]+$/.test(expectedRoute) && reached.startsWith(`${expectedRoute}/channels/`))) {
         errors.push(`Expected route ${expectedRoute}, reached ${reached}`);
       }
     }

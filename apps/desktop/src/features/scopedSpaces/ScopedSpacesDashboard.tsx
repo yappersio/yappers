@@ -3,7 +3,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileSpacesDashboard.css";
 import { MobileTabHeader } from "../../mobile/MobileTabHeader";
 import { useMobileCopy } from "../../mobile/mobileCopy";
-import { ChevronRight, Link2, LogIn, MoreHorizontal, Plus, RotateCcw, Volume2 } from "lucide-react";
+import { ArrowDownUp, ChevronRight, Link2, LogIn, Plus, RotateCcw, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useStore } from "zustand";
@@ -18,10 +18,9 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedDashboardChannel, ScopedDashboardParticipant } from "../../bridge/scopedSpacesDashboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
-import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
@@ -84,12 +83,6 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   const [sort, setSort] = useState<ScopedDashboardSort>(initialSort);
   // The phone's Spaces tab searches its cards from the shared tab bar.
   const [query, setQuery] = useState("");
-  // Its "+" asks create or join; the chosen dialog takes the focus, so this one returns it only on a plain close.
-  const [actions, setActions] = useState<"closed" | "open" | "chosen">("closed");
-  function choose(open: () => void) {
-    setActions("chosen");
-    open();
-  }
   const eligible = useMemo(() => spaces.filter((space) => space.isMember && !space.archived), [spaces]);
   const switcher = useSwitcherItems({ accountId, spaces: eligible, listStatus: "ready" });
   const dockOrder = useMemo(() => switcherSpaceOrder(switcher.items).map((space) => space.spaceId), [switcher.items]);
@@ -146,20 +139,18 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
     <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
       aria-busy={loading || undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-root">
       {mobile && <MobileTabHeader tab="spaces" search={{ value: query, onValueChange: setQuery, label: mobileCopy.searchSpaces,
-        clearLabel: messages.ui.searchField.clear }} action={<HubIconButton label={mobileCopy.spaceActions} icon={<MoreHorizontal size={24} />}
-        data-mobile-action="space-actions" onClick={() => setActions("open")} />} />}
-      {mobile && <HubDialog open={actions === "open"} onClose={() => setActions("closed")}
-        title={mobileCopy.spaceActions} closeLabel={mobileCopy.close} size="sm" returnFocus={actions !== "chosen"}>
-        <div className="mobile-space-choices">
-          <HubButton variant="quiet" icon={<Plus size={24} />} trailing={<ChevronRight size={20} />}
-            data-space-choice="create" onClick={() => choose(onCreate)}>{text.createSpace}</HubButton>
-          <HubButton variant="quiet" icon={<LogIn size={24} />} trailing={<ChevronRight size={20} />}
-            data-space-choice="join" onClick={() => choose(onJoin)}>{text.joinWithLinkTitle}</HubButton>
-        </div>
-        <HubRadioGroup legend={text.dashboardSort} value={sort}
-          options={SORTS.map((value) => ({ value, label: sortLabels[value] }))}
-          onValueChange={(value) => { if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort); }} />
-      </HubDialog>}
+        clearLabel: messages.ui.searchField.clear }} action={<>
+        <HubMenu label={sortLabels[sort]} items={[{ kind: "radio-group", id: "space-sort", label: "", value: sort,
+          items: SORTS.map(value => ({ value, label: sortLabels[value] })),
+          onValueChange: value => { if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort); },
+        }]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={text.dashboardSort}
+          icon={<ArrowDownUp size={22} />} data-mobile-action="space-sort" /> }} />
+        <HubMenu label={mobileCopy.spaceActions} items={[
+          { id: "create", label: text.createSpace, icon: <Plus size={22} />, onSelect: onCreate },
+          { id: "join", label: text.joinWithLinkTitle, icon: <LogIn size={22} />, onSelect: onJoin },
+        ]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={mobileCopy.spaceActions}
+          icon={<Plus size={24} />} data-mobile-action="space-actions" /> }} />
+      </>} />}
       <ScopedPendingJoinsList />
       <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
