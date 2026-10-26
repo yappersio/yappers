@@ -30,7 +30,7 @@
   block-size: var(--hub-space-10);
   overflow: hidden;
   border-radius: var(--hub-radius-avatar);
-  border: 1px solid var(--hub-line-subtle);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
   background: var(--hub-surface-sunken);
   color: var(--hub-text-tertiary);
 }

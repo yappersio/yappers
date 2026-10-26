@@ -13,7 +13,7 @@
 // than it can show scrolls them, with `create` and `join` pinned after the
 // scroll (useSwitcherScroller; owner 2026-09-29).
 
-import { ArrowDown, ArrowUp, Building2, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
+import { ArrowDown, ArrowUp, Building2, ChevronDown, FolderInput, FolderMinus, FolderPlus, LogOut, Pin, PinOff } from "lucide-react";
 import {
   lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState,
   type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent,
@@ -51,7 +51,7 @@ import { spaceCodes } from "../../shared/ui/art/spaceCode";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { getLayerRoots } from "../../shared/ui/overlay/useLayerRoot";
-import { HubContextMenuLayer, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
+import { HubContextMenuLayer, HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { promoteForGesture } from "../../shared/ui/motion/promote";
 import { spaceArtStore,placeForLook } from "../../state/appearance/spaceArtStore";
 import { nextDockFolderId } from "../../state/layout/dockMutations";
@@ -201,7 +201,9 @@ function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: 
 }
 
 export function SwitcherHost({ accountId, data, render }: { accountId: string; data: SwitcherData; render?(props: SwitcherProps): ReactNode }) {
-  const { switcherOrientation: orientation } = useShellMetrics();
+  const { switcherOrientation: orientation, width } = useShellMetrics();
+  const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
+  const compactSwitcher = experience !== "horizon" && orientation === "horizontal" && (width === "compact" || width === "narrow" || width === "standard" || width === "wide");
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
   const Switcher = useDecor("SpaceSwitcher");
@@ -560,9 +562,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   }
 
   /** An item's accessible name, with the facts a tile shows (unread, voice, refreshing, owner). */
-  function labelOf(index: number): string {
-    const item = items[index];
-    const name = names[index];
+  function labelFor(item: SwitcherItem): string {
+    const name = itemName(item);
     const facts: string[] = [];
     if (item.kind === "space") {
       if (item.syncing !== null) facts.push(text.syncing[item.syncing]);
@@ -584,6 +585,18 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         return text.join;
     }
   }
+
+  const labelOf = (index: number) => labelFor(items[index]);
+  const switcherMenuEntry = (item: SwitcherItem): HubMenuEntry => item.kind === "group" ? {
+    kind: "submenu", id: item.id, label: itemName(item), items: item.children.map(switcherMenuEntry),
+  } : item.kind === "space" ? {
+    kind: "radio-group", id: item.id, label: messages.shell.regions.switcher, labelHidden: true,
+    value: currentId ?? "", items: [{ value: item.id, label: itemName(item), disabled: item.syncing !== null }],
+    onValueChange: () => activate(item, root.current?.getBoundingClientRect(), true, root.current),
+  } : {
+    id: item.id, label: labelFor(item),
+    onSelect: () => activate(item, root.current?.getBoundingClientRect(), true, root.current),
+  };
 
   const itemProps = (index: number): SwitcherItemBindings => {
     const item = items[index];
@@ -703,10 +716,15 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         "data-scope": "switcher",
         "data-part": "root",
         "data-region": "switcher",
+        "data-presentation": compactSwitcher ? "menu" : "dock",
         "aria-label": messages.shell.regions.switcher,
       })} >
-      {render ? render(props) : <Switcher {...props} />}
-      <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />
+      {compactSwitcher ? <HubMenu label={messages.shell.regions.switcher}
+        trigger={{ kind: "custom", render: (bindings) => <button {...bindings} className="shell-spaces-menu">
+          <Building2 size={18} /><span>{messages.shell.routes.spaces}</span><ChevronDown size={14} />
+        </button> }}
+        items={data.items.map(switcherMenuEntry)} /> : render ? render(props) : <Switcher {...props} />}
+      {!compactSwitcher && <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />}
       {menu !== null && (
         <HubContextMenuLayer
           label={text.itemMenu(itemName(menu.item))}

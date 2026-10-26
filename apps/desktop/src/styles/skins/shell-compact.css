@@ -1,8 +1,7 @@
-/* Shared compact title-strip budget. Existing shell width classes correspond to
- * <1280 CSS px; each look keeps its own mark, material, shape and caption controls.
- * Explicit shell selectors outrank pack sizes, so hidden search text never leaves
- * behind a wide empty pill. Imported into hub.skins, not an unlayered override. */
-.hub-scope-shell.hub-part-root:is([data-width="compact"], [data-width="narrow"], [data-width="standard"]) {
+/* A narrow desktop uses menus, not smaller targets. Pack layouts retain their
+ * rail/skyline positions; this shared completion owns the title-strip budget. */
+.hub-scope-shell.hub-part-root:is([data-width="compact"], [data-width="narrow"], [data-width="standard"], [data-width="wide"]) {
+  --_chrome-target: calc(var(--hub-space-8) + var(--hub-space-1));
   & .hub-scope-shell.hub-part-brand .hub-scope-wordmark:is(.hub-part-name, .hub-part-word, .hub-part-sign) {
     position: absolute;
     inline-size: 1px;
@@ -14,53 +13,80 @@
     white-space: nowrap;
     border: 0;
   }
-
   & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-brand {
-    min-inline-size: 0;
-    margin-inline-end: 0;
-    padding-inline-end: 0;
-    gap: var(--hub-space-1);
+    flex-shrink: 0;
+    margin-inline-end: var(--hub-space-2);
+    gap: var(--hub-space-2);
   }
-
   & .hub-scope-search-pill.hub-part-root {
-    flex: 0 0 var(--hub-control-md);
-    width: var(--hub-control-md);
-    min-width: var(--hub-control-md);
-    max-width: var(--hub-control-md);
-    height: var(--hub-control-md);
+    flex: 0 0 var(--_chrome-target);
+    width: var(--_chrome-target);
+    min-width: var(--_chrome-target);
+    max-width: var(--_chrome-target);
+    height: var(--_chrome-target);
     padding: 0;
     gap: 0;
     align-self: center;
     justify-content: center;
   }
-
   & .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) { display: none; }
   & .hub-scope-search-pill.hub-part-icon { margin: 0; }
-
-  /* Text tabs (Relay) retain their label budget. Only already-icon-only
-   * destinations tighten, leaving notification badges and native controls intact. */
-  &[data-sysnav="icons"] .hub-scope-sysnav.hub-part-list { gap: var(--hub-space-0-5); }
+  &[data-sysnav="icons"] .hub-scope-sysnav.hub-part-list { gap: var(--hub-space-1); }
   &[data-sysnav="icons"] .hub-scope-sysnav.hub-part-item {
-    width: var(--hub-control-sm);
-    min-width: var(--hub-control-sm);
+    width: var(--_chrome-target);
+    min-width: var(--_chrome-target);
+    justify-content: center;
     padding-inline: 0;
   }
-
-  & .hub-scope-lens-band.hub-part-centre { gap: var(--hub-space-1); }
+  & .hub-scope-switcher.hub-part-root[data-presentation="menu"] {
+    display: flex;
+    align-items: center;
+    flex: 1 0 auto;
+    min-width: max-content;
+    padding-inline: var(--hub-space-2);
+    pointer-events: auto;
+  }
+  & .hub-scope-switcher[data-presentation="menu"] > .shell-spaces-menu {
+    color: var(--hub-text-on-chrome);
+    background: var(--hub-chrome-sunken);
+    border-radius: var(--hub-radius-control);
+    min-height: var(--_chrome-target);
+  }
+  & .hub-scope-lens-band.hub-part-centre { gap: var(--hub-space-2); }
+  & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip, .hub-scope-dm-call-chip) {
+    container-type: normal;
+    flex: 0 1 280px;
+    min-width: 150px;
+    max-width: 280px;
+    margin-inline: var(--hub-space-2);
+  }
 }
 
-.hub-exp-night .hub-scope-shell.hub-part-root:is([data-width="compact"], [data-width="narrow"], [data-width="standard"]) header.hub-scope-shell.hub-part-titlebar {
-  padding-inline-start: var(--hub-space-2);
+/* The menu replaces landmarks at narrow widths, not their reserved caption row. */
+.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher[data-presentation="menu"] {
+  right: auto;
+  width: max-content;
 }
 
-.hub-exp-night .hub-scope-shell.hub-part-root:is([data-width="compact"], [data-width="narrow"], [data-width="standard"]) .hub-scope-search-pill.hub-part-root {
-  border-radius: var(--hub-radius-pill);
-  background: transparent;
-  box-shadow: none;
+.hub-scope-shell.hub-part-titlebar .hub-scope-brand-bird {
+  flex: none;
+  overflow: visible;
+}
+.hub-scope-sysnav [data-destination="overflow"] > .hub-scope-icon-button {
+  color: var(--hub-text-on-chrome);
+}
+.hub-scope-voice-chip.hub-part-root > .hub-scope-icon-button { flex: none; }
 
-  &:hover { background: var(--hub-surface-hover); color: var(--hub-text-primary); }
+.shell-spaces-menu { display: flex; align-items: center; gap: var(--hub-space-2); padding-inline: var(--hub-space-3); font: var(--hub-type-nav-item); cursor: pointer; }
+.shell-spaces-menu:hover { box-shadow: inset 0 0 0 var(--hub-line-width) var(--hub-line-strong); }
+
+/* Zoomed desktop windows retain the labelled menu's accessible name while its
+ * visible trigger becomes one icon. This reserves the call and caption buttons. */
+.hub-scope-shell.hub-part-root[data-width="compact"] .shell-spaces-menu > span { display: none; }
+.hub-exp-pixel .hub-scope-shell.hub-part-root .hub-scope-switcher[data-presentation="menu"] > .shell-spaces-menu {
+  color: var(--pixel-plate-ink);
+  background: var(--pixel-cream);
+  border: var(--hub-line-width) solid var(--pixel-plate-ink);
 }
 
-.hub-exp-sky .hub-scope-shell.hub-part-root:is([data-width="compact"], [data-width="narrow"], [data-width="standard"]) header.hub-scope-shell.hub-part-titlebar {
-  gap: var(--hub-space-1);
-}
+.hub-scope-shell.hub-part-root[data-width="compact"] .hub-scope-sysnav.hub-part-label { display: none; }

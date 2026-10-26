@@ -29,16 +29,16 @@
   /* .winctl .close:hover */
   --night-close-hover: #c42b3c;
   /* .navbtn and .rbtn radius */
-  --night-radius-nav: 9px;
+  --night-radius-nav: var(--hub-radius-control);
   /* .stn__badge radius, and its height and least width (the room every station keeps for it) */
-  --night-radius-badge: 9px;
+  --night-radius-badge: var(--hub-radius-control);
   --night-badge-size: 18px;
   /* .seg and .arrive > .msg::before radius (a 2 px line) */
   --night-radius-line: 1px;
   /* .seg::after and .lines__train radius (the train lights) */
   --night-radius-train: 2px;
   /* .peek__hint radius */
-  --night-radius-hint: 11px;
+  --night-radius-hint: var(--hub-radius-control);
   /* .world::after (vignette and top band) */
   --night-vignette: radial-gradient(130% 95% at 50% 38%, transparent 55%, rgba(2, 3, 8, 0.55)),
     linear-gradient(180deg, rgba(3, 5, 11, 0.35), transparent 10%);

@@ -14,15 +14,15 @@ import {
   type SettingsSectionId,
 } from "./settingsSections";
 
-/** The Navigator switches to a Select in the stage header below this width (design-system 10.12.1). */
-const WIDE_WIDTHS = new Set(["standard", "wide", "full", "ultra"]);
+/** Keep the navigator in every docked sidebar; only the drawer layout needs the header picker. */
+const WIDE_WIDTHS = new Set(["narrow", "standard", "wide", "full", "ultra"]);
 
 import { groupLabel, sectionLabel } from "./settingsLabels";
 export { groupLabel, sectionLabel } from "./settingsLabels";
 
 /**
  * Every section the route supports, distinct icons, in four groups
- * (design-system 10.12.1). Wide (the `standard` width class, 1024px, or
+ * (design-system 10.12.1). Wide (the `narrow` width class, 900px, or
  * above): a grouped list in the shell's nav column. Compact: a Select in the
  * stage header, so nothing about the current section is lost, only its
  * presentation.

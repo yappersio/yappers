@@ -43,7 +43,7 @@
 /* Horizon: smoked glass cards with the specular rim, rounder than the controls. */
 .hub-exp-horizon {
   .hub-scope-home-panel.hub-part-root {
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-raised);
     box-shadow:
       var(--hub-shadow-skins-people-home-3);

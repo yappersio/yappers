@@ -2,12 +2,12 @@
 @layer hub.mobile-skins {
   :root.hub-exp-sky[data-mobile-runtime] {
 
-    --mobile-sky-paper:color-mix(in srgb,var(--hub-surface-reading-solid) 93%,transparent);
+    --mobile-sky-paper:var(--hub-surface-reading);
     --mobile-sky-lane:48px;
     &[data-mobile-font="large"] { --mobile-sky-lane:calc(40px * var(--hub-mobile-font-scale) + 4px); --m-header-h:calc(var(--mobile-sky-lane) + 16px); }
     .mobile-shell[data-platform="mobile"] .mobile-header { border:0; }
     .mobile-sky-header-art, .mobile-sky-header-art canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; }
-    .mobile-sky-header-art::after { content:""; position:absolute; inset:0; background:color-mix(in srgb,var(--hub-surface-chrome-solid) 65%,transparent); }
+    .mobile-sky-header-art::after { content:""; position:absolute; inset:0; background:var(--sky-world-grade); }
 
     .mobile-shell[data-platform="mobile"] .mobile-header-title {  display:flex; align-items:center; }
     .mobile-shell[data-platform="mobile"] .mobile-header .mobile-header-action-space:empty { background:transparent; box-shadow:none; }
@@ -25,7 +25,7 @@
     .mobile-sky-world { overflow:hidden; transform-origin:50% 35%; }
     .mobile-sky-world canvas { object-fit:cover; }
     .mobile-sky-world .mobile-sky-soft { mask-image:var(--hub-paint-shared-experiences-sky-mobile-mobile-13); }
-    .mobile-sky-light { background:var(--sky-world-light); }
+    .mobile-sky-light { background:linear-gradient(var(--sky-world-grade),var(--sky-world-grade)),var(--sky-world-light); }
     .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home) { background:transparent; }
     .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
     .mobile-dm-surface { background:transparent; }

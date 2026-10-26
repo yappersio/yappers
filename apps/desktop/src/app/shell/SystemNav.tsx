@@ -21,9 +21,9 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 // (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a
 // second list after the status, so the focus order is the visual order.
 
-import { Activity, Boxes, ContactRound, House, Laptop, MessageCircle, PanelsTopLeft, Settings, type LucideIcon } from "lucide-react";
+import { Activity, Boxes, ContactRound, House, Laptop, MessageCircle, MoreHorizontal, PanelsTopLeft, Settings, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
 import { activityNeedsAttention } from "../../features/activity/activityFilters";
@@ -32,6 +32,7 @@ import { conversationStore, type ConversationEntry } from "../../features/messag
 import { compareDecimalStrings } from "../../features/messages/messagesModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { SlidingIndicator } from "../../shared/ui/primitive/HubSegmented";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -194,14 +195,24 @@ export function SystemNav({
 }) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
-  const { trailingDestinations } = useShellMetrics();
+  const { trailingDestinations, width, labelsAlways } = useShellMetrics();
+  const navigate = useNavigate();
+  const overflow = width === "compact" || width === "narrow" || width === "standard" || width === "wide" || (labelsAlways && width !== "ultra");
   const pending = usePendingRequests();
   const unread = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
   const attention = useActivityStore((state) => state.recent.items?.filter(activityNeedsAttention).length ?? 0);
   const text = messages.shell;
   const trailing = placement === "trailing";
   const counts: Partial<Record<Destination, number>> = { people: pending, activity: attention, messages: unread };
-  const shown = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()) && trailingDestinations.includes(id) === trailing);
+  const available = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()));
+  const primary = new Set<Destination>(width === "compact" ? ["messages"] : ["home", "messages", "people"]);
+  const shown = available.filter(({ id }) => overflow ? !trailing && primary.has(id) : trailingDestinations.includes(id) === trailing);
+  const overflowItems = available.filter(({ id }) => !primary.has(id)).map(({ id, icon: Icon }) => ({
+    id,
+    label: `${text.routes[id]}${counts[id] ? ` (${formatCount(counts[id]!)})` : ""}`,
+    icon: <Icon size={18} />,
+    onSelect: () => { navigate(productRoutePaths[id], { state: productLocationState(accountId) }); },
+  }));
   const entries = shown.map(({ id, icon }) => (
     <DestinationEntry key={id} id={id} icon={icon} accountId={accountId} count={counts[id] ?? 0} />
   ));
@@ -216,10 +227,17 @@ export function SystemNav({
     );
   }
   return (
-    <nav data-scope="sysnav" data-part="root" data-region="sysnav" aria-label={text.regions.sysnav} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root">
+    <nav data-scope="sysnav" data-part="root" data-region="sysnav" data-overflow={overflow ? "" : undefined} aria-label={text.regions.sysnav} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root">
       <ul data-scope="sysnav" data-part="list" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list">
         {entries}
-        <li data-scope="sysnav" data-part="entry" data-destination="settings" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
+        {overflow && <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow">
+          <HubMenu label={text.regions.sysnav} trigger={{ kind: "icon", icon: <MoreHorizontal size={18} /> }} items={[
+            ...overflowItems,
+            { id: "settings", label: text.sysnav.settings, icon: <Settings size={18} />,
+              onSelect: () => { navigate(buildSettingsRoute("appearance"), { state: productLocationState(accountId) }); } },
+          ]} />
+        </li>}
+        {!overflow && <li data-scope="sysnav" data-part="entry" data-destination="settings" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
           <SysnavLink
             to={buildSettingsRoute("appearance")}
             active={isUnder(pathname, productRoutePaths.settings)}
@@ -231,7 +249,7 @@ export function SystemNav({
             fallback={false}
             badge={null}
           />
-        </li>
+        </li>}
       </ul>
     </nav>
   );

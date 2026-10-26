@@ -12,7 +12,7 @@
   /* .react: 26 px pill, padding 0 8, gap 5, 13 px, sky-50 on a line-1 ring; b 12/600 in ink-2 */
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
     padding: 0 8px;
-    border-radius: var(--hub-radius-fixed-999);
+    border-radius: var(--hub-radius-control);
     background: var(--sky-react-bg, var(--hub-surface-sunken));
     box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
@@ -43,7 +43,7 @@
     gap: 6px;
     block-size: 24px;
     padding: 0 8px 0 7px;
-    border-radius: var(--hub-radius-fixed-12);
+    border-radius: var(--hub-radius-control);
     background: var(--night-react-bg, var(--hub-surface-sunken));
     box-shadow: var(--hub-shadow-skins-spaces-16);
     color: var(--hub-text-secondary);
@@ -72,7 +72,7 @@
   /* .react: 26 px, radius 13, padding 0 9 0 7, gap 5, 600 12 in ink-2 on the sheet with a hair-2 ring */
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
     padding: 0 9px 0 7px;
-    border-radius: var(--hub-radius-fixed-13);
+    border-radius: var(--hub-radius-control);
     background: var(--hub-surface-raised);
     box-shadow: var(--hub-shadow-skins-spaces-18);
     color: var(--hub-text-secondary);
@@ -97,7 +97,7 @@
   /* .chip: 26 px pill, padding 0 10 0 8, gap 5, caption type in text-2 on a 6 % white glass ring */
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add) {
     padding: 0 10px 0 8px;
-    border-radius: var(--hub-radius-fixed-999);
+    border-radius: var(--hub-radius-control);
     background: var(--hub-surface-interactive);
     box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
@@ -177,7 +177,15 @@
 }
 
 /* The overview follows each look's existing panel geometry and edges. */
-.hub-exp-sky { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-panel); }
+.hub-exp-sky {
+  --hub-dashboard-card-height: 30rem;
+  --hub-dashboard-card-radius: var(--hub-radius-panel);
+  --hub-dashboard-art-scrim: color-mix(in srgb, var(--hub-surface-reading-solid) 94%, transparent);
+  --hub-dashboard-ink: var(--hub-text-primary);
+  --hub-dashboard-secondary: var(--hub-text-secondary);
+  --hub-dashboard-tertiary: var(--hub-text-tertiary);
+  --hub-dashboard-text-shadow: none;
+}
 .hub-exp-night { --hub-dashboard-card-height:29rem; --hub-dashboard-card-radius: var(--hub-radius-lg); }
 .hub-exp-lens { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-lg); }
 .hub-exp-horizon { --hub-dashboard-card-height:30rem; --hub-dashboard-card-radius: var(--hub-radius-xl); }
