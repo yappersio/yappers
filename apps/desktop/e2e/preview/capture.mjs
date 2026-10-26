@@ -301,6 +301,9 @@ function parseArgs(argv) {
   for (const route of options.routes ?? []) {
     if (!Object.hasOwn(ROUTES, route)) throw new Error(`unknown route key ${route}`);
   }
+  for (const look of options.looks) {
+    if (look !== null && !LOOK_IDS.includes(look)) throw new Error(`unknown look ${look}; use an exact preset ID or all`);
+  }
   return options;
 }
 
@@ -658,17 +661,26 @@ async function auditTextOverflow(page) {
         found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
       }
     }
-    // Connection privacy uses two stacked cards and a centered recommendation badge. The
-    // text audit alone cannot detect clipped step markers, so measure those boxes as well.
+    // Privacy cards share a title inset, with Recommended inline beside the first title.
+    // Also catch accidentally hidden copy: ordinary overflow checks skip zero-size text.
     for (const group of document.querySelectorAll(".connection-privacy-cards")) {
       const cards = [...group.querySelectorAll('[data-part="item"]')];
       const boxes = cards.map(card => card.getBoundingClientRect());
       if (boxes.length === 2 && (Math.abs(boxes[0].left - boxes[1].left) > 1 || boxes[1].top < boxes[0].bottom - 1)) {
         found.push({ kind: "layout", element: "connection-privacy/cards", text: "Cards must stack", by: 1 });
       }
-      const tag = cards[0]?.querySelector('[data-part="item-tag"]')?.getBoundingClientRect();
-      if (tag && Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2) > 1) {
-        found.push({ kind: "alignment", element: "connection-privacy/badge", text: "Recommendation must be centered", by: Math.round(Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2)) });
+      const labels = cards.map(card => card.querySelector('[data-part="item-label"]')?.getBoundingClientRect());
+      for (const card of cards) {
+        for (const part of card.querySelectorAll('[data-part="item-label"], [data-part="item-description"]')) {
+          if (part.getBoundingClientRect().height < 1) found.push({ kind: "visibility", element: "connection-privacy/copy", text: "Card title and consequences must be visible", by: 1 });
+        }
+      }
+      if (labels.length === 2 && labels.every(Boolean) && Math.abs((labels[0].top - boxes[0].top) - (labels[1].top - boxes[1].top)) > 1) {
+        found.push({ kind: "alignment", element: "connection-privacy/titles", text: "Titles must share the same top inset", by: 1 });
+      }
+      const tag = cards[0]?.querySelector('.connection-privacy-choice-title small')?.getBoundingClientRect();
+      if (tag && labels[0] && (tag.height < 1 || tag.right > labels[0].right + 1 || tag.top < labels[0].top - 1 || tag.bottom > labels[0].bottom + 1)) {
+        found.push({ kind: "alignment", element: "connection-privacy/badge", text: "Recommendation must fit beside the title", by: 1 });
       }
     }
     if (document.querySelector(".connection-privacy-cards")) {
