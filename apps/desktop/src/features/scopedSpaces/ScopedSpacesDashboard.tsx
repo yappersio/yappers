@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode }
 import { Link } from "react-router";
 import { useStore } from "zustand";
 
-import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { buildSpaceChannelRoute, buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { NavSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { useSwitcherItems } from "../../app/shell/SwitcherHost";
 import { switcherSpaceOrder } from "../../app/shell/switcherModel";
@@ -22,7 +22,6 @@ import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
-import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { defaultSpacePlace, useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -44,6 +43,8 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { ScopedPendingJoinsList } from "./ScopedPendingJoinsList";
 
 const SORTS: readonly ScopedDashboardSort[] = ["activity", "name", "unread", "dock"];
+const SHOWN_RECENT_CHANNELS = 3;
+const SHOWN_VOICE_CHANNELS = 1;
 const SHOWN_PARTICIPANTS = 4;
 
 export interface ScopedSpacesDashboardProps {
@@ -217,7 +218,8 @@ function DashboardBanner({ id }: { id: CatalogImageId }) {
   useCatalogBackground(picture, id, dpr);
   return (
     <span data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
-      <img ref={picture} alt="" draggable={false} decoding="async" onLoad={event => { event.currentTarget.dataset.artReady = ""; }} />
+      <img ref={picture} alt="" draggable={false} decoding="async" onLoad={event => { event.currentTarget.dataset.artReady = ""; }}
+        onError={event => { delete event.currentTarget.dataset.artReady; }} />
     </span>
   );
 }
@@ -242,7 +244,8 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
   const numbers = new Intl.NumberFormat(localeTag);
   const travel = useSpaceTravel();
   const prepare = usePortalPrepare(space.spaceId);
-  const recent = recentScopedDashboardChannels(space.channels);
+  const recent = recentScopedDashboardChannels(space.channels).slice(0, SHOWN_RECENT_CHANNELS);
+  const remainingText = (space.channels?.filter(channel => channel.channelType === "text").length ?? 0) - recent.length;
   const place=useSpaceArt(space.spaceId);
   const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
   const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
@@ -291,7 +294,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
         {space.channels === null ? (loading ? <HubSkeleton shape="line" width="long" /> :
           <p data-type="caption">{text.dashboardUnknown}</p>) : recent.length === 0 ?
           <p data-type="caption">{text.dashboardChannelsEmpty}</p> :
-          <ul tabIndex={0} aria-label={text.dashboardRecentTitle}>{recent.map((channel) => <li key={channel.channelId}>
+          <ul aria-label={text.dashboardRecentTitle}>{recent.map((channel) => <li key={channel.channelId}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
               <span data-scope="spaces-dashboard" data-part="channel-name" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-name">
@@ -301,12 +304,20 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
                 partial={channel.mentionsPartial} />
             </ScopedDashboardChannelLink>
           </li>)}</ul>}
+        {remainingText > 0 && <DashboardMoreLink accountId={accountId} to={buildSpaceRoute(space.spaceId)}
+          label={text.dashboardChannelInSpace(text.dashboardChannelsMore(numbers.format(remainingText)), space.name)}>
+          {text.dashboardChannelsMore(numbers.format(remainingText))}
+        </DashboardMoreLink>}
       </section>
       {channels.length > 0 && <section data-scope="spaces-dashboard" data-part="voice-channels"
         aria-label={messages.voice.kickerVoice} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-channels">
         <h3 data-type="section-label">{messages.voice.kickerVoice}</h3>
-        <ul tabIndex={0} aria-label={messages.voice.kickerVoice}>{channels.map((channel) => <DashboardVoiceChannel key={channel.channelId} accountId={accountId}
+        <ul aria-label={messages.voice.kickerVoice}>{channels.slice(0, SHOWN_VOICE_CHANNELS).map((channel) => <DashboardVoiceChannel key={channel.channelId} accountId={accountId}
           spaceId={space.spaceId} channel={channel} contacts={contacts} localName={localName} voice={voice} />)}</ul>
+        {channels.length > SHOWN_VOICE_CHANNELS && <DashboardMoreLink accountId={accountId} to={buildSpaceRoute(space.spaceId)}
+          label={text.dashboardChannelInSpace(text.dashboardVoiceMore(numbers.format(channels.length - SHOWN_VOICE_CHANNELS)), space.name)}>
+          {text.dashboardVoiceMore(numbers.format(channels.length - SHOWN_VOICE_CHANNELS))}
+        </DashboardMoreLink>}
       </section>}
     </article>
   </li>;
@@ -317,7 +328,6 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
   localName: string | null; voice: ScopedDashboardVoiceActions;
 }) {
   const { messages, localeTag } = useI18n();
-  const [expanded, setExpanded] = useState(false);
   const connected = voice.connected?.spaceId === spaceId && voice.connected.channelId === channel.channelId;
   const joining = voice.busy && voice.joiningChannelId === channel.channelId;
   const nameOf = (person: ScopedDashboardParticipant) => scopedAuthor(person.accountId, {
@@ -351,9 +361,20 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
     </HubButton>
     {channel.participants.length === 0 ? <p data-type="caption">{messages.scopedSpaces.dashboardVoiceEmpty}</p> :
       people(channel.participants.slice(0, SHOWN_PARTICIPANTS))}
-    {more.length > 0 && <HubDisclosure open={expanded} onOpenChange={setExpanded}
-      trigger={messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}>
-      {expanded && people(more)}
-    </HubDisclosure>}
+    {more.length > 0 && <DashboardMoreLink accountId={accountId} to={buildSpaceChannelRoute(spaceId, channel.channelId)}
+      label={`${messages.voice.participantsLabel(channel.name)}: ${messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}`}>
+      {messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}
+    </DashboardMoreLink>}
   </li>;
+}
+
+/** Continue in the Space/room instead of growing or scrolling a dashboard preview. */
+function DashboardMoreLink({ accountId, to, label, children }: {
+  accountId: string; to: string; label: string; children: ReactNode;
+}) {
+  return <Link to={to} state={productLocationState(accountId)} aria-label={label}
+    data-scope="spaces-dashboard" data-part="more-link"
+    className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-more-link">
+    {children}<ChevronRight size={14} aria-hidden="true" />
+  </Link>;
 }
