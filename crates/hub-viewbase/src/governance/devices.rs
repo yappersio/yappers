@@ -2,6 +2,8 @@
 
 use super::*;
 
+type AuthorizationGroups<A> = BTreeMap<(DeviceId, u32), Vec<(GovernanceOpId, A)>>;
+
 pub(super) fn establish_mailbox<F: Family>(
     accepted_ids: &[GovernanceOpId],
     nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
@@ -35,8 +37,7 @@ pub(super) fn reduce_devices<F: Family>(
     let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
     let mut reachability = Reachability::<F>::new(nodes, &accepted, max_ancestry_steps);
     reachability.steps = *work;
-    let mut authorizations: BTreeMap<(DeviceId, u32), Vec<(GovernanceOpId, F::Authorization)>> =
-        BTreeMap::new();
+    let mut authorizations: AuthorizationGroups<F::Authorization> = BTreeMap::new();
     let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();
     for id in accepted_ids {
         match &node(nodes, id)?.action {

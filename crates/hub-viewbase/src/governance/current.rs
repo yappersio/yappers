@@ -215,4 +215,5 @@ impl ValidatedMailboxAuthority {
 }
 
 #[cfg(test)]
+#[path = "current/tests.rs"]
 mod tests;

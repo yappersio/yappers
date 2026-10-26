@@ -9,6 +9,11 @@ pub(super) enum Action<A = DeviceAuthorizedPayload> {
     Activate(DeviceActivatedPayload),
 }
 
+type ActionCopy<'a, F> = (
+    &'a <F as Family>::Envelope,
+    Option<Action<<F as Family>::Authorization>>,
+);
+
 #[derive(Clone)]
 pub(super) struct Node<'a, F: Family = Legacy> {
     pub(super) envelope: &'a F::Envelope,
@@ -41,10 +46,7 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
     BTreeMap<GovernanceOpId, DagStatus>,
 ) {
     // Each copy's action payload is decoded once, here, and reused below.
-    let mut grouped: BTreeMap<
-        GovernanceOpId,
-        Vec<(&'a F::Envelope, Option<Action<F::Authorization>>)>,
-    > = BTreeMap::new();
+    let mut grouped: BTreeMap<GovernanceOpId, Vec<ActionCopy<'a, F>>> = BTreeMap::new();
     for operation in operations {
         grouped
             .entry(F::id(operation))

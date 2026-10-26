@@ -8,7 +8,7 @@ use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, 
 mod error;
 #[allow(dead_code)]
 #[path = "../src/governance.rs"]
-mod governance;
+pub mod governance;
 #[allow(dead_code)]
 #[path = "../src/manifest_catalog.rs"]
 mod manifest_catalog;

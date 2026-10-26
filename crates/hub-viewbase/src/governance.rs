@@ -30,16 +30,26 @@ use crate::{
     manifest_catalog::MAX_MANIFEST_GOVERNANCE_OPERATIONS,
 };
 
+#[path = "governance/current.rs"]
 mod current;
 pub use current::{MailboxAuthorityError, ValidatedMailboxAuthority};
+#[path = "governance/ancestry.rs"]
 mod ancestry;
+#[path = "governance/devices.rs"]
 mod devices;
+#[path = "governance/engine.rs"]
 mod engine;
+#[path = "governance/family.rs"]
 mod family;
+#[path = "governance/history.rs"]
 mod history;
+#[path = "governance/input.rs"]
 mod input;
-mod legacy;
+#[path = "governance/legacy.rs"]
+pub(crate) mod legacy;
+#[path = "governance/manifest.rs"]
 mod manifest;
+#[path = "governance/types.rs"]
 mod types;
 
 use ancestry::*;
@@ -50,10 +60,11 @@ pub use history::{MAX_DERIVED_MANIFESTS, historical_manifests};
 pub(crate) use input::complete_governance_envelope_digest;
 use input::*;
 use legacy::GovernanceAdmission;
+pub(crate) use legacy::reduce_trusted_governance;
 pub use legacy::{reduce_governance, validate_complete_governance};
-pub(crate) use legacy::{reduce_trusted_governance, validate_complete_trusted_governance};
 use manifest::*;
 pub use types::*;
 
 #[cfg(test)]
+#[path = "governance/limit_tests.rs"]
 mod limit_tests;
