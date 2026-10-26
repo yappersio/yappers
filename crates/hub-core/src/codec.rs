@@ -51,6 +51,9 @@ pub trait CanonicalBody: private::Sealed + Serialize + DeserializeOwned {
     /// The most bytes this body's extension region may encode to, its length prefix included;
     /// 0 for a body that has no region.
     const MAX_EXTENSION_BYTES: usize = 0;
+    /// Selective container entries may retain canonical unknown semantics as opaque
+    /// counted data. Such entries confer no rights until a strict decode succeeds.
+    const RETAIN_UNKNOWN_IN_PARENT: bool = false;
 
     /// This value's extension region, the last element of its encoding; `None` for a shape that
     /// carries none.
@@ -532,6 +535,9 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
     }
     Ok(value)
 }
+
+mod retained;
+pub use retained::decode_canonical_body_preserving_unknown;
 
 /// Reads a body that ends where its extension region would begin: the canonical encoding of an
 /// empty region, which the region read must be, and the bytes exactly the canonical encoding of the
