@@ -1,7 +1,7 @@
 @import url("../../../../styles/tokens/recipes/shared-experiences-night-mobile-mobile.css") layer(hub.tokens);
 @layer hub.mobile-skins {
-  :where(:root.hub-exp-night)[data-mobile-runtime] {
-    --m-header-h:64px; --m-card-radius:10px; --m-dock-surface:var(--hub-surface-chrome-solid);
+  :root.hub-exp-night[data-mobile-runtime] {
+      --m-dock-surface:var(--hub-surface-chrome-solid);
     --mobile-navigation-surface:var(--hub-surface-chrome-solid); --mobile-section:600 18px/24px var(--night-font-sign);
     .mobile-header { border-block-end:1px solid var(--hub-line-strong); }
     .mobile-night-header-line { position:absolute; inset-inline:16px; inset-block-end:3px; block-size:2px; background:var(--hub-accent); opacity:.7; }
@@ -9,19 +9,15 @@
     .mobile-night-header-line i:nth-child(1) { inset-inline-start:20%; } .mobile-night-header-line i:nth-child(2) { inset-inline-start:50%; } .mobile-night-header-line i:nth-child(3) { inset-inline-start:80%; }
     .mobile-night-beacon { position:absolute; inset-inline-end:0; inset-block-start:-1px; inline-size:4px; block-size:4px; border-radius:50%; background:var(--hub-attention); box-shadow:var(--hub-shadow-shared-experiences-night-mobile-mobile-1); }
     .mobile-title-fallback, .mobile-channel-identity strong { font-family:var(--night-font-sign); font-stretch:75%; letter-spacing:.02em; }
-    .mobile-stage { margin:6px; border:1px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control); background:var(--hub-surface-reading-solid); }
     .mobile-night-backdrop, .mobile-night-backdrop canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-night-backdrop { opacity:.7; }
     .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home) { background:transparent; }
-    .mobile-shell[data-backdrop]:not([data-overview]):not([data-list="messages"]) .mobile-stage-paper { background:color-mix(in srgb,var(--hub-surface-reading-solid) 96%,transparent); }
     .mobile-shell .hub-scope-empty-state.hub-part-root { padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control); background:var(--hub-surface-reading-solid); }
     .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
-    .mobile-dm-surface { background:color-mix(in srgb,var(--hub-surface-reading-solid) 96%,transparent); }
     .mobile-dm-name { font-family:var(--night-font-sign); font-stretch:75%; }
     .mobile-dm-meta { font-family:var(--hub-font-mono); }
     .mobile-chat-author { color:var(--person-color,var(--hub-text-primary)); }
     .mobile-chat-role { font-family:var(--night-font-sign); font-stretch:75%; text-transform:uppercase; }
-    .mobile-shell[data-platform="mobile"] .mobile-tabs.mobile-navigation { border-block-start:1px solid var(--hub-line-strong); background:var(--hub-surface-chrome-solid); padding-block-start:12px; }
     .mobile-navigation-bed { inset:9px 24px auto; block-size:2px; opacity:1; }
     .mobile-night-tab-line { display:block; inline-size:100%; block-size:2px; background:var(--hub-accent); opacity:.5; }
     .mobile-navigation-marker { border-radius:var(--mobile-radius-control); background:var(--hub-surface-selected); box-shadow:var(--hub-shadow-shared-experiences-night-mobile-mobile-2); }
@@ -70,13 +66,12 @@
     .mobile-dm-call-view[data-kit-stage] { position:relative; isolation:isolate; background:var(--hub-surface-chrome-solid); }
     .mobile-shell .hub-scope-composer.hub-part-root { margin-inline:8px; margin-block-end:8px; border:1px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control); }
     &[data-hub-material="solid"] {
-      .mobile-shell[data-backdrop]:not([data-overview]):not([data-list="messages"]) .mobile-stage-paper, .mobile-dm-surface { background:var(--hub-surface-reading-solid); }
       .mobile-night-backdrop { display:none; }
     }
   }
   /* A 320 px card's smaller lens sits lower under the corner flags: the line still runs through it. */
   @media (max-width:359.98px) {
-    :where(:root.hub-exp-night)[data-mobile-runtime] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person::before { inset-block-start:52px; }
+    :root.hub-exp-night[data-mobile-runtime] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person::before { inset-block-start:52px; }
   }
   .hub-exp-night .mobile-night-switch-cover { position:absolute; inset:0; background:var(--hub-surface-chrome-solid); }
   .hub-exp-night .mobile-night-switch-cover canvas { inline-size:100%; block-size:100%; object-fit:cover; opacity:.6; }

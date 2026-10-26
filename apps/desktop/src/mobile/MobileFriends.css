@@ -1,4 +1,4 @@
-@layer hub.mobile-skins {
+@layer hub.mobile {
   .mobile-friends-filter-icon { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-friends-collections button { text-transform: none; letter-spacing: 0; }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) { flex-direction: column; }

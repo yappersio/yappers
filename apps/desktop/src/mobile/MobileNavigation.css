@@ -2,18 +2,18 @@
 /* The phone's four tabs: the generic bar (hub.mobile), then each look's marker and glyphs (hub.mobile-skins). */
 @layer hub.mobile {
   .mobile-shell[data-platform="mobile"] .mobile-tabs.mobile-navigation {
-    position: relative; isolation: isolate; contain:paint; overflow:hidden; display: block; flex: none; min-block-size: 76px;
-    padding: var(--m-tabbar-pad-top) 12px calc(8px + var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)));
-    border: 0; border-block-start: 1px solid var(--hub-line-strong); background: var(--hub-surface-nav-solid);
+    position: relative; isolation: isolate; contain:paint; overflow:hidden; display: block; flex: none; min-block-size: 0; margin: 0; border-radius: 0; box-shadow: none; box-sizing: border-box;
+    padding: var(--hub-space-3) var(--hub-space-2) calc(var(--hub-space-1) + var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)));
+    border: 0; border-block-start: var(--mobile-border-width) solid var(--hub-line-default); background: var(--mobile-navigation-surface);
   }
 
-  .mobile-navigation-bed { position:absolute; inset:4px 0 auto; block-size:8px; overflow:hidden; pointer-events:none; z-index:var(--hub-layer-local-behind); }
+  .mobile-navigation-bed { position:absolute; inset:0 0 auto; block-size:8px; overflow:hidden; pointer-events:none; z-index:var(--hub-layer-local-behind); }
   .mobile-navigation-track { position: relative; display: grid; grid-template-columns: repeat(var(--mobile-navigation-count, 4), minmax(0, 1fr)); min-inline-size: 0; }
   .mobile-navigation-marker { position: absolute; inset: 0 auto 0 0; inline-size: calc(100% / var(--mobile-navigation-count, 4)); pointer-events: none; border-radius: var(--hub-radius-control); background: var(--hub-surface-selected); transform: translateX(calc(var(--mobile-navigation-index) * 100%)); transition: transform var(--hub-motion-utility) var(--hub-ease-settle); }
 
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop {
     position: relative; z-index: var(--hub-layer-local-raised); display: grid; grid-template-rows: 30px auto; place-content: center; justify-items: center; gap: 4px;
-    min-inline-size: 0; min-block-size: 60px; padding: 4px 2px; border: 0; background: transparent; box-shadow: none; color: var(--hub-text-secondary);
+    min-inline-size: 0; min-block-size: 56px; padding: 4px 2px; border: 0; background: transparent; box-shadow: none; color: var(--hub-text-secondary);
   }
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] { background: transparent; box-shadow: none; color: var(--hub-accent-ink); }
   .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop:active { background: var(--hub-surface-pressed); }
@@ -30,6 +30,3 @@
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop { grid-template-columns: minmax(0, 1fr); }
 }
 
-@layer hub.mobile-skins {
-  .hub-exp-horizon .mobile-navigation-marker { border-radius: var(--hub-radius-fixed-24) var(--hub-radius-fixed-24) var(--hub-radius-fixed-8) var(--hub-radius-fixed-8); box-shadow: var(--hub-shadow-mobile-mobile-navigation-1); }
-}

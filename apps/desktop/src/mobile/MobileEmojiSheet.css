@@ -24,5 +24,5 @@
 }
 
 @layer hub.mobile-skins {
-  .hub-exp-relay .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-accent); border-radius: 0; }
+  .hub-exp-relay .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-accent); border-radius: var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0; }
 }

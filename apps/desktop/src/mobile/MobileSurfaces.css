@@ -352,7 +352,7 @@
   :root[data-mobile-runtime] .hub-scope-stream-stage.hub-part-bar {
     box-sizing:border-box; display:grid; grid-template-columns:minmax(0,1fr) 48px 48px;
     inline-size:calc(100% - 16px); max-inline-size:calc(100% - 16px); gap:4px; padding:8px;
-    border-radius:min(16px,var(--hub-radius-control,16px));
+    border-radius:var(--mobile-radius-control);
   }
   :root[data-mobile-runtime] .hub-scope-stream-volume.hub-part-root { min-inline-size:0; gap:4px; }
   :root[data-mobile-runtime] .hub-scope-stream-volume .hub-scope-slider.hub-part-root { flex:1; min-inline-size:0; inline-size:0; }
