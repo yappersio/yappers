@@ -9,7 +9,7 @@ use hub_core::mailbox_next::{
     storage_types::control_rows::{ControlUsage, StoredGrant},
 };
 
-const ROWS_PER_TURN: usize = 128;
+pub(crate) const ROWS_PER_TURN: usize = 128;
 
 pub(crate) struct DigestJob {
     allocation: AllocationId,
@@ -133,6 +133,22 @@ pub(crate) fn bounded_digest(
 }
 
 impl Store {
+    pub(crate) fn abandon_grant_digest(&self, allocation: AllocationId) -> Result<()> {
+        let mut active = self
+            .grant_digest_job
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?;
+        if active
+            .as_ref()
+            .is_some_and(|job| job.allocation == allocation)
+        {
+            // Only disposable hash progress is lost. The persistent dirty marker
+            // continues to refuse stale digest replies until a rebuild completes.
+            *active = None;
+        }
+        Ok(())
+    }
+
     /// Advances one at-most-128-entry digest rebuild without holding the writer.
     /// True means the exact current digest is available after any required durable
     /// cache commit. False needs another turn for this allocation. One allocation
@@ -173,27 +189,33 @@ impl Store {
             }
             let job = active.as_mut().ok_or(StoreError::Integrity)?;
             Ok(Some((job.generation, step(tx, job)?)))
-        })?;
+        });
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                // A bad allocation must not monopolize the service's bounded job.
+                // Its durable dirty marker still prevents reporting a stale digest.
+                *active = None;
+                return Err(error);
+            }
+        };
         let Some((generation, digest)) = result else {
             return Ok(true);
         };
         let Some(digest) = digest else {
             return Ok(false);
         };
-        let committed = self
-            .write(sample, false, |tx, _| {
-                let mut usage: ControlUsage =
-                    tables::get(tx, schema::USAGE, &usage_key(allocation))?
-                        .ok_or(StoreError::Integrity)?;
-                if usage.digest_generation != generation {
-                    return Ok(false);
-                }
-                usage.digest = Some(digest);
-                tables::put(tx, schema::USAGE, &usage_key(allocation), &usage)?;
-                Ok(true)
-            })?
-            .into_outcome();
+        let committed = self.write(sample, false, |tx, _| {
+            let mut usage: ControlUsage = tables::get(tx, schema::USAGE, &usage_key(allocation))?
+                .ok_or(StoreError::Integrity)?;
+            if usage.digest_generation != generation {
+                return Ok(false);
+            }
+            usage.digest = Some(digest);
+            tables::put(tx, schema::USAGE, &usage_key(allocation), &usage)?;
+            Ok(true)
+        });
         *active = None;
-        Ok(committed)
+        committed.map(|value| value.into_outcome())
     }
 }

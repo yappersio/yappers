@@ -37,6 +37,7 @@ mod records;
 mod request_pool;
 mod request_put;
 mod request_work;
+mod scheduling;
 pub(crate) mod schema;
 mod signup;
 mod slot_counts;
@@ -63,6 +64,7 @@ pub use group::{
     ReadyMutation,
 };
 pub use request_work::{VerifiedWork, WorkToVerify};
+pub use scheduling::MaintenanceCursor;
 pub use signup::SignupOptions;
 #[cfg(test)]
 mod test_support;
