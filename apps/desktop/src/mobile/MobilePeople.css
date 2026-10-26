@@ -2,7 +2,8 @@
   .mobile-contact-copy { display: grid; gap: 4px; min-inline-size: 0; padding: 0; border: 0; background: transparent; color: var(--hub-text-body); text-align: start; }
   .mobile-contact-copy :is(strong, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: normal; }
   .mobile-contact-actions { display: flex; flex-direction: row; flex-wrap: nowrap; gap: 0; align-items: center; }
-  .mobile-contact-actions .hub-scope-button.hub-part-root { inline-size: 48px; min-inline-size: 48px; block-size: 48px; }
+  .mobile-contact-actions .hub-scope-icon-button.hub-part-root { inline-size: 48px; min-inline-size: 48px; block-size: 48px; }
+  .mobile-contact-unblock.hub-scope-button.hub-part-root { padding-inline: var(--hub-space-2); }
   .mobile-contact-menu { display: grid; place-items: center; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0; border: 0; border-radius: var(--hub-radius-control); background: transparent; color: var(--hub-text-body); }
   .mobile-contact-menu:active { background: var(--hub-surface-pressed); }
   .mobile-person-card { display: grid; gap: 16px; min-inline-size: 0; inline-size: 100%; padding: 16px; box-sizing: border-box; }

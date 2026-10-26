@@ -95,7 +95,7 @@ export function PeopleList({
     accepted: text.accepted,
     pending: text.pending,
     ignored: text.ignored,
-    blocked: text.blocked,
+    blocked: messages.settings.blockedPeople,
   };
   const title = library.queryActive ? text.searchResults : collectionTitle[collection];
 

@@ -23,7 +23,6 @@ import type {
 } from "../../state/appearance/appearanceSchema";
 import { setHomePlace, useHomePlace } from "../../state/appearance/spaceArtStore";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 
 /**
@@ -133,8 +132,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
 
-      {/* The picker spans the group: its legend names it, the group's description says what it is. */}
-      <SettingsGroup description={text.homePlaceDescription}>
+      {/* The picker legend names this group. */}
+      <SettingsGroup>
         <BackdropPicker key={`${accountId}:${look}`} look={look} legend={text.homePlace} value={displayedHome}
           onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
           onValueChange={(key)=>{if(homeScope.current===scope&&homeIntentRef.current?.accountId===accountId&&homeIntentRef.current.look===look&&homeIntentRef.current.key===key)persistHomeIntent();}}/>
@@ -143,11 +142,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       <SettingsGroup title={text.renderingTitle}>
         <SettingsRow
           label={text.material}
-          description={
-            document.autoTuned.material
-              ? `${text.materialDescription} · ${text.autoTunedNote}`
-              : text.materialDescription
-          }
         >
           <HubSegmented
             phone="select"
@@ -163,7 +157,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.motion} description={isMobileRuntime() ? messages.appearance.motionDeviceDescription : undefined}>
+        <SettingsRow label={text.motion}>
           <HubSegmented
             phone="select"
             label={text.motion}
@@ -198,11 +192,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         </SettingsRow>
         <SettingsRow
           label={text.ambientEffects}
-          description={
-            document.autoTuned.ambient
-              ? `${text.ambientDescription} · ${text.autoTunedNote}`
-              : text.ambientDescription
-          }
         >
           <HubSegmented
             phone="select"

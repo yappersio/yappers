@@ -11,19 +11,16 @@ export function MobileSettingsIndex({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const navigate = useNavigate();
   return <div className="mobile-settings-index">
-    <MobileChatModeRow accountId={accountId} />
-    {/* Activity left the bottom navigation (owner, 2026-10-18); it opens from here and Back returns here. */}
-    <section>
-      <button type="button" onClick={() => void navigate(productRoutePaths.activity, { state: productLocationState(accountId) })}>
-        <Activity size={22} aria-hidden="true" /><span>{messages.shell.routes.activity}</span><ChevronRight size={20} aria-hidden="true" />
-      </button>
-    </section>
     {settingsGroupIds.map(group => <section key={group}>
-      <h2>{groupLabel(group, messages.settings)}</h2>
+      {group !== "account" && <h2>{groupLabel(group, messages.settings)}</h2>}
+      {group === "experience" && <MobileChatModeRow accountId={accountId} />}
       {settingsSectionsOf(group).filter(({id}) => id !== "workspaces").map(({ id, icon: Icon }) => <button key={id} type="button"
         onClick={() => void navigate(buildSettingsRoute(id), { state: productLocationState(accountId) })}>
         <Icon size={22} aria-hidden="true" /><span>{id === "contribution" ? messages.settings.mobileDataStorage : sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section)}</span><ChevronRight size={20} aria-hidden="true" />
       </button>)}
+      {group === "account" && <button type="button" onClick={() => void navigate(productRoutePaths.activity, { state: productLocationState(accountId) })}>
+        <Activity size={22} aria-hidden="true" /><span>{messages.shell.routes.activity}</span><ChevronRight size={20} aria-hidden="true" />
+      </button>}
     </section>)}
   </div>;
 }

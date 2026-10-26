@@ -56,7 +56,7 @@ export function ConnectedPeersView({ state, onRefresh }: { state: ConnectedPeers
     className="hub-has-scope hub-scope-connected-peers hub-has-part hub-part-root"
   >
     <div className="device-section-heading">
-      <div><h2 id="connected-peers-heading">{text.connectedTitle}</h2><p>{text.connectedDescription}</p></div>
+      <div><h2 id="connected-peers-heading">{text.connectedTitle}</h2></div>
       {/* Never disabled: a poll or a press in flight must not drop the keyboard focus on it. */}
       <HubButton variant="quiet" size="compact" icon={<RefreshCw size={15} aria-hidden="true" />}
         onClick={onRefresh}>{text.connectedRefresh}</HubButton>

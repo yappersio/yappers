@@ -248,7 +248,7 @@ export function ExperiencePickerView({
       />
 
       <div data-part="scheme-row" data-kind={row.kind} className="hub-has-part hub-part-scheme-row">
-        <span id={schemeLabelId} data-part="scheme-label" data-type="section-label" className="hub-has-part hub-part-scheme-label">
+        <span id={schemeLabelId} data-part="scheme-label" data-type="section-label" className="hub-has-part hub-part-scheme-label hub-visually-hidden">
           {copy.schemeLabel}
         </span>
         {/* One reserved cell: the control and the note take the same space whichever shows. */}
@@ -293,7 +293,6 @@ export function ExperiencePickerView({
           <HubSwitch
             checked={view.dayNight}
             label={copy.dayNightSwitch}
-            description={mobile ? copy.dayNightDeviceDescription : copy.dayNightDescription}
             onCheckedChange={(on) =>
               onInput({ kind: "dayNight", on }, find('[data-part="day-night"] [data-scope="switch"][data-part="root"]'))
             }

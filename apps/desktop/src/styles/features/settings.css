@@ -757,6 +757,6 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
   transition-duration: var(--hub-motion-instant);
 }
 
-.hub-scope-button.hub-part-root.settings-blocked-link { inline-size: 100%; justify-content: flex-start; text-align: start; }
-.settings-blocked-link .hub-part-label-stack { flex: 1; align-items: center; justify-items: start; text-align: start; }
-.settings-blocked-link .hub-part-trailing { margin-inline-start: auto; }
+.hub-scope-button.hub-part-root[data-settings-action="blocked"] { inline-size: 100%; justify-content: flex-start; text-align: start; }
+.hub-scope-button.hub-part-root[data-settings-action="blocked"] > .hub-scope-button.hub-part-label-stack { flex: 1; align-items: center; justify-items: start; text-align: start; }
+.hub-scope-button.hub-part-root[data-settings-action="blocked"] > .hub-scope-button.hub-part-trailing { margin-inline-start: auto; }

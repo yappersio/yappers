@@ -72,7 +72,7 @@ describe("Connected peers presentation", () => {
   });
   it("renders Turkish and shortest-RTT wording without address secrets", () => {
     const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 0, connectionCount: 2 }] }), "tr");
-    expect(html).toContain("Canlı bağlantılar"); expect(html).toContain("Doğrudan");
+    expect(html).toContain("Bağlantılar"); expect(html).toContain("Doğrudan");
     expect(html).toContain("En kısa gecikme"); expect(html).not.toContain("127.0.0.1");
   });
 });

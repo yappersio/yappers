@@ -51,7 +51,5 @@ export function MobileNotificationSettings({ preferences, onUpdate }: { preferen
       status.enabled ? (status.audibleChannelEnabled && status.silentChannelEnabled ? text.mobilePermissionAllowed : text.mobileChannelBlocked) : text.mobilePermissionBlocked}</p>
     {status?.canRequest && <HubButton busy={busy} onClick={() => void enable()}>{text.mobilePermissionRequest}</HubButton>}
     <HubButton variant="secondary" onClick={() => void openNativeNotificationSettings().catch(() => { if (alive.current) setFailed(true); })}>{text.mobileOpenSystemSettings}</HubButton>
-    <p data-type="caption">{text.mobileDeliveryScope}</p>
-    <p data-type="caption">{text.mobileSoundScope}</p>
   </SettingsGroup>;
 }

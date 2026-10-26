@@ -28,12 +28,12 @@ export const groupsCopy = {
     spaces: "Spaces",
     question: "Pick a chat mode",
     simple: "Chats and groups",
-    simpleHint: "Chats and groups, like Telegram. Add Spaces later.",
+    simpleHint: "Chat with friends and groups.",
     communities: "Communities",
-    communitiesHint: "Chats plus Discord-like Spaces with channels.",
+    communitiesHint: "Chats and communities with channels.",
     continue: "Continue",
-    spacesTab: "Spaces tab",
-    spacesTabHint: "Communities with channels, like Discord.",
+    spacesTab: "Show Spaces tab",
+
     unread: "Unread notifications",
     partial: "The count may be incomplete.",
 
@@ -153,12 +153,12 @@ export const groupsCopy = {
     spaces: "Space'ler",
     question: "Sohbet modunu seç",
     simple: "Sohbetler ve gruplar",
-    simpleHint: "Telegram gibi sohbet ve gruplar. Space'leri sonra aç.",
+    simpleHint: "Arkadaşlarınla ve gruplarla sohbet et.",
     communities: "Topluluklar",
-    communitiesHint: "Sohbetler ve Discord gibi kanallı Space'ler.",
+    communitiesHint: "Sohbetler ve kanallı topluluklar.",
     continue: "Devam et",
-    spacesTab: "Space sekmesi",
-    spacesTabHint: "Discord gibi kanallı topluluklar.",
+    spacesTab: "Spaces sekmesini göster",
+
     unread: "Okunmamışlar",
     partial: "Sayı henüz tamamlanmamış olabilir.",
 

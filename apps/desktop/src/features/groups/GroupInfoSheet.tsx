@@ -85,17 +85,17 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
       <HubButton disabled={busy||dirty.current.size===0} onClick={()=>void run(async()=>{await setGroupSettings(info.groupId,flags.invites,flags.edits,flags.approval,flags.history);dirty.current.clear();})}>{copy.save}</HubButton></>}
     </div> : <div className="group-invites">
       <section className="group-info-section" aria-label={copy.invitePeople}>
-        <div className="group-section-heading"><h3>{copy.invitePeople}</h3><p>{copy.invitedHint}</p></div>
+        <div className="group-section-heading"><h3>{copy.invitePeople}</h3></div>
         <div className="group-contact-picker">{contacts.filter(c=>c.state==="accepted"&&!members.some(m=>m.accountId===c.accountId)).map(c=><div key={c.accountId} className="group-invite-result"><span>{c.profile?.displayName ?? copy.member}</span><HubButton disabled={busy} onClick={()=>void run(async()=>{const invite=await inviteToGroup(info.groupId,c.accountId);if(current()){setText(invite.linkText);if(invite.pendingApproval)setError(copy.pending);}})}>{copy.invite}</HubButton></div>)}</div>
       </section>
       <section className="group-info-section" aria-label={copy.createLink}>
-        <div className="group-section-heading"><h3>{copy.createLink}</h3><p>{copy.linkHint}</p></div>
+        <div className="group-section-heading"><h3>{copy.createLink}</h3></div>
         <div className="group-form">
           <HubSelect label={copy.expiry} value={expiry} onValueChange={setExpiry} placeholder={copy.expiry} options={[{value:"1",label:copy.oneDay},{value:"7",label:copy.sevenDays},{value:"30",label:copy.thirtyDays},{value:"none",label:copy.never}]}/>
           <HubField label={copy.useLimit}><HubNumberField value={limit === "" ? 0 : Number(limit)} min={0} max={65535}
             format={value => value === 0 ? copy.unlimited : String(value)} onCommit={value => setLimit(value === 0 ? "" : String(value))}
             decrementLabel={messages.ui.numberField.decrement} incrementLabel={messages.ui.numberField.increment} /></HubField>
-          <HubSwitch label={copy.linkApproval} description={copy.linkApprovalHint} checked={linkApproval} onCheckedChange={setLinkApproval}/>
+          <HubSwitch label={copy.linkApproval} checked={linkApproval} onCheckedChange={setLinkApproval}/>
         </div>
         <div className="group-section-actions"><HubButton variant="primary" disabled={busy || (limit!=="" && (!Number.isInteger(Number(limit)) || Number(limit)<1 || Number(limit)>65535))} onClick={()=>void run(async()=>{const link=await createGroupLink(info.groupId,expiry==="none" ? null : Number(expiry)*24*60*60*1000,limit==="" ? null : Number(limit),linkApproval);if(current()){setText(link.linkText);if(link.pendingApproval)setError(copy.pending);}})}>{copy.createLink}</HubButton></div>
         {text&&<div className="group-share-text"><HubTextField aria-label={copy.copyInvite} value={text} readOnly/><HubButton onClick={()=>void navigator.clipboard.writeText(text).catch(()=>setError(copy.failed))}>{copy.copyInvite}</HubButton></div>}

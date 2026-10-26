@@ -13,8 +13,8 @@ export const deviceMessages = {
   fieldTitle: "Device map",
   fieldDescription: "A map of your devices.",
   archiveTitle: "Removed devices",
-  connectedTitle: "Live connections",
-  connectedDescription: "Who this device is connected to right now.",
+  connectedTitle: "Connections",
+
   connectedRefresh: "Refresh",
   connectedLoading: "Loading connections…",
   connectedUpdating: "Updating connections…",
@@ -138,7 +138,7 @@ export const deviceMessages = {
   seedWordN: (index: number) => `Recovery word ${index}`,
   showSeedWords: "Show words",
   pairNewDevice: "Pair new device",
-  pairNewDeviceSubtitle: "Enter the code shown on the new device",
+
   pairingCode: "Pairing code",
   pair: "Pair",
   status: (status: DeviceSnapshot["status"]): string => {

@@ -17,10 +17,7 @@ export function MobileChatModeRow({ accountId }: { accountId: string }) {
   const levels = useSyncExternalStore(notificationLevelsStore.subscribe, () => notificationLevelsStore.getState().levels);
   // Space notifications still arrive in lite; their count shows here, where Spaces turn back on.
   const badge = lite ? badgeLabel(spaceNotificationCount(data.spaces, notices, levels, data.spacesComplete), localeTag) : null;
-  return <section className="mobile-settings-mode">
-    <HubSwitch checked={!lite} onCheckedChange={on => setChatMode(accountId, on ? "spaces" : "lite")}
+  return <HubSwitch className="mobile-settings-mode" checked={!lite} onCheckedChange={on => setChatMode(accountId, on ? "spaces" : "lite")}
       label={<>{copy.spacesTab}{badge !== null && <><span className="mobile-settings-mode-badge" aria-hidden="true">{badge}</span>
-        <span className="hub-visually-hidden">{`${copy.unread}: ${badge}`}</span></>}</>}
- />
-  </section>;
+        <span className="hub-visually-hidden">{`${copy.unread}: ${badge}`}</span></>}</>} />;
 }

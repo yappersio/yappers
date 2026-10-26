@@ -105,7 +105,6 @@ export function SettingsNotificationsView({
         <HubSwitch
           checked={preferences.sounds}
           label={text.sounds}
-          description={text.soundsDescription}
           onCheckedChange={(sounds) => onUpdate({ sounds })}
         />
         <HubSlider
@@ -137,7 +136,6 @@ export function SettingsNotificationsView({
         <HubSwitch
           checked={interfaceSounds.uiSounds}
           label={text.uiSounds}
-          description={text.uiSoundsDescription}
           onCheckedChange={(uiSounds) => onUpdateInterfaceSounds({ uiSounds })}
         />
         <HubSlider
@@ -171,11 +169,6 @@ export function SettingsNotificationsView({
         />
       </SettingsGroup>
 
-      <p data-scope="settings-page" data-part="note" data-type="caption"
-        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-      >
-        {text.mutesNote}
-      </p>
     </SettingsPage>
   );
 }

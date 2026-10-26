@@ -107,7 +107,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
     tr: "Türkçe",
   },
   profileTitle: "Profil",
-  profileDescription: "Arkadaşlarının gördüğü profilin.",
+
   profileBanner: "Kapak",
   profileSaved: "Profil bu cihaza kaydedildi.",
   profileSavedOffline: "Tekrar çevrimiçi olunca paylaşılır.",
@@ -127,8 +127,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   materialGlass: "Cam",
   materialTinted: "Renkli",
   materialSolid: "Düz",
-  materialDescription:
-    "Yüksek karşıtlık ya da azaltılmış saydamlıkta hep Düz olur.",
+
   motion: "Hareket",
   motionSystem: "Sistem",
   motionFull: "Tam",
@@ -143,13 +142,13 @@ export const settingsMessages: MessageCatalog["settings"] = {
   ambientOn: "Açık",
   ambientLow: "Düşük",
   ambientOff: "Kapalı",
-  ambientDescription: "Arka plan hareketi: dünya kayması, bulutlar, parıltılar.",
+
   density: "Yoğunluk",
   densityComfortable: "Rahat",
   densityCompact: "Sıkı",
-  densityDescription: "Liste ve satır aralığı.",
+
   homePlace: "Ana sayfa arka planı",
-  homePlaceDescription: "Ana sayfanın arka planı. Yalnızca bu cihazda saklanır.",
+
   autoTunedNote: "Bu cihazın ekran kartına göre seçildi.",
   keepChanges: "Değişiklikleri koru",
   cancelPreview: "Vazgeç",
@@ -162,8 +161,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   resetAppearanceConfirmAction: "Sıfırla",
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
   privacyTitle: "Kimlik ve gizlilik",
-  privacyDescription:
-    "Seni hesap anahtarın tanımlar; aynı adı başkası da kullanabilir.",
+
   privacyRootTitle: "Kurtarma kelimeleri",
   privacyRoot:
     "Hesabını kurtarma kelimelerin yönetir.",
@@ -184,8 +182,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   contributionRefreshPending:
     "Ayarlar kaydedilmiş olabilir. Güncel değerler gösteriliyor.",
   voiceTitle: "Ses",
-  voiceDescription:
-    "Bu cihazdaki mikrofon, hoparlör ve konuşma ayarların.",
+
   voiceKeyboardTitle: "Klavye",
   aboutTitle: "Hakkında",
   windowsStartupTitle: "Başlangıç",

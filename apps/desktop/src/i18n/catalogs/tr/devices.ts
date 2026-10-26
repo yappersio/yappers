@@ -14,8 +14,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
   fieldTitle: "Cihaz haritası",
   fieldDescription: "Cihazların ve aralarındaki bağlantılar.",
   archiveTitle: "Kaldırılan cihazlar",
-  connectedTitle: "Canlı bağlantılar",
-  connectedDescription: "Bu cihazın şu an bağlı olduğu kişiler.",
+  connectedTitle: "Bağlantılar",
+
   connectedRefresh: "Yenile",
   connectedLoading: "Bağlantılar yükleniyor…",
   connectedUpdating: "Bağlantılar yenileniyor…",
@@ -137,7 +137,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   seedWordN: (index: number) => `${index}. kurtarma kelimesi`,
   showSeedWords: "Kelimeleri göster",
   pairNewDevice: "Cihaz eşleştir",
-  pairNewDeviceSubtitle: "Yeni cihazda görünen kodu gir",
+
   pairingCode: "Eşleştirme kodu",
   pair: "Eşleştir",
   status: (status: DeviceSnapshot["status"]): string => {
