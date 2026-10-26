@@ -11,6 +11,7 @@ mod region_growth;
 
 pub mod account_backup;
 pub mod account_backup_buddy;
+pub mod account_format_next;
 pub mod account_governance;
 pub mod account_state_export;
 pub mod account_view;
@@ -54,6 +55,7 @@ pub mod ids;
 pub mod key_bundle;
 pub mod limits;
 pub mod mailbox;
+pub mod mailbox_next;
 pub mod mailbox_recovery;
 mod mailbox_resolver_governance;
 pub mod manifest;
