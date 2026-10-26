@@ -8,7 +8,7 @@
 //! `RETRY_LATER` and the mailbox serves exactly as it does without push. A
 //! gateway that is down costs wakes only, never mail.
 
-mod gateway;
+pub(crate) mod gateway;
 mod store;
 mod waker;
 
