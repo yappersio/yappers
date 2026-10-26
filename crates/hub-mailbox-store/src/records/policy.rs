@@ -10,12 +10,12 @@ use hub_core::{
     },
 };
 
-pub(super) const HEAD_CHARGE: u64 = 1_024;
-pub(super) const PAGE_CHARGE: u64 = 64;
+pub(crate) const HEAD_CHARGE: u64 = 1_024;
+pub(crate) const PAGE_CHARGE: u64 = 64;
 pub(super) const MAX_PAGE: usize = MAX_RECORD_PAGE_BYTES;
 pub(super) const DAY_MS: u64 = 86_400_000;
 
-pub(super) fn charge(head: &RecordHead) -> Result<u64> {
+pub(crate) fn charge(head: &RecordHead) -> Result<u64> {
     visible_head(head)?;
     u64::from(head.total_bytes)
         .checked_add(HEAD_CHARGE)
@@ -45,7 +45,7 @@ pub(super) fn visible_head(head: &RecordHead) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn page_shape(head: &RecordHead, index: u32, page: &[u8]) -> Result<()> {
+pub(crate) fn page_shape(head: &RecordHead, index: u32, page: &[u8]) -> Result<()> {
     visible_head(head)?;
     if index >= head.page_count || page.is_empty() || page.len() > MAX_PAGE {
         return Err(StoreError::Malformed);

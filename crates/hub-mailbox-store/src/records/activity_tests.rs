@@ -35,8 +35,8 @@ fn dormant(fixture: &mut Fixture) {
             .unwrap()
             .into_outcome();
     }
-    fixture.clock.wall_ms += 14 * DAY_MS;
-    fixture.clock.monotonic_ms += 14 * DAY_MS;
+    fixture.clock.wall_ms += 15 * DAY_MS;
+    fixture.clock.monotonic_ms += 15 * DAY_MS;
     fixture
         .store
         .pending(
@@ -161,9 +161,11 @@ fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
             &[vec![1; 40]],
         ),
     );
-    let store = fixture.store.config().store_id;
-    let id =
-        hub_crypto::mailbox_next::authority_read_id(store, fixture.writer.public_key()).unwrap();
+    let id = hub_crypto::mailbox_next::authority_read_id(
+        fixture.allocation,
+        fixture.writer.public_key(),
+    )
+    .unwrap();
     let grant = AuthorityReadGrant {
         id,
         read_key: fixture.writer.public_key().into_bytes(),
@@ -182,7 +184,7 @@ fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
                         kind: GrantKind::AUTHORITY_READ,
                         id,
                         payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
-                        ext: Default::default(),
+                        ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new(fixture.writer.public_key().into_bytes()),
                     })
                     .unwrap(),
                 ])
@@ -199,7 +201,7 @@ fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
     let request = fixture
         .writer
         .sign_record_get(
-            store,
+            id,
             RecordGet {
                 kind: RecordKind::ACCOUNT_AUTHORITY,
                 record_id: None,

@@ -14,8 +14,8 @@ fn deterministic_last_slot_survives_and_returning_slot_recovers_old_and_new_bodi
         let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
     }
     submit(&f, &copy_request(&f, 61, Wake::NONE));
-    f.clock.wall_ms += 14 * DAY_MS;
-    f.clock.monotonic_ms += 14 * DAY_MS;
+    f.clock.wall_ms += 15 * DAY_MS;
+    f.clock.monotonic_ms += 15 * DAY_MS;
     let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
     let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
     let anchor = *f.slots.iter().min().unwrap();
@@ -104,7 +104,17 @@ fn backfill_never_double_counts_an_already_pending_new_copy() {
                 .unwrap())
             })
             .unwrap();
-    assert_eq!(row.pending_count, 1);
+    assert_eq!(
+        f.store
+            .read(|tx| crate::slot_counts::count(
+                tx,
+                f.allocation,
+                row.roster_slot.decode()?.slot,
+                row.bitmap_position
+            ))
+            .unwrap(),
+        1
+    );
     assert_eq!(row.state, SlotState::ACTIVE);
     f = f.reopen();
     assert_eq!(meta(&f, 63).unwrap().pending_bitmap.count_ones(), 2);
@@ -123,8 +133,8 @@ fn clearing_and_backfill_resume_after_restart_in_128_row_turns() {
         }
         submit(&f, &copy_request(&f, id, Wake::NONE));
     }
-    f.clock.wall_ms += 14 * DAY_MS;
-    f.clock.monotonic_ms += 14 * DAY_MS;
+    f.clock.wall_ms += 15 * DAY_MS;
+    f.clock.monotonic_ms += 15 * DAY_MS;
     let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
     assert_eq!(
         f.store
@@ -168,7 +178,17 @@ fn clearing_and_backfill_resume_after_restart_in_128_row_turns() {
             .unwrap())
         })
         .unwrap();
-    assert_eq!(row.pending_count, 128);
+    assert_eq!(
+        f.store
+            .read(|tx| crate::slot_counts::count(
+                tx,
+                f.allocation,
+                row.roster_slot.decode()?.slot,
+                row.bitmap_position
+            ))
+            .unwrap(),
+        128
+    );
     assert_eq!(row.state, SlotState::REACTIVATING);
     f = f.reopen();
     let _ = f
@@ -195,6 +215,16 @@ fn clearing_and_backfill_resume_after_restart_in_128_row_turns() {
             .unwrap())
         })
         .unwrap();
-    assert_eq!(row.pending_count, 140);
+    assert_eq!(
+        f.store
+            .read(|tx| crate::slot_counts::count(
+                tx,
+                f.allocation,
+                row.roster_slot.decode()?.slot,
+                row.bitmap_position
+            ))
+            .unwrap(),
+        140
+    );
     assert_eq!(row.state, SlotState::ACTIVE);
 }

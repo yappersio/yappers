@@ -58,8 +58,8 @@ def vectors() -> str:
     reader = Ed25519PrivateKey.from_private_bytes(bytes([2]) * 32)
     read_id = blake3(
         transcript(
-            "hub.mailbox.authority-read-id.v1",
-            [bytes([1]) * 16, reader.public_key().public_bytes_raw()],
+            "hub.mailbox.grant-id.v1",
+            [bytes([1]) * 32, reader.public_key().public_bytes_raw()],
         )
     ).digest()[:16]
     # Complete proof has 144 bytes; omitting its signature changes CB's varint width.

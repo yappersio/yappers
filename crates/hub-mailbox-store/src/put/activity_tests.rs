@@ -36,8 +36,8 @@ fn retained_own_history_retry_reactivates_the_author_without_changing_custody() 
         .unwrap()
         .into_outcome();
     let original = meta(&f, 73).unwrap();
-    f.clock.wall_ms += 14 * 86_400_000;
-    f.clock.monotonic_ms += 14 * 86_400_000;
+    f.clock.wall_ms += 15 * 86_400_000;
+    f.clock.monotonic_ms += 15 * 86_400_000;
     let _ = f
         .store
         .pending(

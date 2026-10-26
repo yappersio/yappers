@@ -1,7 +1,8 @@
 //! Optional R5 registration and bounded wake dirtiness; custody never depends on providers.
 use crate::{
-    Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, auth::understood,
-    data, dormancy, quota::Scope, rate, schema, tables, transaction::WriteTransaction,
+    Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError,
+    authority::understood, data, dormancy, quota::Scope, rate, schema, tables,
+    transaction::WriteTransaction,
 };
 use hub_core::mailbox_next::{
     copy::Wake,
@@ -57,8 +58,14 @@ fn dirty(
         Err(error) => return Err(error),
         _ => {}
     }
-    let delay = if wake == Wake::MESSAGE { 3000 } else { 0 };
-    let deadline = now.checked_add(120_000).ok_or(StoreError::Clock)?;
+    let delay = if wake == Wake::MESSAGE {
+        crate::policy::MESSAGE_WAKE_DELAY_MS
+    } else {
+        0
+    };
+    let deadline = now
+        .checked_add(crate::policy::WAKE_DEADLINE_MS)
+        .ok_or(StoreError::Clock)?;
     tables::put(
         tx,
         schema::PENDING_WAKES,

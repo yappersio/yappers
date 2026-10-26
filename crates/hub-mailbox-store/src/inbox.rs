@@ -3,7 +3,7 @@
 use crate::transaction::WriteTransaction;
 use crate::{
     Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError,
-    auth::understood,
+    authority::understood,
     data, dormancy, schema,
     tables::{self, ReadTables},
 };
@@ -41,25 +41,23 @@ impl Store {
     ) -> Result<PendingReply> {
         understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
-        let after = schema::order_key(access.allocation, request.after_seq);
-        let rows = tables::scan_prefix(
+        let rows = crate::order::rows(
             tx,
-            schema::ORDER,
-            access.allocation.as_bytes(),
-            Some(&after),
+            access.allocation,
+            request.after_seq,
             1024,
             data::TURN_BYTES,
         )?;
         let mut items = Vec::new();
         let mut next = request.after_seq;
         let mut more = rows.len() == 1024;
-        for (key, bytes) in rows {
+        for entry in rows {
             if items.len() >= usize::from(request.limit) {
                 more = true;
                 break;
             }
-            next = tables::u64_value(key.get(32..).ok_or(StoreError::Integrity)?)?;
-            let id = copy_id(&bytes)?;
+            next = entry.sequence;
+            let id = entry.id;
             let row = match data::metadata(tx, id) {
                 Ok(Some(row)) => row,
                 Ok(None) => continue,
@@ -180,12 +178,6 @@ impl Store {
             ext: Default::default(),
         })
     }
-}
-
-fn copy_id(bytes: &[u8]) -> Result<CopyId> {
-    Ok(CopyId::from_bytes(
-        bytes.try_into().map_err(|_| StoreError::Integrity)?,
-    ))
 }
 
 struct GetCursor {

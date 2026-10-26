@@ -190,3 +190,42 @@ fn true_io_between_commits_fences_until_exact_replay_repairs_the_image() {
         ControlState::REPLAY
     );
 }
+
+#[test]
+fn revision_varint_growth_keeps_reserved_control_charge_and_emergency_access() {
+    let free = Arc::new(AtomicU64::new(64 * 1024 * 1024 * 1024));
+    let probe = Arc::clone(&free);
+    let mut f = Fixture::with_config(1, |config| {
+        config.capacity_probe = Some(Arc::new(move |_| Ok(probe.load(Ordering::SeqCst))));
+    });
+    let mut roster = f.roster.clone();
+    roster.revision = 127;
+    let request = signed_mutation(&f, roster.clone(), 0, FrameKind::SLOT_SET);
+    f.store
+        .slot_set(&f.context(0, 30), &request, f.clock)
+        .unwrap()
+        .into_outcome();
+    let before = f
+        .store
+        .read(|tx| counters::allocation_usage(tx, f.allocation))
+        .unwrap()
+        .control_bytes;
+    roster.revision = 128;
+    let request = signed_mutation(&f, roster, 0, FrameKind::SLOT_SET);
+    f.store.config.control_bytes = 0;
+    f.store.config.control_bytes_per_allocation = 0;
+    free.store(1024, Ordering::SeqCst);
+    f.store
+        .slot_set(&f.context(0, 30), &request, f.clock)
+        .unwrap()
+        .into_outcome();
+    assert_eq!(floor_revision(&f), 128);
+    assert_eq!(
+        f.store
+            .read(|tx| counters::allocation_usage(tx, f.allocation))
+            .unwrap()
+            .control_bytes,
+        before
+    );
+    assert_usable(&f);
+}

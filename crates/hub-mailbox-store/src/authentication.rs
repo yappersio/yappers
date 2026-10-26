@@ -2,7 +2,7 @@
 
 use crate::{
     Actor, ClockSample, RequestContext, Result, Store, StoreError,
-    auth::understood,
+    authority::understood,
     dormancy, schema,
     tables::{self, ReadTables},
 };
@@ -112,7 +112,7 @@ impl Store {
                 return Err(StoreError::Rebuild);
             }
             let control = control.as_ref().ok_or(StoreError::Rebuild)?;
-            let row = self.slot_binding(tx, control, request.slot)?;
+            let row = self.slot_binding(tx, &control.roster.decode()?, request.slot)?;
             let binding = row.roster_slot.decode()?;
             verify_command(
                 Ed25519PublicKey::from_bytes(binding.slot_key),

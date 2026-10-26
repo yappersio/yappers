@@ -23,31 +23,24 @@ pub(super) fn clear_turn(
     if progress.next_sequence == 1 {
         tables::delete(tx, schema::MAINTENANCE, &blocked)?;
     }
-    let after = schema::order_key(allocation, progress.next_sequence.saturating_sub(1));
-    let rows = tables::scan_prefix(
+    let rows = crate::order::rows(
         tx,
-        schema::ORDER,
-        allocation.as_bytes(),
-        Some(&after),
+        allocation,
+        progress.next_sequence.saturating_sub(1),
         data::TURN_ROWS,
         data::TURN_BYTES,
     )?;
     let mut complete = rows.is_empty() || progress.next_sequence > progress.captured_tail;
     let mut scanned = 0;
-    for (order, value) in rows {
-        let sequence = tables::u64_value(order.get(32..).ok_or(StoreError::Integrity)?)?;
+    for entry in rows {
+        let sequence = entry.sequence;
         if sequence > progress.captured_tail {
             complete = true;
             break;
         }
         scanned += 1;
         progress.next_sequence = sequence.checked_add(1).ok_or(StoreError::Integrity)?;
-        let id = CopyId::from_bytes(
-            value
-                .as_slice()
-                .try_into()
-                .map_err(|_| StoreError::Integrity)?,
-        );
+        let id = entry.id;
         let mut copy = match data::metadata(tx, id) {
             Ok(Some(copy)) => copy,
             Ok(None) => continue,
@@ -88,7 +81,7 @@ pub(super) fn clear_turn(
                 schema::REMOVED_SLOTS,
                 &schema::slot_key(allocation, slot),
             )?;
-            crate::slots::release_slot_charge(tx, allocation)?;
+            crate::slot_counts::forget(tx, allocation, slot, row.bitmap_position)?;
             crate::audit::forget(tx, allocation, slot)?;
         }
     } else {

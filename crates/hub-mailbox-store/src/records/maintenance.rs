@@ -5,6 +5,7 @@ use super::{decode_key, decode_row, pointer, policy};
 use crate::{Result, Store, StoreError, counters, schema, tables, transaction::WriteTransaction};
 use hub_core::{
     bounded::BoundedBytes,
+    codec::CanonicalWireError,
     mailbox_next::{
         ids::AllocationId,
         records::RecordKind,
@@ -119,7 +120,9 @@ impl Store {
             }
             let stored: StoredRecordRow = match tables::get(tx, schema::RECORD_HEADS, &key) {
                 Ok(Some(row)) => row,
-                Err(StoreError::Canonical(_)) | Err(StoreError::Unsupported) => continue,
+                Err(StoreError::Canonical(CanonicalWireError::Unknown(_)))
+                | Err(StoreError::Unsupported) => continue,
+                Err(StoreError::Canonical(_)) => return Err(StoreError::Integrity),
                 Ok(None) => return Err(StoreError::Integrity),
                 Err(error) => return Err(error),
             };
@@ -209,12 +212,14 @@ fn scan_cursor(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Option<BoundedBytes<66>>> 
         .transpose()
 }
 
-// A future or malformed private entry cannot authorize deletion, and must not
-// prevent understood siblings from making progress through this bounded pass.
+// Future entries grant no deletion rights. Corruption is an integrity failure,
+// never evidence of a newer format.
 fn scan_row<T: hub_core::codec::CanonicalBody>(bytes: &[u8]) -> Result<Option<T>> {
     match decode_row(bytes) {
         Ok(row) => Ok(Some(row)),
-        Err(StoreError::Canonical(_)) | Err(StoreError::Unsupported) => Ok(None),
+        Err(StoreError::Canonical(CanonicalWireError::Unknown(_)))
+        | Err(StoreError::Unsupported) => Ok(None),
+        Err(StoreError::Canonical(_)) => Err(StoreError::Integrity),
         Err(error) => Err(error),
     }
 }

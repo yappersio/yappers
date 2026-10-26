@@ -23,7 +23,11 @@ use hub_core::{
 
 fn policy(fixture: &Fixture, entry: u8, enabled: bool) -> RequestPolicy {
     RequestPolicy {
-        entry_id: [entry; 16],
+        entry_id: hub_core::mailbox_next::allocation_binding::request_entry_id(
+            fixture.allocation,
+            &[entry; 32],
+        )
+        .unwrap(),
         bootstrap: CanonicalBytes::from_value(&RequestBootstrap {
             epoch: 1,
             request_key: [2; 32],
@@ -31,7 +35,11 @@ fn policy(fixture: &Fixture, entry: u8, enabled: bool) -> RequestPolicy {
             entries: BoundedVec::new(vec![
                 CanonicalBytes::from_value(&RequestEntry {
                     store_id: fixture.store.config().store_id,
-                    entry_id: [entry; 16],
+                    entry_id: hub_core::mailbox_next::allocation_binding::request_entry_id(
+                        fixture.allocation,
+                        &[entry; 32],
+                    )
+                    .unwrap(),
                     ext: Default::default(),
                 })
                 .unwrap(),
@@ -50,7 +58,9 @@ fn policy(fixture: &Fixture, entry: u8, enabled: bool) -> RequestPolicy {
         },
         stranger_per_hour: 6,
         invitation_per_hour: 32,
-        ext: Default::default(),
+        ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new(
+            [entry; 32],
+        ),
     }
 }
 
@@ -77,7 +87,13 @@ fn request_copy(fixture: &Fixture, id: u8, entry: u8) -> Copy {
     Copy {
         header: CanonicalBytes::from_value(&CopyHeader {
             copy_id: CopyId::from_bytes([id; 32]),
-            grant_id: GrantId::from_bytes([entry; 16]),
+            grant_id: GrantId::from_bytes(
+                hub_core::mailbox_next::allocation_binding::request_entry_id(
+                    fixture.allocation,
+                    &[entry; 32],
+                )
+                .unwrap(),
+            ),
             epoch: 1,
             not_after: fixture.clock.wall_ms + 3_600_000,
             wake: Wake::MESSAGE,
@@ -347,3 +363,5 @@ fn policy_rotation_and_disable_deny_old_authority_without_deleting_custody() {
 }
 
 mod work_pool;
+
+mod binding;

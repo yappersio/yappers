@@ -1,4 +1,4 @@
-//! Full slot replacement preserves a durable fence until predecessor bit clearing completes.
+//! Waiting positions remain isolated while maintenance installs the accepted roster.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -15,11 +15,21 @@ use hub_core::{
     },
 };
 use hub_crypto::mailbox_next::{MailboxSigningKey, slot_id};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 #[test]
-fn all_positions_wait_for_bounded_predecessor_clear_and_replay_finishes_rebuild() {
-    let mut f = Fixture::new(32);
+fn all_positions_wait_for_bounded_clear_and_maintenance_installs_without_client_replay() {
+    let free = Arc::new(AtomicU64::new(64 * 1024 * 1024 * 1024));
+    let probe = Arc::clone(&free);
+    let mut f = Fixture::with_config(32, |config| {
+        config.capacity_probe = Some(Arc::new(move |_| Ok(probe.load(Ordering::SeqCst))));
+    });
     for index in 0_u32..129 {
         let mut identity = [1; 32];
         identity
@@ -109,18 +119,34 @@ fn all_positions_wait_for_bounded_predecessor_clear_and_replay_finishes_rebuild(
             &request.unsigned_bytes().unwrap(),
         )
         .unwrap();
+    // New SlotIds are growth even when all occupied positions make the
+    // immediate control byte reservation unchanged.
+    free.store(1024, Ordering::SeqCst);
+    assert!(f.store.slot_set(&context, &request, f.clock).is_err());
+    assert_eq!(
+        f.store
+            .read(|tx| Ok(f
+                .store
+                .current_allocation(tx, f.allocation)?
+                .roster
+                .decode()?
+                .revision))
+            .unwrap(),
+        1
+    );
+    free.store(64 * 1024 * 1024 * 1024, Ordering::SeqCst);
     assert_eq!(
         f.store
             .slot_set(&context, &request, f.clock)
             .unwrap()
             .into_outcome()
             .state,
-        ControlState::FENCED
+        ControlState::APPLIED
     );
     assert!(matches!(
         f.store
             .read(|tx| f.store.current_slot(tx, &f.actors[0], &context)),
-        Err(StoreError::Rebuild)
+        Err(StoreError::Auth)
     ));
     f.store
         .maintain_slots(f.clock, f.allocation)
@@ -128,27 +154,21 @@ fn all_positions_wait_for_bounded_predecessor_clear_and_replay_finishes_rebuild(
         .into_outcome();
     assert_eq!(
         f.store
-            .slot_set(&context, &request, f.clock)
-            .unwrap()
-            .into_outcome()
-            .state,
-        ControlState::FENCED
+            .read(|tx| Ok(f.store.current_allocation(tx, f.allocation)?.state))
+            .unwrap(),
+        AllocationState::READY
     );
-    let f = f.reopen();
+    let mut f = f.reopen();
+    // Already accepted position reservations transfer even if an operator
+    // lowers control limits while predecessor maintenance is still running.
+    f.store.config.control_bytes = 0;
+    f.store.config.control_bytes_per_allocation = 0;
     for _ in 0..140 {
         f.store
             .maintain_slots(f.clock, f.allocation)
             .unwrap()
             .into_outcome();
     }
-    assert_ne!(
-        f.store
-            .slot_set(&context, &request, f.clock)
-            .unwrap()
-            .into_outcome()
-            .state,
-        ControlState::FENCED
-    );
     let positions = f
         .store
         .read(|tx| {

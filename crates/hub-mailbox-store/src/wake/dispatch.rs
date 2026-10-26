@@ -84,7 +84,7 @@ impl Store {
                     };
                 row.attempts = row.attempts.checked_add(1).ok_or(StoreError::Integrity)?;
                 row.next_attempt = now
-                    .checked_add(5000)
+                    .checked_add(crate::policy::WAKE_LEASE_MS)
                     .ok_or(StoreError::Clock)?
                     .min(row.deadline);
                 tables::put(tx, schema::PENDING_WAKES, &key, &row)?;

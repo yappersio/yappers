@@ -140,3 +140,43 @@ fn partial_gc_retains_charge_until_restart_safe_physical_release() {
         [3; 32]
     );
 }
+
+#[test]
+fn truncated_candidate_and_gc_head_are_integrity_failures() {
+    for corrupt_gc_head in [false, true] {
+        let fixture = Fixture::new(1);
+        let key = schema::record_key(fixture.allocation, RecordKind::RECOVERY, &[1; 32]);
+        fixture
+            .store
+            .write(fixture.clock, false, |tx, _| {
+                if corrupt_gc_head {
+                    tables::raw_put(tx, schema::RECORD_GC, &key, &[0])?;
+                    tables::raw_put(tx, schema::RECORD_HEADS, &key, &[0])
+                } else {
+                    tables::raw_put(tx, schema::RECORD_CANDIDATES, &key, &[0])
+                }
+            })
+            .unwrap()
+            .into_outcome();
+        assert!(matches!(
+            fixture.store.cleanup_records(fixture.clock),
+            Err(StoreError::Integrity)
+        ));
+        assert_eq!(
+            fixture
+                .store
+                .read(|tx| tables::raw_get(
+                    tx,
+                    if corrupt_gc_head {
+                        schema::RECORD_HEADS
+                    } else {
+                        schema::RECORD_CANDIDATES
+                    },
+                    &key
+                ))
+                .unwrap()
+                .unwrap(),
+            vec![0]
+        );
+    }
+}

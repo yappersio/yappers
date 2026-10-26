@@ -2,7 +2,7 @@
 
 use super::{SignupOptions, approved_plan};
 use crate::{
-    RequestContext, Result, Store, StoreError, auth::understood, counters, schema, tables,
+    RequestContext, Result, Store, StoreError, authority::understood, counters, schema, tables,
 };
 use hub_core::{
     codec::CanonicalBytes,

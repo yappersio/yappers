@@ -120,10 +120,10 @@ pub(crate) fn raw_put(
     bytes: &[u8],
 ) -> Result<()> {
     if bytes.len() > MAX_RAW_BYTES {
-        return Err(StoreError::Malformed);
+        return Err(StoreError::Integrity);
     }
     if key.len() > 256 {
-        return Err(StoreError::Malformed);
+        return Err(StoreError::Integrity);
     }
     tx.put(table, key, Some(bytes.to_vec()))?;
     Ok(())

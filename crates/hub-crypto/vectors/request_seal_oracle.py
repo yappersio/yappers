@@ -128,7 +128,7 @@ def request_fixture(store):
         + canonical_bytes(b"") + postcard_uint(9000),
     )
     read_key = public_bytes(signing_key(2))
-    read_id = blake3(transcript("hub.mailbox.authority-read-id.v1", [store, read_key])).digest()[:16]
+    read_id = blake3(transcript("hub.mailbox.grant-id.v1", [bytes([0x44]) * 32, read_key])).digest()[:16]
     route = canonical_bytes(introduction) + bytes(32) + read_id + bytes([2]) * 32
     locator = (
         bytes(32) + postcard_uint(0) + bytes(32) + bytes([8]) * 32
@@ -171,7 +171,8 @@ def request_vectors(store):
     epoch = postcard_uint(300)
     request_key = derive(mailbox_secret, "hub.mailbox.mrs.v1", "request-key", [epoch])
     copy_key = derive(mailbox_secret, "hub.mailbox.mrs.v1", "request-copy", [epoch])
-    entry = derive(mailbox_secret, "hub.mailbox.mrs.v1", "request-entry", [store, epoch])[:16]
+    tag = derive(mailbox_secret, "hub.mailbox.mrs.v1", "request-entry", [store, epoch])
+    entry = blake3(transcript("hub.mailbox.request-entry-id.v1", [bytes([0x44]) * 32, tag])).digest()[:16]
     copy_id = blake3(transcript(
         "hub.mailbox.copy-id.v1", [store, bytes([12]) * 16, bytes(4), postcard_uint(0)],
     ), key=copy_key).digest()

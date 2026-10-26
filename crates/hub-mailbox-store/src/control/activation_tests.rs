@@ -103,6 +103,31 @@ fn pending_slot_stays_gated_until_its_exact_activation_commits() {
         f.store.authenticate(&context, &auth, f.clock),
         Err(StoreError::Auth)
     ));
+    let mut forged = activation.clone();
+    forged.signature = Ed25519Signature::from_bytes([0; 64]);
+    auth.activation = Some(CanonicalBytes::from_value(&forged).unwrap());
+    auth.signature = f.slot_keys[0]
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::AUTH.code(),
+            &auth.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        f.store.authenticate(&context, &auth, f.clock),
+        Err(StoreError::Auth)
+    ));
+    assert!(
+        f.store
+            .read(|tx| tables::raw_get(
+                tx,
+                schema::ACTIVATIONS,
+                &schema::slot_key(f.allocation, f.slots[0])
+            ))
+            .unwrap()
+            .is_none()
+    );
     auth.activation = Some(CanonicalBytes::from_value(&activation).unwrap());
     auth.signature = f.slot_keys[0]
         .sign_command(

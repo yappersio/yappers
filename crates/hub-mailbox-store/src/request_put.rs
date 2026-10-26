@@ -2,13 +2,12 @@
 //! precedes retained-ID success; retries do not consume rates, work or quota again.
 
 use crate::{
-    ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, auth, data,
+    ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, authority, data,
     put::Placement, quota::Scope, rate, request_pool, request_work, schema, tables,
 };
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     mailbox_next::{
-        copy::Copy,
         ids::AllocationId,
         provisioning::Plan,
         records::RecoveryEnabled,
@@ -98,7 +97,7 @@ impl Store {
             }
             let reply = self.admit_copy_tx(
                 tx,
-                &admission.copy,
+                &request.copy,
                 Placement {
                     allocation: admission.allocation,
                     plan: &admission.plan,
@@ -124,7 +123,7 @@ impl Store {
         request: &RequestPut,
         now: u64,
     ) -> Result<Option<RequestAdmission>> {
-        auth::understood(request)?;
+        authority::understood(request)?;
         if context.request_id == [0; 16] {
             return Err(StoreError::Auth);
         }
@@ -148,7 +147,7 @@ impl Store {
         {
             return Err(StoreError::Denied);
         }
-        if data::retained(tx, header.copy_id, now)? {
+        if data::retained_for(tx, header.copy_id, allocation, now)? {
             return Ok(None);
         }
         let admission = request.admission.decode()?;
@@ -167,7 +166,9 @@ impl Store {
                 (
                     PoolKind::INVITATION,
                     None,
-                    policy.invitation_per_hour.min(32),
+                    policy
+                        .invitation_per_hour
+                        .min(crate::policy::INVITATION_REQUESTS_PER_HOUR),
                 )
             }
             AdmissionKind::WORK => {
@@ -175,13 +176,14 @@ impl Store {
                 (
                     PoolKind::PUBLIC,
                     Some(proof),
-                    policy.stranger_per_hour.min(6),
+                    policy
+                        .stranger_per_hour
+                        .min(crate::policy::PUBLIC_REQUESTS_PER_HOUR),
                 )
             }
             _ => return Err(StoreError::Denied),
         };
         let admission = RequestAdmission {
-            copy,
             allocation,
             plan: roster.plan.decode()?,
             epoch: bootstrap.epoch,
@@ -197,7 +199,6 @@ impl Store {
 }
 
 struct RequestAdmission {
-    copy: Copy,
     allocation: AllocationId,
     plan: Plan,
     epoch: u32,

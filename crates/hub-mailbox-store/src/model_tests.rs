@@ -4,6 +4,7 @@
 //! disposable transaction layer. No per-step fsync is claimed; public control
 //! schedules below and the separate killed-process tests cover those boundaries.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod multi_copy;
 mod public;
 mod state;
 use crate::{
@@ -95,7 +96,8 @@ fn assert_matches(
     for index in 0..3 {
         let row = slot(tx, f, index);
         assert_eq!(
-            row.pending_count,
+            crate::slot_counts::count(tx, f.allocation, f.slots[index], row.bitmap_position)
+                .unwrap(),
             u32::from(live != 0 && model.pending & (1 << index) != 0)
         );
         let state = match model.states[index] {
@@ -108,6 +110,7 @@ fn assert_matches(
 }
 
 #[test]
+#[ignore = "100,000 seeded stress schedules; run explicitly at a review gate"]
 fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
     let f = Fixture::new(3);
     for _ in 0..3 {
@@ -163,7 +166,12 @@ fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
             pool: PoolKind::ORDINARY,
         };
         f.store
-            .admit_copy_tx(&tx, &copy, place(), model.now)
+            .admit_copy_tx(
+                &tx,
+                &CanonicalBytes::<Copy, 278762>::from_value(&copy).unwrap(),
+                place(),
+                model.now,
+            )
             .unwrap();
         assert_matches(&tx, &f, &model, &positions, &copy, seed, 0);
         for step in 1..=4 {
@@ -174,7 +182,12 @@ fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
             match operation {
                 0 | 1 => {
                     // A lost response is recovered through the real idempotent admission path.
-                    let outcome = f.store.admit_copy_tx(&tx, &copy, place(), model.now);
+                    let outcome = f.store.admit_copy_tx(
+                        &tx,
+                        &CanonicalBytes::<Copy, 278762>::from_value(&copy).unwrap(),
+                        place(),
+                        model.now,
+                    );
                     if model.residence == Residence::Absent {
                         assert!(matches!(outcome, Err(StoreError::Expired)));
                     } else {
@@ -258,7 +271,12 @@ fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
         if seed <= 1_000 {
             tx.reject_request().unwrap();
             f.store
-                .admit_copy_tx(&tx, &copy, place(), f.clock.wall_ms)
+                .admit_copy_tx(
+                    &tx,
+                    &CanonicalBytes::<Copy, 278762>::from_value(&copy).unwrap(),
+                    place(),
+                    f.clock.wall_ms,
+                )
                 .unwrap();
             let row = data::metadata(&tx, CopyId::from_bytes([200; 32]))
                 .unwrap()

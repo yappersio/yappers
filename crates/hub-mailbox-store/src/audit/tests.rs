@@ -20,9 +20,8 @@ fn recount_includes_scanned_unscanned_and_post_capture_mutations() {
     f.store
         .write(f.clock, false, |tx, _| {
             let key = schema::slot_key(f.allocation, f.slots[0]);
-            let mut row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.unwrap();
-            row.pending_count = 0;
-            tables::put(tx, schema::SLOTS, &key, &row)
+            let row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.unwrap();
+            crate::slot_counts::repair(tx, f.allocation, f.slots[0], row.bitmap_position, 0)
         })
         .unwrap()
         .into_outcome();
@@ -55,7 +54,12 @@ fn recount_includes_scanned_unscanned_and_post_capture_mutations() {
             .unwrap())
         })
         .unwrap();
-    assert_eq!(row.pending_count, 139);
+    assert_eq!(
+        f.store
+            .read(|tx| crate::slot_counts::count(tx, f.allocation, f.slots[0], row.bitmap_position))
+            .unwrap(),
+        139
+    );
     assert!(meta(&f, 1).is_some());
     assert!(meta(&f, 140).is_some());
     assert!(meta(&f, 200).is_some());
@@ -68,9 +72,8 @@ fn a_corrupt_derived_count_does_not_block_ack_or_discard_a_siblings_copy() {
     f.store
         .write(f.clock, false, |tx, _| {
             let key = schema::slot_key(f.allocation, f.slots[0]);
-            let mut row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.unwrap();
-            row.pending_count = 0;
-            tables::put(tx, schema::SLOTS, &key, &row)
+            let row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.unwrap();
+            crate::slot_counts::repair(tx, f.allocation, f.slots[0], row.bitmap_position, 0)
         })
         .unwrap()
         .into_outcome();

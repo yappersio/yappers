@@ -19,6 +19,12 @@ impl Store {
         policy: &RequestPolicy,
         _now: u64,
     ) -> Result<()> {
+        let tag = policy.ext.allocation_tag.ok_or(StoreError::Conflict)?;
+        let bound = hub_core::mailbox_next::allocation_binding::request_entry_id(allocation, &tag)
+            .map_err(|_| StoreError::Integrity)?;
+        if bound != policy.entry_id {
+            return Err(StoreError::Conflict);
+        }
         let bootstrap = policy.bootstrap.decode()?;
         let matching = bootstrap
             .entries

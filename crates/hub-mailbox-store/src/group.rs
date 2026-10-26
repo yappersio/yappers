@@ -156,7 +156,10 @@ impl Store {
                 MutationReply::Ack(self.ack_tx(tx, item.actor()?, context, body, now)?)
             }
             MutationRequest::Grants(body) => {
-                MutationReply::Grants(self.grant_batch_tx(tx, item.actor()?, context, body, now)?)
+                match self.grant_batch_tx(tx, item.actor()?, context, body, now)? {
+                    Some(reply) => MutationReply::Grants(reply),
+                    None => return Ok(Err(StoreError::RetryLater)),
+                }
             }
             MutationRequest::Push(body) => {
                 MutationReply::Push(self.push_set_tx(tx, item.actor()?, context, body, now)?)

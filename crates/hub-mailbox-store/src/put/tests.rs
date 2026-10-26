@@ -4,7 +4,7 @@ use super::*;
 use crate::test_support::Fixture;
 use hub_core::{
     bounded::BoundedBytes,
-    codec::{CanonicalBytes, decode_canonical_body},
+    codec::{CanonicalBytes, decode_canonical_body, encode_canonical_body},
     mailbox_next::{
         copy::{CopyHeader, SizeClass},
         grants::{GrantKind, GrantUpdate},

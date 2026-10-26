@@ -4,11 +4,11 @@ use hub_core::mailbox_next::storage_types::record_rows::StoredRecordState;
 mod admission;
 mod lifecycle;
 mod maintenance;
-mod policy;
+pub(crate) mod policy;
 
 use crate::transaction::WriteTransaction;
 use crate::{
-    Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, auth, schema,
+    Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, authority, schema,
     tables::{self, ReadTables},
 };
 use hub_core::{
@@ -77,7 +77,7 @@ impl Store {
         request: &RecordPut,
         now: u64,
     ) -> Result<RecordMutation> {
-        auth::understood(request)?;
+        authority::understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
         let head = request.head.decode()?;
         policy::page_shape(&head, request.page_index, request.page.as_slice())?;

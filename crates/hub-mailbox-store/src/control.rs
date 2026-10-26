@@ -1,7 +1,7 @@
 //! Portable root control publishes only after the independent durable replay floor advances.
 
 use crate::{
-    ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, auth::understood,
+    ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, authority::understood,
     counters, dormancy, schema, signup::within_plan, slots, tables,
 };
 use hub_core::{
@@ -217,28 +217,34 @@ impl Store {
             .transpose()?
             .unwrap_or(false);
         drop(ledger);
-        let mut restrictive_control = false;
+        let restrictive_control = kind == FrameKind::RESET
+            || previous.as_ref().is_some_and(|old| {
+                old.roster.decode().is_ok_and(|old| {
+                    roster.slots.as_slice().iter().all(|candidate| {
+                        candidate.decode().is_ok_and(|candidate| {
+                            old.slots.as_slice().iter().any(|bytes| {
+                                bytes.decode().is_ok_and(|slot| slot.slot == candidate.slot)
+                            })
+                        })
+                    })
+                })
+            });
         let staged = self.prepare_message_locked(sample, |tx, now| {
             self.validate_operating_plan(tx, &roster)?;
             let old_charge = slots::control_charge(tx, roster.allocation, previous.as_ref())?;
             let fresh = previous.is_none();
             let usage = counters::allocation_usage(tx, roster.allocation)?;
             counters::put_allocation_usage(tx, roster.allocation, &usage)?;
-            let ready = self.install_roster_slots(tx, &roster, now)?;
+            self.install_roster_slots(tx, &roster, now)?;
             let row = AllocationControlRow {
                 roster: bytes.clone(),
-                state: if ready {
-                    AllocationState::READY
-                } else {
-                    AllocationState::REBUILDING
-                },
+                state: AllocationState::READY,
                 ext: previous
                     .as_ref()
                     .map_or_else(Default::default, |row| row.ext.clone()),
             };
             let new_charge = slots::control_charge(tx, roster.allocation, Some(&row))?;
             self.change_control_charge(tx, roster.allocation, old_charge, new_charge)?;
-            restrictive_control = new_charge <= old_charge;
             if restrictive_control {
                 tx.allow_restrictive_control();
             }
@@ -273,9 +279,7 @@ impl Store {
             Ok(ControlReply {
                 control_revision: roster.revision,
                 incarnation: self.incarnation.0,
-                state: if !ready {
-                    ControlState::FENCED
-                } else if same_image {
+                state: if same_image {
                     ControlState::REPLAY
                 } else {
                     ControlState::APPLIED
@@ -369,7 +373,7 @@ fn check_transition(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod activation_tests;

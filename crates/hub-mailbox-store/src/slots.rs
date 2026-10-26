@@ -6,7 +6,7 @@ use crate::{
     transaction::WriteTransaction,
 };
 use hub_core::{
-    codec::{CanonicalBytes, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalBytes},
     mailbox_next::{
         ids::AllocationId,
         provisioning::RootSlotRoster,
@@ -14,6 +14,7 @@ use hub_core::{
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
+mod opaque;
 
 // Reserve one bounded slot row, activation envelope, maintenance cursor and index keys.
 const SLOT_CONTROL_RESERVATION: u64 = 4_096;
@@ -36,8 +37,8 @@ impl Store {
             .map(|bytes| Ok((bytes.decode()?.slot, bytes)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut occupied = BTreeSet::new();
-        for (_, raw) in slot_rows(tx, schema::REMOVED_SLOTS, allocation)? {
-            let row: SlotRecord = decode_canonical_body(&raw)?;
+        for (key, raw) in slot_rows(tx, schema::REMOVED_SLOTS, allocation)? {
+            let (_, row, _) = opaque::envelope(&key, &raw, allocation)?;
             if !occupied.insert(row.bitmap_position) {
                 return Err(StoreError::Integrity);
             }
@@ -45,13 +46,23 @@ impl Store {
         let mut current = BTreeMap::new();
         let mut removed = Vec::new();
         for (key, raw) in slot_rows(tx, schema::SLOTS, allocation)? {
-            let mut row: SlotRecord = decode_canonical_body(&raw)?;
-            let slot = row.roster_slot.decode()?.slot;
+            let (slot, mut row, unknown) = opaque::envelope(&key, &raw, allocation)?;
             if row.allocation != allocation
                 || key != schema::slot_key(allocation, slot)
                 || !occupied.insert(row.bitmap_position)
             {
                 return Err(StoreError::Integrity);
+            }
+            if unknown {
+                if desired.contains_key(&slot) {
+                    current.insert(slot, row);
+                } else {
+                    tables::raw_put(tx, schema::REMOVED_SLOTS, &key, &raw)?;
+                    tables::delete(tx, schema::SLOTS, &key)?;
+                    tables::delete(tx, schema::ACTIVATIONS, &key)?;
+                    removed.push(slot);
+                }
+                continue;
             }
             if let Some(bytes) = desired.get(&slot) {
                 if row.roster_slot.as_bytes() != bytes.as_bytes() {
@@ -104,7 +115,6 @@ impl Store {
                 roster_slot: bytes.clone(),
                 bitmap_position: position,
                 last_seen_day: day,
-                pending_count: 0,
                 state: if pending {
                     SlotState::DORMANT
                 } else {
@@ -123,9 +133,34 @@ impl Store {
                 push_registration: None,
                 ext: Default::default(),
             };
+            crate::slot_counts::install(tx, allocation, slot, position)?;
             tables::put(tx, schema::SLOTS, &key, &row)?;
         }
+        let waiting = waiting_key(allocation);
+        if complete {
+            tables::delete(tx, schema::MAINTENANCE, &waiting)?;
+        } else {
+            tables::raw_put(tx, schema::MAINTENANCE, &waiting, &[])?;
+        }
         Ok(complete)
+    }
+
+    pub(crate) fn install_waiting_slots_tx(
+        &self,
+        tx: &WriteTransaction,
+        allocation: AllocationId,
+        now: u64,
+    ) -> Result<()> {
+        if tables::raw_get(tx, schema::MAINTENANCE, &waiting_key(allocation))?.is_none() {
+            return Ok(());
+        }
+        let control = match self.current_allocation(tx, allocation) {
+            Ok(control) => control,
+            Err(StoreError::Rebuild) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        self.install_roster_slots(tx, &control.roster.decode()?, now)?;
+        Ok(())
     }
 }
 
@@ -139,10 +174,9 @@ pub(crate) fn control_charge(
     if rows > 32 {
         return Err(StoreError::Integrity);
     }
-    let roster = control
-        .map(encode_canonical_body)
-        .transpose()?
-        .map_or(0, |bytes| bytes.len() + 32);
+    // Reserve the complete canonical control bound once, so advancing a root
+    // revision or shrinking membership cannot grow charge due to varint width.
+    let roster = control.map_or(0, |_| AllocationControlRow::MAX_BODY_BYTES + 32);
     u64::try_from(roster)
         .ok()
         .and_then(|bytes| {
@@ -167,17 +201,9 @@ fn slot_rows(
     Ok(rows)
 }
 
-pub(crate) fn release_slot_charge(tx: &WriteTransaction, allocation: AllocationId) -> Result<()> {
-    let mut global = counters::global(tx)?;
-    let mut usage = counters::allocation_usage(tx, allocation)?;
-    global.control_bytes = global
-        .control_bytes
-        .checked_sub(SLOT_CONTROL_RESERVATION)
-        .ok_or(StoreError::Integrity)?;
-    usage.control_bytes = usage
-        .control_bytes
-        .checked_sub(SLOT_CONTROL_RESERVATION)
-        .ok_or(StoreError::Integrity)?;
-    counters::put_global(tx, &global)?;
-    counters::put_allocation_usage(tx, allocation, &usage)
+fn waiting_key(allocation: AllocationId) -> Vec<u8> {
+    [b"waiting-slots".as_slice(), allocation.as_bytes()].concat()
 }
+
+#[cfg(test)]
+mod tests;

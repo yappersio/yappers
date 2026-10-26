@@ -6,18 +6,17 @@
 use crate::transaction::WriteTransaction;
 use crate::{
     Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError,
-    auth::understood,
+    authority::understood,
     schema,
     tables::{self, ReadTables},
 };
 use hub_core::{
     bounded::BoundedVec,
-    codec::{CanonicalBytes, decode_canonical_body, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalBytes, decode_canonical_body, encode_canonical_body},
     mailbox_next::{
-        grant_digest::grant_digest,
         grants::{
             AuthorityReadGrant, Grant, GrantKind, GrantState, GrantUpdate, MAX_ACTIVE_GRANTS,
-            MAX_RETIRED_GRANTS, StoreGrantState,
+            MAX_RETIRED_GRANTS,
         },
         ids::AllocationId,
         inbox::{GrantResult, GrantResultState},
@@ -26,6 +25,8 @@ use hub_core::{
         storage_types::control_rows::{ControlCounter, ControlUsage, StoredGrant},
     },
 };
+
+pub(crate) mod digest;
 
 struct Change {
     key: [u8; 18],
@@ -37,6 +38,8 @@ impl Store {
     /// Commits understood grant updates without widening stale or conflicting policies.
     /// Per-entry stale/conflict outcomes commit alongside independently applied entries;
     /// quota/authorization failure aborts the complete request before any policy write.
+    /// A changed set larger than128entries commits its decisions but returns RetryLater
+    /// until bounded digest maintenance finishes; retry reports the current digest.
     pub fn grant_batch(
         &self,
         actor: &Actor,
@@ -45,9 +48,13 @@ impl Store {
         sample: ClockSample,
     ) -> Result<StoreCommit<GrantBatchReply>> {
         understood(request)?;
-        self.write(sample, false, |tx, now| {
+        let committed = self.write(sample, false, |tx, now| {
             self.grant_batch_tx(tx, actor, context, request, now)
-        })
+        })?;
+        committed
+            .into_outcome()
+            .map(|value| StoreCommit { value })
+            .ok_or(StoreError::RetryLater)
     }
 
     pub(crate) fn grant_batch_tx(
@@ -57,7 +64,7 @@ impl Store {
         context: &RequestContext,
         request: &GrantBatch,
         now: u64,
-    ) -> Result<GrantBatchReply> {
+    ) -> Result<Option<GrantBatchReply>> {
         understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
         crate::dormancy::touch_slot_tx(tx, access.allocation, access.slot, now)?;
@@ -67,10 +74,14 @@ impl Store {
             active: 0,
             retired: 0,
             bytes: 0,
+            digest_bytes: 0,
+            digest_generation: 0,
+            digest: None,
             ext: Default::default(),
         });
         let old_charge = charge_usage(previous.as_ref(), &usage_key)?;
         let mut changes = Vec::with_capacity(request.grants.len());
+        let mut restrictive = true;
         let mut results = Vec::with_capacity(request.grants.len());
         for bytes in request.grants.as_slice() {
             let (update, policy) = decision(bytes)?;
@@ -80,10 +91,22 @@ impl Store {
             let old: Option<StoredGrant> = tables::get(tx, schema::GRANTS, &key)?;
             let mut state = GrantResultState::APPLIED;
             let mut accepted_revision = revision;
-            if let Some(old) = &old {
-                if old.allocation != access.allocation {
-                    return Err(StoreError::Denied);
+            let binding_valid = match update.ext.allocation_tag {
+                Some(tag) => {
+                    hub_core::mailbox_next::allocation_binding::grant_id(access.allocation, &tag)
+                        .map_err(|_| StoreError::Integrity)?
+                        == update.id
                 }
+                None => false,
+            };
+            if !binding_valid
+                || old
+                    .as_ref()
+                    .is_some_and(|row| row.allocation != access.allocation)
+            {
+                state = GrantResultState::CONFLICT;
+                accepted_revision = 0;
+            } else if let Some(old) = &old {
                 let (current, prior_policy) = decision(&old.update)?;
                 if current.kind != update.kind || current.id != update.id {
                     return Err(StoreError::Integrity);
@@ -107,7 +130,17 @@ impl Store {
                 }
             }
             if state == GrantResultState::APPLIED {
+                restrictive &= policy.is_some_and(|(_, active)| !active)
+                    && old
+                        .as_ref()
+                        .map(|row| decision(&row.update))
+                        .transpose()?
+                        .is_some_and(|(_, prior)| prior.is_some());
                 if let Some(old) = &old {
+                    usage.digest_bytes = usage
+                        .digest_bytes
+                        .checked_sub(digest::framed_length(old.update.as_bytes())?)
+                        .ok_or(StoreError::Integrity)?;
                     subtract_count(
                         &mut usage,
                         decision(&old.update)?.1.is_some_and(|value| value.1),
@@ -118,6 +151,10 @@ impl Store {
                         .ok_or(StoreError::Integrity)?;
                 }
                 add_count(&mut usage, active)?;
+                usage.digest_bytes = usage
+                    .digest_bytes
+                    .checked_add(digest::framed_length(bytes.as_bytes())?)
+                    .ok_or(StoreError::Integrity)?;
                 let row = StoredGrant {
                     allocation: access.allocation,
                     update: bytes.clone(),
@@ -149,39 +186,40 @@ impl Store {
         {
             return Err(StoreError::Quota);
         }
-        let mut state = self.grant_state_tx(tx, access.allocation)?;
-        let mut latest = std::collections::BTreeMap::new();
-        for bytes in state.updates.as_slice() {
-            let (body, _) = bytes.decode_preserving_unknown()?;
-            latest.insert((body.kind, body.id), bytes.clone());
-        }
-        for change in &changes {
-            let (body, _) = change.row.update.decode_preserving_unknown()?;
-            latest.insert((body.kind, body.id), change.row.update.clone());
-        }
-        state.updates =
-            BoundedVec::new(latest.into_values().collect()).map_err(|_| StoreError::Quota)?;
-        let digest = digest(&state, access.allocation)?;
         if !changes.is_empty() {
             let (rate_key, rate) = control_rate(tx, access.allocation, access.slot, now)?;
-            self.change_control_charge(
-                tx,
-                access.allocation,
-                old_charge,
-                charge_usage(Some(&usage), &usage_key)?,
-            )?;
+            usage.digest_generation = usage
+                .digest_generation
+                .checked_add(1)
+                .ok_or(StoreError::Integrity)?;
+            usage.digest = None;
+            let new_charge = charge_usage(Some(&usage), &usage_key)?;
+            self.change_control_charge(tx, access.allocation, old_charge, new_charge)?;
+            restrictive &= new_charge <= old_charge;
             for change in changes {
                 tables::put(tx, schema::GRANTS, &change.key, &change.row)?;
                 tables::raw_put(tx, schema::GRANT_ORDER, &change.order, &[])?;
             }
+            usage.digest =
+                digest::bounded_digest(tx, self.config.store_id, access.allocation, &usage)?;
             tables::put(tx, schema::USAGE, &usage_key, &usage)?;
             tables::put(tx, schema::RATES, &rate_key, &rate)?;
+            if restrictive {
+                tx.allow_restrictive_grants()?;
+            }
         }
-        Ok(GrantBatchReply {
+        let digest = if let Some(digest) = usage.digest {
+            digest
+        } else if usage.active == 0 && usage.retired == 0 {
+            digest::empty(self.config.store_id, access.allocation)?
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(GrantBatchReply {
             digest,
             results: BoundedVec::new(results).map_err(|_| StoreError::Malformed)?,
             ext: Default::default(),
-        })
+        }))
     }
 
     pub(crate) fn grant_digest_tx(
@@ -189,60 +227,14 @@ impl Store {
         tx: &impl ReadTables,
         allocation: AllocationId,
     ) -> Result<[u8; 32]> {
-        digest(&self.grant_state_tx(tx, allocation)?, allocation)
-    }
-
-    fn grant_state_tx(
-        &self,
-        tx: &impl ReadTables,
-        allocation: AllocationId,
-    ) -> Result<StoreGrantState> {
-        let rows = tables::scan_prefix(
-            tx,
-            schema::GRANT_ORDER,
-            allocation.as_bytes(),
-            None,
-            69_665,
-            8 * 1024 * 1024,
-        )?;
-        if rows.len() > 69_664 {
-            return Err(StoreError::Integrity);
+        match tables::get::<ControlUsage>(tx, schema::USAGE, &usage_key(allocation))? {
+            Some(usage) => usage.digest.ok_or(StoreError::RetryLater),
+            None => digest::empty(self.config.store_id, allocation),
         }
-        let mut updates = Vec::with_capacity(rows.len());
-        for (key, _) in rows {
-            let suffix = key.get(32..).ok_or(StoreError::Integrity)?;
-            if suffix.len() != 18 {
-                return Err(StoreError::Integrity);
-            }
-            let grant: StoredGrant =
-                tables::get(tx, schema::GRANTS, suffix)?.ok_or(StoreError::Integrity)?;
-            if grant.allocation != allocation {
-                return Err(StoreError::Integrity);
-            }
-            let (update, _) = grant.update.decode_preserving_unknown()?;
-            if schema::grant_key(update.kind, update.id).as_slice() != suffix {
-                return Err(StoreError::Integrity);
-            }
-            updates.push(grant.update);
-        }
-        Ok(StoreGrantState {
-            store_id: self.config.store_id,
-            updates: BoundedVec::new(updates).map_err(|_| StoreError::Integrity)?,
-            ext: Default::default(),
-        })
     }
 }
 
-fn digest(state: &StoreGrantState, allocation: AllocationId) -> Result<[u8; 32]> {
-    grant_digest(state, allocation).map_err(|error| match error {
-        hub_core::mailbox_next::grant_digest::GrantDigestError::Canonical(error) => {
-            StoreError::Canonical(error)
-        }
-        _ => StoreError::Integrity,
-    })
-}
-
-fn decision(
+pub(crate) fn decision(
     bytes: &CanonicalBytes<GrantUpdate, 219>,
 ) -> Result<(GrantUpdate, Option<(u32, bool)>)> {
     let (update, unknown) = bytes.decode_preserving_unknown()?;
@@ -283,7 +275,7 @@ fn add_count(usage: &mut ControlUsage, active: bool) -> Result<()> {
 pub(crate) fn usage_key(allocation: AllocationId) -> Vec<u8> {
     [b"control/".as_slice(), allocation.as_bytes()].concat()
 }
-fn grant_charge(row: &StoredGrant) -> Result<u64> {
+pub(crate) fn grant_charge(row: &StoredGrant) -> Result<u64> {
     u64::try_from(encode_canonical_body(row)?.len() + 18 + 50).map_err(|_| StoreError::Quota)
 }
 fn charge_usage(usage: Option<&ControlUsage>, key: &[u8]) -> Result<u64> {
@@ -292,7 +284,7 @@ fn charge_usage(usage: Option<&ControlUsage>, key: &[u8]) -> Result<u64> {
         Some(usage) => usage
             .bytes
             .checked_add(
-                u64::try_from(encode_canonical_body(usage)?.len() + key.len())
+                u64::try_from(ControlUsage::MAX_BODY_BYTES + key.len())
                     .map_err(|_| StoreError::Quota)?,
             )
             .ok_or(StoreError::Quota),
@@ -315,7 +307,7 @@ fn control_rate(
         counter.bucket = now / 60_000;
         counter.count = 0;
     }
-    if counter.count >= 120 {
+    if counter.count >= crate::policy::GRANT_BATCHES_PER_MINUTE {
         return Err(StoreError::RetryLater);
     }
     counter.count += 1;
@@ -324,3 +316,11 @@ fn control_rate(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pressure_tests;
+
+#[cfg(test)]
+mod binding_tests;
+#[cfg(test)]
+mod digest_tests;

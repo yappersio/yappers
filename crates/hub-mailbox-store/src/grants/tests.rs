@@ -4,20 +4,16 @@
 
 use super::*;
 use crate::test_support::Fixture;
-use hub_core::{
-    bounded::BoundedBytes,
-    mailbox_next::{ids::GrantId, ops::FrameKind},
-    wire::Ed25519Signature,
-};
+use hub_core::{bounded::BoundedBytes, mailbox_next::ops::FrameKind, wire::Ed25519Signature};
 
-fn known(
+pub(super) fn known(
     f: &Fixture,
     id: u8,
     revision: u32,
     state: GrantState,
 ) -> CanonicalBytes<GrantUpdate, 219> {
     let grant = Grant {
-        id: GrantId::from_bytes([id; 16]),
+        id: hub_core::mailbox_next::allocation_binding::grant_id(f.allocation, &[id; 32]).unwrap(),
         write_key: f.writer.public_key().into_bytes(),
         revision,
         max_items: 100,
@@ -31,7 +27,7 @@ fn known(
         kind: GrantKind::WRITE,
         id: grant.id,
         payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
-        ext: Default::default(),
+        ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new([id; 32]),
     })
     .unwrap()
 }
@@ -64,8 +60,8 @@ fn repeated_grant_batch_reactivates_dormant_author_and_refreshes_last_seen() {
             .unwrap()
             .into_outcome();
     }
-    f.clock.wall_ms += 14 * DAY;
-    f.clock.monotonic_ms += 14 * DAY;
+    f.clock.wall_ms += 15 * DAY;
+    f.clock.monotonic_ms += 15 * DAY;
     f.store
         .pending(
             f.clock,
@@ -149,7 +145,8 @@ fn mixed_unknown_batch_counts_commits_and_replays_without_rights() {
                 schema::GRANTS,
                 &schema::grant_key(
                     GrantKind::from_code(77).unwrap(),
-                    GrantId::from_bytes([78; 16]),
+                    hub_core::mailbox_next::allocation_binding::grant_id(f.allocation, &[78; 32])
+                        .unwrap(),
                 ),
             )?
             .unwrap())
@@ -175,7 +172,7 @@ fn mixed_unknown_batch_counts_commits_and_replays_without_rights() {
             .all(|value| value.decode().unwrap().state == GrantResultState::STALE)
     );
     let mut changed = opaque.as_bytes().to_vec();
-    *changed.last_mut().unwrap() = 1;
+    changed[18] ^= 1;
     let batch = GrantBatch {
         grants: BoundedVec::new(vec![
             known(&f, 79, 1, GrantState::ACTIVE),
@@ -210,9 +207,14 @@ fn mixed_unknown_batch_counts_commits_and_replays_without_rights() {
 #[test]
 fn unknown_known_kind_policy_and_revocation_fail_each_writer_authorization() {
     let f = Fixture::new(1);
-    let mut bytes = known(&f, 78, 1, GrantState::ACTIVE).as_bytes().to_vec();
+    let mut carrier = known(&f, 78, 1, GrantState::ACTIVE).decode().unwrap();
+    let mut bytes = carrier.payload.as_slice().to_vec();
     *bytes.last_mut().unwrap() = 77;
-    let unknown = CanonicalBytes::from_bytes_preserving_unknown(bytes).unwrap();
+    carrier.payload = BoundedBytes::new(bytes).unwrap();
+    let mut raw = known(&f, 78, 1, GrantState::ACTIVE).as_bytes().to_vec();
+    let offset = 1 + 16 + 1 + carrier.payload.len() - 1;
+    raw[offset] = 77;
+    let unknown = CanonicalBytes::from_bytes_preserving_unknown(raw).unwrap();
     let request = GrantBatch {
         grants: BoundedVec::new(vec![known(&f, 77, 2, GrantState::REVOKED), unknown]).unwrap(),
         ext: Default::default(),
@@ -227,7 +229,8 @@ fn unknown_known_kind_policy_and_revocation_fail_each_writer_authorization() {
                 tx,
                 None,
                 &f.context(0, 11),
-                GrantId::from_bytes([grant; 16]),
+                hub_core::mailbox_next::allocation_binding::grant_id(f.allocation, &[grant; 32])
+                    .unwrap(),
                 (
                     FrameKind::PUT,
                     b"unused",

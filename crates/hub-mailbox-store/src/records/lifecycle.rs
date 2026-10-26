@@ -23,7 +23,7 @@ impl Store {
         now: u64,
     ) -> Result<()> {
         if candidate.received_bytes != u64::from(head.total_bytes) {
-            return Err(StoreError::Malformed);
+            return Err(StoreError::Integrity);
         }
         self.current_publisher_slot(tx, allocation, head.publisher_slot)?;
         let mut pointer = pointer(tx, allocation, head.kind)?;
@@ -96,7 +96,7 @@ impl Store {
                     pointer.supersession_sequence,
                     stored.charged_bytes,
                     now,
-                    30,
+                    crate::policy::MAX_RETENTION_DAYS,
                     0,
                 )
                 .map_err(|_| StoreError::Integrity)?;

@@ -20,11 +20,15 @@ pub(super) fn scan(
     let request = tx.request.try_borrow().map_err(|_| StoreError::Poisoned)?;
     let mut overlay = BTreeMap::new();
     for changes in [&accepted.rows, &request.rows] {
-        for ((name, key), change) in changes {
-            if name == definition.name()
-                && key.starts_with(prefix)
-                && after.is_none_or(|after| key.as_slice() > after)
-            {
+        let start = (
+            definition.name().to_owned(),
+            after.unwrap_or(prefix).to_vec(),
+        );
+        for ((name, key), change) in changes.range(start..) {
+            if name != definition.name() || !key.starts_with(prefix) {
+                break;
+            }
+            if after.is_none_or(|after| key.as_slice() > after) {
                 overlay.insert(key.as_slice(), &change.value);
             }
         }

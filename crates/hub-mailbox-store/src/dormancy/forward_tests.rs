@@ -20,7 +20,11 @@ use hub_core::{
 fn opaque_removed_slot_preserves_its_bytes_without_starving_live_dormancy_or_backfill() {
     let mut f = Fixture::new(3);
     for _ in 0..3 {
-        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+        let _ = f
+            .store
+            .maintain_slots(f.clock, f.allocation)
+            .unwrap()
+            .into_outcome();
     }
     submit(&f, &copy_request(&f, 64, Wake::NONE));
     let mut roster = f.roster.clone();
@@ -71,8 +75,8 @@ fn opaque_removed_slot_preserves_its_bytes_without_starving_live_dormancy_or_bac
         })
         .unwrap()
         .into_outcome();
-    f.clock.wall_ms += 14 * DAY_MS;
-    f.clock.monotonic_ms += 14 * DAY_MS;
+    f.clock.wall_ms += 15 * DAY_MS;
+    f.clock.monotonic_ms += 15 * DAY_MS;
     let _ = f
         .store
         .pending(
@@ -87,7 +91,11 @@ fn opaque_removed_slot_preserves_its_bytes_without_starving_live_dormancy_or_bac
         )
         .unwrap();
     for _ in 0..6 {
-        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+        let _ = f
+            .store
+            .maintain_slots(f.clock, f.allocation)
+            .unwrap()
+            .into_outcome();
     }
     let key = schema::slot_key(f.allocation, f.slots[1]);
     let slot = f
@@ -95,7 +103,17 @@ fn opaque_removed_slot_preserves_its_bytes_without_starving_live_dormancy_or_bac
         .read(|tx| Ok(tables::get::<SlotRecord>(tx, schema::SLOTS, &key)?.unwrap()))
         .unwrap();
     assert_eq!(slot.state, SlotState::DORMANT);
-    assert_eq!(slot.pending_count, 0);
+    assert_eq!(
+        f.store
+            .read(|tx| crate::slot_counts::count(
+                tx,
+                f.allocation,
+                slot.roster_slot.decode()?.slot,
+                slot.bitmap_position
+            ))
+            .unwrap(),
+        0
+    );
     let context = f.context(1, 78);
     let mut auth = Auth {
         role: AuthRole::SLOT,
@@ -115,14 +133,28 @@ fn opaque_removed_slot_preserves_its_bytes_without_starving_live_dormancy_or_bac
         .unwrap();
     f.store.authenticate(&context, &auth, f.clock).unwrap();
     for _ in 0..4 {
-        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+        let _ = f
+            .store
+            .maintain_slots(f.clock, f.allocation)
+            .unwrap()
+            .into_outcome();
     }
     let slot = f
         .store
         .read(|tx| Ok(tables::get::<SlotRecord>(tx, schema::SLOTS, &key)?.unwrap()))
         .unwrap();
     assert_eq!(slot.state, SlotState::ACTIVE);
-    assert_eq!(slot.pending_count, 1);
+    assert_eq!(
+        f.store
+            .read(|tx| crate::slot_counts::count(
+                tx,
+                f.allocation,
+                slot.roster_slot.decode()?.slot,
+                slot.bitmap_position
+            ))
+            .unwrap(),
+        1
+    );
     assert!(meta(&f, 64).is_some());
     assert_eq!(
         f.store
@@ -133,16 +165,20 @@ fn opaque_removed_slot_preserves_its_bytes_without_starving_live_dormancy_or_bac
 }
 
 #[test]
-fn opaque_backfill_rows_are_revisited_after_later_known_rows_progress() {
+fn opaque_backfill_parks_once_until_a_newer_format_replays_it() {
     use hub_core::codec::encode_canonical_body;
     let mut f = Fixture::new(2);
     for _ in 0..2 {
-        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+        let _ = f
+            .store
+            .maintain_slots(f.clock, f.allocation)
+            .unwrap()
+            .into_outcome();
     }
     submit(&f, &copy_request(&f, 66, Wake::NONE));
     submit(&f, &copy_request(&f, 67, Wake::NONE));
-    f.clock.wall_ms += 14 * DAY_MS;
-    f.clock.monotonic_ms += 14 * DAY_MS;
+    f.clock.wall_ms += 15 * DAY_MS;
+    f.clock.monotonic_ms += 15 * DAY_MS;
     let pending = Pending {
         after_seq: 0,
         limit: 64,
@@ -153,7 +189,11 @@ fn opaque_backfill_rows_are_revisited_after_later_known_rows_progress() {
         .pending(f.clock, &f.actors[0], &f.context(0, 80), &pending)
         .unwrap();
     for _ in 0..2 {
-        let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
+        let _ = f
+            .store
+            .maintain_slots(f.clock, f.allocation)
+            .unwrap()
+            .into_outcome();
     }
     let original = encode_canonical_body(&meta(&f, 66).unwrap()).unwrap();
     let mut opaque = original.clone();
@@ -181,8 +221,18 @@ fn opaque_backfill_rows_are_revisited_after_later_known_rows_progress() {
                 .unwrap())
             })
             .unwrap();
-        assert_eq!(row.state, SlotState::REACTIVATING);
-        assert_eq!(row.pending_count, 1);
+        assert_eq!(row.state, SlotState::ACTIVE);
+        assert_eq!(
+            f.store
+                .read(|tx| crate::slot_counts::count(
+                    tx,
+                    f.allocation,
+                    row.roster_slot.decode()?.slot,
+                    row.bitmap_position
+                ))
+                .unwrap(),
+            1
+        );
     }
     assert_eq!(
         f.store
@@ -195,10 +245,21 @@ fn opaque_backfill_rows_are_revisited_after_later_known_rows_progress() {
     // Make the retained test row understood, standing in for a newer reader.
     f.store
         .write(f.clock, false, |tx, _| {
-            tables::raw_put(tx, schema::COPY_META, &[66; 32], &original)
+            tables::raw_put(tx, schema::COPY_META, &[66; 32], &original)?;
+            let key = progress_key(b"backfill-retry", f.allocation, f.slots[1]);
+            let mut retry: BackfillRetryRow = tables::get(tx, schema::MAINTENANCE, &key)?.unwrap();
+            assert_eq!(retry.format_level, hub_core::FORMAT_LEVEL);
+            retry.format_level -= 1;
+            tables::put(tx, schema::MAINTENANCE, &key, &retry)
         })
         .unwrap()
         .into_outcome();
+    for _ in 0..4 {
+        f.store
+            .maintain_slots(f.clock, f.allocation)
+            .unwrap()
+            .into_outcome();
+    }
     let result = f
         .store
         .pending(f.clock, &f.actors[1], &f.context(1, 82), &pending)
@@ -217,5 +278,15 @@ fn opaque_backfill_rows_are_revisited_after_later_known_rows_progress() {
         })
         .unwrap();
     assert_eq!(row.state, SlotState::ACTIVE);
-    assert_eq!(row.pending_count, 2);
+    assert_eq!(
+        f.store
+            .read(|tx| crate::slot_counts::count(
+                tx,
+                f.allocation,
+                row.roster_slot.decode()?.slot,
+                row.bitmap_position
+            ))
+            .unwrap(),
+        2
+    );
 }

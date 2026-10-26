@@ -59,7 +59,7 @@ impl Store {
         self.check_actor(actor, context)?;
         let slot = actor.slot().ok_or(StoreError::Auth)?;
         let control = self.current_allocation(tx, actor.allocation())?;
-        let row = self.slot_binding(tx, &control, slot)?;
+        let row = self.slot_binding(tx, &control.roster.decode()?, slot)?;
         self.require_activated(tx, actor.allocation(), slot, &row)?;
         // Auth reports REBUILDING for a current roster; it may still refresh an
         // already installed slot while other positions await maintenance.

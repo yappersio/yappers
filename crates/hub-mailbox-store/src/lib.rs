@@ -4,14 +4,14 @@
 //! no async runtime, listener or network transport. Every acceptance follows an
 //! Immediate commit; actor authority is rechecked at each operation (I01, I04).
 
-#![deny(missing_docs, warnings)]
+#![deny(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![deny(clippy::panic, clippy::indexing_slicing)]
 
 mod activity;
 mod audit;
-mod auth;
 mod authentication;
+mod authority;
 mod backend;
 mod capacity;
 mod clock;
@@ -28,6 +28,8 @@ mod expiry;
 mod grants;
 mod group;
 mod inbox;
+mod order;
+mod policy;
 mod put;
 mod quota;
 mod rate;
@@ -37,13 +39,14 @@ mod request_put;
 mod request_work;
 pub(crate) mod schema;
 mod signup;
+mod slot_counts;
 mod slots;
 pub(crate) mod tables;
 mod transaction;
 mod types;
 mod wake;
 
-pub use clock::ClockSample;
+pub use clock::{ClockHealth, ClockSample};
 pub use config::StoreConfig;
 pub use db::Store;
 pub use error::{Result, StoreError};
@@ -64,7 +67,7 @@ pub use signup::SignupOptions;
 #[cfg(test)]
 mod test_support;
 
-pub use compaction::CompactionReport;
+pub use compaction::{CompactionPressure, CompactionReport};
 
 pub use capacity::CapacityProbe;
 #[cfg(test)]

@@ -6,10 +6,7 @@ use hub_core::{
     limits::ALLOWED_CLOCK_SKEW_MS,
     mailbox_next::{
         ids::{AllocationId, CopyId},
-        storage_types::{
-            data_rows::{CopyMetaRow, PoolKind, UsageRow},
-            slots::SlotRecord,
-        },
+        storage_types::data_rows::{CopyMetaRow, PoolKind, UsageRow},
     },
 };
 
@@ -26,7 +23,7 @@ pub(crate) const TURN_BYTES: usize = 1024 * 1024;
 pub(crate) fn fence(deadline: u64) -> Result<u64> {
     deadline
         .checked_add(ALLOWED_CLOCK_SKEW_MS)
-        .ok_or(StoreError::Malformed)
+        .ok_or(StoreError::Integrity)
 }
 
 pub(crate) fn metadata(tx: &impl ReadTables, id: CopyId) -> Result<Option<CopyMetaRow>> {
@@ -47,6 +44,21 @@ pub(crate) fn retained(tx: &impl ReadTables, id: CopyId, now: u64) -> Result<boo
         Some(bytes) => Ok(now <= fence(tables::u64_value(&bytes)?)?),
         None => Ok(false),
     }
+}
+
+/// A live identity may only prove custody to its authorized allocation.
+/// Terminal fences intentionally contain only CopyId/deadline, so their original
+/// allocation cannot be recovered without changing the frozen 40-byte design.
+pub(crate) fn retained_for(
+    tx: &impl ReadTables,
+    id: CopyId,
+    allocation: AllocationId,
+    now: u64,
+) -> Result<bool> {
+    if let Some(row) = metadata(tx, id)? {
+        return Ok(row.allocation == allocation && now <= fence(row.header.decode()?.not_after)?);
+    }
+    retained(tx, id, now)
 }
 
 pub(crate) fn scope_usage(tx: &impl ReadTables, scope: Scope) -> Result<UsageRow> {
@@ -144,47 +156,7 @@ pub(crate) fn bit(position: u8) -> Result<u32> {
         .ok_or(StoreError::Integrity)
 }
 
-pub(crate) fn update_slot_counts(
-    tx: &WriteTransaction,
-    allocation: AllocationId,
-    bitmap: u32,
-    sequence: u64,
-    adding: bool,
-) -> Result<()> {
-    for table in [schema::SLOTS, schema::REMOVED_SLOTS] {
-        for (key, bytes) in
-            tables::scan_prefix(tx, table, allocation.as_bytes(), None, 32, 128 * 1024)?
-        {
-            let mut slot: SlotRecord = match hub_core::codec::decode_canonical_body(&bytes) {
-                Ok(slot) => slot,
-                // An opaque row grants no rights and its position remains reserved.
-                // Its derived counter can be repaired when that format is understood.
-                Err(hub_core::codec::CanonicalWireError::Unknown(_)) => continue,
-                Err(error) => return Err(error.into()),
-            };
-            if bitmap & bit(slot.bitmap_position)? == 0 {
-                continue;
-            }
-            let slot_id = slot.roster_slot.decode()?.slot;
-            let count = if adding {
-                slot.pending_count.checked_add(1)
-            } else {
-                slot.pending_count.checked_sub(1)
-            };
-            if let Some(count) = count {
-                slot.pending_count = count;
-            } else {
-                crate::audit::start(tx, allocation, slot_id)?;
-                if !adding {
-                    slot.pending_count = 0;
-                }
-            }
-            crate::audit::delta(tx, allocation, slot_id, sequence, adding)?;
-            tables::put(tx, table, &key, &slot)?;
-        }
-    }
-    Ok(())
-}
+pub(crate) use crate::slot_counts::update as update_slot_counts;
 
 /// Removes only immutable body ownership established by this loaded metadata row.
 /// Callers supply original pending bits; terminal accounting never depends on a zero-bitmap row.

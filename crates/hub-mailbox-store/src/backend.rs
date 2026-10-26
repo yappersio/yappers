@@ -1,5 +1,7 @@
 //! Safe, exclusively locked file backend with injected headroom and crash hooks.
-//! The same file mutex serializes seek/read/write/resize/sync; opening never truncates.
+//! Positional I/O keeps concurrent reads independent; opening never truncates.
+
+mod positional;
 
 #[cfg(test)]
 use crate::capacity::BackendEvent;
@@ -8,14 +10,14 @@ use redb::StorageBackend;
 use std::{
     fmt,
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
 };
 
 /// One exclusive database handle; dropping it releases the operating-system lock.
 pub(crate) struct FileBackend {
-    file: Mutex<File>,
+    file: File,
     state: Arc<BackendState>,
 }
 
@@ -50,17 +52,11 @@ impl FileBackend {
         let state = Arc::new(BackendState::new(path.to_path_buf(), probe));
         (
             Self {
-                file: Mutex::new(file),
+                file,
                 state: Arc::clone(&state),
             },
             state,
         )
-    }
-
-    fn file(&self) -> io::Result<MutexGuard<'_, File>> {
-        self.file
-            .lock()
-            .map_err(|_| io::Error::other("mailbox backend file lock poisoned"))
     }
 }
 
@@ -74,28 +70,25 @@ impl fmt::Debug for FileBackend {
 
 impl StorageBackend for FileBackend {
     fn len(&self) -> io::Result<u64> {
-        Ok(self.file()?.metadata()?.len())
+        Ok(self.file.metadata()?.len())
     }
 
     fn read(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
-        let mut file = self.file()?;
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(output)
+        positional::read_exact(&self.file, offset, output)
     }
 
     fn set_len(&self, length: u64) -> io::Result<()> {
-        let file = self.file()?;
-        self.state.check_growth(file.metadata()?.len(), length)?;
+        self.state
+            .check_growth(self.file.metadata()?.len(), length)?;
         #[cfg(test)]
         self.state.notify(BackendEvent::BeforeResize)?;
-        file.set_len(length)
+        self.file.set_len(length)
     }
 
     fn sync_data(&self) -> io::Result<()> {
-        let file = self.file()?;
         #[cfg(test)]
         self.state.notify(BackendEvent::BeforeSync)?;
-        file.sync_data()?;
+        self.file.sync_data()?;
         #[cfg(test)]
         self.state.notify(BackendEvent::AfterSync)?;
         Ok(())
@@ -105,21 +98,22 @@ impl StorageBackend for FileBackend {
         if bytes.is_empty() {
             return Ok(());
         }
-        let mut file = self.file()?;
         let length = u64::try_from(bytes.len()).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "file write length exceeds u64")
         })?;
         let end = offset.checked_add(length).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "file write offset overflows")
         })?;
-        self.state.check_growth(file.metadata()?.len(), end)?;
+        self.state.check_growth(self.file.metadata()?.len(), end)?;
         self.state.check_write(length)?;
         #[cfg(test)]
         self.state.notify(BackendEvent::BeforeWrite)?;
-        file.seek(SeekFrom::Start(offset))?;
-        file.write_all(bytes)
+        positional::write_all(&self.file, offset, bytes)
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod power_loss;

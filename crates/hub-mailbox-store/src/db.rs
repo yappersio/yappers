@@ -3,6 +3,8 @@
 //! The separate admission ledger survives a missing message image. Neither
 //! corruption nor an unknown format causes files to be moved aside or erased.
 
+mod operations;
+
 use crate::transaction::WriteTransaction;
 use crate::{
     ClockSample, Incarnation, Result, StoreCommit, StoreConfig, StoreError, clock::ClockState,
@@ -38,6 +40,7 @@ pub struct Store {
     pub(crate) ledger: Database,
     pub(crate) config: StoreConfig,
     pub(crate) writer: Mutex<()>,
+    pub(crate) grant_digest_job: Mutex<Option<crate::grants::digest::DigestJob>>,
     clock: Mutex<ClockState>,
     pub(crate) incarnation: Incarnation,
     pub(crate) message_path: PathBuf,
@@ -127,6 +130,7 @@ impl Store {
             ledger,
             config,
             writer: Mutex::new(()),
+            grant_digest_job: Mutex::new(None),
             clock: Mutex::new(ClockState::new(sample, floor)),
             incarnation,
             message_path: message_path.to_path_buf(),
@@ -323,3 +327,6 @@ pub(crate) fn validate_image(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod durability_tests;

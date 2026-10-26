@@ -15,6 +15,7 @@ pub(crate) const SIGNUP_COUNTS: BytesTable = TableDefinition::new("mailbox.signu
 pub(crate) const ALLOCATIONS: BytesTable = TableDefinition::new("mailbox.allocations");
 pub(crate) const ALLOCATION_USAGE: BytesTable = TableDefinition::new("mailbox.allocation_usage");
 pub(crate) const SLOTS: BytesTable = TableDefinition::new("mailbox.slots");
+pub(crate) const SLOT_COUNTS: BytesTable = TableDefinition::new("mailbox.slot_counts");
 pub(crate) const ACTIVATIONS: BytesTable = TableDefinition::new("mailbox.activations");
 pub(crate) const REMOVED_SLOTS: BytesTable = TableDefinition::new("mailbox.removed_slots");
 pub(crate) const GRANTS: BytesTable = TableDefinition::new("mailbox.grants");
@@ -50,6 +51,7 @@ pub(crate) const MESSAGE_TABLES: &[BytesTable] = &[
     ALLOCATIONS,
     ALLOCATION_USAGE,
     SLOTS,
+    SLOT_COUNTS,
     ACTIVATIONS,
     REMOVED_SLOTS,
     GRANTS,

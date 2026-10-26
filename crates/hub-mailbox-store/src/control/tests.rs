@@ -8,12 +8,11 @@ use hub_core::{
     bounded::BoundedVec,
     mailbox_next::{
         grants::{GrantKind, GrantUpdate},
-        ids::GrantId,
         requests::GrantBatch,
     },
 };
 
-pub(super) fn signed_mutation(
+pub(crate) fn signed_mutation(
     f: &Fixture,
     roster: RootSlotRoster,
     actor: usize,
@@ -91,7 +90,7 @@ fn removal_revokes_existing_actor_on_every_operation_and_old_roster_never_return
             Ok(tables::get(
                 tx,
                 schema::GRANTS,
-                &schema::grant_key(GrantKind::WRITE, GrantId::from_bytes([77; 16])),
+                &schema::grant_key(GrantKind::WRITE, f.grant_id),
             )?
             .unwrap())
         })

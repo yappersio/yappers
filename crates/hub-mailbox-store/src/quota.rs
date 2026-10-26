@@ -21,7 +21,7 @@ pub(crate) enum Scope {
     Allocation(AllocationId),
     /// One contact writer's exact policy ceiling.
     Grant(GrantId),
-    /// One authenticated own-history author, also used for its minute-rate budget.
+    /// One authenticated own-history author's minute-rate budget only.
     Own(AllocationId, SlotId),
     /// Public stranger storage, never borrowed from the invitation reserve.
     Public(AllocationId),
@@ -70,12 +70,13 @@ impl Scope {
 pub(crate) fn resident_scopes(row: &CopyMetaRow) -> Result<Vec<Scope>> {
     match row.pool {
         PoolKind::ORDINARY => {
-            let header = row.header.decode()?;
-            let narrow = match row.author_slot {
-                Some(slot) => Scope::Own(row.allocation, slot),
-                None => Scope::Grant(header.grant_id),
-            };
-            Ok(vec![Scope::Allocation(row.allocation), narrow])
+            let mut scopes = vec![Scope::Allocation(row.allocation)];
+            // storage.md assigns own history the allocation resident quota;
+            // abuse-and-capacity.md adds per-slot rates, not a resident share.
+            if row.author_slot.is_none() {
+                scopes.push(Scope::Grant(row.header.decode()?.grant_id));
+            }
+            Ok(scopes)
         }
         PoolKind::PUBLIC => Ok(vec![
             Scope::Requests(row.allocation),

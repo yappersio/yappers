@@ -151,12 +151,10 @@ fn republish_grant(f: &Fixture) {
 }
 
 #[test]
-fn two_hundred_fifty_six_seeded_public_control_and_restart_schedules() {
-    for seed in 1..=256_u64 {
-        let mut rng = seed.wrapping_mul(0x9e3779b97f4a7c15);
-        let draw = super::random(&mut rng);
-        let removed = 1 + ((draw >> 8) % 2) as usize;
-        let stored = draw & 1 != 0;
+fn four_exhaustive_public_control_and_restart_schedules() {
+    for case in 0..4 {
+        let removed = 1 + case / 2;
+        let stored = case % 2 != 0;
         let mut f = Fixture::new(3);
         for _ in 0..3 {
             let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
@@ -168,7 +166,7 @@ fn two_hundred_fifty_six_seeded_public_control_and_restart_schedules() {
             .store
             .put(f.clock, None, &f.context(0, 50), &request)
             .unwrap();
-        assert_eq!(status(&f).unwrap(), StatusState::COMMITTED, "seed {seed}");
+        assert_eq!(status(&f).unwrap(), StatusState::COMMITTED, "case {case}");
         ack(
             &f,
             0,
@@ -229,8 +227,8 @@ fn two_hundred_fifty_six_seeded_public_control_and_restart_schedules() {
             1
         );
         assert_eq!(meta(&f, 200).unwrap().pending_bitmap.count_ones(), 2);
-        f.clock.wall_ms += 14 * 86_400_000;
-        f.clock.monotonic_ms += 14 * 86_400_000;
+        f.clock.wall_ms += 15 * 86_400_000;
+        f.clock.monotonic_ms += 15 * 86_400_000;
         let _ = f
             .store
             .pending(f.clock, &f.actors[0], &f.context(0, 97), &request_pending)

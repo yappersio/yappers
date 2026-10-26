@@ -4,7 +4,7 @@ use crate::{
     transaction::WriteTransaction,
 };
 use hub_core::mailbox_next::{
-    ids::{AllocationId, CopyId, SlotId},
+    ids::{AllocationId, SlotId},
     storage_types::{data_rows::SlotAuditRow, slots::SlotRecord},
 };
 
@@ -78,41 +78,31 @@ impl Store {
     ) -> Result<StoreCommit<Option<u32>>> {
         self.write(sample, false, |tx, _| {
             let slot_key = schema::slot_key(allocation, slot);
-            let (table, mut row) = match tables::get::<SlotRecord>(tx, schema::SLOTS, &slot_key)? {
-                Some(row) => (schema::SLOTS, row),
-                None => (
-                    schema::REMOVED_SLOTS,
-                    tables::get::<SlotRecord>(tx, schema::REMOVED_SLOTS, &slot_key)?
-                        .ok_or(StoreError::NotFound)?,
-                ),
+            let row = match tables::get::<SlotRecord>(tx, schema::SLOTS, &slot_key)? {
+                Some(row) => row,
+                None => tables::get::<SlotRecord>(tx, schema::REMOVED_SLOTS, &slot_key)?
+                    .ok_or(StoreError::NotFound)?,
             };
             start(tx, allocation, slot)?;
             let key = key(allocation, slot);
             let mut audit: SlotAuditRow =
                 tables::get(tx, schema::MAINTENANCE, &key)?.ok_or(StoreError::Integrity)?;
-            let after = schema::order_key(allocation, audit.next_sequence.saturating_sub(1));
-            let rows = tables::scan_prefix(
+            let rows = crate::order::rows(
                 tx,
-                schema::ORDER,
-                allocation.as_bytes(),
-                Some(&after),
+                allocation,
+                audit.next_sequence.saturating_sub(1),
                 data::TURN_ROWS,
                 data::TURN_BYTES,
             )?;
             let mut complete = rows.len() < data::TURN_ROWS;
-            for (order, value) in rows {
-                let sequence = tables::u64_value(order.get(32..).ok_or(StoreError::Integrity)?)?;
+            for entry in rows {
+                let sequence = entry.sequence;
                 if sequence > audit.captured_tail {
                     complete = true;
                     break;
                 }
                 audit.next_sequence = sequence.checked_add(1).ok_or(StoreError::Integrity)?;
-                let id = CopyId::from_bytes(
-                    value
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| StoreError::Integrity)?,
-                );
+                let id = entry.id;
                 let copy = match data::metadata(tx, id) {
                     Ok(Some(copy)) => copy,
                     Ok(None) => continue,
@@ -131,8 +121,13 @@ impl Store {
             }
             complete |= audit.next_sequence > audit.captured_tail;
             if complete && !audit.blocked {
-                row.pending_count = audit.counted;
-                tables::put(tx, table, &slot_key, &row)?;
+                crate::slot_counts::repair(
+                    tx,
+                    allocation,
+                    slot,
+                    row.bitmap_position,
+                    audit.counted,
+                )?;
                 tables::delete(tx, schema::MAINTENANCE, &key)?;
                 return Ok(Some(audit.counted));
             }

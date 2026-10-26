@@ -217,7 +217,8 @@ impl Fixture {
                 store.authenticate(&context, &request, clock).unwrap().0
             })
             .collect::<Vec<_>>();
-        let grant_id = GrantId::from_bytes([77; 16]);
+        let grant_id =
+            hub_core::mailbox_next::allocation_binding::grant_id(allocation, &[77; 32]).unwrap();
         if plan.max_grants > 0 {
             let grant = Grant {
                 id: grant_id,
@@ -234,7 +235,9 @@ impl Fixture {
                 kind: GrantKind::WRITE,
                 id: grant_id,
                 payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
-                ext: Default::default(),
+                ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new(
+                    [77; 32],
+                ),
             };
             store
                 .grant_batch(

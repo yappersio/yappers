@@ -18,6 +18,7 @@ type RowKey = (String, Vec<u8>);
 struct Change {
     table: BytesTable,
     value: Option<Vec<u8>>,
+    protected: bool,
 }
 
 #[derive(Default)]
@@ -82,6 +83,23 @@ impl WriteTransaction {
     pub(crate) fn allow_restrictive_control(&self) {
         self.restrictive_control.set(true);
     }
+    /// Reclassifies only this request's verified nongrowing grant decisions.
+    /// Previously accepted group members and explicit growth marks stay protected.
+    pub(crate) fn allow_restrictive_grants(&self) -> Result<()> {
+        let mut request = self
+            .request
+            .try_borrow_mut()
+            .map_err(|_| StoreError::Poisoned)?;
+        for change in request.rows.values_mut() {
+            if [crate::schema::GRANTS, crate::schema::GRANT_ORDER]
+                .iter()
+                .any(|table| table.name() == change.table.name())
+            {
+                change.protected = false;
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn protects_headroom(&self) -> Result<bool> {
         if self.restrictive_control.get() {
             return Ok(false);
@@ -100,12 +118,7 @@ impl WriteTransaction {
                 .rows
                 .values()
                 .chain(accepted.rows.values())
-                .any(|change| {
-                    change.value.is_some()
-                        && crate::schema::PROTECTED_TABLES
-                            .iter()
-                            .any(|table| table.name() == change.table.name())
-                }))
+                .any(|change| change.protected))
     }
     pub(crate) fn new(mut base: redb::WriteTransaction) -> Result<Self> {
         base.set_durability(Durability::Immediate)?;
@@ -127,7 +140,14 @@ impl WriteTransaction {
             .map_err(|_| StoreError::Poisoned)?
             .insert(
                 (table.name().to_owned(), key.to_vec()),
-                Change { table, value },
+                Change {
+                    table,
+                    protected: value.is_some()
+                        && crate::schema::PROTECTED_TABLES
+                            .iter()
+                            .any(|protected| protected.name() == table.name()),
+                    value,
+                },
                 accepted.bytes,
             )
     }
@@ -144,7 +164,8 @@ impl WriteTransaction {
             .accepted
             .try_borrow_mut()
             .map_err(|_| StoreError::Poisoned)?;
-        accepted.protected |= request.protected;
+        accepted.protected |=
+            request.protected || request.rows.values().any(|change| change.protected);
         for (key, change) in request.rows {
             accepted.insert(key, change, 0)?;
         }
@@ -192,8 +213,15 @@ impl WriteTransaction {
     /// Applies all validated rows without publishing the redb root.
     pub(crate) fn prepare(self) -> Result<redb::WriteTransaction> {
         self.accept_request()?;
-        for ((_, key), change) in self.accepted.into_inner().rows {
-            let mut table = self.base.open_table(change.table)?;
+        let mut current_table = None;
+        let mut current_name = None;
+        for ((name, key), change) in self.accepted.into_inner().rows {
+            if current_name.as_ref() != Some(&name) {
+                drop(current_table.take());
+                current_table = Some(self.base.open_table(change.table)?);
+                current_name = Some(name);
+            }
+            let table = current_table.as_mut().ok_or(StoreError::Integrity)?;
             match change.value {
                 Some(value) => {
                     table.insert(key.as_slice(), value.as_slice())?;
@@ -203,6 +231,7 @@ impl WriteTransaction {
                 }
             }
         }
+        drop(current_table);
         Ok(self.base)
     }
 
@@ -252,3 +281,6 @@ impl ReadTables for WriteTransaction {
         scan::scan(self, table, prefix, after, limit, bytes)
     }
 }
+
+#[cfg(test)]
+mod tests;

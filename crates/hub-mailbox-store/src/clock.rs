@@ -12,6 +12,17 @@ pub struct ClockSample {
     pub monotonic_ms: u64,
 }
 
+/// Operator-visible clock state; adapters log transitions into and out of a freeze.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockHealth {
+    /// Whether new admission and destructive expiry must remain frozen.
+    pub admission_frozen: bool,
+    /// Highest effective time observed before an explicit operator correction.
+    pub floor_ms: u64,
+    /// Wall time predicted from the current monotonic anchor, if representable.
+    pub expected_wall_ms: Option<u64>,
+}
+
 pub(crate) struct ClockState {
     start: ClockSample,
     last_monotonic: u64,
@@ -23,6 +34,16 @@ impl ClockState {
             start,
             last_monotonic: start.monotonic_ms,
             floor,
+        }
+    }
+    pub(crate) fn health(&self, sample: ClockSample) -> ClockHealth {
+        ClockHealth {
+            admission_frozen: !self.healthy(sample),
+            floor_ms: self.floor,
+            expected_wall_ms: sample
+                .monotonic_ms
+                .checked_sub(self.start.monotonic_ms)
+                .and_then(|delta| self.start.wall_ms.checked_add(delta)),
         }
     }
     pub(crate) fn healthy(&self, sample: ClockSample) -> bool {

@@ -4,7 +4,7 @@
 use crate::transaction::WriteTransaction;
 use crate::{
     Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError,
-    auth::understood,
+    authority::understood,
     counters, data, eviction,
     quota::{self, Scope},
     rate, schema,
@@ -12,7 +12,7 @@ use crate::{
 };
 use hub_core::{
     bounded::BoundedVec,
-    codec::encode_canonical_body,
+    codec::CanonicalBytes,
     mailbox_next::{
         copy::{Copy, Wake},
         grants::Grant,
@@ -76,7 +76,7 @@ impl Store {
         if let Some(slot) = access.own_slot {
             crate::dormancy::touch_slot_tx(tx, access.allocation, slot, now)?;
         }
-        if data::retained(tx, header.copy_id, now)? {
+        if data::retained_for(tx, header.copy_id, access.allocation, now)? {
             return Ok(committed());
         }
         if access.own_slot.is_some() && header.wake != Wake::NONE {
@@ -90,7 +90,7 @@ impl Store {
             grant: access.grant_policy.as_ref(),
             pool: PoolKind::ORDINARY,
         };
-        self.admit_copy_tx(tx, &copy, placement, now)
+        self.admit_copy_tx(tx, &request.copy, placement, now)
     }
 
     /// Returns uniform retained commitment states without exposing ACK or eviction timing.
@@ -116,7 +116,7 @@ impl Store {
         now: u64,
     ) -> Result<StatusReply> {
         understood(request)?;
-        let _access = self.authorize_writer(
+        let access = self.authorize_writer(
             tx,
             actor,
             context,
@@ -132,7 +132,7 @@ impl Store {
             .as_slice()
             .iter()
             .map(|id| {
-                data::retained(tx, *id, now).map(|yes| {
+                data::retained_for(tx, *id, access.allocation, now).map(|yes| {
                     if yes {
                         StatusState::COMMITTED
                     } else {
@@ -147,16 +147,17 @@ impl Store {
         })
     }
 
-    pub(crate) fn admit_copy_tx(
+    pub(crate) fn admit_copy_tx<const MAX: usize>(
         &self,
         tx: &WriteTransaction,
-        copy: &Copy,
+        frozen: &CanonicalBytes<Copy, MAX>,
         placement: Placement<'_>,
         now: u64,
     ) -> Result<PutReply> {
-        understood(copy)?;
+        let copy = frozen.decode()?;
+        understood(&copy)?;
         let header = copy.header.decode()?;
-        if data::retained(tx, header.copy_id, now)? {
+        if data::retained_for(tx, header.copy_id, placement.allocation, now)? {
             return Ok(committed());
         }
         if tables::raw_get(tx, schema::COPY_META, header.copy_id.as_bytes())?.is_some()
@@ -176,7 +177,10 @@ impl Store {
             86_400_000
         };
         let latest = now.checked_add(duration).ok_or(StoreError::Clock)?;
-        if now > data::fence(header.not_after)? || header.not_after > latest {
+        if header.not_after > latest {
+            return Err(StoreError::Malformed);
+        }
+        if now > data::fence(header.not_after)? {
             return Err(StoreError::Expired);
         }
         let slots = self.active_slots(tx, placement.allocation)?;
@@ -270,7 +274,7 @@ impl Store {
             tx,
             schema::COPY_BODIES,
             header.copy_id.as_bytes(),
-            &encode_canonical_body(copy)?,
+            frozen.as_bytes(),
         )?;
         tables::put(tx, schema::COPY_META, header.copy_id.as_bytes(), &row)?;
         tables::raw_put(
@@ -316,8 +320,16 @@ fn writer_rate(
     ciphertext: usize,
 ) -> Result<()> {
     let (scope, items, bytes) = match placement.author_slot {
-        Some(slot) => (Scope::Own(placement.allocation, slot), 60, 2 * 1024 * 1024),
-        None => (Scope::Grant(grant), 120, u64::MAX),
+        Some(slot) => (
+            Scope::Own(placement.allocation, slot),
+            crate::policy::OWN_ITEMS_PER_MINUTE,
+            crate::policy::OWN_BYTES_PER_MINUTE,
+        ),
+        None => (
+            Scope::Grant(grant),
+            crate::policy::GRANT_ITEMS_PER_MINUTE,
+            u64::MAX,
+        ),
     };
     if !rate::take(
         tx,
@@ -336,7 +348,7 @@ fn writer_rate(
         rate::Limit {
             category: 0,
             window_ms: 60_000,
-            items: 600,
+            items: crate::policy::ALLOCATION_ITEMS_PER_MINUTE,
             bytes: u64::MAX,
         },
         now,
@@ -359,3 +371,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod activity_tests;
+
+#[cfg(test)]
+mod review_tests;

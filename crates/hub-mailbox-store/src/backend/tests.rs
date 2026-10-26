@@ -146,3 +146,32 @@ fn preallocated_logical_eof_cannot_bypass_fresh_physical_headroom_probe() {
     backend.read(0, &mut bytes).unwrap();
     assert_eq!(&bytes, b"data");
 }
+
+#[test]
+fn concurrent_positional_reads_and_writes_do_not_share_a_seek_cursor() {
+    let directory = tempfile::tempdir().unwrap();
+    let (backend, _) = FileBackend::open(&directory.path().join("positional"), None).unwrap();
+    let backend = Arc::new(backend);
+    backend.set_len(8 * 4096).unwrap();
+    std::thread::scope(|scope| {
+        for region in 0_u8..8 {
+            let backend = Arc::clone(&backend);
+            scope.spawn(move || {
+                let bytes = [region; 4096];
+                let offset = u64::from(region) * 4096;
+                for _ in 0..32 {
+                    backend.write(offset, &bytes).unwrap();
+                    let mut output = [0; 4096];
+                    backend.read(offset, &mut output).unwrap();
+                    assert_eq!(output, bytes);
+                }
+            });
+        }
+    });
+    backend.sync_data().unwrap();
+    assert_eq!(
+        backend.read(8 * 4096, &mut [0]).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    backend.read(u64::MAX, &mut []).unwrap();
+}

@@ -2,6 +2,9 @@
 //! I15/I30: unknown extensions and signed ciphertexts survive without rewriting.
 
 mod backup;
+mod pressure;
+mod reconcile;
+pub use pressure::CompactionPressure;
 
 use redb::{ReadableDatabase, ReadableTable, TableHandle};
 use std::path::{Path, PathBuf};
@@ -19,6 +22,7 @@ pub struct CompactionReport {
     /// Independent admission ledger file size after compaction, in bytes.
     pub ledger_after: u64,
     /// BLAKE3 over exact named-table keys and values, equal before and after.
+    /// Both images also passed bounded semantic checks of custody and control.
     pub verified_digest: [u8; 32],
     /// Fsynced and current-format-verified message image copied before compaction.
     pub backup_message: PathBuf,
@@ -40,6 +44,7 @@ impl Store {
         self.writer.get_mut().map_err(|_| StoreError::Poisoned)?;
         crate::db::validate_image(&self.db, &self.config, schema::MESSAGE_TABLES)?;
         crate::db::validate_image(&self.ledger, &self.config, schema::LEDGER_TABLES)?;
+        reconcile::verify(&self.db, &self.ledger, &self.config)?;
         let digest = combined_digest(&self.db, &self.ledger)?;
         #[cfg(test)]
         let hook = self.test_hook.clone();
@@ -77,6 +82,7 @@ impl Store {
         let saved =
             backup::ReadOnlyImages::open(&destination.message, &destination.ledger, &config)?;
         saved.validate(&config)?;
+        reconcile::verify(&saved.message, &saved.ledger, &config)?;
         if combined_digest(&saved.message, &saved.ledger)? != digest {
             return Err(StoreError::Integrity);
         }
@@ -105,6 +111,7 @@ impl Store {
             hook(crate::test_hooks::CommitPoint::AfterCompaction)?;
         }
         current.validate(&config)?;
+        reconcile::verify(&current.message, &current.ledger, &config)?;
         if combined_digest(&current.message, &current.ledger)? != digest
             || combined_digest(&saved.message, &saved.ledger)? != digest
         {
@@ -169,3 +176,6 @@ fn field(digest: &mut blake3::Hasher, bytes: &[u8]) -> Result<()> {
     digest.update(bytes);
     Ok(())
 }
+
+#[cfg(test)]
+mod reconcile_tests;
