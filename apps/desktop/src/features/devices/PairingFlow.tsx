@@ -78,17 +78,17 @@ export function PairDeviceModal({
   }
 
   const codeField = (
-<HubField label={messages.devices.pairingCode}>
-            <HubTextArea
-              ref={fieldRef}
-              value={payload}
-              onChange={(event) => setPayload(event.target.value)}
-              maxLength={2_048}
-              rowsMin={mobile ? 2 : 3}
-              rowsMax={mobile ? 4 : 8}
-              autoCapitalize="none"
-            />
-          </HubField>
+    <HubField label={messages.devices.pairingCode}>
+      <HubTextArea
+        ref={fieldRef}
+        value={payload}
+        onChange={(event) => setPayload(event.target.value)}
+        maxLength={2_048}
+        rowsMin={mobile ? 2 : 3}
+        rowsMax={mobile ? 4 : 8}
+        autoCapitalize="none"
+      />
+    </HubField>
   );
 
   return (

@@ -1134,7 +1134,7 @@
 /* ---------------------------------------------------------------------- */
 /* Stage (9.6): the query container the Settings picker keys on. */
 
-.hub-scope-shell.hub-part-stage {
+.hub-scope-shell.hub-part-stage:not(.mobile-stage) {
   grid-area: stage;
   container: hub-stage / inline-size;
   position: relative;

@@ -797,13 +797,13 @@
 }
 
 /* The stage (`.stage`): smoked glass, deeper toward the reading area. */
-.hub-exp-night .hub-scope-shell.hub-part-stage {
+.hub-exp-night .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
   border-radius: var(--hub-radius-stage);
   background: var(--night-stage-glass);
   box-shadow: var(--hub-shadow-panel);
 }
 
-:root[data-hub-material="solid"].hub-exp-night .hub-scope-shell.hub-part-stage {
+:root[data-hub-material="solid"].hub-exp-night .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
   background: var(--hub-surface-reading-solid);
 }
 

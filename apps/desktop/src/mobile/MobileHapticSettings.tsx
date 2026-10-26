@@ -7,7 +7,7 @@ import { mobileHapticsEnabled, setMobileHapticsEnabled, subscribeMobileHaptics }
 export function MobileHapticSettings() {
   const text = useI18n().messages.notifications;
   const enabled = useSyncExternalStore(subscribeMobileHaptics, mobileHapticsEnabled, () => true);
-  return <SettingsGroup title={text.hapticsGroup}>
+  return <SettingsGroup>
     <HubSwitch checked={enabled} label={text.haptics}
       onCheckedChange={setMobileHapticsEnabled} />
   </SettingsGroup>;

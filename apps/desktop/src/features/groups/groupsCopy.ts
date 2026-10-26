@@ -1,10 +1,7 @@
 import { useI18n } from "../../i18n/I18nProvider";
-
 export const groupsCopy = {
-
   en: {
     messagePlaceholder: "Message the group…",
-
     invitePeople: "Invite people",
     linkHint: "Share a link so people can join this group.",
     linkApproval: "Approve each join",
@@ -12,7 +9,6 @@ export const groupsCopy = {
     noLinks: "No invitation links yet.",
     noRequests: "No pending requests.",
     uses: "Uses",
-
     photoSelected: "Photo selected",
     expiry: "Link expiry",
     oneDay: "1 day",
@@ -33,10 +29,8 @@ export const groupsCopy = {
     communitiesHint: "Chats and communities with channels.",
     continue: "Continue",
     spacesTab: "Show Spaces tab",
-
     unread: "Unread notifications",
     partial: "The count may be incomplete.",
-
     create: "New group",
     newChat: "New chat",
     selectPeople: "Choose people",
@@ -124,12 +118,9 @@ export const groupsCopy = {
     noGroups: "No groups yet",
     addPhotoLater: "You can add a photo after creating the group.",
     approvalOff: "Earlier invitations keep the old approval rule.",
-
   },
-
   tr: {
     messagePlaceholder: "Gruba mesaj yaz…",
-
     invitePeople: "Kişileri davet et",
     linkHint: "Gruba katılmaları için bir bağlantı paylaş.",
     linkApproval: "Her katılımı onayla",
@@ -137,7 +128,6 @@ export const groupsCopy = {
     noLinks: "Henüz davet bağlantısı yok.",
     noRequests: "Bekleyen istek yok.",
     uses: "Kullanım",
-
     photoSelected: "Fotoğraf seçildi",
     expiry: "Bağlantı süresi",
     oneDay: "1 gün",
@@ -158,10 +148,8 @@ export const groupsCopy = {
     communitiesHint: "Sohbetler ve kanallı topluluklar.",
     continue: "Devam et",
     spacesTab: "Spaces sekmesini göster",
-
     unread: "Okunmamışlar",
     partial: "Sayı henüz tamamlanmamış olabilir.",
-
     create: "Yeni grup",
     newChat: "Yeni sohbet",
     selectPeople: "Kişileri seç",
@@ -249,10 +237,6 @@ export const groupsCopy = {
     noGroups: "Henüz grup yok",
     addPhotoLater: "Fotoğrafı grup oluşunca ekleyebilirsin.",
     approvalOff: "Önceki davetler eski onay ayarıyla kalır.",
-
   },
-
 } as const;
-
 export function useGroupsCopy() { return groupsCopy[useI18n().locale]; }
-

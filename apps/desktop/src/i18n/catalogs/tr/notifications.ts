@@ -40,7 +40,6 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   iosSoundScope: "Bildirim sesleri iOS ayarlarına uyar.",
   mobileSystemUnavailable: "Telefonda bildirimler henüz yok. Aşağıdaki sesler Yappers açıkken çalar.",
   mobileDoNotDisturbDescription: "Bu cihazda bildirimleri susturur. Arayüz sesleri ve titreşim açık kalır.",
-  hapticsGroup: "Titreşim",
   haptics: "Titreşim",
 
   description:

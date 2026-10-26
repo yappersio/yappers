@@ -1,7 +1,7 @@
 @import url("../../../../styles/tokens/recipes/shared-experiences-sky-mobile-mobile.css") layer(hub.tokens);
 @layer hub.mobile-skins {
   :root.hub-exp-sky[data-mobile-runtime] {
-     
+
     --mobile-sky-paper:color-mix(in srgb,var(--hub-surface-reading-solid) 93%,transparent);
     --mobile-sky-lane:48px;
     &[data-mobile-font="large"] { --mobile-sky-lane:calc(40px * var(--hub-mobile-font-scale) + 4px); --m-header-h:calc(var(--mobile-sky-lane) + 16px); }

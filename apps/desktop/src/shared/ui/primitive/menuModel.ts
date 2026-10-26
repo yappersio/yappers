@@ -68,6 +68,8 @@ export interface HubMenuRadioGroup {
   id: string;
   /** The group's accessible name (and visible group label when shown). */
   label: string;
+  /** Keep the accessible name when the sheet title already supplies the visible context. */
+  labelHidden?: boolean;
   value: string;
   items: readonly { value: string; label: string; description?: string; disabled?: boolean }[];
   onValueChange(value: string): void;

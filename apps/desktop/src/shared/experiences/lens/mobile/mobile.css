@@ -1,7 +1,6 @@
 @layer hub.mobile-skins {
   :root.hub-exp-lens[data-mobile-runtime] {
-    
-    
+
     --m-dock-surface: var(--hub-surface-chrome-solid);
     --mobile-section: 600 15px/22px var(--hub-font-display);
 
@@ -87,7 +86,7 @@
     .mobile-voice-view[data-kit-stage] .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person { border: 1px solid var(--hub-line-default); border-radius: var(--mobile-radius-control); background: var(--hub-surface-reading-solid); }
     .mobile-voice-view[data-kit-stage] .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > :is(strong, .mobile-voice-path, .mobile-voice-self-label, .mobile-voice-person-flags) { padding: 0; border-radius: 0; background: transparent; }
     &[data-hub-material="solid"] {
-      
+
       .mobile-home-section, .mobile-shell .hub-scope-empty-state.hub-part-root { background:var(--hub-surface-reading-solid); }
       .mobile-lens-reading-glass { display:none; }
     }

@@ -39,7 +39,7 @@
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-input { flex: 1; inline-size: 0; min-inline-size: 0; block-size: 48px; padding: 0 8px; font: 400 16px/24px var(--hub-font-ui); color: var(--mobile-header-ink, var(--hub-text-body)); }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-leading { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-trailing button { min-inline-size: 48px; min-block-size: 48px; }
-  .mobile-stage { margin: 0; border: 0; border-radius: 0; box-shadow: none; position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
+  .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
   /* A look's still backdrop (its mobile kit) behind Home and the Spaces list. */
   .mobile-backdrop { position: absolute; inset: 0; z-index: var(--hub-layer-local-base); overflow: hidden; pointer-events: none; contain: strict; }
   /* Kept once shown: it fades with the pages that show it (Home, the Spaces list), never cold. */
@@ -88,6 +88,7 @@
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
   :root[data-mobile-runtime] .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+  :root[data-mobile-runtime] .hub-scope-switch.hub-part-root:not(:has(> .hub-part-description)) > .hub-part-label { grid-row: 1 / span 2; align-self: center; }
   /* Below 360 px a long label keeps its one line by a narrower gap to the switch. */
   @media (width < 360px) {
     :root[data-mobile-runtime] .hub-scope-switch.hub-part-root { column-gap: 8px; }

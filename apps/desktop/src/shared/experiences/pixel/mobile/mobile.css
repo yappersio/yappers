@@ -1,9 +1,9 @@
 @import url("../../../../styles/tokens/recipes/shared-experiences-pixel-mobile-mobile.css") layer(hub.tokens);
 @layer hub.mobile-skins {
   :root.hub-exp-pixel[data-mobile-runtime] {
-    
+
     --mobile-pixel-lane:48px;
-    
+
     --mobile-header-surface: var(--pixel-bar-1);
     --mobile-header-ink: var(--pixel-sign-ink);
     --mobile-navigation-surface: var(--pixel-dock);
@@ -92,14 +92,9 @@
   .hub-exp-pixel .mobile-pixel-switch-cover { position: absolute; inset: 0; background: var(--pixel-roof-900); }
   .hub-exp-pixel .mobile-pixel-switch-cover canvas { width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; opacity: .7; }
   .hub-exp-pixel .mobile-pixel-switch-sign { position: absolute; inset-inline: 24px; inset-block-start: 36%; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 12px; background: var(--pixel-cream); color: var(--pixel-plate-ink); border: var(--hub-px) solid var(--pixel-roof-900); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-6); font: 700 22px/30px "Monda",sans-serif; text-align: center; overflow-wrap: anywhere; }
-  /* Existing mobile surfaces now travel with this kit. */
   .hub-exp-pixel .mobile-backdrop-card { border-width: 2px; border-radius: 0; box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-7); }
-  /* Existing mobile surfaces now travel with this kit. */
   .hub-exp-pixel .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-line-strong); border-radius: 0; box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-8); }
-  /* Existing mobile surfaces now travel with this kit. */
-  /* Existing mobile surfaces now travel with this kit. */
   .hub-exp-pixel .mobile-profile-header { border: 2px solid var(--hub-line-strong); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-7); }
-  /* Existing mobile surfaces now travel with this kit. */
   .mobile-space-art-pixel .hub-scope-switcher.hub-part-thumb { position: static; inset: auto; transform: none; display: grid; place-items: center; }
   .mobile-space-art-pixel svg { max-inline-size: 48px; max-block-size: 48px; }
   .mobile-space-icon-sign { position: absolute; inline-size: 16px; block-size: 16px; inset-inline-end: 0; inset-block-end: 0; border: 2px solid var(--pixel-cream); object-fit: cover; image-rendering: pixelated; }

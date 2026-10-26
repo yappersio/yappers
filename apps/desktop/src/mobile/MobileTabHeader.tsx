@@ -58,7 +58,7 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
     if (origin && field.current && !mobileReducedMotion()) {
       const inset = Math.max(0, field.current.getBoundingClientRect().width - origin.width);
       field.current.animate([{ clipPath: `inset(0 0 0 ${inset}px)`, opacity: 0 }, { clipPath: "inset(0)", opacity: 1 }],
-        { duration: tokenTime(field.current, "--hub-motion-morph"), easing: "ease-out" });
+        { duration: tokenTime(field.current, "--hub-motion-morph"), easing: getComputedStyle(field.current).getPropertyValue("--hub-ease-settle").trim() });
     }
     field.current?.querySelector("input")?.focus();
   }
