@@ -270,7 +270,7 @@ export function playFrameMorph(element: HTMLElement, from: DOMRect, direction: "
   if (document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
   const to = element.getBoundingClientRect();
   if (to.width === 0 || to.height === 0) return [];
-  const duration = tokenTime(element, "--hub-motion-morph");
+  const duration = tokenTime(element, direction === "out" ? "--hub-motion-morph-out" : "--hub-motion-morph");
   if (duration === 0) return [];
   const style = getComputedStyle(element);
   const ease = easingCurve(style.getPropertyValue(direction === "in" ? "--hub-ease-standard" : "--hub-ease-in").trim());

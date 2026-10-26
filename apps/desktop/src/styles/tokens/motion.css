@@ -4,6 +4,7 @@
   --hub-motion-control: 180ms;
   --hub-motion-utility: 260ms;
   --hub-motion-morph: var(--hub-motion-utility);
+  --hub-motion-morph-out: var(--hub-motion-control);
   --hub-motion-route: 420ms;
   --hub-motion-atmosphere: 650ms;
   --hub-motion-handoff-fade: 320ms;
