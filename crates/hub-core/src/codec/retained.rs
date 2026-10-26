@@ -3,6 +3,14 @@
 //! The returned value is not permission to interpret an unknown entry. Bounds,
 //! canonical bytes and malformed structure remain hard failures.
 
+#![deny(missing_docs, warnings)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
 use super::{
     CanonicalBody, CanonicalWireError, ExtensionRegion, UnknownPart, serialize_canonical,
     shape_error, validate_canonical_body_len, validate_extensions,

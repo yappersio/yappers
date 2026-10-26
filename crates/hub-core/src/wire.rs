@@ -837,14 +837,7 @@ macro_rules! open_u16_registry {
         }
 
         const _: () = {
-            let mut index = 0;
-            while index < $name::RESERVED.len() {
-                assert!(
-                    !$name($name::RESERVED[index]).is_known(),
-                    "a reserved code is reused"
-                );
-                index += 1;
-            }
+            $($(assert!(!$name($reserved).is_known(), "a reserved code is reused");)+)?
         };
 
         impl serde::Serialize for $name {
