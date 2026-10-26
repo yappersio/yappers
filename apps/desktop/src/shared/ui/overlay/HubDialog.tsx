@@ -52,7 +52,7 @@ export interface HubDialogProps {
   /** Async work in flight: Escape, the backdrop and the close button do nothing. */
   dismissLocked?: boolean;
   /** Where focus goes first (an element, or the close button); by default the order above. */
-  initialFocus?: RefObject<HTMLElement | null> | "close";
+  initialFocus?: RefObject<HTMLElement | null> | "close" | "surface";
   footer?: ReactNode;
   /** The reserved status and error slot; pass `null` to reserve it empty. */
   feedback?: ReactNode;
@@ -184,10 +184,12 @@ function PortaledDialog(
       layerStack.refresh();
       if (box) playMorph(content, box);
       const requested =
-        initialFocus === "close"
+        initialFocus === "surface" ? content : initialFocus === "close"
           ? content.querySelector<HTMLElement>('[data-scope="dialog"][data-part="close"]')
           : (initialFocus?.current ?? null);
-      (requested ?? firstFocus(content, role ?? "dialog")).focus({ preventScroll: true });
+      const target = requested ?? (isMobileRuntime() ? content : firstFocus(content, role ?? "dialog"));
+      const options: FocusOptions & { focusVisible?: boolean } = { preventScroll: true, ...(isMobileRuntime() ? { focusVisible: false } : {}) };
+      target.focus(options);
     },
     [contentRef, frameRef],
   );

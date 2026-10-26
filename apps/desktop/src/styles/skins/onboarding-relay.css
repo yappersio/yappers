@@ -83,6 +83,7 @@
 
   .hub-scope-onboarding-card.hub-part-step-number {
     display: inline;
+    margin-inline-end: .5ch;
     color: var(--hub-accent);
   }
 

@@ -231,6 +231,7 @@ function WaitingPairing({
       title={copy.pairDeviceHeading}
       lead={<p>{copy.pairDeviceDetail}</p>}
       feedback={<ErrorLine error={error} />}
+      feedbackLines={error ? 1 : 0}
       actions={<>{refresh}{cancel}</>}
     >
       <div data-scope="pairing" data-part="code" data-state={expired ? "expired" : "live"}

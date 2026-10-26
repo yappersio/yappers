@@ -7,7 +7,7 @@
 export const DEVICES_ACTIVITY_SCENARIOS = [
   { id: "mobile-pair-device", world: "default", route: "/devices", steps: [
     { kind: "click", role: "button", nameKey: "devices.pairDevice" },
-    { kind: "wait-for", selector: '[role="dialog"] textarea' },
+    { kind: "wait-for", selector: '[data-pairing-sheet]' },
   ] },
   { id: "devices", world: "default", route: "/devices" },
   { id: "devices-only-this", world: "empty", route: "/devices" },

@@ -1,5 +1,19 @@
 /* Mobile presentation of the existing gated onboarding/recovery owners. */
 @layer hub.mobile {
+  /* One page scroll owner: the QR and fallback code are never inside a clipped card scroller. */
+  :root[data-mobile-runtime] .hub-scope-onboarding-stage.hub-part-content:has([data-step="pair"]) { display: block; overflow-y: auto; }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-root[data-kind="journey"][data-step="pair"] { block-size: auto; min-block-size: 100%; max-block-size: none; }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="pair"] > .hub-scope-frame.hub-part-root { block-size: auto; max-block-size: none; }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="pair"] .hub-scope-onboarding-card.hub-part-body { display: flex; flex-direction: column; block-size: auto; max-block-size: none; gap: var(--hub-space-2); }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="pair"] .hub-scope-onboarding-card.hub-part-header { margin-block-end: 0; flex: none; }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="pair"] .hub-scope-onboarding-card.hub-part-content { overflow: visible; flex: none; block-size: auto; max-block-size: none; align-content: start; gap: var(--hub-space-2); padding: 0; }
+  :root[data-mobile-runtime] .hub-scope-pairing.hub-part-code { min-block-size: 0; }
+  :root[data-mobile-runtime] .hub-scope-pairing .hub-scope-qr-frame.hub-part-root { inline-size: min(240px, 100%); block-size: auto; }
+  :root[data-mobile-runtime] .hub-scope-pairing .hub-scope-qr-frame.hub-part-code { inline-size: 100%; block-size: auto; }
+  :root[data-mobile-runtime] .hub-scope-pairing .hub-scope-qr-frame svg { inline-size: 100%; block-size: auto; }
+  :root[data-mobile-runtime] .hub-scope-pairing.hub-part-meta { display: grid; justify-items: center; justify-content: stretch; min-block-size: 0; gap: var(--hub-space-1); }
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="pair"] .hub-scope-onboarding-card.hub-part-actions { margin-block-start: var(--hub-space-2); padding-block-start: 0; }
+
   /* Pairing is one scan: the title and Cancel provide orientation without a setup timeline. */
   :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="pair"] .hub-scope-onboarding-card.hub-part-topline { display: none; }
   /* Phone ambient belongs to its kit; the outer wordmark does not run desktop SVG loops. */

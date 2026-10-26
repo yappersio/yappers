@@ -110,7 +110,8 @@ export const deviceMessages = {
   detailHelp:
     "Shows one of your devices. Revoking it signs it out of your account.",
   pairingAuthorityExplanation:
-    "Adds the new device to your account. Your recovery words stay here.",
+    "The new device gets full access to your account.",
+  pairingEnterCode: "Enter code instead",
   pairingApproved: "Device approved",
   pairingApprovedDetail: (shortDeviceId: string) =>
     `Device ${shortDeviceId} was added. It may take a moment to catch up.`,

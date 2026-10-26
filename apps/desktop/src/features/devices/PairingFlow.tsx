@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { Link2 } from "lucide-react";
 import { useId, useRef, useState, type FormEvent } from "react";
 
@@ -33,6 +35,7 @@ export function PairDeviceModal({
   const mobile = isMobileRuntime();
   const { effective } = useAppearance();
   const [payload, setPayload] = useState("");
+  const [manual, setManual] = useState(!mobile);
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [approved, setApproved] = useState<{ deviceId: string } | null>(null);
@@ -74,6 +77,20 @@ export function PairDeviceModal({
     }
   }
 
+  const codeField = (
+<HubField label={messages.devices.pairingCode}>
+            <HubTextArea
+              ref={fieldRef}
+              value={payload}
+              onChange={(event) => setPayload(event.target.value)}
+              maxLength={2_048}
+              rowsMin={mobile ? 2 : 3}
+              rowsMax={mobile ? 4 : 8}
+              autoCapitalize="none"
+            />
+          </HubField>
+  );
+
   return (
     <HubDialog
       open
@@ -83,10 +100,11 @@ export function PairDeviceModal({
       dismissLocked={busy}
       busy={busy}
       closeLabel={messages.common.close}
-      initialFocus={approved === null && !mobile ? fieldRef : "close"}
+      initialFocus={mobile ? "surface" : approved === null ? fieldRef : "close"}
+      contentProps={{ "data-pairing-sheet": mobile ? "" : undefined }}
       title={approved === null ? messages.devices.pairNewDevice : messages.devices.pairingApproved}
       feedback={
-        errorCode === null ? null : (
+        errorCode === null ? undefined : (
           <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" data-selectable=""
             className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
           >
@@ -95,15 +113,15 @@ export function PairDeviceModal({
         )
       }
       footer={
-        approved === null ? (
+        mobile && approved === null && !manual && payload === "" ? undefined : approved === null ? (
           <>
-            <div data-scope="dialog" data-part="footer-secondary"
+            {!mobile && <div data-scope="dialog" data-part="footer-secondary"
               className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
             >
               <HubButton type="button" variant="secondary" disabled={busy} onClick={close}>
                 {messages.common.cancel}
               </HubButton>
-            </div>
+            </div>}
             <HubButton
               type="submit"
               form={formId}
@@ -126,19 +144,14 @@ export function PairDeviceModal({
         <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}
           className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
         >
-          <MobileQrScanButton kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
-          <IOSQrScanButton kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
-          <HubField label={messages.devices.pairingCode}>
-            <HubTextArea
-              ref={fieldRef}
-              value={payload}
-              onChange={(event) => setPayload(event.target.value)}
-              maxLength={2_048}
-              rowsMin={mobile ? 2 : 3}
-              rowsMax={mobile ? 4 : 8}
-              autoCapitalize="none"
-            />
-          </HubField>
+          <MobileQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
+          <IOSQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
+          <p>{messages.devices.pairingAuthorityExplanation}</p>
+          {mobile ? <HubDisclosure open={manual} onOpenChange={open => {
+            flushSync(() => setManual(open)); if (open) fieldRef.current?.focus({ preventScroll: true });
+          }} trigger={messages.devices.pairingEnterCode}>
+            {codeField}
+          </HubDisclosure> : codeField}
         </form>
       ) : (
         <div className="device-governance-result" role="status">

@@ -109,7 +109,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
   detailHelp:
     "Cihazlarından biri. Kaldırırsan oturumu kapanır.",
   pairingAuthorityExplanation:
-    "Yeni cihaz hesabına eklenir. Kurtarma kelimelerin burada kalır.",
+    "Yeni cihaz hesabına tam erişim kazanır.",
+  pairingEnterCode: "Bunun yerine kod gir",
   pairingApproved: "Cihaz onaylandı",
   pairingApprovedDetail: (shortDeviceId: string) =>
     `${shortDeviceId} cihazı eklendi. Eşitlenmesi biraz sürebilir.`,

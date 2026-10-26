@@ -1,5 +1,11 @@
 @layer hub.mobile {
-  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]) {
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content:focus { outline: none; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:has([data-pairing-sheet]) { inset: 0; block-size: var(--hub-mobile-viewport-height, 100dvh); box-sizing: border-box; display: flex; align-items: end; justify-content: stretch; overflow: hidden; padding: var(--hub-mobile-safe-top, 0px) 0 0; }
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-content[data-pairing-sheet] { margin: 0; border-radius: var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0; padding-block-end: var(--hub-mobile-safe-bottom, 0px); max-inline-size: none; }
+  :root[data-mobile-runtime] [data-pairing-sheet] [data-qr-primary] { inline-size: 100%; }
+  :root[data-mobile-runtime] [data-pairing-sheet] .hub-scope-disclosure.hub-part-trigger { min-block-size: var(--hub-hit-min); }
+
+  :root[data-mobile-runtime] .hub-scope-dialog.hub-part-positioner:not([data-static]):not(:has([data-pairing-sheet])) {
     inset: 0 0 auto; block-size: var(--hub-mobile-viewport-height, 100dvh); box-sizing: border-box;
     padding: calc(var(--hub-mobile-safe-top, env(safe-area-inset-top)) + 8px) 12px calc(var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) + 8px);
     overflow: hidden;
