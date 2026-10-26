@@ -32,6 +32,7 @@ pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
 pub mod local_history;
 pub mod local_message;
+pub mod mailbox_next;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;

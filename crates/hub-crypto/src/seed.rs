@@ -93,6 +93,15 @@ impl AccountMnemonic {
         root_from_seed(&seed[..])
     }
 
+    /// Derives mailbox allocation/recovery keys from the complete normalized BIP39 seed.
+    pub fn derive_mailbox_root(
+        &self,
+        store: hub_core::mailbox_next::ids::StoreId,
+    ) -> Result<crate::mailbox_next::MailboxRootSecrets, CryptoError> {
+        let seed = Zeroizing::new(self.0.to_seed_normalized(""));
+        crate::mailbox_next::MailboxRootSecrets::derive(&seed, store)
+    }
+
     /// Purpose-separated account-export key. Never exported outside Crypto.
     pub(crate) fn derive_account_backup_key(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         let seed = Zeroizing::new(self.0.to_seed_normalized(""));

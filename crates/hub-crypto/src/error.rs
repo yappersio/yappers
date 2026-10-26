@@ -26,6 +26,9 @@ pub enum CryptoError {
     EncryptionKeyConstructionFailed,
     #[error("protocol body is invalid")]
     InvalidProtocolBody,
+    /// A mailbox body requires a newer supported kind or critical extension.
+    #[error("mailbox body is unsupported by this build")]
+    UnsupportedMailboxBody,
     #[error("signing identity does not match the protocol body")]
     SigningIdentityMismatch,
     #[error("canonical protocol transcript could not be encoded")]
