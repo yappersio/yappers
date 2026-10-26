@@ -190,6 +190,10 @@ pub async fn connect_alpn(
     // No path over a relay the last resort stands in for, nor in privacy mode over one the
     // user did not choose (`crate::relays::unreachable`).
     let destination = crate::relays::unreachable::reachable_addr(local, destination);
+    #[cfg(test)]
+    if let Some(refusal) = test_dial::intercept(&destination, alpn) {
+        return Err(refusal.into());
+    }
     let remote = destination.id;
     if let Some(retry_after) = with_table(|table| table.blocked_for(local, remote, alpn, now())) {
         return Err(PeerLacksProtocol::new(remote, alpn, Some(retry_after)).into());
@@ -219,6 +223,9 @@ pub async fn connect_alpn(
 pub fn peer_lacks_protocol(local: EndpointId, remote: EndpointId, alpn: &[u8]) -> bool {
     with_table(|table| table.blocked_for(local, remote, alpn, now())).is_some()
 }
+
+#[cfg(test)]
+pub(crate) mod test_dial;
 
 /// Records that `remote` refused `alpn` to `local` (what [`connect_alpn`]
 /// does on a refusal), answering how long dials of it are now blocked:

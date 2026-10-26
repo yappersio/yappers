@@ -37,6 +37,14 @@ struct WorkIdentity {
 }
 
 impl WorkToVerify {
+    /// Signature- and request-binding-verified offer nonce for bounded adapter abuse accounting.
+    pub const fn offer_nonce(&self) -> &[u8; 16] {
+        self.offer.nonce()
+    }
+    /// Signed expiry after which the adapter may discard this offer's failure counter.
+    pub const fn offer_expires_at(&self) -> u64 {
+        self.offer.expires_at()
+    }
     /// Performs only work evaluation, without store access or a writer lock.
     /// Call from the service's bounded Argon2 executor, never its commit worker.
     pub fn verify(self) -> Result<VerifiedWork> {

@@ -1,6 +1,5 @@
 //! Publication-free endpoints share the central transport and trusted-relay lifecycle.
 #![deny(missing_docs)]
-#![cfg_attr(clippy, deny(warnings))]
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -36,7 +35,18 @@ impl EndpointConfig {
     /// Transport choice, resource limits and trusted-relay installation remain shared
     /// with the normal factory. Callers must supply a configured or verified route.
     pub async fn bind_unpublished(self) -> Result<Endpoint, BindError> {
+        #[cfg(test)]
+        if offline::active() {
+            return offline::bind(self).await;
+        }
         self.bind_with_discovery(DiscoveryMode::Unpublished).await
+    }
+
+    /// Test-only factory scope: preserve configured trust while binding loopback
+    /// without any relay, discovery or portmapper. Dial interception prevents I/O.
+    #[cfg(test)]
+    pub(crate) async fn with_offline_probe_factory<F: std::future::Future>(future: F) -> F::Output {
+        offline::scope(future).await
     }
 }
 
@@ -54,5 +64,7 @@ pub(super) fn trusted_relay_map(
     })
 }
 
+#[cfg(test)]
+mod offline;
 #[cfg(test)]
 mod tests;

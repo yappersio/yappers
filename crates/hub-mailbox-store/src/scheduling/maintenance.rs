@@ -75,21 +75,18 @@ impl Store {
     /// The adapter calls this between foreground jobs, never across network I/O.
     /// Time-dependent maintenance pauses during a clock freeze; exact digest
     /// rebuilding remains available. Errors advance the outer scan so one bad
-    /// namespace does not prevent work for other allocations.
+    /// namespace does not prevent work for other allocations. Returns whether
+    /// this turn performed bounded work; false requests an adapter idle backoff.
     pub fn maintenance_turn(
         &self,
         sample: ClockSample,
         cursor: &mut MaintenanceCursor,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let phase = cursor.phase;
         cursor.phase = (phase + 1) % 4;
         match phase {
-            0 => {
-                self.sweep_expired(sample)?.into_outcome();
-            }
-            1 => {
-                self.cleanup_records(sample)?.into_outcome();
-            }
+            0 => return Ok(self.sweep_expired(sample)?.into_outcome() > 0),
+            1 => return Ok(self.cleanup_records(sample)?.into_outcome() > 0),
             2 => {
                 cursor.digest_turns = 0;
                 cursor.active = cursor.choose(self)?;
@@ -97,7 +94,7 @@ impl Store {
                     if self.clock_health(sample)?.admission_frozen {
                         return Err(StoreError::Clock);
                     }
-                    self.maintain_slots(sample, allocation)?.into_outcome();
+                    return Ok(self.maintain_slots(sample, allocation)?.into_outcome() > 0);
                 }
             }
             3 => {
@@ -121,11 +118,12 @@ impl Store {
                             result?;
                         }
                     }
+                    return Ok(true);
                 }
             }
             _ => return Err(StoreError::Integrity),
         }
-        Ok(())
+        Ok(false)
     }
 }
 

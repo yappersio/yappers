@@ -97,6 +97,9 @@ pub enum ScopedLinkError {
     /// The link is closed; further stream operations are not possible.
     #[error("scoped link closed with code {code}")]
     Closed { code: u32 },
+    /// Only the next stream was refused by bounded resource admission; the link remains usable.
+    #[error("scoped link stream was refused by resource admission")]
+    StreamRefused,
     /// A generic stream on this link failed at the byte-transport layer.
     #[error("scoped link stream io failed: {0}")]
     Io(#[from] std::io::Error),
