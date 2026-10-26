@@ -108,53 +108,6 @@ fn removal_revokes_existing_actor_on_every_operation_and_old_roster_never_return
 }
 
 #[test]
-fn ledger_commits_before_message_publication_and_exact_replay_repairs_the_fence() {
-    let mut f = Fixture::new(1);
-    let mut newer = f.roster.clone();
-    newer.revision += 1;
-    let request = signed_mutation(&f, newer, 0, FrameKind::SLOT_SET);
-    let original_limit = f.store.config.control_bytes;
-    f.store.config.control_bytes = 0;
-    assert!(matches!(
-        f.store.slot_set(&f.context(0, 30), &request, f.clock),
-        Err(StoreError::Full)
-    ));
-    let ledger = f.store.ledger.begin_read().unwrap();
-    let floor: AdmissionLedger =
-        tables::get(&ledger, schema::ADMISSION_LEDGER, f.allocation.as_bytes())
-            .unwrap()
-            .unwrap();
-    assert_eq!(floor.roster_revision, 2);
-    drop(ledger);
-    assert!(matches!(
-        f.store
-            .read(|tx| f.store.current_slot(tx, &f.actors[0], &f.context(0, 31))),
-        Err(StoreError::Rebuild)
-    ));
-    f.store.config.control_bytes = original_limit;
-    let f = f.reopen();
-    let result = f
-        .store
-        .slot_set(&f.context(0, 30), &request, f.clock)
-        .unwrap()
-        .into_outcome();
-    assert_eq!(result.state, ControlState::APPLIED);
-    assert!(
-        f.store
-            .read(|tx| f.store.current_slot(tx, &f.actors[0], &f.context(0, 31)))
-            .is_ok()
-    );
-    assert_eq!(
-        f.store
-            .slot_set(&f.context(0, 30), &request, f.clock)
-            .unwrap()
-            .into_outcome()
-            .state,
-        ControlState::REPLAY
-    );
-}
-
-#[test]
 fn reset_requires_recovery_possession_and_current_epoch_grants() {
     let f = Fixture::new(1);
     let mut roster = f.roster.clone();

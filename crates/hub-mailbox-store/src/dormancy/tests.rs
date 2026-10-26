@@ -51,8 +51,7 @@ fn deterministic_last_slot_survives_and_returning_slot_recovers_old_and_new_bodi
                 ext: Default::default(),
             },
         )
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     assert_eq!(pending.items.len(), 2);
     assert_eq!(meta(&f, 61).unwrap().pending_bitmap.count_ones(), 2);
     assert_eq!(meta(&f, 62).unwrap().pending_bitmap.count_ones(), 2);
@@ -156,8 +155,7 @@ fn clearing_and_backfill_resume_after_restart_in_128_row_turns() {
                 ext: Default::default(),
             },
         )
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     assert_eq!(first.items.len(), 64);
     let row = f
         .store

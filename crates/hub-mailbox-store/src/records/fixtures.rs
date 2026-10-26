@@ -81,19 +81,16 @@ pub(crate) fn get(
     id: Option<[u8; 32]>,
     page: u32,
 ) -> Result<hub_core::mailbox_next::replies::RecordGetReply, StoreError> {
-    fixture
-        .store
-        .record_get(
-            fixture.clock,
-            Some(&fixture.actors[0]),
-            &fixture.context(0, 41),
-            &RecordGet {
-                kind,
-                record_id: id,
-                page_index: page,
-                read_proof: None,
-                ext: Default::default(),
-            },
-        )
-        .map(|committed| committed.into_outcome())
+    fixture.store.record_get(
+        fixture.clock,
+        Some(&fixture.actors[0]),
+        &fixture.context(0, 41),
+        &RecordGet {
+            kind,
+            record_id: id,
+            page_index: page,
+            read_proof: None,
+            ext: Default::default(),
+        },
+    )
 }

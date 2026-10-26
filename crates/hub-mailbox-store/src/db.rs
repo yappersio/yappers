@@ -25,6 +25,13 @@ const STORE_ID: &[u8] = b"store_id";
 const IMAGE: &[u8] = b"incarnation";
 const FLOOR: &[u8] = b"clock_floor";
 
+/// Fully validated message changes, still invisible until the final Immediate commit.
+pub(crate) struct PreparedMessage<T> {
+    transaction: redb::WriteTransaction,
+    value: T,
+    reserve: u64,
+}
+
 /// Synchronous persistent mailbox and its independent admission ledger.
 pub struct Store {
     pub(crate) db: Database,
@@ -195,6 +202,48 @@ impl Store {
         self.checkpoint(crate::test_hooks::CommitPoint::AfterMessage)?;
         Ok(StoreCommit { value })
     }
+    /// Stages and checks the complete message image before a separate control floor advances.
+    /// The caller must hold `writer` through the subsequent ledger and message commits.
+    pub(crate) fn prepare_message_locked<T>(
+        &self,
+        sample: ClockSample,
+        run: impl FnOnce(&WriteTransaction, u64) -> Result<T>,
+    ) -> Result<PreparedMessage<T>> {
+        let now = self.time(sample, false)?;
+        let tx = WriteTransaction::new(self.db.begin_write()?)?;
+        let value = run(&tx, now)?;
+        tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
+        let reserve = if tx.protects_headroom()? {
+            self.config.inbox_reserve_bytes
+        } else {
+            0
+        };
+        let _protection = self.message_disk.protect(reserve);
+        self.message_disk.check_write(tx.preflight_bytes()?)?;
+        let transaction = tx.prepare()?;
+        Ok(PreparedMessage {
+            transaction,
+            value,
+            reserve,
+        })
+    }
+
+    /// Publishes already validated message changes after the replay floor is durable.
+    pub(crate) fn commit_prepared_message<T>(
+        &self,
+        staged: PreparedMessage<T>,
+    ) -> Result<StoreCommit<T>> {
+        let _protection = self.message_disk.protect(staged.reserve);
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::BeforeMessage)?;
+        staged.transaction.commit()?;
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::AfterMessage)?;
+        Ok(StoreCommit {
+            value: staged.value,
+        })
+    }
+
     pub(crate) fn ledger_write_locked<T>(
         &self,
         sample: ClockSample,

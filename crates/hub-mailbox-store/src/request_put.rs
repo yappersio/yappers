@@ -1,15 +1,16 @@
 //! Separate public/invitation admission with atomic work spending. Current policy
 //! precedes retained-ID success; retries do not consume rates, work or quota again.
 
-use crate::transaction::WriteTransaction;
 use crate::{
     ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, auth, data,
     put::Placement, quota::Scope, rate, request_pool, request_work, schema, tables,
 };
 use hub_core::{
-    codec::decode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     mailbox_next::{
+        copy::Copy,
         ids::AllocationId,
+        provisioning::Plan,
         records::RecoveryEnabled,
         replies::{PutReply, PutState},
         requests::RequestPut,
@@ -20,26 +21,109 @@ use hub_core::{
 use hub_crypto::mailbox_next::request_work_binding;
 
 impl Store {
-    /// Admits a fixed-class public request or invitation after Immediate commit.
-    /// The service invokes this synchronous operation in its bounded work executor.
+    /// Admits a fixed-class request; invoke from a bounded work executor.
+    /// Work preparation and evaluation finish before acquiring the writer lock.
+    /// Adapters with separate work/commit pools use the explicit preparation API.
     pub fn request_put(
         &self,
         clock: ClockSample,
         context: &RequestContext,
         request: &RequestPut,
     ) -> Result<StoreCommit<PutReply>> {
-        self.write(clock, true, |tx, now| {
-            self.request_put_tx(tx, context, request, now)
+        let verified = self
+            .prepare_request_work(clock, context, request)?
+            .map(request_work::WorkToVerify::verify)
+            .transpose()?;
+        self.request_put_verified(clock, context, request, verified.as_ref())
+    }
+
+    /// Checks current policy, retained identity, rate and nonce using only reads.
+    /// None means invitation admission or an existing committed identity; the
+    /// committing operation rechecks that state and never trusts this result.
+    pub fn prepare_request_work(
+        &self,
+        clock: ClockSample,
+        context: &RequestContext,
+        request: &RequestPut,
+    ) -> Result<Option<request_work::WorkToVerify>> {
+        let now = self.time(clock, true)?;
+        self.read(|tx| {
+            let Some(admission) = self.request_preflight(tx, context, request, now)? else {
+                return Ok(None);
+            };
+            admission
+                .proof
+                .as_ref()
+                .map(|proof| {
+                    request_work::prepare_work(
+                        tx,
+                        &self.config,
+                        context,
+                        now,
+                        &request_work_binding(request.copy.as_bytes())?,
+                        proof,
+                        &encode_canonical_body(request)?,
+                    )
+                })
+                .transpose()
         })
     }
 
-    pub(crate) fn request_put_tx(
+    /// Commits using previously evaluated work; this operation never runs Argon2.
+    /// Current policy, rate, request bytes, connection, expiry and nonce are
+    /// rechecked under the writer lock. Refusals leave work unspent.
+    pub fn request_put_verified(
         &self,
-        tx: &WriteTransaction,
+        clock: ClockSample,
+        context: &RequestContext,
+        request: &RequestPut,
+        verified: Option<&request_work::VerifiedWork>,
+    ) -> Result<StoreCommit<PutReply>> {
+        self.write(clock, true, |tx, now| {
+            let Some(admission) = self.request_preflight(tx, context, request, now)? else {
+                return Ok(committed());
+            };
+            if admission.proof.is_some() {
+                request_work::check_verified(
+                    tx,
+                    &self.config,
+                    context,
+                    now,
+                    &encode_canonical_body(request)?,
+                    verified,
+                )?;
+            }
+            if !rate::take(tx, admission.scope(), admission.rate_limit(), now, 0)? {
+                return Err(StoreError::RetryLater);
+            }
+            let reply = self.admit_copy_tx(
+                tx,
+                &admission.copy,
+                Placement {
+                    allocation: admission.allocation,
+                    plan: &admission.plan,
+                    epoch: admission.epoch,
+                    author_slot: None,
+                    grant: None,
+                    pool: admission.pool,
+                },
+                now,
+            )?;
+            if admission.proof.is_some() {
+                request_work::spend_verified(tx, verified.ok_or(StoreError::WorkRequired)?, now)?;
+            }
+            request_work::cleanup_work(tx, now)?;
+            Ok(reply)
+        })
+    }
+
+    fn request_preflight(
+        &self,
+        tx: &impl tables::ReadTables,
         context: &RequestContext,
         request: &RequestPut,
         now: u64,
-    ) -> Result<PutReply> {
+    ) -> Result<Option<RequestAdmission>> {
         auth::understood(request)?;
         if context.request_id == [0; 16] {
             return Err(StoreError::Auth);
@@ -65,13 +149,10 @@ impl Store {
             return Err(StoreError::Denied);
         }
         if data::retained(tx, header.copy_id, now)? {
-            return Ok(PutReply {
-                state: PutState::COMMITTED,
-                ext: Default::default(),
-            });
+            return Ok(None);
         }
         let admission = request.admission.decode()?;
-        let (pool, offer, limit) = match admission.kind {
+        let (pool, proof, limit) = match admission.kind {
             AdmissionKind::INVITATION => {
                 let supplied: [u8; 32] = admission
                     .payload
@@ -91,61 +172,62 @@ impl Store {
             }
             AdmissionKind::WORK => {
                 let proof = decode_canonical_body::<WorkProof>(admission.payload.as_slice())?;
-                let binding = request_work_binding(request.copy.as_bytes())?;
-                let offer = request_work::verify_request_work(
-                    tx,
-                    &self.config,
-                    context,
-                    now,
-                    &binding,
-                    &proof,
-                )?;
                 (
                     PoolKind::PUBLIC,
-                    Some(offer),
+                    Some(proof),
                     policy.stranger_per_hour.min(6),
                 )
             }
             _ => return Err(StoreError::Denied),
         };
-        let scope = if pool == PoolKind::PUBLIC {
-            Scope::Public(allocation)
-        } else {
-            Scope::Invitation(allocation)
+        let admission = RequestAdmission {
+            copy,
+            allocation,
+            plan: roster.plan.decode()?,
+            epoch: bootstrap.epoch,
+            pool,
+            proof,
+            limit,
         };
-        if !rate::take(
-            tx,
-            scope,
-            rate::Limit {
-                category: 3,
-                window_ms: 3_600_000,
-                items: u32::from(limit),
-                bytes: u64::MAX,
-            },
-            now,
-            0,
-        )? {
+        if !rate::available(tx, admission.scope(), admission.rate_limit(), now, 0)? {
             return Err(StoreError::RetryLater);
         }
-        let plan = roster.plan.decode()?;
-        let reply = self.admit_copy_tx(
-            tx,
-            &copy,
-            Placement {
-                allocation,
-                plan: &plan,
-                epoch: bootstrap.epoch,
-                author_slot: None,
-                grant: None,
-                pool,
-            },
-            now,
-        )?;
-        if let Some(offer) = offer {
-            request_work::spend_work(tx, &offer)?;
+        Ok(Some(admission))
+    }
+}
+
+struct RequestAdmission {
+    copy: Copy,
+    allocation: AllocationId,
+    plan: Plan,
+    epoch: u32,
+    pool: PoolKind,
+    proof: Option<WorkProof>,
+    limit: u16,
+}
+
+impl RequestAdmission {
+    fn scope(&self) -> Scope {
+        if self.pool == PoolKind::PUBLIC {
+            Scope::Public(self.allocation)
+        } else {
+            Scope::Invitation(self.allocation)
         }
-        request_work::cleanup_work(tx, now)?;
-        Ok(reply)
+    }
+    fn rate_limit(&self) -> rate::Limit {
+        rate::Limit {
+            category: 3,
+            window_ms: 3_600_000,
+            items: u32::from(self.limit),
+            bytes: u64::MAX,
+        }
+    }
+}
+
+fn committed() -> PutReply {
+    PutReply {
+        state: PutState::COMMITTED,
+        ext: Default::default(),
     }
 }
 

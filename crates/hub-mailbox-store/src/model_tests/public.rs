@@ -43,7 +43,6 @@ fn status(f: &Fixture) -> crate::Result<StatusState> {
         .unwrap();
     Ok(f.store
         .status(f.clock, None, &context, &request)?
-        .into_outcome()
         .states
         .as_slice()[0])
 }
@@ -225,7 +224,6 @@ fn two_hundred_fifty_six_seeded_public_control_and_restart_schedules() {
                     &request_pending
                 )
                 .unwrap()
-                .into_outcome()
                 .items
                 .len(),
             1

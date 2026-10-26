@@ -1,6 +1,9 @@
 //! Bounded dormant-bit clearing and restartable reactivation; positions are never reused early.
 use crate::transaction::WriteTransaction;
-use crate::{ClockSample, Result, Store, StoreCommit, StoreError, counters, data, schema, tables};
+use crate::{
+    ClockSample, Result, Store, StoreCommit, StoreError, counters, data, schema,
+    tables::{self, ReadTables},
+};
 use hub_core::{
     codec::{CanonicalBytes, decode_canonical_body},
     mailbox_next::{
@@ -19,13 +22,24 @@ const DAY_MS: u64 = 86_400_000;
 fn progress_key(prefix: &[u8], allocation: AllocationId, slot: SlotId) -> Vec<u8> {
     [prefix, schema::slot_key(allocation, slot).as_slice()].concat()
 }
-fn load_slot(tx: &WriteTransaction, allocation: AllocationId, slot: SlotId) -> Result<SlotRecord> {
+fn load_slot(tx: &impl ReadTables, allocation: AllocationId, slot: SlotId) -> Result<SlotRecord> {
     let row: SlotRecord = tables::get(tx, schema::SLOTS, &schema::slot_key(allocation, slot))?
         .ok_or(StoreError::Auth)?;
     if row.allocation != allocation || row.roster_slot.decode()?.slot != slot {
         return Err(StoreError::Integrity);
     }
     Ok(row)
+}
+
+pub(crate) fn activity_due(
+    tx: &impl ReadTables,
+    allocation: AllocationId,
+    slot: SlotId,
+    now: u64,
+) -> Result<bool> {
+    let row = load_slot(tx, allocation, slot)?;
+    let today = u32::try_from(now / DAY_MS).map_err(|_| StoreError::Clock)?;
+    Ok(row.state != SlotState::ACTIVE || row.last_seen_day < today)
 }
 
 pub(crate) fn touch_slot_tx(
@@ -35,6 +49,10 @@ pub(crate) fn touch_slot_tx(
     now: u64,
 ) -> Result<()> {
     let mut row = load_slot(tx, allocation, slot)?;
+    let today = u32::try_from(now / DAY_MS).map_err(|_| StoreError::Clock)?;
+    if row.state == SlotState::ACTIVE && row.last_seen_day >= today {
+        return Ok(());
+    }
     if row.state == SlotState::DORMANT {
         if tables::raw_get(
             tx,
@@ -56,7 +74,7 @@ pub(crate) fn touch_slot_tx(
             ext: Default::default(),
         })?);
     }
-    row.last_seen_day = u32::try_from(now / DAY_MS).map_err(|_| StoreError::Clock)?;
+    row.last_seen_day = row.last_seen_day.max(today);
     tables::remove(
         tx,
         schema::MAINTENANCE,

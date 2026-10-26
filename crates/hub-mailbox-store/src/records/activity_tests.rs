@@ -49,8 +49,7 @@ fn dormant(fixture: &mut Fixture) {
                 ext: Default::default(),
             },
         )
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     for _ in 0..8 {
         fixture
             .store
@@ -97,7 +96,7 @@ fn identical_record_put_refreshes_activity_before_completed_retry_response() {
 }
 
 #[test]
-fn owner_record_get_commits_activity_and_repeated_reads_refresh_last_seen_day() {
+fn owner_record_get_advances_activity_only_when_the_utc_day_changes() {
     let mut fixture = Fixture::new(2);
     publish(
         &fixture,
@@ -114,7 +113,7 @@ fn owner_record_get_commits_activity_and_repeated_reads_refresh_last_seen_day() 
     for (request_id, elapsed) in [(73, 0), (74, DAY_MS)] {
         fixture.clock.wall_ms += elapsed;
         fixture.clock.monotonic_ms += elapsed;
-        let committed = fixture
+        let reply = fixture
             .store
             .record_get(
                 fixture.clock,
@@ -123,11 +122,20 @@ fn owner_record_get_commits_activity_and_repeated_reads_refresh_last_seen_day() 
                 &request,
             )
             .unwrap();
-        assert_eq!(committed.outcome().page.as_slice(), &[1; 49]);
-        assert_recent(&fixture);
+        assert_eq!(reply.page.as_slice(), &[1; 49]);
+        assert_eq!(row(&fixture).state, SlotState::ACTIVE);
+        assert!(row(&fixture).backfill.is_none());
+        assert_eq!(
+            u64::from(row(&fixture).last_seen_day),
+            fixture.clock.wall_ms / DAY_MS
+        );
     }
     let fixture = fixture.reopen();
-    assert_recent(&fixture);
+    assert_eq!(row(&fixture).state, SlotState::ACTIVE);
+    assert_eq!(
+        u64::from(row(&fixture).last_seen_day),
+        fixture.clock.wall_ms / DAY_MS
+    );
 }
 
 #[test]
@@ -210,11 +218,30 @@ fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
             &context.request_id,
         )
         .unwrap();
-    let committed = fixture
+    let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = std::sync::Arc::clone(&writes);
+    fixture
         .store
-        .record_get(fixture.clock, Some(&fixture.actors[0]), &context, &request)
+        .message_disk
+        .set_fault_hook(Some(std::sync::Arc::new(move |event| {
+            if matches!(
+                event,
+                crate::capacity::BackendEvent::BeforeWrite
+                    | crate::capacity::BackendEvent::AfterSync
+            ) {
+                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        })))
         .unwrap();
-    assert_eq!(committed.outcome().page.as_slice(), &[1; 40]);
+    for actor in [None, Some(&fixture.actors[0])] {
+        let reply = fixture
+            .store
+            .record_get(fixture.clock, actor, &context, &request)
+            .unwrap();
+        assert_eq!(reply.page.as_slice(), &[1; 40]);
+    }
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0);
     let after = row(&fixture);
     assert_eq!(after.state, SlotState::DORMANT);
     assert_eq!(after.last_seen_day, previous.last_seen_day);

@@ -7,7 +7,8 @@ use crate::{
     auth::understood,
     counters, data, eviction,
     quota::{self, Scope},
-    rate, schema, tables,
+    rate, schema,
+    tables::{self, ReadTables},
 };
 use hub_core::{
     bounded::BoundedVec,
@@ -99,22 +100,23 @@ impl Store {
         actor: Option<&Actor>,
         context: &RequestContext,
         request: &Status,
-    ) -> Result<StoreCommit<StatusReply>> {
-        self.write(sample, false, |tx, now| {
+    ) -> Result<StatusReply> {
+        let activity_actor = actor.filter(|_| request.grant_id.is_zero());
+        self.read_with_activity(sample, activity_actor, context, |tx, now| {
             self.status_tx(tx, actor, context, request, now)
         })
     }
 
     pub(crate) fn status_tx(
         &self,
-        tx: &WriteTransaction,
+        tx: &impl ReadTables,
         actor: Option<&Actor>,
         context: &RequestContext,
         request: &Status,
         now: u64,
     ) -> Result<StatusReply> {
         understood(request)?;
-        let access = self.authorize_writer(
+        let _access = self.authorize_writer(
             tx,
             actor,
             context,
@@ -125,9 +127,6 @@ impl Store {
                 request.signature,
             ),
         )?;
-        if let Some(slot) = access.own_slot {
-            crate::dormancy::touch_slot_tx(tx, access.allocation, slot, now)?;
-        }
         let states = request
             .ids
             .as_slice()

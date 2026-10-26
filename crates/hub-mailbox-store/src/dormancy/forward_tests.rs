@@ -113,10 +113,7 @@ fn opaque_removed_slot_preserves_its_bytes_without_starving_live_dormancy_or_bac
             &auth.unsigned_bytes().unwrap(),
         )
         .unwrap();
-    f.store
-        .authenticate(&context, &auth, f.clock)
-        .unwrap()
-        .into_outcome();
+    f.store.authenticate(&context, &auth, f.clock).unwrap();
     for _ in 0..4 {
         let _ = f.store.maintain_slots(f.clock, f.allocation).unwrap();
     }
@@ -171,8 +168,7 @@ fn opaque_backfill_rows_are_revisited_after_later_known_rows_progress() {
         let result = f
             .store
             .pending(f.clock, &f.actors[1], &f.context(1, 81), &pending)
-            .unwrap()
-            .into_outcome();
+            .unwrap();
         assert_eq!(result.items.len(), 1);
         let row = f
             .store
@@ -206,8 +202,7 @@ fn opaque_backfill_rows_are_revisited_after_later_known_rows_progress() {
     let result = f
         .store
         .pending(f.clock, &f.actors[1], &f.context(1, 82), &pending)
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     assert_eq!(result.items.len(), 2);
     assert_eq!(meta(&f, 66).unwrap().pending_bitmap.count_ones(), 2);
     let row = f

@@ -2,8 +2,10 @@
 
 use crate::transaction::WriteTransaction;
 use crate::{
-    Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, auth::understood,
-    data, dormancy, schema, tables,
+    Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError,
+    auth::understood,
+    data, dormancy, schema,
+    tables::{self, ReadTables},
 };
 use hub_core::{
     bounded::BoundedVec,
@@ -24,14 +26,14 @@ impl Store {
         actor: &Actor,
         context: &RequestContext,
         request: &Pending,
-    ) -> Result<StoreCommit<PendingReply>> {
-        self.write(sample, false, |tx, now| {
+    ) -> Result<PendingReply> {
+        self.read_with_activity(sample, Some(actor), context, |tx, now| {
             self.pending_tx(tx, actor, context, request, now)
         })
     }
     pub(crate) fn pending_tx(
         &self,
-        tx: &WriteTransaction,
+        tx: &impl ReadTables,
         actor: &Actor,
         context: &RequestContext,
         request: &Pending,
@@ -39,8 +41,6 @@ impl Store {
     ) -> Result<PendingReply> {
         understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
-        dormancy::touch_slot_tx(tx, access.allocation, access.slot, now)?;
-        dormancy::backfill_slot_tx(tx, access.allocation, access.slot, now)?;
         let after = schema::order_key(access.allocation, request.after_seq);
         let rows = tables::scan_prefix(
             tx,
@@ -95,12 +95,10 @@ impl Store {
         actor: &Actor,
         context: &RequestContext,
         request: &Get,
-    ) -> Result<StoreCommit<Vec<Result<GetReply>>>> {
-        self.write(sample, false, |tx, now| {
+    ) -> Result<Vec<Result<GetReply>>> {
+        self.read_with_activity(sample, Some(actor), context, |tx, now| {
             understood(request)?;
             let access = self.current_slot(tx, actor, context)?;
-            dormancy::touch_slot_tx(tx, access.allocation, access.slot, now)?;
-            dormancy::backfill_slot_tx(tx, access.allocation, access.slot, now)?;
             let mut cursor = GetCursor {
                 allocation: access.allocation,
                 position: access.position,
@@ -197,7 +195,7 @@ struct GetCursor {
     budget: usize,
 }
 fn get_one(
-    tx: &WriteTransaction,
+    tx: &impl ReadTables,
     cursor: &mut GetCursor,
     id: CopyId,
     index: u8,

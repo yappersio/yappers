@@ -167,8 +167,7 @@ fn unknown_optional_r5_registration_never_blocks_the_inbox_or_produces_a_wake() 
                 ext: Default::default(),
             },
         )
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     assert_eq!(pending.items.len(), 1);
     submit(&f, &copy_request(&f, 86, Wake::MESSAGE));
     f.clock.wall_ms += 3000;

@@ -93,7 +93,7 @@ impl Store {
         self.put_publication_page(tx, access.allocation, &access.plan, request, &head, now)
     }
 
-    /// Reads one authorized current or retained page after committing slot activity.
+    /// Reads one authorized current or retained page, committing activity only when due.
     /// Read grants and recovery readers do not refresh an unrelated device slot.
     pub fn record_get(
         &self,
@@ -101,26 +101,22 @@ impl Store {
         actor: Option<&Actor>,
         context: &RequestContext,
         request: &RecordGet,
-    ) -> Result<StoreCommit<RecordGetReply>> {
-        self.write(clock, false, |tx, now| {
-            self.record_get_tx(tx, actor, context, request, now)
+    ) -> Result<RecordGetReply> {
+        let activity_actor =
+            actor.filter(|actor| request.read_proof.is_none() && actor.slot().is_some());
+        self.read_with_activity(clock, activity_actor, context, |tx, _now| {
+            self.record_get_tx(tx, actor, context, request)
         })
     }
 
     pub(crate) fn record_get_tx(
         &self,
-        tx: &WriteTransaction,
+        tx: &impl ReadTables,
         actor: Option<&Actor>,
         context: &RequestContext,
         request: &RecordGet,
-        now: u64,
     ) -> Result<RecordGetReply> {
         let access = self.record_reader(tx, actor, context, request)?;
-        if request.read_proof.is_none()
-            && let Some(slot) = actor.and_then(Actor::slot)
-        {
-            crate::dormancy::touch_slot_tx(tx, access.allocation, slot, now)?;
-        }
         let pointer = pointer(tx, access.allocation, request.kind)?;
         let id = request
             .record_id

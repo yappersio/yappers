@@ -8,6 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 #![deny(clippy::panic, clippy::indexing_slicing)]
 
+mod activity;
 mod audit;
 mod auth;
 mod authentication;
@@ -58,6 +59,7 @@ pub use group::{
     MAX_GROUP_BYTES, MAX_GROUP_DELAY_MS, MAX_GROUP_MUTATIONS, MutationReply, MutationRequest,
     ReadyMutation,
 };
+pub use request_work::{VerifiedWork, WorkToVerify};
 pub use signup::SignupOptions;
 #[cfg(test)]
 mod test_support;

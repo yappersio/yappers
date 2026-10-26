@@ -225,3 +225,46 @@ fn existing_allocation_cannot_change_admitted_recovery_keys() {
         Err(StoreError::Denied)
     ));
 }
+
+#[test]
+fn signup_preparation_and_evaluation_need_no_writer_and_retry_needs_no_work() {
+    let f = Fixture::new(1);
+    let context = f.context(0, 20);
+    let request = work_signup(&f, 3, 21);
+    let options = SignupOptions {
+        certificate_id: [21; 16],
+        require_work: true,
+    };
+    let guard = f.store.lock_writer().unwrap();
+    let verified = f
+        .store
+        .prepare_signup_work(&context, &request, options, f.clock)
+        .unwrap()
+        .unwrap()
+        .verify()
+        .unwrap();
+    drop(guard);
+    f.store
+        .signup_verified(
+            &context,
+            &request,
+            &f.service,
+            options,
+            f.clock,
+            Some(&verified),
+        )
+        .unwrap()
+        .into_outcome();
+    assert!(
+        f.store
+            .prepare_signup_work(&context, &request, options, f.clock)
+            .unwrap()
+            .is_none()
+    );
+    let third = work_signup(&f, 4, 31);
+    assert!(matches!(
+        f.store
+            .prepare_signup_work(&context, &third, options, f.clock),
+        Err(StoreError::RetryLater)
+    ));
+}

@@ -214,11 +214,7 @@ impl Fixture {
                         &request.unsigned_bytes().unwrap(),
                     )
                     .unwrap();
-                store
-                    .authenticate(&context, &request, clock)
-                    .unwrap()
-                    .into_outcome()
-                    .0
+                store.authenticate(&context, &request, clock).unwrap().0
             })
             .collect::<Vec<_>>();
         let grant_id = GrantId::from_bytes([77; 16]);

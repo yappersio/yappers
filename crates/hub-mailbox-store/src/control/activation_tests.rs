@@ -112,11 +112,7 @@ fn pending_slot_stays_gated_until_its_exact_activation_commits() {
             &auth.unsigned_bytes().unwrap(),
         )
         .unwrap();
-    let (actor, _) = f
-        .store
-        .authenticate(&context, &auth, f.clock)
-        .unwrap()
-        .into_outcome();
+    let (actor, _) = f.store.authenticate(&context, &auth, f.clock).unwrap();
     assert!(
         f.store
             .read(|tx| f.store.current_slot(tx, &actor, &context))

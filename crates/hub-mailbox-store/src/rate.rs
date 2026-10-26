@@ -19,6 +19,30 @@ pub(crate) fn take(
     now: u64,
     bytes: u64,
 ) -> Result<bool> {
+    let Some((key, row)) = next(tx, scope, limit, now, bytes)? else {
+        return Ok(false);
+    };
+    tables::put(tx, schema::RATES, &key, &row)?;
+    Ok(true)
+}
+
+pub(crate) fn available(
+    tx: &impl tables::ReadTables,
+    scope: Scope,
+    limit: Limit,
+    now: u64,
+    bytes: u64,
+) -> Result<bool> {
+    Ok(next(tx, scope, limit, now, bytes)?.is_some())
+}
+
+fn next(
+    tx: &impl tables::ReadTables,
+    scope: Scope,
+    limit: Limit,
+    now: u64,
+    bytes: u64,
+) -> Result<Option<(Vec<u8>, RateRow)>> {
     let mut key = vec![limit.category];
     key.extend_from_slice(&scope.key());
     let window = now
@@ -38,10 +62,9 @@ pub(crate) fn take(
     let next_items = row.items.checked_add(1).ok_or(StoreError::Integrity)?;
     let next_bytes = row.bytes.checked_add(bytes).ok_or(StoreError::Integrity)?;
     if next_items > limit.items || next_bytes > limit.bytes {
-        return Ok(false);
+        return Ok(None);
     }
     row.items = next_items;
     row.bytes = next_bytes;
-    tables::put(tx, schema::RATES, &key, &row)?;
-    Ok(true)
+    Ok(Some((key, row)))
 }

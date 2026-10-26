@@ -345,3 +345,5 @@ fn policy_rotation_and_disable_deny_old_authority_without_deleting_custody() {
         .unwrap();
     assert_eq!(usage.request_invitation_items, 2);
 }
+
+mod work_pool;

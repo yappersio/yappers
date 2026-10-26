@@ -97,7 +97,6 @@ fn status(f: &Fixture, id: u8) -> StatusState {
     f.store
         .status(f.clock, None, &context, &request)
         .unwrap()
-        .into_outcome()
         .states
         .as_slice()[0]
 }
@@ -265,8 +264,7 @@ fn unknown_metadata_is_parked_without_stopping_pending_or_later_get_ids() {
                 ext: Default::default(),
             },
         )
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     assert_eq!(pending.items.len(), 1);
     assert_eq!(
         pending.items.as_slice()[0]
@@ -290,8 +288,7 @@ fn unknown_metadata_is_parked_without_stopping_pending_or_later_get_ids() {
     let results = f
         .store
         .get(f.clock, &f.actors[0], &f.context(0, 56), &get)
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     assert!(results[0].is_err());
     assert_eq!(results[1].as_ref().unwrap().state, GetState::BODY);
     assert!(results[1].as_ref().unwrap().last);

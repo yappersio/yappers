@@ -3,7 +3,10 @@
 
 mod scan;
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+};
 
 use redb::{Durability, ReadableTable, TableHandle};
 
@@ -63,6 +66,7 @@ pub(crate) struct WriteTransaction {
     base: redb::WriteTransaction,
     accepted: RefCell<Changes>,
     request: RefCell<Changes>,
+    restrictive_control: Cell<bool>,
 }
 
 impl WriteTransaction {
@@ -73,7 +77,15 @@ impl WriteTransaction {
             .protected = true;
         Ok(())
     }
+    /// Root-authenticated control whose full charge does not grow may release rights
+    /// even while earlier use exceeds the configured budget or physical reserve.
+    pub(crate) fn allow_restrictive_control(&self) {
+        self.restrictive_control.set(true);
+    }
     pub(crate) fn protects_headroom(&self) -> Result<bool> {
+        if self.restrictive_control.get() {
+            return Ok(false);
+        }
         let request = self
             .request
             .try_borrow()
@@ -101,6 +113,7 @@ impl WriteTransaction {
             base,
             accepted: RefCell::new(Changes::default()),
             request: RefCell::new(Changes::default()),
+            restrictive_control: Cell::new(false),
         })
     }
 
@@ -147,7 +160,37 @@ impl WriteTransaction {
         Ok(())
     }
 
-    pub(crate) fn commit(self) -> Result<()> {
+    /// Conservative copy-on-write headroom checked before a separate ledger advances.
+    /// The backend also checks actual writes, including later external space loss.
+    pub(crate) fn preflight_bytes(&self) -> Result<u64> {
+        let request = self
+            .request
+            .try_borrow()
+            .map_err(|_| StoreError::Poisoned)?;
+        let accepted = self
+            .accepted
+            .try_borrow()
+            .map_err(|_| StoreError::Poisoned)?;
+        let bytes = request
+            .bytes
+            .checked_add(accepted.bytes)
+            .ok_or(StoreError::Full)?;
+        let rows = request
+            .rows
+            .len()
+            .checked_add(accepted.rows.len())
+            .ok_or(StoreError::Full)?;
+        // Bound a full 32-level copy-on-write path per row and commit bookkeeping.
+        u64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| bytes.checked_mul(2))
+            .and_then(|bytes| bytes.checked_add(u64::try_from(rows).ok()?.checked_mul(256 * 1024)?))
+            .and_then(|bytes| bytes.checked_add(1024 * 1024))
+            .ok_or(StoreError::Full)
+    }
+
+    /// Applies all validated rows without publishing the redb root.
+    pub(crate) fn prepare(self) -> Result<redb::WriteTransaction> {
         self.accept_request()?;
         for ((_, key), change) in self.accepted.into_inner().rows {
             let mut table = self.base.open_table(change.table)?;
@@ -160,7 +203,11 @@ impl WriteTransaction {
                 }
             }
         }
-        self.base.commit()?;
+        Ok(self.base)
+    }
+
+    pub(crate) fn commit(self) -> Result<()> {
+        self.prepare()?.commit()?;
         Ok(())
     }
 }

@@ -77,8 +77,7 @@ fn repeated_grant_batch_reactivates_dormant_author_and_refreshes_last_seen() {
                 ext: Default::default(),
             },
         )
-        .unwrap()
-        .into_outcome();
+        .unwrap();
     for _ in 0..8 {
         f.store
             .maintain_slots(f.clock, f.allocation)

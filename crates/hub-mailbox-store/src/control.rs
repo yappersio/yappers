@@ -217,21 +217,8 @@ impl Store {
             .transpose()?
             .unwrap_or(false);
         drop(ledger);
-        if decision == FloorDecision::Advance {
-            self.ledger_write_locked(sample, false, |tx, _| {
-                let mut updated = floor;
-                updated.roster_revision = roster.revision;
-                updated.roster_hash = *blake3::hash(bytes.as_bytes()).as_bytes();
-                tables::put(
-                    tx,
-                    schema::ADMISSION_LEDGER,
-                    roster.allocation.as_bytes(),
-                    &updated,
-                )
-            })?
-            .into_outcome();
-        }
-        self.write_locked(sample, false, |tx, now| {
+        let mut restrictive_control = false;
+        let staged = self.prepare_message_locked(sample, |tx, now| {
             self.validate_operating_plan(tx, &roster)?;
             let old_charge = slots::control_charge(tx, roster.allocation, previous.as_ref())?;
             let fresh = previous.is_none();
@@ -249,12 +236,12 @@ impl Store {
                     .as_ref()
                     .map_or_else(Default::default, |row| row.ext.clone()),
             };
-            self.change_control_charge(
-                tx,
-                roster.allocation,
-                old_charge,
-                slots::control_charge(tx, roster.allocation, Some(&row))?,
-            )?;
+            let new_charge = slots::control_charge(tx, roster.allocation, Some(&row))?;
+            self.change_control_charge(tx, roster.allocation, old_charge, new_charge)?;
+            restrictive_control = new_charge <= old_charge;
+            if restrictive_control {
+                tx.allow_restrictive_control();
+            }
             tables::put(tx, schema::ALLOCATIONS, roster.allocation.as_bytes(), &row)?;
             if fresh {
                 let mut global = counters::global(tx)?;
@@ -295,7 +282,25 @@ impl Store {
                 },
                 ext: Default::default(),
             })
-        })
+        })?;
+        if decision == FloorDecision::Advance {
+            self.ledger_write_locked(sample, false, |tx, _| {
+                if restrictive_control {
+                    tx.allow_restrictive_control();
+                }
+                let mut updated = floor;
+                updated.roster_revision = roster.revision;
+                updated.roster_hash = *blake3::hash(bytes.as_bytes()).as_bytes();
+                tables::put(
+                    tx,
+                    schema::ADMISSION_LEDGER,
+                    roster.allocation.as_bytes(),
+                    &updated,
+                )
+            })?
+            .into_outcome();
+        }
+        self.commit_prepared_message(staged)
     }
 
     fn validate_operating_plan(
@@ -371,3 +376,6 @@ mod activation_tests;
 
 #[cfg(test)]
 mod reuse_tests;
+
+#[cfg(test)]
+mod floor_tests;

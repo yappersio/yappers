@@ -8,7 +8,7 @@ use hub_core::{
         inbox::Ack,
         ops::{FrameKind, MailboxFrame},
         replies::{AckReply, GrantBatchReply, PushWakeReply, PutReply, RecordPutReply},
-        requests::{GrantBatch, PushSet, Put, RecordPut, RequestPut, SiblingWake},
+        requests::{GrantBatch, PushSet, Put, RecordPut, SiblingWake},
     },
 };
 
@@ -36,6 +36,7 @@ pub struct ReadyMutation {
 
 /// Mutations sharing the message-store durability boundary.
 /// Roster/signup operations also advance a separate ledger and run individually.
+/// RequestPut runs separately after preverification in the bounded work pool.
 pub enum MutationRequest {
     /// Ordinary or own-history custody admission.
     Put(Put),
@@ -45,8 +46,6 @@ pub enum MutationRequest {
     Grants(GrantBatch),
     /// One encrypted publication page.
     Record(RecordPut),
-    /// Public-request or invitation custody admission.
-    Request(RequestPut),
     /// Caller-slot R5 registration replacement or clearing.
     Push(PushSet),
     /// Content-free, coalesced sibling wake.
@@ -75,9 +74,6 @@ impl ReadyMutation {
             MutationRequest::Ack(body) => (FrameKind::ACK, encode_canonical_body(body)?),
             MutationRequest::Grants(body) => (FrameKind::GRANT_BATCH, encode_canonical_body(body)?),
             MutationRequest::Record(body) => (FrameKind::RECORD_PUT, encode_canonical_body(body)?),
-            MutationRequest::Request(body) => {
-                (FrameKind::REQUEST_PUT, encode_canonical_body(body)?)
-            }
             MutationRequest::Push(body) => (FrameKind::PUSH_SET, encode_canonical_body(body)?),
             MutationRequest::Wake(body) => (FrameKind::SIBLING_WAKE, encode_canonical_body(body)?),
         };
@@ -147,7 +143,7 @@ impl Store {
         self.checkpoint(crate::test_hooks::CommitPoint::BeforeGroupMember)?;
         if matches!(
             item.request,
-            MutationRequest::Put(_) | MutationRequest::Record(_) | MutationRequest::Request(_)
+            MutationRequest::Put(_) | MutationRequest::Record(_)
         ) {
             self.time(sample, true)?;
         }
@@ -161,9 +157,6 @@ impl Store {
             }
             MutationRequest::Grants(body) => {
                 MutationReply::Grants(self.grant_batch_tx(tx, item.actor()?, context, body, now)?)
-            }
-            MutationRequest::Request(body) => {
-                MutationReply::Put(self.request_put_tx(tx, context, body, now)?)
             }
             MutationRequest::Push(body) => {
                 MutationReply::Push(self.push_set_tx(tx, item.actor()?, context, body, now)?)

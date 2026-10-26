@@ -53,10 +53,10 @@ impl Store {
             .checked_sub(old)
             .and_then(|n| n.checked_add(new))
             .ok_or(StoreError::Integrity)?;
-        if total.control_bytes > self.config.control_bytes {
+        if new > old && total.control_bytes > self.config.control_bytes {
             return Err(StoreError::Full);
         }
-        if own.control_bytes > self.config.control_bytes_per_allocation {
+        if new > old && own.control_bytes > self.config.control_bytes_per_allocation {
             return Err(StoreError::Quota);
         }
         put_global(tx, &total)?;
