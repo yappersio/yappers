@@ -49,6 +49,12 @@ use tokio::{
 
 use crate::{AuthenticatedTransportPeer, HubTransportPath, IrohEndpoint, IrohEndpointAddr};
 
+mod stream_control;
+pub use stream_control::{
+    ScopedControlledRecv, ScopedControlledRecvStream, ScopedControlledSend,
+    ScopedControlledSendStream, ScopedStreamReset, scoped_stream_reset_code,
+};
+
 /// A boxed, `Send` future returned by the object-safe transport-seam traits.
 ///
 /// Native `async fn` in traits is not object-safe, and [`ScopedLink`] must
@@ -149,6 +155,27 @@ pub trait ScopedLink: Send + Sync {
     fn accept_bi(
         &self,
     ) -> ScopedLinkFuture<'_, Result<(ScopedSendStream, ScopedRecvStream), ScopedLinkError>>;
+
+    /// Opens a stream with optional per-direction reset support. The default
+    /// preserves transport adapters that only implement byte streams.
+    fn open_bi_controlled(
+        &self,
+    ) -> ScopedLinkFuture<
+        '_,
+        Result<(ScopedControlledSendStream, ScopedControlledRecvStream), ScopedLinkError>,
+    > {
+        Box::pin(async move { self.open_bi().await.map(stream_control::without_controls) })
+    }
+
+    /// Accepts a stream with optional per-direction reset support.
+    fn accept_bi_controlled(
+        &self,
+    ) -> ScopedLinkFuture<
+        '_,
+        Result<(ScopedControlledSendStream, ScopedControlledRecvStream), ScopedLinkError>,
+    > {
+        Box::pin(async move { self.accept_bi().await.map(stream_control::without_controls) })
+    }
 
     /// Closes the link with an application error code and reason.
     fn close(&self, code: u32, reason: &[u8]);
@@ -939,7 +966,7 @@ struct MemoryVisibilityStream<W> {
 struct PendingReveal {
     shared: Arc<MemoryLinkShared>,
     side: MemoryLinkSide,
-    payload: (ScopedSendStream, ScopedRecvStream),
+    payload: (ScopedControlledSendStream, ScopedControlledRecvStream),
 }
 
 impl<W> MemoryVisibilityStream<W> {
@@ -947,7 +974,7 @@ impl<W> MemoryVisibilityStream<W> {
         inner: W,
         shared: Arc<MemoryLinkShared>,
         side: MemoryLinkSide,
-        payload: (ScopedSendStream, ScopedRecvStream),
+        payload: (ScopedControlledSendStream, ScopedControlledRecvStream),
     ) -> Self {
         Self {
             inner,
@@ -982,6 +1009,13 @@ impl<W> Drop for MemoryVisibilityStream<W> {
     /// would.
     fn drop(&mut self) {
         self.reveal_now();
+    }
+}
+
+impl ScopedControlledSend for MemoryVisibilityStream<ScopedControlledSendStream> {
+    fn reset(&mut self, code: u32) -> std::io::Result<()> {
+        self.reveal_now();
+        self.inner.as_mut().get_mut().reset(code)
     }
 }
 
@@ -1480,6 +1514,19 @@ impl ScopedLink for MemoryScopedLink {
         &self,
     ) -> ScopedLinkFuture<'_, Result<(ScopedSendStream, ScopedRecvStream), ScopedLinkError>> {
         Box::pin(async move {
+            self.open_bi_controlled()
+                .await
+                .map(stream_control::without_types)
+        })
+    }
+
+    fn open_bi_controlled(
+        &self,
+    ) -> ScopedLinkFuture<
+        '_,
+        Result<(ScopedControlledSendStream, ScopedControlledRecvStream), ScopedLinkError>,
+    > {
+        Box::pin(async move {
             if let Some(closed) = self.shared.closed_snapshot() {
                 return Err(ScopedLinkError::Closed { code: closed.code });
             }
@@ -1490,6 +1537,11 @@ impl ScopedLink for MemoryScopedLink {
             let local_write = self.shared.send_half(local_write, local, stream);
             let remote_send = self.shared.send_half(remote_write, remote, stream);
             let remote_recv = self.shared.recv_half(remote_read, remote);
+            let local_recv = self.shared.recv_half(local_read, local);
+            let (local_write, remote_recv) =
+                stream_control::memory_direction(local_write, remote_recv);
+            let (remote_send, local_recv) =
+                stream_control::memory_direction(remote_send, local_recv);
             // The peer must not see this stream yet: it becomes visible on
             // the opener's first non-empty write or shutdown, not here. See
             // `MemoryVisibilityStream`.
@@ -1499,8 +1551,7 @@ impl ScopedLink for MemoryScopedLink {
                 self.side,
                 (remote_send, remote_recv),
             );
-            let local_send: ScopedSendStream = Box::pin(visible_send);
-            let local_recv = self.shared.recv_half(local_read, local);
+            let local_send: ScopedControlledSendStream = Box::pin(visible_send);
             Ok((local_send, local_recv))
         })
     }
@@ -1508,6 +1559,19 @@ impl ScopedLink for MemoryScopedLink {
     fn accept_bi(
         &self,
     ) -> ScopedLinkFuture<'_, Result<(ScopedSendStream, ScopedRecvStream), ScopedLinkError>> {
+        Box::pin(async move {
+            self.accept_bi_controlled()
+                .await
+                .map(stream_control::without_types)
+        })
+    }
+
+    fn accept_bi_controlled(
+        &self,
+    ) -> ScopedLinkFuture<
+        '_,
+        Result<(ScopedControlledSendStream, ScopedControlledRecvStream), ScopedLinkError>,
+    > {
         Box::pin(async move {
             if let Some(closed) = self.shared.closed_snapshot() {
                 return Err(ScopedLinkError::Closed { code: closed.code });
@@ -1731,8 +1795,12 @@ impl MemoryLinkShared {
 /// `accept_bi` wake up with a closed error: dropping the last sender wakes
 /// a pending `recv` with `None`, the same as a real peer going away.
 struct MemoryStreamChannel {
-    sender: StdMutex<Option<mpsc::UnboundedSender<(ScopedSendStream, ScopedRecvStream)>>>,
-    receiver: TokioMutex<mpsc::UnboundedReceiver<(ScopedSendStream, ScopedRecvStream)>>,
+    sender: StdMutex<
+        Option<mpsc::UnboundedSender<(ScopedControlledSendStream, ScopedControlledRecvStream)>>,
+    >,
+    receiver: TokioMutex<
+        mpsc::UnboundedReceiver<(ScopedControlledSendStream, ScopedControlledRecvStream)>,
+    >,
 }
 
 impl MemoryStreamChannel {
@@ -1744,7 +1812,7 @@ impl MemoryStreamChannel {
         }
     }
 
-    fn try_send(&self, item: (ScopedSendStream, ScopedRecvStream)) -> bool {
+    fn try_send(&self, item: (ScopedControlledSendStream, ScopedControlledRecvStream)) -> bool {
         let sender = self
             .sender
             .lock()
@@ -1763,7 +1831,7 @@ impl MemoryStreamChannel {
         *sender = None;
     }
 
-    async fn recv(&self) -> Option<(ScopedSendStream, ScopedRecvStream)> {
+    async fn recv(&self) -> Option<(ScopedControlledSendStream, ScopedControlledRecvStream)> {
         let mut receiver = self.receiver.lock().await;
         receiver.recv().await
     }
