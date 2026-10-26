@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+mod mailbox;
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec, LimitError},
@@ -270,31 +271,14 @@ impl<'app> MessageHistoryUseCases<'app> {
 
     /// The DMs `peer` sent `local_account` that this build parked and a
     /// newer one shows (see [`ConversationPlaceholder`]), oldest parked
-    /// first: at most [`hub_store::MAX_PARKED_UNKNOWN_PER_PEER`].
+    /// first, deduplicated across live and mailbox custody. Each retained carrier
+    /// category contributes at most [`hub_store::MAX_PARKED_UNKNOWN_PER_PEER`].
     pub fn placeholders(
         &self,
         local_account: AccountId,
         peer: AccountId,
     ) -> Result<Vec<ConversationPlaceholder>, MessageHistoryError> {
-        let rows = self
-            .app
-            .store()
-            .parked_unknown(ParkedUnknownCategory::DirectMessageContent, peer)
-            .map_err(MessageArchiveStoreError::from)?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|row| {
-                let envelope = decode_canonical_body::<PacketEnvelope>(&row.bytes).ok()?;
-                let shown = envelope.to_account == local_account
-                    && shows_placeholder(envelope.content_type.as_str());
-                shown.then(|| ConversationPlaceholder {
-                    delivery_id: envelope.delivery_id,
-                    packet_id: envelope.packet_id,
-                    content_type: envelope.content_type.as_str().to_owned(),
-                    created_at_ms: envelope.created_at_ms,
-                })
-            })
-            .collect())
+        mailbox::placeholders(self.app, local_account, peer)
     }
 
     /// The page of the conversation with `peer` that holds the DM archived
