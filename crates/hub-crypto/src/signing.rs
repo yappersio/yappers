@@ -551,8 +551,12 @@ impl VerifiedReceipt {
         unsigned: hub_core::receipt::ReceiptUnsigned,
     ) -> Result<Self, CryptoError> {
         let receipt = device.sign_receipt(unsigned)?;
-        verify_canonical(device.signing_key().public_key(), SignatureDomain::Receipt,
-            &receipt.unsigned, receipt.device_signature)?;
+        verify_canonical(
+            device.signing_key().public_key(),
+            SignatureDomain::Receipt,
+            &receipt.unsigned,
+            receipt.device_signature,
+        )?;
         Ok(Self(receipt))
     }
 
