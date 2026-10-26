@@ -88,6 +88,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::BackupBuddyRequest, 0x0028),
         (MessageType::BackupBuddyResponse, 0x0029),
         (MessageType::BackupFileChunk, 0x002a),
+        (MessageType::MailboxFrame, 0x002b),
     ];
 
     for (message_type, code) in registered {
@@ -95,7 +96,7 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x002b), None);
+    assert_eq!(MessageType::from_code(0x002c), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
     let invalid_postcard_code = [0x2b];

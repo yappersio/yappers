@@ -47,6 +47,8 @@ pub enum MessageType {
     BackupBuddyRequest = 0x0028,
     BackupBuddyResponse = 0x0029,
     BackupFileChunk = 0x002a,
+    /// Bounded mailbox operation envelope; its service handler remains unwired.
+    MailboxFrame = 0x002b,
 }
 
 impl MessageType {
@@ -101,6 +103,7 @@ impl MessageType {
             0x0028 => Some(Self::BackupBuddyRequest),
             0x0029 => Some(Self::BackupBuddyResponse),
             0x002a => Some(Self::BackupFileChunk),
+            0x002b => Some(Self::MailboxFrame),
             _ => None,
         }
     }

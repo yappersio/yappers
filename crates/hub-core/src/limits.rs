@@ -1712,6 +1712,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
         MessageType::MailboxCommand => MAILBOX_COMMAND_BODY_BYTES,
+        MessageType::MailboxFrame => ABSOLUTE_FRAME_BODY_BYTES,
         MessageType::DeviceRoute => DEVICE_ROUTE_ENVELOPE_BODY_BYTES,
         MessageType::DeviceSync | MessageType::Pairing => DEVICE_SYNC_CONTROL_BODY_BYTES,
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
