@@ -127,7 +127,8 @@ macro_rules! semantic_id {
 semantic_id!(
     crate::ids::AccountId,
     crate::ids::DeviceId,
-    crate::ids::DeliveryId
+    crate::ids::DeliveryId,
+    crate::ids::PacketId
 );
 
 /// Removes only the fixed signature field from an otherwise house-encoded body.
