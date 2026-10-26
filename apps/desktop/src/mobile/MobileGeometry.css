@@ -37,9 +37,9 @@
     --m-header-h: 60px;
     padding-inline: 8px; gap: 0;
   }
-  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header :is(.mobile-header-title, .mobile-header-search:not([hidden]), .mobile-header-action-space),
-  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header > button,
-  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header-tools button {
+  :root[data-mobile-runtime]:not(.hub-exp-pixel) .mobile-shell[data-platform="mobile"] .mobile-header :is(.mobile-header-title, .mobile-header-search:not([hidden]), .mobile-header-action-space),
+  :root[data-mobile-runtime]:not(.hub-exp-pixel) .mobile-shell[data-platform="mobile"] .mobile-header > button,
+  :root[data-mobile-runtime]:not(.hub-exp-pixel) .mobile-shell[data-platform="mobile"] .mobile-header-tools button {
     border: 0; border-radius: var(--mobile-radius-control); box-shadow: none; background: transparent;
   }
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header-title { padding-inline: 4px; }
