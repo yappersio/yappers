@@ -145,7 +145,7 @@ export const onboardingMessages = {
   // Pairing, the joiner side (10.13.5).
   pairDeviceHeading: "Pair this device",
   pairDeviceDetail:
-    "Scan this from a signed-in device, then approve it there.",
+    "Scan with a device signed in to your account.",
   pairingQrCode: "Device pairing QR code",
   pairingCode: "Pairing code",
   copyPairingCode: "Copy",

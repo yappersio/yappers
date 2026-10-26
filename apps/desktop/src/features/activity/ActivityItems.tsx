@@ -1,3 +1,4 @@
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -34,11 +35,11 @@ export function ProviderActivityRow({ item }: { item: ContentProviderActivitySna
       data-outcome={item.outcome}
       className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-root"
     >
-      <span data-scope="activity-row" data-part="direction" title={messages.activity.outgoingContent}
+      <HubTooltip label={messages.activity.outgoingContent}><span data-scope="activity-row" data-part="direction" role="img" aria-label={messages.activity.outgoingContent}
         className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-direction"
       >
         <HardDriveUpload aria-hidden="true" size={17} />
-      </span>
+      </span></HubTooltip>
       <span data-scope="activity-row" data-part="summary"
         className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-summary"
       >
@@ -84,7 +85,7 @@ export function ActivityRow({
       data-attention={issue.needsUserAction ? "" : undefined}
       className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-root"
     >
-      <span data-scope="activity-row" data-part="direction" title={messages.activity.direction(item.direction)}
+      <HubTooltip label={messages.activity.direction(item.direction)}><span data-scope="activity-row" data-part="direction" role="img" aria-label={messages.activity.direction(item.direction)}
         className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-direction"
       >
         {item.direction === "incoming" ? (
@@ -92,7 +93,7 @@ export function ActivityRow({
         ) : (
           <ArrowUpRight aria-hidden="true" size={17} />
         )}
-      </span>
+      </span></HubTooltip>
       <span data-scope="activity-row" data-part="summary"
         className="hub-has-scope hub-scope-activity-row hub-has-part hub-part-summary"
       >

@@ -10,6 +10,7 @@ import { EMPTY_TYPEAHEAD } from "../shared/ui/overlay/selectModel";
 import type { HubMenuTrigger, HubMenuTriggerProps, HubContextMenuTargetProps } from "../shared/ui/primitive/HubMenu";
 import { useLayer } from "../shared/ui/overlay/layerStack";
 import { useLayerRoot } from "../shared/ui/overlay/useLayerRoot";
+import { playMorph } from "../shared/ui/overlay/useHubFloating";
 import "./MobileMenu.css";
 import { mobileReducedMotion, settleMobileSpring } from "./mobileSpring";
 import { activeMobileMotion } from "../shared/theme/mobileKit";
@@ -70,6 +71,11 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
   useLayoutEffect(() => {
     const motion = activeMobileMotion();
     const element = surface.current;
+    if (element && opener && !mobileReducedMotion()) {
+      element.dataset.kitMotion = "";
+      const entry = playMorph(element, opener.getBoundingClientRect());
+      return () => entry?.cancel();
+    }
     if (motion.sheet === undefined || element === null || mobileReducedMotion()) return undefined;
     element.dataset.kitMotion = "";
     const entry = element.animate(motion.sheet, { duration: motion.durations.sheet, easing: motion.easing });
@@ -174,7 +180,7 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
       case "group": return <div key={entry.id} role="group" aria-label={entry.label}>{entry.label && <p className="mobile-menu-group">{entry.label}</p>}{entry.items.map(render)}</div>;
       case "submenu": return row(entry.id, entry.disabled === true, () => setPath((current) => [...current, { id: entry.id, label: entry.label }]), <>{body(entry)}<ChevronRight size={20} aria-hidden="true" /></>, undefined, undefined, undefined, undefined, true);
       case "checkbox": return row(entry.id, entry.disabled === true, () => activate(entry.id, () => entry.onCheckedChange(!entry.checked)), body(entry), entry.checked, "menuitemcheckbox", undefined, entry.keyShortcuts ?? ariaKeyShortcuts(entry.shortcut));
-      case "radio-group": return <div key={entry.id} role="group" aria-label={entry.label}><p className="mobile-menu-group">{entry.label}</p>{entry.items.map((item) => row(`${entry.id}:${item.value}`, item.disabled === true, () => activate(`${entry.id}:${item.value}`, () => { if (item.value !== entry.value) entry.onValueChange(item.value); }), body(item), item.value === entry.value, "menuitemradio"))}</div>;
+      case "radio-group": return <div key={entry.id} role="group" aria-label={entry.label || title}>{entry.label && <p className="mobile-menu-group">{entry.label}</p>}{entry.items.map((item) => row(`${entry.id}:${item.value}`, item.disabled === true, () => activate(`${entry.id}:${item.value}`, () => { if (item.value !== entry.value) entry.onValueChange(item.value); }), body(item), item.value === entry.value, "menuitemradio"))}</div>;
       case "slider": return <div className="mobile-menu-slider" key={entry.id}><HubSlider label={entry.label} value={entry.value} min={entry.min} max={entry.max} step={entry.step} format={entry.format} disabled={entry.disabled || busy !== null} onValueChange={entry.onValueChange} onValueCommit={entry.onValueCommit} menuRow={{ id: `${id}-slider-${entry.id}`, onFocus() {}, onBlur() {} }} />{entry.description && <small>{entry.description}</small>}</div>;
       default: return row(entry.id, entry.disabled === true, () => activate(entry.id, entry.onSelect), body(entry), undefined, undefined, entry.tone, entry.keyShortcuts ?? ariaKeyShortcuts(entry.shortcut));
     }

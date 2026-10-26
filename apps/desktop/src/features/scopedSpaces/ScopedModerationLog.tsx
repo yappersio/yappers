@@ -1,3 +1,4 @@
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { scopedModerationLog, type ModerationLogBinding } from "../../bridge/scopedModerationLogBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
@@ -44,7 +45,7 @@ function BoundModerationLog({ binding, names }: { binding: ModerationLogBinding;
 }
 
 function Id({ value }: { value: string }) {
-  return <code title={value} dir="ltr">{value.slice(0, 8)}…{value.slice(-6)}</code>;
+  return <HubTooltip kind="description" content={value}><code dir="ltr" aria-label={value}>{value.slice(0, 8)}…{value.slice(-6)}</code></HubTooltip>;
 }
 function NamedId({ value, names }: { value: string; names: ReadonlyMap<string, string> }) {
   const name = names.get(value);

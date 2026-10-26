@@ -9,7 +9,8 @@ import { notificationPreferencesStore } from "../../app/notifications/notificati
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
-import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { HubMenu, HubContextMenu, type HubContextMenuTargetProps } from "../../shared/ui/primitive/HubMenu";
 import { useGroupSearch } from "./useGroupSearch";
 import { useChatRows } from "./useChatRows";
 import { useDmSummaryVisibility } from "../messages/useDmSummaries";
@@ -25,6 +26,7 @@ import "./groups.css";
 
 export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:string; contacts:readonly ContactSnapshot[]; groupsOnly?:boolean }) {
   const navigate=useNavigate();
+  const mobile=isMobileRuntime();
   const copy=useGroupsCopy(), {localeTag,messages}=useI18n();
   const addPerson=useAddPerson(accountId);
   // The phone's Chats tab puts the title, search and "+" in the shared tab bar; in a drawer the list keeps its own.
@@ -61,14 +63,15 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
       const entries=[{ id:"pin", label:pinned ? copy.unpin : copy.pin, onSelect:()=>toggleChatFlag(accountId,"pinned",row.key) },
         {id:"archive",label:archived ? copy.restore : copy.archive,onSelect:()=>toggleChatFlag(accountId,"archived",row.key)},
         {id:"mute",label:mute ? copy.unmute : copy.mute,onSelect:()=>{ toggleChatFlag(accountId,"muted",row.key); if(group) notificationPreferencesStore.getState().setSpaceMuted(id,!mute); }}];
-      return <li key={row.key} className="group-chat-row" data-chat-key={row.key} data-index={item?.index} ref={item ? list.measureElement : undefined} style={item ? {position:"absolute",insetInline:0,top:0,transform:`translateY(${item.start-origin}px)`} : undefined}>
-        <Link to={chatRoute(row.key)} state={productLocationState(accountId)} className="group-chat-link">
+      const rowLink = (menuProps?: HubContextMenuTargetProps) => <Link {...menuProps} to={chatRoute(row.key)} state={productLocationState(accountId)} className={mobile ? "group-chat-link mobile-list-row" : "group-chat-link"}>
           {info ? <GroupPhoto info={info} size="xl"/> : <HubAvatar seed={id} name={row.name} size="xl" standalone={false}/>}
-          <span className="group-row-body"><span className="group-row-name" dir="auto">{row.name}</span><span className="group-row-preview" dir="auto">{info?.syncing ? copy.syncing : info?.archived ? copy.deleted : row.preview ?? (group ? copy.emptyHint : "")}</span>
-            <span className="group-row-flags">{group && <Users size={12} aria-label={copy.groups}/>} {pinned && <Pin size={12} aria-label={copy.pin}/>} {mute && <BellOff size={12} aria-label={copy.muted}/>} {info?.ongoingCall && <span>{copy.ongoing}</span>}</span></span>
-          <span className="group-row-meta">{row.updatedAt !== null && <time dateTime={new Date(row.updatedAt).toISOString()}>{new Intl.DateTimeFormat(localeTag,{hour:"2-digit",minute:"2-digit"}).format(row.updatedAt)}</time>}
-            {(row.unread ?? 0)>0 ? <span className="group-unread">{row.unread!>99 ? "99+" : `${new Intl.NumberFormat(localeTag).format(row.unread!)}${row.partial ? "+" : ""}`}</span> : row.partial && <span className="group-unread" aria-label={copy.partial}>…</span>}</span>
-        </Link><HubMenu label={copy.info} items={entries} trigger={{kind:"icon",icon:<MoreHorizontal size={18}/>}} />
+          <span className="group-row-body mobile-list-copy"><span className="group-row-name mobile-list-name" data-user-text="" dir="auto">{row.name}</span><span className="group-row-preview mobile-list-secondary" dir="auto">{info?.syncing ? copy.syncing : info?.archived ? copy.deleted : row.preview ?? (group ? copy.emptyHint : "")}</span>
+            {!mobile && <span className="group-row-flags">{group && <Users size={12} aria-label={copy.groups}/>} {pinned && <Pin size={12} aria-label={copy.pin}/>} {mute && <BellOff size={12} aria-label={copy.muted}/>} {info?.ongoingCall && <span>{copy.ongoing}</span>}</span>}</span>
+          <span className="group-row-meta mobile-list-tail">{mobile && <span className="group-row-flags">{group && <Users size={12} aria-label={copy.groups}/>} {pinned && <Pin size={12} aria-label={copy.pin}/>} {mute && <BellOff size={12} aria-label={copy.muted}/>} {info?.ongoingCall && <span>{copy.ongoing}</span>}</span>}{row.updatedAt !== null && <time dateTime={new Date(row.updatedAt).toISOString()}>{new Intl.DateTimeFormat(localeTag,{hour:"2-digit",minute:"2-digit"}).format(row.updatedAt)}</time>}
+            {(row.unread ?? 0)>0 ? <span className="group-unread">{row.unread!>99 ? "99+" : `${new Intl.NumberFormat(localeTag).format(row.unread!)}${row.partial ? "+" : ""}`}</span> : row.partial && <span className="group-unread" data-unknown="" aria-label={copy.partial} />}</span>
+        </Link>;
+      return <li key={row.key} className="group-chat-row" data-chat-key={row.key} data-index={item?.index} ref={item ? list.measureElement : undefined} style={item ? {position:"absolute",insetInline:0,top:0,transform:`translateY(${item.start-origin}px)`} : undefined}>
+        {mobile ? <HubContextMenu label={row.name} items={entries} renderTarget={rowLink} /> : <>{rowLink()}<HubMenu label={copy.info} items={entries} trigger={{kind:"icon",icon:<MoreHorizontal size={18}/>}} /></>}
       </li>;
     })}</ul>}{create && <CreateGroupSheet accountId={accountId} contacts={contacts} onClose={()=>setCreate(false)}/>}
   </section>;

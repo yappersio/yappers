@@ -22,6 +22,8 @@ import { setMobileDrawerGestureEligible } from "./nativeMetrics";
 import { useMobileDrawer } from "./useMobileDrawer";
 import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
+import "./MobileGeometry.css";
+import "./MobileList.css";
 import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
 import { MobileVoiceBar, MobileVoiceContext } from "./MobileVoiceBar";
@@ -36,6 +38,7 @@ import { homePlace, placeOfSpace, spaceIdOfPath } from "../app/shell/spaceTravel
 import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
 import { UnusedDevicesStrip } from "../app/shell/UnusedDevicesStrip";
 import { withUserText } from "../shared/ui/primitive/withUserText";
+import { trackMorphPresses } from "../shared/ui/motion/morphOrigin";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
@@ -51,6 +54,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   spaces: readonly ScopedSpaceSummary[]; listStatus: "ready" | "loading" | "error";
 }) {
   const { messages } = useI18n();
+  useEffect(() => trackMorphPresses(document), []);
   const lite = useChatPreferences(accountId).mode === "lite";
   const copy = useMobileCopy();
   const location = useLocation();

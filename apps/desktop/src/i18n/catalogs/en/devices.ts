@@ -13,8 +13,8 @@ export const deviceMessages = {
   fieldTitle: "Device map",
   fieldDescription: "A map of your devices.",
   archiveTitle: "Removed devices",
-  connectedTitle: "Live connections",
-  connectedDescription: "Who this device is connected to right now.",
+  connectedTitle: "Connections",
+
   connectedRefresh: "Refresh",
   connectedLoading: "Loading connections…",
   connectedUpdating: "Updating connections…",
@@ -110,7 +110,8 @@ export const deviceMessages = {
   detailHelp:
     "Shows one of your devices. Revoking it signs it out of your account.",
   pairingAuthorityExplanation:
-    "Adds the new device to your account. Your recovery words stay here.",
+    "The new device gets full access to your account.",
+  pairingEnterCode: "Enter code instead",
   pairingApproved: "Device approved",
   pairingApprovedDetail: (shortDeviceId: string) =>
     `Device ${shortDeviceId} was added. It may take a moment to catch up.`,
@@ -137,7 +138,7 @@ export const deviceMessages = {
   seedWordN: (index: number) => `Recovery word ${index}`,
   showSeedWords: "Show words",
   pairNewDevice: "Pair new device",
-  pairNewDeviceSubtitle: "Enter the code shown on the new device",
+
   pairingCode: "Pairing code",
   pair: "Pair",
   status: (status: DeviceSnapshot["status"]): string => {

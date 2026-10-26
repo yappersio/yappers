@@ -8,6 +8,11 @@ import {
 } from "./nativeControls";
 
 describe("scanSourceForNativeControls", () => {
+  it("rejects native number types passed through house text fields", () => {
+    expect(scanSourceForNativeControls('<HubTextField type="number" />', "features/form.tsx").map(hit => hit.rule)).toEqual(["native-number-input"]);
+    expect(scanSourceForNativeControls('<HubNumberField value={1} min={0} max={5} />', "features/form.tsx")).toEqual([]);
+  });
+
   it("flags a title attribute on a DOM host element", () => {
     const hits = scanSourceForNativeControls('<div title="hint">x</div>', "f.tsx");
     expect(hits.map((hit) => hit.rule)).toEqual(["title-attribute"]);
@@ -192,15 +197,15 @@ function urlToPath(url: URL): string {
   return /^\/[A-Za-z]:\//u.test(decoded) ? decoded.slice(1) : decoded;
 }
 
-describe("scanDirectoryForNativeControls over the real shared/ tree", () => {
-  it("finds no native-control violations anywhere under shared/ today", () => {
-    // Excludes shared/ui/guards itself: this scanner's own rule text and
-    // tests contain the banned substrings as data, not as real violations.
-    const root = urlToPath(new URL("../../", import.meta.url));
+describe("scanDirectoryForNativeControls over the production src/ tree", () => {
+  it("finds no native-control violations anywhere under src/ today", () => {
+    // Test fixtures and scanner rule examples deliberately contain forbidden constructs;
+    // all production features, mobile adapters, app code and shared primitives are scanned.
+    const root = urlToPath(new URL("../../../", import.meta.url));
     const reader: DirectoryReader = {
       readDir: (dir) =>
         readdirSync(dir, { withFileTypes: true })
-          .filter((entry) => !(entry.isDirectory() && entry.name === "guards"))
+          .filter((entry) => !(entry.isDirectory() && ["guards", "test"].includes(entry.name)) && !entry.name.includes(".test."))
           .map((entry) => ({
             name: entry.name,
             isDirectory: () => entry.isDirectory(),
@@ -210,9 +215,7 @@ describe("scanDirectoryForNativeControls over the real shared/ tree", () => {
       join: (...parts) => parts.join("/"),
     };
     const hits = scanDirectoryForNativeControls(root, reader);
-    // A hit here is a real violation in a file P1B may not own (plan 7.3
-    // step 5: "report them; never edit those files") -- surfaced as a
-    // readable failure message rather than silently skipped.
+    // Every production owner must use house controls; there are no feature exemptions.
     expect(formatNativeControlHits(hits)).toEqual([]);
   });
 });

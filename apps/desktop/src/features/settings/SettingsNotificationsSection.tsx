@@ -77,7 +77,6 @@ export function SettingsNotificationsView({
       titleId="settings-notifications-title"
       scope={messages.settings.scopeDevice}
       title={text.title}
-      description={mobile ? text.mobileDescription : text.description}
     >
       {mobile && <SettingsPushGroup />}
       {isAndroidRuntime() ? <MobileNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : isIosRuntime() ? <IOSNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : mobile ? <SettingsGroup title={text.mobileSystemTitle}>
@@ -89,7 +88,6 @@ export function SettingsNotificationsView({
         <HubSwitch
           checked={preferences.desktop}
           label={text.desktop}
-          description={text.desktopDescription}
           onCheckedChange={(desktop) => onUpdate({ desktop })}
         />
         <HubSwitch
@@ -107,7 +105,6 @@ export function SettingsNotificationsView({
         <HubSwitch
           checked={preferences.sounds}
           label={text.sounds}
-          description={text.soundsDescription}
           onCheckedChange={(sounds) => onUpdate({ sounds })}
         />
         <HubSlider
@@ -139,7 +136,6 @@ export function SettingsNotificationsView({
         <HubSwitch
           checked={interfaceSounds.uiSounds}
           label={text.uiSounds}
-          description={text.uiSoundsDescription}
           onCheckedChange={(uiSounds) => onUpdateInterfaceSounds({ uiSounds })}
         />
         <HubSlider
@@ -160,7 +156,6 @@ export function SettingsNotificationsView({
           checked={interfaceSounds.clickSounds}
           disabled={!interfaceSounds.uiSounds}
           label={text.clickSounds}
-          description={text.clickSoundsDescription}
           onCheckedChange={(clickSounds) => onUpdateInterfaceSounds({ clickSounds })}
         />
       </SettingsGroup>
@@ -174,11 +169,6 @@ export function SettingsNotificationsView({
         />
       </SettingsGroup>
 
-      <p data-scope="settings-page" data-part="note" data-type="caption"
-        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-      >
-        {text.mutesNote}
-      </p>
     </SettingsPage>
   );
 }

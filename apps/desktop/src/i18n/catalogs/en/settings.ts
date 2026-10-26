@@ -2,6 +2,7 @@ import { commandErrorMessage } from "../../commandErrors";
 import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
+  blockedPeople: "Blocked people",
   downloadsTitle: "Downloads",
   downloadsDm: "Direct message",
   downloadsRefresh: "Refresh",
@@ -105,7 +106,7 @@ export const settingsMessages = {
     tr: "Türkçe",
   },
   profileTitle: "Profile",
-  profileDescription: "Your profile as friends see it.",
+
   profileBanner: "Banner",
   profileSaved: "Profile saved on this device.",
   profileSavedOffline: "Shared when you're back online.",
@@ -126,8 +127,7 @@ export const settingsMessages = {
   materialGlass: "Glass",
   materialTinted: "Tinted",
   materialSolid: "Solid",
-  materialDescription:
-    "High contrast or reduced transparency always uses Solid.",
+
   motion: "Motion",
   motionSystem: "System",
   motionFull: "Full",
@@ -142,13 +142,13 @@ export const settingsMessages = {
   ambientOn: "On",
   ambientLow: "Low",
   ambientOff: "Off",
-  ambientDescription: "Background motion: world drift, clouds, twinkles.",
+
   density: "Density",
   densityComfortable: "Comfortable",
   densityCompact: "Compact",
-  densityDescription: "Spacing of lists and rows.",
+
   homePlace: "Home place",
-  homePlaceDescription: "The place Home shows. Kept on this device only.",
+
   autoTunedNote: "Chosen for this device's graphics.",
   keepChanges: "Keep changes",
   cancelPreview: "Cancel preview",
@@ -162,8 +162,7 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Reset",
   appearanceSaveError: "Appearance couldn't be saved on this device.",
   privacyTitle: "Identity & privacy",
-  privacyDescription:
-    "Your account key is who you are. Names can repeat.",
+
   privacyRootTitle: "Recovery words",
   privacyRoot:
     "Your recovery words control your account.",
@@ -184,8 +183,7 @@ export const settingsMessages = {
   contributionRefreshPending:
     "Settings may have been saved. Showing the latest values.",
   voiceTitle: "Voice & audio",
-  voiceDescription:
-    "Your mic, speaker and talk mode on this device.",
+
   voiceKeyboardTitle: "Keyboard",
   aboutTitle: "About & diagnostics",
   windowsStartupTitle: "Startup",

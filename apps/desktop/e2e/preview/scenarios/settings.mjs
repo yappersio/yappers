@@ -5,6 +5,12 @@
 // rebuilds these screens.
 
 export const SETTINGS_SCENARIOS = [
+  { id: "mobile-appearance-controls", world: "default", route: "/settings/appearance", steps: [
+    { kind: "scroll", role: "region", nameKey: "settings.renderingTitle" },
+  ] },
+  { id: "mobile-notification-sounds", world: "default", route: "/settings/notifications", steps: [
+    { kind: "scroll", role: "switch", nameKey: "notifications.sounds" },
+  ] },
   { id: "settings-downloads", world: "downloads", route: "/settings/contribution",
     steps: [{ kind: "wait", ms: 900 }, { kind: "scroll", role: "region", nameKey: "settings.downloadsTitle" }] },
   { id: "settings-downloads-confirm", world: "downloads", route: "/settings/contribution",

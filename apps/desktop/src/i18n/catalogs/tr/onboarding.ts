@@ -139,7 +139,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   handoffTo: "Ana sayfa",
   pairDeviceHeading: "Bu cihazı eşleştir",
   pairDeviceDetail:
-    "Bu kodu hesabının açık olduğu bir cihazla tara, sonra orada onayla.",
+    "Hesabının açık olduğu cihazla tara.",
   pairingQrCode: "Cihaz eşleştirme QR kodu",
   pairingCode: "Eşleştirme kodu",
   copyPairingCode: "Kopyala",

@@ -1,3 +1,4 @@
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { memberMenuItems, relationItem, type MemberRowContext } from "./memberRowActions";
 export { memberMenuItems, relationItem } from "./memberRowActions";
 export type { MemberRowContext } from "./memberRowActions";
@@ -219,10 +220,9 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                 </span>
               )}
               {view.mirror === true && (
-                <span data-scope="space-members" data-part="role-chip" data-role="role"
-                  title={text.mirrorBadgeHelp} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
+                <HubTooltip kind="description" content={text.mirrorBadgeHelp}><span data-scope="space-members" data-part="role-chip" data-role="role" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
                   {text.mirrorBadge}
-                </span>
+                </span></HubTooltip>
               )}
               {(isMobileRuntime() ? view.roles : view.roles.slice(0, 2)).map((role) => (
                 <span
@@ -231,7 +231,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   data-part="role-chip"
                   data-role="role"
                   data-user-text=""
-                  title={role.name} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
+                  className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
                 >
                   {role.name}
                 </span>

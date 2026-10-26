@@ -1,0 +1,6 @@
+@layer hub.mobile {
+  .mobile-shell .device-map-archive { padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+  .mobile-shell .device-map-archive > ul { display: grid; gap: 0; padding: 0; }
+  .mobile-shell .device-map-archive-item { display: flex; align-items: center; justify-content: space-between; gap: var(--hub-space-3); inline-size: 100%; min-block-size: var(--hub-hit-min); padding: var(--hub-space-3) 0; border: 0; border-block-end: 1px solid var(--hub-line-default); border-radius: 0; box-shadow: none; background: transparent; }
+  .mobile-shell .device-map-archive-item strong { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}

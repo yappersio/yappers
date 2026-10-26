@@ -18,7 +18,7 @@ export function MobileChannelIdentity({ channel }: { channel: ScopedChannelSumma
   return <>
     <MobileHeaderPrimary><button type="button" className="mobile-channel-identity" aria-label={title} onClick={() => setOpen(true)}>
       <Icon size={20} aria-hidden="true" /><span><strong data-user-text="" dir="auto">{channel.name}</strong>
-        <small dir="auto">{labels || channel.topic || text.e2eeShort}</small></span>
+        {(labels || channel.topic) && <small dir="auto" data-user-text={!labels ? "" : undefined}>{labels || channel.topic}</small>}</span>
     </button></MobileHeaderPrimary>
     <HubDialog open={open} onClose={() => setOpen(false)} title={title} closeLabel={text.close} size="sm">
       {labels && <p>{labels}</p>}

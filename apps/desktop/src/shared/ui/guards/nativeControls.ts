@@ -1,4 +1,4 @@
-// A pure source scanner over shared/** (plan 7.3 step 5): flags the native
+// A pure source scanner over production src/** (plan 7.3 step 5): flags the native
 // constructs design-system 6.2 and D16 ban outright -- title attributes,
 // SVG <title> elements (both show the native tooltip), native dialogs and
 // popovers, alert/confirm/prompt, <details>, raw <select> and native
@@ -157,8 +157,11 @@ function withoutExpressions(attrText: string): string {
 function scanJsxTags(source: string, file: string): NativeControlHit[] {
   const hits: NativeControlHit[] = [];
   for (const tag of findJsxOpenTags(source)) {
-    if (!isHostElement(tag.tagName)) continue;
     const text = lineTextAt(source, tag.line);
+    if ((tag.tagName === "input" || tag.tagName === "Input" || tag.tagName.startsWith("Hub")) && NUMBER_TYPE_ATTR.test(tag.attrText)) {
+      hits.push({ file, line: tag.line, rule: "native-number-input", text });
+    }
+    if (!isHostElement(tag.tagName)) continue;
     if (tag.tagName === "select") {
       hits.push({ file, line: tag.line, rule: "native-select", text });
     }
@@ -177,9 +180,6 @@ function scanJsxTags(source: string, file: string): NativeControlHit[] {
     }
     if (POPOVER_ATTR.test(attrNamesOnly)) {
       hits.push({ file, line: tag.line, rule: "native-popover", text });
-    }
-    if ((tag.tagName === "input" || tag.tagName === "Input") && NUMBER_TYPE_ATTR.test(tag.attrText)) {
-      hits.push({ file, line: tag.line, rule: "native-number-input", text });
     }
   }
   return hits;

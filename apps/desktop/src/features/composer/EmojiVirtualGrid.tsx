@@ -47,11 +47,11 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
   onVariants?(item: EmojiGridItem): void; onFocusSearch(): void }) {
   const scroll = useRef<HTMLDivElement | null>(null);
   const mobile = isMobileRuntime();
-  const rowHeight = mobile ? 52 : ROW_HEIGHT;
+  const rowHeight = mobile ? 44 : ROW_HEIGHT;
   const [columns, setColumns] = useState(EMOJI_COLUMNS);
   useLayoutEffect(() => {
     if (!mobile || !scroll.current) return;
-    const measure = () => setColumns(Math.max(1, Math.min(EMOJI_COLUMNS, Math.floor(scroll.current!.clientWidth / 50))));
+    const measure = () => setColumns(Math.max(1, Math.min(EMOJI_COLUMNS, Math.floor((scroll.current!.clientWidth + 2) / 42))));
     measure();
     const observer = new ResizeObserver(measure); observer.observe(scroll.current);
     return () => observer.disconnect();

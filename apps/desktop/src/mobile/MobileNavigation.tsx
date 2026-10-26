@@ -29,7 +29,7 @@ export function MobileNavigation({ items, label, onNavigate }: {
     <div className="mobile-navigation-track" style={{ "--mobile-navigation-index": active, "--mobile-navigation-count": items.length } as CSSProperties}>
       <div className="mobile-navigation-marker" aria-hidden="true">{Marker && <Marker index={active} count={items.length} />}</div>
       {items.map((item, index) => <button key={item.id} type="button" className="mobile-navigation-stop" data-mobile-tab={item.id}
-        aria-label={item.label} title={item.label} aria-current={item.active ? "page" : undefined} onClick={() => { if (tabHaptic !== undefined && !item.active) mobileHaptic(tabHaptic); onNavigate(item.destination); }}>
+        aria-label={item.label} aria-current={item.active ? "page" : undefined} onClick={() => { if (tabHaptic !== undefined && !item.active) mobileHaptic(tabHaptic); onNavigate(item.destination); }}>
         <span className="mobile-navigation-code" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
         <span className="mobile-navigation-icon" aria-hidden="true"><Glyph id={item.id} /></span>
         <span className="mobile-navigation-label">{item.label}</span>

@@ -199,6 +199,7 @@ function parseArgs(argv) {
     forcedColors: false,
     reducedMotion: false,
     mobile: false,
+    safeArea: null,
     overflowReport: false,
     wrapReport: false,
     flexWrapReport: false,
@@ -239,6 +240,10 @@ function parseArgs(argv) {
     }
     const value = argv[index + 1];
     switch (flag) {
+      case "--safe-area":
+        options.safeArea = value.split(",").map(Number);
+        if (options.safeArea.length !== 2 || options.safeArea.some(n => !Number.isFinite(n) || n < 0)) throw new Error("--safe-area needs top,bottom pixels");
+        break;
       case "--port":
         options.port = Number(value);
         break;
@@ -296,6 +301,9 @@ function parseArgs(argv) {
   for (const route of options.routes ?? []) {
     if (!Object.hasOwn(ROUTES, route)) throw new Error(`unknown route key ${route}`);
   }
+  for (const look of options.looks) {
+    if (look !== null && !LOOK_IDS.includes(look)) throw new Error(`unknown look ${look}; use an exact preset ID or all`);
+  }
   return options;
 }
 
@@ -333,6 +341,7 @@ function casesForScenario(scenarioId, options) {
             for (const scheme of options.schemes) {
               const [width, height] = viewport.split("x").map(Number);
               const query = new URLSearchParams({ scenario: scenarioId });
+              if (catalogueEntry?.steps?.length) query.set("run", "none");
               if (route !== null) query.set("route", route);
               if (look !== null) query.set("look", look);
               // Always explicit, never the machine's own system locale
@@ -652,17 +661,26 @@ async function auditTextOverflow(page) {
         found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
       }
     }
-    // Connection privacy uses two stacked cards and a centered recommendation badge. The
-    // text audit alone cannot detect clipped step markers, so measure those boxes as well.
+    // Privacy cards share a title inset, with Recommended inline beside the first title.
+    // Also catch accidentally hidden copy: ordinary overflow checks skip zero-size text.
     for (const group of document.querySelectorAll(".connection-privacy-cards")) {
       const cards = [...group.querySelectorAll('[data-part="item"]')];
       const boxes = cards.map(card => card.getBoundingClientRect());
       if (boxes.length === 2 && (Math.abs(boxes[0].left - boxes[1].left) > 1 || boxes[1].top < boxes[0].bottom - 1)) {
         found.push({ kind: "layout", element: "connection-privacy/cards", text: "Cards must stack", by: 1 });
       }
-      const tag = cards[0]?.querySelector('[data-part="item-tag"]')?.getBoundingClientRect();
-      if (tag && Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2) > 1) {
-        found.push({ kind: "alignment", element: "connection-privacy/badge", text: "Recommendation must be centered", by: Math.round(Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2)) });
+      const labels = cards.map(card => card.querySelector('[data-part="item-label"]')?.getBoundingClientRect());
+      for (const card of cards) {
+        for (const part of card.querySelectorAll('[data-part="item-label"], [data-part="item-description"]')) {
+          if (part.getBoundingClientRect().height < 1) found.push({ kind: "visibility", element: "connection-privacy/copy", text: "Card title and consequences must be visible", by: 1 });
+        }
+      }
+      if (labels.length === 2 && labels.every(Boolean) && Math.abs((labels[0].top - boxes[0].top) - (labels[1].top - boxes[1].top)) > 1) {
+        found.push({ kind: "alignment", element: "connection-privacy/titles", text: "Titles must share the same top inset", by: 1 });
+      }
+      const tag = cards[0]?.querySelector('.connection-privacy-choice-title small')?.getBoundingClientRect();
+      if (tag && labels[0] && (tag.height < 1 || tag.right > labels[0].right + 1 || tag.top < labels[0].top - 1 || tag.bottom > labels[0].bottom + 1)) {
+        found.push({ kind: "alignment", element: "connection-privacy/badge", text: "Recommendation must fit beside the title", by: 1 });
       }
     }
     if (document.querySelector(".connection-privacy-cards")) {
@@ -707,6 +725,13 @@ async function capture(browser, group, options, defects, notes) {
     ...(options.mobile ? { userAgent: MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
+  if (options.safeArea) await page.addInitScript(([top, bottom]) => {
+    const apply = () => {
+      document.documentElement?.style.setProperty("--hub-mobile-safe-top", `${top}px`);
+      document.documentElement?.style.setProperty("--hub-mobile-safe-bottom", `${bottom}px`);
+    };
+    apply(); document.addEventListener("DOMContentLoaded", apply);
+  }, options.safeArea);
   // `--layout-shift`: every layout shift from the first paint on, the scenario's own steps included.
   if (options.layoutShift) {
     await page.addInitScript(() => {
@@ -736,11 +761,50 @@ async function capture(browser, group, options, defects, notes) {
     }
     await page
       .evaluate(
-        (ms) => Promise.race([window.__HUB_PREVIEW__?.ready, new Promise((resolve) => setTimeout(resolve, ms))]),
+        (ms) => Promise.race([
+          Promise.all([window.__HUB_PREVIEW__?.ready, window.__HUB_PREVIEW__?.scenarioReady]),
+          new Promise((resolve, reject) => setTimeout(() => window.__HUB_PREVIEW__?.scenarioReady
+            ? reject(new Error("Scenario did not finish before capture")) : resolve(), ms)),
+        ]),
         READY_TIMEOUT_MS,
       )
-      .catch(() => undefined);
+      .catch((error) => errors.push(`Scenario readiness: ${error.message}`));
+    const scenarioSteps = SCENARIO_CATALOGUE[first.scenario]?.steps ?? [];
+    for (const step of scenarioSteps) {
+      if (step.kind === "click" || step.kind === "scroll") {
+        const name = await page.evaluate(key => window.__HUB_PREVIEW__.t(key), step.nameKey);
+        const target = page.getByRole(step.role, { name, exact: true }).first();
+        if (step.kind === "scroll") await target.scrollIntoViewIfNeeded(); else await target.click();
+      } else if (step.kind === "click-named") {
+        const scope = step.scope ? page.locator(`[data-scope="${step.scope}"]`) : page;
+        await scope.getByRole(step.role, { name: step.name, exact: true }).first().click();
+      } else if (step.kind === "click-target") await page.locator(step.selector).first().click();
+      else if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
+      else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
+      else if (step.kind === "wait") await page.waitForTimeout(step.ms);
+      else if (step.kind === "key") await page.keyboard.press([step.ctrl && "Control", step.alt && "Alt", step.shift && "Shift", step.meta && "Meta", step.key].filter(Boolean).join("+"));
+      else await page.evaluate(step => window.__HUB_PREVIEW__.run([step]), step);
+    }
     await page.waitForTimeout(options.settleMs);
+    // Account activation may settle after the first route request. Bare route captures must
+    // prove the requested screen, never silently save Home under a different filename.
+    const expectedRoute = new URL(first.url).searchParams.get("route");
+    const entry = SCENARIO_CATALOGUE[first.scenario];
+    if (expectedRoute && !entry?.steps?.length && first.scenario !== "onboarding") {
+      const actualRoute = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
+      if (actualRoute && actualRoute !== expectedRoute) {
+        await page.evaluate(route => window.__HUB_PREVIEW__.navigate(route), expectedRoute);
+        await page.waitForTimeout(options.settleMs);
+      }
+      const reached = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
+      // Settings and Messages have intentional default-section redirects.
+      if (reached && reached !== expectedRoute &&
+          !(expectedRoute === "/settings" && reached.startsWith("/settings/")) &&
+          !(expectedRoute === "/messages" && reached.startsWith("/messages/")) &&
+          !(/^\/spaces\/[^/]+$/.test(expectedRoute) && reached.startsWith(`${expectedRoute}/channels/`))) {
+        errors.push(`Expected route ${expectedRoute}, reached ${reached}`);
+      }
+    }
     // An unknown lock status keeps private app children unmounted. Its named, visible,
     // opaque loading cover is a real surface in a separate portal; an empty root alone
     // is not enough to call that state a crashed app. An empty/hidden cover still fails.

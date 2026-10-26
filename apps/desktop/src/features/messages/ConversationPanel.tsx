@@ -1,3 +1,4 @@
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { History, RotateCcw, TriangleAlert, type LucideIcon } from "lucide-react";
 import {
   memo,
@@ -362,9 +363,9 @@ export const ConversationPanel = memo(function ConversationPanel({
         {notice !== null && (
           <p data-scope="messages-conversation" data-part="notice" data-type="caption" data-quiet={notice.quiet ? "" : undefined} role="status" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice">
             {notice.icon}
-            <span data-scope="messages-conversation" data-part="notice-text" data-truncate="" title={notice.text} className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-text">
+            <HubTooltip kind="truncation" label={notice.text}><span data-scope="messages-conversation" data-part="notice-text" data-truncate="" className="hub-has-scope hub-scope-messages-conversation hub-has-part hub-part-notice-text">
               {notice.text}
-            </span>
+            </span></HubTooltip>
             {notice.action !== undefined && (
               <button
                 type="button"

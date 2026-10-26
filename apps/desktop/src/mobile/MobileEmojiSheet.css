@@ -6,20 +6,29 @@
     padding: var(--hub-space-2) var(--hub-space-3) var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom));
     border-block-start: 1px solid var(--hub-line-strong); border-radius: var(--hub-radius-lg) var(--hub-radius-lg) 0 0;
     background: var(--hub-surface-overlay-solid); color: var(--hub-text-body); overflow: hidden; }
-  .mobile-emoji-sheet > header { display: flex; align-items: center; justify-content: space-between; flex: none; gap: var(--hub-space-2); min-block-size: 48px; }
-  .mobile-emoji-sheet h2 { margin: 0; min-inline-size: 0; font: var(--mobile-title, var(--hub-type-panel-title)); }
-  .mobile-emoji-sheet > .hub-scope-emoji-picker.hub-part-root { flex: 1; min-block-size: 0; inline-size: 100%; display: grid; grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; gap: var(--hub-space-2); }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-scroll { block-size: 100%; min-block-size: 0; max-block-size: none; inline-size: 100%; }
+  .mobile-emoji-grabber { display: grid; place-items: center; flex: none; inline-size: 100%; block-size: 48px; padding: 0; border: 0; background: transparent; touch-action: none; }
+  .mobile-emoji-grabber > span { inline-size: 32px; block-size: 4px; border-radius: var(--mobile-radius-control); background: var(--hub-line-strong); }
+  .mobile-emoji-sheet > .hub-scope-emoji-picker.hub-part-root { flex: 1; min-block-size: 0; inline-size: 100%; display: flex; flex-direction: column; gap: var(--hub-space-2); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-search { display: flex; gap: var(--hub-space-1); align-items: center; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-search > .hub-scope-search-field { flex: 1; min-inline-size: 0; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-scroll { flex: 1; block-size: auto; min-block-size: 0; max-block-size: none; inline-size: 100%; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-loading { block-size: auto; max-block-size: none; min-block-size: 0; }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { min-block-size: 48px; font-size: 24px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { font-size: 24px; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji:active { background: var(--hub-surface-pressed); }
   .mobile-emoji-sheet :is(button, [role="radio"]) { min-block-size: 48px; min-inline-size: 48px; }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories { overflow-x: auto; min-block-size: 48px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories { overflow-x: auto; flex: none; min-block-size: 52px; padding: 2px; mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-root { display: flex; flex: none; inline-size: max-content; gap: 4px; padding-inline-end: 24px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-item { flex: 0 0 48px; inline-size: 48px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones .hub-scope-segmented.hub-part-root { min-inline-size: 0; display: grid; grid-template-columns: repeat(6, minmax(48px, 1fr)); gap: 0; padding: 2px; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones { min-inline-size: 0; overflow-x: auto; }
   :root[data-mobile-keyboard="open"] .mobile-emoji-sheet .hub-scope-emoji-picker:is(.hub-part-categories, .hub-part-tones, .hub-part-preview) { display: none; }
-  :root[data-mobile-keyboard="open"] .mobile-emoji-sheet > .hub-scope-emoji-picker.hub-part-root { grid-template-rows: auto auto minmax(0, 1fr); }
+}
+
+/* Dense emoji cells are the deliberate 40px exception; sheet actions stay 48px. */
+@layer hub.a11y {
+  :root[data-mobile-runtime] .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { min-inline-size: 40px; min-block-size: 40px; inline-size: 100%; block-size: 40px; }
 }
 
 @layer hub.mobile-skins {
-  .hub-exp-relay .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-accent); border-radius: 0; }
+  .hub-exp-relay .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-accent); border-radius: var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0; }
 }

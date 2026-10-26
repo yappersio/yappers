@@ -7,6 +7,7 @@ import { openedFromSettings } from "../../app/router/routeDescriptors";
 import { ContextSlot, StageHeaderSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileHeaderTool } from "../../mobile/MobileHeaderTool";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -155,6 +156,13 @@ export function DevicesRoute({
   return (
     <>
       <DevicesNav accountId={projection.accountId} devices={projection.devices} selected={selectedTarget} onSelect={inspect} />
+      {isMobileRuntime() && !revoked && !onlyThisDevice && <MobileHeaderTool>
+        <HubIconButton label={projection.isAdmin ? messages.devices.pairDevice : messages.devices.enableAdmin}
+          icon={projection.isAdmin ? <Link2 size={22} /> : <KeyRound size={22} />}
+          data-focus-origin={projection.isAdmin ? "device-pair-trigger" : "device-admin-trigger"}
+          onClick={() => void openModal({ kind: projection.isAdmin ? "pair-device" : "enable-device-admin",
+            target: { accountId: projection.accountId }, origin: projection.isAdmin ? "device-pair-trigger" : "device-admin-trigger" })} />
+      </MobileHeaderTool>}
       <StageHeaderSlot>
         <div data-scope="devices-header" data-part="root"
           className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-root"

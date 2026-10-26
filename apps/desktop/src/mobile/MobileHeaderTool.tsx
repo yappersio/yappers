@@ -11,7 +11,12 @@ import { RegionHostsContext } from "../app/shell/RegionSlots";
 export function MobileHeaderTool({ leading = false, children }: { leading?: boolean; children: ReactNode }) {
   const hosts = useContext(RegionHostsContext);
   const host = hosts?.mobileTools ?? null;
-  const [slot] = useState(() => (typeof document === "undefined" ? null : document.createElement("div")));
+  const [slot] = useState(() => {
+    if (typeof document === "undefined") return null;
+    const element = document.createElement("div");
+    element.style.display = "contents";
+    return element;
+  });
   useLayoutEffect(() => {
     if (host === null || slot === null) return undefined;
     if (leading) host.prepend(slot);

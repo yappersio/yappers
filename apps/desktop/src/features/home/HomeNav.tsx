@@ -238,7 +238,7 @@ function HomePersonPresence({ shown }: { shown: { label: string; dot: "online" |
   if (shown.dot === null) return null;
   return (
     <span data-scope="home-nav" data-part="presence" data-presence={shown.dot} role="img"
-      aria-label={shown.label} title={shown.label}
+      aria-label={shown.label}
       className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-presence"
     />
   );

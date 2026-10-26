@@ -1,3 +1,4 @@
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -319,7 +320,7 @@ export function AddFriendDialog({
       onSubmit={submit}
     >
       <HubField label={codes.friendFieldLabel} description={codes.friendFieldHint} error={fieldError}>
-        <input
+        <HubTextField
           data-hub-initial-focus
           data-short-code-input=""
           value={code}

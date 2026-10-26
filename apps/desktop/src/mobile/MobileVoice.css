@@ -93,7 +93,7 @@
   :root[data-mobile-runtime] .mobile-dm-call-view .mobile-voice-controls.mobile-voice-controls-labelled { margin-inline:0; padding:12px; }
   :root[data-mobile-runtime] .mobile-voice-controls-labelled > .hub-scope-icon-button.hub-part-root {
     flex:none; inline-size:48px; min-inline-size:48px; max-inline-size:48px; block-size:48px; min-block-size:48px; max-block-size:48px; padding:0;
-    border-radius:min(12px,var(--hub-radius-control,12px)); background:var(--hub-surface-raised); border:1px solid var(--hub-line-default);
+    border-radius:var(--mobile-radius-control); background:var(--hub-surface-raised); border:1px solid var(--hub-line-default);
   }
   :root[data-mobile-runtime] .mobile-voice-controls-labelled > .hub-scope-icon-button.hub-part-root[data-mobile-voice-leave] { background:var(--hub-danger-fill); color:var(--hub-danger-fill-fg); }
   /* One room header in every look: the room and this device's state, closed by who is here; each

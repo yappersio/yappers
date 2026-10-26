@@ -1,3 +1,4 @@
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { Check, Plus, Trash2 } from "lucide-react";
 import { useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -748,7 +749,7 @@ function RelayUrlField({
       className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-field"
     >
       <HubField label={text.urlLabel(position)} error={fieldError}>
-        <input
+        <HubTextField
           type="text"
           inputMode="url"
           value={field.text}

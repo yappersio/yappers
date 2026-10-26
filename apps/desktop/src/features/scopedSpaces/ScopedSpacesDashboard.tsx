@@ -3,7 +3,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileSpacesDashboard.css";
 import { MobileTabHeader } from "../../mobile/MobileTabHeader";
 import { useMobileCopy } from "../../mobile/mobileCopy";
-import { ChevronRight, Link2, LogIn, Plus, RotateCcw, Volume2 } from "lucide-react";
+import { ArrowDownUp, ChevronRight, Link2, LogIn, Plus, RotateCcw, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useStore } from "zustand";
@@ -18,9 +18,9 @@ import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedDashboardChannel, ScopedDashboardParticipant } from "../../bridge/scopedSpacesDashboardBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
@@ -83,12 +83,6 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   const [sort, setSort] = useState<ScopedDashboardSort>(initialSort);
   // The phone's Spaces tab searches its cards from the shared tab bar.
   const [query, setQuery] = useState("");
-  // Its "+" asks create or join; the chosen dialog takes the focus, so this one returns it only on a plain close.
-  const [actions, setActions] = useState<"closed" | "open" | "chosen">("closed");
-  function choose(open: () => void) {
-    setActions("chosen");
-    open();
-  }
   const eligible = useMemo(() => spaces.filter((space) => space.isMember && !space.archived), [spaces]);
   const switcher = useSwitcherItems({ accountId, spaces: eligible, listStatus: "ready" });
   const dockOrder = useMemo(() => switcherSpaceOrder(switcher.items).map((space) => space.spaceId), [switcher.items]);
@@ -145,20 +139,18 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
     <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
       aria-busy={loading || undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-root">
       {mobile && <MobileTabHeader tab="spaces" search={{ value: query, onValueChange: setQuery, label: mobileCopy.searchSpaces,
-        clearLabel: messages.ui.searchField.clear }} action={<HubIconButton label={mobileCopy.spaceActions} icon={<Plus size={24} />}
-        data-mobile-action="space-actions" onClick={() => setActions("open")} />} />}
-      {mobile && <HubDialog open={actions === "open"} onClose={() => setActions("closed")}
-        title={mobileCopy.spaceActions} closeLabel={mobileCopy.close} size="sm" returnFocus={actions !== "chosen"}>
-        <div className="mobile-space-choices">
-          <HubButton variant="quiet" icon={<Plus size={24} />} trailing={<ChevronRight size={20} />}
-            data-space-choice="create" onClick={() => choose(onCreate)}>{text.createSpace}</HubButton>
-          <HubButton variant="quiet" icon={<LogIn size={24} />} trailing={<ChevronRight size={20} />}
-            data-space-choice="join" onClick={() => choose(onJoin)}>{text.joinWithLinkTitle}</HubButton>
-        </div>
-      </HubDialog>}
-      {mobile && <div data-scope="spaces-dashboard" data-part="mobile-sort" className="hub-scope-spaces-dashboard hub-part-mobile-sort">
-        <span data-type="caption">{text.dashboardSort}</span>{sortControl}
-      </div>}
+        clearLabel: messages.ui.searchField.clear }} action={<>
+        <HubMenu label={sortLabels[sort]} items={[{ kind: "radio-group", id: "space-sort", label: "", value: sort,
+          items: SORTS.map(value => ({ value, label: sortLabels[value] })),
+          onValueChange: value => { if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort); },
+        }]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={text.dashboardSort}
+          icon={<ArrowDownUp size={22} />} data-mobile-action="space-sort" /> }} />
+        <HubMenu label={mobileCopy.spaceActions} items={[
+          { id: "create", label: text.createSpace, icon: <Plus size={22} />, onSelect: onCreate },
+          { id: "join", label: text.joinWithLinkTitle, icon: <LogIn size={22} />, onSelect: onJoin },
+        ]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={mobileCopy.spaceActions}
+          icon={<Plus size={24} />} data-mobile-action="space-actions" /> }} />
+      </>} />}
       <ScopedPendingJoinsList />
       <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
@@ -171,8 +163,9 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
       <ul data-scope="spaces-dashboard" data-part="grid" aria-label={text.railTitle} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-grid">
         {shown.length === 0 && query.trim() !== "" && <li data-scope="spaces-dashboard" data-part="no-match" data-type="caption"
           className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-no-match">{mobileCopy.noMatchingSpaces}</li>}
-        {shown.map((space) => <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
-          contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
+        {shown.map((space) => mobile ? <MobileSpaceRow key={space.spaceId} accountId={accountId} space={space} /> :
+          <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
+            contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
         {!mobile && <li data-scope="spaces-dashboard" data-part="action-cell" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-cell">
           <DashboardActionCard artSeed="create-space">
             <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
@@ -189,6 +182,31 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   </>;
 }
 
+/** A phone overview is a directory; channel detail belongs inside the Space. */
+function MobileSpaceRow({ accountId, space }: { accountId: string; space: ScopedDashboardSpace }) {
+  const { messages, localeTag } = useI18n();
+  const travel = useSpaceTravel();
+  const prepare = usePortalPrepare(space.spaceId);
+  const people = space.channels?.filter(channel => channel.channelType === "voice")
+    .reduce((total, channel) => total + channel.participants.length, 0) ?? 0;
+  return <li className="mobile-space-row" data-space-id={space.spaceId}>
+    <Link to={buildSpaceRoute(space.spaceId)} state={productLocationState(accountId)} {...prepare} className="mobile-list-row"
+      onClick={event => {
+        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        travel({ spaceId: space.spaceId, origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
+      }}>
+      <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
+      <span className="mobile-space-row-copy mobile-list-copy">
+        <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
+        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, new Intl.NumberFormat(localeTag).format(people))}</small>}
+      </span>
+      <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
+      <ChevronRight size={18} aria-hidden="true" /></span>
+    </Link>
+  </li>;
+}
+
 /**
  * A card's banner: the full catalog image drawn at the banner's device size around its focal point,
  * shared through the header-image cache, never a stretched thumbnail (#42).
@@ -199,7 +217,7 @@ function DashboardBanner({ id }: { id: CatalogImageId }) {
   useCatalogBackground(picture, id, dpr);
   return (
     <span data-scope="spaces-dashboard" data-part="banner" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-banner">
-      <img ref={picture} alt="" draggable={false} />
+      <img ref={picture} alt="" draggable={false} decoding="async" onLoad={event => { event.currentTarget.dataset.artReady = ""; }} />
     </span>
   );
 }

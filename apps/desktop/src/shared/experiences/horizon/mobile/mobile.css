@@ -7,9 +7,9 @@
  */
 @layer hub.mobile-skins {
   :root.hub-exp-horizon[data-mobile-runtime] {
-    --m-card-radius: 18px;
+    
     --m-card-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-4);
-    --m-tabbar-pad-top: 18px;
+    
     --m-dock-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-5);
   }
 
@@ -17,16 +17,16 @@
   :root.hub-exp-horizon[data-mobile-runtime] .hub-scope-onboarding-card.hub-part-title { font-size: 18px; letter-spacing: 0.1em; }
 
   /* ---- the app bar: the limb along its foot, the sun at the crown, the glint ---- */
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header { border-block-end: 0; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header { border-block-end: 0; z-index: 2; overflow: visible; contain: none; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header { position: absolute; inset: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header-sun {
     position: absolute; inset-inline: 20%; inset-block-end: -22px; block-size: 44px;
     background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-6);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-header-limb {
-    position: absolute; inset-inline: 0; inset-block-end: 0; inline-size: 100%; block-size: 22px; overflow: visible;
+    position: absolute; inset-inline: 0; inset-block-end: -12px; inline-size: 100%; block-size: 22px; overflow: visible;
   }
-  :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-horizon-earth, .mobile-horizon-dock-earth) { fill: var(--horizon-earth); fill-opacity: 0.55; }
+  :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-horizon-earth, .mobile-horizon-dock-earth) { fill: var(--horizon-earth); fill-opacity: 0.25; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-air { fill: none; stroke: var(--hub-accent); stroke-width: 5; stroke-opacity: 0.16; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-line { fill: none; stroke: var(--horizon-sun); stroke-width: 1.25; stroke-opacity: 0.9; }
   /* The limb's sag is 10 px over half the phone: its centre is about 1900 px below the crown. */
@@ -36,23 +36,23 @@
     background: linear-gradient(90deg, transparent, var(--horizon-glint), transparent);
   }
 
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-stage { margin-block-start: -12px; padding-block-start: 24px; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-header-art { overflow: visible; }
+
   /* ---- the tab bar: the globe rising, the current tab's beacon on it ---- */
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-tabs.mobile-navigation {
-    border-block-start: 0; background: transparent;
-  }
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-bed { inset: 0; block-size: auto; overflow: visible; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-bed { inset: 0 0 auto; block-size: 10px; overflow: hidden; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-bed { position: absolute; inset: 0; display: flex; flex-direction: column; }
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-limb { flex: none; display: block; inline-size: 100%; block-size: 30px; overflow: visible; }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-limb { flex: none; display: block; inline-size: 100%; block-size: 12px; overflow: visible; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-earth { fill: var(--hub-surface-nav-solid); fill-opacity: 1; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-dock-ground { flex: 1; margin-block-start: -1px; background: var(--hub-surface-nav-solid); }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-marker { background: none; border-radius: 0; box-shadow: none; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-beacon { position: absolute; inset: 0; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-marker .mobile-horizon-beacon-halo {
     position: absolute; inset-inline-start: calc(50% - 30px); inset-block-start: -6px; inline-size: 60px; block-size: 60px;
-    border-radius: 50%; background: var(--horizon-beacon-halo); opacity: 0.55;
+    border-radius: 50%; background: var(--horizon-beacon-halo); opacity: 0.25;
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-navigation-marker .mobile-horizon-beacon-sun {
-    position: absolute; inset-inline-start: calc(50% - 3px); inset-block-start: -9px; inline-size: 6px; block-size: 6px;
+    position: absolute; inset-inline-start: calc(50% - 3px); inset-block-start: -5px; inline-size: 6px; block-size: 6px;
     border-radius: 50%; background: var(--horizon-sun); box-shadow: var(--horizon-pip-glow);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] { color: var(--hub-text-primary); }
@@ -112,7 +112,7 @@
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-home[data-kit-hero] { padding-block-start: 12px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero {
     --hub-text-primary:var(--hub-home-welcome-ink); --hub-text-secondary:var(--hub-home-welcome-secondary); color:var(--hub-home-welcome-ink);
-    position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; flex: none; overflow: hidden; border-radius: var(--hub-radius-fixed-26); background: var(--m-card-surface); box-shadow: var(--hub-shadow-shared-experiences-horizon-mobile-mobile-8);
+    position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; flex: none; overflow: hidden; border-radius: var(--mobile-radius-panel); background: var(--m-card-surface); box-shadow: var(--hub-shadow-shared-experiences-horizon-mobile-mobile-8);
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-art { position: absolute; inset:0; block-size:100%; background: var(--horizon-world); }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-hero-world { inset-block-start: 0; inline-size: 100%; block-size: 100%; }
@@ -140,7 +140,7 @@
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-voice-limb { position: absolute; inset-inline: 0; inset-block-end: 14%; inline-size: 100%; block-size: 90px; overflow: visible; }
   /* The room header and every person on the same smoked tile (F31). */
   :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] :is(.mobile-voice-person, .mobile-voice-summary) {
-    border: 1px solid transparent; border-radius: var(--hub-radius-fixed-26); background: var(--horizon-card), var(--m-card-surface); box-shadow: var(--horizon-card-edge);
+    border: 1px solid transparent; border-radius: var(--mobile-radius-panel); background: var(--horizon-card), var(--m-card-surface); box-shadow: var(--horizon-card-edge);
   }
   :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-summary { padding: 14px 16px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] :is(.mobile-voice-summary, .mobile-voice-controls) { border-color: var(--horizon-tab-rule); }

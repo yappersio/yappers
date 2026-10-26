@@ -79,7 +79,7 @@ export function HubPopover({
   footer,
   closeLabel,
   size = "md",
-  morphFrom = false,
+  morphFrom = true,
   portal = true,
   defaultOpen = false,
   ownedElements,

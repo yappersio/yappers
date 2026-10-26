@@ -1,3 +1,4 @@
+import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useState } from "react";
 import { useStore } from "zustand";
 
@@ -113,7 +114,7 @@ export function ProfileDialog({
         onChange={onChangePhoto}
       />
       <HubField label={messages.profile.displayName}>
-        <input
+        <HubTextField
           data-hub-initial-focus
           autoComplete="name"
           value={displayName}

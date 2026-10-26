@@ -15,6 +15,12 @@ const createAccount = { kind: "click", role: "button", nameKey: "onboarding.crea
 const skipPassword = { kind: "click", role: "button", nameKey: "lock.onboarding.skip" };
 
 export const ONBOARDING_SCENARIOS = [
+  { id: "mobile-pairing-qr", world: "onboarding", steps: [pickExperience,
+    { kind: "wait-for", selector: '[data-step="connection-privacy"]' }, pickPrivacy,
+    { kind: "wait-for", selector: '[data-step="chat-mode"]' }, pickExperience,
+    { kind: "wait-for", selector: '[data-step="account"]' }, startPairing,
+    { kind: "wait-for", selector: '[data-scope="qr-frame"][data-part="root"]' },
+  ] },
   { id: "startup-loading", world: "startup" },
   { id: "startup-storage-optimizing", world: "startup-optimizing" },
   { id: "onboarding-experience", world: "onboarding" },

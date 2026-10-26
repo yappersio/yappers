@@ -34,6 +34,7 @@ import { layerStack, useLayer } from "./layerStack";
 import { adoptToast, registerModalFeedback, type ToastId } from "./toast";
 import type { ToastOptions } from "./toastQueue";
 import { useDialogDrag } from "./useDialogDrag";
+import { recentPress } from "../motion/morphOrigin";
 import { playMorph, useOverlayPresence } from "./useHubFloating";
 import { resolveLayerRoot, useModalDepth } from "./useLayerRoot";
 
@@ -51,7 +52,7 @@ export interface HubDialogProps {
   /** Async work in flight: Escape, the backdrop and the close button do nothing. */
   dismissLocked?: boolean;
   /** Where focus goes first (an element, or the close button); by default the order above. */
-  initialFocus?: RefObject<HTMLElement | null> | "close";
+  initialFocus?: RefObject<HTMLElement | null> | "close" | "surface";
   footer?: ReactNode;
   /** The reserved status and error slot; pass `null` to reserve it empty. */
   feedback?: ReactNode;
@@ -173,19 +174,22 @@ function PortaledDialog(
   const attachFrame = useCallback(
     (frame: HTMLDivElement | null) => {
       frameRef.current = frame;
-      layerStack.refresh();
       const content = contentRef.current;
-      if (frame === null || content === null || opened.current) return;
+      if (frame === null || content === null || opened.current) { layerStack.refresh(); return; }
       opened.current = true;
       const { morphFrom, initialFocus, role } = propsRef.current;
-      if (morphFrom !== null && morphFrom !== undefined) {
-        playMorph(content, morphFrom instanceof HTMLElement ? morphFrom.getBoundingClientRect() : morphFrom);
-      }
+      // Read the real, recent trigger during commit, before the modal makes its page inert.
+      const origin = morphFrom === undefined ? recentPress(element => !frame.contains(element)) : morphFrom;
+      const box = origin instanceof Element ? origin.getBoundingClientRect() : origin;
+      layerStack.refresh();
+      if (box) playMorph(content, box);
       const requested =
-        initialFocus === "close"
+        initialFocus === "surface" ? content : initialFocus === "close"
           ? content.querySelector<HTMLElement>('[data-scope="dialog"][data-part="close"]')
           : (initialFocus?.current ?? null);
-      (requested ?? firstFocus(content, role ?? "dialog")).focus({ preventScroll: true });
+      const target = requested ?? (isMobileRuntime() ? content : firstFocus(content, role ?? "dialog"));
+      const options: FocusOptions & { focusVisible?: boolean } = { preventScroll: true, ...(isMobileRuntime() ? { focusVisible: false } : {}) };
+      target.focus(options);
     },
     [contentRef, frameRef],
   );

@@ -1,4 +1,3 @@
-import { CloseIcon } from "../shared/ui/icons/HubIcons";
 import { Smile } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -52,6 +51,7 @@ export function MobileEmojiSheet({ id, opener, from = null, label, onClose, onPi
   const root = useLayerRoot("modal");
   const surface = useRef<HTMLDivElement>(null);
   const picked = useRef(false);
+  const drag = useRef<{ y: number; delta: number } | null>(null);
   const input = useRef(opener?.closest('form[data-scope="composer"]')?.querySelector<HTMLTextAreaElement>("textarea") ?? null);
   const title = label ?? messages.composer.emojiPickerLabel;
   // A pick hands focus to the composer it writes into; a reaction's, back to its message.
@@ -61,16 +61,41 @@ export function MobileEmojiSheet({ id, opener, from = null, label, onClose, onPi
     (document.activeElement instanceof HTMLElement ? document.activeElement : null)?.blur();
     const element = surface.current;
     element?.focus({ preventScroll: true });
-    if (element === null || from === null || mobileReducedMotion()) return undefined;
-    const morph = playMorph(element, from);
+    const origin = from ?? opener?.getBoundingClientRect();
+    if (element === null || !origin || mobileReducedMotion()) return undefined;
+    const morph = playMorph(element, origin);
     return () => morph?.cancel();
   }, []);
   const content = <div className="mobile-emoji-overlay" data-mobile-layer="sheet">
     <button type="button" tabIndex={-1} className="mobile-emoji-scrim" aria-label={messages.common.close} onClick={onClose} />
     <div ref={surface} id={id} role="dialog" aria-modal="true" aria-label={title}
       tabIndex={-1} className="mobile-emoji-sheet">
-      <header><h2>{title}</h2><HubIconButton label={messages.common.close} icon={<CloseIcon aria-hidden="true" />} onClick={onClose} /></header>
-      <EmojiPickerBody onPick={(emoji) => {
+      <button type="button" className="mobile-emoji-grabber" aria-label={messages.common.close}
+        onClick={(event) => { if (event.detail === 0) onClose(); }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { y: event.clientY, delta: 0 };
+        }}
+        onPointerMove={(event) => {
+          if (!drag.current || !surface.current) return;
+          drag.current.delta = Math.max(0, event.clientY - drag.current.y);
+          surface.current.style.transform = `translateY(${drag.current.delta}px)`;
+        }}
+        onPointerUp={() => {
+          const delta = drag.current?.delta ?? 0;
+          drag.current = null;
+          if (delta > 80) onClose();
+          else if (surface.current) {
+            surface.current.style.transform = "";
+            if (!mobileReducedMotion()) surface.current.animate([
+              { transform: `translateY(${delta}px)` }, { transform: "translateY(0)" },
+            ], { duration: 140, easing: "ease-out" });
+          }
+        }}
+        onPointerCancel={() => { drag.current = null; if (surface.current) surface.current.style.transform = ""; }}
+      ><span aria-hidden="true" /></button>
+      <EmojiPickerBody onClose={onClose} onPick={(emoji) => {
         mobileHaptic("toggle"); picked.current = true; onClose(); onPick(emoji);
         requestAnimationFrame(() => { if (input.current?.isConnected) input.current.focus({ preventScroll: true }); });
       }} />

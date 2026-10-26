@@ -125,13 +125,18 @@ describe("the Notifications settings section", () => {
   });
 
   it("says that Do Not Disturb leaves the interface sounds on", () => {
-    const html = render(preferences());
-    expect(html).toContain("Do Not Disturb keeps them");
+    const html = render(preferences({ doNotDisturb: true }));
+    expect(isChecked(html, "Do Not Disturb")).toBe(true);
+    expect(isChecked(html, "Play interface sounds")).toBe(true);
+    expect(byRole(html, "switch", "Play interface sounds")?.attrs.disabled).toBeUndefined();
     expect(html).toContain("Interface sounds and unread counts stay");
   });
 
-  it("explains where a Space's notifications are chosen and a channel is muted", () => {
-    expect(render(preferences())).toContain("Set a Space&#x27;s notifications from its menu");
+  it("keeps notification controls without a redundant Space-menu tutorial", () => {
+    const html = render(preferences());
+    expect(html).not.toContain("Set a Space&#x27;s notifications from its menu");
+    expect(byRole(html, "switch", "Show desktop notifications")).not.toBeNull();
+    expect(byRole(html, "slider", "Volume")?.attrs["aria-valuenow"]).toBe("70");
   });
 
   it("speaks Turkish, with none of the English left", () => {

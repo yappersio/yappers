@@ -13,13 +13,13 @@ const PEOPLE = {
   deniz: {
     displayName: "Deniz",
     about: "Building Yappers. Tea over coffee.",
-    status: "Online",
+    status: null,
     friend: null,
   },
   aiko: {
     displayName: "Aiko Tanaka",
     about: "Tokyo native, ramen critic, trip organizer",
-    status: "Online",
+    status: null,
     friend: "accepted",
     // C25: a banner every look draws: any catalog image shows in any look.
     banner: "sky-istanbul",
@@ -34,20 +34,20 @@ const PEOPLE = {
   elif: {
     displayName: "Elif Y\u0131ld\u0131z",
     about: "Istanbul to Tokyo, one noodle at a time",
-    status: "Online",
+    status: null,
     friend: "accepted",
     banner: "relay-abstract-03",
   },
   mert: {
     displayName: "Mert Kaya",
     about: "Night owl, radio nerd",
-    status: "Away",
+    status: null,
     friend: "accepted",
   },
   sofia: {
     displayName: "Sofia Rossi",
     about: "Product designer",
-    status: "Do not disturb",
+    status: "Sketching a new idea",
     friend: "accepted",
   },
   ada: {
@@ -59,7 +59,7 @@ const PEOPLE = {
   lina: {
     displayName: "Lina Haddad",
     about: "Film club host. Subtitles always.",
-    status: "Online",
+    status: null,
     friend: "accepted",
   },
   yusuf: {
@@ -71,7 +71,7 @@ const PEOPLE = {
   sam: {
     displayName: "Sam Carter",
     about: "Met you at the Rust meetup",
-    status: "Online",
+    status: null,
     friend: "pending",
   },
   // Not Aiko: a request from a newer account under her exact name.

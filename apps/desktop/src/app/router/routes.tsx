@@ -45,7 +45,7 @@ export function HomeProductRoute() {
   );
 }
 
-export function PeopleRoute() {
+export function PeopleRoute({ blocked = false }: { blocked?: boolean }) {
   const state = useCanonicalStore((canonical) => canonical.loadState);
   const acceptSnapshot = useCanonicalStore(
     (canonical) => canonical.acceptSnapshot,
@@ -60,6 +60,8 @@ export function PeopleRoute() {
   const { account } = state.snapshot;
   return (
     <PeopleLibrary
+      key={blocked ? "blocked" : "people"}
+      initialCollection={blocked ? "blocked" : "accepted"}
       accountId={account.accountId}
       profile={account.profile}
       friendInvite={account.friendInvite}

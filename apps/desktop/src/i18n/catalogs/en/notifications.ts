@@ -15,7 +15,7 @@ export const notificationsMessages = {
   pushDisabled: "Wake-up push turned off.",
   pushFailed: "Wake-up push could not be updated. Try again.",
   pushPending: "Updating wake-up push…",
-  mobileDescription: "System notifications and sound preferences on this device.",
+
   mobileSystemTitle: "System notifications",
   mobileEnable: "Show system notifications",
   mobileChannelName: "Messages and friend requests",
@@ -33,8 +33,8 @@ export const notificationsMessages = {
   mobilePermissionFailed: "System notification settings couldn't be read. Try Android settings.",
   mobilePermissionRequest: "Allow notifications",
   mobileOpenSystemSettings: "Open Android settings",
-  mobileDeliveryScope: "Depends on Android and wake-up push. Reopen Yappers after a force stop.",
-  mobileSoundScope: "Notifications use Android's sound. Volume 0 below mutes them too.",
+
+
   iosOpenSystemSettings: "Open iOS settings",
   iosPermissionBlocked: "System notifications are blocked. Allow them here or in iOS settings.",
   iosPermissionFailed: "Notification settings couldn't be read. Try iOS settings.",
@@ -45,34 +45,30 @@ export const notificationsMessages = {
   mobileDoNotDisturbDescription: "Silences notifications here. Interface sounds and touch feedback stay on.",
   hapticsGroup: "Touch feedback",
   haptics: "Haptic feedback",
-  hapticsDescription: "Light feedback for presses, sending and choosing. Follows your device setting.",
+
   description:
     "Notifications, sounds and Do Not Disturb on this device.",
   desktop: "Show desktop notifications",
-  desktopDescription:
-    "New messages, mentions and requests while you're elsewhere.",
+
   showContent: "Show message content",
   showContentDescription:
     "Off: notifications only say there's a new message.",
   soundsGroup: "Sounds",
   sounds: "Play notification sounds",
-  soundsDescription:
-    "A short sound for messages, mentions, requests and voice joins.",
+
   volume: "Volume",
   volumePercent: (percent: number): string => `${percent}%`,
   testSound: "Play a test sound",
   uiSoundsGroup: "Interface sounds",
   uiSounds: "Play interface sounds",
-  uiSoundsDescription:
-    "Short sounds for calls, mutes, reactions and more. Do Not Disturb keeps them.",
+
   uiVolume: "Interface volume",
   clickSounds: "Play click sounds on buttons",
-  clickSoundsDescription: "A soft tap when you press a button. Needs interface sounds.",
+
   doNotDisturb: "Do Not Disturb",
   doNotDisturbDescription:
     "Silences all notifications here. Interface sounds and unread counts stay.",
-  mutesNote:
-    "Set a Space's notifications from its menu; mute a channel with its bell.",
+
   spaceNotifications: "Notifications",
   notificationLevel: (level: NotificationLevel): string => {
     switch (level) {

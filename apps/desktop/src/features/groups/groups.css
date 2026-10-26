@@ -86,7 +86,6 @@
   .mobile-shell[data-platform="mobile"] .mobile-header-action-space { margin-inline-start: auto; }
   /* A group draws its identity in its own page header; DMs and channels keep theirs in the app bar. */
   .mobile-shell[data-platform="mobile"][data-group] .mobile-header-title { visibility: hidden; }
-  .mobile-shell[data-platform="mobile"] .group-chat-list { background: var(--hub-surface-reading-solid); border-radius: var(--hub-radius-panel); }
   .mobile-shell[data-platform="mobile"] .group-header-identity { padding: 4px 0; border: 0; background: transparent; box-shadow: none; }
 }
 @layer hub.mobile-skins {
