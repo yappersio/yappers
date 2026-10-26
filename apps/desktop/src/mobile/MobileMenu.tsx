@@ -10,6 +10,7 @@ import { EMPTY_TYPEAHEAD } from "../shared/ui/overlay/selectModel";
 import type { HubMenuTrigger, HubMenuTriggerProps, HubContextMenuTargetProps } from "../shared/ui/primitive/HubMenu";
 import { useLayer } from "../shared/ui/overlay/layerStack";
 import { useLayerRoot } from "../shared/ui/overlay/useLayerRoot";
+import { playMorph } from "../shared/ui/overlay/useHubFloating";
 import "./MobileMenu.css";
 import { mobileReducedMotion, settleMobileSpring } from "./mobileSpring";
 import { activeMobileMotion } from "../shared/theme/mobileKit";
@@ -70,6 +71,11 @@ export function MobileMenuSheet({ label, items, onClose, opener, focusFallback, 
   useLayoutEffect(() => {
     const motion = activeMobileMotion();
     const element = surface.current;
+    if (element && opener && !mobileReducedMotion()) {
+      element.dataset.kitMotion = "";
+      const entry = playMorph(element, opener.getBoundingClientRect());
+      return () => entry?.cancel();
+    }
     if (motion.sheet === undefined || element === null || mobileReducedMotion()) return undefined;
     element.dataset.kitMotion = "";
     const entry = element.animate(motion.sheet, { duration: motion.durations.sheet, easing: motion.easing });

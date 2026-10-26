@@ -28,7 +28,7 @@
   .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-search { flex: 1; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search [data-mobile-host="mobileSearch"] { inline-size: 100%; block-size: 48px; min-inline-size: 0; }
   /* A tab's search opens from its icon into the bar (MobileTabHeader): in from the icon's side, transform and opacity only. */
-  .mobile-shell[data-platform="mobile"] .mobile-tab-search { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 100%; transform-origin: 100% 50%; animation: mobile-tab-search-in 180ms cubic-bezier(.2, .8, .2, 1) both; }
+  .mobile-shell[data-platform="mobile"] .mobile-tab-search { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 100%; transform-origin: 100% 50%; animation: none; }
   @keyframes mobile-tab-search-in { from { opacity: 0; transform: translateX(24px) scaleX(.92); } }
   @media (prefers-reduced-motion: reduce) { .mobile-shell[data-platform="mobile"] .mobile-tab-search { animation: none; } }
   :root[data-hub-motion="reduced"] .mobile-shell[data-platform="mobile"] .mobile-tab-search { animation: none; }

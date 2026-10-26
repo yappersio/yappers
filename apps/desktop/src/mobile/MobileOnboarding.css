@@ -1,5 +1,7 @@
 /* Mobile presentation of the existing gated onboarding/recovery owners. */
 @layer hub.mobile {
+  /* Pairing is one scan: the title and Cancel provide orientation without a setup timeline. */
+  :root[data-mobile-runtime] .hub-scope-onboarding-card[data-step="pair"] .hub-scope-onboarding-card.hub-part-topline { display: none; }
   /* Phone ambient belongs to its kit; the outer wordmark does not run desktop SVG loops. */
   :root[data-mobile-runtime] .hub-scope-pre-product .hub-scope-brand-bird * { animation: none; }
   :root[data-mobile-runtime] .hub-scope-pre-product.hub-part-root {

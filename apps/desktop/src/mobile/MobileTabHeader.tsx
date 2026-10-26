@@ -5,6 +5,7 @@ import { HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../shared/ui/primitive/HubSearchField";
 import { MobileHeaderSearch } from "./MobileHeaderSearch";
 import { MobileHeaderTool } from "./MobileHeaderTool";
+import { playMorph } from "../shared/ui/overlay/useHubFloating";
 
 export type MobileTab = "people" | "messages" | "spaces" | "settings";
 
@@ -51,7 +52,9 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
   }, [open]);
   // Focused inside the tap itself (the bar shows the field in the same flush): iOS raises its keyboard only then.
   function expand() {
+    const origin = trigger.current?.getBoundingClientRect();
     flushSync(() => setOpen(true));
+    if (origin && field.current) playMorph(field.current, origin);
     field.current?.querySelector("input")?.focus();
   }
   function close() {

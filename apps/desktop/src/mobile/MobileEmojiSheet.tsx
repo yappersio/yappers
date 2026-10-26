@@ -61,8 +61,9 @@ export function MobileEmojiSheet({ id, opener, from = null, label, onClose, onPi
     (document.activeElement instanceof HTMLElement ? document.activeElement : null)?.blur();
     const element = surface.current;
     element?.focus({ preventScroll: true });
-    if (element === null || from === null || mobileReducedMotion()) return undefined;
-    const morph = playMorph(element, from);
+    const origin = from ?? opener?.getBoundingClientRect();
+    if (element === null || !origin || mobileReducedMotion()) return undefined;
+    const morph = playMorph(element, origin);
     return () => morph?.cancel();
   }, []);
   const content = <div className="mobile-emoji-overlay" data-mobile-layer="sheet">

@@ -14,7 +14,10 @@
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji { min-block-size: 48px; font-size: 24px; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-emoji:active { background: var(--hub-surface-pressed); }
   .mobile-emoji-sheet :is(button, [role="radio"]) { min-block-size: 48px; min-inline-size: 48px; }
-  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories { overflow-x: auto; min-block-size: 48px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories { overflow-x: auto; min-block-size: 52px; padding: 2px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-root { display: flex; flex: none; inline-size: max-content; gap: 4px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-categories .hub-scope-toolbar.hub-part-item { flex: 0 0 48px; inline-size: 48px; }
+  .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones .hub-scope-segmented.hub-part-root { min-inline-size: 0; display: grid; grid-template-columns: repeat(6, minmax(48px, 1fr)); gap: 0; padding: 2px; }
   .mobile-emoji-sheet .hub-scope-emoji-picker.hub-part-tones { min-inline-size: 0; overflow-x: auto; }
   :root[data-mobile-keyboard="open"] .mobile-emoji-sheet .hub-scope-emoji-picker:is(.hub-part-categories, .hub-part-tones, .hub-part-preview) { display: none; }
   :root[data-mobile-keyboard="open"] .mobile-emoji-sheet > .hub-scope-emoji-picker.hub-part-root { grid-template-rows: auto auto minmax(0, 1fr); }

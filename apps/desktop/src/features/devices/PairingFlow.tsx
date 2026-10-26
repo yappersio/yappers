@@ -13,6 +13,7 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { deviceLabel } from "./deviceModel";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 export function PairDeviceModal({
   sessionId,
@@ -29,6 +30,7 @@ export function PairDeviceModal({
   portal?: boolean;
 }) {
   const { messages } = useI18n();
+  const mobile = isMobileRuntime();
   const { effective } = useAppearance();
   const [payload, setPayload] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,9 +83,8 @@ export function PairDeviceModal({
       dismissLocked={busy}
       busy={busy}
       closeLabel={messages.common.close}
-      initialFocus={approved === null ? fieldRef : "close"}
+      initialFocus={approved === null && !mobile ? fieldRef : "close"}
       title={approved === null ? messages.devices.pairNewDevice : messages.devices.pairingApproved}
-      description={approved === null ? messages.devices.pairNewDeviceSubtitle : undefined}
       feedback={
         errorCode === null ? null : (
           <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" data-selectable=""
@@ -125,19 +126,19 @@ export function PairDeviceModal({
         <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}
           className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
         >
-          <p>{messages.devices.pairingAuthorityExplanation}</p>
+          <MobileQrScanButton kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
+          <IOSQrScanButton kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
           <HubField label={messages.devices.pairingCode}>
             <HubTextArea
               ref={fieldRef}
               value={payload}
               onChange={(event) => setPayload(event.target.value)}
               maxLength={2_048}
-              rowsMin={3}
-              rowsMax={8}
+              rowsMin={mobile ? 2 : 3}
+              rowsMax={mobile ? 4 : 8}
+              autoCapitalize="none"
             />
           </HubField>
-          <MobileQrScanButton kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
-          <IOSQrScanButton kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
         </form>
       ) : (
         <div className="device-governance-result" role="status">

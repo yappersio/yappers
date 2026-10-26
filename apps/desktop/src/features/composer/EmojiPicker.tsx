@@ -106,7 +106,7 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
   const searching = query.trim() !== "";
   const hasRecents = useMemo(() => catalog !== null &&
     recentEmojiEntries(recents, catalog).some((entry) => entry.group !== 2), [catalog, recents]);
-  const category = shownEmojiCategory(chosen ?? (hasRecents ? "recent" : "all"), searching);
+  const category = shownEmojiCategory(chosen === "recent" && !hasRecents ? "all" : chosen ?? (hasRecents ? "recent" : "all"), searching);
   const ready = catalog !== null && graphics.phase === "ready";
   const busy = state.phase === "idle" || state.phase === "loading" || graphics.phase === "idle" || graphics.phase === "loading";
   const entries = useMemo(() => {

@@ -34,6 +34,7 @@ import { layerStack, useLayer } from "./layerStack";
 import { adoptToast, registerModalFeedback, type ToastId } from "./toast";
 import type { ToastOptions } from "./toastQueue";
 import { useDialogDrag } from "./useDialogDrag";
+import { recentPress } from "../motion/morphOrigin";
 import { playMorph, useOverlayPresence } from "./useHubFloating";
 import { resolveLayerRoot, useModalDepth } from "./useLayerRoot";
 
@@ -168,6 +169,12 @@ function PortaledDialog(
   // and initial focus moves (one opening). Tab stays inside through the
   // stack's trap.
   const opened = useRef(false);
+  const [openerBox] = useState(() => {
+    const pressed = recentPress();
+    if (pressed) return pressed.getBoundingClientRect();
+    const active = document.activeElement;
+    return active instanceof HTMLElement ? active.closest('button, a, [role="button"]')?.getBoundingClientRect() ?? null : null;
+  });
   const propsRef = useRef(props);
   propsRef.current = props;
   const attachFrame = useCallback(
@@ -178,8 +185,9 @@ function PortaledDialog(
       if (frame === null || content === null || opened.current) return;
       opened.current = true;
       const { morphFrom, initialFocus, role } = propsRef.current;
-      if (morphFrom !== null && morphFrom !== undefined) {
-        playMorph(content, morphFrom instanceof HTMLElement ? morphFrom.getBoundingClientRect() : morphFrom);
+      const origin = morphFrom === undefined ? openerBox : morphFrom;
+      if (origin !== null) {
+        playMorph(content, origin instanceof HTMLElement ? origin.getBoundingClientRect() : origin);
       }
       const requested =
         initialFocus === "close"
@@ -187,7 +195,7 @@ function PortaledDialog(
           : (initialFocus?.current ?? null);
       (requested ?? firstFocus(content, role ?? "dialog")).focus({ preventScroll: true });
     },
-    [contentRef, frameRef],
+    [contentRef, frameRef, openerBox],
   );
 
   const root = resolveLayerRoot({ modalDepth: 0, roots: null }, depth === 2 ? "modal-2" : "modal-1");
