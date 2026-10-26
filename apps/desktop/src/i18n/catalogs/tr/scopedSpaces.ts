@@ -66,7 +66,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   dashboardChannelInSpace: (channel: string, space: string) => `${space} içindeki ${channel}`,
   dashboardVoicePeople:(_count:number,formatted:string)=>`${formatted} kişi`,
   dashboardVoiceEmpty:"Kimse yok",
-  dashboardPeopleMore: (count: string) => `ve ${count} kişi daha`,
+  dashboardPeopleMore: (count: string) => `+${count} kişi daha`,
+  dashboardChannelsMore: (count: string) => `+${count} kanal daha`,
+  dashboardVoiceMore: (count: string) => `+${count} ses odası daha`,
 
   createSpace: "Space oluştur",
   createSpaceDialogTitle: "Bir Space oluştur",

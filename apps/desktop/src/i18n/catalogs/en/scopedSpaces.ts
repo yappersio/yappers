@@ -89,7 +89,9 @@ export const scopedSpacesMessages = {
   dashboardChannelInSpace: (channel: string, space: string) => `${channel} in ${space}`,
   dashboardVoicePeople:(count:number,formatted:string)=>`${formatted} ${count===1?"person":"people"}`,
   dashboardVoiceEmpty:"No one here",
-  dashboardPeopleMore: (count: string) => `and ${count} more`,
+  dashboardPeopleMore: (count: string) => `+${count} more`,
+  dashboardChannelsMore: (count: string) => `+${count} more ${count === "1" ? "channel" : "channels"}`,
+  dashboardVoiceMore: (count: string) => `+${count} more voice ${count === "1" ? "room" : "rooms"}`,
 
   createSpace: "Create Space",
   createSpaceDialogTitle: "Create a Space",
