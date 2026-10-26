@@ -1480,6 +1480,14 @@
     background: var(--hub-bg-window);
   }
 
+  .hub-scope-onboarding-stage.hub-part-backdrop::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--sky-world-grade);
+    pointer-events: none;
+  }
+
   .hub-scope-onboarding-stage.hub-part-backdrop > .hub-scope-world.hub-part-world-layer {
     position: absolute;
     inset: 0;

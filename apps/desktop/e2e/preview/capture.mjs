@@ -870,6 +870,18 @@ async function capture(browser, group, options, defects, notes) {
           document.querySelector(`[data-mobile-tab="${tab}"][aria-current="page"]`) !== null,
         expectedRoute.slice(1), { timeout: READY_TIMEOUT_MS });
       }
+      if (options.mobile && !scenarioSteps.length && /^\/spaces\/[^/]+\/channels\//.test(expectedRoute ?? "")) {
+        await page.locator('[data-mobile-shell][data-channel="open"]').waitFor({ state: "visible", timeout: READY_TIMEOUT_MS });
+      }
+      if (!options.mobile) {
+        // Docking can settle after a breakpoint resize. Never accept a frame
+        // with a visible context column still outside the window.
+        await page.waitForFunction(() => [...document.querySelectorAll('[data-scope="shell"][data-part="context"]')].every(node => {
+          const box = node.getBoundingClientRect();
+          return box.width === 0 || getComputedStyle(node).visibility !== "visible" ||
+            (box.left >= -1 && box.right <= innerWidth + 1);
+        }), undefined, { timeout: READY_TIMEOUT_MS });
+      }
       if (options.screenshots) {
         await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
       }
