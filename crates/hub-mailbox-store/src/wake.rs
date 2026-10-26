@@ -15,6 +15,8 @@ use hub_core::mailbox_next::{
         slots::{SlotRecord, SlotState},
     },
 };
+#[cfg(test)]
+mod batch_tests;
 mod dispatch;
 pub use dispatch::WakeDispatch;
 

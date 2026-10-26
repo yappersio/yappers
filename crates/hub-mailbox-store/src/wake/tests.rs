@@ -12,7 +12,7 @@ use hub_core::{
     wire::WireVersion,
 };
 
-fn registration(byte: u8) -> BoundedBytes<640> {
+pub(super) fn registration(byte: u8) -> BoundedBytes<640> {
     BoundedBytes::new(
         encode_canonical_body(&SealedPushRegistration {
             version: WireVersion::new(),
