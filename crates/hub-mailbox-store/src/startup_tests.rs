@@ -85,8 +85,10 @@ fn unsupported_marker_and_missing_ledger_are_refused_without_replacing_message_d
         let message = fixture.message_path();
         let ledger = fixture.ledger_path();
         let config = fixture.store.config().clone();
-        let bytes = std::fs::metadata(&message).unwrap().len();
         drop(fixture.store);
+        // A valid redb close can trim allocator pages; preservation begins at
+        // the completed close, before the attempted unsupported reopen.
+        let closed = std::fs::read(&message).unwrap();
         if missing_ledger {
             std::fs::rename(&ledger, fixture.dir.path().join("saved-ledger.redb")).unwrap();
         }
@@ -96,7 +98,16 @@ fn unsupported_marker_and_missing_ledger_are_refused_without_replacing_message_d
         } else {
             assert!(matches!(opened, Err(StoreError::Format)));
         }
-        assert_eq!(std::fs::metadata(message).unwrap().len(), bytes);
+        assert!(
+            std::fs::read(&message).unwrap() == closed,
+            "refused startup changed the closed message image"
+        );
+        if missing_ledger {
+            assert!(
+                !ledger.exists(),
+                "refusal must not create an empty replacement ledger"
+            );
+        }
     }
 }
 
@@ -144,4 +155,55 @@ fn loss_of_message_image_replays_existing_signed_control_without_root_resigning(
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn fresh_absent_zero_length_and_empty_redb_images_can_initialize() {
+    for state in 0..3 {
+        let fixture = Fixture::new(1);
+        let config = fixture.store.config().clone();
+        let clock = fixture.clock;
+        let directory = tempfile::tempdir().unwrap();
+        let message = directory.path().join("messages.redb");
+        let ledger = directory.path().join("ledger.redb");
+        if state == 1 {
+            std::fs::write(&message, []).unwrap();
+            std::fs::write(&ledger, []).unwrap();
+        } else if state == 2 {
+            drop(redb::Database::create(&message).unwrap());
+            drop(redb::Database::create(&ledger).unwrap());
+        }
+        let store = Store::open(&message, &ledger, config.clone(), clock, [89; 16]).unwrap();
+        assert_eq!(store.incarnation().as_bytes(), &[89; 16]);
+        assert_eq!(
+            store
+                .read(|tx| Ok(counters::global(tx)?.allocations))
+                .unwrap(),
+            0
+        );
+        drop(store);
+        let reopened = Store::open(&message, &ledger, config, clock, [90; 16]).unwrap();
+        assert_eq!(reopened.incarnation().as_bytes(), &[89; 16]);
+    }
+}
+
+#[test]
+fn a_zero_length_ledger_cannot_modify_an_existing_message_image() {
+    let fixture = Fixture::new(1);
+    let message = fixture.message_path();
+    let ledger = fixture.ledger_path();
+    let config = fixture.store.config().clone();
+    drop(fixture.store);
+    let closed = std::fs::read(&message).unwrap();
+    std::fs::rename(&ledger, fixture.dir.path().join("saved-ledger.redb")).unwrap();
+    std::fs::write(&ledger, []).unwrap();
+    assert!(matches!(
+        Store::open(&message, &ledger, config, fixture.clock, [99; 16]),
+        Err(StoreError::LedgerMissing)
+    ));
+    assert!(
+        std::fs::read(&message).unwrap() == closed,
+        "refused startup changed the closed message image"
+    );
+    assert_eq!(std::fs::metadata(&ledger).unwrap().len(), 0);
 }

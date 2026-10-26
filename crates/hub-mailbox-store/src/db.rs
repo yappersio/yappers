@@ -4,6 +4,7 @@
 //! corruption nor an unknown format causes files to be moved aside or erased.
 
 mod operations;
+mod preflight;
 
 use crate::transaction::WriteTransaction;
 use crate::{
@@ -77,6 +78,7 @@ impl Store {
         }
         let encoded = encode_canonical_body(&config.supported_plan)?;
         decode_canonical_body::<hub_core::mailbox_next::provisioning::Plan>(&encoded)?;
+        preflight::validate_paths(message_path, ledger_path, &config)?;
         let ledger_cache = (config.cache_bytes / 8).max(1);
         let mut builder = Database::builder();
         builder.set_cache_size(ledger_cache);
