@@ -29,15 +29,19 @@ fn test_now_ms() -> u64 {
         .expect("system clock is available and in range")
 }
 
-/// Polls `condition` every 50 ms until it holds; `guard` is a hang guard only.
+/// Polls `condition` every 50 ms until it holds; `guard` is a hang guard only, in real time.
+/// Paused time jumps from timer to timer whenever this runtime idles, as it does while the blob
+/// store answers a pin from its own runtime, so the paused time a walk takes grows with how
+/// loaded the machine is: a paused guard would fail a healthy walk on a busy machine.
 async fn wait_for(guard: Duration, mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(guard, async {
-        while !condition() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the mirror runtime reaches the expected state");
+    let deadline = std::time::Instant::now() + guard;
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the mirror runtime reaches the expected state"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn progress(owner: &TestAccount, room: RoomId) -> MirrorRoomProgress {
@@ -160,7 +164,7 @@ async fn a_busy_space_is_walked_once_and_its_mirror_holds_every_file() {
         .app
         .scoped_rooms()
         .set_mirrored_spaces(BTreeSet::from([room]));
-    // About 20 s of paused time when it works; a red run stops well before ten minutes.
+    // Real time (see `wait_for`); a red run stops well before ten minutes.
     let guard = Duration::from_secs(120);
     wait_for(guard, || {
         let progress = progress(&owner, room);
