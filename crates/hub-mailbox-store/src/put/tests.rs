@@ -1,0 +1,325 @@
+//! Real custody transactions preserve first acceptance, isolated ACKs and fences.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+use super::*;
+use crate::test_support::Fixture;
+use hub_core::{
+    bounded::BoundedBytes,
+    codec::{CanonicalBytes, decode_canonical_body, encode_canonical_body},
+    mailbox_next::{
+        copy::{CopyHeader, SizeClass},
+        grants::{GrantKind, GrantUpdate},
+        ids::{CopyId, GrantId},
+        inbox::{Ack, AckDisposition, AckEntry, Get, Pending},
+        replies::{GetState, StatusState},
+        requests::GrantBatch,
+        storage_types::control_rows::StoredGrant,
+    },
+    wire::Ed25519Signature,
+};
+
+pub(crate) fn copy_request(f: &Fixture, id: u8, wake: Wake) -> Put {
+    let copy = Copy {
+        header: CanonicalBytes::from_value(&CopyHeader {
+            copy_id: CopyId::from_bytes([id; 32]),
+            grant_id: f.grant_id,
+            epoch: 1,
+            not_after: f.clock.wall_ms + 29 * 86_400_000,
+            wake,
+            size_class: SizeClass::KIB_4,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        enc: [4; 32],
+        ciphertext: BoundedBytes::new(vec![5; 4096]).unwrap(),
+        ext: Default::default(),
+    };
+    let mut request = Put {
+        copy: CanonicalBytes::from_value(&copy).unwrap(),
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    sign(f, &mut request);
+    request
+}
+pub(crate) fn sign(f: &Fixture, request: &mut Put) {
+    let context = f.context(0, 50);
+    request.signature = f
+        .writer
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::PUT.code(),
+            &request.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+}
+pub(crate) fn submit(f: &Fixture, request: &Put) {
+    let _ = f
+        .store
+        .put(f.clock, None, &f.context(0, 50), request)
+        .unwrap();
+}
+pub(crate) fn ack(f: &Fixture, slot: usize, id: u8, disposition: AckDisposition) {
+    let request = Ack {
+        entries: BoundedVec::new(vec![
+            CanonicalBytes::from_value(&AckEntry {
+                copy_id: CopyId::from_bytes([id; 32]),
+                disposition,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    let _ = f
+        .store
+        .ack(f.clock, &f.actors[slot], &f.context(slot, 51), &request)
+        .unwrap();
+}
+fn status(f: &Fixture, id: u8) -> StatusState {
+    let context = f.context(0, 52);
+    let mut request = Status {
+        grant_id: f.grant_id,
+        ids: BoundedVec::new(vec![CopyId::from_bytes([id; 32])]).unwrap(),
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    request.signature = f
+        .writer
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::STATUS.code(),
+            &request.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    f.store
+        .status(f.clock, None, &context, &request)
+        .unwrap()
+        .states
+        .as_slice()[0]
+}
+pub(crate) fn meta(f: &Fixture, id: u8) -> Option<CopyMetaRow> {
+    f.store
+        .read(|tx| data::metadata(tx, CopyId::from_bytes([id; 32])))
+        .unwrap()
+}
+
+#[test]
+fn ack_is_slot_isolated_and_retained_identity_is_uniform() {
+    let f = Fixture::new(2);
+    let original = copy_request(&f, 11, Wake::NONE);
+    submit(&f, &original);
+    let row = meta(&f, 11).unwrap();
+    assert_eq!(row.pending_bitmap.count_ones(), 2);
+    let usage = f
+        .store
+        .read(|tx| counters::allocation_usage(tx, f.allocation))
+        .unwrap();
+    let mut changed = original.clone();
+    let mut copy = changed.copy.decode().unwrap();
+    copy.ciphertext = BoundedBytes::new(vec![99; 4096]).unwrap();
+    changed.copy = CanonicalBytes::from_value(&copy).unwrap();
+    sign(&f, &mut changed);
+    submit(&f, &changed);
+    let stored = f
+        .store
+        .read(|tx| tables::raw_get(tx, schema::COPY_BODIES, &[11; 32]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored, original.copy.as_bytes());
+    assert_eq!(
+        f.store
+            .read(|tx| counters::allocation_usage(tx, f.allocation))
+            .unwrap()
+            .resident_bytes,
+        usage.resident_bytes
+    );
+    ack(&f, 0, 11, AckDisposition::REJECTED);
+    let row = meta(&f, 11).unwrap();
+    assert_eq!(row.pending_bitmap.count_ones(), 1);
+    assert!(!row.holder_evidence);
+    ack(&f, 1, 11, AckDisposition::STORED);
+    assert!(meta(&f, 11).is_none());
+    assert_eq!(status(&f, 11), StatusState::COMMITTED);
+    submit(&f, &changed);
+    assert!(meta(&f, 11).is_none());
+    assert_eq!(status(&f, 11), StatusState::COMMITTED);
+    assert_eq!(
+        f.store
+            .read(|tx| counters::allocation_usage(tx, f.allocation))
+            .unwrap()
+            .resident_items,
+        0
+    );
+}
+
+#[test]
+fn own_history_without_a_sibling_creates_only_a_fence() {
+    let f = Fixture::new(1);
+    let mut request = copy_request(&f, 12, Wake::NONE);
+    let mut copy = request.copy.decode().unwrap();
+    let mut header = copy.header.decode().unwrap();
+    header.grant_id = GrantId::from_bytes([0; 16]);
+    copy.header = CanonicalBytes::from_value(&header).unwrap();
+    request.copy = CanonicalBytes::from_value(&copy).unwrap();
+    let context = f.context(0, 53);
+    request.signature = f.slot_keys[0]
+        .sign_command(
+            &context.exporter,
+            &context.request_id,
+            FrameKind::PUT.code(),
+            &request.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    let _ = f
+        .store
+        .put(f.clock, Some(&f.actors[0]), &context, &request)
+        .unwrap();
+    assert!(meta(&f, 12).is_none());
+    assert!(
+        f.store
+            .read(|tx| tables::raw_get(tx, schema::TOMBSTONES, &[12; 32]))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        f.store
+            .read(|tx| counters::allocation_usage(tx, f.allocation))
+            .unwrap()
+            .resident_bytes,
+        0
+    );
+}
+
+#[test]
+fn quota_evicts_only_holder_backed_oldest_within_the_grant() {
+    let f = Fixture::new(2);
+    let stored: StoredGrant = f
+        .store
+        .read(|tx| {
+            Ok(tables::get(
+                tx,
+                schema::GRANTS,
+                &schema::grant_key(GrantKind::WRITE, f.grant_id),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    let mut update = stored.update.decode().unwrap();
+    let mut grant: Grant = decode_canonical_body(update.payload.as_slice()).unwrap();
+    grant.revision += 1;
+    grant.max_items = 2;
+    update.payload = BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap();
+    let batch = GrantBatch {
+        grants: BoundedVec::new(vec![
+            CanonicalBytes::<GrantUpdate, 219>::from_value(&update).unwrap(),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    let _ = f
+        .store
+        .grant_batch(&f.actors[0], &f.context(0, 54), &batch, f.clock)
+        .unwrap();
+    submit(&f, &copy_request(&f, 21, Wake::NONE));
+    submit(&f, &copy_request(&f, 22, Wake::NONE));
+    let next = copy_request(&f, 23, Wake::NONE);
+    assert!(matches!(
+        f.store.put(f.clock, None, &f.context(0, 50), &next),
+        Err(StoreError::Quota)
+    ));
+    ack(&f, 0, 21, AckDisposition::STORED);
+    submit(&f, &next);
+    assert!(meta(&f, 21).is_none());
+    assert!(meta(&f, 22).is_some());
+    assert!(meta(&f, 23).is_some());
+    assert_eq!(status(&f, 21), StatusState::COMMITTED);
+}
+
+#[test]
+fn unknown_metadata_is_parked_without_stopping_pending_or_later_get_ids() {
+    let f = Fixture::new(2);
+    submit(&f, &copy_request(&f, 31, Wake::NONE));
+    submit(&f, &copy_request(&f, 32, Wake::NONE));
+    let _ = f
+        .store
+        .write(f.clock, false, |tx, _| {
+            let row = data::metadata(tx, CopyId::from_bytes([31; 32]))?.unwrap();
+            let mut bytes = encode_canonical_body(&row)?;
+            bytes.extend_from_slice(&[3, 3, 1, 9]);
+            tables::raw_put(tx, schema::COPY_META, &[31; 32], &bytes)
+        })
+        .unwrap();
+    let pending = f
+        .store
+        .pending(
+            f.clock,
+            &f.actors[0],
+            &f.context(0, 55),
+            &Pending {
+                after_seq: 0,
+                limit: 64,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.items.len(), 1);
+    assert_eq!(
+        pending.items.as_slice()[0]
+            .decode()
+            .unwrap()
+            .header
+            .decode()
+            .unwrap()
+            .copy_id,
+        CopyId::from_bytes([32; 32])
+    );
+    let get = Get {
+        ids: BoundedVec::new(vec![
+            CopyId::from_bytes([31; 32]),
+            CopyId::from_bytes([32; 32]),
+        ])
+        .unwrap(),
+        byte_budget: 1_048_576,
+        ext: Default::default(),
+    };
+    let results = f
+        .store
+        .get(f.clock, &f.actors[0], &f.context(0, 56), &get)
+        .unwrap();
+    assert!(results[0].is_err());
+    assert_eq!(results[1].as_ref().unwrap().state, GetState::BODY);
+    assert!(results[1].as_ref().unwrap().last);
+}
+
+#[test]
+fn expiry_fence_survives_equality_and_unhealthy_clock_refuses_pruning() {
+    let mut f = Fixture::new(1);
+    let mut request = copy_request(&f, 41, Wake::NONE);
+    let mut copy = request.copy.decode().unwrap();
+    let mut header = copy.header.decode().unwrap();
+    header.not_after = f.clock.wall_ms + 1000;
+    copy.header = CanonicalBytes::from_value(&header).unwrap();
+    request.copy = CanonicalBytes::from_value(&copy).unwrap();
+    sign(&f, &mut request);
+    submit(&f, &request);
+    ack(&f, 0, 41, AckDisposition::STORED);
+    let unhealthy = ClockSample {
+        wall_ms: f.clock.wall_ms + 1_000_000,
+        monotonic_ms: f.clock.monotonic_ms,
+    };
+    assert!(matches!(
+        f.store.sweep_expired(unhealthy),
+        Err(StoreError::Clock)
+    ));
+    f.clock.wall_ms += 301_000;
+    f.clock.monotonic_ms += 301_000;
+    let _ = f.store.sweep_expired(f.clock).unwrap();
+    assert_eq!(status(&f, 41), StatusState::COMMITTED);
+    f.clock.wall_ms += 1;
+    f.clock.monotonic_ms += 1;
+    let _ = f.store.sweep_expired(f.clock).unwrap();
+    assert_eq!(status(&f, 41), StatusState::GONE);
+}

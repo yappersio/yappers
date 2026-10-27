@@ -2703,6 +2703,8 @@ pub enum HubStreamError {
     PeerStoppedResponse,
 }
 
+pub(crate) const STREAM_LIMIT_CODE: u32 = 0x101;
+
 fn stream_limit_code() -> iroh::endpoint::VarInt {
-    iroh::endpoint::VarInt::from_u32(0x101)
+    iroh::endpoint::VarInt::from_u32(STREAM_LIMIT_CODE)
 }

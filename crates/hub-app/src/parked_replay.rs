@@ -47,6 +47,11 @@ enum ReplayError {
     Retry(#[source] MessageArchiveStoreError),
 }
 fn replay(app: &HubApp, device: &DeviceKeyBundle, row: &ParkedUnknown) -> Result<(), ReplayError> {
+    // Mailbox replay keeps portable proof and uses its own exact-row CAS path.
+    // The legacy friend-content classifier must never retire an own-history carrier.
+    if row.key.category == hub_store::ParkedUnknownCategory::MailboxContent {
+        return Ok(());
+    }
     // An envelope this build cannot read stays parked for one that can.
     let Ok(envelope) = decode_canonical_body::<PacketEnvelope>(&row.bytes) else {
         return Ok(());

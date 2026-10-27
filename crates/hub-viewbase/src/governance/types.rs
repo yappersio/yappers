@@ -1,0 +1,182 @@
+//! Shared governance types implementation.
+
+use super::*;
+
+pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
+pub const MAX_ANCESTRY_STEPS: usize = 10_000_000;
+pub(super) const COMPLETE_GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str =
+    "hub.complete-governance-envelope-digest.v1";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedGovernanceNode {
+    pub governance_op_id: GovernanceOpId,
+    pub logical_height: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BufferedGovernanceNode {
+    pub governance_op_id: GovernanceOpId,
+    pub reason: GovernanceBufferReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RejectedGovernanceNode {
+    pub governance_op_id: GovernanceOpId,
+    pub reason: GovernanceRejectionReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FreezeConstraint {
+    pub governance_op_id: GovernanceOpId,
+    pub frozen_seq: u64,
+    pub frozen_head: Option<OperationId>,
+    pub relationship_lane_map_root: SparseMerkleRoot,
+    pub room_lane_map_root: Option<SparseMerkleRoot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceGenerationState<A = DeviceAuthorizedPayload> {
+    pub device_generation: u32,
+    pub authorization_ids: Vec<GovernanceOpId>,
+    pub selected_authorization_id: Option<GovernanceOpId>,
+    pub authorization: Option<A>,
+    pub conflicting_authorizations: bool,
+    pub conflict_resolved: bool,
+    pub freezes: Vec<FreezeConstraint>,
+    pub activation_id: Option<GovernanceOpId>,
+    pub pending: bool,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceGovernanceState<A = DeviceAuthorizedPayload> {
+    pub device_id: DeviceId,
+    pub generations: Vec<DeviceGenerationState<A>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceReduction {
+    pub account_id: AccountId,
+    pub accepted: Vec<AcceptedGovernanceNode>,
+    pub buffered: Vec<BufferedGovernanceNode>,
+    pub rejected: Vec<RejectedGovernanceNode>,
+    pub governance_heads: Vec<GovernanceOpId>,
+    pub mailbox_inbox_id: Option<MailboxInboxId>,
+    pub devices: Vec<DeviceGovernanceState>,
+    pub manifest: Result<DeviceManifest, ManifestError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompleteGovernance {
+    pub(super) reduction: GovernanceReduction,
+    pub(super) trusted_digests: Arc<BTreeMap<GovernanceOpId, [u8; 32]>>,
+}
+
+/// Compact proof that a manifest was produced by complete validated governance.
+/// Store mutations must still compare its heads to the current durable frontier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GovernanceAuthoritySnapshot {
+    manifest: DeviceManifest,
+}
+
+impl CompleteGovernance {
+    #[must_use]
+    pub fn reduction(&self) -> &GovernanceReduction {
+        &self.reduction
+    }
+
+    pub fn authority_snapshot(&self) -> Result<GovernanceAuthoritySnapshot, ManifestError> {
+        Ok(GovernanceAuthoritySnapshot {
+            manifest: self.reduction.manifest.clone()?,
+        })
+    }
+
+    pub(crate) fn trusted_digest(&self, governance_op_id: GovernanceOpId) -> Option<[u8; 32]> {
+        self.trusted_digests.get(&governance_op_id).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_manifest(account_id: AccountId, manifest: DeviceManifest) -> Self {
+        Self {
+            reduction: GovernanceReduction {
+                account_id,
+                accepted: Vec::new(),
+                buffered: Vec::new(),
+                rejected: Vec::new(),
+                governance_heads: Vec::new(),
+                mailbox_inbox_id: Some(manifest.id_body.mailbox_inbox_id),
+                devices: Vec::new(),
+                manifest: Ok(manifest),
+            },
+            trusted_digests: Arc::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl GovernanceAuthoritySnapshot {
+    #[must_use]
+    pub fn manifest(&self) -> &DeviceManifest {
+        &self.manifest
+    }
+
+    #[must_use]
+    pub fn account_id(&self) -> AccountId {
+        self.manifest.id_body.account_id
+    }
+
+    #[must_use]
+    pub fn governance_heads(&self) -> &[GovernanceOpId] {
+        self.manifest.id_body.governance_heads.as_slice()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CompleteGovernanceError {
+    #[error(transparent)]
+    Reduction(#[from] GovernanceReduceError),
+    #[error("governance evidence has unresolved buffered nodes")]
+    Buffered,
+    #[error("trusted governance catalog does not contain operation: {governance_op_id:?}")]
+    TrustedCatalogMissing { governance_op_id: GovernanceOpId },
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GovernanceValidationCounts {
+    pub(crate) signature_checks: usize,
+    pub(crate) reductions: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static VALIDATION_COUNTS: Cell<GovernanceValidationCounts> =
+        const { Cell::new(GovernanceValidationCounts { signature_checks: 0, reductions: 0 }) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_governance_validation_counts() {
+    VALIDATION_COUNTS.set(GovernanceValidationCounts::default());
+}
+
+#[cfg(test)]
+pub(crate) fn governance_validation_counts() -> GovernanceValidationCounts {
+    VALIDATION_COUNTS.get()
+}
+
+#[cfg(test)]
+pub(super) fn record_signature_check() {
+    let counts = VALIDATION_COUNTS.get();
+    VALIDATION_COUNTS.set(GovernanceValidationCounts {
+        signature_checks: counts.signature_checks + 1,
+        ..counts
+    });
+}
+
+#[cfg(test)]
+pub(super) fn record_reduction() {
+    let counts = VALIDATION_COUNTS.get();
+    VALIDATION_COUNTS.set(GovernanceValidationCounts {
+        reductions: counts.reductions + 1,
+        ..counts
+    });
+}

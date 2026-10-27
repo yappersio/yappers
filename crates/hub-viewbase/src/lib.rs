@@ -54,8 +54,9 @@ pub use error::{
 pub use governance::{
     AcceptedGovernanceNode, BufferedGovernanceNode, CompleteGovernance, CompleteGovernanceError,
     DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, GovernanceAuthoritySnapshot,
-    GovernanceReduction, MAX_DERIVED_MANIFESTS, RejectedGovernanceNode, historical_manifests,
-    reduce_governance, validate_complete_governance,
+    GovernanceReduction, MAX_DERIVED_MANIFESTS, MailboxAuthorityError, RejectedGovernanceNode,
+    ValidatedMailboxAuthority, historical_manifests, reduce_governance,
+    validate_complete_governance,
 };
 pub use governance_cas::{GovernanceCas, GovernanceCasSnapshot};
 pub use hub_card_governance_bootstrap::{

@@ -1,21 +1,20 @@
 //! Durable effects of authenticated current-sibling history entries (MD5).
 
+mod copied_edit;
+pub(crate) use copied_edit::{PreparedCopiedEdit, apply_copied_edit_in_write, prepare_copied_edit};
+
 use hub_core::{
-    dm_history::{DmHistoryDelete, DmHistoryEdit},
+    dm_history::DmHistoryDelete,
     ids::{AccountId, DeliveryId},
     limits::ALLOWED_CLOCK_SKEW_MS,
-    wire::ActivityDirection,
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, LocalMessageDirection};
+use hub_crypto::LocalMessageDirection;
 use redb::ReadableTable;
 
 use crate::schema;
 
 use super::{
-    changes::{
-        ChangeOutcome, EditChange, apply_edit_in_write, prepare_edit, record_in_write,
-        tombstone_in_write,
-    },
+    changes::{record_in_write, tombstone_in_write},
     codec::{CHECKSUM_BYTES, SliceReader, checksum, decode_record},
     history::{LogSubject, append_log_in_write},
     keys::{
@@ -513,97 +512,6 @@ fn clear_inner_in_write(
 }
 
 impl MessageArchiveRepository<'_> {
-    /// Applies an edit only after the caller authenticates a current same-account sibling.
-    /// A missing legacy target without the optional direction hint is retried, never guessed.
-    pub fn admit_copied_edit(
-        &self,
-        device: &DeviceKeyBundle,
-        account: AccountId,
-        peer: AccountId,
-        body: &DmHistoryEdit,
-        admitted_at_ms: u64,
-        entropy: &mut impl EntropySource,
-    ) -> Result<bool, MessageArchiveStoreError> {
-        body.validate_shape()
-            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
-        validate_conversation(account, peer)?;
-        let write = crate::durable_write(&self.store.database())?;
-        if let Some(tombstone) = copied_tombstone_in_write(&write, account, body.target)? {
-            if tombstone.peer_account_id != peer {
-                return Err(MessageArchiveStoreError::DeliveryConflict);
-            }
-            return Ok(false);
-        }
-        if let Some(tombstone) = tombstone_in_write(&write, account, body.target)? {
-            if tombstone.peer_account_id != peer {
-                return Err(MessageArchiveStoreError::DeliveryConflict);
-            }
-            return Ok(false);
-        }
-        let original = record_in_write(&write, account, body.target)?;
-        if original
-            .as_ref()
-            .is_some_and(|(message, _)| message.peer_account_id() != peer)
-        {
-            return Err(MessageArchiveStoreError::DeliveryConflict);
-        }
-        let hinted = match body.ext.direction {
-            Some(ActivityDirection::SENT) => Some(LocalMessageDirection::Outgoing),
-            Some(ActivityDirection::RECEIVED) => Some(LocalMessageDirection::Incoming),
-            Some(_) => return Err(MessageArchiveStoreError::InvalidPlaintext),
-            None => None,
-        };
-        let direction = original
-            .as_ref()
-            .map(|(message, _)| message.direction())
-            .or(hinted)
-            .ok_or(MessageArchiveStoreError::CopiedEditNeedsOriginal)?;
-        if hinted.is_some_and(|hint| hint != direction) {
-            return Err(MessageArchiveStoreError::DeliveryConflict);
-        }
-        // PM-16: the peer's edit written while this account blocked it is never applied.
-        if direction == LocalMessageDirection::Incoming
-            && crate::account_blocks::sent_while_blocked_in_write(
-                &write,
-                account,
-                peer,
-                body.edited_at_ms,
-            )?
-        {
-            return Ok(false);
-        }
-        if super::changes::copied_edit_is_replay_in_write(
-            &write, device, account, peer, direction, body,
-        )? {
-            return Ok(false);
-        }
-        let prepared = prepare_edit(
-            device,
-            account,
-            EditChange {
-                author_account_id: if direction == LocalMessageDirection::Outgoing {
-                    account
-                } else {
-                    peer
-                },
-                peer_account_id: peer,
-                target: body.target,
-                edit_delivery_id: body.edit_delivery_id,
-                edit_packet_id: body.edit_packet_id,
-                edited_at_ms: body.edited_at_ms,
-                text: body.text.as_str(),
-            },
-            admitted_at_ms,
-            entropy,
-        )?;
-        let outcome = apply_edit_in_write(&write, &prepared)?;
-        write.commit()?;
-        Ok(matches!(
-            outcome,
-            ChangeOutcome::Applied | ChangeOutcome::Pending
-        ))
-    }
-
     /// A trusted sibling's deletion is bound to account/peer/target, even before its original.
     /// The tombstone records no invented message author or direction.
     pub fn admit_copied_delete(
@@ -641,22 +549,49 @@ impl MessageArchiveRepository<'_> {
             return Err(MessageArchiveStoreError::InvalidEnvelope);
         }
         let write = crate::durable_write(&self.store.database())?;
-        let incoming = record_in_write(&write, account, body.target)?
+        let outcome = self.admit_copied_delete_and_cancel_pending_in_write(
+            &write,
+            account,
+            peer,
+            body,
+            admitted_at_ms,
+        )?;
+        write.commit()?;
+        Ok(outcome)
+    }
+
+    /// Shared delete/cancellation effect for an existing history or mailbox writer.
+    /// The caller retains the delivery lock against an already-running send.
+    pub(crate) fn admit_copied_delete_and_cancel_pending_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        account: AccountId,
+        peer: AccountId,
+        body: &DmHistoryDelete,
+        admitted_at_ms: u64,
+    ) -> Result<(bool, bool), MessageArchiveStoreError> {
+        body.validate_shape()
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
+        validate_conversation(account, peer)?;
+        if admitted_at_ms == 0 {
+            return Err(MessageArchiveStoreError::InvalidEnvelope);
+        }
+        let incoming = record_in_write(write, account, body.target)?
             .is_some_and(|(message, _)| message.direction() == LocalMessageDirection::Incoming)
-            || tombstone_in_write(&write, account, body.target)?
+            || tombstone_in_write(write, account, body.target)?
                 .is_some_and(|tombstone| tombstone.author_account_id == peer);
         let outbox = self.store.outbox();
         let cancelled = if incoming {
             // An incoming target cannot cancel an unrelated own delivery with a colliding id.
             // Route validation also covers terminal metadata before any archive mutation.
             outbox
-                .pending_for_route_in_write(&write, account, peer, body.target)
+                .pending_for_route_in_write(write, account, peer, body.target)
                 .map_err(|error| MessageArchiveStoreError::Outbox(Box::new(error)))?;
             false
         } else {
             outbox
                 .cancel_pending_for_route_in_write(
-                    &write,
+                    write,
                     account,
                     peer,
                     body.target,
@@ -664,8 +599,7 @@ impl MessageArchiveRepository<'_> {
                 )
                 .map_err(|error| MessageArchiveStoreError::Outbox(Box::new(error)))?
         };
-        let changed = self.copied_delete_in_write(&write, account, peer, body)?;
-        write.commit()?;
+        let changed = self.copied_delete_in_write(write, account, peer, body)?;
         Ok((changed, cancelled))
     }
 

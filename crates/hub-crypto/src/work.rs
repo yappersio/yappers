@@ -7,11 +7,13 @@
 //! random start until one makes the difficulty, about `2^bits` evaluations; a verifier runs
 //! one.
 //!
-//! Three uses, each its own context:
+//! Each use has its own context:
 //! - a friend request to a stranger, bound to the sender and the recipient account
 //!   ([`friend_request_work_challenge`]), at the difficulty the recipient published;
 //! - a first-contact mailbox submission, bound to the submitting endpoint, the target inbox
 //!   and the item ([`mailbox_submit_work_challenge`]), at the difficulty the mailbox asked;
+//! - the unwired mailbox admission contract, bound to its store and exact signed offer
+//!   ([`mailbox_work_challenge`]), which includes the purpose, writer and frozen body hash;
 //! - a join through a Space's join link (6e E2), bound to the seed the link device handed
 //!   out, the room, the link and the requester's account ([`join_link_work_challenge`]), at
 //!   the difficulty the link device asked.
@@ -29,6 +31,7 @@ use crate::EntropySource;
 
 const FRIEND_REQUEST_CONTEXT: &str = "hub.friend-request-work.v1";
 const MAILBOX_SUBMIT_CONTEXT: &str = "hub.mailbox-submit-work.v1";
+const MAILBOX_WORK_CONTEXT: &str = "hub.mailbox.work-challenge.v1";
 const JOIN_LINK_CONTEXT: &str = "hub.join-link-work.v1";
 /// How many attempts a solver makes for each one the difficulty takes on average: missing a
 /// solution in `64 * 2^bits` tries happens with odds of about `e^-64`.
@@ -80,6 +83,16 @@ pub fn mailbox_submit_work_challenge(
         MAILBOX_SUBMIT_CONTEXT,
         &[sender.as_bytes(), inbox_id.as_bytes(), item_id.as_bytes()],
     )
+}
+
+/// Binds mailbox admission work to its store and exact signed canonical WorkOffer.
+/// The typed mailbox verifier checks the offer and body before evaluating this challenge.
+#[must_use]
+pub fn mailbox_work_challenge(
+    store: hub_core::mailbox_next::ids::StoreId,
+    canonical_offer: &[u8],
+) -> WorkChallenge {
+    challenge(MAILBOX_WORK_CONTEXT, &[store.as_bytes(), canonical_offer])
 }
 
 /// The challenge of a join of `requester` to `room_id` through the link `link_operation_id`,
@@ -350,5 +363,23 @@ mod tests {
         assert_eq!(leading_zero_bits(&[0x01, 0xff]), 7);
         assert_eq!(leading_zero_bits(&[0, 0x10]), 11);
         assert_eq!(leading_zero_bits(&[0, 0]), 16);
+    }
+
+    #[test]
+    fn mailbox_offer_challenge_matches_independent_length_framing_vector() {
+        let store = hub_core::mailbox_next::ids::StoreId::from_bytes([17; 16]);
+        let value = mailbox_work_challenge(store, &[1, 2, 3]);
+        assert_eq!(
+            data_encoding::HEXLOWER.encode(&value.0),
+            "2cdb443e24f9b76b0eec8818578075a7b7ebe7e742f27a949c018859208c9277"
+        );
+        assert_ne!(value, mailbox_work_challenge(store, &[1, 2, 4]));
+        assert_ne!(
+            value,
+            mailbox_work_challenge(
+                hub_core::mailbox_next::ids::StoreId::from_bytes([18; 16]),
+                &[1, 2, 3]
+            )
+        );
     }
 }

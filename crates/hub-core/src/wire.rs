@@ -803,11 +803,13 @@ macro_rules! open_u16_registry {
         pub struct $name(u16);
 
         impl $name {
-            $(pub const $constant: Self = Self($code);)+
+            $(#[doc = concat!("Registry code `", stringify!($constant), "`.")]
+            pub const $constant: Self = Self($code);)+
 
             /// Retired codes: they never decode and are never reused.
             pub const RESERVED: &'static [u16] = &[$($($reserved),+)?];
 
+            /// Returns the canonical open numeric code.
             #[must_use]
             pub const fn code(self) -> u16 {
                 self.0
@@ -822,38 +824,39 @@ macro_rules! open_u16_registry {
             /// Whether `code` is a retired code of this registry.
             #[must_use]
             pub const fn is_reserved(code: u16) -> bool {
-                reserved_contains(Self::RESERVED, code)
+                $crate::wire::reserved_contains(Self::RESERVED, code)
+            }
+        }
+
+        impl $name {
+            /// Constructs any live or future code, refusing permanently retired values.
+            #[must_use]
+            pub const fn from_code(code: u16) -> Option<Self> {
+                if Self::is_reserved(code) { None } else { Some(Self(code)) }
             }
         }
 
         const _: () = {
-            let mut index = 0;
-            while index < $name::RESERVED.len() {
-                assert!(
-                    !$name($name::RESERVED[index]).is_known(),
-                    "a reserved code is reused"
-                );
-                index += 1;
-            }
+            $($(assert!(!$name($reserved).is_known(), "a reserved code is reused");)+)?
         };
 
-        impl Serialize for $name {
+        impl serde::Serialize for $name {
             fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
             where
-                S: Serializer,
+                S: serde::Serializer,
             {
                 serializer.serialize_u16(self.0)
             }
         }
 
-        impl<'de> Deserialize<'de> for $name {
+        impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
             where
-                D: Deserializer<'de>,
+                D: serde::Deserializer<'de>,
             {
-                let code = u16::deserialize(deserializer)?;
+                let code = <u16 as serde::Deserialize<'de>>::deserialize(deserializer)?;
                 if Self::is_reserved(code) {
-                    return Err(de::Error::custom(concat!(
+                    return Err(serde::de::Error::custom(concat!(
                         "reserved ",
                         stringify!($name),
                         " code"
@@ -864,6 +867,8 @@ macro_rules! open_u16_registry {
         }
     };
 }
+
+pub(crate) use open_u16_registry;
 
 open_u16_registry!(
     /// Delivery receipt status registry (R-FRIEND-6). `RECEIVED` settles the delivery.

@@ -155,6 +155,7 @@ pub(super) fn validate_envelope(
 /// the count (its length) and the oldest row (its first), so this reads O(1) rows whatever the
 /// history holds.
 pub(super) fn prune_terminal_history(
+    write: &redb::WriteTransaction,
     outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     terminal_index: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
@@ -241,6 +242,13 @@ pub(super) fn prune_terminal_history(
                 "terminal attempt history has a gap",
             ))?;
     }
+    crate::mailbox_next::send_intent::prune_outbox_in_write(
+        write,
+        meta.sender.account_id,
+        delivery_id,
+        meta.active_revision,
+    )
+    .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
     terminal_index
         .remove(terminal_index_key(terminal_at_ms, delivery_id).as_slice())?
         .ok_or(OutboxStoreError::Corrupt(

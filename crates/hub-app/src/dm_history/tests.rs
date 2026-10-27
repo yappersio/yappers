@@ -388,6 +388,7 @@ async fn the_side_that_finishes_last_lets_its_stream_end_reach_the_sibling() {
     // Device 0's own key on IPv6 loopback only: its sibling's IPv4 socket is out of its reach.
     let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(IrohSecretKey::from_bytes(&[60; 32]))
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
         .clear_ip_transports()
         .bind_addr((std::net::Ipv6Addr::LOCALHOST, 0))
         .unwrap()

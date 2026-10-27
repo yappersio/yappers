@@ -1,0 +1,334 @@
+//! Current-format opening and serialized Immediate commit boundaries.
+//!
+//! The separate admission ledger survives a missing message image. Neither
+//! corruption nor an unknown format causes files to be moved aside or erased.
+
+mod operations;
+mod preflight;
+
+use crate::transaction::WriteTransaction;
+use crate::{
+    ClockSample, Incarnation, Result, StoreCommit, StoreConfig, StoreError, clock::ClockState,
+    schema, tables,
+};
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    mailbox_next::storage_types::counters::GlobalUsage,
+};
+use redb::{Database, Durability, ReadableDatabase, TableHandle};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
+};
+
+const FORMAT: u32 = 132;
+const MARKER: &[u8] = b"format";
+const STORE_ID: &[u8] = b"store_id";
+const IMAGE: &[u8] = b"incarnation";
+const FLOOR: &[u8] = b"clock_floor";
+
+/// Fully validated message changes, still invisible until the final Immediate commit.
+pub(crate) struct PreparedMessage<T> {
+    transaction: redb::WriteTransaction,
+    value: T,
+    reserve: u64,
+}
+
+/// Synchronous persistent mailbox and its independent admission ledger.
+pub struct Store {
+    pub(crate) db: Database,
+    pub(crate) ledger: Database,
+    pub(crate) config: StoreConfig,
+    pub(crate) writer: Mutex<()>,
+    pub(crate) grant_digest_job: Mutex<Option<crate::grants::digest::DigestJob>>,
+    clock: Mutex<ClockState>,
+    pub(crate) incarnation: Incarnation,
+    pub(crate) message_path: PathBuf,
+    pub(crate) ledger_path: PathBuf,
+    pub(crate) message_disk: std::sync::Arc<crate::capacity::BackendState>,
+    pub(crate) ledger_disk: std::sync::Arc<crate::capacity::BackendState>,
+    #[cfg(test)]
+    pub(crate) test_hook: Option<crate::test_hooks::CommitHook>,
+}
+
+impl Store {
+    /// Opens only the current format, initializing genuinely empty files.
+    ///
+    /// Supply a fresh random nonzero incarnation for a new/lost message image;
+    /// it is ignored on an ordinary restart. A missing ledger beside populated
+    /// message data is refused. Budgeted cache is shared between both databases.
+    pub fn open(
+        message_path: impl AsRef<Path>,
+        ledger_path: impl AsRef<Path>,
+        config: StoreConfig,
+        sample: ClockSample,
+        fresh_incarnation: [u8; 16],
+    ) -> Result<Self> {
+        let message_path = message_path.as_ref();
+        let ledger_path = ledger_path.as_ref();
+        if message_path == ledger_path
+            || fresh_incarnation == [0; 16]
+            || config.store_id.is_zero()
+            || config.cache_bytes == 0
+            || config.cache_bytes > 512 * 1024 * 1024
+            || config.replacement_reserve > config.record_bytes
+        {
+            return Err(StoreError::Malformed);
+        }
+        let encoded = encode_canonical_body(&config.supported_plan)?;
+        decode_canonical_body::<hub_core::mailbox_next::provisioning::Plan>(&encoded)?;
+        preflight::validate_paths(message_path, ledger_path, &config)?;
+        let ledger_cache = (config.cache_bytes / 8).max(1);
+        let mut builder = Database::builder();
+        builder.set_cache_size(ledger_cache);
+        let (backend, ledger_disk) =
+            crate::backend::FileBackend::open(ledger_path, config.capacity_probe.clone())?;
+        let ledger = builder.create_with_backend(backend)?;
+        let mut builder = Database::builder();
+        builder.set_cache_size(config.cache_bytes - ledger_cache);
+        let (backend, message_disk) =
+            crate::backend::FileBackend::open(message_path, config.capacity_probe.clone())?;
+        let db = builder.create_with_backend(backend)?;
+        let ledger_empty = is_empty(&ledger)?;
+        let message_empty = is_empty(&db)?;
+        if !message_empty && ledger_empty {
+            return Err(StoreError::LedgerMissing);
+        }
+        if ledger_empty {
+            initialize(
+                &ledger,
+                &config,
+                schema::LEDGER_TABLES,
+                None,
+                sample.wall_ms,
+            )?;
+        } else {
+            validate_image(&ledger, &config, schema::LEDGER_TABLES)?;
+        }
+        if message_empty {
+            initialize(
+                &db,
+                &config,
+                schema::MESSAGE_TABLES,
+                Some(fresh_incarnation),
+                sample.wall_ms,
+            )?;
+        } else {
+            validate_image(&db, &config, schema::MESSAGE_TABLES)?;
+        }
+        let read = db.begin_read()?;
+        let bytes = tables::raw_get(&read, schema::META, IMAGE)?.ok_or(StoreError::Integrity)?;
+        let incarnation = Incarnation(
+            bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?,
+        );
+        let floor = load_floor(&read)?.max(load_floor(&ledger.begin_read()?)?);
+        drop(read);
+        Ok(Self {
+            db,
+            ledger,
+            config,
+            writer: Mutex::new(()),
+            grant_digest_job: Mutex::new(None),
+            clock: Mutex::new(ClockState::new(sample, floor)),
+            incarnation,
+            message_path: message_path.to_path_buf(),
+            ledger_path: ledger_path.to_path_buf(),
+            message_disk,
+            ledger_disk,
+            #[cfg(test)]
+            test_hook: None,
+        })
+    }
+
+    /// Stable message-image identity for this normal open/restart.
+    pub const fn incarnation(&self) -> Incarnation {
+        self.incarnation
+    }
+    /// Configured public identity and bounded operating profile.
+    pub const fn config(&self) -> &StoreConfig {
+        &self.config
+    }
+
+    pub(crate) fn lock_writer(&self) -> Result<MutexGuard<'_, ()>> {
+        self.writer.lock().map_err(|_| StoreError::Poisoned)
+    }
+    pub(crate) fn read<T>(
+        &self,
+        run: impl FnOnce(&redb::ReadTransaction) -> Result<T>,
+    ) -> Result<T> {
+        run(&self.db.begin_read()?)
+    }
+    pub(crate) fn write<T>(
+        &self,
+        sample: ClockSample,
+        admission: bool,
+        run: impl FnOnce(&WriteTransaction, u64) -> Result<T>,
+    ) -> Result<StoreCommit<T>> {
+        let _guard = self.lock_writer()?;
+        self.write_locked(sample, admission, run)
+    }
+    pub(crate) fn time(&self, sample: ClockSample, admission: bool) -> Result<u64> {
+        self.clock
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?
+            .observe(sample, admission)
+    }
+    /// Authenticated time correction is omitted while the server clock is unhealthy.
+    pub fn time_for_reply(&self, sample: ClockSample) -> Result<Option<u64>> {
+        let mut clock = self.clock.lock().map_err(|_| StoreError::Poisoned)?;
+        if clock.healthy(sample) {
+            Ok(Some(clock.observe(sample, false)?))
+        } else {
+            Ok(None)
+        }
+    }
+    pub(crate) fn write_locked<T>(
+        &self,
+        sample: ClockSample,
+        admission: bool,
+        run: impl FnOnce(&WriteTransaction, u64) -> Result<T>,
+    ) -> Result<StoreCommit<T>> {
+        let now = self.time(sample, admission)?;
+        let tx = WriteTransaction::new(self.db.begin_write()?)?;
+        let value = run(&tx, now)?;
+        tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
+        let _protection = self.message_disk.protect(if tx.protects_headroom()? {
+            self.config.inbox_reserve_bytes
+        } else {
+            0
+        });
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::BeforeMessage)?;
+        tx.commit()?;
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::AfterMessage)?;
+        Ok(StoreCommit { value })
+    }
+    /// Stages and checks the complete message image before a separate control floor advances.
+    /// The caller must hold `writer` through the subsequent ledger and message commits.
+    pub(crate) fn prepare_message_locked<T>(
+        &self,
+        sample: ClockSample,
+        run: impl FnOnce(&WriteTransaction, u64) -> Result<T>,
+    ) -> Result<PreparedMessage<T>> {
+        let now = self.time(sample, false)?;
+        let tx = WriteTransaction::new(self.db.begin_write()?)?;
+        let value = run(&tx, now)?;
+        tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
+        let reserve = if tx.protects_headroom()? {
+            self.config.inbox_reserve_bytes
+        } else {
+            0
+        };
+        let _protection = self.message_disk.protect(reserve);
+        self.message_disk.check_write(tx.preflight_bytes()?)?;
+        let transaction = tx.prepare()?;
+        Ok(PreparedMessage {
+            transaction,
+            value,
+            reserve,
+        })
+    }
+
+    /// Publishes already validated message changes after the replay floor is durable.
+    pub(crate) fn commit_prepared_message<T>(
+        &self,
+        staged: PreparedMessage<T>,
+    ) -> Result<StoreCommit<T>> {
+        let _protection = self.message_disk.protect(staged.reserve);
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::BeforeMessage)?;
+        staged.transaction.commit()?;
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::AfterMessage)?;
+        Ok(StoreCommit {
+            value: staged.value,
+        })
+    }
+
+    pub(crate) fn ledger_write_locked<T>(
+        &self,
+        sample: ClockSample,
+        admission: bool,
+        run: impl FnOnce(&WriteTransaction, u64) -> Result<T>,
+    ) -> Result<StoreCommit<T>> {
+        let now = self.time(sample, admission)?;
+        let tx = WriteTransaction::new(self.ledger.begin_write()?)?;
+        let value = run(&tx, now)?;
+        tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
+        let _protection = self.ledger_disk.protect(if tx.protects_headroom()? {
+            self.config.inbox_reserve_bytes
+        } else {
+            0
+        });
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::BeforeLedger)?;
+        tx.commit()?;
+        #[cfg(test)]
+        self.checkpoint(crate::test_hooks::CommitPoint::AfterLedger)?;
+        Ok(StoreCommit { value })
+    }
+}
+
+fn load_floor(read: &redb::ReadTransaction) -> Result<u64> {
+    let bytes = tables::raw_get(read, schema::META, FLOOR)?.ok_or(StoreError::Integrity)?;
+    tables::u64_value(&bytes)
+}
+fn is_empty(db: &Database) -> Result<bool> {
+    Ok(db.begin_read()?.list_tables()?.next().is_none())
+}
+fn initialize(
+    db: &Database,
+    config: &StoreConfig,
+    definitions: &[schema::BytesTable],
+    incarnation: Option<[u8; 16]>,
+    now: u64,
+) -> Result<()> {
+    let mut tx = db.begin_write()?;
+    tx.set_durability(Durability::Immediate)?;
+    for definition in definitions {
+        tx.open_table(*definition)?;
+    }
+    let tx = WriteTransaction::new(tx)?;
+    tables::raw_put(&tx, schema::META, MARKER, &FORMAT.to_be_bytes())?;
+    tables::raw_put(&tx, schema::META, STORE_ID, config.store_id.as_bytes())?;
+    tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
+    if let Some(incarnation) = incarnation {
+        tables::raw_put(&tx, schema::META, IMAGE, &incarnation)?;
+        tables::put(&tx, schema::META, b"usage", &GlobalUsage::empty())?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+pub(crate) fn validate_image(
+    db: &impl ReadableDatabase,
+    config: &StoreConfig,
+    definitions: &[schema::BytesTable],
+) -> Result<()> {
+    let read = db.begin_read()?;
+    let found = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    if !definitions.iter().all(|table| found.contains(table.name())) {
+        return Err(StoreError::Format);
+    }
+    if tables::raw_get(&read, schema::META, MARKER)?.as_deref()
+        != Some(FORMAT.to_be_bytes().as_slice())
+    {
+        return Err(StoreError::Format);
+    }
+    if tables::raw_get(&read, schema::META, STORE_ID)?.as_deref()
+        != Some(config.store_id.as_bytes().as_slice())
+    {
+        return Err(StoreError::Identity);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod durability_tests;

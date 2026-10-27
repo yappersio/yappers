@@ -4,11 +4,9 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId},
     packet::PacketEnvelope,
-    profile_card::{PROFILE_CARD_CONTENT_TYPE, ProfileCard},
     receipt::Receipt,
-    restore_locator::{RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, SignedRestoreRendezvousGrant},
     stream::{StreamAccept, StreamOffer, StreamReject, StreamStop},
-    wire::{ContactState, PacketKind, PayloadClass},
+    wire::ContactState,
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, LocalMessageDirection, VerifiedPacket,
@@ -138,7 +136,7 @@ impl InboxReceiveDisposition {
 }
 
 pub struct InboxRepository<'store> {
-    store: &'store Store,
+    pub(super) store: &'store Store,
 }
 
 trait InboxPacketEvidence {
@@ -230,7 +228,7 @@ fn require_accepted_contact(
     require_accepted_contact_only(write, local_account, peer_account)
 }
 
-fn require_accepted_contact_only(
+pub(crate) fn require_accepted_contact_only(
     write: &WriteTransaction,
     local_account: AccountId,
     peer_account: AccountId,
@@ -758,22 +756,12 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        let plaintext = verified.plaintext();
-        let card = decode_canonical_body::<ProfileCard>(plaintext)?;
-        let envelope = verified.envelope();
-        if envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != PROFILE_CARD_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::INLINE
-            || card.unsigned.account_id != envelope.from_account
-        {
-            return Err(InboxStoreError::InvalidProfileCardCarrier);
-        }
+        let prepared = super::content::prepare_profile(verified)?;
         self.receive_with_prepared_authority_hook(
             verified,
             prepared_authority,
             build_receipt,
-            |_| Ok(()),
+            |write| prepared.apply_in_write(write, verified.envelope(), 0),
         )
     }
 
@@ -794,38 +782,20 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        let plaintext = verified.plaintext();
-        if local_device.device_id() != verified.receiving_device()
-            || local_device.generation() != verified.receiving_device_generation()
-        {
-            return Err(InboxStoreError::InvalidRestoreRendezvousGrantCarrier);
-        }
-        let signed = decode_canonical_body::<SignedRestoreRendezvousGrant>(plaintext)
-            .map_err(|_| InboxStoreError::InvalidRestoreRendezvousGrantCarrier)?;
-        let envelope = verified.envelope();
-        if envelope.kind != PacketKind::GENERIC
-            || envelope.content_type.as_str() != RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE
-            || envelope.schema_version != 1
-            || envelope.payload_class != PayloadClass::INLINE
-            || signed.grant.owner != envelope.from_account
-            || signed.grant.holder != envelope.to_account
-            || hub_crypto::verify_restore_rendezvous_grant(&signed).is_err()
-        {
-            return Err(InboxStoreError::InvalidRestoreRendezvousGrantCarrier);
-        }
-        let sealed = hub_crypto::seal_rendezvous_grant(local_device, &signed.grant, entropy)
-            .map_err(|_| InboxStoreError::InvalidRestoreRendezvousGrantCarrier)?;
-        let (owner, holder) = (signed.grant.owner, signed.grant.holder);
+        let prepared =
+            super::content::prepare_restore(verified, local_device, entropy).map_err(|error| {
+                match error {
+                    InboxStoreError::Canonical(_) => {
+                        InboxStoreError::InvalidRestoreRendezvousGrantCarrier
+                    }
+                    other => other,
+                }
+            })?;
         self.receive_with_prepared_authority_hook(
             verified,
             prepared_authority,
             build_receipt,
-            move |write| {
-                if !crate::account_blocks::is_blocked_in_write(write, holder, owner)? {
-                    crate::restore_rendezvous_grants::keep_held_grant_in_write(write, &sealed)?;
-                }
-                Ok(())
-            },
+            |write| prepared.apply_in_write(write, verified.envelope(), 0),
         )
     }
 
@@ -1235,7 +1205,7 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
-    fn receive_with_prepared_authority_kind_hook<F, H>(
+    pub(super) fn receive_with_prepared_authority_kind_hook<F, H>(
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,

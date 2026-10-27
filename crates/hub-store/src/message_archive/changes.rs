@@ -96,6 +96,15 @@ pub(crate) struct PreparedEdit {
 }
 
 impl PreparedEdit {
+    pub(super) fn carrier_entry(
+        &self,
+        history_seq: u64,
+    ) -> super::model::MessageArchiveHistoryEntry {
+        super::model::MessageArchiveHistoryEntry::Edit {
+            history_seq,
+            edit: self.edit.clone(),
+        }
+    }
     /// The history log subject the edit's row is appended under: its DM's newest edit.
     pub(super) const fn log_subject(&self) -> LogSubject {
         LogSubject::Edit {
@@ -262,15 +271,15 @@ pub(crate) fn prepare_edit(
 }
 
 /// Applies `prepared` (see the module documentation).
-pub(super) fn copied_edit_is_replay_in_write(
-    write: &redb::WriteTransaction,
+pub(super) fn copied_edit_is_replay(
+    pending: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    edits: &impl ReadableTable<&'static [u8], &'static [u8]>,
     device: &DeviceKeyBundle,
     account: AccountId,
     peer: AccountId,
     direction: LocalMessageDirection,
     body: &hub_core::dm_history::DmHistoryEdit,
 ) -> Result<bool, MessageArchiveStoreError> {
-    let pending = write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
     let existing = pending
         .get(pending_target_key(account, body.target, body.edit_delivery_id).as_slice())?
         .map(|value| decode_pending(account, body.target, value.value()))
@@ -278,8 +287,7 @@ pub(super) fn copied_edit_is_replay_in_write(
     let edit = match existing {
         Some(PendingChange::Edit(prepared)) => Some(prepared.edit),
         Some(_) => return Err(MessageArchiveStoreError::DeliveryConflict),
-        None => write
-            .open_table(schema::MESSAGE_ARCHIVE_EDITS)?
+        None => edits
             .get(delivery_index_key(account, body.target).as_slice())?
             .map(|value| decode_edit(account, body.target, value.value()))
             .transpose()?
@@ -597,7 +605,7 @@ pub(super) fn record_in_write(
     Ok(Some((message, encoded_bytes)))
 }
 
-fn pending_target_key(
+pub(super) fn pending_target_key(
     account_id: AccountId,
     target: DeliveryId,
     source: DeliveryId,

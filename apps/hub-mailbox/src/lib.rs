@@ -1,5 +1,8 @@
 //! Default Hub resolver and durable mailbox service.
 
+/// Current mailbox service adapters; product startup is wired during integration.
+pub mod mailbox_next;
+
 #[cfg(test)]
 extern crate self as hub_mailbox;
 

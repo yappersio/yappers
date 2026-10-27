@@ -26,6 +26,21 @@ pub enum CryptoError {
     EncryptionKeyConstructionFailed,
     #[error("protocol body is invalid")]
     InvalidProtocolBody,
+    /// A mailbox body requires a newer supported kind or critical extension.
+    #[error("mailbox body is unsupported by this build")]
+    UnsupportedMailboxBody,
+    /// Mailbox HPKE or authority-page encryption could not produce a seal.
+    #[error("mailbox encryption failed")]
+    MailboxSealFailed,
+    /// A mailbox seal could not be authenticated and opened.
+    #[error("mailbox ciphertext authentication failed")]
+    MailboxOpenFailed,
+    /// Exact artifact bytes differ from the signed offline-authority commitment.
+    #[error("mailbox artifact hash does not match its authority")]
+    ArtifactHashMismatch,
+    /// Corrected current time exceeds the signed admission-offer deadline.
+    #[error("mailbox work offer has expired")]
+    WorkOfferExpired,
     #[error("signing identity does not match the protocol body")]
     SigningIdentityMismatch,
     #[error("canonical protocol transcript could not be encoded")]

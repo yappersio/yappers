@@ -21,6 +21,11 @@ pub struct RootSigningKey {
 }
 
 impl RootSigningKey {
+    /// Crate-private mailbox transcript signing; public callers use typed mailbox issuance.
+    pub(crate) fn sign_mailbox_bytes(&self, bytes: &[u8]) -> hub_core::wire::Ed25519Signature {
+        self.signing_key.sign(bytes)
+    }
+
     pub(crate) fn from_seed(seed: Zeroizing<[u8; 32]>) -> Self {
         Self {
             signing_key: SigningSecret::from_seed(seed),

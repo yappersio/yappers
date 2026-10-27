@@ -2,6 +2,9 @@ use hub_core::ids::GovernanceOpId;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GovernanceReduceError {
+    /// Internal validated graph references are inconsistent; no authority is returned.
+    #[error("governance graph invariant failed")]
+    InternalInvariant,
     #[error("governance input exceeds limit: {actual} > {limit}")]
     InputLimit { actual: usize, limit: usize },
     #[error("governance ancestry work exceeds deterministic limit: {limit}")]

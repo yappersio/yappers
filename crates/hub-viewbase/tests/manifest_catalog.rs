@@ -11,7 +11,7 @@ use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, 
 mod error;
 #[allow(dead_code)]
 #[path = "../src/governance.rs"]
-mod governance;
+pub mod governance;
 pub use error::{GovernanceReduceError, ManifestError};
 pub use governance::{
     MAX_DERIVED_MANIFESTS, historical_manifests, reduce_governance, validate_complete_governance,

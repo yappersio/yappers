@@ -42,13 +42,16 @@ pub enum ParkedUnknownCategory {
     DirectMessageContent,
     /// Device-sealed exact sibling DM-history entry.
     DirectMessageHistory,
+    /// Accepted mailbox carrier retaining its full Inner and portable authority proof.
+    MailboxContent,
 }
 
 impl ParkedUnknownCategory {
-    const fn code(self) -> u8 {
+    pub(crate) const fn code(self) -> u8 {
         match self {
             Self::DirectMessageContent => 1,
             Self::DirectMessageHistory => 2,
+            Self::MailboxContent => 3,
         }
     }
 
@@ -56,6 +59,7 @@ impl ParkedUnknownCategory {
         match code {
             1 => Some(Self::DirectMessageContent),
             2 => Some(Self::DirectMessageHistory),
+            3 => Some(Self::MailboxContent),
             _ => None,
         }
     }
@@ -80,7 +84,7 @@ impl ParkedUnknownKey {
         key
     }
 
-    fn decode(bytes: &[u8]) -> StoreResult<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> StoreResult<Self> {
         let corrupt = || StoreError::Corrupt("parked unknown key is malformed");
         if bytes.len() != KEY_BYTES {
             return Err(corrupt());
@@ -136,7 +140,7 @@ pub(crate) fn encode_value(format_level: u32, bytes: &[u8]) -> Vec<u8> {
 
 /// A row's level and bytes; `None` for a value too short to hold a level,
 /// which [`Store::settle_parked_unknown`] drops.
-fn decode_value(value: &[u8]) -> Option<(u32, Vec<u8>)> {
+pub(crate) fn decode_value(value: &[u8]) -> Option<(u32, Vec<u8>)> {
     let level: [u8; 4] = value.get(..4)?.try_into().ok()?;
     Some((u32::from_be_bytes(level), value[4..].to_vec()))
 }
@@ -246,7 +250,7 @@ impl Store {
                 if key.value() == MARKER_KEY.as_slice() {
                     continue;
                 }
-                if key.value().first() == Some(&2) {
+                if matches!(key.value().first(), Some(2 | 3)) {
                     continue;
                 }
                 let decoded = ParkedUnknownKey::decode(key.value())

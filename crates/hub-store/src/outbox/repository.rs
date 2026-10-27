@@ -167,6 +167,8 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(MessageArchiveHook {
+                own_history: None,
+                mailbox: None,
                 local_device,
                 plaintext,
                 admitted_at_ms,
@@ -317,7 +319,7 @@ impl<'store> OutboxRepository<'store> {
     /// then starts over from a fresh preflight and a freshly built packet, a
     /// bounded number of times.
     #[allow(clippy::too_many_arguments)]
-    fn enqueue_new_inner<E, F>(
+    pub(super) fn enqueue_new_inner<E, F>(
         &self,
         sender: SenderSelector,
         to_account: AccountId,
@@ -451,6 +453,10 @@ impl<'store> OutboxRepository<'store> {
         let allocation = preflight.allocation;
         let (envelope, payload_source) = build(allocation, entropy)?;
         validate_envelope(&envelope, allocation, sender, to_account)?;
+        let mailbox = super::mailbox_next::prepare_compact(
+            &envelope,
+            message_archive.and_then(|hook| hook.mailbox),
+        )?;
         let encoded_revision = encode_revision(&encode_canonical_body(&envelope)?)?;
         let encoded_payload_source = payload_source
             .as_deref()
@@ -656,6 +662,16 @@ impl<'store> OutboxRepository<'store> {
                 control,
                 delivery.envelope.created_at_ms,
             )?;
+        }
+        super::mailbox_next::insert_compact(&write, mailbox.as_ref())?;
+        if let (Some(prepared), Some(author)) = (
+            prepared_message_archive.as_ref(),
+            message_archive.and_then(|hook| hook.own_history),
+        ) {
+            crate::mailbox_next::send_intent::stage_own_history_in_write(
+                self.store, &write, author, prepared,
+            )
+            .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
         }
         write.commit()?;
         Ok(delivery)
@@ -983,6 +999,13 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
+        super::mailbox_next::cancel_compact(
+            &write,
+            replaced.from_account,
+            delivery_id,
+            replaced.delivery_revision,
+            delivery.envelope.created_at_ms,
+        )?;
         // The delivery keeps one activity row, at its newest revision.
         crate::local_packet_activity::remove_sent_in_write(&write, &replaced)?;
         crate::local_packet_activity::insert_in_write(
@@ -1674,7 +1697,17 @@ impl<'store> OutboxRepository<'store> {
                 return Err(OutboxStoreError::NotExpired);
             }
             drop(revision);
+            if target == OutboxState::Cancelled {
+                super::mailbox_next::cancel_compact(
+                    write,
+                    meta.sender.account_id,
+                    delivery_id,
+                    meta.active_revision,
+                    now_ms,
+                )?;
+            }
             prune_terminal_history(
+                write,
                 &mut outbox,
                 &mut terminal_index,
                 &mut receipts,
@@ -1900,6 +1933,7 @@ fn apply_receipt_in_write(
         }
     }
     prune_terminal_history(
+        write,
         &mut outbox,
         &mut terminal_index,
         &mut receipts,

@@ -1,0 +1,376 @@
+//! Immutable custody admission and writer-safe status. I01/I03: current authority
+//! precedes retained-ID answers; no retry compares bytes, charges or wakes again.
+
+use crate::transaction::WriteTransaction;
+use crate::{
+    Actor, ClockSample, RequestContext, Result, Store, StoreCommit, StoreError,
+    authority::understood,
+    counters, data, eviction,
+    quota::{self, Scope},
+    rate, schema,
+    tables::{self, ReadTables},
+};
+use hub_core::{
+    bounded::BoundedVec,
+    codec::CanonicalBytes,
+    mailbox_next::{
+        copy::{Copy, Wake},
+        grants::Grant,
+        ids::{AllocationId, SlotId},
+        ops::FrameKind,
+        provisioning::Plan,
+        replies::{PutReply, PutState, StatusReply, StatusState},
+        requests::{Put, Status},
+        storage_types::{
+            data_rows::{CopyMetaRow, PoolKind},
+            slots::{AllocationState, SlotState},
+        },
+    },
+};
+
+pub(crate) struct Placement<'a> {
+    pub(crate) allocation: AllocationId,
+    pub(crate) plan: &'a Plan,
+    pub(crate) epoch: u32,
+    pub(crate) author_slot: Option<SlotId>,
+    pub(crate) grant: Option<&'a Grant>,
+    pub(crate) pool: PoolKind,
+}
+
+impl Store {
+    /// Accepts an ordinary or slot-authenticated own-history copy after Immediate commit.
+    pub fn put(
+        &self,
+        sample: ClockSample,
+        actor: Option<&Actor>,
+        context: &RequestContext,
+        request: &Put,
+    ) -> Result<StoreCommit<PutReply>> {
+        self.write(sample, true, |tx, now| {
+            self.put_tx(tx, actor, context, request, now)
+        })
+    }
+
+    pub(crate) fn put_tx(
+        &self,
+        tx: &WriteTransaction,
+        actor: Option<&Actor>,
+        context: &RequestContext,
+        request: &Put,
+        now: u64,
+    ) -> Result<PutReply> {
+        understood(request)?;
+        let copy = request.copy.decode()?;
+        let header = copy.header.decode()?;
+        let access = self.authorize_writer(
+            tx,
+            actor,
+            context,
+            header.grant_id,
+            (
+                FrameKind::PUT,
+                &request.unsigned_bytes()?,
+                request.signature,
+            ),
+        )?;
+        if let Some(slot) = access.own_slot {
+            crate::dormancy::touch_slot_tx(tx, access.allocation, slot, now)?;
+        }
+        if data::retained_for(tx, header.copy_id, access.allocation, now)? {
+            return Ok(committed());
+        }
+        if access.own_slot.is_some() && header.wake != Wake::NONE {
+            return Err(StoreError::Malformed);
+        }
+        let placement = Placement {
+            allocation: access.allocation,
+            plan: &access.plan,
+            epoch: access.epoch,
+            author_slot: access.own_slot,
+            grant: access.grant_policy.as_ref(),
+            pool: PoolKind::ORDINARY,
+        };
+        self.admit_copy_tx(tx, &request.copy, placement, now)
+    }
+
+    /// Returns uniform retained commitment states without exposing ACK or eviction timing.
+    pub fn status(
+        &self,
+        sample: ClockSample,
+        actor: Option<&Actor>,
+        context: &RequestContext,
+        request: &Status,
+    ) -> Result<StatusReply> {
+        let activity_actor = actor.filter(|_| request.grant_id.is_zero());
+        self.read_with_activity(sample, activity_actor, context, |tx, now| {
+            self.status_tx(tx, actor, context, request, now)
+        })
+    }
+
+    pub(crate) fn status_tx(
+        &self,
+        tx: &impl ReadTables,
+        actor: Option<&Actor>,
+        context: &RequestContext,
+        request: &Status,
+        now: u64,
+    ) -> Result<StatusReply> {
+        understood(request)?;
+        let access = self.authorize_writer(
+            tx,
+            actor,
+            context,
+            request.grant_id,
+            (
+                FrameKind::STATUS,
+                &request.unsigned_bytes()?,
+                request.signature,
+            ),
+        )?;
+        let states = request
+            .ids
+            .as_slice()
+            .iter()
+            .map(|id| {
+                data::retained_for(tx, *id, access.allocation, now).map(|yes| {
+                    if yes {
+                        StatusState::COMMITTED
+                    } else {
+                        StatusState::GONE
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(StatusReply {
+            states: BoundedVec::new(states).map_err(|_| StoreError::Malformed)?,
+            ext: Default::default(),
+        })
+    }
+
+    pub(crate) fn admit_copy_tx<const MAX: usize>(
+        &self,
+        tx: &WriteTransaction,
+        frozen: &CanonicalBytes<Copy, MAX>,
+        placement: Placement<'_>,
+        now: u64,
+    ) -> Result<PutReply> {
+        let copy = frozen.decode()?;
+        understood(&copy)?;
+        let header = copy.header.decode()?;
+        if data::retained_for(tx, header.copy_id, placement.allocation, now)? {
+            return Ok(committed());
+        }
+        if tables::raw_get(tx, schema::COPY_META, header.copy_id.as_bytes())?.is_some()
+            || tables::raw_get(tx, schema::TOMBSTONES, header.copy_id.as_bytes())?.is_some()
+        {
+            return Err(StoreError::RetryLater);
+        }
+        if self.current_allocation(tx, placement.allocation)?.state != AllocationState::READY {
+            return Err(StoreError::Rebuild);
+        }
+        if header.epoch != placement.epoch {
+            return Err(StoreError::Stale);
+        }
+        let duration = if placement.pool == PoolKind::ORDINARY {
+            u64::from(placement.plan.retention_days) * 86_400_000
+        } else {
+            86_400_000
+        };
+        let latest = now.checked_add(duration).ok_or(StoreError::Clock)?;
+        if header.not_after > latest {
+            return Err(StoreError::Malformed);
+        }
+        if now > data::fence(header.not_after)? {
+            return Err(StoreError::Expired);
+        }
+        let slots = self.active_slots(tx, placement.allocation)?;
+        let mut bitmap = 0_u32;
+        for (id, slot) in &slots {
+            if slot.state != SlotState::DORMANT && placement.author_slot != Some(*id) {
+                bitmap |= data::bit(slot.bitmap_position)?;
+            }
+        }
+        if bitmap == 0 && placement.author_slot.is_none() {
+            return Err(StoreError::RetryLater);
+        }
+        if placement.pool == PoolKind::ORDINARY {
+            writer_rate(tx, &placement, header.grant_id, now, copy.ciphertext.len())?;
+        }
+        self.reserve_terminal_tx(tx)?;
+        if bitmap == 0 {
+            tables::raw_put(
+                tx,
+                schema::TOMBSTONES,
+                header.copy_id.as_bytes(),
+                &header.not_after.to_be_bytes(),
+            )?;
+            tables::raw_put(
+                tx,
+                schema::EXPIRY,
+                &schema::expiry_key(data::fence(header.not_after)?, header.copy_id, 1),
+                &[],
+            )?;
+            return Ok(committed());
+        }
+        let charge = u64::try_from(copy.ciphertext.len())
+            .map_err(|_| StoreError::Malformed)?
+            .checked_add(quota::RESIDENT_OVERHEAD)
+            .ok_or(StoreError::Malformed)?;
+        let mut budget = eviction::Budget::new();
+        if placement.pool == PoolKind::ORDINARY {
+            if let Some(grant) = placement.grant {
+                eviction::ensure(
+                    tx,
+                    Scope::Grant(grant.id),
+                    u32::from(grant.max_items),
+                    u64::from(grant.max_bytes),
+                    charge,
+                    &mut budget,
+                )?;
+            }
+            eviction::ensure(
+                tx,
+                Scope::Allocation(placement.allocation),
+                placement.plan.max_items,
+                placement.plan.max_bytes,
+                charge,
+                &mut budget,
+            )?;
+        } else {
+            let (scope, maximum) = match placement.pool {
+                PoolKind::PUBLIC => (Scope::Public(placement.allocation), 24),
+                PoolKind::INVITATION => (Scope::Invitation(placement.allocation), 8),
+                _ => return Err(StoreError::Unsupported),
+            };
+            eviction::ensure(tx, scope, maximum, 256 * 1024, charge, &mut budget)?;
+            eviction::ensure(
+                tx,
+                Scope::Requests(placement.allocation),
+                32,
+                256 * 1024,
+                charge,
+                &mut budget,
+            )?;
+        }
+        let mut usage = counters::allocation_usage(tx, placement.allocation)?;
+        let sequence = usage.next_sequence;
+        usage.next_sequence = sequence.checked_add(1).ok_or(StoreError::Integrity)?;
+        counters::put_allocation_usage(tx, placement.allocation, &usage)?;
+        let row = CopyMetaRow {
+            allocation: placement.allocation,
+            header: copy.header.clone(),
+            sequence,
+            pending_bitmap: bitmap,
+            holder_evidence: false,
+            received_day: u32::try_from(now / 86_400_000).map_err(|_| StoreError::Clock)?,
+            charged_bytes: charge,
+            author_slot: placement.author_slot,
+            pool: placement.pool,
+            ext: Default::default(),
+        };
+        data::charge(tx, &row, true)?;
+        data::update_slot_counts(tx, placement.allocation, bitmap, sequence, true)?;
+        tables::raw_put(
+            tx,
+            schema::COPY_BODIES,
+            header.copy_id.as_bytes(),
+            frozen.as_bytes(),
+        )?;
+        tables::put(tx, schema::COPY_META, header.copy_id.as_bytes(), &row)?;
+        tables::raw_put(
+            tx,
+            schema::ORDER,
+            &schema::order_key(placement.allocation, sequence),
+            header.copy_id.as_bytes(),
+        )?;
+        tables::raw_put(
+            tx,
+            schema::EXPIRY,
+            &schema::expiry_key(data::fence(header.not_after)?, header.copy_id, 0),
+            &[],
+        )?;
+        crate::wake::mark_copy_tx(tx, &row, &slots, placement.grant, now)?;
+        Ok(committed())
+    }
+
+    fn reserve_terminal_tx(&self, tx: &WriteTransaction) -> Result<()> {
+        let mut total = counters::global(tx)?;
+        total.terminal_entries = total
+            .terminal_entries
+            .checked_add(1)
+            .ok_or(StoreError::Full)?;
+        total.terminal_bytes = total
+            .terminal_bytes
+            .checked_add(quota::TERMINAL_BYTES)
+            .ok_or(StoreError::Full)?;
+        if total.terminal_entries > self.config.terminal_entries
+            || total.terminal_bytes > self.config.terminal_bytes
+        {
+            return Err(StoreError::Full);
+        }
+        counters::put_global(tx, &total)
+    }
+}
+
+fn writer_rate(
+    tx: &WriteTransaction,
+    placement: &Placement<'_>,
+    grant: hub_core::mailbox_next::ids::GrantId,
+    now: u64,
+    ciphertext: usize,
+) -> Result<()> {
+    let (scope, items, bytes) = match placement.author_slot {
+        Some(slot) => (
+            Scope::Own(placement.allocation, slot),
+            crate::policy::OWN_ITEMS_PER_MINUTE,
+            crate::policy::OWN_BYTES_PER_MINUTE,
+        ),
+        None => (
+            Scope::Grant(grant),
+            crate::policy::GRANT_ITEMS_PER_MINUTE,
+            u64::MAX,
+        ),
+    };
+    if !rate::take(
+        tx,
+        scope,
+        rate::Limit {
+            category: 0,
+            window_ms: 60_000,
+            items,
+            bytes,
+        },
+        now,
+        u64::try_from(ciphertext).map_err(|_| StoreError::Malformed)?,
+    )? || !rate::take(
+        tx,
+        Scope::Allocation(placement.allocation),
+        rate::Limit {
+            category: 0,
+            window_ms: 60_000,
+            items: crate::policy::ALLOCATION_ITEMS_PER_MINUTE,
+            bytes: u64::MAX,
+        },
+        now,
+        0,
+    )? {
+        return Err(StoreError::RetryLater);
+    }
+    Ok(())
+}
+
+fn committed() -> PutReply {
+    PutReply {
+        state: PutState::COMMITTED,
+        ext: Default::default(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+#[cfg(test)]
+mod activity_tests;
+
+#[cfg(test)]
+mod review_tests;

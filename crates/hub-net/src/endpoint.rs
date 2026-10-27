@@ -1,3 +1,8 @@
+#[cfg(any(test, feature = "test-support"))]
+mod local_tests;
+mod unpublished;
+use unpublished::{DiscoveryMode, trusted_relay_map};
+
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
@@ -199,11 +204,37 @@ impl EndpointConfig {
 
     /// Binds without silently replacing the caller-owned stable endpoint key.
     pub async fn bind(self) -> Result<Endpoint, BindError> {
+        self.bind_with_discovery(DiscoveryMode::Published).await
+    }
+
+    async fn bind_with_discovery(self, discovery: DiscoveryMode) -> Result<Endpoint, BindError> {
         let observer = crate::connection_observer::ConnectionObserverHook::new();
         let relay_mode = self.relay_mode();
+        #[cfg(any(test, feature = "test-support"))]
+        let local_network = local_tests::current();
+        #[cfg(any(test, feature = "test-support"))]
+        let relay_mode = local_network.as_ref().map_or(relay_mode, |network| {
+            if self.mode == EndpointMode::LocalOnly {
+                None
+            } else {
+                network.relay_mode(&self.relays)
+            }
+        });
+        let pkarr_relays = self.pkarr_relays();
+        #[cfg(any(test, feature = "test-support"))]
+        let pkarr_relays = if local_network.is_some() {
+            Vec::new()
+        } else {
+            pkarr_relays
+        };
+        let dht = crate::dht::allowed(self.mode)
+            .then(|| self.dht.clone().or_else(crate::dht::installed))
+            .flatten();
+        #[cfg(any(test, feature = "test-support"))]
+        let dht = if local_network.is_some() { None } else { dht };
         let lookup = AddressLookupConfig {
             local: self.secret_key.public(),
-            pkarr_relays: self.pkarr_relays(),
+            pkarr_relays,
             // The map the endpoint binds on itself: its clones share one map,
             // so the hint follows a fallback's changes to it.
             home_relays: match &relay_mode {
@@ -211,20 +242,18 @@ impl EndpointConfig {
                 _ => None,
             },
             // R7-1: privacy mode sends nothing to the DHT.
-            dht: crate::dht::allowed(self.mode)
-                .then(|| self.dht.clone().or_else(crate::dht::installed))
-                .flatten(),
+            dht,
         };
         let builder = match self.mode {
             EndpointMode::Public => pin_ip_port(
-                lookup
-                    .apply(Endpoint::builder(presets::Minimal))
+                discovery
+                    .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
                     .secret_key(self.secret_key)
                     .transport_config(hub_transport_config()),
                 self.bind_port,
             ),
-            EndpointMode::RelayOnly => lookup
-                .apply(Endpoint::builder(presets::Minimal))
+            EndpointMode::RelayOnly => discovery
+                .apply_lookup(lookup, Endpoint::builder(presets::Minimal))
                 .secret_key(self.secret_key)
                 .transport_config(hub_transport_config())
                 .addr_filter(AddrFilter::relay_only())
@@ -242,11 +271,14 @@ impl EndpointConfig {
                 ))
                 .expect("the static loopback bind address is valid"),
         };
-        // R7-4: privacy mode trusts its own map, shared with the endpoint as above.
-        let trusted = match (&relay_mode, self.mode) {
-            (Some(RelayMode::Custom(map)), EndpointMode::RelayOnly) => Some(map.clone()),
-            _ => None,
+        #[cfg(any(test, feature = "test-support"))]
+        let builder = if local_network.is_some() || self.pkarr_relays.is_some() {
+            builder.portmapper_config(PortmapperConfig::Disabled)
+        } else {
+            builder
         };
+        // R7-4: privacy mode trusts its own map, shared with the endpoint as above.
+        let trusted = trusted_relay_map(self.mode, &relay_mode);
         let builder = with_relay_mode(self.tls.apply(builder), relay_mode).hooks(observer.clone());
         // Test-only: the bot swarm's partition (`swarm_hooks`), refusing nobody
         // until the swarm names peers.
@@ -763,6 +795,7 @@ mod tests {
             EndpointConfig::new(SecretKey::from_bytes(&[0x45; 32]), EndpointMode::RelayOnly)
                 .relays(custom_choice(url.as_str()))
                 .insecure_test_relays()
+                .test_pkarr_relays(Vec::new())
                 .bind()
                 .await
                 .unwrap();
@@ -850,7 +883,9 @@ mod tests {
     async fn a_public_endpoint_binds_its_ip_sockets_to_the_requested_port() {
         let port = free_udp_port();
         let config = EndpointConfig::new(SecretKey::from_bytes(&[0x46; 32]), EndpointMode::Public)
-            .bind_port(NonZeroU16::new(port).unwrap());
+            .bind_port(NonZeroU16::new(port).unwrap())
+            .relays(unserved_relay())
+            .test_pkarr_relays(Vec::new());
         let endpoint = config.bind().await.unwrap();
         let sockets = endpoint.bound_sockets();
         assert!(
@@ -871,7 +906,9 @@ mod tests {
         let port = occupied.local_addr().unwrap().port();
 
         let config = EndpointConfig::new(SecretKey::from_bytes(&[0x47; 32]), EndpointMode::Public)
-            .bind_port(NonZeroU16::new(port).unwrap());
+            .bind_port(NonZeroU16::new(port).unwrap())
+            .relays(unserved_relay())
+            .test_pkarr_relays(Vec::new());
         assert!(matches!(
             config.bind().await,
             Err(BindError::Sockets { source, .. }) if source.kind() == ErrorKind::AddrInUse

@@ -3,6 +3,14 @@
 //! audit/repair integration must land before enabling production reaction ingress.
 //! Existing winners are authenticated outside the writer; a bounded exact-group
 //! ciphertext CAS rejects a stale prepared plan. Presence stays only in ciphertext.
+mod copied;
+mod suppression;
+pub(crate) use copied::{
+    PreparedCopiedReaction, apply_copied_reaction_in_write, prepare_copied_reaction,
+};
+pub(crate) use suppression::incoming_history_suppressed;
+use suppression::read_reaction_suppression;
+
 use super::{
     changes::{record_in_write, tombstone_in_write},
     codec::{CHECKSUM_BYTES, SliceReader, checksum, decode_direction, direction_code},
@@ -1128,83 +1136,6 @@ pub(super) fn log_subject_key(
     key.extend_from_slice(&index);
     key
 }
-impl super::model::MessageArchiveRepository<'_> {
-    /// Same-account history admission; plaintext is re-sealed for this device.
-    /// Caller supplies the already-authorized sibling and current device context.
-    pub fn admit_copied_reaction(
-        &self,
-        device: &DeviceKeyBundle,
-        account: AccountId,
-        peer: AccountId,
-        copied: &hub_core::dm_history::DmHistoryReaction,
-        admitted_at_ms: u64,
-        entropy: &mut impl EntropySource,
-    ) -> Result<bool, MessageArchiveStoreError> {
-        copied
-            .validate_shape()
-            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
-        // PM-16: the peer's reaction written while this account blocked it is never applied.
-        if copied.reactor == peer
-            && self
-                .store
-                .sent_while_blocked(account, peer, copied.reacted_at_ms)?
-        {
-            return Ok(false);
-        }
-        let body = DirectMessageReaction {
-            version: hub_core::wire::WireVersion::new(),
-            target: copied.target,
-            emoji: copied.emoji.clone(),
-            present: copied.present,
-            ext: copied.ext.clone(),
-        };
-        for attempt in 0..super::admission::MAX_COPIED_PREPARED_ATTEMPTS {
-            let row = prepare_reaction(
-                self.store,
-                device,
-                ReactionChange {
-                    account,
-                    peer,
-                    reactor: copied.reactor,
-                    delivery: copied.reaction_delivery_id,
-                    reacted_at_ms: copied.reacted_at_ms,
-                    body: &body,
-                },
-                admitted_at_ms,
-                entropy,
-            )?;
-            let write = crate::durable_write(&self.store.database())?;
-            let outcome = apply_reaction_in_write(&write, &row)?;
-            let changed = match outcome {
-                ReactionOutcome::Applied => true,
-                ReactionOutcome::MissingTarget => {
-                    let present = super::changes::pending_source_in_write(
-                        &write,
-                        account,
-                        copied.target,
-                        copied.reaction_delivery_id,
-                    )?;
-                    queue_reaction_in_write(&write, &row)?;
-                    !present
-                }
-                ReactionOutcome::RetryPrepared
-                    if attempt + 1 < super::admission::MAX_COPIED_PREPARED_ATTEMPTS =>
-                {
-                    drop(write);
-                    continue;
-                }
-                ReactionOutcome::RetryPrepared => {
-                    return Err(MessageArchiveStoreError::PreparedStateChanged);
-                }
-                _ => false,
-            };
-            write.commit()?;
-            return Ok(changed);
-        }
-        Err(MessageArchiveStoreError::PreparedStateChanged)
-    }
-}
-
 pub(super) fn remove_log_if_present(
     write: &redb::WriteTransaction,
     key: &[u8],
@@ -1250,69 +1181,6 @@ impl PreparedReactionSuppression {
             }
         }
     }
-}
-fn read_reaction_suppression(
-    read: &redb::ReadTransaction,
-    message: &super::model::ArchivedMessage,
-    apply_clear: bool,
-) -> Result<Option<PreparedReactionSuppression>, MessageArchiveStoreError> {
-    let key = super::keys::delivery_index_key(message.account_id, message.delivery_id);
-    let native = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
-    if let Some(value) = native.get(key.as_slice())? {
-        let proof = super::changes::decode_tombstone(value.value())?;
-        if proof.peer_account_id != message.peer_account_id
-            || proof.author_account_id != super::changes::author_of(message)
-        {
-            return Err(MessageArchiveStoreError::DeliveryConflict);
-        }
-        return Ok(Some(PreparedReactionSuppression::Native(
-            value.value().to_vec(),
-        )));
-    }
-    let copied = read.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
-    if let Some(value) = copied.get(key.as_slice())? {
-        let proof = super::sibling_changes::decode_copied_tombstone(value.value())?;
-        if proof.peer_account_id != message.peer_account_id {
-            return Err(MessageArchiveStoreError::DeliveryConflict);
-        }
-        // PM-16: a sibling's delete of a DM arriving incoming was the peer's; written while
-        // this account blocked the peer, it keeps nothing out, and the write drops it
-        // (`drop_blocked_copied_delete_in_write`).
-        let blocked = message.direction() == LocalMessageDirection::Incoming
-            && crate::account_blocks::sent_while_blocked_in(
-                &read.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?,
-                message.account_id,
-                message.peer_account_id,
-                proof.deleted_at_ms,
-            )?;
-        if !blocked {
-            return Ok(Some(PreparedReactionSuppression::Copied(
-                value.value().to_vec(),
-            )));
-        }
-    }
-    if apply_clear {
-        let table = read.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
-        if let Some(value) = table.get(
-            super::keys::conversation_key(message.account_id, message.peer_account_id).as_slice(),
-        )? {
-            let floor = value.value();
-            if floor <= message.admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
-                && message.created_at_ms <= floor
-            {
-                return Ok(Some(PreparedReactionSuppression::Clear(floor)));
-            }
-        }
-    }
-    let pending = read.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;
-    Ok(super::changes::pending_author_delete_snapshot(
-        &pending,
-        message.account_id,
-        message.peer_account_id,
-        message.delivery_id,
-        super::changes::author_of(message),
-    )?
-    .map(PreparedReactionSuppression::PendingDelete))
 }
 impl PreparedPendingReactions {
     pub(super) fn is_suppressed(&self) -> bool {

@@ -406,6 +406,24 @@ impl MessageArchiveRepository<'_> {
         now_ms: u64,
         carry_to_siblings: bool,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
+        self.mark_read_with_author(
+            account_id,
+            peer_account_id,
+            archive_seq,
+            now_ms,
+            carry_to_siblings,
+            None,
+        )
+    }
+    pub(crate) fn mark_read_with_author(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        archive_seq: u64,
+        now_ms: u64,
+        carry_to_siblings: bool,
+        own_author: Option<&crate::mailbox_next::send_intent::OwnHistoryAuthor<'_>>,
+    ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if archive_seq == 0 {
             return Err(MessageArchiveStoreError::InvalidCursor);
@@ -493,6 +511,16 @@ impl MessageArchiveRepository<'_> {
                 now_ms,
             )?;
         }
+        if let Some(author) = own_author {
+            super::carrier::mailbox::stage_marker_in_write(
+                self.store,
+                &write,
+                author,
+                account_id,
+                peer_account_id,
+                true,
+            )?;
+        }
         write.commit()?;
         Ok((next, next != current || shared_changed))
     }
@@ -528,6 +556,16 @@ impl MessageArchiveRepository<'_> {
         peer_account_id: AccountId,
         now_ms: u64,
         carry_to_siblings: bool,
+    ) -> Result<(u64, bool), MessageArchiveStoreError> {
+        self.clear_with_author(account_id, peer_account_id, now_ms, carry_to_siblings, None)
+    }
+    pub(crate) fn clear_with_author(
+        &self,
+        account_id: AccountId,
+        peer_account_id: AccountId,
+        now_ms: u64,
+        carry_to_siblings: bool,
+        own_author: Option<&crate::mailbox_next::send_intent::OwnHistoryAuthor<'_>>,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         let write = crate::durable_write(&self.store.database())?;
@@ -575,6 +613,16 @@ impl MessageArchiveRepository<'_> {
                     peer_account_id,
                 },
                 now_ms,
+            )?;
+        }
+        if let Some(author) = own_author {
+            super::carrier::mailbox::stage_marker_in_write(
+                self.store,
+                &write,
+                author,
+                account_id,
+                peer_account_id,
+                false,
             )?;
         }
         write.commit()?;

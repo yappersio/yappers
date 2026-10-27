@@ -1,5 +1,10 @@
 //! Canonical V1 packet payload encryption and per-device key slots.
 
+mod mailbox;
+mod mailbox_encrypt;
+pub use mailbox::{decrypt_verified_mailbox_packet, local_mailbox_receipt};
+pub use mailbox_encrypt::{encrypt_mailbox_packet, encrypt_mailbox_packet_for_devices};
+
 use hub_core::{
     bounded::BoundedVec,
     codec::encode_canonical_body,
@@ -65,8 +70,7 @@ pub fn encrypt_packet(
     entropy.fill(&mut nonce)?;
     encrypt_packet_prevalidated(
         sender,
-        sender_manifest,
-        recipient_manifest,
+        PacketParties::legacy(sender_manifest, recipient_manifest),
         recipient_manifest.id_body.active_devices.as_slice(),
         metadata,
         PacketNonce::from_bytes(nonce),
@@ -93,8 +97,7 @@ pub fn encrypt_packet_with_nonce(
     )?;
     encrypt_packet_prevalidated(
         sender,
-        sender_manifest,
-        recipient_manifest,
+        PacketParties::legacy(sender_manifest, recipient_manifest),
         recipient_manifest.id_body.active_devices.as_slice(),
         metadata,
         nonce,
@@ -137,8 +140,7 @@ pub fn encrypt_packet_for_devices(
     }
     encrypt_packet_prevalidated(
         sender,
-        sender_manifest,
-        recipient_manifest,
+        PacketParties::legacy(sender_manifest, recipient_manifest),
         recipients,
         metadata,
         nonce,
@@ -178,8 +180,7 @@ pub fn encrypt_packet_with_recipient_wrap_key_override_for_test(
     entropy.fill(&mut nonce)?;
     encrypt_packet_prevalidated(
         sender,
-        sender_manifest,
-        recipient_manifest,
+        PacketParties::legacy(sender_manifest, recipient_manifest),
         std::slice::from_ref(&overridden),
         metadata,
         PacketNonce::from_bytes(nonce),
@@ -208,12 +209,29 @@ fn validate_encrypt_inputs(
     Ok(())
 }
 
+/// Already-validated semantic selectors for the one packet sealing primitive.
+struct PacketParties {
+    sender_account: hub_core::ids::AccountId,
+    recipient_account: hub_core::ids::AccountId,
+    sender_manifest: hub_core::ids::ManifestId,
+    recipient_manifest: hub_core::ids::ManifestId,
+}
+impl PacketParties {
+    fn legacy(sender: &DeviceManifest, recipient: &DeviceManifest) -> Self {
+        Self {
+            sender_account: sender.id_body.account_id,
+            recipient_account: recipient.id_body.account_id,
+            sender_manifest: sender.manifest_id,
+            recipient_manifest: recipient.manifest_id,
+        }
+    }
+}
+
 // Keep validated identities, recipients, nonce and entropy explicit at this encryption boundary.
 #[allow(clippy::too_many_arguments)]
 fn encrypt_packet_prevalidated(
     sender: &DeviceKeyBundle,
-    sender_manifest: &DeviceManifest,
-    recipient_manifest: &DeviceManifest,
+    parties: PacketParties,
     recipient_entries: &[hub_core::manifest::ActiveDeviceEntry],
     metadata: PacketMetadata,
     nonce: PacketNonce,
@@ -225,16 +243,16 @@ fn encrypt_packet_prevalidated(
         version: WireVersion::new(),
         delivery_id: metadata.delivery_id,
         delivery_revision: metadata.delivery_revision,
-        from_account: sender_manifest.id_body.account_id,
+        from_account: parties.sender_account,
         from_device: sender.device_id(),
         from_device_generation: sender.generation(),
-        to_account: recipient_manifest.id_body.account_id,
+        to_account: parties.recipient_account,
         packet_seq: metadata.packet_seq,
         nonce,
         created_at_ms: metadata.created_at_ms,
         expires_at_ms: metadata.expires_at_ms,
-        sender_manifest_id: sender_manifest.manifest_id,
-        recipient_manifest_id: recipient_manifest.manifest_id,
+        sender_manifest_id: parties.sender_manifest,
+        recipient_manifest_id: parties.recipient_manifest,
         kind: metadata.kind,
         content_type: metadata.content_type,
         schema_version: metadata.schema_version,

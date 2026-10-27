@@ -2,6 +2,8 @@ pub(crate) mod activity_receipts;
 mod audit;
 mod codec;
 pub(crate) mod compaction_index;
+pub(crate) mod content;
+mod live_mailbox;
 mod persistence;
 pub(crate) mod replay_order;
 pub(crate) mod replay_usage;
@@ -17,7 +19,9 @@ pub use repository::{
 pub(crate) use audit::{
     audit_first_packet_receipt, audit_inbox, audit_relationship_receipt_reference,
 };
-pub(crate) use repository::{forget_refused_delivery_in_write, require_sender_authority_guard};
+pub(crate) use repository::{
+    forget_refused_delivery_in_write, require_accepted_contact_only, require_sender_authority_guard,
+};
 
 #[cfg(test)]
 mod idle_tests;

@@ -104,6 +104,8 @@ mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod message_clock;
 pub use message_clock::MessageClock;
+/// Current mailbox client reducers, prepared without product runtime wiring.
+pub mod mailbox_next;
 mod message_history;
 mod network_route_changes;
 mod pairing_activation;

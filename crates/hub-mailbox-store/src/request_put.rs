@@ -1,0 +1,236 @@
+//! Separate public/invitation admission with atomic work spending. Current policy
+//! precedes retained-ID success; retries do not consume rates, work or quota again.
+
+use crate::{
+    ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, authority, data,
+    put::Placement, quota::Scope, rate, request_pool, request_work, schema, tables,
+};
+use hub_core::{
+    codec::{decode_canonical_body, encode_canonical_body},
+    mailbox_next::{
+        ids::AllocationId,
+        provisioning::Plan,
+        records::RecoveryEnabled,
+        replies::{PutReply, PutState},
+        requests::RequestPut,
+        storage_types::data_rows::PoolKind,
+        work::{AdmissionKind, WorkProof},
+    },
+};
+use hub_crypto::mailbox_next::request_work_binding;
+
+impl Store {
+    /// Admits a fixed-class request; invoke from a bounded work executor.
+    /// Work preparation and evaluation finish before acquiring the writer lock.
+    /// Adapters with separate work/commit pools use the explicit preparation API.
+    pub fn request_put(
+        &self,
+        clock: ClockSample,
+        context: &RequestContext,
+        request: &RequestPut,
+    ) -> Result<StoreCommit<PutReply>> {
+        let verified = self
+            .prepare_request_work(clock, context, request)?
+            .map(request_work::WorkToVerify::verify)
+            .transpose()?;
+        self.request_put_verified(clock, context, request, verified.as_ref())
+    }
+
+    /// Checks current policy, retained identity, rate and nonce using only reads.
+    /// None means invitation admission or an existing committed identity; the
+    /// committing operation rechecks that state and never trusts this result.
+    pub fn prepare_request_work(
+        &self,
+        clock: ClockSample,
+        context: &RequestContext,
+        request: &RequestPut,
+    ) -> Result<Option<request_work::WorkToVerify>> {
+        let now = self.time(clock, true)?;
+        self.read(|tx| {
+            let Some(admission) = self.request_preflight(tx, context, request, now)? else {
+                return Ok(None);
+            };
+            admission
+                .proof
+                .as_ref()
+                .map(|proof| {
+                    request_work::prepare_work(
+                        tx,
+                        &self.config,
+                        context,
+                        now,
+                        &request_work_binding(request.copy.as_bytes())?,
+                        proof,
+                        &encode_canonical_body(request)?,
+                    )
+                })
+                .transpose()
+        })
+    }
+
+    /// Commits using previously evaluated work; this operation never runs Argon2.
+    /// Current policy, rate, request bytes, connection, expiry and nonce are
+    /// rechecked under the writer lock. Refusals leave work unspent.
+    pub fn request_put_verified(
+        &self,
+        clock: ClockSample,
+        context: &RequestContext,
+        request: &RequestPut,
+        verified: Option<&request_work::VerifiedWork>,
+    ) -> Result<StoreCommit<PutReply>> {
+        self.write(clock, true, |tx, now| {
+            let Some(admission) = self.request_preflight(tx, context, request, now)? else {
+                return Ok(committed());
+            };
+            if admission.proof.is_some() {
+                request_work::check_verified(
+                    tx,
+                    &self.config,
+                    context,
+                    now,
+                    &encode_canonical_body(request)?,
+                    verified,
+                )?;
+            }
+            if !rate::take(tx, admission.scope(), admission.rate_limit(), now, 0)? {
+                return Err(StoreError::RetryLater);
+            }
+            let reply = self.admit_copy_tx(
+                tx,
+                &request.copy,
+                Placement {
+                    allocation: admission.allocation,
+                    plan: &admission.plan,
+                    epoch: admission.epoch,
+                    author_slot: None,
+                    grant: None,
+                    pool: admission.pool,
+                },
+                now,
+            )?;
+            if admission.proof.is_some() {
+                request_work::spend_verified(tx, verified.ok_or(StoreError::WorkRequired)?, now)?;
+            }
+            request_work::cleanup_work(tx, now)?;
+            Ok(reply)
+        })
+    }
+
+    fn request_preflight(
+        &self,
+        tx: &impl tables::ReadTables,
+        context: &RequestContext,
+        request: &RequestPut,
+        now: u64,
+    ) -> Result<Option<RequestAdmission>> {
+        authority::understood(request)?;
+        if context.request_id == [0; 16] {
+            return Err(StoreError::Auth);
+        }
+        let copy = request.copy.decode()?;
+        let header = copy.header.decode()?;
+        let owner = tables::raw_get(tx, schema::REQUEST_INDEX, header.grant_id.as_bytes())?
+            .ok_or(StoreError::Denied)?;
+        let allocation = AllocationId::from_bytes(
+            owner
+                .as_slice()
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?,
+        );
+        let current = self.current_allocation(tx, allocation)?;
+        let roster = current.roster.decode()?;
+        let policy = request_pool::current_policy(tx, allocation)?.ok_or(StoreError::Denied)?;
+        let bootstrap = policy.bootstrap.decode()?;
+        if policy.enabled != RecoveryEnabled::ENABLED
+            || policy.entry_id != header.grant_id.into_bytes()
+            || bootstrap.epoch != header.epoch
+        {
+            return Err(StoreError::Denied);
+        }
+        if data::retained_for(tx, header.copy_id, allocation, now)? {
+            return Ok(None);
+        }
+        let admission = request.admission.decode()?;
+        let (pool, proof, limit) = match admission.kind {
+            AdmissionKind::INVITATION => {
+                let supplied: [u8; 32] = admission
+                    .payload
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| StoreError::Denied)?;
+                // Hash's fixed-array PartialEq uses constant_time_eq_32. This
+                // wraps the raw token bytes; it does not hash or log the token.
+                if blake3::Hash::from(bootstrap.invitation_token) != supplied {
+                    return Err(StoreError::Denied);
+                }
+                (
+                    PoolKind::INVITATION,
+                    None,
+                    policy
+                        .invitation_per_hour
+                        .min(crate::policy::INVITATION_REQUESTS_PER_HOUR),
+                )
+            }
+            AdmissionKind::WORK => {
+                let proof = decode_canonical_body::<WorkProof>(admission.payload.as_slice())?;
+                (
+                    PoolKind::PUBLIC,
+                    Some(proof),
+                    policy
+                        .stranger_per_hour
+                        .min(crate::policy::PUBLIC_REQUESTS_PER_HOUR),
+                )
+            }
+            _ => return Err(StoreError::Denied),
+        };
+        let admission = RequestAdmission {
+            allocation,
+            plan: roster.plan.decode()?,
+            epoch: bootstrap.epoch,
+            pool,
+            proof,
+            limit,
+        };
+        if !rate::available(tx, admission.scope(), admission.rate_limit(), now, 0)? {
+            return Err(StoreError::RetryLater);
+        }
+        Ok(Some(admission))
+    }
+}
+
+struct RequestAdmission {
+    allocation: AllocationId,
+    plan: Plan,
+    epoch: u32,
+    pool: PoolKind,
+    proof: Option<WorkProof>,
+    limit: u16,
+}
+
+impl RequestAdmission {
+    fn scope(&self) -> Scope {
+        if self.pool == PoolKind::PUBLIC {
+            Scope::Public(self.allocation)
+        } else {
+            Scope::Invitation(self.allocation)
+        }
+    }
+    fn rate_limit(&self) -> rate::Limit {
+        rate::Limit {
+            category: 3,
+            window_ms: 3_600_000,
+            items: u32::from(self.limit),
+            bytes: u64::MAX,
+        }
+    }
+}
+
+fn committed() -> PutReply {
+    PutReply {
+        state: PutState::COMMITTED,
+        ext: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

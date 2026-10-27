@@ -9,20 +9,17 @@
 //! mailbox; the answer itself is not read. The endpoint is closed on every
 //! path, a timeout and a dropped call included.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::time::Duration;
 
 use hub_core::{
     ids::MailboxRequestId, mailbox::MailboxResolveRequest, wire::FriendSubmissionSecret,
 };
-use iroh::{
-    Endpoint, SecretKey,
-    endpoint::{BindError, PortmapperConfig, presets},
-};
+use iroh::{Endpoint, SecretKey, endpoint::BindError};
 use tokio::time::Instant;
 
 use crate::{
-    EndpointMode, IrohEndpointAddr, MailboxClient, MailboxClientError,
-    relays::{ProbeEndpoint, RelayChoice, RelayTls},
+    EndpointConfig, EndpointMode, IrohEndpointAddr, MailboxClient, MailboxClientError,
+    relays::{ProbeEndpoint, RelayChoice},
 };
 
 /// Checks that `destination` answers as a Hub mailbox within `timeout`, over
@@ -76,24 +73,10 @@ async fn bind_probe_endpoint(
     mode: EndpointMode,
     relays: &RelayChoice,
 ) -> Result<Endpoint, BindError> {
-    let builder = Endpoint::builder(presets::Minimal)
-        .secret_key(SecretKey::generate())
-        .portmapper_config(PortmapperConfig::Disabled);
-    let builder = match mode {
-        EndpointMode::Public => builder,
-        EndpointMode::RelayOnly => builder.clear_ip_transports(),
-        EndpointMode::LocalOnly => builder
-            .clear_ip_transports()
-            .bind_addr((Ipv4Addr::LOCALHOST, 0))
-            .expect("the static loopback bind address is valid"),
-    };
-    let builder = match (mode, relays.relay_mode()) {
-        (EndpointMode::Public | EndpointMode::RelayOnly, Some(relay_mode)) => {
-            builder.relay_mode(relay_mode)
-        }
-        _ => builder,
-    };
-    RelayTls::PLATFORM.apply(builder).bind().await
+    EndpointConfig::new(SecretKey::generate(), mode)
+        .relays(relays.clone())
+        .bind_unpublished()
+        .await
 }
 
 /// A failed resolve as the probe reports it: no connection, or none in time,
