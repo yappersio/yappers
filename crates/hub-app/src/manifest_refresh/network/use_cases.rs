@@ -236,17 +236,15 @@ impl ManifestRefreshUseCases {
                         .ok_or(ManifestRefreshNetworkError::Unavailable)?
                         .as_slice(),
                 )?;
-                if proof.manifest != *cached.manifest()
-                    || proof.manifest.manifest_id != card.unsigned.manifest_id
-                    || proof.manifest.id_body.account_id != peer
+                let manifest = proof.manifest.decode()?;
+                if manifest != *cached.manifest()
+                    || manifest.manifest_id != card.unsigned.manifest_id
+                    || manifest.id_body.account_id != peer
                 {
                     return Err(ManifestRefreshNetworkError::Unavailable);
                 }
-                hub_crypto::verify_hub_card(card, &proof.manifest)?;
-                (
-                    proof.manifest,
-                    proof.governance_operations.as_slice().to_vec(),
-                )
+                hub_crypto::verify_hub_card(card, &manifest)?;
+                (manifest, proof.governance_operations.as_slice().to_vec())
             } else {
                 (
                     guard

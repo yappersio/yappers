@@ -357,19 +357,12 @@ fn authorize_secondary(account: &TestAccount, device: &DeviceKeyBundle, endpoint
         .unwrap()
         .account_id();
     let root = account.app.unlock_local_root_windows().unwrap();
-    let mailbox = account
-        .app
-        .current_manifest_authority(local)
-        .unwrap()
-        .manifest()
-        .id_body
-        .mailbox_inbox_id;
     let (parents, height) = next_governance(&account.app, local);
     append_governance(
         &account.app,
         local,
         root.root()
-            .authorize_device(device, endpoint, mailbox, parents, height)
+            .authorize_device(device, endpoint, parents, height)
             .unwrap(),
     );
     root.lock();
@@ -596,13 +589,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
     );
     let served = Arc::new(tokio::sync::Barrier::new(2));
     let route = |card: &hub_core::hub_card::HubCard| {
-        crate::ManifestRefreshRoute::new(
-            card.unsigned.rotation_epoch,
-            card.unsigned.mailbox_service_endpoint_id,
-            card.unsigned.mailbox_service_direct_addresses.clone(),
-            card.unsigned.mailbox_service_relay_urls.clone(),
-            card.unsigned.friend_submission_secret.clone(),
-        )
+        crate::ManifestRefreshRoute::new(card.unsigned.rotation_epoch)
     };
     let a_router = HubRouterBuilder::new(a_node.endpoint().clone())
         .accept_handler(
@@ -784,13 +771,6 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
         .account_id();
     let root = peer.app.unlock_local_root_windows().unwrap();
     let revoked = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
-    let mailbox_id = peer
-        .app
-        .current_manifest_authority(peer_account)
-        .unwrap()
-        .manifest()
-        .id_body
-        .mailbox_inbox_id;
     let (parents, height) = next_governance(&peer.app, peer_account);
     append_governance(
         &peer.app,
@@ -799,7 +779,6 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             .authorize_device(
                 &revoked,
                 IrohEndpointId::from_bytes([210; 32]),
-                mailbox_id,
                 parents,
                 height,
             )
@@ -906,7 +885,6 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             .authorize_device(
                 &paired,
                 IrohEndpointId::from_bytes([212; 32]),
-                mailbox_id,
                 parents,
                 height,
             )

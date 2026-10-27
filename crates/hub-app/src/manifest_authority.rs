@@ -657,7 +657,7 @@ fn inline_manifest_proof_for_iter<'a>(
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(manifest)?,
         governance_operations: GovernanceProofOperations::new(operations)?,
         checkpoint: None,
     };

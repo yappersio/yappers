@@ -55,7 +55,6 @@ impl Fixture {
             .authorize_device(
                 &device,
                 endpoint,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -87,7 +86,6 @@ impl Fixture {
                 .authorize_device(
                     &temporary,
                     IrohEndpointId::from_bytes([23; 32]),
-                    mailbox,
                     GovernanceRefs::new(frontier.clone()).unwrap(),
                     height,
                 )
@@ -154,11 +152,6 @@ impl Fixture {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([24; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: mailbox,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([25; 16]),
             })
             .unwrap();
         let verified = hub_crypto::verify_hub_card(&published, &manifest).unwrap();
@@ -203,13 +196,7 @@ impl Fixture {
         ManifestRefreshIngress::new(
             Arc::clone(&self.app),
             Arc::clone(&self.device),
-            super::super::ManifestRefreshRoute::new(
-                card.rotation_epoch,
-                card.mailbox_service_endpoint_id,
-                card.mailbox_service_direct_addresses.clone(),
-                card.mailbox_service_relay_urls.clone(),
-                card.friend_submission_secret.clone(),
-            ),
+            super::super::ManifestRefreshRoute::new(card.rotation_epoch),
         )
     }
 }

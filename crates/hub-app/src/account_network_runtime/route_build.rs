@@ -476,7 +476,6 @@ pub(super) fn is_peer_card_authority_conflict(error: &hub_store::HubCardStoreErr
     matches!(
         error,
         hub_store::HubCardStoreError::ManifestLineageConflicted
-            | hub_store::HubCardStoreError::RotationEpochConflicted { .. }
             | hub_store::HubCardStoreError::RouteGenerationConflicted { .. }
             | hub_store::HubCardStoreError::EndpointIdConflicted
             | hub_store::HubCardStoreError::DivergentHighWater
@@ -507,16 +506,6 @@ pub(super) fn is_unresolved_contact_route(error: &DeliveryRetryRuntimeError) -> 
         DeliveryRetryRuntimeError::Delivery(DeliveryRetryError::HubCard(error))
             if is_peer_card_authority_conflict(error)
     )
-}
-
-pub(super) fn card_signer_entry(
-    entries: &[hub_core::manifest::ActiveDeviceEntry],
-    signer_device_id: DeviceId,
-    signer_device_generation: u32,
-) -> Option<&hub_core::manifest::ActiveDeviceEntry> {
-    entries.iter().find(|entry| {
-        entry.device_id == signer_device_id && entry.device_generation == signer_device_generation
-    })
 }
 
 pub(super) fn device_destination(

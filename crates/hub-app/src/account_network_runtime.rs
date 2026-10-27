@@ -9,8 +9,7 @@ use std::{
 use std::sync::{Mutex as TestMutex, MutexGuard as TestMutexGuard};
 
 use hub_core::{
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::ActiveDeviceEntry,
+    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
     wire::ContactState,
 };
 use hub_crypto::DeviceKeyBundle;
@@ -25,7 +24,9 @@ use hub_net::{
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
 
+mod identity;
 mod relay_plan;
+use identity::{card_signer_entry, carries_local_device};
 use relay_plan::RelayRouteTasks;
 
 use crate::account_attachment_fetcher::AccountAttachmentFetcher;
@@ -222,9 +223,6 @@ pub struct AccountNetworkRuntime {
     app: Arc<HubApp>,
     mode: EndpointMode,
     authority_manifest_id: ManifestId,
-    /// The mailbox inbox the runtime started with: a manifest naming another
-    /// one is carried by a restart, never in place.
-    mailbox_inbox_id: MailboxInboxId,
     delivery_peers: BTreeSet<AccountId>,
     route_reconcile: route_reconcile::RouteReconcileBook,
     /// Sibling and unresolved contact refresh routes last armed by this runtime.
@@ -571,7 +569,6 @@ impl AccountNetworkRuntime {
             app,
             mode,
             authority_manifest_id: backgrounds.authority_manifest_id,
-            mailbox_inbox_id: backgrounds.mailbox_inbox_id,
             delivery_peers: backgrounds.delivery_peers,
             route_reconcile: backgrounds.route_reconcile,
             manifest_routes: backgrounds.manifest_routes,
@@ -664,7 +661,6 @@ impl AccountNetworkRuntime {
         let identity = server.identity();
         let device = server.signing_device();
         let authority = app.current_manifest_authority(identity.account_id())?;
-        let mailbox_inbox_id = authority.manifest().id_body.mailbox_inbox_id;
         let mut routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
         let route_reconcile =
             route_reconcile::RouteReconcileBook::seed(&app, identity.account_id(), &mut routes);
@@ -822,7 +818,6 @@ impl AccountNetworkRuntime {
         }
         Ok(backgrounds.into_backgrounds(
             authority_manifest_id,
-            mailbox_inbox_id,
             delivery_peers,
             manifest_routes,
             routes.report,
@@ -1052,8 +1047,7 @@ impl AccountNetworkRuntime {
     /// re-check the account's devices and end only a revoked sibling's
     /// sessions. [`AccountNetworkRuntimeError::AuthorityRestartRequired`]
     /// when only a restart can carry the change: this device left the
-    /// manifest, its keys or endpoint changed, or the manifest names
-    /// another mailbox inbox.
+    /// manifest, or its keys or endpoint changed.
     pub(crate) async fn apply_authority_change(
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
@@ -1062,11 +1056,10 @@ impl AccountNetworkRuntime {
         let current_manifest_id = authority.manifest().manifest_id;
         if current_manifest_id != self.authority_manifest_id {
             let device = self.server.signing_device();
-            if !authority_carries_runtime(
-                authority.manifest(),
+            if !carries_local_device(
+                authority.manifest().id_body.active_devices.as_slice(),
                 &device,
                 identity.iroh_endpoint_id(),
-                self.mailbox_inbox_id,
             ) {
                 return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
                     started_manifest_id: self.authority_manifest_id,
@@ -1890,37 +1883,8 @@ fn publish_known_peers(app: &HubApp, endpoints: &BTreeSet<IrohEndpointId>) {
         .replace(KnownPeerGroup::Account, endpoints);
 }
 
-/// R-PAIR-4: whether `manifest` can be carried by a runtime running as
-/// `device` at `endpoint` with `mailbox_inbox_id`: the device is one of its
-/// active devices with the keys and endpoint it runs with, and the mailbox
-/// inbox is the same.
-fn authority_carries_runtime(
-    manifest: &hub_core::manifest::DeviceManifest,
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-    mailbox_inbox_id: MailboxInboxId,
-) -> bool {
-    manifest.id_body.mailbox_inbox_id == mailbox_inbox_id
-        && carries_local_device(manifest.id_body.active_devices.as_slice(), device, endpoint)
-}
-
-fn carries_local_device(
-    entries: &[ActiveDeviceEntry],
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-) -> bool {
-    entries.iter().any(|entry| {
-        entry.device_id == device.device_id()
-            && entry.device_generation == device.generation()
-            && entry.signing_public_key == device.signing_key().public_key()
-            && entry.encryption_public_key == device.encryption_key().public_key()
-            && entry.iroh_endpoint_id == endpoint
-    })
-}
-
 struct AccountNetworkBackgrounds {
     authority_manifest_id: ManifestId,
-    mailbox_inbox_id: MailboxInboxId,
     delivery_peers: BTreeSet<AccountId>,
     route_reconcile: route_reconcile::RouteReconcileBook,
     manifest_routes: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
@@ -1977,7 +1941,6 @@ impl StartingBackgrounds {
     fn into_backgrounds(
         self,
         authority_manifest_id: ManifestId,
-        mailbox_inbox_id: MailboxInboxId,
         delivery_peers: BTreeSet<AccountId>,
         manifest_routes: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
         route_report: AccountNetworkRouteReport,
@@ -1985,7 +1948,6 @@ impl StartingBackgrounds {
     ) -> AccountNetworkBackgrounds {
         AccountNetworkBackgrounds {
             authority_manifest_id,
-            mailbox_inbox_id,
             delivery_peers,
             route_reconcile,
             manifest_routes,
@@ -2096,93 +2058,6 @@ impl ScopedListener for ChannelScopedListener {
             let mut receiver = self.receiver.lock().await;
             receiver.recv().await.ok_or(ScopedLinkError::ListenerClosed)
         })
-    }
-}
-
-#[cfg(test)]
-mod card_signer_entry_tests {
-    use hub_core::{ids::IrohEndpointId, manifest::ActiveDeviceEntry};
-    use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
-
-    use super::{card_signer_entry, carries_local_device};
-
-    struct PatternEntropy(u8);
-
-    impl EntropySource for PatternEntropy {
-        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
-            self.0 = self.0.wrapping_add(1);
-            destination.fill(self.0);
-            Ok(())
-        }
-    }
-
-    fn entry(device: &DeviceKeyBundle, endpoint_marker: u8) -> ActiveDeviceEntry {
-        ActiveDeviceEntry {
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            signing_public_key: device.signing_key().public_key(),
-            encryption_public_key: device.encryption_key().public_key(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-        }
-    }
-
-    #[test]
-    fn card_signer_selects_exact_device_independent_of_manifest_order() {
-        let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
-        let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
-        let first_entry = entry(&first, 30);
-        let second_entry = entry(&second, 40);
-
-        let second_order = [first_entry.clone(), second_entry.clone()];
-        let second_selected =
-            card_signer_entry(&second_order, second.device_id(), second.generation()).unwrap();
-        assert_eq!(second_selected, &second_entry);
-
-        let first_order = [second_entry, first_entry.clone()];
-        let first_selected =
-            card_signer_entry(&first_order, first.device_id(), first.generation()).unwrap();
-        assert_eq!(first_selected, &first_entry);
-    }
-
-    #[test]
-    fn card_signer_rejects_missing_device_or_generation() {
-        let present = DeviceKeyBundle::generate(1, &mut PatternEntropy(50)).unwrap();
-        let missing = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
-        let entries = [entry(&present, 70)];
-
-        assert!(card_signer_entry(&entries, missing.device_id(), missing.generation()).is_none());
-        assert!(card_signer_entry(&entries, present.device_id(), 2).is_none());
-    }
-
-    /// R-PAIR-4: a sibling paired or revoked leaves the local device as the
-    /// runtime runs it, so the change is carried in place; the local device
-    /// revoked, re-keyed or on another endpoint requires a restart.
-    #[test]
-    fn only_a_change_of_the_local_device_requires_a_restart() {
-        let local = DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap();
-        let sibling = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
-        let local_entry = entry(&local, 100);
-        let endpoint = local_entry.iroh_endpoint_id;
-
-        let paired = [local_entry.clone(), entry(&sibling, 110)];
-        assert!(carries_local_device(&paired, &local, endpoint));
-        assert!(carries_local_device(
-            std::slice::from_ref(&local_entry),
-            &local,
-            endpoint
-        ));
-
-        assert!(!carries_local_device(
-            &[entry(&sibling, 110)],
-            &local,
-            endpoint
-        ));
-        let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(120)).unwrap();
-        let mut rekeyed = entry(&replacement, 100);
-        rekeyed.device_id = local.device_id();
-        assert!(!carries_local_device(&[rekeyed], &local, endpoint));
-        let moved = IrohEndpointId::from_bytes([101; 32]);
-        assert!(!carries_local_device(&[local_entry], &local, moved));
     }
 }
 
