@@ -1,3 +1,4 @@
+import { suppressInboxChange } from "../app/notifications/inboxLocalChanges";
 import type { ContactSnapshot } from "./contactsBridge";
 export type { ContactSnapshot, ContactProfileSnapshot, FriendControlResponse } from "./contactsBridge";
 export {
@@ -578,13 +579,14 @@ export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {
 export function approvePairing(
   pairingCode: string,
 ): Promise<ApprovedPairingResponse> {
-  return invoke<ApprovedPairingResponse>("approve_pairing", { pairingCode });
+  return invoke<ApprovedPairingResponse>("approve_pairing", { pairingCode }).then(result => { suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`); return result; });
 }
 
 export function revokeDevice(
   deviceId: string,
   deviceGeneration: number,
 ): Promise<DeviceRevokeResponse> {
+  suppressInboxChange(`deviceRemoved:${deviceId}:${deviceGeneration}`);
   return invoke<DeviceRevokeResponse>("revoke_device", {
     deviceId,
     deviceGeneration,
@@ -642,6 +644,7 @@ export function restoreDeviceReview(): Promise<OwnDeviceReview[]> {
 export function removeDevices(
   devices: { deviceId: string; deviceGeneration: number }[],
 ): Promise<DevicesRemoveResponse> {
+  for (const device of devices) suppressInboxChange(`deviceRemoved:${device.deviceId}:${device.deviceGeneration}`);
   return invoke<DevicesRemoveResponse>("remove_devices", { devices });
 }
 

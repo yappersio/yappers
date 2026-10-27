@@ -54,6 +54,7 @@ export const commandMessages: MessageCatalog["command"] = {
     contribution: ["Dosya paylaşımı", "Başkalarının dosyalarına ne kadar yer ayırdığın", "depolama"],
     network: ["Aktarma sunucuları", "Doğrudan bağlanamayınca kullanılan sunucular", "ağ", "sunucu"],
     devices: ["Cihazlar", "Bu hesabın cihazları", "hesap yönetimi"],
+    diagnostics: ["Tanılama", "Teslimat günlüğü ve cihaz tanılaması", "teslimat", "günlük"] as const,
     about: ["Hakkında", "Sürüm ve tanılama", "sürüm", "tanılama"],
   },
   actions: {

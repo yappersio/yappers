@@ -31,8 +31,10 @@ describe("settings sections", () => {
       "contribution",
       "network",
       "devices",
+      "diagnostics",
       "about",
     ]);
+    expect(buildSettingsRoute("diagnostics")).toBe("/settings/diagnostics");
     expect(buildSettingsRoute("mailbox")).toBe("/settings/mailbox");
   });
 });

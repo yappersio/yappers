@@ -1,3 +1,4 @@
+import { InboxCategorySettings } from "./InboxCategorySettings";
 import {
   notificationPreferencesStore,
   useNotificationPreferences,
@@ -78,6 +79,7 @@ export function SettingsNotificationsView({
       scope={messages.settings.scopeDevice}
       title={text.title}
     >
+      <InboxCategorySettings />
       {mobile && <SettingsPushGroup />}
       {isAndroidRuntime() ? <MobileNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : isIosRuntime() ? <IOSNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : mobile ? <SettingsGroup title={text.mobileSystemTitle}>
         <p data-scope="settings-page" data-part="note" data-type="caption"

@@ -1,3 +1,4 @@
+import { publishInboxEvent } from "../../../app/notifications/inboxPublisher";
 // Mounts the DM call owner (`dmCallOwner.ts`) for the calling component's lifetime, restarted per
 // account, on the real app: the bridge's listeners, the notification preferences, the applied
 // look's sound palette, the system notifier and the toast deck. It also watches for a voice call
@@ -75,6 +76,10 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
     attended: () => windowAttention.attended(),
     messages,
     peerName: peerNameOf,
+    missed: entry => {
+      const accountId = dmCallStore.getState().accountId;
+      if (accountId) publishInboxEvent(accountId, { id: `missed:${entry.callId}`, kind: "missedCall", at: entry.endedAtMs, actor: peerNameOf(entry.peerAccountId), context: "", source: { type: "call", peer: entry.peerAccountId, callId: entry.callId, endedAt: entry.endedAtMs }, ext: {} });
+    },
     notify: (notice) => void toast.show(notice),
     onShown: onWindowShown,
   });

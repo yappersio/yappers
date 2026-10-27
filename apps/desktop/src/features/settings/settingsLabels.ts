@@ -32,6 +32,7 @@ export function sectionLabel(
     sectionNetwork: string;
     sectionDevices: string;
     sectionAbout: string;
+    sectionDiagnostics?: string;
     sectionVoice: string;
     sectionWorkspaces: string;
   },
@@ -61,6 +62,8 @@ export function sectionLabel(
       return messages.sectionNetwork;
     case "devices":
       return messages.sectionDevices;
+    case "diagnostics":
+      return messages.sectionDiagnostics ?? "Diagnostics";
     case "about":
       return messages.sectionAbout;
   }

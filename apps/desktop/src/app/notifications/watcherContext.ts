@@ -1,3 +1,4 @@
+import type { InboxEvent } from "./inboxModel";
 // What the notification engine and its watchers share (plan slice T5): the engine's dependencies
 // (every store, bridge call and output it touches, injected so the tests run it on fakes), and the
 // context each watcher gets for one account's run.
@@ -53,6 +54,7 @@ export interface NotificationEngineDeps {
   fetchVoiceParticipants(spaceId: string, channelId: string): Promise<void>;
   /** Optional decorative motion; no notice payload or authority crosses this output. */
   visualNotice?(accountId: string): void;
+  emit?(event: InboxEvent, delivery: Delivery | null, notice: Notice | null): void;
   notifier: OsNotifier;
   sounds: NotificationSounds;
   badge: TaskbarBadge;
@@ -81,7 +83,7 @@ export interface WatcherContext {
   preferences(): NotificationPreferences;
   attention(): Attention;
   /** Plays and shows what a decision calls for. */
-  deliver(delivery: Delivery | null, notice: Notice | null): void;
+  deliver(delivery: Delivery | null, notice: Notice | null, event?: InboxEvent): void;
   /** Runs `load` unless one for `key` is running: then it asks for one more run after it. */
   coalesce(key: string, load: () => Promise<void>): Promise<void>;
 }

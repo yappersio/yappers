@@ -1,3 +1,4 @@
+import { InboxBell } from "../notifications/InboxCentre";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 // System navigation (design-system 9.4, owner decision D12): Home, Messages
 // (unread direct messages), People (pending friend requests), Activity
@@ -21,13 +22,11 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 // (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a
 // second list after the status, so the focus order is the visual order.
 
-import { Activity, Boxes, ContactRound, House, Laptop, MessageCircle, MoreHorizontal, PanelsTopLeft, Settings, type LucideIcon } from "lucide-react";
+import { Bell, Boxes, ContactRound, House, Laptop, MessageCircle, MoreHorizontal, PanelsTopLeft, Settings, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
-import { activityNeedsAttention } from "../../features/activity/activityFilters";
-import { useActivityStore } from "../../features/activity/activityStore";
 import { conversationStore, type ConversationEntry } from "../../features/messages/conversationStore";
 import { compareDecimalStrings } from "../../features/messages/messagesModel";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -47,7 +46,7 @@ const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
   { id: "workspaces", icon: PanelsTopLeft },
   { id: "people", icon: ContactRound },
   { id: "spaces", icon: Boxes },
-  { id: "activity", icon: Activity },
+  { id: "activity", icon: Bell },
   { id: "devices", icon: Laptop },
 ];
 
@@ -158,6 +157,7 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
         : id === "messages" && count > 0
           ? text.sysnav.messagesUnread(count)
           : text.routes[id];
+  if (id === "activity") return <li data-scope="sysnav" data-part="entry" data-destination="activity" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"><InboxBell /></li>;
   return (
     <li data-scope="sysnav" data-part="entry" data-destination={id} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
       <SysnavLink
@@ -200,12 +200,11 @@ export function SystemNav({
   const overflow = width === "compact" || width === "narrow" || width === "standard" || width === "wide" || (labelsAlways && width !== "ultra");
   const pending = usePendingRequests();
   const unread = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
-  const attention = useActivityStore((state) => state.recent.items?.filter(activityNeedsAttention).length ?? 0);
   const text = messages.shell;
   const trailing = placement === "trailing";
-  const counts: Partial<Record<Destination, number>> = { people: pending, activity: attention, messages: unread };
+  const counts: Partial<Record<Destination, number>> = { people: pending, messages: unread };
   const available = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()));
-  const primary = new Set<Destination>(width === "compact" ? ["messages"] : ["home", "messages", "people"]);
+  const primary = new Set<Destination>(width === "compact" ? ["activity"] : ["home", "messages", "people", "activity"]);
   const shown = available.filter(({ id }) => overflow ? !trailing && primary.has(id) : trailingDestinations.includes(id) === trailing);
   const overflowItems = available.filter(({ id }) => !primary.has(id)).map(({ id, icon: Icon }) => ({
     id,

@@ -30,7 +30,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { mirrorMenuEntry, useMirrorControl } from "./ScopedMirrorControl";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 
 import {
   ContextSlot,
@@ -233,6 +233,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const confirm = useConfirm();
   const text = messages.scopedSpaces;
   const navigate = useNavigate();
+  const notificationLocation = useLocation();
+  const consumedNotificationJump = useRef<string | null>(null);
   const travel = useSpaceTravel();
   const sceneOwner = useContext(SceneHostsContext);
   const hosts = sceneOwner?.parking.hosts ?? null;
@@ -400,6 +402,13 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
   const jumpToMessage = useCallback((messageId: string) => jump({ messageId }), [jump]);
   const jumpToOperation = useCallback((createOperationId: string) => jump({ createOperationId }), [jump]);
+  useEffect(() => {
+    const request = (notificationLocation.state as { jumpToOperationId?: unknown } | null)?.jumpToOperationId;
+    if (typeof request !== "string" || !/^[a-f0-9]{64}$/.test(request) || !shownId ||
+      notificationLocation.pathname !== buildSpaceChannelRoute(spaceId, shownId) || consumedNotificationJump.current === `${notificationLocation.key}:${request}`) return;
+    consumedNotificationJump.current = `${notificationLocation.key}:${request}`;
+    void jumpToOperation(request);
+  }, [notificationLocation, shownId, spaceId, jumpToOperation]);
   useEffect(
     () => () => {
       jumpGeneration.current += 1;

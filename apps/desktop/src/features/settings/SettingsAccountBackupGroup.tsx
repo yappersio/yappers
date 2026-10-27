@@ -1,20 +1,21 @@
+import { applyBackupBuddyStatus } from "../backup/backupBuddyStore";
+import { useRootPassword } from "../lock/useRootPassword";
+import { BackupProtectionStatus } from "../../shared/backup/BackupBuddyProfile";
+import { backupBuddyStore, openBackupBuddy, refreshBackupBuddies } from "../backup/backupBuddyStore";
+import { useStore } from "zustand";
 import { useEffect, useRef, useState } from "react";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/backend";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
-import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { useAppLockStore } from "../lock/appLockStore";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubField } from "../../shared/ui/primitive/HubField";
-import { HubSecretField } from "../../shared/ui/primitive/HubSecretField";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { SettingsGroup, SettingsResult } from "./SettingsPage";
 import {
-  backUpToBuddies, exportAccountBackup, importAccountBackup, loadAccountBackupStatus, resumeAccountBackupImport, setBackupBuddies,
+  backUpToBuddies, exportAccountBackup, importAccountBackup, resumeAccountBackupImport, setBackupBuddies,
   setBackupFriendsEnabled,
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
@@ -51,11 +52,12 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   );
   // #31: the app password is asked only when one is set, in a dialog at the moment an action needs
   // the root signature; without one the system key store unlocks it and nothing is asked.
-  const passwordSet = useAppLockStore((state) => state.status?.passwordSet === true);
-  const [ask, setAsk] = useState<{ resolve(secret: string | null): void } | null>(null);
-  const [typed, setTyped] = useState("");
+  const password = useRootPassword(accountId);
   const [busy, setBusy] = useState<"export" | "import" | "backup" | "buddy" | null>(null);
-  const [status, setStatus] = useState<AccountBackupStatus | null>(null);
+  const status = useStore(backupBuddyStore, state => state.accountId === accountId ? state.status : null);
+  const setStatus = (next: AccountBackupStatus | null) => {
+    if (backupBuddyStore.getState().accountId === accountId) applyBackupBuddyStatus(accountId, next);
+  };
   const [exported, setExported] = useState<AccountExportResult | null>(null);
   const [imported, setImported] = useState<AccountBackupImportResult | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -63,22 +65,15 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
 
   useEffect(() => {
     generation.current += 1;
-    const own = generation.current;
-    setExported(null); setImported(null); setFailure(null); setBusy(null); setStatus(null);
-    loadAccountBackupStatus().then((next) => { if (generation.current === own) setStatus(next); }, () => {});
+    setExported(null); setImported(null); setFailure(null); setBusy(null);
+    void refreshBackupBuddies().catch(() => {});
     return () => { generation.current += 1; };
   }, [accountId]);
 
-  function askPassword(): Promise<string | null> {
-    return new Promise((resolve) => { setTyped(""); setAsk({ resolve }); });
-  }
-  function answer(secret: string | null) {
-    ask?.resolve(secret); setAsk(null); setTyped("");
-  }
   /** Runs one action, with the app password when one is set (asked for then; never kept). */
   async function run<T>(kind: "export" | "import" | "backup" | "buddy", action: (secret: string) => Promise<T>, signs = true): Promise<T | null> {
     const own = generation.current;
-    const secret = passwordSet && signs ? await askPassword() : "";
+    const secret = signs ? await password.request() : "";
     if (secret === null || generation.current !== own) return null;
     setBusy(kind); setExported(null); setImported(null); setFailure(null);
     const next = await action(secret);
@@ -86,11 +81,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     setBusy(null);
     return next;
   }
-  async function refreshStatus() {
-    const own = generation.current;
-    const next = await loadAccountBackupStatus().catch(() => null);
-    if (next !== null && generation.current === own) setStatus(next);
-  }
+  async function refreshStatus() { await refreshBackupBuddies().catch(() => {}); }
   async function exportBackup() {
     const next = await run("export", (secret) => exportAccountBackup(accountId, preference, secret));
     if (next !== null) { setExported(next); void refreshStatus(); }
@@ -110,27 +101,13 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   async function backUpNow() {
     const next = await run("backup", (secret) => settled(backUpToBuddies(accountId, preference, secret)));
     if (next === null) return;
-    if (next.ok) setStatus(next.value); else setFailure(text.accountBackupFailed(next.code));
+    if (next.ok) { setStatus(next.value); } else setFailure(text.accountBackupFailed(next.code));
   }
-  async function changeBuddies(peers: string[], trusted: boolean) {
-    const next = await run("buddy", (secret) => settled(setBackupBuddies(accountId, peers, trusted, secret)));
-    if (next === null) return;
-    if (next.ok) setStatus(next.value); else setFailure(text.accountBackupBuddyFailed(next.code));
-  }
-  function toggleBuddy(peer: string, name: string, trusted: boolean) {
-    if (trusted) { void changeBuddies([peer], true); return; }
-    // Stopping drops the copy kept for the friend: it asks first.
-    void confirm({
-      title: text.accountBackupStopTitle(name),
-      description: text.accountBackupStopDescription,
-      confirmLabel: text.accountBackupStopConfirm,
-      tone: "danger",
-    }).then((answer) => { if (answer.status === "confirmed") void changeBuddies([peer], false); });
-  }
+
   async function setEnabled(enabled: boolean) {
     const next = await run("buddy", () => settled(setBackupFriendsEnabled(enabled)), false);
     if (next === null) return;
-    if (next.ok) setStatus(next.value); else setFailure(text.accountBackupBuddyFailed(next.code));
+    if (next.ok) { setStatus(next.value); } else setFailure(text.accountBackupBuddyFailed(next.code));
   }
   function toggleFriendBackups(on: boolean) {
     if (on) { void setEnabled(true); return; }
@@ -173,13 +150,14 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
     return (
       <HubSwitch key={peer} checked={trusted} busy={busy === "buddy"} label={name} description={describe(buddy)}
         disabled={status === null || busy !== null}
-        onCheckedChange={(next) => toggleBuddy(peer, name, next)} />
+        onCheckedChange={() => openBackupBuddy(peer, name)} />
     );
   };
   const ownBackup = status?.ownBackup ?? null;
   const lastBackup = ownBackup === null ? null : relativeAgo(nowMs, ownBackup.createdAtMs, localeTag);
 
   return <>
+    <BackupProtectionStatus />
     <SettingsGroup title={text.accountBackupTitle} description={text.accountBackupWarning}>
       {status !== null && <p data-scope="settings-page" data-part="note" data-type="caption"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
@@ -209,20 +187,7 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       </SettingsResult>}
       {exported?.kind === "failed" && <SettingsResult tone="error">{text.accountBackupFailed(exported.code)}</SettingsResult>}
       {failure !== null && <SettingsResult tone="error">{failure}</SettingsResult>}
-      <HubDialog open={ask !== null} onClose={() => answer(null)} size="sm" title={text.accountBackupPasswordTitle}
-        description={text.accountBackupPasswordReason} closeLabel={messages.common.close}
-        footer={<>
-          <HubButton variant="secondary" onClick={() => answer(null)}>{messages.common.cancel}</HubButton>
-          <HubButton variant="primary" disabled={typed === ""} onClick={() => answer(typed)}>{text.accountBackupPasswordContinue}</HubButton>
-        </>}
-      >
-        <form onSubmit={(event) => { event.preventDefault(); if (typed !== "") answer(typed); }}>
-          <HubField label={text.accountBackupPassword}>
-            <HubSecretField value={typed} onChange={(event) => setTyped(event.target.value)} autoComplete="current-password"
-              maxLength={1024} autoFocus revealLabel={text.accountBackupRevealPassword} />
-          </HubField>
-        </form>
-      </HubDialog>
+      {password.prompt}
     </SettingsGroup>
     <SettingsGroup title={text.accountBackupBuddiesTitle} description={text.accountBackupBuddiesDescription}>
       {/* The no-guarantee warning leads the backup group above; the switch does not repeat it. */}

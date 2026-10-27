@@ -1,3 +1,4 @@
+import { InboxBell } from "../app/notifications/InboxCentre";
 
 import { useChatPreferences, setChatMode } from "../features/groups/chatPreferences";
 import { ArrowLeft, Building2, Menu, MessageCircle, MoreHorizontal, Settings, Users } from "lucide-react";
@@ -235,6 +236,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             </div>}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
+            {!headerSearch?.open && <InboxBell mobile />}
             {/* A tab root has no details drawer of its own (People: a tap on a person opens their sheet). */}
             {!headerSearch?.open && !tabRoot && (!page && contextLabel !== null && !suspended ? <HubIconButton label={path.startsWith(`${productRoutePaths.spaces}/`) ? copy.members : dmOpen ? copy.more : contextLabel}
               icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}

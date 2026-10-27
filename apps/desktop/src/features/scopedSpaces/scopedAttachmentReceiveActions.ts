@@ -1,3 +1,5 @@
+import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
+import { currentSessions } from "../../state/session/currentSession";
 // Thin, directly-testable wrappers around `scopedFetchAttachment`/
 // `scopedExportAttachment` for `ScopedMessageAttachmentView.tsx` (ADR 0055
 // plan slice S7b2d, brief item 3). The two bridge functions themselves are
@@ -35,11 +37,20 @@ export async function downloadScopedAttachment(
   expected: ExpectedAttachmentMetadata,
 ): Promise<ScopedAttachmentDownloadResult> {
   const metadata = attachmentMetadataSnapshot(expected);
+  const session = currentSessions.getSnapshot();
   try {
     const response = await scopedFetchAttachment(spaceId, channelId, createOperationId, originOperationId, purpose, metadata);
     if (purpose === "manual" && !response.waiting) uiSound("transferDone");
+    if (session?.current() && !response.waiting && metadata.plaintextBytes >= 10 * 1024 * 1024) publishInboxEvent(session.accountId, {
+      id: `download:${originOperationId}:done`, kind: "downloadComplete", at: Date.now(), actor: "", context: metadata.fileName,
+      source: { type: "status", key: `download:${originOperationId}`, route: `/spaces/${spaceId}/channels/${channelId}` }, ext: {},
+    });
     return { ok: true, waiting: response.waiting };
   } catch (error) {
+    if (session?.current() && metadata.plaintextBytes >= 10 * 1024 * 1024) publishInboxEvent(session.accountId, {
+      id: `download:${originOperationId}:failed`, kind: "downloadFailed", at: Date.now(), actor: "", context: metadata.fileName,
+      source: { type: "status", key: `download:${originOperationId}`, route: `/spaces/${spaceId}/channels/${channelId}` }, ext: {},
+    });
     return { ok: false, errorCode: commandErrorCode(error) };
   }
 }

@@ -611,8 +611,13 @@ export async function markScopedChannelRead(
 ): Promise<void> {
   const channelsKey = scopedChannelsKey(spaceId);
   const before = store.getState().entries[channelsKey];
+  const readAccountId = store.getState().accountId;
   const generation = before?.kind === "channels" ? before.requestGeneration : null;
   await scopedMarkChannelRead(spaceId, channelId, operationId);
+  const messages = store.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
+  const marked = messages?.kind === "messages" ? messages.messages.find(message => message.createOperationId === operationId) : null;
+  const owner = store.getState().accountId;
+  if (owner && owner === readAccountId && marked) recordInboxChannelRead(owner, spaceId, channelId, marked.createdAtMs);
   if (generation === null) return;
   const latest = store.getState().entries[channelsKey];
   if (latest?.kind !== "channels") return;
@@ -627,3 +632,4 @@ export async function markScopedChannelRead(
   }
   void fetchScopedSpaceChannels(store, spaceId);
 }
+import { recordInboxChannelRead } from "../../app/notifications/inboxStore";

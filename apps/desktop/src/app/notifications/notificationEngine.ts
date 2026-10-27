@@ -62,8 +62,10 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
       active,
       preferences: () => deps.preferences.getState().preferences,
       attention,
-      deliver(delivery: Delivery | null, notice: Notice | null) {
-        if (delivery === null || !active()) return;
+      deliver(delivery: Delivery | null, notice: Notice | null, event) {
+        if (!active()) return;
+        if (event && deps.emit) { deps.emit(event, delivery, notice); return; }
+        if (delivery === null) return;
         deps.visualNotice?.(accountId);
         if (delivery.sound !== null) deps.sounds.play(delivery.sound);
         if (!delivery.toast || notice === null) return;

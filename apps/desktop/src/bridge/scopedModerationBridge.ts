@@ -1,3 +1,4 @@
+import { suppressInboxChange } from "../app/notifications/inboxLocalChanges";
 import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: kick, ban, unban and leave, and the local
 // account's standing to use them (ADR 0055 plan slice S36a). Mirrors the five
@@ -331,6 +332,7 @@ export async function scopedUnbanMember(
 
 export async function scopedLeaveSpace(spaceId: string): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
+  suppressInboxChange(`spaceRemoved:${spaceId}`);
   return invoke<unknown>("scoped_leave_space", { spaceId }).then(parseScopedOperationResponse);
 }
 

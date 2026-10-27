@@ -32,13 +32,13 @@ export function createFriendWatcher(context: WatcherContext): Watcher {
           context.deliver(decideFriend(context.preferences()), {
             ...friendRequestNotice(copy, contactDisplayName(contact, names)),
             target: { kind: "person", accountId: contact.accountId },
-          });
+          }, { id: `friend:${contact.accountId}:${contact.requestId}`, kind: "friendRequest", at: deps.environment.now(), actor: contactDisplayName(contact, names), context: "", source: { type: "friend", peer: contact.accountId, requestId: contact.requestId ?? "" }, ext: {} });
         }
         for (const contact of changes.accepted) {
           context.deliver(decideFriend(context.preferences()), {
             ...friendAcceptedNotice(copy, contactDisplayName(contact, names)),
             target: { kind: "person", accountId: contact.accountId },
-          });
+          }, { id: `friend-accepted:${contact.accountId}:${contact.requestId}`, kind: "friendAccepted", at: deps.environment.now(), actor: contactDisplayName(contact, names), context: "", source: { type: "status", key: `friend-accepted:${contact.accountId}`, route: "/people" }, ext: {} });
         }
       };
       look();

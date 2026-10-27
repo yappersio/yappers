@@ -15,6 +15,7 @@ import type {
   DmCallEnded,
   DmCallOwner as DmCallSourceOwner,
   DmCallState,
+  DmCallLogEntry,
 } from "../../../bridge/dmCallsBridge";
 import { dmCallOwnerKey } from "../../../bridge/dmCallsBridge";
 import type { NotificationPreferences } from "../../../app/notifications/notificationPreferences";
@@ -46,6 +47,7 @@ export interface DmCallOwnerDependencies {
   attended(): boolean;
   messages(): MessageCatalog;
   peerName(accountId: string): string;
+  missed?(entry: DmCallLogEntry): void;
   /** A quiet notice (a toast). */
   notify(notice: { tone: "info" | "warning"; title: string; dedupeKey: string }): void;
   /** Calls `handler` each time the window is shown or focused; returns the removal. */
@@ -94,6 +96,7 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     }
     const kind = dmCallEndNotice(entry);
     if (kind === null) return;
+    if (kind === "missed") deps.missed?.(entry);
     deps.notify({
       tone: kind === "failed" ? "warning" : "info",
       title: dmCallNoticeText(deps.messages().calls, kind, deps.peerName(entry.peerAccountId)),

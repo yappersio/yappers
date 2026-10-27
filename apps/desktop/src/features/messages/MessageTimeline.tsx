@@ -398,25 +398,30 @@ export function MessageTimeline({
   // Reading marks only while the reader looks at the window (focused and
   // visible); reaching the newest while minimised, in the background or
   // hidden marks as soon as the reader comes back.
-  const latest = useRef({ history, onVisibleIncoming });
-  latest.current = { history, onVisibleIncoming };
+  const readingObscured = useReadingObscured();
+  const latest = useRef({ history, onVisibleIncoming, readingObscured });
+  latest.current = { history, onVisibleIncoming, readingObscured };
   const reachedWhileAway = useRef(false);
   const markNewest = useCallback(() => {
     const archiveSeq = highestIncomingArchiveSequence(latest.current.history);
     if (archiveSeq !== null) latest.current.onVisibleIncoming(archiveSeq);
   }, []);
   const reachNewest = useCallback(() => {
-    if (!windowAttention.attended()) {
+    if (latest.current.readingObscured || !windowAttention.attended()) {
       reachedWhileAway.current = true;
       return;
     }
     reachedWhileAway.current = false;
     markNewest();
   }, [markNewest]);
+  useEffect(() => {
+    if (readingObscured || !windowAttention.attended() || !reachedWhileAway.current) return;
+    reachedWhileAway.current = false; markNewest();
+  }, [readingObscured, markNewest]);
   useEffect(
     () =>
       windowAttention.onAttended(() => {
-        if (!reachedWhileAway.current) return;
+        if (latest.current.readingObscured || !reachedWhileAway.current) return;
         reachedWhileAway.current = false;
         markNewest();
       }),
@@ -1191,3 +1196,4 @@ function hasTextSelection(): boolean {
     selection.toString().trim().length > 0
   );
 }
+import { useReadingObscured } from "../../shared/ui/overlay/useReadingObscured";

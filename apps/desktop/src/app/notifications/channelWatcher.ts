@@ -76,7 +76,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
 
   async function evaluate(spaceId: string, channelId: string): Promise<void> {
     const key = `${spaceId}/${channelId}`;
-    if (channelIsSilent(context.preferences(), { spaceId, channelId })) {
+    if (!deps.emit && channelIsSilent(context.preferences(), { spaceId, channelId })) {
       seen.delete(key);
       return;
     }
@@ -126,27 +126,36 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       mention,
       spaceNotificationLevel(context.preferences(), notificationLevelsStore.getState(), spaceId),
     );
-    if (delivery === null) return;
+    if (delivery === null && !deps.emit) return;
+    const level = spaceNotificationLevel(context.preferences(), notificationLevelsStore.getState(), spaceId);
+    if (level === "nothing" || (level === "mentions" && !mention)) return;
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
-    const author = scopedAuthor(subject.authorAccountId, {
-      localAccountId: context.accountId,
-      localName: account.displayName,
-      youLabel: "",
-      contacts: account.contacts,
-      memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
-    });
-    context.deliver(delivery, {
-      ...channelNotice(deps.environment.copy(), {
-        spaceName: group?.name ?? space?.name ?? null,
-        channelName: group ? group.name : channel.name,
-        // Without a name the device knows, the text stands alone rather than behind an id prefix.
-        sender: author.kind === "id" ? null : author.name,
-        text: scopedExcerpt(subject),
-        mention,
-        showContent: context.preferences().showContent,
-      }),
-      target: { kind: "channel", spaceId, channelId },
-    });
+    for (const message of deps.emit ? [...result.fresh].reverse() : [subject]) {
+      const messageMention = mentions(message);
+      if (level === "mentions" && !messageMention) continue;
+      const messageDelivery = decideChannelMessage(context.preferences(), context.attention(), { spaceId, channelId }, messageMention, level);
+      const author = scopedAuthor(message.authorAccountId, {
+        localAccountId: context.accountId,
+        localName: account.displayName,
+        youLabel: "",
+        contacts: account.contacts,
+        memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
+      });
+      context.deliver(messageDelivery, {
+        ...channelNotice(deps.environment.copy(), {
+          spaceName: group?.name ?? space?.name ?? null,
+          channelName: group ? group.name : channel.name,
+          // Without a name the device knows, the text stands alone rather than behind an id prefix.
+          sender: author.kind === "id" ? null : author.name,
+          text: scopedExcerpt(message),
+          mention: messageMention,
+          showContent: context.preferences().showContent,
+        }),
+        target: { kind: "channel", spaceId, channelId },
+      }, { id: `channel:${spaceId}:${channelId}:${message.createOperationId}`,
+        kind: message.roleMention ? "roleMention" : message.replyTo?.mentionsReader ? "reply" : messageMention ? "mention" : "channelMessage", at: message.createdAtMs, actor: author.name, context: channel.name,
+        source: { type: "channel", space: spaceId, channel: channelId, message: message.createOperationId, createdAt: message.createdAtMs }, ext: {} });
+    }
   }
 
   /** One look at a channel, shared with the look an event of its own asks for. */

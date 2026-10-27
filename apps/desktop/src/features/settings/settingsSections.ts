@@ -9,6 +9,7 @@ import {
   HardDrive,
   Inbox,
   Info,
+  Activity,
   Languages,
   PanelsTopLeft,
   Mic,
@@ -34,6 +35,7 @@ export const settingsSectionIds = [
   "contribution",
   "network",
   "devices",
+  "diagnostics",
   "about",
 ] as const;
 
@@ -58,6 +60,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDescriptor[] = [
   { id: "contribution", group: "network", icon: HardDrive },
   { id: "network", group: "network", icon: Network },
   { id: "devices", group: "system", icon: MonitorSmartphone },
+  { id: "diagnostics", group: "system", icon: Activity },
   { id: "about", group: "system", icon: Info },
 ];
 

@@ -1,4 +1,4 @@
-import { Activity, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useNavigate } from "react-router";
 import { productLocationState, productRoutePaths, buildSettingsRoute } from "../app/router/routeDescriptors";
 import { settingsGroupIds, settingsSectionsOf } from "../features/settings/settingsSections";
@@ -18,9 +18,7 @@ export function MobileSettingsIndex({ accountId }: { accountId: string }) {
         onClick={() => void navigate(buildSettingsRoute(id), { state: productLocationState(accountId) })}>
         <Icon size={22} aria-hidden="true" /><span>{id === "contribution" ? messages.settings.mobileDataStorage : sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section)}</span><ChevronRight size={20} aria-hidden="true" />
       </button>)}
-      {group === "account" && <button type="button" onClick={() => void navigate(productRoutePaths.activity, { state: productLocationState(accountId) })}>
-        <Activity size={22} aria-hidden="true" /><span>{messages.shell.routes.activity}</span><ChevronRight size={20} aria-hidden="true" />
-      </button>}
+
     </section>)}
   </div>;
 }

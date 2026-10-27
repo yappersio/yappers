@@ -1,3 +1,9 @@
+import { activateInbox, flushInboxWrites } from "./inboxStore";
+import { refreshInboxSources, startInboxSources } from "./inboxSources";
+import { InboxCentre } from "./InboxCentre";
+import { BackupBuddyFlow } from "../../features/backup/BackupBuddyFlow";
+import { BackupBuddyNudge } from "../../features/backup/BackupBuddyNudge";
+import { activateBackupBuddies } from "../../features/backup/backupBuddyStore";
 // The shell-level owner of the notifications (plan slice T5), mounted by `DesktopShell` so they
 // work on every route and while the window sits in the background or the tray. One engine per
 // account: started when the account is active, ended when it leaves. The engine is not React; this
@@ -103,6 +109,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
     () =>
       followAppLock((status) => {
         locked.current = status.locked;
+        refreshInboxSources();
         if (isMobileRuntime()) syncAndroidNotifications();
       }),
     [],
@@ -116,6 +123,21 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
       }),
     [openTarget],
   );
+
+  useEffect(() => {
+    let alive = true; let stop: (() => void) | null = null;
+    activateBackupBuddies(accountId);
+    void activateInbox(accountId).then(() => { if (alive) stop = startInboxSources(accountId, () => ({ pathname: latest.current.pathname, attended: windowAttention.attended() && !locked.current })); });
+    return () => { alive = false; stop?.(); activateBackupBuddies(null); void activateInbox(null); };
+  }, [accountId]);
+  useEffect(() => { refreshInboxSources(); }, [pathname]);
+
+  useEffect(() => {
+    const flush = () => { void flushInboxWrites(); };
+    const hidden = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("pagehide", flush); document.addEventListener("visibilitychange", hidden);
+    return () => { window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", hidden); flush(); };
+  }, []);
 
   useEffect(() => {
     engine.start(accountId);
@@ -137,5 +159,5 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   }, [accountId]);
   useEffect(() => { if (isMobileRuntime()) syncAndroidNotifications(); }, [messages.notifications, messages.calls]);
 
-  return null;
+  return <><InboxCentre key={`inbox:${accountId}`} accountId={accountId} /><BackupBuddyFlow key={`buddy:${accountId}`} accountId={accountId} /><BackupBuddyNudge accountId={accountId} /></>;
 }
