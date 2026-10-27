@@ -280,6 +280,9 @@ impl PendingDevicePairing {
             &result,
             Err(DevicePairingError::Cancelled | DevicePairingError::DeviceLimitReached)
         );
+        self.app
+            .mailbox_resources
+            .close_from(self.router.endpoint().id());
         if self.router.shutdown().await.is_err() && (result.is_ok() || discarded) {
             Err(DevicePairingError::RouterShutdown)
         } else {
@@ -344,6 +347,13 @@ impl PendingDevicePairing {
             installed.transcript.challenge.approver_route.as_ref(),
         )?;
         let local_authority = installed.authority;
+        crate::mailbox_next::pairing::setup::installed_slots(
+            &self.app,
+            local_authority.manifest().id_body.account_id,
+            Arc::clone(&self.device),
+            self.router.endpoint(),
+        )
+        .await;
         let fetched = match self
             .app
             .device_catalog()

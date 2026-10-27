@@ -221,6 +221,7 @@ impl PendingPairingRecovery {
                 Err(error) => Err(error.into()),
             },
         };
+        self.app.mailbox_resources.close_from(self.endpoint.id());
         self.endpoint.close().await;
         if matches!(&result, Err(PairingRecoveryError::Cancelled)) {
             self.app.store().finish_pairing_discard(session_id).await?;
@@ -378,10 +379,18 @@ impl PendingPairingRecovery {
             self.app
                 .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+            crate::mailbox_next::pairing::setup::installed_slots(
+                &self.app,
+                self.account_id,
+                Arc::clone(&self.device),
+                &self.endpoint,
+            )
+            .await;
             Some(activation)
         } else {
             None
         };
+        let mut mailbox_attempted = already_installed;
         let manifest = self
             .verified_approver_manifest
             .as_ref()
@@ -498,15 +507,20 @@ impl PendingPairingRecovery {
                         .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
                     already_installed = true;
                     activation = Some(installed_activation);
-                    match session
-                        .acknowledge(
-                            &self.device,
-                            activation
-                                .as_ref()
-                                .expect("durable installation holds activation"),
+                    if !mailbox_attempted {
+                        crate::mailbox_next::pairing::setup::installed_slots(
+                            &self.app,
+                            self.account_id,
+                            Arc::clone(&self.device),
+                            &self.endpoint,
                         )
-                        .await
-                    {
+                        .await;
+                        mailbox_attempted = true;
+                    }
+                    let accepted_activation = activation
+                        .as_ref()
+                        .ok_or(PairingRecoveryError::BootstrapMissing)?;
+                    match session.acknowledge(&self.device, accepted_activation).await {
                         Ok(_) => return Ok(()),
                         Err(error) => {
                             unavailable =
