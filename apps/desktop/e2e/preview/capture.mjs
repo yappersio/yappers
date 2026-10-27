@@ -82,6 +82,7 @@ const DEFAULT_PORT = 1430;
 /** `--mobile`: an Android WebView user agent, so the preview renders the phone shell. */
 const MOBILE_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+const IOS_USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
 /** How long a case waits for `__HUB_PREVIEW__.ready`, which waits for `#root`'s first child: a tree that throws before its first commit never gets one. */
 const READY_TIMEOUT_MS = 15_000;
 /** `--resize-viewports`: how long a resized page settles before it is measured or shot. */
@@ -199,6 +200,7 @@ function parseArgs(argv) {
     forcedColors: false,
     reducedMotion: false,
     mobile: false,
+    ios: false,
     safeArea: null,
     overflowReport: false,
     wrapReport: false,
@@ -221,6 +223,7 @@ function parseArgs(argv) {
     "--forced-colors": () => (options.forcedColors = true),
     "--reduced-motion": () => (options.reducedMotion = true),
     "--mobile": () => (options.mobile = true),
+    "--ios": () => { options.mobile = true; options.ios = true; },
     "--overflow-report": () => (options.overflowReport = true),
     "--wrap-report": () => (options.wrapReport = true),
     "--flex-wrap-report": () => (options.flexWrapReport = true),
@@ -722,7 +725,7 @@ async function capture(browser, group, options, defects, notes) {
     reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
     forcedColors: options.forcedColors ? "active" : "none",
     // The app picks its phone shell from the user agent alone (shared/platform/mobileRuntime.ts).
-    ...(options.mobile ? { userAgent: MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
+    ...(options.mobile ? { userAgent: options.ios ? IOS_USER_AGENT : MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
   if (options.safeArea) await page.addInitScript(([top, bottom]) => {

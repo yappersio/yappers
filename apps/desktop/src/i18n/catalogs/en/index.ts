@@ -1,3 +1,4 @@
+import { inboxMessages, backupBuddyMessages } from "./inbox";
 import { connectionPrivacyMessages } from "./connectionPrivacy";
 import { backdropMessages } from "./backdrops";
 import { activityMessages } from "./activity";
@@ -50,7 +51,9 @@ import { voiceMessages } from "./voice";
 import { wordFilterMessages } from "./wordFilter";
 
 export const enCatalog = {
-  backdrops:backdropMessages,
+  inbox: inboxMessages,
+  backupBuddy: backupBuddyMessages,
+  backdrops: backdropMessages,
   common: commonMessages,
   connectionPrivacy: connectionPrivacyMessages,
   command: commandMessages,

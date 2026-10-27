@@ -1,3 +1,9 @@
+import { enrichInboxInvite } from "./inboxStore";
+import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
+import { inboxCopy } from "./inboxCopy";
+import { playsLocalNotificationSound } from "./notificationDeliveryPolicy";
+import { createInboxDeliverySink } from "./inboxDeliverySink";
+import { logoNotification as inboxLogoNotice } from "../../shared/ui/brand/logoMotionSignals";
 // The notification engine on the real app (plan slice T5): the stores, bridge calls and outputs
 // `createNotificationEngine` takes, wired to the desktop. The only module of the feature that
 // knows the concrete singletons; `NotificationOwner` mounts what it makes.
@@ -45,7 +51,22 @@ export function createDesktopNotificationEngine(
     experience: () => appliedAppearanceStore.getState().effective.experience,
     now: () => Date.now(),
   });
-  return createNotificationEngine({
+  const notifier = isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier();
+  const sounds = {
+    play: (kind: Parameters<typeof localSounds.play>[0]) => {
+      if (
+        playsLocalNotificationSound(kind, {
+          mobile: isMobileRuntime(),
+          android: isAndroidRuntime(),
+          visible: document.visibilityState === "visible",
+          osEnabled: notificationPreferencesStore.getState().preferences.desktop,
+        })
+      )
+        localSounds.play(kind);
+    },
+  };
+  let owner: string | null = null;
+  const engine = createNotificationEngine({
     environment,
     preferences: notificationPreferencesStore,
     queryStore: scopedSpaceQueryStore,
@@ -61,13 +82,16 @@ export function createDesktopNotificationEngine(
     fetchVoiceParticipants: (spaceId, channelId) =>
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
     visualNotice: logoNotification,
-    notifier: isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier(),
+    notifier,
+    enrichInvite: (id, patch) => {
+      if (owner) void enrichInboxInvite(owner, id, patch);
+    },
+    emit: (event, delivery, notice) => {
+      if (owner) publishInboxEvent(owner, event, delivery, notice ?? undefined);
+    },
     // OS channels own message/request sounds once; voice presence remains a local cue.
     // On Android's screen the app's own sound plays and its notification stays quiet (#10).
-    sounds: isMobileRuntime() ? { play: (kind) => {
-      if (kind === "voiceJoin" || kind === "voiceLeave" || !notificationPreferencesStore.getState().preferences.desktop ||
-        (isAndroidRuntime() && document.visibilityState === "visible")) localSounds.play(kind);
-    } } : localSounds,
+    sounds,
     badge: createTaskbarBadge({
       overlay: usesOverlayIcon(navigator.userAgent),
       target: nativeWindow,
@@ -78,4 +102,30 @@ export function createDesktopNotificationEngine(
       },
     }),
   });
+  let uninstall: (() => void) | null = null;
+  return {
+    start(accountId) {
+      uninstall?.();
+      owner = accountId;
+      uninstall = installInboxDelivery(
+        createInboxDeliverySink({
+          current: () => owner === accountId,
+          preferences: () => notificationPreferencesStore.getState().preferences,
+          visualNotice: () => inboxLogoNotice(accountId),
+          locale: () => document.documentElement.lang,
+          environment,
+          sounds,
+          notifier,
+          mobile: isMobileRuntime(),
+        }),
+      );
+      engine.start(accountId);
+    },
+    stop() {
+      engine.stop();
+      owner = null;
+      uninstall?.();
+      uninstall = null;
+    },
+  };
 }

@@ -1,3 +1,7 @@
+import { useLocation } from "react-router";
+import { buildConversationRoute } from "../../app/router/routeDescriptors";
+import { showDmMessage } from "./dmJump";
+import { conversationStore } from "./conversationStore";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { History, RotateCcw, TriangleAlert, type LucideIcon } from "lucide-react";
 import {
@@ -108,6 +112,8 @@ export const ConversationPanel = memo(function ConversationPanel({
   onSearchCount?(count: number): void;
 }) {
   const { messages, localeTag } = useI18n();
+  const notificationLocation = useLocation();
+  const consumedNotificationJump = useRef<string | null>(null);
   const text = messages.messages;
   const key = conversationKey(accountId, contact.accountId);
   const entry = useConversationEntry(key);
@@ -242,6 +248,13 @@ export const ConversationPanel = memo(function ConversationPanel({
   // "Show in chat" from the shared-content panel: the DM to highlight, and the way back from the
   // older stretch it may have opened.
   const highlightKey = useDmHighlight(key);
+  useEffect(() => {
+    const delivery = (notificationLocation.state as { jumpToDeliveryId?: unknown } | null)?.jumpToDeliveryId;
+    if (typeof delivery !== "string" || !/^[a-f0-9]{32}$/.test(delivery) || notificationLocation.pathname !== buildConversationRoute(contact.accountId)
+      || entry.status !== "ready" || conversationStore.getState().entries[key]?.status !== "ready" || consumedNotificationJump.current === `${notificationLocation.key}:${delivery}`) return;
+    consumedNotificationJump.current = `${notificationLocation.key}:${delivery}`;
+    void showDmMessage(accountId, contact.accountId, delivery);
+  }, [notificationLocation, accountId, contact.accountId, entry.status, key]);
   const endHighlight = useCallback(
     (deliveryId: string) => endDmHighlight(key, deliveryId),
     [key],

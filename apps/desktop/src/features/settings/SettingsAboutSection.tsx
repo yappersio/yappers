@@ -10,7 +10,6 @@ import { GAME_ICON_AUTHORS, GAME_ICONS_CREDIT } from "../../shared/ui/icons/game
 import gameIconsLicense from "../../shared/ui/icons/game/LICENSE.txt?raw";
 import emojiNotices from "../../shared/emoji/EMOJI-NOTICES.txt?raw";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
-import { SettingsDiagnostics } from "./SettingsDiagnostics";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 import { SettingsWindowsStartup } from "./SettingsWindowsStartup";
 import { SettingsUpdates } from "../updates/SettingsUpdates";
@@ -50,7 +49,6 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
           />
         </dl>
       </SettingsGroup>
-      <SettingsDiagnostics />
       <SettingsWindowsStartup />
       <SettingsGroup title={text.fontsTitle}>
         <HubDisclosure

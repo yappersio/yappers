@@ -14,6 +14,8 @@ import { contactDisplayName, knownMemberNames } from "../features/people/personN
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedMembersKey } from "../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { canonicalStore } from "../state/canonical/canonicalStore";
+import { inboxEventGates } from "../app/notifications/inboxRegistry";
+import { inboxPreferencesStore } from "../app/notifications/inboxPreferences";
 
 /** The wording with `{space}`, `{channel}`, `{sender}`, `{text}` and `{name}` left to fill. */
 export interface BackgroundCopy {
@@ -59,6 +61,7 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   }
   return {
     accountId, enabled: preferences.desktop, showContent: preferences.showContent, doNotDisturb: preferences.doNotDisturb,
+    eventsEnabled: inboxEventGates(inboxPreferencesStore.getState().preferences),
     mutedSpaces: preferences.mutedSpaces.slice(0, MAX_ENTRIES), mutedChannels: preferences.mutedChannels.slice(0, MAX_ENTRIES),
     mutedChats: readChatPreferences(accountId).muted.slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
     contacts, spaces, copy,

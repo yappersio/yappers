@@ -16,29 +16,40 @@ export const settingsMessages = {
   downloadsConfirm: "Others can no longer download it from you.",
   downloadsChanged: "This file or your session changed. Refresh and try again.",
   downloadsRemoved: "File removed from this device.",
-  downloadsError: (code: string) => code === "download_held" ? "This file is in use right now. Try again later." :
-    code === "download_sent_by_you" ? "Files sent by you are kept on this device." :
-    code === "download_changed" ? "This file or your session changed. Refresh and try again." : "The file operation couldn't finish. Refresh and try again.",
+  downloadsError: (code: string) =>
+    code === "download_held"
+      ? "This file is in use right now. Try again later."
+      : code === "download_sent_by_you"
+        ? "Files sent by you are kept on this device."
+        : code === "download_changed"
+          ? "This file or your session changed. Refresh and try again."
+          : "The file operation couldn't finish. Refresh and try again.",
   accountBackupImport: "Import backup",
   accountBackupImporting: "Importing…",
   accountBackupImportConfirmTitle: "Import a backup file?",
-  accountBackupImportConfirm: "Merges friends, Spaces, blocks and profile. Settings come from the backup.",
+  accountBackupImportConfirm:
+    "Merges friends, Spaces, blocks and profile. Settings come from the backup.",
   accountBackupImportConfirmLabel: "Choose file",
-  accountBackupImported: (contacts: number, spaces: number, blocks: number) => `Backup imported: ${contacts} friends, ${spaces} Spaces, ${blocks} blocks.`,
+  accountBackupImported: (contacts: number, spaces: number, blocks: number) =>
+    `Backup imported: ${contacts} friends, ${spaces} Spaces, ${blocks} blocks.`,
   accountBackupImportLeft: "Some items appear once your friends or devices sync.",
-  accountBackupImportOlder: "This copy is older than your newest backup, so your settings were kept.",
+  accountBackupImportOlder:
+    "This copy is older than your newest backup, so your settings were kept.",
   accountBackupSettingsSkipped: "Some settings did not apply. Set them again in Settings.",
   accountBackupImportRestart: "Restart to apply",
-  accountBackupImportFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupImportFailed"),
+  accountBackupImportFailed: (code: string) =>
+    commandErrorMessage("en", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "A backup import is waiting to finish.",
   accountBackupFinishImport: "Finish import",
   accountBackupFriendsToggle: "Back up with friends",
   accountBackupFriendsOffTitle: "Stop backing up to friends?",
-  accountBackupFriendsOffDescription: "Your backup buddies stop keeping your backup, and you stop keeping theirs.",
+  accountBackupFriendsOffDescription:
+    "Your backup buddies stop keeping your backup, and you stop keeping theirs.",
   accountBackupFriendsOffConfirm: "Turn off",
   accountBackupBuddiesTitle: "Backup buddies",
   accountBackupBuddiesDescription: "Trusted friends keep each other's encrypted backups.",
-  accountBackupHeldTotal: (friends: number, size: string) => `You keep backups for ${friends} ${friends === 1 ? "friend" : "friends"} (${size}).`,
+  accountBackupHeldTotal: (friends: number, size: string) =>
+    `You keep backups for ${friends} ${friends === 1 ? "friend" : "friends"} (${size}).`,
   accountBackupWaitingUnlock: "Backup waiting for unlock.",
   accountBackupFinishPrompt: "Your backup file is ready to import.",
   accountBackupNoFriends: "Add friends to choose backup buddies.",
@@ -51,7 +62,8 @@ export const settingsMessages = {
   accountBackupStopTitle: (name: string) => `Stop trusting ${name}?`,
   accountBackupStopDescription: "You stop keeping their backup, and they stop keeping yours.",
   accountBackupStopConfirm: "Stop trusting",
-  accountBackupBuddyFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupBuddyFailed"),
+  accountBackupBuddyFailed: (code: string) =>
+    commandErrorMessage("en", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Back up now",
   accountBackupBackingUp: "Backing up…",
   accountBackupLast: (when: string) => `Last backup ${when}`,
@@ -61,15 +73,17 @@ export const settingsMessages = {
   accountBackupTitle: "Account backup",
   accountBackupWarning: "Not a guarantee. To be safe, export a copy or pair another device.",
   accountBackupPassword: "App password",
-  accountBackupPasswordTitle: "Enter your app password",
-  accountBackupPasswordReason: "Needed to sign your backup.",
+  accountBackupPasswordTitle: "App password",
+  accountBackupPasswordReason: "To protect your account backup.",
   accountBackupPasswordContinue: "Continue",
   accountBackupRevealPassword: "Show password",
   accountBackupExport: "Export backup",
   accountBackupSaving: "Exporting…",
   accountBackupSaved: (destination: string) => `Account backup saved to ${destination}`,
-  accountBackupDurabilityUnconfirmed: (destination: string) => `Backup saved to ${destination}, but the save couldn't be confirmed.`,
-  accountBackupFailed: (code: string) => commandErrorMessage("en", code, "settings.accountBackupFailed"),
+  accountBackupDurabilityUnconfirmed: (destination: string) =>
+    `Backup saved to ${destination}, but the save couldn't be confirmed.`,
+  accountBackupFailed: (code: string) =>
+    commandErrorMessage("en", code, "settings.accountBackupFailed"),
 
   routeTitle: "Settings",
   autoDownloadTitle: "Automatic downloads",
@@ -93,7 +107,8 @@ export const settingsMessages = {
   sectionContribution: "File sharing",
   sectionNetwork: "Relays",
   sectionDevices: "Devices",
-  sectionAbout: "About & diagnostics",
+  sectionDiagnostics: "Diagnostics",
+  sectionAbout: "About",
   sectionWorkspaces: "Workspaces",
   sectionVoice: "Voice & audio",
   scopeAccount: "Account",
@@ -110,12 +125,9 @@ export const settingsMessages = {
   profileBanner: "Banner",
   profileSaved: "Profile saved on this device.",
   profileSavedOffline: "Shared when you're back online.",
-  profileRefreshPending:
-    "Your profile may have been saved. Showing the latest version.",
-  profileRefreshFailed:
-    "Your profile may have been saved, but it couldn't be refreshed.",
-  profileStale:
-    "Profile changed while this draft was open. Reset the draft before saving.",
+  profileRefreshPending: "Your profile may have been saved. Showing the latest version.",
+  profileRefreshFailed: "Your profile may have been saved, but it couldn't be refreshed.",
+  profileStale: "Profile changed while this draft was open. Reset the draft before saving.",
   resetDraft: "Reset draft",
   /** The save bar of a section whose draft differs from what is saved. */
   unsavedChanges: "Unsaved changes",
@@ -164,24 +176,19 @@ export const settingsMessages = {
   privacyTitle: "Identity & privacy",
 
   privacyRootTitle: "Recovery words",
-  privacyRoot:
-    "Your recovery words control your account.",
+  privacyRoot: "Your recovery words control your account.",
   privacyRestoreTitle: "Restoring from words",
   privacyRestore: "Your recovery words bring back your account, not necessarily its history.",
   privacyRelationshipTitle: "Contacts",
   privacyRelationship:
     "Only people you accept see your About and status. Others see just your name.",
   privacyAddressTitle: "Your IP address",
-  privacyAddress:
-    "Standard: faster, your contacts can see your IP. Private: always via relay.",
+  privacyAddress: "Standard: faster, your contacts can see your IP. Private: always via relay.",
   contributionTitle: "File sharing",
-  contributionDescription:
-    "How much of others' files this device keeps and shares.",
-  contributionBoundary:
-    "Keeps Space files available. DM files are never reshared. 0: never.",
+  contributionDescription: "How much of others' files this device keeps and shares.",
+  contributionBoundary: "Keeps Space files available. DM files are never reshared. 0: never.",
   contributionSaved: "Sharing settings saved.",
-  contributionRefreshPending:
-    "Settings may have been saved. Showing the latest values.",
+  contributionRefreshPending: "Settings may have been saved. Showing the latest values.",
   voiceTitle: "Voice & audio",
 
   voiceKeyboardTitle: "Keyboard",
@@ -202,8 +209,10 @@ export const settingsMessages = {
     `Icons by ${authors} from ${site} (${license})`,
   iconLicenseTrigger: "Icon licence (CC BY 3.0)",
   emojiCreditTitle: "Emoji",
-  emojiGraphicsCredit: "Twemoji artwork by Twitter and contributors, maintained by jdecked/twemoji, under Creative Commons Attribution 4.0 (CC BY 4.0). Source: github.com/jdecked/twemoji. Licence: creativecommons.org/licenses/by/4.0/.",
-  emojiDataCredit: "Emoji data by Emojibase (MIT), with Unicode CLDR annotations under the Unicode License v3. Artwork and data are bundled locally.",
+  emojiGraphicsCredit:
+    "Twemoji artwork by Twitter and contributors, maintained by jdecked/twemoji, under Creative Commons Attribution 4.0 (CC BY 4.0). Source: github.com/jdecked/twemoji. Licence: creativecommons.org/licenses/by/4.0/.",
+  emojiDataCredit:
+    "Emoji data by Emojibase (MIT), with Unicode CLDR annotations under the Unicode License v3. Artwork and data are bundled locally.",
   emojiLicenseTrigger: "Emoji sources and licences",
   noiseCreditTitle: "Noise suppression",
   noiseCredit:
@@ -236,7 +245,8 @@ export const settingsMessages = {
   /** The native custody preview supplies the estimated release count and bytes. */
   releaseCopiesTitle: "Let go of some copies?",
   contributionStale: "These settings changed. Review the refreshed values and save again.",
-  releaseCopiesEstimate: (count: number, bytes: string) => `About ${count} copies (${bytes}) will be removed. Your files stay; re-downloading needs someone online.`,
+  releaseCopiesEstimate: (count: number, bytes: string) =>
+    `About ${count} copies (${bytes}) will be removed. Your files stay; re-downloading needs someone online.`,
   releaseCopiesConfirm: "Save and let go",
   releaseCopiesChanged: "These settings changed while you were deciding.",
   conditions: "Conditions",

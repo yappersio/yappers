@@ -1,19 +1,14 @@
 // The owner of `scopedJoins.ts` on every route (#35, #36): it reads this device's own join
 // requests and the per-Space request counts at the account's start and again after every Space
 // list, Space or account invalidation (one read at a time, a burst folded into one more), and
-// says what changed in toasts. A request the Space answered says "You can now enter X" once the
-// Space is in the list (Open goes there); a declined one says so; more requests in a Space the
-// reader approves in raise a toast whose Review opens the Join requests sheet.
+// publishes answered requests through the notification registry once their Space is available.
+// Individual admin requests are owned by the inbox source reader, avoiding duplicate alerts.
 
 import { useEffect, useRef } from "react";
-import { useNavigate } from "react-router";
-
-import { buildSpaceRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 import { scopedCancelPendingJoin, scopedJoinRequestCounts, scopedPendingJoins } from "../../bridge/scopedJoinBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { useI18n } from "../../i18n/I18nProvider";
-import type { MessageCatalog } from "../../i18n/types";
-import { toast } from "../../shared/ui/overlay/toast";
 
 import { diffScopedJoins, scopedJoinsStore, type ScopedJoinsChange } from "./scopedJoins";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
@@ -50,9 +45,8 @@ function inList(spaceId: string): boolean {
 
 export function useScopedJoinsOwner(accountId: string): void {
   const { messages } = useI18n();
-  const navigate = useNavigate();
-  const latest = useRef({ messages, navigate, accountId });
-  latest.current = { messages, navigate, accountId };
+  const latest = useRef(messages);
+  latest.current = messages;
 
   useEffect(() => {
     scopedJoinsStore.getState().activate(accountId);
@@ -61,26 +55,22 @@ export function useScopedJoinsOwner(accountId: string): void {
     let running = false;
     let again = false;
     // Answered requests whose Space is not in the list yet: told once it is.
-    const answered = new Map<string, string | null>();
+    const answered = new Map<string, { spaceName: string | null; requestedAtMs: number }>();
 
-    const tell = (change: ScopedJoinsChange) => {
-      const { messages: catalog, navigate: go, accountId: owner } = latest.current;
-      const text: MessageCatalog["scopedSpaces"] = catalog.scopedSpaces;
-      const name = (spaceName: string | null, spaceId: string) => spaceNameOf(spaceId) ?? spaceName ?? text.pendingJoinUnnamed;
-      switch (change.kind) {
-        case "answered":
-          if (!inList(change.spaceId)) { answered.set(change.spaceId, change.spaceName); return; }
-          toast.show({ tone: "positive", title: text.joinAnswered(name(change.spaceName, change.spaceId)), dedupeKey: `join-answered:${change.spaceId}`,
-            action: { label: text.openSpace, onAction: () => void go(buildSpaceRoute(change.spaceId), { state: productLocationState(owner) }) } });
-          return;
-        case "declined":
-          toast.show({ tone: "warning", title: text.joinDeclined(name(change.spaceName, change.spaceId)), dedupeKey: `join-declined:${change.spaceId}` });
-          return;
-        case "requests":
-          toast.show({ tone: "info", title: text.joinRequestsArrived(change.count, name(null, change.spaceId)), dedupeKey: `join-requests:${change.spaceId}`,
-            action: { label: text.joinRequestsReview, onAction: () => scopedJoinsStore.getState().openSheet(change.spaceId) } });
-          return;
+    const tell = (change: ScopedJoinsChange, requestedAtMs: number) => {
+      if (change.kind === "requests") return;
+      if (change.kind === "answered" && !inList(change.spaceId)) {
+        answered.set(change.spaceId, { spaceName: change.spaceName, requestedAtMs });
+        return;
       }
+      publishInboxEvent(accountId, {
+        id: `join-answer:${change.spaceId}:${requestedAtMs}`,
+        kind: change.kind === "answered" ? "joinApproved" : "joinDeclined",
+        at: Date.now(), actor: "",
+        context: spaceNameOf(change.spaceId) ?? change.spaceName ?? latest.current.scopedSpaces.pendingJoinUnnamed,
+        source: { type: "ownJoin", space: change.spaceId, requestedAt: requestedAtMs, verdict: change.kind === "answered" ? "approved" : "declined" },
+        ext: {},
+      });
     };
 
     const read = async () => {
@@ -96,7 +86,7 @@ export function useScopedJoinsOwner(accountId: string): void {
           const changes = diffScopedJoins(before, next, cancelledHere);
           for (const join of before?.pending ?? []) if (!pending.some((row) => row.spaceId === join.spaceId)) cancelledHere.delete(join.spaceId);
           scopedJoinsStore.getState().apply(next);
-          for (const change of changes) tell(change);
+          for (const change of changes) tell(change, before?.pending.find(join => join.spaceId === change.spaceId)?.requestedAtMs ?? 0);
         } while (again && alive);
       } catch {
         // The lists stay as last read; the next invalidation reads them again.
@@ -115,10 +105,10 @@ export function useScopedJoinsOwner(accountId: string): void {
 
     // An answered request is told when its Space reaches the list.
     const stopList = scopedSpaceQueryStore.subscribe(() => {
-      for (const [spaceId, spaceName] of answered) {
+      for (const [spaceId, { spaceName, requestedAtMs }] of answered) {
         if (!inList(spaceId)) continue;
         answered.delete(spaceId);
-        tell({ kind: "answered", spaceId, spaceName });
+        tell({ kind: "answered", spaceId, spaceName }, requestedAtMs);
       }
     });
 

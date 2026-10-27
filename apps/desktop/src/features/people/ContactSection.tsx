@@ -1,3 +1,5 @@
+import { openBackupBuddy } from "../backup/backupBuddyStore";
+import { useBackupBuddyCopy } from "../backup/backupBuddyCopy";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -190,6 +192,7 @@ export function ContactSection({
   searchResult?: boolean;
 }) {
   const { messages } = useI18n();
+  const backupText = useBackupBuddyCopy();
   const mobile = isMobileRuntime();
   const presenceOf = usePersonPresenceLookup(messageOwnerAccountId);
   const memberNames = useKnownMemberNames();
@@ -357,6 +360,7 @@ export function ContactSection({
           };
       }
     });
+    if (contact.state === "accepted") secondaryItems.unshift({ id: "backup-buddy", label: backupText.action, onSelect: () => openBackupBuddy(contact.accountId, displayName) });
     const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
     const content = mobile ? <MobileContactRow contact={contact} name={displayName}
       status={contact.state === "accepted" ? shown.label : null} presence={contact.state === "accepted" ? shown.dot : null}

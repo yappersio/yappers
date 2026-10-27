@@ -1,7 +1,9 @@
+import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  scopedChannelReadMarker,
   scopedChannelMessages,
   scopedChannelMessagesAround,
   scopedDeleteMessage,
@@ -32,7 +34,8 @@ const message = {
   reactions: [],
   pinned: false,
   blockedAuthor: false,
-  newcomer: false, roleMention: false,
+  newcomer: false,
+  roleMention: false,
   replyTo: null,
   review: null,
 };
@@ -82,7 +85,10 @@ describe("scopedChannelMessages", () => {
   it.each([
     ["extra top-level key", { messages: [], nextCursor: null, extra: true }],
     ["malformed nextCursor", { messages: [], nextCursor: "not-hex" }],
-    ["malformed message in page", { messages: [{ ...message, messageId: "short" }], nextCursor: null }],
+    [
+      "malformed message in page",
+      { messages: [{ ...message, messageId: "short" }], nextCursor: null },
+    ],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedChannelMessages(SPACE_ID, CHANNEL_ID, null, 16)).rejects.toThrow();
@@ -119,9 +125,9 @@ describe("scopedSendMessage/scopedEditMessage/scopedDeleteMessage", () => {
   });
 
   it("scopedEditMessage pre-validates createOperationId and passes text through", async () => {
-    await expect(
-      scopedEditMessage(SPACE_ID, CHANNEL_ID, "bad-operation-id", "x"),
-    ).rejects.toThrow("createOperationId is invalid");
+    await expect(scopedEditMessage(SPACE_ID, CHANNEL_ID, "bad-operation-id", "x")).rejects.toThrow(
+      "createOperationId is invalid",
+    );
 
     vi.mocked(invoke).mockResolvedValue({ messageId: MESSAGE_ID, operationId: OPERATION_ID });
     await scopedEditMessage(SPACE_ID, CHANNEL_ID, OPERATION_ID, "edited");
@@ -226,4 +232,13 @@ describe("scopedChannelMessagesAround", () => {
       scopedChannelMessagesAround(SPACE_ID, CHANNEL_ID, OPERATION_ID, 50),
     ).rejects.toThrow();
   });
+});
+
+it("read marker validation uses the standard typed bridge error", async () => {
+  vi.mocked(invoke).mockResolvedValue("invalid");
+  await expect(scopedChannelReadMarker(SPACE_ID, CHANNEL_ID)).rejects.toBeInstanceOf(
+    BridgeValidationError,
+  );
+  vi.mocked(invoke).mockResolvedValue("ab".repeat(40));
+  await expect(scopedChannelReadMarker(SPACE_ID, CHANNEL_ID)).resolves.toBe("ab".repeat(40));
 });

@@ -1,3 +1,9 @@
+import { activateInbox, flushInboxWrites, inboxStore } from "./inboxStore";
+import { refreshInboxSources, startInboxSources } from "./inboxSources";
+import { InboxCentre } from "./InboxCentre";
+import { BackupBuddyFlow } from "../../features/backup/BackupBuddyFlow";
+import { BackupBuddyNudge } from "../../features/backup/BackupBuddyNudge";
+import { activateBackupBuddies } from "../../features/backup/backupBuddyStore";
 // The shell-level owner of the notifications (plan slice T5), mounted by `DesktopShell` so they
 // work on every route and while the window sits in the background or the tray. One engine per
 // account: started when the account is active, ended when it leaves. The engine is not React; this
@@ -30,18 +36,30 @@ import { createNotificationPriorityOwner } from "./notificationPriorityOwner";
 import { notificationLevelsStore } from "./notificationLevels";
 import { notificationPreferencesStore } from "./notificationPreferences";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { startAndroidNotifications, syncAndroidNotifications } from "../../mobile/androidNotifications";
+import {
+  startAndroidNotifications,
+  syncAndroidNotifications,
+} from "../../mobile/androidNotifications";
 import type { BackgroundCopy } from "../../mobile/backgroundNotifyPolicy";
 import type { MessageCatalog } from "../../i18n/types";
 
 /** The wording Rust fills while the webview is paused (#3), as templates. */
-function backgroundCopy(toast: MessageCatalog["notifications"]["toast"], calls: MessageCatalog["calls"]): BackgroundCopy {
+function backgroundCopy(
+  toast: MessageCatalog["notifications"]["toast"],
+  calls: MessageCatalog["calls"],
+): BackgroundCopy {
   return {
-    newMessage: toast.newMessage, newMention: toast.newMention,
-    channelTitle: toast.channelTitle("{space}", "{channel}"), channelOnlyTitle: toast.channelOnlyTitle("{channel}"),
-    channelBody: toast.channelBody("{sender}", "{text}"), mentionBody: toast.mentionBody("{sender}", "{text}"),
-    callTitle: calls.notificationTitle("{name}"), callTitleHidden: calls.notificationTitleHidden, callBody: calls.notificationBody,
-    lockedTitle: toast.lockedTitle, lockedBody: toast.lockedBody,
+    newMessage: toast.newMessage,
+    newMention: toast.newMention,
+    channelTitle: toast.channelTitle("{space}", "{channel}"),
+    channelOnlyTitle: toast.channelOnlyTitle("{channel}"),
+    channelBody: toast.channelBody("{sender}", "{text}"),
+    mentionBody: toast.mentionBody("{sender}", "{text}"),
+    callTitle: calls.notificationTitle("{name}"),
+    callTitleHidden: calls.notificationTitleHidden,
+    callBody: calls.notificationBody,
+    lockedTitle: toast.lockedTitle,
+    lockedBody: toast.lockedBody,
   };
 }
 
@@ -65,6 +83,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
         now: () => Date.now(),
         windowFocused: () => windowAttention.attended(),
         openConversation: () => openConversationOf(latest.current.pathname),
+        pathname: () => latest.current.pathname,
         appLocked: () => locked.current,
         onWindowShown: (handler) => {
           const onVisibility = () => {
@@ -78,31 +97,51 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
     [],
   );
 
-  const priority = useMemo(() => createNotificationPriorityOwner({
-    binding() {
-      if (!isTauri() || (import.meta.env.DEV && import.meta.env.VITE_HUB_PREVIEW === "1")) return null;
-      const session = currentSessions.getSnapshot();
-      const native = deviceRevocationState.getSnapshot();
-      if (session === null || !session.current() || session.accountId !== latest.current.accountId ||
-        native === null || native.revoked || !matchesSessionIdentity(native, session)) return null;
-      return { accountId: native.accountId, localDeviceId: native.localDeviceId,
-        localDeviceGeneration: native.localDeviceGeneration, sessionId: native.sessionId,
-        networkGeneration: native.networkGeneration };
-    },
-    subscribeBinding(changed) {
-      const session = currentSessions.subscribe(changed);
-      const native = deviceRevocationState.subscribe(changed);
-      return () => { session(); native(); };
-    },
-    levels: notificationLevelsStore,
-    preferences: notificationPreferencesStore,
-    send: scopedUpdateSessionPriorities,
-  }), []);
+  const priority = useMemo(
+    () =>
+      createNotificationPriorityOwner({
+        binding() {
+          if (!isTauri() || (import.meta.env.DEV && import.meta.env.VITE_HUB_PREVIEW === "1"))
+            return null;
+          const session = currentSessions.getSnapshot();
+          const native = deviceRevocationState.getSnapshot();
+          if (
+            session === null ||
+            !session.current() ||
+            session.accountId !== latest.current.accountId ||
+            native === null ||
+            native.revoked ||
+            !matchesSessionIdentity(native, session)
+          )
+            return null;
+          return {
+            accountId: native.accountId,
+            localDeviceId: native.localDeviceId,
+            localDeviceGeneration: native.localDeviceGeneration,
+            sessionId: native.sessionId,
+            networkGeneration: native.networkGeneration,
+          };
+        },
+        subscribeBinding(changed) {
+          const session = currentSessions.subscribe(changed);
+          const native = deviceRevocationState.subscribe(changed);
+          return () => {
+            session();
+            native();
+          };
+        },
+        levels: notificationLevelsStore,
+        preferences: notificationPreferencesStore,
+        send: scopedUpdateSessionPriorities,
+      }),
+    [],
+  );
 
   useEffect(
     () =>
       followAppLock((status) => {
         locked.current = status.locked;
+        refreshInboxSources();
         if (isMobileRuntime()) syncAndroidNotifications();
       }),
     [],
@@ -118,24 +157,85 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   );
 
   useEffect(() => {
+    let alive = true;
+    let stop: (() => void) | null = null;
+    const startedAt = Date.now();
+    activateBackupBuddies(accountId);
+    void activateInbox(accountId).then(() => {
+      if (alive)
+        stop = startInboxSources(
+          accountId,
+          () => ({
+            pathname: latest.current.pathname,
+            attended: windowAttention.attended() && !locked.current,
+          }),
+          startedAt,
+        );
+    });
+    return () => {
+      alive = false;
+      stop?.();
+      activateBackupBuddies(null);
+      void activateInbox(null);
+    };
+  }, [accountId]);
+  useEffect(() => {
+    refreshInboxSources();
+  }, [pathname]);
+
+  useEffect(() => {
+    const flush = () => {
+      void flushInboxWrites();
+    };
+    const hidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", hidden);
+      flush();
+    };
+  }, []);
+
+  useEffect(() => {
     engine.start(accountId);
     priority.start();
-    return () => { priority.stop(); engine.stop(); };
+    return () => {
+      priority.stop();
+      engine.stop();
+    };
   }, [accountId, engine, priority]);
 
   useEffect(() => installAudioPriming(document, () => soundPlayer.prime()), []);
 
   useEffect(() => {
     if (!isMobileRuntime()) return;
-    return startAndroidNotifications(accountId, () => locked.current, () => ({
-      genericTitle: mobileCopy.current.toast.lockedTitle, genericBody: mobileCopy.current.toast.lockedBody,
-      hiddenBody: mobileCopy.current.mobileHiddenBody,
-      channelName: mobileCopy.current.mobileChannelName, silentChannelName: mobileCopy.current.mobileSilentChannelName,
-      callChannelName: mobileCopy.current.mobileCallChannelName,
-      background: backgroundCopy(mobileCopy.current.toast, callCopy.current),
-    }), target => openTargetRef.current(target));
+    return startAndroidNotifications(
+      accountId,
+      () => locked.current,
+      () => ({
+        genericTitle: mobileCopy.current.toast.lockedTitle,
+        genericBody: mobileCopy.current.toast.lockedBody,
+        hiddenBody: mobileCopy.current.mobileHiddenBody,
+        channelName: mobileCopy.current.mobileChannelName,
+        silentChannelName: mobileCopy.current.mobileSilentChannelName,
+        callChannelName: mobileCopy.current.mobileCallChannelName,
+        background: backgroundCopy(mobileCopy.current.toast, callCopy.current),
+      }),
+      (target) => openTargetRef.current(target),
+    );
   }, [accountId]);
-  useEffect(() => { if (isMobileRuntime()) syncAndroidNotifications(); }, [messages.notifications, messages.calls]);
+  useEffect(() => {
+    if (isMobileRuntime()) syncAndroidNotifications();
+  }, [messages.notifications, messages.calls]);
 
-  return null;
+  return (
+    <>
+      <InboxCentre key={`inbox:${accountId}`} accountId={accountId} />
+      <BackupBuddyFlow key={`buddy:${accountId}`} accountId={accountId} />
+      <BackupBuddyNudge accountId={accountId} />
+    </>
+  );
 }

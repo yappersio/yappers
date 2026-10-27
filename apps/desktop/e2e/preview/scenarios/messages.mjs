@@ -5,6 +5,24 @@ import { accountId } from "../ids.mjs";
 const aiko = `/messages/classic/${accountId("aiko")}`;
 
 export const MESSAGES_SCENARIOS = [
+  { id: "notifications-ios-invites", world: "default", route: "/settings/notifications", steps: [{ kind: "seed-inbox", variant: "ios-invites" }] },
+  { id: "backup-buddy-trusted", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-trusted" }] },
+  { id: "backup-buddy-mutual", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-mutual" }] },
+  { id: "notifications-resolved", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "resolved" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "scroll-inbox", fraction: 1 }] },
+  { id: "backup-first-friend", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "nudge" }, { kind: "wait", ms: 500 }] },
+  { id: "backup-buddy-confirm", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-off" }, { kind: "click-target", selector: '[data-scope="dialog"][data-part="footer"] button[data-variant="primary"]' }, { kind: "wait-for", selector: '[role="alertdialog"]' }] },
+  { id: "backup-buddy-password", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-password" }, { kind: "click-target", selector: '[data-scope="dialog"][data-part="footer"] button[data-variant="primary"]' }, { kind: "click-target", selector: '[role="alertdialog"] button[data-variant="primary"]' }, { kind: "wait-for", selector: 'input[autocomplete="current-password"]' }] },
+  { id: "notifications-centre", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "busy" }, { kind: "click-target", selector: "[data-inbox-bell]" }] },
+  { id: "notifications-empty", world: "empty", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "empty" }, { kind: "click-target", selector: "[data-inbox-bell]" }] },
+  { id: "notifications-recent", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "busy" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "click-target", selector: ".inbox-filter button" }, { kind: "click-target", selector: "[role=option][data-value=recent], [role=listbox] [data-selection-index='1']" }] },
+  { id: "notifications-history", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "busy" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "scroll-inbox", fraction: 1 }] },
+  { id: "notifications-long", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "long" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "scroll-inbox", fraction: 0.5 }] },
+  { id: "backup-buddy-off", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-off" }] },
+  { id: "backup-buddy-verified", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-verified" }] },
+  { id: "backup-profile-note", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "profile-note" }, { kind: "scroll-target", selector: ".backup-buddy-link" }] },
+  { id: "notifications-settings", world: "default", route: "/settings/notifications" },
+  { id: "notifications-diagnostics", world: "default", route: "/settings/diagnostics" },
+  { id: "notifications-delivery", world: "default", route: "/settings/diagnostics/delivery" },
   { id: "mobile-group-invite-controls", world: "default", route: "/messages", steps: [
     { kind: "seed-group-controls" },
     { kind: "click-target", selector: '.group-chat-inline-header .group-header-identity:not([disabled])' },

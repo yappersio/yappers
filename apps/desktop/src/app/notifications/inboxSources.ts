@@ -1,0 +1,134 @@
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { conversationStore } from "../../features/messages/conversationStore";
+import { dmCallLogStore } from "../../features/messages/calls/dmCallLogStore";
+import { dmCallStore } from "../../features/messages/calls/dmCallStore";
+import { scopedJoinsStore } from "../../features/scopedSpaces/scopedJoins";
+import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { screenShareStore } from "../../features/screenShare/screenShareStore";
+import { updateStore } from "../../features/updates/updateStore";
+import { backupBuddyStore, refreshBackupBuddies } from "../../features/backup/backupBuddyStore";
+import { listenForInvalidations } from "../../bridge/stateEvents";
+import { publishInboxEvent } from "./inboxPublisher";
+import { inboxStore } from "./inboxStore";
+import { inboxKindEnabled } from "./inboxRegistry";
+import { inboxPreferencesStore } from "./inboxPreferences";
+import { followChannelLooks } from "./channelLookActivity";
+import type { InboxSourceContext } from "./inboxSourceContext";
+import { createInboxRelationshipSources } from "./inboxRelationshipSources";
+import { createInboxContentSources } from "./inboxContentSources";
+import { createInboxSpaceSources } from "./inboxSpaceSources";
+const quiet = { toast: false, sound: null } as const;
+let requestSourceRefresh = () => {};
+export function refreshInboxSources() {
+  requestSourceRefresh();
+}
+/** Own subscriptions and lifetime; cohesive readers own individual source state. */
+export function startInboxSources(
+  accountId: string,
+  view?: () => { pathname: string; attended: boolean },
+  startedAt = Date.now(),
+): () => void {
+  let alive = true;
+  let scheduled: ReturnType<typeof setTimeout> | null = null;
+  const context: InboxSourceContext = {
+    accountId,
+    startedAt,
+    view,
+    active: () => alive,
+    changed: new WeakSet(),
+    schedule,
+    emit(event, initial = false) {
+      if (alive) publishInboxEvent(accountId, event, initial ? quiet : undefined);
+    },
+    allowed: (kind) => inboxKindEnabled(kind, inboxPreferencesStore.getState().preferences),
+    spaceName(space) {
+      const list = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
+      return list?.kind === "spaceList"
+        ? (list.spaces.find((row) => row.spaceId === space)?.name ?? "")
+        : "";
+    },
+  };
+  const joinsFacts: Record<string, string[]> = {};
+  const relationships = createInboxRelationshipSources(context, joinsFacts);
+  const content = createInboxContentSources(context, relationships.contacts);
+  const spaces = createInboxSpaceSources(
+    context,
+    relationships.contacts,
+    joinsFacts,
+    content.readChannelMessages,
+  );
+  function schedule() {
+    if (scheduled === null && alive) scheduled = setTimeout(read, 250);
+  }
+  function read() {
+    scheduled = null;
+    const inbox = inboxStore.getState();
+    if (!alive || !inbox.ready || inbox.accountId !== accountId) return;
+    const load = canonicalStore.getState().loadState;
+    if (
+      load.kind !== "ready" ||
+      load.snapshot.account.state !== "ready" ||
+      load.snapshot.account.accountId !== accountId
+    )
+      return;
+    const snapshot = load.snapshot,
+      account = snapshot.account;
+    if (account.state !== "ready") return;
+    const now = Date.now();
+    relationships.read(account, snapshot, now);
+    const spaceFacts = spaces.read(now);
+    relationships.readRelated(now);
+    content.read(now);
+    relationships.reconcile({ ...spaceFacts, ...content.facts() });
+  }
+  const subscriptions = [
+    followChannelLooks(schedule),
+    canonicalStore.subscribe(schedule),
+    scopedSpaceQueryStore.subscribe(schedule),
+    scopedJoinsStore.subscribe(schedule),
+    backupBuddyStore.subscribe(schedule),
+    conversationStore.subscribe(schedule),
+    dmCallLogStore.subscribe(schedule),
+    dmCallStore.subscribe(schedule),
+    updateStore.subscribe(schedule),
+    screenShareStore.subscribe(schedule),
+    inboxStore.subscribe(schedule),
+  ];
+  let unlisten: (() => void) | null = null;
+  void listenForInvalidations((event) => {
+    if (!alive || (event.accountId !== null && event.accountId !== accountId)) return;
+    if (event.full && event.fullCause !== "command") {
+      spaces.reset();
+    }
+    if (event.full || event.scopes.some((scope) => scope.kind === "account")) {
+      void refreshBackupBuddies().catch(() => {});
+    }
+    relationships.invalidateJoins(event);
+    schedule();
+  }).then(
+    (stop) => {
+      if (alive) unlisten = stop;
+      else stop();
+    },
+    () => {},
+  );
+  const refresh = () => {
+    void refreshBackupBuddies().catch(() => {});
+    schedule();
+  };
+  requestSourceRefresh = schedule;
+  const timer = window.setInterval(refresh, 60_000);
+  window.addEventListener("focus", refresh);
+  refresh();
+  return () => {
+    alive = false;
+    if (scheduled !== null) clearTimeout(scheduled);
+    spaces.stop();
+    if (requestSourceRefresh === schedule) requestSourceRefresh = () => {};
+    unlisten?.();
+    subscriptions.forEach((stop) => stop());
+    window.clearInterval(timer);
+    window.removeEventListener("focus", refresh);
+  };
+}

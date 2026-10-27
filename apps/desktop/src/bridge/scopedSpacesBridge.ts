@@ -1,3 +1,4 @@
+import { suppressInboxChange } from "../state/inboxLocalChanges";
 import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: spaces, channels/categories and members (ADR 0055
 // plan slice S7b2a). Mirrors the five `scoped_*` Tauri commands registered
@@ -111,7 +112,10 @@ export interface ScopedSpaceSummary {
 /** How this device is getting on with a Space it is still fetching. */
 export type ScopedSyncingState = "connecting" | "noPeerReachable";
 
-export const SCOPED_SYNCING_STATES: readonly ScopedSyncingState[] = ["connecting", "noPeerReachable"];
+export const SCOPED_SYNCING_STATES: readonly ScopedSyncingState[] = [
+  "connecting",
+  "noPeerReachable",
+];
 
 /** A Space the account belongs to that this device holds nothing of yet; it shows no name. */
 export interface ScopedSyncingSpace {
@@ -462,7 +466,9 @@ export const SCOPED_MEMBER_CARDS_PER_REQUEST = 64;
 function parseScopedSpaceMembersPage(value: unknown): ScopedSpaceMembersPage {
   const page = record(value, "Scoped space members page");
   exactKeys(page, ["members", "next", "total"], "Scoped space members page");
-  const members = array(page.members, "Scoped space members page members").map(parseScopedSpaceMember);
+  const members = array(page.members, "Scoped space members page members").map(
+    parseScopedSpaceMember,
+  );
   assertOptionalScopedId(page.next, "next");
   assertSafeCount(page.total, "Scoped space members page total");
   return { members, next: page.next, total: page.total };
@@ -493,9 +499,13 @@ export async function scopedSpaceMembersById(
   accountIds: readonly string[],
 ): Promise<ScopedSpaceMember[]> {
   assertScopedId(spaceId, "spaceId");
-  if (accountIds.length > SCOPED_MEMBER_PAGE_MAX) throw new BridgeValidationError("accountIds is invalid");
+  if (accountIds.length > SCOPED_MEMBER_PAGE_MAX)
+    throw new BridgeValidationError("accountIds is invalid");
   for (const accountId of accountIds) assertScopedId(accountId, "accountId");
-  const value = await invoke<unknown>("scoped_space_members_by_id", { spaceId, accountIds: [...accountIds] });
+  const value = await invoke<unknown>("scoped_space_members_by_id", {
+    spaceId,
+    accountIds: [...accountIds],
+  });
   const response = record(value, "Scoped space members by id");
   exactKeys(response, ["members"], "Scoped space members by id");
   return array(response.members, "Scoped space members by id members").map(parseScopedSpaceMember);
@@ -508,7 +518,8 @@ export async function scopedSpaceMembersById(
 export async function scopedSharedSpaces(
   accountIds: readonly string[],
 ): Promise<ReadonlyMap<string, readonly string[]>> {
-  if (accountIds.length > SCOPED_MEMBER_PAGE_MAX) throw new BridgeValidationError("accountIds is invalid");
+  if (accountIds.length > SCOPED_MEMBER_PAGE_MAX)
+    throw new BridgeValidationError("accountIds is invalid");
   for (const accountId of accountIds) assertScopedId(accountId, "accountId");
   return parseScopedSharedSpaces(
     await invoke<unknown>("scoped_shared_spaces", { accountIds: [...accountIds] }),
@@ -524,7 +535,8 @@ export function parseScopedSharedSpaces(
   const response = record(value, "Scoped shared spaces");
   exactKeys(response, ["accounts"], "Scoped shared spaces");
   const entries = array(response.accounts, "Scoped shared spaces accounts");
-  if (entries.length !== asked.length) throw new BridgeValidationError("Scoped shared spaces accounts is invalid");
+  if (entries.length !== asked.length)
+    throw new BridgeValidationError("Scoped shared spaces accounts is invalid");
   const shared = new Map<string, readonly string[]>();
   entries.forEach((value, index) => {
     const entry = record(value, "Scoped shared spaces account");
@@ -549,8 +561,13 @@ export const SCOPED_MEMBER_SEARCH_MAX = 50;
 export function parseScopedSpaceMemberSearch(value: unknown): ScopedSpaceMemberSearch {
   const page = record(value, "Scoped space member search");
   exactKeys(page, ["members", "next"], "Scoped space member search");
-  const members = array(page.members, "Scoped space member search members").map(parseScopedSpaceMember);
-  if (page.next !== null && (typeof page.next !== "string" || !/^[0-9a-f]{2,512}$/u.test(page.next))) {
+  const members = array(page.members, "Scoped space member search members").map(
+    parseScopedSpaceMember,
+  );
+  if (
+    page.next !== null &&
+    (typeof page.next !== "string" || !/^[0-9a-f]{2,512}$/u.test(page.next))
+  ) {
     throw new BridgeValidationError("next is invalid");
   }
   return { members, next: page.next as string | null };
@@ -601,10 +618,12 @@ export async function scopedMemberPhoto(
   assertScopedId(spaceId, "spaceId");
   assertScopedId(accountId, "accountId");
   const value = await invoke<unknown>("scoped_member_photo", { spaceId, accountId });
-  if (!(value instanceof ArrayBuffer)) throw new BridgeValidationError("Scoped member photo response is invalid");
+  if (!(value instanceof ArrayBuffer))
+    throw new BridgeValidationError("Scoped member photo response is invalid");
   if (value.byteLength === 0) return null;
   const mediaType = profileAvatarMediaType(new Uint8Array(value));
-  if (mediaType === null) throw new BridgeValidationError("Scoped member photo response is invalid");
+  if (mediaType === null)
+    throw new BridgeValidationError("Scoped member photo response is invalid");
   return { bytes: value, mediaType };
 }
 
@@ -613,7 +632,8 @@ export async function scopedSetOnScreen(
   spaceId: string | null,
   channelId: string | null,
 ): Promise<void> {
-  if (spaceId === null && channelId !== null) throw new BridgeValidationError("channelId is invalid");
+  if (spaceId === null && channelId !== null)
+    throw new BridgeValidationError("channelId is invalid");
   if (spaceId !== null) assertScopedId(spaceId, "spaceId");
   if (channelId !== null) assertScopedId(channelId, "channelId");
   await invoke<unknown>("scoped_set_on_screen", {
@@ -649,9 +669,7 @@ function scopedChosenGrantees(
   });
 }
 
-function scopedChannelAccessArgument(
-  access: ScopedChannelAccessChoice,
-): Record<string, unknown> {
+function scopedChannelAccessArgument(access: ScopedChannelAccessChoice): Record<string, unknown> {
   switch (access.kind) {
     case "open":
       return { kind: "open" };
@@ -708,7 +726,8 @@ export async function scopedUpdateChannel(
     throw new BridgeValidationError("update is invalid");
   }
   if (name !== undefined) assertNonEmptyString(name, "name");
-  if (topic !== undefined && typeof topic !== "string") throw new BridgeValidationError("topic is invalid");
+  if (topic !== undefined && typeof topic !== "string")
+    throw new BridgeValidationError("topic is invalid");
   if (icon !== undefined && icon !== null && !isScopedIconId(icon)) {
     throw new BridgeValidationError("icon is invalid");
   }
@@ -756,6 +775,6 @@ export async function scopedRenameSpace(
  */
 export async function scopedDeleteSpace(spaceId: string): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
+  suppressInboxChange(`spaceRemoved:${spaceId}`);
   return invoke<unknown>("scoped_delete_space", { spaceId }).then(parseScopedOperationResponse);
 }
-

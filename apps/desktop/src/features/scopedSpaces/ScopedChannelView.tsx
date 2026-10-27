@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { windowAttention } from "../../app/notifications/windowAttention";
+import { useReadingObscured } from "../../shared/ui/overlay/useReadingObscured";
 import { useStageComposer } from "../../app/shell/StageFrame";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -167,6 +168,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   placement = "stage",
 }: ScopedChannelViewProps) {
   const { messages } = useI18n();
+  const readingObscured = useReadingObscured();
   const text = messages.scopedSpaces;
   const { effective } = useAppearance();
   const channelId = channel.channelId;
@@ -234,7 +236,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   // visible): a message that arrives while it is minimised, in the
   // background or hidden stays unread until the reader comes back.
   const markRead = useCallback(() => {
-    if (!readEnabled || !windowAttention.attended()) return;
+    if (!readEnabled || readingObscured || !windowAttention.attended()) return;
     void markScopedChannelReadIfNewest(
       scopedSpaceQueryStore,
       spaceId,
@@ -249,7 +251,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           : { ...current, read: true },
       );
     });
-  }, [channelId, newestOperationId, spaceId, readEnabled]);
+  }, [channelId, newestOperationId, spaceId, readEnabled, readingObscured]);
 
   const entryStatus = entry?.status ?? null;
   const settled = entryStatus !== null && entryStatus !== "loading" && entryStatus !== "error";

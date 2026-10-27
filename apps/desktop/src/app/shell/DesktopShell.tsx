@@ -1,3 +1,4 @@
+import { inboxLifetimeKey } from "../notifications/inboxLifetime";
 import { GroupCallNotice } from "../../features/groups/GroupCallNotice";
 import { useGroupsOwner } from "../../features/groups/groupData";
 // The product shell's root route (design-system 9): the account-bound
@@ -11,7 +12,9 @@ import { useEffect } from "react";
 import { Navigate, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
-import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
+import {
+  ManagedBackgroundLifecycleOwner,
+} from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { DmCallIncomingHost } from "../../features/messages/calls/DmCallIncomingCard";
 import { useDmCallOwner } from "../../features/messages/calls/useDmCallOwner";
 import { CurrentDeviceRevocationOwner } from "../../features/devices/CurrentDeviceRevocation";
@@ -22,7 +25,9 @@ import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQu
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedDeletedSpaces } from "../../features/scopedSpaces/useScopedDeletedSpaces";
 import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
-import { useScopedSpacesInvalidationOwner } from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
+import {
+  useScopedSpacesInvalidationOwner,
+} from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
 import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { PortalHost } from "../../shared/ui/portal/PortalHost";
@@ -45,7 +50,10 @@ import { useDurableSendsOwner } from "../../features/composer/durableSends";
 import { ScopedJoinRequestsSheetHost } from "../../features/scopedSpaces/ScopedJoinRequestsSheet";
 import { useScopedJoinsOwner } from "../../features/scopedSpaces/useScopedJoinsOwner";
 import { MessageClockNotice } from "../../features/messageClock/MessageClockNotice";
-import { MirrorDiskNotice, MirrorLimitNotice } from "../../features/scopedSpaces/ScopedMirrorControl";
+import {
+  MirrorDiskNotice,
+  MirrorLimitNotice,
+} from "../../features/scopedSpaces/ScopedMirrorControl";
 import { RestoreOwner } from "../../features/restore/RestoreOwner";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
@@ -85,7 +93,9 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   const spaceList = useScopedSpaceListOwner(account.accountId);
   const listEntry = useScopedSpaceQuery(account.accountId, SCOPED_SPACE_LIST_KEY);
   const listStatus: SwitcherStatus =
-    spaceList.spaces.length > 0 || listEntry?.status === "ready" || listEntry?.status === "refreshing"
+    spaceList.spaces.length > 0 ||
+    listEntry?.status === "ready" ||
+    listEntry?.status === "refreshing"
       ? "ready"
       : listEntry?.status === "error"
         ? "error"
@@ -104,7 +114,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   // A Space its owner deleted is told to the member and left for them, whichever
   // route is open (test round 1, T29a).
   useScopedDeletedSpaces(account.accountId);
-  // Join requests on both sides (#35, #36): this device's own waiting ones and the ones it approves.
+  // Join requests on both sides: this device waits for some and approves others.
   useScopedJoinsOwner(account.accountId);
 
   useEffect(() => {
@@ -124,18 +134,12 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       }));
     void (async () => {
       await uiLayoutStore.getState().hydrate(account.accountId);
-      if (
-        cancelled ||
-        uiLayoutStore.getState().accountId !== account.accountId
-      ) {
+      if (cancelled || uiLayoutStore.getState().accountId !== account.accountId) {
         return;
       }
       void (await uiLayoutStore
         .getState()
-        .reconcile(
-          eligibleRefs,
-          spaceList.authoritativeIds ?? undefined,
-        ));
+        .reconcile(eligibleRefs, spaceList.authoritativeIds ?? undefined));
     })();
     return () => {
       cancelled = true;
@@ -156,7 +160,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
     <>
       <ManagedBackgroundLifecycleOwner />
       <CurrentDeviceRevocationOwner />
-      <NotificationOwner accountId={account.accountId} />
+      <NotificationOwner key={inboxLifetimeKey(account)} accountId={account.accountId} />
       <GroupCallNotice accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />

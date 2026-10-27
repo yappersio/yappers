@@ -1,3 +1,7 @@
+import { invitePreviewSessions } from "../../features/messageBody/invitePreviewSession";
+import { findSpaceLinkAtoms } from "../../features/messageBody/spaceLinks";
+import { detectSpaceInviteLinkMessage } from "../../features/messages/messagePresentation";
+import { inviteFingerprint } from "./inboxInvites";
 import { readChatPreferences } from "../../features/groups/chatPreferences";
 // New direct messages (plan slice T5). Each `conversation` invalidation names a friend whose
 // conversation changed. The watcher loads that conversation's newest page into the conversation
@@ -51,15 +55,68 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     if (newest === undefined || contact === undefined) return;
     if (readChatPreferences(context.accountId).muted.includes(`dm:${peerAccountId}`)) return;
     const delivery = decideDirectMessage(context.preferences(), context.attention(), peerAccountId);
-    if (delivery === null) return;
-    context.deliver(delivery, {
-      ...directNotice(deps.environment.copy(), {
-        sender: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
-        text: newest.text,
-        showContent: context.preferences().showContent,
-      }),
-      target: { kind: "direct", peerAccountId },
-    });
+    if (delivery === null && !deps.emit) return;
+    for (const fresh of deps.emit ? [...result.fresh].reverse() : [newest]) {
+      const atom = findSpaceLinkAtoms(fresh.text)[0];
+      const invite = atom
+        ? detectSpaceInviteLinkMessage(fresh.text.slice(atom.start, atom.end))
+        : null;
+      if (fresh !== newest && !invite && !fresh.replyTo?.mentionsReader) continue;
+      const id = `direct:${peerAccountId}:${fresh.archiveSeq}`;
+      context.deliver(
+        fresh === newest ? delivery : { toast: false, sound: null },
+        {
+          ...directNotice(deps.environment.copy(), {
+            sender: contactDisplayName(
+              contact,
+              knownMemberNames(deps.queryStore.getState().entries),
+            ),
+            text: fresh.text,
+            showContent: context.preferences().showContent,
+          }),
+          target: { kind: "direct", peerAccountId },
+        },
+        {
+          id,
+          kind: invite ? "spaceInvite" : fresh.replyTo?.mentionsReader ? "reply" : "directMessage",
+          at: fresh.createdAtMs,
+          actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
+          context: "",
+          source: invite
+            ? {
+                type: "invite",
+                peer: peerAccountId,
+                space: null,
+                sequence: fresh.archiveSeq,
+                createdAt: fresh.createdAtMs,
+                delivery: fresh.deliveryId,
+              }
+            : {
+                type: "direct",
+                peer: peerAccountId,
+                sequence: fresh.archiveSeq,
+                createdAt: fresh.createdAtMs,
+                delivery: fresh.deliveryId,
+              },
+          ext: {},
+        },
+      );
+      if (invite && deps.emit && deps.enrichInvite) {
+        const session = invitePreviewSessions.getSnapshot();
+        void Promise.all([
+          inviteFingerprint(invite.link).catch(() => null),
+          session?.accountId === context.accountId
+            ? session.cache.load(invite.link).catch(() => null)
+            : Promise.resolve(null),
+        ]).then(([linkHash, preview]) => {
+          if (context.active())
+            deps.enrichInvite?.(id, {
+              ...(linkHash ? { linkHash } : {}),
+              ...(preview?.spaceId ? { space: preview.spaceId } : {}),
+            });
+        });
+      }
+    }
   }
 
   /** One look at a conversation, shared with the look an event of its own asks for. */
@@ -85,9 +142,11 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
   }
 
   // The conversation with the newest loaded message goes first.
-  const catchUp = new CatchUpQueue(look, (peerAccountId) =>
-    deps.conversations.getState().entries[conversationKey(context.accountId, peerAccountId)]
-      ?.messages[0]?.createdAtMs ?? 0,
+  const catchUp = new CatchUpQueue(
+    look,
+    (peerAccountId) =>
+      deps.conversations.getState().entries[conversationKey(context.accountId, peerAccountId)]
+        ?.messages[0]?.createdAtMs ?? 0,
   );
   const gather = new CoalescingTimer(() => catchUp.add(watched()));
 

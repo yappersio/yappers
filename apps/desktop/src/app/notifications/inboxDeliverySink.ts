@@ -1,0 +1,92 @@
+import type { NotificationEnvironment } from "./watcherContext";
+import type { NotificationPreferences } from "./notificationPreferences";
+import type { NotificationSounds } from "./notificationSounds";
+import type { OsNotifier } from "./osNotifier";
+import type { InboxItem } from "./inboxModel";
+import { isChannelOpen, isDirectOpen } from "./openConversation";
+import { inboxCopy, inboxTitle } from "./inboxCopy";
+import { registeredInboxContext } from "./inboxRegistry";
+import { deliveredNotice } from "./notificationDeliveryPolicy";
+import type { InboxDeliverySink } from "./inboxPublisher";
+function viewingDestination(event: InboxItem, environment: NotificationEnvironment): boolean {
+  if (!environment.windowFocused() || environment.appLocked()) return false;
+  const source = event.source,
+    open = environment.openConversation();
+  if (source.type === "channel") return isChannelOpen(open, source.space, source.channel);
+  if (source.type === "direct" || source.type === "invite" || source.type === "call")
+    return isDirectOpen(open, source.peer);
+  const route =
+    source.type === "status"
+      ? source.route
+      : source.type === "ownJoin" && source.verdict === "declined"
+        ? "/spaces"
+        : source.type === "join" || source.type === "ownJoin"
+          ? `/spaces/${source.space}`
+          : "/people";
+  const pathname = environment.pathname?.();
+  return pathname === route || pathname?.startsWith(`${route}/`) === true;
+}
+export function createInboxDeliverySink(options: {
+  current(): boolean;
+  preferences(): NotificationPreferences;
+  visualNotice(): void;
+  locale(): string;
+  environment: NotificationEnvironment;
+  sounds: NotificationSounds;
+  notifier: OsNotifier;
+  mobile: boolean;
+}): InboxDeliverySink {
+  let recent: number[] = [];
+  return (event, delivery, original) => {
+    if (!options.current()) return;
+    const preferences = options.preferences();
+    if (preferences.doNotDisturb) return;
+    options.visualNotice();
+    if (delivery?.sound) options.sounds.play(delivery.sound);
+    if (
+      !preferences.desktop ||
+      delivery === null ||
+      delivery?.toast === false ||
+      viewingDestination(event, options.environment)
+    )
+      return;
+    const now = options.environment.now();
+    recent = recent.filter((at) => now - at < 5000);
+    if (recent.length >= 5) return;
+    recent.push(now);
+    const locale = options.locale();
+    const source = event.source;
+    const target =
+      source.type === "channel"
+        ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel }
+        : source.type === "direct" || source.type === "invite" || source.type === "call"
+          ? { kind: "direct" as const, peerAccountId: source.peer }
+          : source.type === "friend" || source.type === "buddy"
+            ? { kind: "person" as const, accountId: source.peer }
+            : undefined;
+    const notice = !original
+      ? {
+          title: inboxTitle(
+            event.kind,
+            locale,
+            event.actor || inboxCopy(locale).unknownActor,
+            event.count,
+          ),
+          body: event.context || registeredInboxContext(event.kind, locale),
+          target,
+        }
+      : original;
+    options.notifier.show(
+      deliveredNotice(
+        {
+          windowFocused: options.environment.windowFocused(),
+          open: options.environment.openConversation(),
+          locked: options.environment.appLocked(),
+        },
+        notice,
+        options.environment.copy(),
+        options.mobile,
+      ),
+    );
+  };
+}

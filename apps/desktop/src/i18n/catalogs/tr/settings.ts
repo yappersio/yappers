@@ -17,29 +17,40 @@ export const settingsMessages: MessageCatalog["settings"] = {
   downloadsConfirm: "Başkaları artık onu senden indiremez.",
   downloadsChanged: "Dosya veya oturumun değişti. Yenileyip tekrar dene.",
   downloadsRemoved: "Dosya bu cihazdan kaldırıldı.",
-  downloadsError: (code: string) => code === "download_held" ? "Dosya şu an kullanımda. Sonra tekrar dene." :
-    code === "download_sent_by_you" ? "Senin gönderdiğin dosyalar bu cihazda tutulur." :
-    code === "download_changed" ? "Dosya veya oturumun değişti. Yenileyip tekrar dene." : "Dosya işlemi tamamlanamadı. Yenileyip tekrar dene.",
+  downloadsError: (code: string) =>
+    code === "download_held"
+      ? "Dosya şu an kullanımda. Sonra tekrar dene."
+      : code === "download_sent_by_you"
+        ? "Senin gönderdiğin dosyalar bu cihazda tutulur."
+        : code === "download_changed"
+          ? "Dosya veya oturumun değişti. Yenileyip tekrar dene."
+          : "Dosya işlemi tamamlanamadı. Yenileyip tekrar dene.",
   accountBackupImport: "Yedeği içe aktar",
   accountBackupImporting: "İçe aktarılıyor…",
   accountBackupImportConfirmTitle: "Yedek içe aktarılsın mı?",
-  accountBackupImportConfirm: "Arkadaşlar, Space'ler, engeller ve profil birleşir. Ayarlar yedekten gelir.",
+  accountBackupImportConfirm:
+    "Arkadaşlar, Space'ler, engeller ve profil birleşir. Ayarlar yedekten gelir.",
   accountBackupImportConfirmLabel: "Dosya seç",
-  accountBackupImported: (contacts: number, spaces: number, blocks: number) => `Yedek içe aktarıldı: ${contacts} arkadaş, ${spaces} Space, ${blocks} engel.`,
+  accountBackupImported: (contacts: number, spaces: number, blocks: number) =>
+    `Yedek içe aktarıldı: ${contacts} arkadaş, ${spaces} Space, ${blocks} engel.`,
   accountBackupImportLeft: "Bazı öğeler arkadaşların ya da cihazların eşitlendikçe görünür.",
   accountBackupImportOlder: "Bu kopya en yeni yedeğinden eski; ayarların korundu.",
   accountBackupSettingsSkipped: "Bazı ayarlar uygulanamadı. Ayarlar'dan yeniden ayarla.",
   accountBackupImportRestart: "Yeniden başlat",
-  accountBackupImportFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupImportFailed"),
+  accountBackupImportFailed: (code: string) =>
+    commandErrorMessage("tr", code, "settings.accountBackupImportFailed"),
   accountBackupPendingImport: "Bir yedeğin içe aktarılması bekleniyor.",
   accountBackupFinishImport: "Aktarmayı bitir",
   accountBackupFriendsToggle: "Arkadaşlarla yedekleşme",
   accountBackupFriendsOffTitle: "Yedekleşme kapatılsın mı?",
-  accountBackupFriendsOffDescription: "Arkadaşların senin yedeğini, sen de onlarınkini saklamayı bırakırsın.",
+  accountBackupFriendsOffDescription:
+    "Arkadaşların senin yedeğini, sen de onlarınkini saklamayı bırakırsın.",
   accountBackupFriendsOffConfirm: "Kapat",
-  accountBackupBuddiesTitle: "Yedekleştiğin arkadaşlar",
-  accountBackupBuddiesDescription: "Güvendiğin arkadaşlarla şifreli yedeklerinizi karşılıklı saklarsınız.",
-  accountBackupHeldTotal: (friends: number, size: string) => `${friends} arkadaşın yedeğini saklıyorsun (${size}).`,
+  accountBackupBuddiesTitle: "Güvenilir arkadaşlar",
+  accountBackupBuddiesDescription:
+    "Güvenilir arkadaşlarınla şifreli yedeklerinizi karşılıklı saklarsınız.",
+  accountBackupHeldTotal: (friends: number, size: string) =>
+    `${friends} arkadaşın yedeğini saklıyorsun (${size}).`,
   accountBackupWaitingUnlock: "Yedek için kilidin açılması bekleniyor.",
   accountBackupFinishPrompt: "Yedek dosyan içe aktarılmaya hazır.",
   accountBackupNoFriends: "Yedekleşmek için önce arkadaş ekle.",
@@ -52,7 +63,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupStopTitle: (name: string) => `${name} için güven kaldırılsın mı?`,
   accountBackupStopDescription: "Sen onun yedeğini, o da seninkini saklamayı bırakır.",
   accountBackupStopConfirm: "Güveni kaldır",
-  accountBackupBuddyFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupBuddyFailed"),
+  accountBackupBuddyFailed: (code: string) =>
+    commandErrorMessage("tr", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Şimdi yedekle",
   accountBackupBackingUp: "Yedekleniyor…",
   accountBackupLast: (when: string) => `Son yedek ${when}`,
@@ -62,15 +74,17 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupTitle: "Hesap yedeği",
   accountBackupWarning: "Garanti değil. Güvende olmak için dışa aktar ya da başka cihaz eşleştir.",
   accountBackupPassword: "Uygulama parolası",
-  accountBackupPasswordTitle: "Uygulama parolanı gir",
-  accountBackupPasswordReason: "Yedeğini imzalamak için gerekli.",
+  accountBackupPasswordTitle: "Uygulama parolası",
+  accountBackupPasswordReason: "Hesabının yedeğini korumak için.",
   accountBackupPasswordContinue: "Devam et",
   accountBackupRevealPassword: "Parolayı göster",
   accountBackupExport: "Yedeği dışa aktar",
   accountBackupSaving: "Dışa aktarılıyor…",
   accountBackupSaved: (destination: string) => `Hesap yedeği kaydedildi: ${destination}`,
-  accountBackupDurabilityUnconfirmed: (destination: string) => `Yedek kaydedildi: ${destination}; ama kayıt doğrulanamadı.`,
-  accountBackupFailed: (code: string) => commandErrorMessage("tr", code, "settings.accountBackupFailed"),
+  accountBackupDurabilityUnconfirmed: (destination: string) =>
+    `Yedek kaydedildi: ${destination}; ama kayıt doğrulanamadı.`,
+  accountBackupFailed: (code: string) =>
+    commandErrorMessage("tr", code, "settings.accountBackupFailed"),
 
   routeTitle: "Ayarlar",
   autoDownloadTitle: "Otomatik indirme",
@@ -94,6 +108,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionContribution: "Dosya paylaşımı",
   sectionNetwork: "Aktarma sunucuları",
   sectionDevices: "Cihazlar",
+  sectionDiagnostics: "Tanılama",
   sectionAbout: "Hakkında",
   sectionWorkspaces: "Çalışma alanları",
   sectionVoice: "Ses",
@@ -111,12 +126,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
   profileBanner: "Kapak",
   profileSaved: "Profil bu cihaza kaydedildi.",
   profileSavedOffline: "Tekrar çevrimiçi olunca paylaşılır.",
-  profileRefreshPending:
-    "Profilin kaydedilmiş olabilir. En güncel hâli gösteriliyor.",
-  profileRefreshFailed:
-    "Profilin kaydedilmiş olabilir ama yenilenemedi.",
-  profileStale:
-    "Sen düzenlerken profil değişti. Kaydetmeden önce taslağı sıfırla.",
+  profileRefreshPending: "Profilin kaydedilmiş olabilir. En güncel hâli gösteriliyor.",
+  profileRefreshFailed: "Profilin kaydedilmiş olabilir ama yenilenemedi.",
+  profileStale: "Sen düzenlerken profil değişti. Kaydetmeden önce taslağı sıfırla.",
   resetDraft: "Taslağı sıfırla",
   unsavedChanges: "Kaydedilmemiş değişiklikler",
   discardChanges: "Vazgeç",
@@ -156,15 +168,13 @@ export const settingsMessages: MessageCatalog["settings"] = {
   previewNote: "Önizliyorsun. Korumazsan sayfadan çıkınca geri alınır.",
   resetAppearance: "Görünümü sıfırla",
   resetAppearanceConfirmTitle: "Görünüm sıfırlansın mı?",
-  resetAppearanceConfirmBody:
-    "Bu cihazdaki tüm görünüm ayarları varsayılana döner.",
+  resetAppearanceConfirmBody: "Bu cihazdaki tüm görünüm ayarları varsayılana döner.",
   resetAppearanceConfirmAction: "Sıfırla",
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
   privacyTitle: "Kimlik ve gizlilik",
 
   privacyRootTitle: "Kurtarma kelimeleri",
-  privacyRoot:
-    "Hesabını kurtarma kelimelerin yönetir.",
+  privacyRoot: "Hesabını kurtarma kelimelerin yönetir.",
   privacyRestoreTitle: "Kelimelerle geri yükleme",
   privacyRestore: "Kurtarma kelimelerin hesabını geri getirir, geçmişini getirmeyebilir.",
   privacyRelationshipTitle: "Kişiler",
@@ -174,13 +184,11 @@ export const settingsMessages: MessageCatalog["settings"] = {
   privacyAddress:
     "Standart: daha hızlı, kişilerin IP adresini görebilir. Gizli: hep aktarma sunucusundan.",
   contributionTitle: "Dosya paylaşımı",
-  contributionDescription:
-    "Bu cihaz başkalarının dosyalarından ne kadar tutsun ve paylaşsın.",
+  contributionDescription: "Bu cihaz başkalarının dosyalarından ne kadar tutsun ve paylaşsın.",
   contributionBoundary:
     "Space dosyalarını erişilebilir tutar. Özel mesaj dosyaları paylaşılmaz. 0: hiç.",
   contributionSaved: "Dosya paylaşımı ayarları kaydedildi.",
-  contributionRefreshPending:
-    "Ayarlar kaydedilmiş olabilir. Güncel değerler gösteriliyor.",
+  contributionRefreshPending: "Ayarlar kaydedilmiş olabilir. Güncel değerler gösteriliyor.",
   voiceTitle: "Ses",
 
   voiceKeyboardTitle: "Klavye",
@@ -200,16 +208,24 @@ export const settingsMessages: MessageCatalog["settings"] = {
     `Simgeler: ${authors}. Kaynak: ${site} (${license})`,
   iconLicenseTrigger: "Simge lisansı (CC BY 3.0)",
   emojiCreditTitle: "Emoji",
-  emojiGraphicsCredit: "Twemoji \u00e7izimleri Twitter ve katk\u0131da bulunanlara aittir; jdecked/twemoji taraf\u0131ndan s\u00fcrd\u00fcr\u00fcl\u00fcr ve Creative Commons At\u0131f 4.0 (CC BY 4.0) ile sunulur. Kaynak: github.com/jdecked/twemoji. Lisans: creativecommons.org/licenses/by/4.0/.",
-  emojiDataCredit: "Emoji verileri Emojibase (MIT), a\u00e7\u0131klamalar Unicode CLDR (Unicode License v3) kaynakl\u0131d\u0131r. \u00c7izimler ve veriler uygulamada yerel olarak bulunur.",
+  emojiGraphicsCredit:
+    "Twemoji \u00e7izimleri Twitter ve katk\u0131da bulunanlara aittir; jdecked/twemoji " +
+    "taraf\u0131ndan s\u00fcrd\u00fcr\u00fcl\u00fcr ve Creative Commons At\u0131f 4.0 (CC " +
+    "BY 4.0) ile sunulur. Kaynak: github.com/jdecked/twemoji. Lisans: " +
+    "creativecommons.org/licenses/by/4.0/.",
+  emojiDataCredit:
+    "Emoji verileri Emojibase (MIT), a\u00e7\u0131klamalar Unicode CLDR (Unicode License " +
+    "v3) kaynakl\u0131d\u0131r. \u00c7izimler ve veriler uygulamada yerel olarak bulunur.",
   emojiLicenseTrigger: "Emoji kaynaklar\u0131 ve lisanslar\u0131",
   noiseCreditTitle: "Gürültü engelleme",
   noiseCredit:
-    "Yapay zekâlı gürültü engelleme; Jean-Marc Valin, Mozilla ve Xiph.Org Foundation'ın RNNoise'unu Joe Neeman'ın nnnoiseless kitaplığıyla kullanır (BSD-3-Clause).",
+    "Yapay zekâlı gürültü engelleme; Jean-Marc Valin, Mozilla ve Xiph.Org Foundation'ın " +
+    "RNNoise'unu Joe Neeman'ın nnnoiseless kitaplığıyla kullanır (BSD-3-Clause).",
   noiseLicenseTrigger: "RNNoise lisansı",
   soundsCreditTitle: "Arayüz sesleri",
   soundsCredit:
-    "Arayüz sesleri, Daniel Belyi'nin Web Audio ile üretilen Cuelume ses kitaplığının uyarlanmış bir kopyasıyla çalınır (MIT).",
+    "Arayüz sesleri, Daniel Belyi'nin Web Audio ile üretilen Cuelume ses kitaplığının " +
+    "uyarlanmış bir kopyasıyla çalınır (MIT).",
   soundsLicenseTrigger: "Ses lisansı (MIT)",
   yes: "Evet",
   no: "Hayır",
@@ -232,7 +248,9 @@ export const settingsMessages: MessageCatalog["settings"] = {
   uploadRateDetail: "Kopyalar için yükleme hızı. 0: hiç yükleme.",
   releaseCopiesTitle: "Bazı kopyalar silinsin mi?",
   contributionStale: "Bu ayarlar değişti. Güncel değerlere bakıp tekrar kaydet.",
-  releaseCopiesEstimate: (count: number, bytes: string) => `Yaklaşık ${count} kopya (${bytes}) silinir. Kendi dosyaların kalır; tekrar indirmek için biri çevrimiçi olmalı.`,
+  releaseCopiesEstimate: (count: number, bytes: string) =>
+    `Yaklaşık ${count} kopya (${bytes}) silinir. Kendi dosyaların kalır; tekrar indirmek ` +
+    `için biri çevrimiçi olmalı.`,
   releaseCopiesConfirm: "Kaydet ve sil",
   releaseCopiesChanged: "Bu arada ayarlar değişti.",
   conditions: "Koşullar",

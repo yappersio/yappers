@@ -343,8 +343,19 @@ export function messageHandlers(context) {
       context.invalidate(scope.channel(space.spaceId, channel.channelId));
       return { operationId: context.nextId("delete") };
     },
+    scoped_channel_read_marker(args) {
+      const { channel } = readableTextChannel(args);
+      if (channel.readMarker) return channel.readMarker;
+      if (channel.unreadCount > 0) return null;
+      const newest = [...channel.messages].sort((a,b) => b.createdAtMs-a.createdAtMs)[0];
+      return newest ? newest.createdAtMs.toString(16).padStart(16, "0")
+        + newest.createOperationId : null;
+    },
     scoped_mark_channel_read(args) {
       const { space, channel } = readableTextChannel(args);
+      const marked = channel.messages.find(row => row.createOperationId === args.operationId);
+      if (marked) channel.readMarker = marked.createdAtMs.toString(16).padStart(16, "0")
+        + marked.createOperationId;
       channel.unreadCount = 0;
       return { spaceId: space.spaceId, channelId: channel.channelId };
     },

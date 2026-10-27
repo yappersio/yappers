@@ -1,3 +1,4 @@
+import { noteInboxInviteSpace } from "../../app/notifications/inboxInvites";
 // The card under a message that holds a Space invitation link (test round 1, T7): what the link
 // leads to, in the message that carries it, as on Discord. It asks for the preview when it scrolls
 // into view (`invitePreviewCache.ts`) and shows the Space's name, its members and who is online,
@@ -252,6 +253,7 @@ export function SpaceInviteCard({
         ? { kind: "failed" }
         : { kind: "answer", preview: answer };
   const facts = inviteCardFacts(state);
+  useEffect(() => { if (facts.spaceId) void noteInboxInviteSpace(accountId, link, facts.spaceId).catch(() => {}); }, [accountId, link, facts.spaceId]);
 
   function press(): void {
     if (!ownsSession || !session.current()) return;

@@ -1,3 +1,4 @@
+import { SettingsDiagnosticsSection } from "./SettingsDiagnosticsSection";
 import { SettingsWorkspaceSection } from "./SettingsWorkspaceSection";
 import { Navigate, useNavigate, useParams } from "react-router";
 
@@ -73,6 +74,7 @@ export function SettingsRoute({
         {section === "notifications" && <SettingsNotificationsSection />}
         {section === "mailbox" && <SettingsMailboxSection />}
         {section === "network" && <SettingsNetworkSection />}
+        {section === "diagnostics" && <SettingsDiagnosticsSection accountId={account.accountId} revision={snapshot.revision} />}
         {section === "about" && <SettingsAboutSection backend={snapshot.backend} />}
       </div>
     </>

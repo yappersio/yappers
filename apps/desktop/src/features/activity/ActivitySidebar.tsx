@@ -1,8 +1,13 @@
+import { useRecentActivityLease } from "./useRecentActivityLease";
 import { CircleHelp, History } from "lucide-react";
 import { AlertIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useState } from "react";
 
-import type { ActivityItemSnapshot, ContentProviderActivitySnapshot, ContactSnapshot } from "../../bridge/backend";
+import type {
+  ActivityItemSnapshot,
+  ContentProviderActivitySnapshot,
+  ContactSnapshot,
+} from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -40,14 +45,7 @@ export function ActivitySidebar({
   const { messages } = useI18n();
   const recent = useActivityStore((state) => state.recent);
 
-  useEffect(() => {
-    void activityQueryAdapter.openRecent(revision);
-    return () => activityQueryAdapter.closeRecent();
-  }, []);
-
-  useEffect(() => {
-    void activityQueryAdapter.invalidateRecent(revision);
-  }, [revision]);
+  useRecentActivityLease(revision);
 
   return (
     <InspectorFrame
@@ -114,7 +112,10 @@ function ActivitySidebarBody({
   const contactNames = useMemo(
     () =>
       new Map(
-        contacts.map((contact) => [contact.accountId, contact.profile?.displayName ?? shortId(contact.accountId)]),
+        contacts.map((contact) => [
+          contact.accountId,
+          contact.profile?.displayName ?? shortId(contact.accountId),
+        ]),
       ),
     [contacts],
   );
@@ -146,9 +147,11 @@ function ActivitySidebarBody({
           </HubButton>
         </div>
       )}
-      {items !== null && items.length === 0 && providerItems !== null && providerItems.length === 0 && errorCode === null && (
-        <p className="activity-sidebar-empty">{messages.activity.empty}</p>
-      )}
+      {items !== null &&
+        items.length === 0 &&
+        providerItems !== null &&
+        providerItems.length === 0 &&
+        errorCode === null && <p className="activity-sidebar-empty">{messages.activity.empty}</p>}
       {items !== null && chronology.length > 0 && (
         <ol className="activity-list">
           {chronology.map((entry) =>
@@ -156,7 +159,9 @@ function ActivitySidebarBody({
               <li key={entry.stableId}>
                 <ActivityRow
                   item={entry.item}
-                  peerName={contactNames.get(entry.item.peerAccountId) ?? shortId(entry.item.peerAccountId)}
+                  peerName={
+                    contactNames.get(entry.item.peerAccountId) ?? shortId(entry.item.peerAccountId)
+                  }
                 />
               </li>
             ) : (

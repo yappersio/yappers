@@ -1,3 +1,4 @@
+import { suppressInboxChange } from "../state/inboxLocalChanges";
 import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: Space roles and the system Admin class (ADR 0055
 // plan slice S36b, owner decision 30), and the Space's ownership transfer
@@ -133,13 +134,15 @@ function assertOptionalScopedRoleColor(
   value: unknown,
   field: string,
 ): asserts value is number | null {
-  if (value !== null && !isScopedRoleColor(value)) throw new BridgeValidationError(`${field} is invalid`);
+  if (value !== null && !isScopedRoleColor(value))
+    throw new BridgeValidationError(`${field} is invalid`);
 }
 
 /** `look` as the backend takes it, checked the way the protocol checks it. */
 function scopedRoleLookArguments(look: ScopedRoleLook): ScopedRoleLook {
   assertOptionalScopedRoleColor(look.color, "color");
-  if (look.badge !== null && !isScopedIconId(look.badge)) throw new BridgeValidationError("badge is invalid");
+  if (look.badge !== null && !isScopedIconId(look.badge))
+    throw new BridgeValidationError("badge is invalid");
   assertBoolean(look.hoist, "hoist");
   return { color: look.color, badge: look.badge, hoist: look.hoist };
 }
@@ -272,6 +275,7 @@ export async function scopedUpdateRole(
   assertScopedRoleName(name, "name");
   const canonical = canonicalScopedPermissions(permissions, "permissions");
   const { color, badge, hoist } = scopedRoleLookArguments(look);
+  suppressInboxChange(`permissionsEdited:${spaceId}`);
   return invoke<unknown>("scoped_update_role", {
     spaceId,
     roleId,
@@ -289,6 +293,7 @@ export async function scopedDeleteRole(
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(roleId, "roleId");
+  suppressInboxChange(`permissionsEdited:${spaceId}`);
   return invoke<unknown>("scoped_delete_role", { spaceId, roleId }).then(
     parseScopedOperationResponse,
   );
@@ -302,6 +307,7 @@ export async function scopedAssignRole(
   assertScopedId(spaceId, "spaceId");
   assertScopedId(roleId, "roleId");
   assertScopedId(accountId, "accountId");
+  suppressInboxChange(`roleChanged:${spaceId}:${accountId}`);
   return invoke<unknown>("scoped_assign_role", { spaceId, roleId, accountId }).then(
     parseScopedOperationResponse,
   );
@@ -315,6 +321,7 @@ export async function scopedUnassignRole(
   assertScopedId(spaceId, "spaceId");
   assertScopedId(roleId, "roleId");
   assertScopedId(accountId, "accountId");
+  suppressInboxChange(`roleChanged:${spaceId}:${accountId}`);
   return invoke<unknown>("scoped_unassign_role", { spaceId, roleId, accountId }).then(
     parseScopedOperationsResponse,
   );
@@ -327,6 +334,7 @@ export async function scopedAppointAdmin(
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(accountId, "accountId");
+  suppressInboxChange(`roleChanged:${spaceId}:${accountId}`);
   return invoke<unknown>("scoped_appoint_admin", { spaceId, accountId }).then(
     parseScopedOperationResponse,
   );
@@ -366,6 +374,7 @@ export async function scopedRemoveAdmin(
 ): Promise<ScopedOperationsResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(accountId, "accountId");
+  suppressInboxChange(`roleChanged:${spaceId}:${accountId}`);
   return invoke<unknown>("scoped_remove_admin", { spaceId, accountId }).then(
     parseScopedOperationsResponse,
   );
@@ -378,6 +387,7 @@ export async function scopedTransferOwnership(
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(accountId, "accountId");
+  suppressInboxChange(`ownershipTransferred:${spaceId}`);
   return invoke<unknown>("scoped_transfer_ownership", { spaceId, accountId }).then(
     parseScopedOperationResponse,
   );
