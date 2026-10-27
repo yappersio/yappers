@@ -12,10 +12,8 @@ use crate::{
     },
 };
 
-mod mailbox_recovery;
 use crate::runtime_actor::{ActorError, ActorHandle};
 mod scheduler;
-use mailbox_recovery::MailboxRecoveryRegistration;
 
 /// One route per relationship peer: friends and pending requests (removal-only peers past it are
 /// left out by the network runtime, never fail its start).
@@ -683,26 +681,6 @@ impl DeliveryRetryRuntime {
         self.actor.wait_startup().await?
     }
 
-    pub(crate) async fn attach_mailbox_recovery(
-        &self,
-        local_account: AccountId,
-        completions: broadcast::Receiver<crate::MailboxPollRuntimeSnapshot>,
-        initial: Option<crate::MailboxPollRuntimeSnapshot>,
-    ) -> Result<(), DeliveryRetryRuntimeError> {
-        let registration = Box::new(MailboxRecoveryRegistration {
-            local_account,
-            completions,
-            initial,
-        });
-        Ok(self
-            .actor
-            .request(|reply| RuntimeCommand::AttachMailboxRecovery {
-                registration,
-                reply,
-            })
-            .await?)
-    }
-
     pub async fn upsert_route(
         &self,
         route: DeliveryRetryRoute,
@@ -780,10 +758,6 @@ impl From<ActorError> for DeliveryRetryRuntimeError {
 }
 
 enum RuntimeCommand {
-    AttachMailboxRecovery {
-        registration: Box<MailboxRecoveryRegistration>,
-        reply: oneshot::Sender<()>,
-    },
     Upsert {
         route: Box<DeliveryRetryRoute>,
         reply: oneshot::Sender<Result<bool, DeliveryRetryRuntimeError>>,

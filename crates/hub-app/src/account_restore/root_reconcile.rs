@@ -464,34 +464,13 @@ async fn repair(
             }
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
-        let authority = app
-            .current_manifest_authority(identity.account_id())
-            .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-        let inbox = crate::MailboxInbox::new_with_authority(
+        let inbox = crate::MailboxInbox::new(
             Arc::clone(app),
+            identity.account_id(),
             node.shared_signing_device(),
-            authority,
-        )
-        .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-        let mut fetch = [0; 16];
-        let mut ack = [0; 16];
-        OsEntropy
-            .fill(&mut fetch)
-            .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-        OsEntropy
-            .fill(&mut ack)
-            .map_err(|_| AccountRestoreReason::ActivationFailed)?;
+        );
         inbox
-            .poll(
-                node.endpoint(),
-                mailbox.destination(),
-                crate::MailboxPollRequestIds {
-                    fetch: MailboxRequestId::from_bytes(fetch),
-                    lease_ack: MailboxRequestId::from_bytes(ack),
-                },
-                unix_now_ms_saturating(),
-                1,
-            )
+            .fetch(node.endpoint())
             .await
             .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
         if !active(app, owner, cancel) {

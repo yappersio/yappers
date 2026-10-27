@@ -45,9 +45,9 @@ use crate::{
     ContentServePolicyRuntime, CurrentManifestAuthority, DefaultMailboxRoute, DeliveryRetryRoute,
     DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
     DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig, HubApp,
-    IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox, MailboxInboxError,
-    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
-    ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
+    IncomingAudioSessions, MailboxInbox, MailboxInboxError, MailboxPollRuntime,
+    MailboxPollRuntimeConfig, MailboxPollRuntimeError, ManifestRefreshRetryRoute,
+    ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeError,
@@ -757,18 +757,8 @@ impl AccountNetworkRuntime {
         // First inbox belongs exclusively to the service child until Ready.
         if backgrounds.restore_service.is_none() {
             // R-NET-4: mailbox polling is optional and retried.
-            let polled = start_mailbox_poll(
-                &app,
-                &endpoint,
-                &device,
-                authority,
-                backgrounds
-                    .delivery_retry
-                    .as_ref()
-                    .expect("staged delivery retry is present"),
-                config.mailbox_poll,
-            )
-            .await;
+            let polled =
+                start_mailbox_poll(&app, &endpoint, &device, authority, config.mailbox_poll).await;
             match polled {
                 Ok(mailbox_poll) => backgrounds.mailbox_poll = Some(mailbox_poll),
                 Err(error) => {
@@ -852,16 +842,12 @@ impl AccountNetworkRuntime {
         self.server.signing_device()
     }
 
-    pub(crate) fn push_network(
-        &self,
-        mailbox: &DefaultMailboxRoute,
-    ) -> crate::push_registration::PushNetwork {
+    pub(crate) fn push_network(&self) -> crate::push_registration::PushNetwork {
         crate::push_registration::PushNetwork {
             app: Arc::clone(&self.app),
             endpoint: self.endpoint().clone(),
             device: self.signing_device(),
             account_id: self.identity().account_id(),
-            destination: mailbox.destination(),
             poll: self
                 .mailbox_poll
                 .as_ref()
@@ -1081,7 +1067,6 @@ impl AccountNetworkRuntime {
                     self.server.endpoint(),
                     &device,
                     authority,
-                    &self.delivery_retry,
                     self.mailbox_poll_config,
                 )
                 .await;
@@ -1170,7 +1155,6 @@ impl AccountNetworkRuntime {
                     self.server.endpoint(),
                     &self.server.signing_device(),
                     authority,
-                    &self.delivery_retry,
                     self.mailbox_poll_config,
                 )
                 .await
@@ -1201,7 +1185,6 @@ impl AccountNetworkRuntime {
                         self.server.endpoint(),
                         &self.server.signing_device(),
                         authority,
-                        &self.delivery_retry,
                         self.mailbox_poll_config,
                     )
                     .await
@@ -1235,36 +1218,21 @@ impl AccountNetworkRuntime {
     /// changed. A poll that stopped is dropped and retried; a read of the
     /// mailboxes that failed keeps the poll on the ones it has.
     async fn replace_mailbox_destinations(&mut self, account_id: AccountId) -> bool {
-        let Some(mailbox_poll) = self.mailbox_poll.as_ref() else {
+        if account_id != self.identity().account_id() {
             return false;
-        };
-        let destinations = match now_ms().and_then(|now| {
-            self.app
-                .mailbox_poll_destinations(account_id, now)
-                .map_err(Into::into)
-        }) {
-            Ok(destinations) => destinations,
-            Err(error) => {
-                tracing::warn!(
-                    ?error,
-                    "account network: the account's mailboxes are unreadable"
-                );
-                return false;
-            }
-        };
-        match mailbox_poll.replace_destinations(destinations).await {
-            Ok(changed) => changed,
-            Err(error) => {
-                if let Some(mailbox_poll) = self.mailbox_poll.take() {
-                    stop_optional(
-                        AccountNetworkChildRuntime::MailboxPoll,
-                        mailbox_poll.shutdown().await,
-                    );
-                }
+        }
+        match self
+            .mailbox_poll
+            .as_ref()
+            .map(MailboxPollRuntime::configuration_changed)
+        {
+            Some(Ok(changed)) => changed,
+            Some(Err(error)) => {
                 self.degradations
                     .note(AccountNetworkChildRuntime::MailboxPoll, error, true);
                 false
             }
+            None => false,
         }
     }
 
@@ -1809,31 +1777,15 @@ async fn start_mailbox_poll(
     endpoint: &IrohEndpoint,
     device: &Arc<DeviceKeyBundle>,
     authority: CurrentManifestAuthority,
-    delivery_retry: &DeliveryRetryRuntime,
     config: MailboxPollRuntimeConfig,
 ) -> Result<MailboxPollRuntime, AccountNetworkRuntimeError> {
-    let account_id = authority.manifest().id_body.account_id;
-    let inbox = Arc::new(MailboxInbox::new_with_authority(
+    let account = authority.manifest().id_body.account_id;
+    let inbox = Arc::new(MailboxInbox::new(
         Arc::clone(app),
+        account,
         Arc::clone(device),
-        authority,
-    )?);
-    let destinations = app.mailbox_poll_destinations(account_id, now_ms()?)?;
-    let mailbox_poll =
-        MailboxPollRuntime::spawn_many(inbox, endpoint.clone(), destinations, config)?;
-    let recovery_events = mailbox_poll.subscribe_completions();
-    let recovery_snapshot = *mailbox_poll.subscribe().borrow();
-    if let Err(error) = delivery_retry
-        .attach_mailbox_recovery(account_id, recovery_events, recovery_snapshot)
-        .await
-    {
-        stop_optional(
-            AccountNetworkChildRuntime::MailboxPoll,
-            mailbox_poll.shutdown().await,
-        );
-        return Err(error.into());
-    }
-    Ok(mailbox_poll)
+    ));
+    Ok(MailboxPollRuntime::spawn(inbox, endpoint.clone(), config)?)
 }
 
 /// R-PAIR-3: LAN recovery discovery, for a device holding the account's root
@@ -2119,8 +2071,6 @@ pub enum AccountNetworkRuntimeError {
     DeliveryRetry(#[from] DeliveryRetryRuntimeError),
     #[error(transparent)]
     MailboxInbox(#[from] MailboxInboxError),
-    #[error(transparent)]
-    LocalMailboxRoute(#[from] LocalMailboxRouteError),
     #[error(transparent)]
     MailboxPoll(#[from] MailboxPollRuntimeError),
     #[error(transparent)]

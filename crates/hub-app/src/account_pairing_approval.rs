@@ -42,7 +42,6 @@ impl AccountNetworkSupervisor {
                 .await?;
         }
         let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (

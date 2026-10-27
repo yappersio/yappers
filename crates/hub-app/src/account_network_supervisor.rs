@@ -459,11 +459,7 @@ impl AccountNetworkSupervisor {
     }
 
     pub fn push_network(&self) -> Option<crate::push_registration::PushNetwork> {
-        Some(
-            self.runtime
-                .as_ref()?
-                .push_network(&self.mailbox_route().ok()?),
-        )
+        Some(self.runtime.as_ref()?.push_network())
     }
 
     pub(crate) fn mailbox_route(

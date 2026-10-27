@@ -19,8 +19,6 @@ use super::{
     MAX_DELIVERY_RETRY_ROUTES, RuntimeCommand, WakeInbox,
 };
 
-use super::mailbox_recovery::MailboxRecoveryAttachment;
-
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
 const MAX_CANDIDATES_PER_CLASS_QUANTUM: usize = 1;
 /// Swarm spam run 3: how many due deliveries one flush leaves in the
@@ -451,7 +449,6 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         snapshots,
         startup_reply,
     } = inputs;
-    let mut mailbox_recovery: Option<MailboxRecoveryAttachment> = None;
     let mut selector = PendingRouteSelector::default();
     for key in routes.keys().copied() {
         selector.add(key);
@@ -500,11 +497,6 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     loop {
         tokio::select! {
             command = command_rx.recv() => match command {
-                Some(RuntimeCommand::AttachMailboxRecovery { registration,reply }) => {
-                    // The receiver itself is tied to this actor's current poller, not the app's global wake bus.
-                    mailbox_recovery=Some(MailboxRecoveryAttachment::new(registration));
-                    let _=reply.send(());
-                }
                 Some(RuntimeCommand::Upsert { route, reply }) => {
                     let result = if !routes.contains_key(&route.key())
                         && routes.len() >= MAX_DELIVERY_RETRY_ROUTES
@@ -614,19 +606,6 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 }
                 None => return,
             },
-            completion = async { mailbox_recovery.as_mut().expect("mailbox receiver branch guarded").registration.completions.recv().await }, if mailbox_recovery.is_some() => {
-                match completion {
-                    Ok(snapshot) => {
-                        let attachment=mailbox_recovery.as_mut().expect("mailbox receiver is present");
-                        if attachment.state.observe(snapshot) {
-                            let local=attachment.registration.local_account;
-                            selector.recover_local(local, DeliveryRetryTrigger::RecoveryCoalesced);
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => mailbox_recovery.as_mut().expect("receiver is present").state.lost_events(),
-                    Err(broadcast::error::RecvError::Closed) => mailbox_recovery=None,
-                }
-            }
             () = wakes.notified() => {
                 for (key, peer_seen) in wakes.take() {
                     if !routes.contains_key(&key) {

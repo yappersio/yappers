@@ -362,31 +362,10 @@ async fn attempt(
         }
         return Err(Reason::MailboxUnavailable);
     }
-    let authority = app
-        .current_manifest_authority(identity.account_id())
-        .map_err(|_| Reason::ActivationFailed)?;
     let inbox =
-        crate::MailboxInbox::new_with_authority(Arc::clone(app), Arc::clone(device), authority)
-            .map_err(|_| Reason::ActivationFailed)?;
-    let mut fetch = [0; 16];
-    let mut ack = [0; 16];
-    OsEntropy
-        .fill(&mut fetch)
-        .map_err(|_| Reason::ActivationFailed)?;
-    OsEntropy
-        .fill(&mut ack)
-        .map_err(|_| Reason::ActivationFailed)?;
+        crate::MailboxInbox::new(Arc::clone(app), identity.account_id(), Arc::clone(device));
     inbox
-        .poll(
-            endpoint,
-            mailbox.destination(),
-            crate::MailboxPollRequestIds {
-                fetch: MailboxRequestId::from_bytes(fetch),
-                lease_ack: MailboxRequestId::from_bytes(ack),
-            },
-            unix_now_ms_saturating(),
-            1,
-        )
+        .fetch(endpoint)
         .await
         .map_err(|_| Reason::MailboxUnavailable)?;
     *status = with_current(app, owner, identity, keys.nonce, cancel, || {

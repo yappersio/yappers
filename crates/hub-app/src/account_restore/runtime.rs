@@ -1027,35 +1027,13 @@ async fn attempt(
             }
             return Err(Reason::MailboxUnavailable);
         }
-        let authority = app
-            .current_manifest_authority(status.account_id)
-            .map_err(|_| Reason::ActivationFailed)?;
-        let inbox = crate::MailboxInbox::new_with_authority(
+        let inbox = crate::MailboxInbox::new(
             Arc::clone(app),
+            status.account_id,
             node.shared_signing_device(),
-            authority,
-        )
-        .map_err(|_| Reason::ActivationFailed)?;
-        let mut entropy = OsEntropy;
-        let mut fetch = [0; 16];
-        let mut ack = [0; 16];
-        entropy
-            .fill(&mut fetch)
-            .map_err(|_| Reason::ActivationFailed)?;
-        entropy
-            .fill(&mut ack)
-            .map_err(|_| Reason::ActivationFailed)?;
+        );
         inbox
-            .poll(
-                node.endpoint(),
-                mailbox.destination(),
-                crate::MailboxPollRequestIds {
-                    fetch: MailboxRequestId::from_bytes(fetch),
-                    lease_ack: MailboxRequestId::from_bytes(ack),
-                },
-                unix_now_ms_saturating(),
-                1,
-            )
+            .fetch(node.endpoint())
             .await
             .map_err(|_| Reason::MailboxUnavailable)?;
         if !owned(app, owner, cancel) {

@@ -367,7 +367,7 @@ pub use friend_request_policy::{
     FriendRequestSources, FriendRequestSourcesError,
     RAISE_GRACE_MS as FRIEND_REQUEST_WORK_RAISE_GRACE_MS,
 };
-pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
+pub use friends::{ImportHubCardError, ImportedHubCard};
 pub use hub_card_bootstrap_import::{
     AcceptedContactHubCardAdoptionError, HubCardBootstrapImportError,
 };
@@ -380,14 +380,11 @@ pub use local_device::{
 pub use local_hub_card::{
     DefaultMailboxRoute, LocalHubCardError, PreparedLocalHubCard, PublishedLocalHubCard,
 };
-pub use mailbox_inbox::{
-    MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
-};
+pub use mailbox_inbox::{MailboxInbox, MailboxInboxError, MailboxPollReport};
 pub use mailbox_poll_runtime::{
-    MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_ROUND,
-    MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError, MailboxPollDestinations,
-    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
-    MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
+    MAILBOX_DESKTOP_BACKSTOP, MAILBOX_FETCH_SHUTDOWN, MailboxFetchSchedule, MailboxPollRuntime,
+    MailboxPollRuntimeConfig, MailboxPollRuntimeError, MailboxPollRuntimeOutcome,
+    MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use manifest_authority::{
     CurrentManifestAuthority, LocalManifestAuthority, ManifestAuthorityError,

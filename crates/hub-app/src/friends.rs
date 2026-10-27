@@ -8,13 +8,12 @@ use hub_core::{
     manifest::{DeviceManifest, ManifestGovernanceProof},
 };
 use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
-use hub_net::endpoint_addr_from_hints;
 use hub_store::{
     GovernanceStoreError, HubCardPutOutcome, HubCardStoreError, LocalRouteInstallOutcome,
 };
 use hub_viewbase::{ManifestCatalog, ManifestCatalogError, validate_complete_governance};
 
-use crate::{HubApp, MailboxPollDestinations, MailboxPollRuntimeError, rebuild::load_governance};
+use crate::{HubApp, rebuild::load_governance};
 
 #[derive(Clone, Debug)]
 pub struct ImportedHubCard {
@@ -213,31 +212,6 @@ impl HubApp {
 
         Ok(ImportedHubCard::new(verified, put_outcome))
     }
-
-    pub fn mailbox_poll_destinations(
-        &self,
-        local_account: AccountId,
-        now_ms: u64,
-    ) -> Result<MailboxPollDestinations, LocalMailboxRouteError> {
-        let routes = self
-            .store
-            .hub_cards()
-            .mailbox_poll_routes(local_account, now_ms)?
-            .ok_or(LocalMailboxRouteError::Unavailable)?;
-        let mut destinations = vec![endpoint_addr_from_hints(
-            routes.current().unsigned.mailbox_service_endpoint_id,
-            &routes.current().unsigned.mailbox_service_direct_addresses,
-            &routes.current().unsigned.mailbox_service_relay_urls,
-        )?];
-        if let Some(grace) = routes.grace() {
-            destinations.push(endpoint_addr_from_hints(
-                grace.card().unsigned.mailbox_service_endpoint_id,
-                &grace.card().unsigned.mailbox_service_direct_addresses,
-                &grace.card().unsigned.mailbox_service_relay_urls,
-            )?);
-        }
-        Ok(MailboxPollDestinations::new(destinations)?)
-    }
 }
 
 pub(crate) fn validate_import(
@@ -256,13 +230,14 @@ pub(crate) fn validate_import(
         .as_ref()
         .ok_or(ImportHubCardError::ManifestResolutionRequired)?;
     let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())?;
-    let verified = verify_hub_card(card, &proof.manifest)?;
+    let manifest = proof.manifest.decode()?;
+    let verified = verify_hub_card(card, &manifest)?;
     let governance = proof.governance_operations.into_inner();
 
     let mut catalog = ManifestCatalog::new();
-    catalog.validate_and_insert(&proof.manifest, &governance)?;
+    catalog.validate_and_insert(&manifest, &governance)?;
     let validated = catalog
-        .validated_manifest(proof.manifest.manifest_id)
+        .validated_manifest(manifest.manifest_id)
         .ok_or(ImportHubCardError::ManifestNotValidated)?;
     Ok((validated, verified, governance))
 }
@@ -320,16 +295,4 @@ pub enum ImportHubCardError {
     Store(#[from] HubCardStoreError),
     #[error(transparent)]
     Governance(#[from] GovernanceStoreError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum LocalMailboxRouteError {
-    #[error("local mailbox route is unavailable")]
-    Unavailable,
-    #[error(transparent)]
-    Store(#[from] HubCardStoreError),
-    #[error(transparent)]
-    EndpointHints(#[from] hub_net::EndpointHintError),
-    #[error(transparent)]
-    Runtime(#[from] MailboxPollRuntimeError),
 }

@@ -469,7 +469,7 @@ async fn one_wake_fetch_returns_its_count_or_times_out_within_budget() {
         transport::bounded_fetch(
             async {
                 Ok(crate::MailboxPollReport {
-                    fetched: 4,
+                    items: 4,
                     ..Default::default()
                 })
             },
@@ -567,28 +567,26 @@ async fn runtime_cancels_an_in_flight_unregister_when_enabled_again() {
 
 #[test]
 fn transport_failure_retries_and_recovers_after_network_change() {
-    use hub_core::wire::MailboxOutcome;
-    use hub_net::{FrameIoError, HubStreamError, MailboxClientError};
+    use crate::mailbox_next::fetch::FetchError;
+    use hub_core::mailbox_next::replies::PushState as ReplyState;
+    use hub_net::protocols::mailbox::ClientError;
     // Only the mailbox's own "no push here" answer is sticky.
     assert_eq!(
-        transport::register_outcome(Ok(MailboxOutcome::RETRY_LATER)),
+        registration::outcome(Ok(ReplyState::UNSUPPORTED)),
         Err(PushAttemptError::Unsupported(
             PushUnsupported::MailboxNoPush
         ))
     );
-    assert_eq!(
-        transport::register_outcome(Ok(MailboxOutcome::ACCEPTED)),
-        Ok(())
-    );
+    assert_eq!(registration::outcome(Ok(ReplyState::ACCEPTED)), Ok(()));
     for error in [
-        MailboxClientError::Stream(HubStreamError::PeerStoppedResponse),
-        MailboxClientError::Stream(HubStreamError::FinishTimeout),
-        MailboxClientError::Frame(FrameIoError::ReadTimeout),
-        MailboxClientError::InvalidResponse,
-        MailboxClientError::Timeout,
+        ClientError::Io(io::Error::from(io::ErrorKind::ConnectionReset)),
+        ClientError::Io(io::Error::from(io::ErrorKind::TimedOut)),
+        ClientError::Progress,
+        ClientError::UnexpectedReply,
+        ClientError::Timeout,
     ] {
         assert_eq!(
-            transport::register_outcome(Err(error)),
+            registration::outcome(Err(FetchError::Client(error))),
             Err(PushAttemptError::Retry)
         );
     }
@@ -603,9 +601,9 @@ fn transport_failure_retries_and_recovers_after_network_change() {
     let (generation, Action::Register(Some(_), _)) = next(&push, Instant::now()).unwrap() else {
         panic!()
     };
-    let reset = transport::register_outcome(Err(MailboxClientError::Stream(
-        HubStreamError::PeerStoppedResponse,
-    )))
+    let reset = registration::outcome(Err(FetchError::Client(ClientError::Io(io::Error::from(
+        io::ErrorKind::ConnectionReset,
+    )))))
     .map(|()| None);
     push.completed(generation, reset, Instant::now()).unwrap();
     assert_eq!(push.snapshot().state, PushState::Pending);

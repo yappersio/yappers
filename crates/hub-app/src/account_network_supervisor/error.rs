@@ -158,9 +158,6 @@ pub(super) fn classify_runtime_failure(
         AccountNetworkRuntimeError::EndpointHints(_) => AccountNetworkFailureClass::EndpointHints,
         AccountNetworkRuntimeError::DeliveryRetry(_) => AccountNetworkFailureClass::DeliveryRetry,
         AccountNetworkRuntimeError::MailboxInbox(_) => AccountNetworkFailureClass::MailboxInbox,
-        AccountNetworkRuntimeError::LocalMailboxRoute(_) => {
-            AccountNetworkFailureClass::LocalMailboxRoute
-        }
         AccountNetworkRuntimeError::MailboxPoll(_) => AccountNetworkFailureClass::MailboxPoll,
         AccountNetworkRuntimeError::ManifestRefresh(_) => {
             AccountNetworkFailureClass::ManifestRefresh
