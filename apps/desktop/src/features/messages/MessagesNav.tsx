@@ -182,8 +182,6 @@ export function MessagesNav({
             </ul>
           )}
         </section>
-
-        {!mobile && <Link to={productRoutePaths.workspaces} state={productLocationState(accountId)} className="messages-workspace-link"><LayoutGrid size={17} aria-hidden="true" />{messages.shell.routes.workspaces}</Link>}
       <ChatList accountId={accountId} contacts={contacts} groupsOnly />
         </div>}
     </NavSlot>
