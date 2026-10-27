@@ -109,6 +109,14 @@ export function InboxRow({
       tabIndex={0}
       data-inbox-index={index}
       data-inbox-item={item.id}
+      data-inbox-kind={item.kind}
+      data-inbox-outcome={item.outcome ?? "pending"}
+      data-inbox-acknowledged={item.acknowledgedAt === null ? "false" : "true"}
+      data-inbox-peer={peer ?? undefined}
+      data-inbox-space={"space" in source ? source.space ?? undefined : undefined}
+      data-inbox-channel={source.type === "channel" ? source.channel : undefined}
+      data-inbox-message={source.type === "channel" ? source.message : undefined}
+      data-inbox-event-count={item.count}
       className="inbox-row"
       data-action-kind={definition.action}
       data-unread={inboxUnread(item) ? "" : undefined}
@@ -176,6 +184,7 @@ export function InboxRow({
               variant="primary"
               aria-label={`${primary}: ${item.actor || item.context || title}`}
               busy={busy}
+              data-inbox-action="primary"
               disabled={disabled}
               onClick={() => onAction()}
             >
@@ -187,6 +196,7 @@ export function InboxRow({
                 variant="quiet"
                 aria-label={`${secondary}: ${item.actor || text.unknownActor}`}
                 disabled={disabled}
+                data-inbox-action="secondary"
                 onClick={() => onAction(true)}
               >
                 {secondary}

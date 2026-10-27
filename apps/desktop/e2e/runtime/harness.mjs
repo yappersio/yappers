@@ -19,7 +19,13 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { assertBackgroundCapableExecutable, readForegroundWindow, enforceForegroundGuard, applyBackgroundEnvironment } from "./background-guard.mjs";
+import {
+  assertBackgroundCapableExecutable,
+  readForegroundWindow,
+  enforceForegroundGuard,
+  applyBackgroundEnvironment,
+  backgroundModeEnabled,
+} from "./background-guard.mjs";
 
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
@@ -185,8 +191,9 @@ export async function launchDesktopClient({
   const mailboxPath =
     mailboxConfig !== null && mailboxConfig !== undefined ? path.resolve(mailboxConfig) : null;
   await access(expectedExe);
-  await assertBackgroundCapableExecutable(expectedExe);
-  const foregroundBefore = readForegroundWindow();
+  const background = backgroundModeEnabled({ ...process.env, ...extraEnv });
+  if (background) await assertBackgroundCapableExecutable(expectedExe);
+  const foregroundBefore = background ? readForegroundWindow() : null;
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
@@ -201,7 +208,7 @@ export async function launchDesktopClient({
     Object.assign(env, {
       HUB_DATA_DIR: client.dataDir,
     });
-    applyBackgroundEnvironment(env, client, extraEnv.HUB_E2E_NOTIFICATION_LOG);
+    if (background) applyBackgroundEnvironment(env, client, extraEnv.HUB_E2E_NOTIFICATION_LOG);
     if (NETWORK_MODE === "local") env.HUB_NETWORK_LOCAL_ONLY = "1";
     if (IS_LINUX) {
       Object.assign(env, {
@@ -338,9 +345,12 @@ export async function launchDesktopClient({
       pageErrors,
       port,
     });
-    const foregroundAfter = readForegroundWindow();
-    await enforceForegroundGuard(foregroundBefore, foregroundAfter,
-      [...activeDesktopClients, app], stopDesktopClient);
+    const foregroundAfter = background ? readForegroundWindow() : null;
+    if (background) {
+      await enforceForegroundGuard(
+        foregroundBefore, foregroundAfter, [...activeDesktopClients], stopDesktopClient,
+      );
+    }
     app.foregroundCheck = { before: foregroundBefore, after: foregroundAfter };
     return app;
   } catch (error) {
@@ -450,8 +460,11 @@ export async function launchOwnedProcess({
 }) {
   const expectedExe = path.resolve(executable);
   await access(expectedExe);
-  env = { ...env, HUB_E2E_BACKGROUND: "1" };
-  if (/^(yappers|hub-desktop)(\.exe)?$/iu.test(path.basename(expectedExe)))
+  env = { ...env };
+  if (
+    backgroundModeEnabled(env) &&
+    /^(yappers|hub-desktop)(\.exe)?$/iu.test(path.basename(expectedExe))
+  )
     await assertBackgroundCapableExecutable(expectedExe);
   assert.ok(Array.isArray(argv) && argv.every((value) => typeof value === "string"));
   if (IS_LINUX) {

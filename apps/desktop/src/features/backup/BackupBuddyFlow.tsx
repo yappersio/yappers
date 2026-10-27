@@ -109,6 +109,7 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
         title={text.title}
         closeLabel={messages.common.close}
         size="sm"
+        contentProps={{ "data-backup-buddy-flow": flow.peer }}
         morphFrom={flow.origin}
         dismissLocked={busy}
         footer={
@@ -118,6 +119,7 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
             </HubButton>
             <HubButton
               variant="primary"
+              data-backup-buddy-action=""
               busy={busy}
               disabled={busy || !status || !friend}
               onClick={() => void change()}

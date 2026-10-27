@@ -179,15 +179,17 @@ try {
     'const { writeFileSync } = require("node:fs");',
     'const { createServer } = require("node:net");',
     'const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });',
-    `createServer().listen(0, "127.0.0.1", function () { writeFileSync(${JSON.stringify(grandchildPidPath)}, JSON.stringify({ grandchildPid: child.pid, port: this.address().port })); });`,
+    `createServer().listen(0, "127.0.0.1", function () { writeFileSync(${JSON.stringify(grandchildPidPath)}, JSON.stringify({ grandchildPid: child.pid, port: this.address().port, background: process.env.HUB_E2E_BACKGROUND })); });`,
   ].join(" ");
   const owned = await launchOwnedProcess({
     executable: process.execPath,
     argv: ["-e", parentScript],
+    env: { ...process.env, HUB_E2E_BACKGROUND: "0" },
   });
   child = owned.child;
   assert.ok(owned.appPid > 0);
   const listener = JSON.parse(await waitForFile(grandchildPidPath));
+  assert.equal(listener.background, "0", "normal-mode clients must not be forced into background mode");
   const grandchildPid = listener.grandchildPid;
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
   const ownershipTarget = process.platform === "linux" ? owned.appPid : owned.jobName;

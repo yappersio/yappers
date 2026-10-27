@@ -85,7 +85,8 @@ let failure = null;
 
 assert.notEqual(path.resolve(aliceDataDir), path.resolve(bobDataDir));
 await access(desktopExecutable);
-await assertBackgroundCapableExecutable(desktopExecutable);
+if (process.env.HUB_E2E_BACKGROUND === "1")
+  await assertBackgroundCapableExecutable(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
 
@@ -491,7 +492,6 @@ async function startApp(dataDir, label) {
   Object.assign(env, {
     HUB_DATA_DIR: dataDir,
     HUB_NETWORK_LOCAL_ONLY: "1",
-    HUB_E2E_BACKGROUND: "1",
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
     WEBVIEW2_USER_DATA_FOLDER: path.join(tempRoot, `webview-${label}`),
   });

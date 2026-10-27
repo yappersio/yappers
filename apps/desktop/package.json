@@ -34,7 +34,8 @@
     "test:messages-runtime": "node e2e/messages-runtime-smoke.mjs",
     "test:spaces-runtime": "node e2e/spaces-runtime-smoke.mjs",
     "test:deep-links-runtime": "node e2e/deep-links-runtime-smoke.mjs",
-    "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs"
+    "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs",
+    "test:notifications-runtime": "node e2e/notifications-runtime-smoke.mjs"
   },
   "dependencies": {
     "@tauri-apps/plugin-updater": "2.10.1",
