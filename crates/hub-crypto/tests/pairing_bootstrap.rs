@@ -917,6 +917,8 @@ impl Fixture {
                     &approver,
                     offer.session_id,
                 ),
+
+                ext: Default::default(),
             },
             offer,
         };

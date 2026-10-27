@@ -37,6 +37,8 @@ const PAIRING_VECTOR: &str =
     include_str!("../../../testdata/crypto-v1/hub-pairing-psk-confirmation.txt");
 #[path = "pairing/mailbox_proposals.rs"]
 mod mailbox_proposals;
+#[path = "pairing/target_binding.rs"]
+mod target_binding;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -546,6 +548,8 @@ impl Fixture {
             approver_route: Some(approver_route),
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_authority: pairing_manifest_authority(&proof, &approver, session_id),
+
+            ext: Default::default(),
         };
         Self {
             initiator,

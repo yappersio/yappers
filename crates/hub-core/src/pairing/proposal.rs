@@ -136,7 +136,29 @@ impl PairingAuthorizationProposal {
     ) -> Result<(), CanonicalShapeError> {
         self.validate_shape()?;
         self.validate_core_for_transcript(transcript)
-            .map_err(|_| CanonicalShapeError::new("pairing authorization transcript mismatch"))
+            .map_err(|_| CanonicalShapeError::new("pairing authorization transcript mismatch"))?;
+        if let Some(proposals) = &self.ext.slot_proposals {
+            let targets = transcript
+                .challenge
+                .known_slot_targets()
+                .map_err(crate::codec::child_error)?;
+            let batch = proposals.decode().map_err(crate::codec::child_error)?;
+            if targets.is_empty() || targets.len() != batch.proposals.len() {
+                return Err(CanonicalShapeError::new(
+                    "pairing authorization transcript mismatch",
+                ));
+            }
+            for (target, proposed) in targets.iter().zip(batch.proposals.as_slice()) {
+                let proposed = proposed.decode().map_err(crate::codec::child_error)?;
+                if target.store_id != proposed.store_id || target.allocation != proposed.allocation
+                {
+                    return Err(CanonicalShapeError::new(
+                        "pairing authorization transcript mismatch",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 

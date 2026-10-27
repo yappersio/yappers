@@ -1,10 +1,12 @@
 //! Bounded pairing offer, QR payload, approver challenge, and public transcript bodies.
 
 mod proposal;
+mod targets;
 pub use proposal::{
     PAIRING_PROPOSAL_MAX_BYTES, PairingAuthorizationProposal, PairingProposalExtensions,
     PairingSlotProposals,
 };
+pub use targets::{PairingChallengeExtensions, PairingSlotTargets};
 
 use std::net::SocketAddr;
 
@@ -99,6 +101,8 @@ pub struct PairingApproverChallenge {
     pub approver_route: Option<DeviceRouteEnvelope>,
     pub approver_nonce: PairingNonce,
     pub manifest_authority: ManifestAuthorityCarrier,
+    /// Trailing E512 advisory allocation targets, bound into the existing transcript.
+    pub ext: PairingChallengeExtensions,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +185,14 @@ impl std::fmt::Debug for PairingApproverChallenge {
         formatter
             .debug_struct("PairingApproverChallenge")
             .field("mode", &self.mode)
+            .field(
+                "slot_target_count",
+                &self
+                    .ext
+                    .slot_targets
+                    .as_ref()
+                    .map_or(0, PairingSlotTargets::len),
+            )
             .field(
                 "manifest_authority_pages_required",
                 &self.manifest_authority.requires_pages(),
@@ -326,6 +338,8 @@ impl PairingApproverChallenge {
     }
 
     fn validate_shape_without_authority(&self) -> Result<(), PairingShapeError> {
+        self.known_slot_targets()
+            .map_err(|_| PairingShapeError::AuthorizationTranscriptMismatch)?;
         if self.mode != PairingMode::QR {
             return Err(PairingShapeError::UnsupportedMode);
         }
@@ -700,12 +714,17 @@ impl CanonicalBody for PairingQrPayload {
 impl private::Sealed for PairingApproverChallenge {}
 
 impl CanonicalBody for PairingApproverChallenge {
+    const MAX_EXTENSION_BYTES: usize = 512;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
         if let Some(nested_0) = &value.approver_route {
             crate::codec::validate_nested_body(nested_0)?;
         }
         crate::codec::validate_nested_body(&value.manifest_authority)?;
+        self.known_slot_targets()?;
         Ok(())
     }
 
@@ -721,6 +740,10 @@ impl CanonicalBody for PairingApproverChallenge {
 impl private::Sealed for PairingPreAuthorizationTranscript {}
 
 impl CanonicalBody for PairingPreAuthorizationTranscript {
+    const MAX_EXTENSION_BYTES: usize = 512;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.challenge.ext)
+    }
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
         crate::codec::validate_nested_body(&value.challenge)?;

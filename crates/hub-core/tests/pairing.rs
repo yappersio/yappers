@@ -49,6 +49,11 @@ use hub_core::{
 };
 use zeroize::ZeroizeOnDrop;
 
+#[path = "pairing/target_binding.rs"]
+mod target_binding;
+#[path = "pairing/targets.rs"]
+mod target_vectors;
+
 const GOLDEN: &str = include_str!("../../../testdata/wire-protocol/pairing-vectors.txt");
 
 #[test]
@@ -561,8 +566,13 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
         PAIRING_QR_PAYLOAD_BYTES,
         1_024 + hub_core::limits::SMALL_EXTENSION_BYTES
     );
-    assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 70_144);
-    assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 71_152);
+    assert_eq!(PAIRING_APPROVER_CHALLENGE_BYTES, 70_656);
+    assert_eq!(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES, 71_664);
+    assert_eq!(
+        hub_core::limits::PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES,
+        79_608
+    );
+    assert_eq!(hub_core::limits::PAIRING_RECOVERY_REQUEST_BYTES, 79_736);
     assert!(
         std::hint::black_box(PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES)
             < DEVICE_SYNC_CONTROL_BODY_BYTES
@@ -844,6 +854,8 @@ fn challenge() -> PairingApproverChallenge {
             Ed25519Signature::from_bytes([19; 64]),
         )
         .unwrap(),
+
+        ext: Default::default(),
     }
 }
 

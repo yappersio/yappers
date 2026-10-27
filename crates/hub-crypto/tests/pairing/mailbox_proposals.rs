@@ -5,19 +5,34 @@ use hub_core::{
     bounded::BoundedVec,
     codec::CanonicalBytes,
     mailbox_next::{
-        bootstrap::{SlotProposal, SlotProposalBatch},
+        bootstrap::{PairingSlotTarget, SlotProposal, SlotProposalBatch},
         ids::{AllocationId, StoreId},
     },
-    pairing::{PairingAuthorizationProposal, PairingSlotProposals},
+    pairing::{PairingAuthorizationProposal, PairingSlotProposals, PairingSlotTargets},
     wire::Ed25519Signature,
 };
 use hub_crypto::{
-    CryptoError,
-    create_pairing_authorization_proposal_with_slot_proposals,
+    CryptoError, create_pairing_authorization_proposal_with_slot_proposals,
     mailbox_next::{SlotProposalContext, slot_id},
 };
 
-fn proposal(fixture: &Fixture) -> PairingAuthorizationProposal {
+pub(super) fn fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.transcript.challenge.ext.slot_targets = Some(
+        PairingSlotTargets::from_targets(vec![
+            CanonicalBytes::from_value(&PairingSlotTarget {
+                store_id: StoreId::from_bytes([71; 16]),
+                allocation: AllocationId::from_bytes([72; 32]),
+                ext: Default::default(),
+            })
+            .unwrap(),
+        ])
+        .unwrap(),
+    );
+    fixture
+}
+
+pub(super) fn proposal(fixture: &Fixture) -> PairingAuthorizationProposal {
     let account = fixture.transcript.challenge.requested_account_id;
     let digest = hub_core::pairing::derive_pairing_transcript_digest(&fixture.transcript).unwrap();
     let context = SlotProposalContext::pairing(*digest.as_bytes());
@@ -71,7 +86,7 @@ fn proposal(fixture: &Fixture) -> PairingAuthorizationProposal {
 
 #[test]
 fn current_pairing_proposal_accepts_exact_device_held_slot_proofs() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let proposal = proposal(&fixture);
     let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
     assert_eq!(verified.proposal(), &proposal);
@@ -80,7 +95,7 @@ fn current_pairing_proposal_accepts_exact_device_held_slot_proofs() {
 
 #[test]
 fn valid_stable_device_proof_cannot_hide_a_bad_slot_batch_signature() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let mut proposal = proposal(&fixture);
     let mut batch = proposal
         .ext
@@ -104,7 +119,7 @@ fn valid_stable_device_proof_cannot_hide_a_bad_slot_batch_signature() {
 
 #[test]
 fn valid_stable_device_proof_cannot_hide_a_bad_individual_slot_signature() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let mut proposal = proposal(&fixture);
     let mut batch = proposal
         .ext

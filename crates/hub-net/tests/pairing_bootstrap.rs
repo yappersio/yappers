@@ -554,6 +554,8 @@ impl Fixture {
                     binding,
                     inline_manifest_proof: Some(proof_bytes),
                 },
+
+                ext: Default::default(),
             },
             offer,
         };

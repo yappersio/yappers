@@ -139,6 +139,8 @@ impl Fixture {
                         hub_core::wire::Ed25519Signature::from_bytes([43; 64]),
                     )
                     .unwrap(),
+
+                ext: Default::default(),
             },
         };
         let proposal = create_pairing_authorization_proposal(&target, &transcript, None).unwrap();

@@ -612,6 +612,8 @@ impl Fixture {
                 binding,
                 inline_manifest_proof: None,
             },
+
+            ext: Default::default(),
         };
         Self {
             initiator_transport,
