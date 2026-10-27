@@ -437,17 +437,19 @@ pub(super) fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
         ));
     }
     let device_vault = VaultRecord::decode(&wire.device_vault).map_err(StoreError::VaultCodec)?;
-    let transcript = decode_canonical_body(&wire.transcript)
-        .map_err(|_| StoreError::IdentityInitCorrupt("paired transcript decoding failed"))?;
-    let proposal = decode_canonical_body(&wire.proposal)
-        .map_err(|_| StoreError::IdentityInitCorrupt("paired proposal decoding failed"))?;
+    let transcript = decode_canonical_body(&wire.transcript).map_err(|error| {
+        super::canonical_identity_error(error, "paired transcript decoding failed")
+    })?;
+    let proposal = decode_canonical_body(&wire.proposal).map_err(|error| {
+        super::canonical_identity_error(error, "paired proposal decoding failed")
+    })?;
     match wire.verified_approver_manifest {
         Some(manifest) => PairedIdentity::new_with_verified_approver_manifest(
             device_vault,
             transcript,
             proposal,
-            decode_canonical_body(&manifest).map_err(|_| {
-                StoreError::IdentityInitCorrupt("paired verified manifest decoding failed")
+            decode_canonical_body(&manifest).map_err(|error| {
+                super::canonical_identity_error(error, "paired verified manifest decoding failed")
             })?,
         ),
         None => PairedIdentity::new(device_vault, transcript, proposal),

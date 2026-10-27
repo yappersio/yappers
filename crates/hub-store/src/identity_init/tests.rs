@@ -39,6 +39,46 @@ impl EntropySource for PatternEntropy {
 }
 
 #[test]
+fn future_authorization_journal_is_read_only_and_retained_across_restart() {
+    use hub_core::codec::UnknownPart;
+    let directory = tempfile::tempdir().unwrap();
+    let (mut identity, _) = identity(10);
+    identity.authorization.unsigned.id_body.ext = postcard::from_bytes(&[3, 3, 1, 0xa5]).unwrap();
+    identity.authorization.unsigned.governance_op_id =
+        hub_core::governance::derive_governance_op_id(&identity.authorization.unsigned.id_body)
+            .unwrap();
+    let wire = JournalWire {
+        version: 1,
+        root_vault: identity.root_vault.encode().unwrap(),
+        device_vault: identity.device_vault.encode().unwrap(),
+        authorization: postcard::to_allocvec(&identity.authorization).unwrap(),
+    };
+    let mut encoded = JOURNAL_MAGIC.to_vec();
+    encoded.extend_from_slice(&postcard::to_allocvec(&wire).unwrap());
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        stage_journal(store.data_dir(), &encoded).unwrap();
+    }
+    for _ in 0..2 {
+        let error = Store::open(Some(directory.path()))
+            .err()
+            .expect("future journal is unavailable");
+        assert!(
+            matches!(
+                error,
+                StoreError::UnknownBody(UnknownPart::CriticalField(3))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.failure_kind(), crate::StoreFailureKind::Other);
+        assert_eq!(
+            std::fs::read(directory.path().join(JOURNAL_FILE)).unwrap(),
+            encoded
+        );
+    }
+}
+
+#[test]
 fn initial_identity_installs_vaults_and_authority_across_restart() {
     let directory = tempfile::tempdir().unwrap();
     let (identity, account_id) = identity(10);

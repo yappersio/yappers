@@ -53,7 +53,9 @@ impl LocalIdentity {
         let payload = hub_core::codec::decode_canonical_body::<
             hub_core::governance::DeviceAuthorizedPayload,
         >(authorization.unsigned.id_body.action_payload.as_slice())
-        .map_err(|_| StoreError::IdentityInitCorrupt("restored device authorization payload"))?;
+        .map_err(|error| {
+            super::canonical_identity_error(error, "restored device authorization payload")
+        })?;
         let device = manifest
             .id_body
             .active_devices

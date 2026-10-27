@@ -303,6 +303,9 @@ fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
 fn map_governance_error(error: GovernanceStoreError) -> StoreError {
     match error {
         GovernanceStoreError::Store(error) => error,
+        GovernanceStoreError::Canonical(hub_core::codec::CanonicalWireError::Unknown(part)) => {
+            StoreError::UnknownBody(part)
+        }
         GovernanceStoreError::RoomFreezePublicationUnavailable => {
             StoreError::IdentityInitCorrupt("initial identity used room freeze data")
         }
@@ -313,7 +316,21 @@ fn map_governance_error(error: GovernanceStoreError) -> StoreError {
 fn map_manifest_error(error: ManifestStoreError) -> StoreError {
     match error {
         ManifestStoreError::Store(error) => error,
+        ManifestStoreError::Canonical(hub_core::codec::CanonicalWireError::Unknown(part)) => {
+            StoreError::UnknownBody(part)
+        }
         _ => StoreError::Corrupt("initial identity manifest state is invalid"),
+    }
+}
+
+/// Keeps unsupported canonical journal children distinct from damaged identity data.
+fn canonical_identity_error(
+    error: hub_core::codec::CanonicalWireError,
+    damaged: &'static str,
+) -> StoreError {
+    match error {
+        hub_core::codec::CanonicalWireError::Unknown(part) => StoreError::UnknownBody(part),
+        _ => StoreError::IdentityInitCorrupt(damaged),
     }
 }
 
@@ -323,6 +340,8 @@ struct PreparedIdentity {
 
 impl PreparedIdentity {
     fn new(identity: &InitialIdentity) -> StoreResult<Self> {
+        encode_canonical_body(&identity.authorization)
+            .map_err(|error| canonical_identity_error(error, "initial authorization is invalid"))?;
         let account_id = identity.authorization.unsigned.id_body.account_id;
         if identity.root_vault.kind() != VaultRecordKind::Root
             || identity.device_vault.kind() != VaultRecordKind::Device
@@ -424,7 +443,7 @@ fn decode_journal(encoded: &[u8]) -> StoreResult<InitialIdentity> {
     let root_vault = VaultRecord::decode(&wire.root_vault).map_err(StoreError::VaultCodec)?;
     let device_vault = VaultRecord::decode(&wire.device_vault).map_err(StoreError::VaultCodec)?;
     let authorization = decode_canonical_body(&wire.authorization)
-        .map_err(|_| StoreError::IdentityInitCorrupt("authorization decoding failed"))?;
+        .map_err(|error| canonical_identity_error(error, "authorization decoding failed"))?;
     InitialIdentity::new(root_vault, device_vault, authorization)
 }
 
