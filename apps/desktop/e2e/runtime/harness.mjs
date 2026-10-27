@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { assertBackgroundCapableExecutable, readForegroundWindow, enforceForegroundGuard, applyBackgroundEnvironment } from "./background-guard.mjs";
 
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
@@ -30,6 +31,7 @@ const RUNTIME_MARKER = ".hub-runtime-owner";
 const JOB_SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), "job-supervisor.ps1");
 const reservedCdpPorts = new Set();
 const runtimeOwners = new WeakMap();
+const activeDesktopClients = new Set();
 const IS_LINUX = process.platform === "linux";
 const NETWORK_MODE = process.env.HUB_E2E_NETWORK_MODE ?? "local";
 
@@ -183,9 +185,12 @@ export async function launchDesktopClient({
   const mailboxPath =
     mailboxConfig !== null && mailboxConfig !== undefined ? path.resolve(mailboxConfig) : null;
   await access(expectedExe);
+  await assertBackgroundCapableExecutable(expectedExe);
+  const foregroundBefore = readForegroundWindow();
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
+  let trackedClient;
   try {
     reservation = await reserveLoopbackPort();
     const port = reservation.port;
@@ -196,6 +201,7 @@ export async function launchDesktopClient({
     Object.assign(env, {
       HUB_DATA_DIR: client.dataDir,
     });
+    applyBackgroundEnvironment(env, client, extraEnv.HUB_E2E_NOTIFICATION_LOG);
     if (NETWORK_MODE === "local") env.HUB_NETWORK_LOCAL_ONLY = "1";
     if (IS_LINUX) {
       Object.assign(env, {
@@ -214,7 +220,7 @@ export async function launchDesktopClient({
       }
     } else {
       Object.assign(env, {
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion`,
         WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,
       });
     }
@@ -227,6 +233,12 @@ export async function launchDesktopClient({
       startupTimeoutMs,
     });
     ownerState.activeProcesses.add(ownedProcess.child);
+    trackedClient = { ...ownedProcess, client, browser: null, expectedExe,
+      label: `${client.clientId} launch ${client.launches + 1}`, port,
+      endpoint: `http://127.0.0.1:${port}` };
+    // Include not-yet-ready clients too: a foreground violation stops the
+    // entire owned batch, even while another client is still starting.
+    activeDesktopClients.add(trackedClient);
   } catch (error) {
     const cleanupErrors = [];
     try {
@@ -314,7 +326,7 @@ export async function launchDesktopClient({
       }, startupTimeoutMs, `${label} did not expose the Tauri invoke bridge`);
       page.on("pageerror", (error) => pageErrors.push(String(error)));
     }
-    return {
+    const app = Object.assign(trackedClient, {
       browser,
       appPid,
       child,
@@ -325,8 +337,20 @@ export async function launchDesktopClient({
       page,
       pageErrors,
       port,
-    };
+    });
+    const foregroundAfter = readForegroundWindow();
+    await enforceForegroundGuard(foregroundBefore, foregroundAfter,
+      [...activeDesktopClients, app], stopDesktopClient);
+    app.foregroundCheck = { before: foregroundBefore, after: foregroundAfter };
+    return app;
   } catch (error) {
+    error.runtimeStartup = {
+      client: client.clientId,
+      appPid,
+      port,
+      supervisorExitCode: child.exitCode,
+      supervisorSignalCode: child.signalCode,
+    };
     const cleanupErrors = [];
     try {
       await browser?.close();
@@ -340,6 +364,7 @@ export async function launchDesktopClient({
     }
     if (child.exitCode !== null || child.signalCode !== null) {
       ownerState.activeProcesses.delete(child);
+      activeDesktopClients.delete(trackedClient);
     }
     if (cleanupErrors.length > 0) {
       throw new AggregateError([error, ...cleanupErrors], `${label} startup and cleanup failed`);
@@ -357,10 +382,40 @@ export async function stopDesktopClient(app) {
   }
   try {
     await terminateOwnedProcess(app.child, app.label);
+    // On Windows the supervisor can exit before the kernel has finished
+    // terminating the GUI process. A restart must not race its instance lock.
+    await pollUntil(
+      () => {
+        try {
+          process.kill(app.appPid, 0);
+          return false;
+        } catch (error) {
+          if (error?.code === "ESRCH") return true;
+          throw error;
+        }
+      },
+      {
+        timeoutMs: 10_000,
+        intervalMs: 50,
+        shouldRetryError: () => false,
+        message: `${app.label} native process did not exit after its supervisor`,
+      },
+    );
+    if (!IS_LINUX && app.endpoint) {
+      assert.equal(new URL(app.endpoint).hostname, "127.0.0.1");
+      await pollUntil(async () => {
+        try {
+          await fetch(`${app.endpoint}/json/version`, { signal: AbortSignal.timeout(300) });
+          return false;
+        } catch { return true; }
+      }, { timeoutMs: 10_000, intervalMs: 50,
+        message: `${app.label} WebView CDP endpoint remained after job shutdown` });
+    }
   } catch (error) {
     failures.push(error);
   }
   if (app.child.exitCode !== null || app.child.signalCode !== null) {
+    activeDesktopClients.delete(app);
     getOwnerState(app.client.owner).activeProcesses.delete(app.child);
   }
   if (failures.length > 0) {
@@ -395,6 +450,9 @@ export async function launchOwnedProcess({
 }) {
   const expectedExe = path.resolve(executable);
   await access(expectedExe);
+  env = { ...env, HUB_E2E_BACKGROUND: "1" };
+  if (/^(yappers|hub-desktop)(\.exe)?$/iu.test(path.basename(expectedExe)))
+    await assertBackgroundCapableExecutable(expectedExe);
   assert.ok(Array.isArray(argv) && argv.every((value) => typeof value === "string"));
   if (IS_LINUX) {
     const child = spawn(expectedExe, argv, {

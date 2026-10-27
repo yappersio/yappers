@@ -50,7 +50,53 @@ pub fn show_system_notification(
     body: String,
     target: Option<String>,
 ) {
-    show(&app, &clip(&title), &clip(&body), bounded_target(target));
+    let title = clip(&title);
+    let body = clip(&body);
+    let target = bounded_target(target);
+    // Runtime smoke only: capture the final delivery boundary without raising
+    // test toasts on the owner's desktop. Unset in production; no UI policy,
+    // permission, deduplication or source observation is bypassed.
+    if let Some(path) = std::env::var_os("HUB_E2E_NOTIFICATION_LOG").filter(|p| !p.is_empty()) {
+        if let Err(error) = capture_notice(
+            std::path::Path::new(&path),
+            &title,
+            &body,
+            target.as_deref(),
+        ) {
+            eprintln!("Runtime notification capture failed: {error}");
+        }
+        return;
+    }
+    if !crate::runtime_background::enabled() {
+        show(&app, &title, &body, target);
+    }
+}
+
+fn capture_notice(
+    path: &std::path::Path,
+    title: &str,
+    body: &str,
+    target: Option<&str>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    // One whole JSON line per invocation, including concurrent native commands.
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE
+        .lock()
+        .map_err(|_| std::io::Error::other("notice capture lock poisoned"))?;
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_millis();
+    let mut line = serde_json::to_vec(&serde_json::json!({
+        "atMs": at_ms, "pid": std::process::id(), "title": title, "body": body, "target": target,
+    }))?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(&line)
 }
 
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
@@ -135,6 +181,9 @@ fn show(app: &AppHandle, title: &str, body: &str, target: Option<String>) {
 /// toast named.
 #[cfg(windows)]
 fn activate(app: &AppHandle, target: Option<&str>) {
+    if crate::runtime_background::enabled() {
+        return;
+    }
     use tauri::Emitter;
 
     crate::window_lifecycle::show_main_window(app);

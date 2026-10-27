@@ -16,6 +16,7 @@ import {
   removeRuntimeRoot,
   rethrowIfOperationTimeout,
   RuntimeOperationTimeoutError,
+  stopDesktopClient,
   terminateOwnedProcess,
   withTimeout,
 } from "./harness.mjs";
@@ -199,7 +200,9 @@ try {
       ),
     /ownership failed/u,
   );
-  await terminateOwnedProcess(child, "ownership probe");
+  await stopDesktopClient({ child, appPid: owned.appPid, client: clients[0], label: "ownership probe" });
+  assert.throws(() => process.kill(owned.appPid, 0), error => error?.code === "ESRCH",
+    "stopDesktopClient must return only after the native PID is gone");
   await terminateOwnedProcess(child, "ownership probe");
   assert.notEqual(child.signalCode, null);
   await assertProcessGone(owned.appPid);

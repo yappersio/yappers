@@ -123,6 +123,13 @@ pub struct TrayLabels {
 /// Read back the native menu texts so an isolated native client can verify the update.
 #[tauri::command]
 pub fn set_tray_locale(app: AppHandle, locale: TrayLocale) -> Result<TrayLabels, String> {
+    if crate::runtime_background::enabled() {
+        let (open, quit) = locale.labels();
+        return Ok(TrayLabels {
+            open: open.into(),
+            quit: quit.into(),
+        });
+    }
     let items = app.state::<TrayMenuItems>();
     let (open, quit) = locale.labels();
     items
@@ -142,6 +149,12 @@ pub fn set_tray_locale(app: AppHandle, locale: TrayLocale) -> Result<TrayLabels,
 pub fn install(app: &mut App) -> tauri::Result<()> {
     app.manage(QuitCoordinator::default());
     app.manage(RevealLatch::default());
+    if crate::runtime_background::enabled() {
+        // No tray icon, bounds restoration or reveal watchdog in a test run.
+        #[cfg(all(target_os = "windows", not(debug_assertions)))]
+        disable_browser_accelerator_keys(app);
+        return Ok(());
+    }
     let open = MenuItem::with_id(app, OPEN_MENU_ID, "Open Yappers", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_MENU_ID, "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -181,6 +194,9 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
 }
 
 fn spawn_reveal_watchdog(app: AppHandle) {
+    if crate::runtime_background::enabled() {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(REVEAL_WATCHDOG).await;
         if app.state::<QuitCoordinator>().phase() != QuitPhase::Running
@@ -200,6 +216,9 @@ fn spawn_reveal_watchdog(app: AppHandle) {
 /// shows the main window the first time only, and only while the app runs.
 #[tauri::command]
 pub fn reveal_main_window(app: AppHandle, red: u8, green: u8, blue: u8) {
+    if crate::runtime_background::enabled() {
+        return;
+    }
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };
@@ -307,6 +326,9 @@ fn should_prevent_exit(phase: QuitPhase) -> bool {
 }
 
 pub(crate) fn show_main_window(app: &AppHandle) {
+    if crate::runtime_background::enabled() {
+        return;
+    }
     if app.state::<QuitCoordinator>().phase() != QuitPhase::Running {
         return;
     }

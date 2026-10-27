@@ -59,6 +59,7 @@ mod projection;
 pub mod push_commands;
 mod received_file_safety;
 mod relay_commands;
+mod runtime_background;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -234,6 +235,10 @@ pub fn run() {
         .as_ref()
         .map(|guard| guard.data_dir().to_path_buf())
         .or_else(single_instance::default_store_path);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    for window in &mut context.config_mut().app.windows {
+        runtime_background::configure(window);
+    }
     #[cfg(windows)]
     let splash_script = installer_splash::pending_script(startup_data_dir.as_deref());
     #[cfg(windows)]
@@ -350,6 +355,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            runtime_background::e2e_background_status,
             push_commands::push_settings_get,
             push_commands::push_settings_set,
             push_commands::push_token_updated,
