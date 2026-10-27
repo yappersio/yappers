@@ -9,6 +9,7 @@ pub mod audience_key;
 pub mod audio_media;
 pub mod audio_session;
 pub mod channel_epoch_key_grant;
+pub mod reporting;
 pub use channel_epoch_key_grant::{open_compact_key_grant, seal_compact_key_grant};
 pub mod channel_key_epoch;
 pub mod channel_object;

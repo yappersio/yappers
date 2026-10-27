@@ -1016,6 +1016,16 @@ impl RoomScopedFrameKind {
             Self::HistoryPage(nested_field_0) => {
                 (nested_field_0).validate_nested_regions()?;
             }
+            Self::ReportRelay { entries, .. } => {
+                for entry in entries.as_slice() {
+                    entry.decode()?;
+                }
+            }
+            Self::ReportStatusRelay { entries, .. } => {
+                for entry in entries.as_slice() {
+                    entry.decode()?;
+                }
+            }
             Self::JoinRequestRelay { entries, .. } => {
                 for nested_4 in (entries).as_slice() {
                     (nested_4).validate_nested_regions()?;

@@ -2145,6 +2145,7 @@ async fn run_scoped_sync_loop_body(
     viewing.tell(queue);
     mention_notice::session_started(app, room_id, peer_account_id, queue)?;
     join_request_relay::session_started(app, room_id, peer_account_id, queue);
+    super::reporting::session_started(app, room_id, peer_account_id, queue);
     // ADR 0055 plan slice S46g: the channel objects this device reads and
     // does not hold, which its history's widening leaves it without.
     want_objects(app, room_id, peer_account_id, &mut peer)?;
@@ -2335,6 +2336,7 @@ async fn run_scoped_sync_loop_body(
                 )?;
             }
             LoopStep::Tick => {
+                super::reporting::session_started(app, room_id, peer_account_id, queue);
                 answered_digests.clear();
                 send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer)?;
                 // ADR 0055 plan slice S27a: piggybacks on the existing
@@ -3001,6 +3003,10 @@ async fn handle_inbound_frame(
         // 13).
         // 6e E1: join requests another device holding `invite` relays (see
         // the module doc's step 14).
+        frame @ (RoomScopedFrameKind::ReportRelay { .. } | RoomScopedFrameKind::ReportStatusRelay { .. } | RoomScopedFrameKind::ReportReceipt { .. }) => {
+            super::reporting::received(app, room_id, peer_account_id, queue, frame);
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::JoinRequestRelay { topic, entries, .. } => {
             join_request_relay::received(app, room_id, peer_account_id, topic, entries.into_inner());
             Ok(LoopControl::Continue)
@@ -3135,6 +3141,7 @@ async fn handle_inbound_frame(
         // fewer kinds, so an answer here names a notice it sent, or a request
         // a later build adds and marks unavailable for the peer: dropped.
         RoomScopedFrameKind::Unsupported { kind } => {
+            if (62..=64).contains(&kind) { queue.mark_report_unsupported(); }
             if kind == 54
                 && let Some(session) = &peer.history_session
             {

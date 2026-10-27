@@ -10,7 +10,10 @@ use std::collections::BTreeSet;
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
-const BYTE_TABLE_NAMES: [&str; 190] = [
+const BYTE_TABLE_NAMES: [&str; 193] = [
+    "space_private_reports",
+    "space_private_report_statuses",
+    "space_private_report_rates",
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -312,7 +315,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            205 + crate::mailbox_next::schema::TABLES.len()
+            208 + crate::mailbox_next::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

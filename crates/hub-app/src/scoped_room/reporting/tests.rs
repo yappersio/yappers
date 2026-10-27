@@ -1,0 +1,466 @@
+use super::*;
+use crate::{InitialVaultProtector, UnlockedLocalDevice};
+use hub_core::bounded::BoundedString;
+use hub_crypto::VaultPassword;
+use std::sync::Arc;
+struct Account {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    device: UnlockedLocalDevice,
+    id: AccountId,
+}
+impl Account {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let password = VaultPassword::new("report-test");
+        let created = app
+            .create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let id = created.account().identity().account_id();
+        let device = app.unlock_local_device_password(&password, 1).unwrap();
+        Self {
+            _dir: dir,
+            app,
+            device,
+            id,
+        }
+    }
+    fn device(&self) -> &DeviceKeyBundle {
+        self.device.signing_device()
+    }
+}
+fn exchange(from: &Account, to: &Account, room: RoomId) {
+    let operations =
+        authoring::fetch_scope_operations(from.app.store(), authoring::space_scope(room)).unwrap();
+    let result = to
+        .app
+        .scoped_rooms()
+        .import_operations(room, operations, vec![])
+        .unwrap();
+    assert!(result.rejected.is_empty(), "{result:?}");
+}
+fn joined(owner: &Account, member: &Account) -> RoomId {
+    let room = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Reports", 1000)
+        .unwrap()
+        .room_id;
+    for (a, b) in [(owner, member), (member, owner)] {
+        a.app.scoped_rooms().register_account_authority(
+            b.app.scoped_rooms().local_account_authority(room).unwrap(),
+        );
+    }
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room, member.id, 1010)
+        .unwrap();
+    exchange(owner, member, room);
+    let request = member
+        .app
+        .scoped_rooms()
+        .request_join(member.device(), &ticket, 1020)
+        .unwrap();
+    let accepted = member
+        .app
+        .scoped_rooms()
+        .accept_join(member.device(), &ticket, request, 1030)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![accepted], vec![])
+        .unwrap();
+    exchange(owner, member, room);
+    room
+}
+fn statement(author: &Account, room: RoomId, target: AccountId) -> ReportStatement {
+    ReportStatement {
+        version: WireVersion::new(),
+        room_id: room,
+        reporter: author.id,
+        device_id: author.device().device_id(),
+        device_generation: author.device().generation(),
+        nonce: [1; 16],
+        created_at_ms: 1100,
+        target_kind: 2,
+        target_account: Some(target),
+        channel_id: None,
+        message_id: None,
+        reason: 2,
+        note: BoundedString::new("private evidence".into()).unwrap(),
+        evidence: BoundedVec::new(vec![]).unwrap(),
+        ext: Default::default(),
+    }
+}
+#[test]
+fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let target = AccountId::from_bytes([9; 32]);
+    let id = member
+        .app
+        .scoped_rooms()
+        .submit_report(member.device(), statement(&member, room, target), 1100)
+        .unwrap();
+    let bytes = member
+        .app
+        .store()
+        .private_report(room, id)
+        .unwrap()
+        .unwrap()
+        .report;
+    let uc = owner.app.scoped_rooms();
+    assert_eq!(
+        uc.receive_report(room, member.id, topic(room).unwrap(), bytes.clone(), 1100)
+            .unwrap(),
+        id
+    );
+    assert_eq!(
+        uc.receive_report(room, member.id, topic(room).unwrap(), bytes.clone(), 1100)
+            .unwrap(),
+        id
+    );
+    assert_eq!(uc.reports(room, None, 1100).unwrap().rows.len(), 1);
+    assert!(member.app.scoped_rooms().reports(room, None, 1100).is_err());
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .receive_report(room, owner.id, topic(room).unwrap(), bytes.clone(), 1100)
+            .is_err()
+    );
+    assert!(
+        !member
+            .app
+            .store()
+            .private_report(room, id)
+            .unwrap()
+            .unwrap()
+            .received
+    );
+    member
+        .app
+        .scoped_rooms()
+        .receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
+        .unwrap();
+    assert!(
+        member
+            .app
+            .store()
+            .private_report(room, id)
+            .unwrap()
+            .unwrap()
+            .received
+    );
+    uc.resolve_report(owner.device(), room, id, 1, 1101)
+        .unwrap();
+    uc.receive_report(room, member.id, topic(room).unwrap(), bytes, 1102)
+        .unwrap();
+    assert_eq!(uc.reports(room, None, 1102).unwrap().rows[0].state, 1);
+    uc.resolve_report(owner.device(), room, id, 2, 1103)
+        .unwrap();
+    assert_eq!(uc.reports(room, None, 1103).unwrap().rows[0].state, 2);
+}
+#[test]
+fn reporting_target_moderator_forgery_cross_topic_and_unverifiable_device_refused() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let uc = owner.app.scoped_rooms();
+    let report = member
+        .device()
+        .sign_space_report(statement(&member, room, owner.id))
+        .unwrap();
+    assert!(
+        uc.receive_report(
+            room,
+            member.id,
+            topic(room).unwrap(),
+            ReportBytes::from_value(&report).unwrap(),
+            1100
+        )
+        .is_err()
+    );
+    let report = member
+        .device()
+        .sign_space_report(statement(&member, room, AccountId::from_bytes([9; 32])))
+        .unwrap();
+    assert!(
+        uc.receive_report(
+            room,
+            member.id,
+            RoomScopeId::from_bytes([99; 32]),
+            ReportBytes::from_value(&report).unwrap(),
+            1100
+        )
+        .is_err()
+    );
+    let mut forged = report.clone();
+    forged.signature = hub_core::wire::Ed25519Signature::from_bytes([5; 64]);
+    assert!(
+        uc.receive_report(
+            room,
+            member.id,
+            topic(room).unwrap(),
+            ReportBytes::from_value(&forged).unwrap(),
+            1100
+        )
+        .is_err()
+    );
+    let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
+    let mut s = statement(&member, room, AccountId::from_bytes([9; 32]));
+    s.device_id = device.device_id();
+    s.device_generation = device.generation();
+    let foreign = device.sign_space_report(s).unwrap();
+    assert!(
+        uc.receive_report(
+            room,
+            member.id,
+            topic(room).unwrap(),
+            ReportBytes::from_value(&foreign).unwrap(),
+            1100
+        )
+        .is_err()
+    );
+    assert!(uc.reports(room, None, 1100).unwrap().rows.is_empty());
+}
+#[test]
+fn reporting_moderator_demotion_denies_reads_and_purges_other_reporters() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, member.id, 1050)
+        .unwrap();
+    exchange(&owner, &member, room);
+    let id = owner
+        .app
+        .scoped_rooms()
+        .submit_report(
+            owner.device(),
+            statement(&owner, room, AccountId::from_bytes([9; 32])),
+            1100,
+        )
+        .unwrap();
+    let bytes = owner
+        .app
+        .store()
+        .private_report(room, id)
+        .unwrap()
+        .unwrap()
+        .report;
+    member
+        .app
+        .scoped_rooms()
+        .receive_report(room, owner.id, topic(room).unwrap(), bytes, 1100)
+        .unwrap();
+    assert_eq!(
+        member
+            .app
+            .scoped_rooms()
+            .reports(room, None, 1100)
+            .unwrap()
+            .rows
+            .len(),
+        1
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .remove_admin(owner.device(), room, member.id, 1200)
+        .unwrap();
+    exchange(&owner, &member, room);
+    assert!(member.app.scoped_rooms().reports(room, None, 1201).is_err());
+    assert!(
+        member
+            .app
+            .store()
+            .private_reports(room, 1201)
+            .unwrap()
+            .is_empty()
+    );
+}
+#[test]
+fn reporting_groups_have_no_moderator_transport() {
+    let owner = Account::new();
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(owner.device(), "Group", 1000)
+        .unwrap();
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .submit_report(
+                owner.device(),
+                statement(&owner, group.room_id, AccountId::from_bytes([9; 32])),
+                1100
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn reporting_creation_membership_survives_departure_but_not_post_departure_authoring() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let signed = member
+        .device()
+        .sign_space_report(statement(&member, room, AccountId::from_bytes([9; 32])))
+        .unwrap();
+    let bytes = ReportBytes::from_value(&signed).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .receive_report(room, member.id, topic(room).unwrap(), bytes.clone(), 1100)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .leave_space(member.device(), room, 1200)
+        .unwrap();
+    exchange(&member, &owner, room);
+    owner
+        .app
+        .scoped_rooms()
+        .receive_report(room, owner.id, topic(room).unwrap(), bytes, 1300)
+        .unwrap();
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .reports(room, None, 1300)
+            .unwrap()
+            .rows
+            .len(),
+        1
+    );
+    let mut later = statement(&member, room, AccountId::from_bytes([9; 32]));
+    later.created_at_ms = 1_000_000;
+    later.nonce = [2; 16];
+    let signed = member.device().sign_space_report(later).unwrap();
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .receive_report(
+                room,
+                owner.id,
+                topic(room).unwrap(),
+                ReportBytes::from_value(&signed).unwrap(),
+                1_000_000
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn reporting_repair_requires_durable_session_specific_report_and_status_receipts() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, member.id, 1050)
+        .unwrap();
+    exchange(&owner, &member, room);
+    let at = now().unwrap();
+    let mut s = statement(&owner, room, AccountId::from_bytes([9; 32]));
+    s.created_at_ms = at;
+    let id = owner
+        .app
+        .scoped_rooms()
+        .submit_report(owner.device(), s, at)
+        .unwrap();
+    let report = owner
+        .app
+        .store()
+        .private_report(room, id)
+        .unwrap()
+        .unwrap()
+        .report;
+    member
+        .app
+        .scoped_rooms()
+        .receive_report(room, owner.id, topic(room).unwrap(), report.clone(), at)
+        .unwrap();
+    let first = WriterQueue::new();
+    let sibling = WriterQueue::new();
+    for queue in [&first, &sibling] {
+        queue.set_report_access(owner.id, member.id, true, true, true);
+        assert!(send_report(queue, topic(room).unwrap(), report.clone()));
+        assert!(!queue.report_known(id));
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .resolve_report(owner.device(), room, id, 2, at)
+        .unwrap();
+    let status = owner
+        .app
+        .store()
+        .private_report_status(room, id)
+        .unwrap()
+        .unwrap()
+        .status;
+    let hash = report_status_id(status.decode().unwrap().statement.as_bytes());
+    assert!(!send_status(&first, topic(room).unwrap(), status.clone()));
+    received(
+        &owner.app,
+        room,
+        member.id,
+        &first,
+        RoomScopedFrameKind::ReportReceipt {
+            topic: topic(room).unwrap(),
+            reports: BoundedVec::new(vec![id]).unwrap(),
+            ext: Default::default(),
+        },
+    );
+    assert!(first.report_known(id));
+    assert!(!sibling.report_known(id));
+    assert_eq!(first.pending_report_status(hash), Some(id));
+    assert!(!first.report_status_known(id, hash));
+    member
+        .app
+        .scoped_rooms()
+        .receive_report_status(room, owner.id, topic(room).unwrap(), status, at)
+        .unwrap();
+    let mut ext = ReportReceiptExt::default();
+    ext.status_receipt = Some(true);
+    received(
+        &owner.app,
+        room,
+        member.id,
+        &first,
+        RoomScopedFrameKind::ReportReceipt {
+            topic: topic(room).unwrap(),
+            reports: BoundedVec::new(vec![hash]).unwrap(),
+            ext,
+        },
+    );
+    assert!(first.report_status_known(id, hash));
+    assert!(!sibling.report_status_known(id, hash));
+    first.mark_report_unsupported();
+    assert!(first.report_unsupported());
+    assert!(
+        !first
+            .enqueue_required(RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::ReportRelay {
+                    topic: topic(room).unwrap(),
+                    entries: BoundedVec::new(vec![report]).unwrap(),
+                    ext: Default::default()
+                }
+            })
+            .unwrap()
+    );
+}

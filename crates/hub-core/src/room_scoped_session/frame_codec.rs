@@ -162,4 +162,7 @@ frame_kinds! {
     59 => KeyWanted { topic, epoch_id, device_id, device_generation },
     60 => ReactionStates { topic, states },
     61 => ReactionStatesWant { topic, targets, ext },
+    62 => ReportRelay { topic, entries, ext },
+    63 => ReportStatusRelay { topic, entries, ext },
+    64 => ReportReceipt { topic, reports, ext },
 }

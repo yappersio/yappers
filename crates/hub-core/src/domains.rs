@@ -183,6 +183,8 @@ pub enum SignatureDomain {
     RoomJoinLinkPossession,
     /// TH-36: a join-link requester's device signature over its request.
     RoomJoinLinkRequest,
+    SpaceReport,
+    SpaceReportStatus,
 }
 
 impl SignatureDomain {
@@ -258,6 +260,8 @@ impl SignatureDomain {
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
             Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
             Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
+            Self::SpaceReport => b"hub.space-report-signature.v1",
+            Self::SpaceReportStatus => b"hub.space-report-status-signature.v1",
         }
     }
 
@@ -302,7 +306,9 @@ impl SignatureDomain {
             | Self::TypingSignal
             | Self::CheckpointAttestation
             | Self::RoomJoinLinkPossession
-            | Self::RoomJoinLinkRequest => MessageType::RoomScoped,
+            | Self::RoomJoinLinkRequest
+            | Self::SpaceReport
+            | Self::SpaceReportStatus => MessageType::RoomScoped,
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,
             Self::AccountGovernanceRequest | Self::AccountGovernancePage => MessageType::Pairing,

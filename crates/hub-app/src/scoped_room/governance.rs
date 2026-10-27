@@ -1581,6 +1581,9 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
             .relay_pin_changes()
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
+    let state = governance.read();
+    drop(guard);
+    super::reporting::permissions_changed(app, room_id, &state);
 }
 
 /// Records that the commit of an admission that went through [`admit`]
@@ -1594,6 +1597,11 @@ pub(super) fn landed(app: &HubApp, room_id: RoomId) {
         app.scoped_room_runtime
             .relay_pin_changes()
             .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+    let state = guard.as_mut().map(|governance| governance.read());
+    drop(guard);
+    if let Some(state) = state {
+        super::reporting::permissions_changed(app, room_id, &state);
     }
 }
 

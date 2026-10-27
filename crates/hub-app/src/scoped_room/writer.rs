@@ -329,9 +329,48 @@ impl QueuedFrame {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReportAccess {
+    local: AccountId,
+    peer: AccountId,
+    local_member: bool,
+    local_moderator: bool,
+    peer_moderator: bool,
+}
+fn report_frame_allowed(frame: &RoomScopedFrame, access: Option<ReportAccess>) -> bool {
+    match &frame.kind {
+        RoomScopedFrameKind::ReportRelay { entries, .. } => access.is_some_and(|a| {
+            a.local_member
+                && a.peer_moderator
+                && entries.as_slice().iter().all(|e| {
+                    e.decode()
+                        .ok()
+                        .and_then(|r| r.statement.decode().ok())
+                        .is_some_and(|s| {
+                            s.target_account != Some(a.peer)
+                                && (a.local_moderator || s.reporter == a.local)
+                        })
+                })
+        }),
+        RoomScopedFrameKind::ReportStatusRelay { .. } => {
+            access.is_some_and(|a| a.local_member && a.local_moderator && a.peer_moderator)
+        }
+        RoomScopedFrameKind::ReportReceipt { ext, .. } => access.is_some_and(|a| {
+            a.local_member
+                && a.local_moderator
+                && (!ext.status_receipt.unwrap_or(false) || a.peer_moderator)
+        }),
+        _ => true,
+    }
+}
 /// What one queue holds; see the module doc.
 #[derive(Default)]
 struct QueueState {
+    report_unsupported: bool,
+    report_access: Option<ReportAccess>,
+    report_sent: BTreeSet<hub_core::reporting::ReportId>,
+    report_status_sent: BTreeMap<hub_core::reporting::ReportId, hub_core::reporting::ReportId>,
+    report_status_pending: BTreeMap<hub_core::reporting::ReportId, hub_core::reporting::ReportId>,
     /// Waiting frames, per class, oldest first.
     queues: [VecDeque<QueuedFrame>; CLASSES],
     /// Bytes queued and not yet written, per class: a frame the writer took
@@ -367,6 +406,19 @@ impl QueueState {
     /// showing a withheld topic is never taken (module doc "Authority
     /// loss").
     fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
+        if self.report_unsupported
+            && matches!(
+                queued.frame.kind,
+                RoomScopedFrameKind::ReportRelay { .. }
+                    | RoomScopedFrameKind::ReportStatusRelay { .. }
+                    | RoomScopedFrameKind::ReportReceipt { .. }
+            )
+        {
+            return false;
+        }
+        if !report_frame_allowed(&queued.frame, self.report_access) {
+            return false;
+        }
         if self.closing {
             return false;
         }
@@ -709,6 +761,9 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::ObjectHave { topic, .. }
         | RoomScopedFrameKind::CheckpointAttestations { topic, .. }
         | RoomScopedFrameKind::JoinRequestRelay { topic, .. }
+        | RoomScopedFrameKind::ReportRelay { topic, .. }
+        | RoomScopedFrameKind::ReportStatusRelay { topic, .. }
+        | RoomScopedFrameKind::ReportReceipt { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
         RoomScopedFrameKind::HistoryPull(pull) => topics.contains(&pull.topic),
@@ -1025,6 +1080,105 @@ pub(super) struct WriterQueue {
 }
 
 impl WriterQueue {
+    pub(super) fn report_unsupported(&self) -> bool {
+        self.shared().state().report_unsupported
+    }
+    /// An old peer explicitly refused reporting. Leave the durable outbox
+    /// pending, without repeating unsupported requests on this session.
+    pub(super) fn mark_report_unsupported(&self) {
+        self.shared().state().report_unsupported = true;
+    }
+    /// Revokes queued private material atomically with this queue's policy.
+    /// A frame already taken is finished, as with ordinary Space authority loss.
+    pub(super) fn set_report_access(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        local_member: bool,
+        local_moderator: bool,
+        peer_moderator: bool,
+    ) {
+        let access = ReportAccess {
+            local,
+            peer,
+            local_member,
+            local_moderator,
+            peer_moderator,
+        };
+        let mut state = self.shared().state();
+        if state.report_access == Some(access) {
+            return;
+        }
+        state.report_access = Some(access);
+        state.report_sent.clear();
+        state.report_status_sent.clear();
+        state.report_status_pending.clear();
+        let mut dropped = [0_usize; CLASSES];
+        for (queue, bytes) in state.queues.iter_mut().zip(&mut dropped) {
+            queue.retain(|q| {
+                let allowed = report_frame_allowed(&q.frame, Some(access));
+                if !allowed {
+                    *bytes += q.encoded_len;
+                }
+                allowed
+            });
+        }
+        for class in TAKE_ORDER {
+            state.written(class, dropped[class.index()]);
+        }
+        drop(state);
+        self.shared().capacity.notify_one();
+    }
+    pub(super) fn report_known(&self, id: hub_core::reporting::ReportId) -> bool {
+        self.shared().state().report_sent.contains(&id)
+    }
+    pub(super) fn remember_report_receipt(&self, id: hub_core::reporting::ReportId) {
+        let mut state = self.shared().state();
+        if state.report_sent.len() >= 512 {
+            state.report_sent.pop_first();
+        }
+        state.report_sent.insert(id);
+    }
+    pub(super) fn report_status_known(
+        &self,
+        id: hub_core::reporting::ReportId,
+        hash: hub_core::reporting::ReportId,
+    ) -> bool {
+        self.shared().state().report_status_sent.get(&id) == Some(&hash)
+    }
+    pub(super) fn remember_report_status(
+        &self,
+        id: hub_core::reporting::ReportId,
+        hash: hub_core::reporting::ReportId,
+    ) {
+        let mut state = self.shared().state();
+        if state.report_status_sent.len() >= 512 {
+            state.report_status_sent.pop_first();
+        }
+        state.report_status_sent.insert(id, hash);
+        state.report_status_pending.remove(&hash);
+    }
+    pub(super) fn pending_report_status(
+        &self,
+        hash: hub_core::reporting::ReportId,
+    ) -> Option<hub_core::reporting::ReportId> {
+        self.shared()
+            .state()
+            .report_status_pending
+            .get(&hash)
+            .copied()
+    }
+    pub(super) fn remember_pending_report_status(
+        &self,
+        id: hub_core::reporting::ReportId,
+        hash: hub_core::reporting::ReportId,
+    ) {
+        let mut state = self.shared().state();
+        if state.report_status_pending.len() >= 512 {
+            state.report_status_pending.pop_first();
+        }
+        state.report_status_pending.insert(hash, id);
+    }
     /// A queue with no writer task yet: [`Self::start`] starts it, once the
     /// session's stream is there. What is queued before waits for it.
     pub(super) fn new() -> Self {
@@ -1571,5 +1725,73 @@ mod evidence_gate_tests {
             false
         ));
         assert!(queue.store_reopened);
+    }
+}
+
+#[cfg(test)]
+mod reporting_tests {
+    use super::*;
+    use hub_core::{
+        bounded::{BoundedString, BoundedVec},
+        codec::CanonicalBytes,
+        ids::{DeviceId, RoomId},
+        reporting::*,
+        wire::Ed25519Signature,
+    };
+    fn frame(reporter: AccountId) -> RoomScopedFrame {
+        let statement = CanonicalBytes::from_value(&ReportStatement {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([7; 32]),
+            reporter,
+            device_id: DeviceId::from_bytes([8; 32]),
+            device_generation: 1,
+            nonce: [1; 16],
+            created_at_ms: 1000,
+            target_kind: 2,
+            target_account: Some(AccountId::from_bytes([9; 32])),
+            channel_id: None,
+            message_id: None,
+            reason: 1,
+            note: BoundedString::new(String::new()).unwrap(),
+            evidence: BoundedVec::new(vec![]).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap();
+        let report = SignedReport {
+            report_id: report_id(statement.as_bytes()),
+            statement,
+            signature: Ed25519Signature::from_bytes([1; 64]),
+            ext: Default::default(),
+        };
+        RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::ReportRelay {
+                topic: RoomScopeId::from_bytes([7; 32]),
+                entries: BoundedVec::new(vec![ReportBytes::from_value(&report).unwrap()]).unwrap(),
+                ext: Default::default(),
+            },
+        }
+    }
+    #[test]
+    fn reporting_queue_revokes_waiting_frames_and_refuses_ordinary_recipients() {
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([3; 32]);
+        let reporter = AccountId::from_bytes([2; 32]);
+        let queue = WriterQueue::new();
+        assert!(!queue.enqueue_required(frame(reporter)).unwrap());
+        queue.set_report_access(local, peer, true, true, true);
+        assert!(queue.enqueue_required(frame(reporter)).unwrap());
+        assert_eq!(
+            queue.shared().state().queues[FrameClass::Repair.index()].len(),
+            1
+        );
+        queue.set_report_access(local, peer, true, true, false);
+        assert!(queue.shared().state().queues[FrameClass::Repair.index()].is_empty());
+        assert!(!queue.enqueue_required(frame(reporter)).unwrap());
+        queue.set_report_access(local, peer, true, false, true);
+        assert!(!queue.enqueue_required(frame(reporter)).unwrap());
+        assert!(queue.enqueue_required(frame(local)).unwrap());
+        queue.withhold_topics(&[RoomScopeId::from_bytes([7; 32])]);
+        assert!(queue.shared().state().queues[FrameClass::Repair.index()].is_empty());
     }
 }

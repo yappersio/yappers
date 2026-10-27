@@ -10,6 +10,21 @@ use super::*;
 // Session carriers stay inline; boxing would allocate for bounded protocol responses.
 #[allow(clippy::large_enum_variant)]
 pub enum RoomScopedFrameKind {
+    ReportRelay {
+        topic: RoomScopeId,
+        entries: BoundedVec<crate::reporting::ReportBytes, 1>,
+        ext: crate::codec::OpaqueExtensions,
+    },
+    ReportStatusRelay {
+        topic: RoomScopeId,
+        entries: BoundedVec<crate::reporting::ReportStatusBytes, 16>,
+        ext: crate::codec::OpaqueExtensions,
+    },
+    ReportReceipt {
+        topic: RoomScopeId,
+        reports: BoundedVec<RoomOperationId, 16>,
+        ext: crate::reporting::ReportReceiptExt,
+    },
     Heads {
         scope: RoomScopeIdBody,
         generation: RoomScopeGenerationIdBody,
@@ -1110,6 +1125,62 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::ReportRelay {
+                topic,
+                entries,
+                ext,
+            } => {
+                validate_gossip_topic(topic)?;
+                if entries.is_empty()
+                    || ext.encoded_len() > 1024
+                    || entries.as_slice().iter().any(|e| e.decode().is_err())
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::ReportStatusRelay {
+                topic,
+                entries,
+                ext,
+            } => {
+                validate_gossip_topic(topic)?;
+                if entries.is_empty() || ext.encoded_len() > 1024 {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                let mut ids = Vec::new();
+                for entry in entries.as_slice() {
+                    let status = entry
+                        .decode()
+                        .map_err(|_| RoomScopedSessionShapeError::InvalidSelector)?;
+                    ids.push(
+                        status
+                            .statement
+                            .decode()
+                            .map_err(|_| RoomScopedSessionShapeError::InvalidSelector)?
+                            .report_id,
+                    );
+                }
+                if ids.windows(2).any(|p| p[0] >= p[1]) {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::ReportReceipt {
+                topic,
+                reports,
+                ext,
+            } => {
+                validate_gossip_topic(topic)?;
+                if reports.is_empty()
+                    || ext.encoded_len() > 1024
+                    || reports.as_slice().iter().any(|id| all_zero(id.as_bytes()))
+                    || reports.as_slice().windows(2).any(|p| p[0] >= p[1])
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
             Self::JoinRequestRelay { topic, entries, .. } => {
                 validate_gossip_topic(topic)?;
                 let entries = entries.as_slice();
@@ -1191,6 +1262,8 @@ impl RoomScopedFrameKind {
             Self::HistoryPull(pull) => Some(&pull.ext),
             Self::HistoryPage(page) => Some(&page.ext),
             Self::JoinRequestRelay { ext, .. } => Some(ext),
+            Self::ReportRelay { ext, .. } | Self::ReportStatusRelay { ext, .. } => Some(ext),
+            Self::ReportReceipt { ext, .. } => Some(ext),
             Self::ReactionStatesWant { ext, .. } => Some(ext),
             _ => None,
         }

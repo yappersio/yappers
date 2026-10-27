@@ -1,0 +1,230 @@
+use super::*;
+use crate::{
+    bounded::BoundedString,
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::RoomScopeId,
+    room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind},
+};
+fn statement() -> ReportStatement {
+    ReportStatement {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        reporter: AccountId::from_bytes([2; 32]),
+        device_id: DeviceId::from_bytes([3; 32]),
+        device_generation: u32::MAX,
+        nonce: [4; 16],
+        created_at_ms: u64::MAX,
+        target_kind: 1,
+        target_account: Some(AccountId::from_bytes([5; 32])),
+        channel_id: Some(RoomChannelId::from_bytes([6; 32])),
+        message_id: Some(RoomOperationId::from_bytes([7; 32])),
+        reason: 7,
+        note: BoundedString::new("😀".repeat(500)).unwrap(),
+        evidence: BoundedVec::new(vec![]).unwrap(),
+        ext: Default::default(),
+    }
+}
+fn region(size: usize, field: u8) -> crate::codec::OpaqueExtensions {
+    // 2 bytes region length, 1 byte field, 2 bytes value length.
+    let mut bytes = vec![0xfe, 0x01, field, 0xfb, 0x01];
+    bytes.extend(vec![0; size - 5]);
+    // Parse via an otherwise canonical body to exercise the real region framing.
+    let mut s = statement();
+    s.note = BoundedString::new(String::new()).unwrap();
+    let mut encoded = encode_canonical_body(&s).unwrap();
+    encoded.extend(bytes);
+    decode_canonical_body::<ReportStatement>(&encoded)
+        .unwrap()
+        .ext
+}
+#[test]
+fn reporting_caps_pin_full_bodies_and_frame_budgets() {
+    let mut s = statement();
+    let mut evidence = Vec::new();
+    for i in 0..6 {
+        evidence.push(ReportEvidence {
+            channel_id: s.channel_id.unwrap(),
+            message_id: RoomOperationId::from_bytes([10 + i; 32]),
+            author_id: s.target_account.unwrap(),
+            created_at_ms: u64::MAX,
+            text: BoundedString::new("😀".repeat(4000)).unwrap(),
+            truncated: false,
+        });
+    }
+    evidence.last_mut().unwrap().message_id = s.message_id.unwrap();
+    s.evidence = BoundedVec::new(evidence).unwrap();
+    s.ext = region(256, 2);
+    assert_eq!(
+        postcard::to_allocvec(&s.evidence.as_slice()[0])
+            .unwrap()
+            .len(),
+        REPORT_EVIDENCE_BYTES
+    );
+    assert_eq!(
+        encode_canonical_body(&s).unwrap().len(),
+        REPORT_STATEMENT_BYTES
+    );
+    let statement = CanonicalBytes::from_value(&s).unwrap();
+    let report = SignedReport {
+        report_id: report_id(statement.as_bytes()),
+        statement,
+        signature: Ed25519Signature::from_bytes([1; 64]),
+        ext: region(256, 2),
+    };
+    assert_eq!(
+        encode_canonical_body(&report).unwrap().len(),
+        SIGNED_REPORT_BYTES
+    );
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReportRelay {
+            topic: RoomScopeId::from_bytes([1; 32]),
+            entries: BoundedVec::new(vec![ReportBytes::from_value(&report).unwrap()]).unwrap(),
+            ext: Default::default(),
+        },
+    };
+    let bytes = encode_canonical_body(&frame).unwrap();
+    assert_eq!(bytes.len() + 1024, REPORT_RELAY_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
+        frame
+    );
+    let status = ReportStatusStatement {
+        version: WireVersion::new(),
+        room_id: s.room_id,
+        report_id: report.report_id,
+        moderator: s.reporter,
+        device_id: s.device_id,
+        device_generation: u32::MAX,
+        state: 2,
+        created_at_ms: u64::MAX,
+        ext: region(256, 2),
+    };
+    assert_eq!(
+        encode_canonical_body(&status).unwrap().len(),
+        REPORT_STATUS_STATEMENT_BYTES
+    );
+    let status = SignedReportStatus {
+        statement: CanonicalBytes::from_value(&status).unwrap(),
+        signature: Ed25519Signature::from_bytes([1; 64]),
+        ext: region(256, 2),
+    };
+    assert_eq!(
+        encode_canonical_body(&status).unwrap().len(),
+        SIGNED_REPORT_STATUS_BYTES
+    );
+    let mut statuses = Vec::new();
+    let mut ids = Vec::new();
+    for i in 1..=16 {
+        let mut st = status.statement.decode().unwrap();
+        st.report_id = ReportId::from_bytes([i; 32]);
+        ids.push(st.report_id);
+        let mut signed = status.clone();
+        signed.statement = CanonicalBytes::from_value(&st).unwrap();
+        statuses.push(ReportStatusBytes::from_value(&signed).unwrap());
+    }
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReportStatusRelay {
+            topic: RoomScopeId::from_bytes([1; 32]),
+            entries: BoundedVec::new(statuses).unwrap(),
+            ext: Default::default(),
+        },
+    };
+    assert_eq!(
+        encode_canonical_body(&frame).unwrap().len() + 1024,
+        REPORT_STATUS_RELAY_BYTES
+    );
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReportReceipt {
+            topic: RoomScopeId::from_bytes([1; 32]),
+            reports: BoundedVec::new(ids).unwrap(),
+            ext: Default::default(),
+        },
+    };
+    assert_eq!(
+        encode_canonical_body(&frame).unwrap().len() + 1024,
+        REPORT_RECEIPT_BYTES
+    );
+    let row = ReportRow {
+        version: 1,
+        report: ReportBytes::from_value(&report).unwrap(),
+        expires_at_ms: u64::MAX,
+        received: false,
+        ext: region(256, 2),
+    };
+    assert_eq!(encode_canonical_body(&row).unwrap().len(), REPORT_ROW_BYTES);
+    let row = ReportStatusRow {
+        version: 1,
+        status: ReportStatusBytes::from_value(&status).unwrap(),
+        expires_at_ms: u64::MAX,
+        ext: region(256, 2),
+    };
+    assert_eq!(
+        encode_canonical_body(&row).unwrap().len(),
+        REPORT_STATUS_ROW_BYTES
+    );
+    let row = ReportRateRow {
+        version: 1,
+        times: BoundedVec::new(vec![u64::MAX; 10]).unwrap(),
+        ext: region(256, 2),
+    };
+    assert_eq!(
+        encode_canonical_body(&row).unwrap().len(),
+        REPORT_RATE_ROW_BYTES
+    );
+}
+#[test]
+fn reporting_unknown_extensions_codes_truncation_and_scalar_bounds() {
+    let mut s = statement();
+    s.ext = region(256, 2);
+    let bytes = encode_canonical_body(&s).unwrap();
+    assert_eq!(
+        encode_canonical_body(&decode_canonical_body::<ReportStatement>(&bytes).unwrap()).unwrap(),
+        bytes
+    );
+    let mut critical = bytes.clone();
+    let offset = critical.len() - 256 + 2;
+    critical[offset] = 3;
+    assert!(matches!(
+        decode_canonical_body::<ReportStatement>(&critical),
+        Err(CanonicalWireError::Unknown(_))
+    ));
+    assert!(decode_canonical_body::<ReportStatement>(&bytes[..bytes.len() - 1]).is_err());
+    s.reason = 200;
+    assert!(matches!(
+        encode_canonical_body(&s),
+        Err(CanonicalWireError::Unknown(_))
+    ));
+    s.reason = 1;
+    s.note = BoundedString::new("a".repeat(501)).unwrap();
+    assert!(encode_canonical_body(&s).is_err());
+    assert!(BoundedString::<REPORT_TEXT_BYTES>::new("a".repeat(16001)).is_err());
+    assert!(!report_fresh(0, 1));
+    assert!(!report_fresh(
+        1,
+        REPORT_TTL_MS + crate::limits::ALLOWED_CLOCK_SKEW_MS + 2
+    ));
+}
+
+#[test]
+fn reporting_status_receipts_use_a_critical_region_and_separate_ids() {
+    let mut ext = ReportReceiptExt::default();
+    ext.status_receipt = Some(true);
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReportReceipt {
+            topic: RoomScopeId::from_bytes([1; 32]),
+            reports: BoundedVec::new(vec![ReportId::from_bytes([2; 32])]).unwrap(),
+            ext,
+        },
+    };
+    let bytes = encode_canonical_body(&frame).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
+        frame
+    );
+    assert_ne!(report_id(b"same bytes"), report_status_id(b"same bytes"));
+    assert!(bytes.len() <= REPORT_RECEIPT_BYTES);
+}

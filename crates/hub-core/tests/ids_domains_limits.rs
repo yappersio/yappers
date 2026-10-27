@@ -426,6 +426,16 @@ fn signature_domain_registry_is_exact() {
             b"hub.room-join-link-request-signature.v1".as_slice(),
             MessageType::RoomScoped,
         ),
+        (
+            SignatureDomain::SpaceReport,
+            b"hub.space-report-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
+        (
+            SignatureDomain::SpaceReportStatus,
+            b"hub.space-report-status-signature.v1".as_slice(),
+            MessageType::RoomScoped,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {
@@ -829,6 +839,8 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::VoiceFrame,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
+        SignatureDomain::SpaceReport,
+        SignatureDomain::SpaceReportStatus,
     );
     let aad = every_domain!(AadDomain:
         AadDomain::ChannelObjectKeyGrant,

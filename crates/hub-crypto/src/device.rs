@@ -139,6 +139,60 @@ pub struct DeviceKeyBundle {
 }
 
 impl DeviceKeyBundle {
+    /// Signs a private report as this Space member device, with a separate domain.
+    pub fn sign_space_report(
+        &self,
+        statement: hub_core::reporting::ReportStatement,
+    ) -> Result<hub_core::reporting::SignedReport, CryptoError> {
+        use hub_core::{
+            codec::CanonicalBytes,
+            domains::SignatureDomain,
+            reporting::{SignedReport, report_id},
+        };
+        if statement.device_id != self.device_id()
+            || statement.device_generation != self.generation()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let signature = crate::signing::sign_canonical(
+            &self.signing_key.0,
+            SignatureDomain::SpaceReport,
+            &statement,
+        )?;
+        let statement =
+            CanonicalBytes::from_value(&statement).map_err(|_| CryptoError::InvalidProtocolBody)?;
+        Ok(SignedReport {
+            report_id: report_id(statement.as_bytes()),
+            statement,
+            signature,
+            ext: Default::default(),
+        })
+    }
+    /// Signs a terminal private moderator decision.
+    pub fn sign_space_report_status(
+        &self,
+        statement: hub_core::reporting::ReportStatusStatement,
+    ) -> Result<hub_core::reporting::SignedReportStatus, CryptoError> {
+        use hub_core::{
+            codec::CanonicalBytes, domains::SignatureDomain, reporting::SignedReportStatus,
+        };
+        if statement.device_id != self.device_id()
+            || statement.device_generation != self.generation()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let signature = crate::signing::sign_canonical(
+            &self.signing_key.0,
+            SignatureDomain::SpaceReportStatus,
+            &statement,
+        )?;
+        Ok(SignedReportStatus {
+            statement: CanonicalBytes::from_value(&statement)
+                .map_err(|_| CryptoError::InvalidProtocolBody)?,
+            signature,
+            ext: Default::default(),
+        })
+    }
     pub fn generate(
         generation: u32,
         entropy: &mut impl EntropySource,

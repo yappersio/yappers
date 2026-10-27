@@ -147,6 +147,7 @@ mod scoped_invite_link;
 mod scoped_join_link;
 mod scoped_link_display_hint;
 mod scoped_room;
+pub use scoped_room::reporting::{ReportError, ScopedReport, ScopedReportsPage};
 mod scoped_session_priorities;
 mod search;
 mod shared_content;
