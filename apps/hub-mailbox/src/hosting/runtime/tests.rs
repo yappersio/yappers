@@ -23,6 +23,21 @@ async fn current_host_serves_a_pinned_description_and_restarts_with_the_same_ide
         .await
         .unwrap();
     let pin = StorePin::configured(store, host.service().service_key());
+    let exact =
+        hub_core::codec::CanonicalBytes::from_value(&host.service().catalog_entry().unwrap())
+            .unwrap();
+    let loaded =
+        hub_net::mailbox_catalog::MailboxCatalog::from_configuration(vec![(pin, exact)]).unwrap();
+    assert!(loaded.issues.is_empty());
+    assert_eq!(loaded.catalog.pin(store), Some(pin));
+    let description = host.service().public_description().unwrap();
+    hub_net::mailbox_probe::verify_probe_description(
+        pin,
+        *first_endpoint.as_bytes(),
+        &description,
+        hub_core::time::unix_now_ms_saturating(),
+    )
+    .unwrap();
     let result = hub_net::probe_mailbox(
         ProbeRequest {
             destination: host.endpoint_addr(),

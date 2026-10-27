@@ -2,6 +2,7 @@
 
 mod describe;
 mod maintenance;
+mod metadata;
 
 use super::{
     ServiceConfig, ServiceStartError,

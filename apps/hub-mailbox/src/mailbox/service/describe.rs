@@ -1,9 +1,7 @@
 //! Refreshable signed descriptions and signup outcomes share the service's stable identities.
 
 use super::Shared;
-use crate::mailbox::{
-    ServiceConfig, policy::DESCRIPTOR_REFRESH_MARGIN_MS, preparation::Prepared,
-};
+use crate::mailbox::{ServiceConfig, policy::DESCRIPTOR_REFRESH_MARGIN_MS, preparation::Prepared};
 use hub_core::{
     codec::CanonicalBytes,
     mailbox_next::{
@@ -47,6 +45,16 @@ impl Shared {
         } else {
             None
         };
+        self.description_reply(server_time_ms, certificate)
+    }
+
+    pub(super) fn description_reply(
+        &self,
+        server_time_ms: Option<u64>,
+        certificate: Option<
+            CanonicalBytes<hub_core::mailbox_next::provisioning::AllocationCertificate, 355>,
+        >,
+    ) -> Result<DescribeReply, StoreError> {
         let mut description = self.description.lock().map_err(|_| StoreError::Poisoned)?;
         if server_time_ms.is_some_and(|now| {
             now < description.0.issued_at

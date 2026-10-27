@@ -14,6 +14,10 @@ use std::{future::Future, process::ExitCode, sync::Arc};
 #[derive(Debug, thiserror::Error)]
 enum RunError {
     #[error(transparent)]
+    Metadata(#[from] hub_mailbox_store::StoreError),
+    #[error(transparent)]
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
     Cli(#[from] cli::CliError),
     #[error(transparent)]
     Host(#[from] HostError),
@@ -59,6 +63,20 @@ async fn run(cli: cli::Cli) -> Result<(), RunError> {
         data_encoding::HEXLOWER.encode(service.service().service_key().as_bytes())
     );
     println!("mailbox_endpoint_id={}", service.endpoint_addr().id);
+    // Named stdout values select existing canonical body types; no endpoint-only
+    // route file, additional envelope, schema discriminator or format is invented.
+    println!(
+        "mailbox_catalog_entry={}",
+        data_encoding::HEXLOWER.encode(&hub_core::codec::encode_canonical_body(
+            &service.service().catalog_entry()?
+        )?)
+    );
+    println!(
+        "mailbox_describe_reply={}",
+        data_encoding::HEXLOWER.encode(&hub_core::codec::encode_canonical_body(
+            &service.service().public_description()?
+        )?)
+    );
     shutdown.await;
     service.shutdown().await?;
     Ok(())
