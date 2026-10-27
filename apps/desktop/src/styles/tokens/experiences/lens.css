@@ -40,8 +40,9 @@
   --hub-layout-switcher-extent: 66px;
   --hub-layout-nav-w: 280px;
   --hub-layout-aside-w: 260px;
-  --hub-layout-gutter: 8px;
-  --hub-layout-gap: 0;
+  --hub-shell-gutter: 8px;
+  --hub-layout-gutter: var(--hub-shell-gutter);
+  --hub-layout-gap: var(--hub-shell-gutter);
   --hub-layout-header-h: 68px;
   --hub-layout-row-h: 32px;
   --hub-layout-person-h: 46px;

@@ -86,6 +86,8 @@ export const MESSAGES_SCENARIOS = [
     ],
   },
   { id: "workspaces-empty", world: "default", route: "/workspaces" },
+  { id: "workspaces-one", world: "voice-connected", route: "/workspaces" },
+  { id: "workspaces-two", world: "voice-connected", route: "/workspaces" },
   { id: "workspaces-three", world: "voice-connected", route: "/workspaces" },
   { id: "workspaces-six-channels", world: "default", route: "/workspaces" },
   { id: "settings-workspaces", world: "default", route: "/settings/workspaces" },

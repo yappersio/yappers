@@ -153,12 +153,13 @@
 
   .hub-scope-shell.hub-part-layout[data-layout="lens"] {
     position: relative;
-    grid-template-columns: var(--_nav-w) minmax(0, 1fr) var(--hub-layout-gutter);
-    grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr) var(--hub-layout-gutter);
+    grid-template-columns: var(--hub-shell-gutter) var(--_nav-w) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-shell-gutter);
+    grid-template-rows: var(--_chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-shell-gutter);
     grid-template-areas:
-      "strip strip strip"
-      "nav   sheet ."
-      "nav   .     .";
+      "strip strip strip strip strip"
+      ". . . . ."
+      ". nav . sheet ."
+      ". . . . .";
     background: var(--hub-bg-window);
   }
 
@@ -171,46 +172,29 @@
     object-fit: cover;
   }
 
-  /* `.sheet`: one white card around the stage and the context column. */
+  /* Independent panels share the shell gutter; the sheet remains a portal frame. */
   .hub-scope-lens-sheet.hub-part-root {
     grid-area: sheet;
     position: relative;
     z-index: var(--hub-layer-shell);
     display: flex;
+    gap: var(--hub-shell-gutter);
     min-width: 0;
     min-height: 0;
-    overflow: clip;
+  }
+
+  [data-layout="lens"] .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
+    flex: 1 1 auto;
     border-radius: var(--hub-radius-panel);
     background: var(--hub-surface-reading);
     box-shadow: var(--hub-shadow-panel);
   }
-
-  .hub-scope-lens-sheet.hub-part-root > .hub-scope-shell.hub-part-region-mount {
-    display: contents;
-  }
-
-  /* `.chat`: square; the sheet's radius clips it. */
-  [data-layout="lens"] .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
-    flex: 1 1 auto;
-    border-radius: 0;
-    background: none;
-    box-shadow: none;
-  }
-
-  /* `.aside`: 260 px beside a hairline, on the sheet. */
-  [data-layout="lens"] .hub-scope-shell.hub-part-context {
-    flex: none;
-  }
-
-  [data-layout="lens"] .hub-scope-shell.hub-part-context[data-state="docked"] {
-    border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
-  }
-
+  [data-layout="lens"] .hub-scope-shell.hub-part-context { flex: none; }
   [data-layout="lens"] .hub-scope-shell.hub-part-context[data-state="docked"] > .hub-scope-sheet.hub-part-content {
-    width: calc(var(--hub-sheet-width, var(--hub-layout-aside-w)) - var(--hub-line-width));
-    border-radius: 0;
-    background: none;
-    box-shadow: none;
+    width: var(--hub-sheet-width, var(--hub-layout-aside-w));
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-reading);
+    box-shadow: var(--hub-shadow-panel);
   }
 
   /* ---------------------------------------------------------------------------------------- */
@@ -245,7 +229,7 @@
   /* Status and caption buttons keep their natural size at the right edge. */
   .hub-scope-lens-band.hub-part-end {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
     justify-content: flex-end;
     align-items: center;
     min-width: 0;
@@ -679,9 +663,9 @@
   }
 
   [data-layout="lens"] .hub-scope-shell.hub-part-nav-surface {
-    border-radius: 0;
-    background: none;
-    box-shadow: none;
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-surface-nav);
+    box-shadow: var(--hub-shadow-panel);
   }
 
   /* The Space identity (`.spacehead`): the slot's parts join the header grid -- the name as the menu
@@ -1386,11 +1370,7 @@
 /* Below 900 px the sidebar is a drawer; the Dock keeps the same top-band arrangement. */
 @container hub-shell (width < 900px) {
   .hub-exp-lens .hub-scope-shell.hub-part-layout[data-layout="lens"] {
-    grid-template-columns: 0 minmax(0, 1fr) var(--hub-layout-gutter);
-  }
-
-  .hub-exp-lens [data-layout="lens"] .hub-scope-lens-sheet.hub-part-root {
-    margin-inline-start: var(--hub-layout-gutter);
+    grid-template-columns: var(--hub-shell-gutter) 0 0 minmax(0, 1fr) var(--hub-shell-gutter);
   }
 
   .hub-exp-lens [data-layout="lens"] .hub-scope-lens-band.hub-part-start {

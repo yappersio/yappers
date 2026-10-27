@@ -1,5 +1,5 @@
 @layer hub.features {
-  .workspace-route { --workspace-gap:var(--hub-layout-gap,8px); position:relative; display:flex; flex:1; width:100%; height:100%; min-width:0; min-height:0; padding:0; padding-inline-start:var(--workspace-nav-gap,0px); overflow:hidden; }
+  .workspace-route { --workspace-gap:var(--hub-shell-gutter); position:relative; display:flex; flex:1; width:100%; height:100%; min-width:0; min-height:0; padding:0; overflow:hidden; }
   .workspace-stage { position:relative; flex:1; min-width:0; min-height:0; outline:none; isolation:isolate; }
   .workspace-stage.is-manipulating { user-select:none; }
   .workspace-stage.is-manipulating .workspace-window { pointer-events:none; }
@@ -78,8 +78,6 @@
   .workspace-desktop-only { margin:auto; color:var(--hub-text-secondary); font:var(--hub-type-body); }
   /* One header height per look, shared by every window and the nav's heading row, so their titles sit on one line. */
   .hub-exp-night,.hub-exp-pixel { --workspace-header-height:36px; }.hub-exp-horizon,.hub-exp-lens,.hub-exp-relay,.hub-exp-sky { --workspace-header-height:40px; }
-  /* Aperture draws its stage and aside on one sheet with no gap; its windows are separate panels. */
-  .hub-exp-lens .workspace-route { --workspace-gap:var(--hub-space-2,8px); }
   .hub-exp-pixel .workspace-material,.hub-exp-relay .workspace-material { backdrop-filter:none; border:var(--hub-line-width,1px) solid var(--hub-line-default); }
   .hub-exp-pixel .workspace-material.is-focused,.hub-exp-relay .workspace-material.is-focused { border-color:color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); }
   .hub-exp-pixel .workspace-material.is-focused::before,.hub-exp-relay .workspace-material.is-focused::before { box-shadow:none; }
@@ -93,25 +91,13 @@
 
 /* This density is a Workspace presenter, not a replacement for any look's ordinary chat. */
 @layer hub.skins {
-  /* The Workspace owns the gap beside navigation; its tiles align with the nav's top edge. */
-  .hub-scope-shell.hub-part-root[data-route="workspaces"] { --workspace-nav-gap:0px; }
-  .hub-scope-shell.hub-part-root[data-route="workspaces"] > .hub-part-layout:is([data-layout="night"],[data-layout="sky"],[data-layout="horizon"]) { --workspace-nav-gap:var(--hub-layout-gap); }
-  .hub-scope-shell.hub-part-root[data-route="workspaces"][data-drawer] > .hub-part-layout { --workspace-nav-gap:0px; }
   .hub-scope-shell.hub-part-root[data-route="workspaces"] .hub-scope-shell.hub-part-stage {
-    margin-inline-start:calc(0px - var(--workspace-nav-gap));
     border:0; border-radius:0; background:transparent; box-shadow:none;
   }
   /* The windows are the panels: no look paints a stage plate, rim or sheet behind them, so the gaps
      between windows show only the world, as the gaps between the shell's own panels do. */
   :root .hub-scope-shell.hub-part-root[data-route="workspaces"] .hub-scope-shell.hub-part-stage::after { content:none; }
   .hub-scope-shell.hub-part-root[data-route="workspaces"] .hub-scope-horizon-world.hub-part-glass[data-pane="stage"] { display:none; }
-  .hub-scope-shell.hub-part-root[data-route="workspaces"] > [data-layout="lens"] .hub-scope-lens-sheet.hub-part-root {
-    gap:var(--hub-space-2); overflow:visible; border-radius:0; background:transparent; box-shadow:none;
-  }
-  .hub-scope-shell.hub-part-root[data-route="workspaces"] > [data-layout="lens"] .hub-scope-lens-sheet.hub-part-root .hub-scope-shell.hub-part-context[data-state="docked"] { border-inline-start:0; }
-  :root .hub-scope-shell.hub-part-root[data-route="workspaces"] > [data-layout="lens"] .hub-scope-lens-sheet.hub-part-root .hub-scope-shell.hub-part-context[data-state="docked"] > .hub-scope-sheet.hub-part-content[role="complementary"] {
-    overflow:hidden; border-radius:var(--hub-radius-panel); background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel);
-  }
   .workspace-nav-heading { box-sizing:border-box; min-block-size:var(--workspace-header-height,40px); padding:0 14px; }
   .workspace-nav-heading h2 { font:600 20px/1.2 var(--hub-font-display); text-transform:none; letter-spacing:0; }
   .workspace-route .workspace-window-body {

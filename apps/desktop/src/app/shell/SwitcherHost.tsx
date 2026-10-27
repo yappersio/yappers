@@ -69,6 +69,7 @@ import { dropMarkerBox, gapDropAt, type GapCandidate } from "./switcherGap";
 import { buildSwitcherItems, type SpaceFacts, type SwitcherItem } from "./switcherModel";
 import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
+import { useSwitcherFit } from "./useSwitcherFit";
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
@@ -203,7 +204,8 @@ function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: 
 export function SwitcherHost({ accountId, data, render }: { accountId: string; data: SwitcherData; render?(props: SwitcherProps): ReactNode }) {
   const { switcherOrientation: orientation, width } = useShellMetrics();
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
-  const compactSwitcher = experience !== "horizon" && orientation === "horizontal" && (width === "compact" || width === "narrow" || width === "standard" || width === "wide");
+  const horizontalMenu = experience !== "horizon" && orientation === "horizontal";
+  const forcedMenu = horizontalMenu && (width === "compact" || width === "narrow" || width === "standard" || width === "wide");
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
   const Switcher = useDecor("SpaceSwitcher");
@@ -229,6 +231,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   buildingLive.current = { accountId, pixel, items: data.items,
     failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
+  const fitContent = useMemo(() => ({ items: data.items, locale, experience }), [data.items, locale, experience]);
+  const measuredMenu = useSwitcherFit(root, horizontalMenu, forcedMenu, fitContent);
+  const compactSwitcher = forcedMenu || measuredMenu;
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 

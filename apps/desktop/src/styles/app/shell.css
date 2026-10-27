@@ -67,9 +67,10 @@
   grid-template-columns:
     var(--hub-layout-gutter) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr)
     0 0 var(--hub-layout-gutter);
-  grid-template-rows: var(--_chrome-h) minmax(0, 1fr) var(--hub-layout-gutter);
+  grid-template-rows: var(--_chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-layout-gutter);
   grid-template-areas:
     "strip strip strip strip strip strip strip"
+    ".     .     .     .     .     .       ."
     ".     nav   .     stage .     context ."
     ".     .     .     .     .     .       .";
   height: 100%;
@@ -164,8 +165,7 @@
   align-items: center;
   gap: var(--hub-space-2);
   min-width: 0;
-  /* Never flush with the window edge (Pixel's and Relay's gutter is 0; no
-   * experience's is wider than this). */
+  /* Chrome controls keep their hit-area padding; panel edges use the shell gutter. */
   padding-inline-start: var(--hub-space-3);
   color: var(--hub-text-on-chrome);
   background: var(--hub-chrome-bg);

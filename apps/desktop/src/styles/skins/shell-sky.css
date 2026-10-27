@@ -196,7 +196,7 @@
     grid-template-columns:
       var(--hub-layout-gutter) var(--_nav-w) var(--_nav-gap) minmax(0, 1fr)
       0 0 var(--hub-layout-gutter);
-    grid-template-rows: var(--hub-layout-chrome-h) var(--hub-space-1) minmax(0, 1fr) var(--hub-layout-gutter);
+    grid-template-rows: var(--hub-layout-chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-layout-gutter);
     height: 100%;
   }
 
@@ -1116,7 +1116,7 @@
   @container hub-shell (height < 700px) {
     .hub-scope-shell.hub-part-layout[data-layout="sky"] {
       grid-template-rows:
-        calc(var(--hub-layout-chrome-h) - var(--hub-space-2)) var(--hub-space-1) minmax(0, 1fr)
+        calc(var(--hub-layout-chrome-h) - var(--hub-space-2)) var(--hub-shell-gutter) minmax(0, 1fr)
         var(--hub-layout-gutter);
     }
     .hub-scope-shell.hub-part-titlebar {
