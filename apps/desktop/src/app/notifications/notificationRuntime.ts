@@ -1,6 +1,6 @@
 import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
-import { shownNotice } from "./notificationDecision";
+import { deliveredNotice, playsLocalNotificationSound } from "./notificationDeliveryPolicy";
 import { registeredInboxContext } from "./inboxRegistry";
 import { logoNotification as inboxLogoNotice } from "../../shared/ui/brand/logoMotionSignals";
 // The notification engine on the real app (plan slice T5): the stores, bridge calls and outputs
@@ -51,6 +51,13 @@ export function createDesktopNotificationEngine(
     now: () => Date.now(),
   });
   const notifier = isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier();
+  const sounds = { play: (kind: Parameters<typeof localSounds.play>[0]) => {
+    if (playsLocalNotificationSound(kind, {
+      mobile: isMobileRuntime(), android: isAndroidRuntime(),
+      visible: document.visibilityState === "visible",
+      osEnabled: notificationPreferencesStore.getState().preferences.desktop,
+    })) localSounds.play(kind);
+  } };
   let owner: string | null = null;
   const engine = createNotificationEngine({
     environment,
@@ -72,10 +79,7 @@ export function createDesktopNotificationEngine(
     emit: (event, delivery, notice) => { if (owner) publishInboxEvent(owner, event, delivery, notice ?? undefined); },
     // OS channels own message/request sounds once; voice presence remains a local cue.
     // On Android's screen the app's own sound plays and its notification stays quiet (#10).
-    sounds: isMobileRuntime() ? { play: (kind) => {
-      if (kind === "voiceJoin" || kind === "voiceLeave" || !notificationPreferencesStore.getState().preferences.desktop ||
-        (isAndroidRuntime() && document.visibilityState === "visible")) localSounds.play(kind);
-    } } : localSounds,
+    sounds,
     badge: createTaskbarBadge({
       overlay: usesOverlayIcon(navigator.userAgent),
       target: nativeWindow,
@@ -96,7 +100,7 @@ export function createDesktopNotificationEngine(
         const preferences = notificationPreferencesStore.getState().preferences;
         if (preferences.doNotDisturb) return;
         inboxLogoNotice(accountId);
-        if (delivery?.sound) localSounds.play(delivery.sound);
+        if (delivery?.sound) sounds.play(delivery.sound);
         if (!preferences.desktop || delivery?.toast === false || (environment.windowFocused() && !environment.appLocked())) return;
         const now = environment.now(); recent = recent.filter(at => now - at < 5000);
         if (recent.length >= 5) return;
@@ -106,9 +110,10 @@ export function createDesktopNotificationEngine(
         const target = source.type === "channel" ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel }
           : source.type === "direct" || source.type === "invite" || source.type === "call" ? { kind: "direct" as const, peerAccountId: source.peer }
           : source.type === "friend" || source.type === "buddy" ? { kind: "person" as const, accountId: source.peer } : undefined;
-        const notice = event.count > 1 || !original ? { title: inboxTitle(event.kind, locale, event.actor, event.count), body: event.context || registeredInboxContext(event.kind, locale), target } : original;
-        notifier.show(shownNotice({ windowFocused: environment.windowFocused(), open: environment.openConversation(), locked: environment.appLocked() },
-          preferences.showContent ? notice : { title: environment.copy().lockedTitle, body: environment.copy().lockedBody, target }, environment.copy()));
+        const notice = (preferences.showContent && event.count > 1) || !original ? { title: inboxTitle(event.kind, locale, event.actor, event.count), body: event.context || registeredInboxContext(event.kind, locale), target } : original;
+        notifier.show(deliveredNotice({ windowFocused: environment.windowFocused(),
+          open: environment.openConversation(), locked: environment.appLocked() },
+          notice, environment.copy(), isMobileRuntime()));
       });
       engine.start(accountId);
     },

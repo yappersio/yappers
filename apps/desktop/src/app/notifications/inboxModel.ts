@@ -1,5 +1,7 @@
 import { INBOX_KINDS, inboxDefinition, type InboxKind } from "./inboxRegistry";
 export const INBOX_LIMIT = 500;
+export const INBOX_RECEIPT_LIMIT = 20;
+export const INBOX_CLOCK_SKEW_MS = 300_000;
 export const INBOX_AGE_MS = 60 * 24 * 60 * 60 * 1000;
 export type InboxOutcome = "accepted" | "declined" | "handled" | "read" | "returned" | "joined" | "added" | "verified" | "gone";
 export type InboxSource =
@@ -83,14 +85,21 @@ export function reconcileInbox(items: readonly InboxItem[], facts: InboxFacts): 
 export function inboxUnread(item: InboxItem): boolean { return item.acknowledgedAt === null && item.outcome === null; }
 export function trimInbox(items: readonly InboxItem[], now: number): InboxItem[] {
   const seen = new Set<string>();
-  return [...items].filter(item => item.at >= now - INBOX_AGE_MS && item.at <= now + 60_000).sort((a, b) => b.at - a.at)
+  return [...items].filter(item => item.at >= now - INBOX_AGE_MS && item.at <= now + INBOX_CLOCK_SKEW_MS).sort((a, b) => b.at - a.at)
     .filter(item => { if (seen.has(item.id)) return false; seen.add(item.id); return true; }).slice(0, INBOX_LIMIT);
 }
-export function ingestInbox(items: readonly InboxItem[], event: InboxEvent, now: number): InboxItem[] {
+/** Persist metadata only, even if a producer accidentally supplies a content excerpt. */
+export function metadataInboxEvent(event: InboxEvent): InboxEvent {
+  const privateContext = event.source.type === "direct" || event.source.type === "invite"
+    || event.kind === "downloadComplete" || event.kind === "downloadFailed";
+  return privateContext ? { ...event, context: "" } : event;
+}
+export function ingestInbox(items: readonly InboxItem[], incoming: InboxEvent, now: number): InboxItem[] {
+  const event = { ...metadataInboxEvent(incoming), at: now };
   if (items.some(item => item.id === event.id || item.receipts.includes(event.id))) return [...items];
   const coalesces = ["mention", "reply", "roleMention", "directMessage", "channelMessage", "roleChanged"].includes(event.kind);
   const key = (source: InboxSource) => source.type === "channel" ? `${source.space}/${source.channel}` : source.type === "direct" ? source.peer : source.type === "status" ? source.route : null;
-  const previous = coalesces ? items.find(item => inboxUnread(item) && item.receipts.length < 100 && item.kind === event.kind && now - item.at < 60_000 && key(item.source) === key(event.source)) : null;
+  const previous = coalesces ? items.find(item => inboxUnread(item) && item.receipts.length < INBOX_RECEIPT_LIMIT && item.kind === event.kind && now - item.at < 60_000 && key(item.source) === key(event.source)) : null;
   if (previous) {
     let source = event.source;
     let readSources: InboxItem["readSources"];
@@ -143,5 +152,8 @@ export function parseInboxItem(value: unknown): InboxItem | null {
   if (source.type === "call" && !Number.isSafeInteger(source.endedAt)) return null;
   if ((source.type === "direct" || source.type === "invite") && !/^\d{1,20}$/.test(String(source.sequence))) return null;
   if (source.type === "status" && (typeof source.route !== "string" || !/^\/(settings|devices|spaces|people|messages)(\/|$)/.test(source.route))) return null;
-  return value as unknown as InboxItem;
+  if (value.kind === "directMessage" || value.kind === "channelMessage") return null;
+  const item = metadataInboxEvent(value as unknown as InboxItem) as InboxItem;
+  return { ...item, receipts: item.receipts.slice(-INBOX_RECEIPT_LIMIT),
+    ...(item.readSources ? { readSources: item.readSources.slice(-INBOX_RECEIPT_LIMIT) } : {}) };
 }

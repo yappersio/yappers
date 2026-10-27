@@ -14,12 +14,19 @@ export function installInboxDelivery(next: DeliverySink): () => void { clearPend
 export function publishInboxEvent(accountId: string, event: InboxEvent, delivery?: Delivery | null, notice?: Notice): void {
   if (inboxStore.getState().accountId !== accountId) return;
   const enabled = inboxKindEnabled(event.kind, inboxPreferencesStore.getState().preferences);
+  if (!enabled && inboxDefinition(event.kind).category !== "friends") return;
   const prefs = notificationPreferencesStore.getState().preferences;
   const source = event.source;
   if ((source.type === "channel" || source.type === "invite") && source.space && isSpaceMuted(prefs, source.space)) return;
   if (source.type === "channel" && isChannelMuted(prefs, source.space, source.channel)) return;
   // DND suppresses attention, not security history or actionable source recovery.
   const quiet = prefs.doNotDisturb || inboxDefinition(event.kind).os === "quiet";
+  // Ordinary unread messages belong in their conversation list, never in the bell.
+  if (event.kind === "directMessage" || event.kind === "channelMessage") {
+    if (enabled && !quiet && delivery) sink?.({ ...event, at: Date.now(), context: "",
+      acknowledgedAt: null, outcome: null, count: 1, receipts: [event.id] }, delivery, notice);
+    return;
+  }
   void addInboxEvent(accountId, event).then(fresh => {
     if (inboxStore.getState().accountId !== accountId) return;
     if (!enabled && fresh) acknowledgeInbox(event.id);

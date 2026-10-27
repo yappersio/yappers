@@ -74,6 +74,32 @@ describe("notification source reconciliation", () => {
   });
 });
 describe("bounded notification ingestion", () => {
+  it("never persists DM excerpts or download names, including old documents", () => {
+    for (const source of [{ type: "direct", peer: "aiko", sequence: "4", createdAt: now },
+      { type: "status", key: "file", route: "/settings/contribution" }] as InboxSource[]) {
+      const incoming = { ...event(source), kind: source.type === "direct" ? "reply" as const
+        : "downloadComplete" as const, context: "private contents.txt" };
+      expect(ingestInbox([], incoming, now)[0].context).toBe("");
+      expect(parseInboxItem({ ...item(source), ...incoming })?.context).toBe("");
+    }
+  });
+  it("uses receipt time for peer clocks ahead or delayed beyond retention", () => {
+    const incoming = event({ type: "channel", space: "s", channel: "c", message: "m", createdAt: now + 120_000 });
+    for (const at of [now + 120_000, now - INBOX_AGE_MS - 1]) {
+      const received = ingestInbox([], { ...incoming, at }, now)[0];
+      expect(received.at).toBe(now);
+      expect(received.source).toEqual(incoming.source);
+    }
+  });
+  it("bounds each coalesced receipt list to twenty", () => {
+    let rows: InboxItem[] = [];
+    for (let i = 0; i < 45; i++) rows = ingestInbox(rows, {
+      ...event({ type: "channel", space: "s", channel: "c", message: String(i), createdAt: now }, String(i)),
+      kind: "mention",
+    }, now);
+    expect(rows.every(row => row.receipts.length <= 20)).toBe(true);
+    expect(rows.reduce((n, row) => n + row.count, 0)).toBe(45);
+  });
   it("deduplicates stable receipts across restarts and coalesces only the same conversation", () => {
     const first = { ...event({ type: "channel", space: "tokyo", channel: "general", message: "m1", createdAt: now }, "m1"), kind: "mention" as const };
     const second = { ...first, id: "m2", source: { ...first.source, message: "m2" } as InboxSource };
@@ -86,7 +112,7 @@ describe("bounded notification ingestion", () => {
     const source: InboxSource = { type: "buddy", peer: "aiko" };
     const rows = Array.from({ length: 600 }, (_, i) => ({ ...item(source), id: String(i), at: now - i }));
     expect(trimInbox(rows, now)).toHaveLength(500);
-    expect(trimInbox([{ ...rows[0], at: now - INBOX_AGE_MS - 1 }, { ...rows[0], at: now + 120_000 }], now)).toEqual([]);
+    expect(trimInbox([{ ...rows[0], at: now - INBOX_AGE_MS - 1 }, { ...rows[0], at: now + 300_001 }], now)).toEqual([]);
   });
   it("a late older channel message cannot move a burst's read boundary backwards", () => {
     const newer = { ...event({ type: "channel", space: "tokyo", channel: "general", message: "new", createdAt: 200 }, "new"), kind: "mention" as const };
@@ -97,7 +123,7 @@ describe("bounded notification ingestion", () => {
     expect(resolveInboxItem(burst, { channelRead: { "tokyo/general": 200 } })).toBe("read");
   });
   it("direct bursts retain incomparable sequence/time read boundaries", () => {
-    const first = { ...event({ type: "direct", peer: "aiko", sequence: "10", createdAt: 200 }, "d1"), kind: "directMessage" as const };
+    const first = { ...event({ type: "direct", peer: "aiko", sequence: "10", createdAt: 200 }, "d1"), kind: "reply" as const };
     const second = { ...first, id: "d2", source: { type: "direct" as const, peer: "aiko", sequence: "20", createdAt: 100 } };
     const burst = ingestInbox(ingestInbox([], first, now), second, now)[0];
     expect(burst.readSources).toHaveLength(2);
@@ -107,7 +133,7 @@ describe("bounded notification ingestion", () => {
     expect(resolveInboxItem(burst, { directRead: { aiko: { sequence: "20", createdAt: null } } })).toBe("read");
   });
   it("a dominating direct boundary remains the source even with equal archive sequences", () => {
-    const first = { ...event({ type: "direct", peer: "aiko", sequence: "10", createdAt: 200 }, "d1"), kind: "directMessage" as const };
+    const first = { ...event({ type: "direct", peer: "aiko", sequence: "10", createdAt: 200 }, "d1"), kind: "reply" as const };
     const second = { ...first, id: "d2", source: { type: "direct" as const, peer: "aiko", sequence: "10", createdAt: 100 } };
     const burst = ingestInbox(ingestInbox([], first, now), second, now)[0];
     expect(burst.readSources).toBeUndefined();

@@ -53,3 +53,19 @@ it("account changes cancel queued attention and reject old-account producers", a
   await activateInbox("two"); publishInboxEvent("one", event("stale")); await vi.advanceTimersByTimeAsync(500);
   expect(inboxStore.getState().document.items).toHaveLength(0); expect(sink).not.toHaveBeenCalled();
 });
+it("clock-skewed mentions retain OS delivery and local receipt time", async () => {
+  publishInboxEvent("one", { ...event("future"), at: Date.now() + 120_000 });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(inboxStore.getState().document.items[0].at).toBeLessThanOrEqual(Date.now());
+  expect(sink).toHaveBeenCalledTimes(1);
+});
+it("ordinary messages are OS-only and disabled non-Friends kinds are dropped", async () => {
+  for (const kind of ["directMessage", "channelMessage"] as const) {
+    publishInboxEvent("one", { ...event(kind), kind }, { toast: true, sound: "message" });
+  }
+  publishInboxEvent("one", { ...event("reaction"), kind: "reaction" });
+  publishInboxEvent("one", { ...event("voice"), kind: "voiceActivity" });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(inboxStore.getState().document.items).toEqual([]);
+  expect(sink).toHaveBeenCalledTimes(2);
+});

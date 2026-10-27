@@ -1,3 +1,4 @@
+import { diffBuddyPicks, parseBuddyObservations } from "./buddyPickDiff";
 import { foreignReactionIncreases } from "./reactionChanges";
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { screenShareStore } from "../../features/screenShare/screenShareStore";
@@ -32,7 +33,7 @@ export function startInboxSources(accountId: string, view?: () => { pathname: st
   let beforeContacts: readonly ContactSnapshot[] | null = null;
   let beforeDevices: readonly DeviceSnapshot[] | null = null;
   let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
-  let beforeBuddies: Map<string, boolean> | null = null;
+
   let lastSnapshot: object | null = null;
   let lastUpdate: string | null = null;
   let degraded = false;
@@ -60,6 +61,7 @@ export function startInboxSources(accountId: string, view?: () => { pathname: st
   const startedAt = Date.now();
   // A bounded local baseline catches account security changes while this device was closed.
   const saved = inboxStore.getState().document.ext;
+  let beforeBuddies = parseBuddyObservations(saved.buddyEpisodes);
   if (Array.isArray(saved.observedDevices)) beforeDevices = saved.observedDevices.slice(0, 500).filter((entry): entry is DeviceSnapshot =>
     typeof entry === "object" && entry !== null && typeof entry.deviceId === "string" && Number.isSafeInteger(entry.deviceGeneration) && typeof entry.isLocal === "boolean"
     && (entry.name === null || typeof entry.name === "string") && (entry.platform === null || typeof entry.platform === "string")
@@ -180,9 +182,10 @@ export function startInboxSources(accountId: string, view?: () => { pathname: st
       facts.buddies = Object.fromEntries(backup.status.buddies.map(buddy => [buddy.accountId, buddy]));
       const stale = backupIsStale(backup.status, Date.now()); facts.verifiedBackup = backup.status.enabled && !stale && backup.status.buddies.some(buddy => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null);
       if (!backup.status.enabled || !backup.status.buddies.some(buddy => buddy.trusted)) facts.resolvedStatuses = new Set([...(facts.resolvedStatuses ?? []), ...inboxStore.getState().document.items.filter(item => item.kind === "backupStale" && item.source.type === "status").map(item => item.source.type === "status" ? item.source.key : "")]);
-      for (const buddy of backup.status.buddies) if (buddy.trustsBack && !buddy.trusted) emit({ id: `buddy:${buddy.accountId}:${beforeBuddies?.get(buddy.accountId) === false ? Date.now() : "pick"}`, kind: "buddyPicked", at: Date.now(), actor: names.get(buddy.accountId) ?? buddy.accountId.slice(0, 12), context: "",
-        source: { type: "buddy", peer: buddy.accountId }, ext: {} }, beforeBuddies === null);
-      beforeBuddies = new Map(backup.status.buddies.map(buddy => [buddy.accountId, buddy.trustsBack]));
+      const picks = diffBuddyPicks(beforeBuddies, backup.status.buddies, names, Date.now());
+      beforeBuddies = picks.observed;
+      rememberInboxObservation("buddyEpisodes", picks.observed);
+      for (const { event, quiet } of picks.events) emit(event, quiet);
       if (stale) status("backupStale", `backup-stale:${Math.max(0, ...backup.status.buddies.map(buddy => buddy.verifiedAtMs ?? 0))}`, "", "", "/settings/privacy", true);
     }
     const conversations = conversationStore.getState();

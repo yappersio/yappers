@@ -68,7 +68,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
         }),
         target: { kind: "direct", peerAccountId },
       }, { id: `direct:${peerAccountId}:${fresh.archiveSeq}`, kind: invite ? "spaceInvite" : fresh.replyTo ? "reply" : "directMessage", at: fresh.createdAtMs,
-        actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)), context: !invite && context.preferences().showContent ? fresh.text.slice(0, 320) : "",
+        actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)), context: "",
         source: invite ? { type: "invite", peer: peerAccountId, space: null, sequence: fresh.archiveSeq, createdAt: fresh.createdAtMs, delivery: fresh.deliveryId, ...(linkHash ? { linkHash } : {}) } : { type: "direct", peer: peerAccountId, sequence: fresh.archiveSeq, createdAt: fresh.createdAtMs, delivery: fresh.deliveryId }, ext: {} });
     }
   }
