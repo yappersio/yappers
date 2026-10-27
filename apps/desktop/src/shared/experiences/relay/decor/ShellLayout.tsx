@@ -3,9 +3,8 @@
 // 96 px door column, the 264 px nav column, the stage and the 272 px context
 // column, with 1 px rules between them. The DOM order of 9.2 stays: the
 // switcher is rendered inside the title bar and placed into the door column
-// by the skin (styles/skins/shell-relay.css), which also moves the status
-// line before the search and the settings gear after it, as the mockup
-// shows; tab order follows the DOM. Region sizes are the experience's
+// by the skin (styles/skins/shell-relay.css). Status, search and the measured
+// labelled navigation form the right-hand group; tab order follows the DOM. Region sizes are the experience's
 // tokens; the portal covers the area right of the door column and below the
 // title bar, which stay live. The status line's pip breathes (the mockup's
 // `pip`, 2.4 s) as an ambient loop.
@@ -59,10 +58,10 @@ export function ShellLayout({
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
         {brand}
-        {sysnav}
         {switcher}
-        {search}
         {status}
+        {search}
+        {sysnav}
         {windowControls}
       </header>
       {nav}

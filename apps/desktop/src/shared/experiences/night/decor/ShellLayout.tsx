@@ -1,7 +1,7 @@
 // Night Transit shell layout (design-system 4.2 Shell, 9.9; the mockup's
 // `.routebar` and `.shell`): the route bar across the top of the world --
-// ring mark and wordmark, the system destinations, a hairline separator,
-// the stations, search, the status, window controls -- then three glass
+// ring mark and wordmark, a hairline separator, the flexible stations,
+// status, search, measured destinations and window controls -- then three glass
 // panels on an 8 px gutter: the nav column (272), the stage and the context
 // column (264). The DOM order is the one of 9.2. The current Space's line
 // colour (`--space-accent`, `--night-line`) is set on the title strip and on
@@ -50,13 +50,13 @@ export function ShellLayout({
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
         {brand}
-        {sysnav}
         <span data-scope="night-route" data-part="separator" aria-hidden="true"
           className="hub-has-scope hub-scope-night-route hub-has-part hub-part-separator"
         />
         {switcher}
-        {search}
         {status}
+        {search}
+        {sysnav}
         {windowControls}
       </header>
       <div data-scope="night-line" data-part="region" style={style}

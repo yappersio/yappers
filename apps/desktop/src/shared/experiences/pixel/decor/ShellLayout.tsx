@@ -2,8 +2,8 @@
 // `.bar` and `.stage` at 1440 x 900): the 84 px skyline bar across the top
 // -- dithered sky bands, drifting pixel clouds, the far and near cities on
 // the fisheye horizon -- carrying the home dome (the wordmark as the Home
-// link), the personal dock (the system navigation's plate at x 94), the
-// landmarks, the search plate, the status sign on the ground and the
+// link), the flexible landmarks, search and measured navigation plates at
+// the right, the status sign on the ground and the
 // window controls; below it the 288 px nav column, the warm stage and the
 // 272 px context column, 2 px dividers inside the columns. The DOM order of
 // 9.2 stays; the skin (styles/skins/shell-pixel.css) places every part. The
@@ -144,10 +144,10 @@ export function ShellLayout({
         />
         <SkylineArt />
         {home}
-        {sysnav}
         {switcher}
-        {search}
         {status}
+        {search}
+        {sysnav}
         {windowControls}
       </header>
       {nav}

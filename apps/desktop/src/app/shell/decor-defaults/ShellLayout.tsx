@@ -1,6 +1,6 @@
 // Default shell layout (design-system 9.2, 9.9): places the region nodes
 // ShellFrame builds, in the fixed DOM order -- world, title strip (drag
-// backplate, wordmark, system navigation, switcher, search, status, window
+// backplate, wordmark, switcher, status, search, system navigation, window
 // controls), nav column, stage, context column -- inside one grid wrapper
 // (the shell root is the container its queries measure). The grid lives in
 // styles/app/shell.css; a pack's layout may wrap and place the nodes as its
@@ -36,10 +36,10 @@ export function ShellLayout({
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
         {brand}
-        {sysnav}
         {switcher}
-        {search}
         {status}
+        {search}
+        {sysnav}
         {windowControls}
       </header>
       {nav}

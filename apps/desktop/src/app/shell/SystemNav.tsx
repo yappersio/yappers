@@ -1,12 +1,15 @@
-import { InboxBell } from "../notifications/InboxCentre";
+import { InboxBell, openInbox } from "../notifications/InboxCentre";
+import { inboxStore } from "../notifications/inboxStore";
+import { inboxUnread } from "../notifications/inboxModel";
+import { inboxKindEnabled } from "../notifications/inboxRegistry";
+import { inboxPreferencesStore } from "../notifications/inboxPreferences";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 // System navigation (design-system 9.4, owner decision D12): Home, Messages
 // (unread direct messages), People (pending friend requests), Activity
 // (items that need attention, 1 to 99+) and Devices, then Settings as a gear
 // at the end, which opens
-// Appearance. A Spaces destination is rendered too, for the experiences
-// whose navigation shows one (Relay, Horizon); the default layout hides it,
-// the switcher being the way to Spaces there. Each entry carries
+// Appearance. Horizontal destinations fit their measured header budget,
+// after the dock has yielded to scrolling. Each entry carries
 // `data-destination`, so a layout may hide the ones its mockup leaves out
 // (Open Sky's and Pixel City's wordmark is the Home link). The current route
 // carries `aria-current="page"` and the look's indicator slides to it (M4:
@@ -16,11 +19,8 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 // `--hub-sysnav-labels: always` on the shell root (Relay's numbered tabs) --
 // or never, with `--hub-sysnav-labels: icons` (Sky's, Night's, Lens's and
 // Pixel's own fixed-size icon buttons, which have no room to grow a label
-// into).
-// A count hangs on the icon's corner and never takes room in the row. An
-// experience that shows a destination at the title strip's end
-// (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a
-// second list after the status, so the focus order is the visual order.
+// into). A count hangs on the icon's corner and never takes room in the row.
+// All horizontal destinations share one fit budget and one right-hand group.
 
 import {
   Bell,
@@ -37,6 +37,8 @@ import {
 import { useRef, type ReactNode } from "react";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useVerticalNavFit } from "./useVerticalNavFit";
+import { useHorizontalNavFit } from "./useHorizontalNavFit";
+import type { NavDestination } from "./horizontalNavFitModel";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -192,10 +194,11 @@ interface DestinationEntryProps {
   accountId: string;
   /** What needs the user there (0: nothing). */
   count: number;
+  hidden?: boolean;
 }
 
 /** One destination's entry, with its count on the icon's corner. */
-function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntryProps) {
+function DestinationEntry({ id, icon: Icon, accountId, count, hidden }: DestinationEntryProps) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
   const { compactNav } = useShellMetrics();
@@ -214,6 +217,9 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
         data-scope="sysnav"
         data-part="entry"
         data-destination="activity"
+        data-fit-hidden={hidden ? "" : undefined}
+        inert={hidden || undefined}
+        aria-hidden={hidden || undefined}
         className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
       >
         <InboxBell />
@@ -224,6 +230,9 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
       data-scope="sysnav"
       data-part="entry"
       data-destination={id}
+      data-fit-hidden={hidden ? "" : undefined}
+      inert={hidden || undefined}
+      aria-hidden={hidden || undefined}
       className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
     >
       <SysnavLink
@@ -259,9 +268,8 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
 }
 
 /**
- * The system destinations and the Settings gear. `placement: "trailing"`
- * renders only the destinations the experience places at the title strip's
- * end (`ShellMetrics.trailingDestinations`), which the main list leaves out.
+ * The system destinations and the Settings gear. The legacy trailing host
+ * stays empty: every horizontal destination participates in the same fit.
  */
 export function SystemNav({
   accountId,
@@ -272,45 +280,48 @@ export function SystemNav({
 }) {
   const { messages } = useI18n();
   const { pathname } = useLocation();
-  const { trailingDestinations, width, labelsAlways } = useShellMetrics();
+  const { compactNav } = useShellMetrics();
   const navigate = useNavigate();
   const vertical = useStore(appliedAppearanceStore, state => state.effective.experience === "horizon");
   const root = useRef<HTMLElement>(null);
   const capacity = useVerticalNavFit(root, vertical && placement === "main", DESTINATIONS.length + 1);
-  const overflow = vertical ? capacity < DESTINATIONS.length + 1 :
-    width === "compact" ||
-    width === "narrow" ||
-    width === "standard" ||
-    width === "wide" ||
-    (labelsAlways && width !== "ultra");
+  const fitHidden = useHorizontalNavFit(root, !vertical && placement === "main",
+    `${messages.shell.routes.home}:${compactNav}`);
   const pending = usePendingRequests();
   const unread = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
+  const inbox = useStore(inboxStore, state => state.document);
+  const preferences = useStore(inboxPreferencesStore, state => state.preferences);
+  const activity = inbox.items.filter(item => inboxUnread(item) && inboxKindEnabled(item.kind, preferences)).length;
   const text = messages.shell;
   const trailing = placement === "trailing";
-  const counts: Partial<Record<Destination, number>> = { people: pending, messages: unread };
+  const counts: Partial<Record<Destination, number>> = { people: pending, messages: unread, activity };
   const available = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()));
-  const primary = new Set<Destination>(
-    vertical ? ["home", "messages", "activity", "people", "workspaces", "spaces", "devices"].slice(0, capacity - 1) as Destination[]
-      : width === "compact" ? ["activity"] : ["home", "messages", "people", "activity"],
-  );
+  const hidden = new Set<NavDestination>(vertical
+    ? capacity < DESTINATIONS.length + 1
+      ? [...(["home", "messages", "activity", "people", "workspaces", "spaces", "devices"] as Destination[]).slice(capacity - 1), "settings"]
+      : []
+    : fitHidden);
+  const overflow = hidden.size > 0;
   const shown = available.filter(({ id }) =>
-    overflow ? !trailing && primary.has(id) : trailingDestinations.includes(id) === trailing,
+    !trailing && (!vertical || !hidden.has(id)),
   );
   const hiddenCount = available
-    .filter(({ id }) => !primary.has(id))
+    .filter(({ id }) => hidden.has(id))
     .reduce((total, { id }) => total + (counts[id] ?? 0), 0);
   const overflowItems = available
-    .filter(({ id }) => !primary.has(id))
+    .filter(({ id }) => hidden.has(id))
     .map(({ id, icon: Icon }) => ({
       id,
       label: `${text.routes[id]}${counts[id] ? ` (${formatCount(counts[id]!)})` : ""}`,
       icon: <Icon size={18} />,
       onSelect: () => {
-        navigate(productRoutePaths[id], { state: productLocationState(accountId) });
+        if (id === "activity") openInbox();
+        else navigate(productRoutePaths[id], { state: productLocationState(accountId) });
       },
     }));
   const entries = shown.map(({ id, icon }) => (
-    <DestinationEntry key={id} id={id} icon={icon} accountId={accountId} count={counts[id] ?? 0} />
+    <DestinationEntry key={id} id={id} icon={icon} accountId={accountId} count={counts[id] ?? 0}
+      hidden={!vertical && !trailing && hidden.has(id)} />
   ));
 
   if (trailing) {
@@ -337,6 +348,7 @@ export function SystemNav({
       data-part="root"
       data-region="sysnav"
       data-overflow={overflow ? "" : undefined}
+      data-fit-axis={vertical ? "vertical" : "horizontal"}
       aria-label={text.regions.sysnav}
       className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root"
     >
@@ -346,8 +358,9 @@ export function SystemNav({
         className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list"
       >
         {entries}
-        {overflow && (
-          <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow">
+        {(!vertical || overflow) && (
+          <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow"
+            data-fit-hidden={!overflow ? "" : undefined} inert={!overflow || undefined} aria-hidden={!overflow || undefined}>
             <HubMenu
               label={`${text.regions.sysnav}${hiddenCount ? ` (${hiddenCount})` : ""}`}
               trigger={{
@@ -359,7 +372,7 @@ export function SystemNav({
               }}
               items={[
                 ...overflowItems,
-                {
+                ...(hidden.has("settings") ? [{
                   id: "settings",
                   label: text.sysnav.settings,
                   icon: <Settings size={18} />,
@@ -368,16 +381,19 @@ export function SystemNav({
                       state: productLocationState(accountId),
                     });
                   },
-                },
+                }] : []),
               ]}
             />
           </li>
         )}
-        {!overflow && (
+        {(!vertical || !overflow) && (
           <li
             data-scope="sysnav"
             data-part="entry"
             data-destination="settings"
+            data-fit-hidden={hidden.has("settings") ? "" : undefined}
+            inert={hidden.has("settings") || undefined}
+            aria-hidden={hidden.has("settings") || undefined}
             className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
           >
             <SysnavLink
