@@ -298,10 +298,10 @@
 
   .hub-scope-shell.hub-part-layout[data-layout="horizon"] {
     --_nav-w: var(--hub-layout-nav-w);
-    --_lead: calc(var(--hub-layout-gutter) + 2px + var(--_dock-w) + 10px);
-    --_trail: calc(var(--hub-layout-gutter) + 2px);
+    --_lead: calc(var(--hub-layout-gutter) + var(--_dock-w) + var(--hub-shell-gutter));
+    --_trail: var(--hub-layout-gutter);
     grid-template-columns: var(--_lead) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr) 0 0 var(--_trail);
-    grid-template-rows: var(--hub-layout-switcher-extent) minmax(0, 1fr) var(--hub-layout-gutter);
+    grid-template-rows: var(--hub-layout-switcher-extent) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-layout-gutter);
   }
 
   .hub-scope-shell.hub-part-root[data-context="docked"]
@@ -1118,7 +1118,7 @@
 
   .hub-scope-sysnav.hub-part-root {
     position: absolute;
-    left: calc(var(--hub-layout-gutter) + 2px);
+    left: var(--hub-layout-gutter);
     top: calc(50cqh - 114px);
     z-index: var(--hub-layer-local-tooltip);
     width: var(--_dock-w);

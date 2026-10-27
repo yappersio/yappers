@@ -2,13 +2,12 @@
 // `.band`, `.side` and `.sheet` at 1440 x 900): the title band across
 // the top on the frame colour (the aperture mark, the system destinations,
 // the centred Dock beside a compact search, the status and the caption buttons); under it, the
-// 280 px sidebar directly on the frame colour; beside it, one white sheet from the sidebar's
-// edge to 8 px from the window's right and bottom edges, radius 14, holding
-// the stage and the 260 px context column split by a hairline. The band's
+// sidebar, stage and inspector on the shared shell gutter. Each panel owns its
+// reading plate; the transparent sheet groups stage and inspector for portal travel. The band's
 // three groups (`.band__left`, `.band__center`, `.band__right`) are
 // the layout's own wrappers. The DOM order of 9.2 stays: the switcher is
 // rendered in the title band's centre before search, so Tab follows the band first. The sheet is
-// one frame around the stage and the context column: a portal animates it
+// a portal frame around the stage and the context column: a portal animates it
 // for both regions, so the sheet and what it holds rack out and develop
 // together, as the mockup's `.ui` does. While the shell is on screen, the
 // portal's lens parts bake at idle.

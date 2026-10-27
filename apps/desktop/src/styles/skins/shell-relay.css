@@ -70,13 +70,18 @@
 
 .hub-exp-relay .hub-scope-shell.hub-part-layout[data-layout="relay"] {
   --_doors-w: var(--hub-layout-switcher-extent);
-  grid-template-columns: var(--_doors-w) var(--_nav-w) minmax(0, 1fr) auto;
-  grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr);
+  --_context-gap: 0px;
+  grid-template-columns: var(--hub-shell-gutter) var(--_doors-w) var(--hub-shell-gutter) var(--_nav-w) var(--hub-shell-gutter) minmax(0, 1fr) var(--_context-gap) auto var(--hub-shell-gutter);
+  grid-template-rows: var(--_chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-shell-gutter);
   grid-template-areas:
-    "strip strip strip strip"
-    "doors nav   stage context";
+    "strip strip strip strip strip strip strip strip strip"
+    ". . . . . . . . ."
+    ". doors . nav . stage . context ."
+    ". . . . . . . . .";
   background: var(--hub-surface-reading-solid);
 }
+
+.hub-exp-relay .hub-scope-shell.hub-part-root[data-context="docked"] > [data-layout="relay"] { --_context-gap: var(--hub-shell-gutter); }
 
 /* ======================================================================
    TITLE BAR (the mockup's header.tb)
@@ -1053,10 +1058,10 @@
 /* The drawer (below 900 px) opens beside the door column. */
 @container hub-shell (width < 900px) {
   .hub-exp-relay .hub-scope-shell.hub-part-layout[data-layout="relay"] {
-    grid-template-columns: var(--_doors-w) 0 minmax(0, 1fr) 0;
+    grid-template-columns: var(--hub-shell-gutter) var(--_doors-w) var(--hub-shell-gutter) 0 0 minmax(0, 1fr) 0 0 var(--hub-shell-gutter);
   }
   .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-nav {
-    grid-area: 2 / 2 / 3 / -1;
+    grid-area: 3 / 4 / 4 / -1;
     margin-inline-start: 0;
   }
 }

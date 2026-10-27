@@ -174,28 +174,33 @@
 }
 
 .hub-exp-pixel .hub-scope-shell.hub-part-layout[data-layout="pixel"] {
-  grid-template-columns: var(--hub-layout-nav-w) minmax(0, 1fr) auto;
-  grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr);
+  --_context-gap: 0px;
+  grid-template-columns: var(--hub-shell-gutter) var(--_nav-w) var(--hub-shell-gutter) minmax(0, 1fr) var(--_context-gap) auto var(--hub-shell-gutter);
+  grid-template-rows: var(--_chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-shell-gutter);
   grid-template-areas:
-    "strip strip strip"
-    "nav   stage context";
+    "strip strip strip strip strip strip strip"
+    ". . . . . . ."
+    ". nav . stage . context ."
+    ". . . . . . .";
   background: var(--hub-surface-nav);
 }
+
+.hub-exp-pixel .hub-scope-shell.hub-part-root[data-context="docked"] > [data-layout="pixel"] { --_context-gap: var(--hub-shell-gutter); }
 
 /* Below 900 px the nav column is a drawer over the stage, under the bar (9.8). */
 @container hub-shell (width < 900px) {
   .hub-exp-pixel .hub-scope-shell.hub-part-layout[data-layout="pixel"] {
-    grid-template-columns: 0 minmax(0, 1fr) auto;
+    grid-template-columns: var(--hub-shell-gutter) 0 0 minmax(0, 1fr) 0 0 var(--hub-shell-gutter);
   }
 
   .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-nav {
-    grid-area: 2 / 1 / 3 / -1;
+    grid-area: 3 / 1 / 4 / -1;
     width: min(var(--hub-layout-nav-w), calc(100% - 48px));
     margin: 0;
   }
 
   .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-nav-scrim {
-    grid-area: 2 / 1 / 3 / -1;
+    grid-area: 3 / 1 / 4 / -1;
   }
 }
 

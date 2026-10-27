@@ -135,31 +135,16 @@
   }
 
   .hub-scope-switcher.hub-part-actions {
-    gap: 0;
+    gap: var(--hub-space-2);
     height: 100%;
-    padding: 0;
+    padding: 0 var(--hub-space-2);
   }
 
   .hub-scope-switcher.hub-part-actions > .hub-part-entry {
     height: 100%;
   }
 
-  /* A station you are not at names itself briefly, so the line shows more than one of them;
-     the one you are at keeps the long name (the hover card has every name in full). */
-  .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
-    max-width: 128px;
-  }
 
-  /* A narrow window leaves the line about 300 px: both names shorten so three stations show. */
-  @media (max-width: 1279.98px) {
-    .hub-scope-switcher.hub-part-item[data-current] .hub-part-label {
-      max-width: 120px;
-    }
-
-    .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
-      max-width: 72px;
-    }
-  }
 }
 
 /* ------------------------------------------------------------------------------------------ */

@@ -38,21 +38,7 @@
     justify-content: center;
     padding-inline: 0;
   }
-  & .hub-scope-switcher.hub-part-root[data-presentation="menu"] {
-    display: flex;
-    align-items: center;
-    flex: 1 0 auto;
-    min-width: max-content;
-    padding-inline: var(--hub-space-2);
-    pointer-events: auto;
-  }
-  & .hub-scope-switcher[data-presentation="menu"] > .shell-spaces-menu {
-    color: var(--hub-text-on-chrome);
-    background: var(--hub-chrome-sunken);
-    border-radius: var(--hub-radius-control);
-    min-height: var(--_chrome-target);
-  }
-  & .hub-scope-lens-band.hub-part-centre { gap: var(--hub-space-2); }
+  & .hub-scope-lens-band.hub-part-centre { gap: var(--hub-space-2); flex: 1 0 auto; min-width: max-content; }
   & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip, .hub-scope-dm-call-chip) {
     container-type: normal;
     flex: 0 1 280px;
@@ -90,3 +76,20 @@
 }
 
 .hub-scope-shell.hub-part-root[data-width="compact"] .hub-scope-sysnav.hub-part-label { display: none; }
+
+/* A measured overflow can happen in any width class, including long translated
+ * names or large docks. Its menu receives the same house geometry everywhere. */
+.hub-scope-shell.hub-part-root .hub-scope-switcher.hub-part-root[data-presentation="menu"] {
+  display: flex;
+  align-items: center;
+  flex: 1 0 auto;
+  min-width: max-content;
+  padding-inline: var(--hub-space-2);
+  pointer-events: auto;
+}
+.hub-scope-switcher[data-presentation="menu"] > .shell-spaces-menu {
+  color: var(--hub-text-on-chrome);
+  background: var(--hub-chrome-sunken);
+  border-radius: var(--hub-radius-control);
+  min-height: calc(var(--hub-space-8) + var(--hub-space-1));
+}

@@ -472,7 +472,7 @@
 .hub-exp-night .hub-scope-switcher.hub-part-label,
 .hub-exp-night .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
   display: block;
-  max-width: 220px;
+  max-width: none;
   font: 600 14.5px/1 var(--hub-font-display);
   letter-spacing: 0.07em;
   text-transform: uppercase;
