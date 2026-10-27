@@ -166,14 +166,16 @@ impl<'store> OutboxRepository<'store> {
             Some(expected_frontier),
             None,
             None,
-            Some(MessageArchiveHook {
-                own_history: None,
+            Some(EnqueueEffects {
                 mailbox: None,
-                local_device,
-                plaintext,
-                admitted_at_ms,
-                completes,
-                carry_to_siblings,
+                archive: Some(MessageArchiveHook {
+                    own_history: None,
+                    local_device,
+                    plaintext,
+                    admitted_at_ms,
+                    completes,
+                    carry_to_siblings,
+                }),
             }),
         )
     }
@@ -335,7 +337,7 @@ impl<'store> OutboxRepository<'store> {
         expected_frontier: Option<&[GovernanceOpId]>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
-        message_archive: Option<MessageArchiveHook<'_>>,
+        effects: Option<EnqueueEffects<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -363,7 +365,7 @@ impl<'store> OutboxRepository<'store> {
                 expected_frontier,
                 stream_control,
                 audio_control,
-                message_archive.as_ref(),
+                effects.as_ref(),
             ) {
                 Err(
                     OutboxStoreError::EnqueuePreflightChanged
@@ -393,7 +395,7 @@ impl<'store> OutboxRepository<'store> {
         expected_frontier: Option<&[GovernanceOpId]>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
-        message_archive: Option<&MessageArchiveHook<'_>>,
+        effects: Option<&EnqueueEffects<'_>>,
     ) -> Result<OutboxDelivery, OutboxStoreError>
     where
         E: EntropySource,
@@ -402,6 +404,7 @@ impl<'store> OutboxRepository<'store> {
             &mut E,
         ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
     {
+        let message_archive = effects.and_then(|effects| effects.archive.as_ref());
         if sender.device_generation == 0 {
             return Err(OutboxStoreError::InvalidSender);
         }
@@ -455,7 +458,7 @@ impl<'store> OutboxRepository<'store> {
         validate_envelope(&envelope, allocation, sender, to_account)?;
         let mailbox = super::mailbox_next::prepare_compact(
             &envelope,
-            message_archive.and_then(|hook| hook.mailbox),
+            effects.and_then(|effects| effects.mailbox),
         )?;
         let encoded_revision = encode_revision(&encode_canonical_body(&envelope)?)?;
         let encoded_payload_source = payload_source

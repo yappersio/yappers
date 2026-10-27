@@ -164,8 +164,6 @@ struct Usage {
 
 struct MessageArchiveHook<'message> {
     own_history: Option<&'message crate::mailbox_next::send_intent::OwnHistoryAuthor<'message>>,
-    /// Optional current mailbox intent committed with this already-existing authoring path.
-    mailbox: Option<crate::mailbox_next::send_intent::PacketSendOptions>,
     local_device: &'message DeviceKeyBundle,
     plaintext: &'message [u8],
     admitted_at_ms: u64,
@@ -174,6 +172,13 @@ struct MessageArchiveHook<'message> {
     /// P-SIBLING-MAILBOX-CARRIER: the change's sibling carrier intent is noted in the same
     /// write; true while the current own manifest lists another active device.
     carry_to_siblings: bool,
+}
+
+/// Optional effects share allocation and the final outbox transaction.
+/// Non-archive control packets can carry compact mailbox work without a fake history row.
+struct EnqueueEffects<'message> {
+    archive: Option<MessageArchiveHook<'message>>,
+    mailbox: Option<crate::mailbox_next::send_intent::PacketSendOptions>,
 }
 
 pub struct OutboxRepository<'store> {
