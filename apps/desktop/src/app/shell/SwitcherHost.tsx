@@ -1,3 +1,4 @@
+import { useDockActions } from "./useDockActions";
 // The switcher's host (design-system 9.5, owner decision D12 as amended:
 // Spaces only): builds the items from the Dock document, the Space list and
 // what the stores know, and hands the active skin (`SpaceSwitcher` slot)
@@ -205,7 +206,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const { switcherOrientation: orientation, width } = useShellMetrics();
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const horizontalMenu = experience !== "horizon" && orientation === "horizontal";
-  const forcedMenu = horizontalMenu && (width === "compact" || width === "narrow" || width === "standard" || width === "wide");
+  const compactSwitcher = horizontalMenu && width === "compact";
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
   const Switcher = useDecor("SpaceSwitcher");
@@ -231,9 +232,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   buildingLive.current = { accountId, pixel, items: data.items,
     failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
-  const fitContent = useMemo(() => ({ items: data.items, locale, experience }), [data.items, locale, experience]);
-  const measuredMenu = useSwitcherFit(root, horizontalMenu, forcedMenu, fitContent);
-  const compactSwitcher = forcedMenu || measuredMenu;
+  const fitContent = `${locale}:${experience}:${data.items.map(item => `${item.id}:${itemName(item)}`).join("|")}:${[...openFolders].join("|")}`;
+  const density = useSwitcherFit(root, horizontalMenu && !compactSwitcher, fitContent);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 
@@ -247,6 +247,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const joinCounts = useScopedJoins((state) => state.read?.counts);
   const joinRequestCounts = useMemo(() => new Map((joinCounts ?? []).map((entry) => [entry.spaceId, entry.count])), [joinCounts]);
+  const hasSpaces = data.items.some(item => item.kind === "space" || item.kind === "group");
+  const dockActions = useDockActions(root, hasSpaces, `${fitContent}:${currentId}`);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
 
@@ -309,6 +311,12 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
 
   const activate = useCallback(
     (item: SwitcherItem, origin: DOMRect | undefined, viaKeyboard: boolean, element: HTMLElement | null) => {
+      if ((item.kind === "create" || item.kind === "join") && !viaKeyboard
+        && dockActions.touchMenu.current && element) {
+        dockActions.touchMenu.current = false;
+        setMenu({ item, anchor: element, position: menuPoint(element, orientation) });
+        return;
+      }
       switch (item.kind) {
         case "space":
           // A syncing Space has nothing to show until it arrives.
@@ -328,10 +336,16 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
           return;
       }
     },
-    [accountId, navigate, travel],
+    [accountId, navigate, travel, orientation, dockActions.touchMenu],
   );
 
   function menuEntries(item: SwitcherItem): HubMenuEntry[] {
+    if (item.kind === "create" || item.kind === "join") return ["create", "join"].map(kind => ({
+      id: kind, label: kind === "create" ? text.create : text.join,
+      onSelect: () => void navigate(productRoutePaths.spaces, {
+        state: spaceIntentLocationState(accountId, kind as "create" | "join"),
+      }),
+    }));
     if (item.kind === "group") {
       return [
         { id: "art", label: messages.dock.folderArt,
@@ -617,7 +631,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     };
     return {
       ref: (element) => keyboard.register(index, element),
-      tabIndex: index === keyboard.focusIndex ? 0 : -1,
+      tabIndex: item.kind === "create" || item.kind === "join" ? 0
+        : index === (items[keyboard.focusIndex]?.kind === "create" || items[keyboard.focusIndex]?.kind === "join"
+          ? Math.max(currentIndex, 0) : keyboard.focusIndex) ? 0 : -1,
       "aria-label": label,
       "aria-current": item.id === currentId ? "page" : undefined,
       "aria-expanded": item.kind === "group" ? openFolders.has(item.folderId) : undefined,
@@ -722,6 +738,11 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         "data-part": "root",
         "data-region": "switcher",
         "data-presentation": compactSwitcher ? "menu" : "dock",
+        "data-density": density,
+        "data-has-spaces": hasSpaces ? "" : undefined,
+        "data-actions-open": dockActions.expanded ? "" : undefined,
+        "data-actions-ready": dockActions.pointerReady ? "" : undefined,
+        ...dockActions.handlers,
         "aria-label": messages.shell.regions.switcher,
       })} >
       {compactSwitcher ? <HubMenu label={messages.shell.regions.switcher}
@@ -732,7 +753,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       {!compactSwitcher && <SwitcherFolderFrames root={root} items={items} open={openFolders} currentId={currentId} />}
       {menu !== null && (
         <HubContextMenuLayer
-          label={text.itemMenu(itemName(menu.item))}
+          label={menu.item.kind === "create" || menu.item.kind === "join" ? messages.shell.regions.switcher : text.itemMenu(itemName(menu.item))}
           items={menuEntries(menu.item)}
           position={menu.position}
           anchor={menu.anchor}

@@ -55,7 +55,11 @@
 
 .hub-exp-relay .hub-scope-voice-chip.hub-part-root {
   border-radius: var(--hub-radius-xs);
-  clip-path: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--hub-cut-s);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
 }
 
 /* Relay's icon buttons paint their fill on a chamfered plate (::before): the pressed mute paints the plate. */
@@ -2842,7 +2846,11 @@
 
 .hub-exp-relay .hub-scope-voice-panel [data-voice-part^="panel-"] {
   border-radius: var(--hub-radius-xs);
-  clip-path: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--hub-cut-s);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
 }
 
 /* Leave's word and glyph sit centred with no inset, as in the concept: the 1fr column is about
@@ -3046,7 +3054,11 @@
     radial-gradient(var(--relay-tile-dots, var(--hub-line-subtle)) 1px, transparent 1.4px) 0 0 / 14px 14px,
     var(--hub-surface-aside);
   box-shadow: none;
-  clip-path: polygon(0 0, calc(100% - var(--hub-cut-l)) 0, 100% var(--hub-cut-l), 100% 100%, var(--hub-cut-l) 100%, 0 calc(100% - var(--hub-cut-l)));
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--hub-cut-l);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: var(--hub-cut-l);
+  clip-path: var(--hub-cut-clip);
   outline: none;
 }
 

@@ -42,14 +42,11 @@
     background: var(--hub-surface-overlay-solid);
     /* The edge is the notched ring (styles/skins/relay-notch.css). */
     box-shadow: none;
-    clip-path: polygon(
-      0 0,
-      calc(100% - var(--hub-cut-l)) 0,
-      100% var(--hub-cut-l),
-      100% 100%,
-      var(--hub-cut-l) 100%,
-      0 calc(100% - var(--hub-cut-l))
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--hub-cut-l);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: var(--hub-cut-l);
+    clip-path: var(--hub-cut-clip);
   }
 
   .hub-scope-onboarding-card[data-kind="journey"] {
@@ -60,7 +57,7 @@
   }
 
   /* The lime sweep crosses the panel once as a step arrives. */
-  .hub-scope-onboarding-card[data-kind="journey"]:not([data-motion="none"])::after {
+  .hub-scope-onboarding-card[data-kind="journey"]:not([data-motion="none"])::before {
     content: "";
     position: absolute;
     inset-inline: 0;
@@ -132,13 +129,11 @@
     background: var(--hub-surface-sunken);
     /* The edge is the notched ring (styles/skins/relay-notch.css). */
     box-shadow: none;
-    clip-path: polygon(
-      0 0,
-      calc(100% - var(--hub-cut-m)) 0,
-      100% var(--hub-cut-m),
-      100% 100%,
-      0 100%
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--hub-cut-m);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
 
   .hub-scope-onboarding.hub-part-choice[data-kind="create"] {

@@ -562,7 +562,11 @@
   color: var(--hub-text-primary);
   background: var(--hub-surface-raised);
   box-shadow: none;
-  clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--_cut);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
   text-align: start;
 }
 
@@ -571,14 +575,6 @@
 }
 
 /* The focus ring sits inside the chamfer: lime, with an ink ring inside it so it reads over the lime head. */
-.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: var(--hub-layer-local-tooltip);
-  box-shadow: var(--hub-shadow-skins-shell-relay-1);
-  pointer-events: none;
-}
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-head {
   position: absolute;
@@ -847,18 +843,9 @@
   font: 500 7.5px/1 var(--hub-font-mono);
 }
 
-/*
- * The create and join buttons under the doors (the mockup's .door-join, split in two at the owner's
- * request, 2026-09-30, so neither reads as the other's label): each an 80 x 30 box of its own with a
- * dashed edge, a 12 px glyph and its word in condensed caps, both at the doors' 8 px text inset, the
- * two boxes 6 px apart (doorLayout.ts models the rows). Hover fades the lime edge in over the grey one
- * (opacity only) and turns the word lime; a press fills the box lime and sets it down 1 px; the focus
- * ring is the doors' (lime inside the box, an ink ring inside that, the dashes stepping aside).
- */
-.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry:is([data-kind="create"], [data-kind="join"]) {
-  height: 30px;
-}
-
+/* Trailing terminal actions share a Space cell (dock-actions.css), with separate
+ * glyphs and words. Their shared cut-corner painter handles neutral and focus
+ * edges; pressing fills the cell in lime. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="join"] {
   margin-block-start: 6px;
 }
@@ -871,12 +858,12 @@
   width: 100%;
   height: 100%;
   padding: 0 4px 0 7px;
-  border: 1px dashed var(--hub-line-default);
+  border: var(--hub-line-width) solid transparent;
   border-radius: 0;
   color: var(--hub-text-secondary);
   background: none;
   box-shadow: none;
-  clip-path: none;
+  clip-path: var(--hub-cut-clip);
   font: 700 10px/1 var(--hub-font-display);
   font-stretch: 87.5%;
   letter-spacing: 0.06em;
@@ -901,7 +888,7 @@
   content: "";
   position: absolute;
   inset: -1px;
-  border: 1px dashed var(--hub-accent);
+  border: var(--hub-line-width) solid transparent;
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--hub-motion-control) linear;
@@ -1329,7 +1316,11 @@
   width: 256px;
   padding: 0 0 12px;
   background: var(--hub-surface-chrome-solid);
-  clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--hub-cut-m);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
 }
 
 .hub-exp-relay .hub-scope-space-peek.hub-part-art {
@@ -1402,7 +1393,11 @@
   height: 60px;
   color: var(--hub-text-on-accent);
   background: var(--hub-accent);
-  clip-path: polygon(0 0, calc(100% - var(--relay-cut-door)) 0, 100% var(--relay-cut-door), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--relay-cut-door);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
   font: 700 44px/1 var(--hub-font-display);
   font-stretch: 87.5%;
 }
@@ -1918,10 +1913,6 @@
   .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
-  }
-
-  .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible::after {
-    content: none;
   }
 
   /* The current door's head: the code in HighlightText on Highlight. */

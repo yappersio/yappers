@@ -920,7 +920,7 @@
     white-space: nowrap;
     text-shadow: var(--horizon-label-shadow);
     opacity: var(--lab);
-    transform: translate(var(--hx), calc(var(--hy) + var(--hs) * 29px + 6px)) translateX(-50%);
+    transform: translate(var(--hx), calc(var(--hy) + var(--hs) * 29px + 2px)) translateX(-50%);
     /* A portal grows the label by scale from its top, as the mockup's larger font does */
     transform-origin: 50% 0;
     pointer-events: none;
@@ -992,88 +992,28 @@
     transform: translateX(-50%);
   }
 
-  /* Create, join and More: glass pills 8 px after "Jump to" (.newspace, 32 px) */
-  .hub-scope-switcher.hub-part-entry:is(
-      [data-kind="create"],
-      [data-kind="join"],
-      [data-kind="more"]
-    ) {
-    position: absolute;
-    left: 324px;
-    top: 13px;
+  /* Search is a right-side header control; dock actions never share this row. */
+  .hub-scope-search-pill.hub-part-root {
+    left: auto;
+    right: 150px;
   }
-
-  .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-    left: 364px;
-  }
-
-  .hub-scope-switcher.hub-part-entry[data-kind="more"] {
-    left: 404px;
-  }
-
-  /* Below 1280 px "Jump to" is its magnifier alone and the pills close up behind it. */
-  @container hub-shell (width < 1280px) {
+  @container hub-shell (width < 1440px) {
     .hub-scope-search-pill.hub-part-root {
-      width: 32px;
-      padding: 0;
-      justify-content: center;
+      width: 36px; padding: 0; justify-content: center;
     }
-
-    .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) {
-      display: none;
-    }
-
-    .hub-scope-switcher.hub-part-entry:is(
-        [data-kind="create"],
-        [data-kind="join"],
-        [data-kind="more"]
-      ) {
-      left: 182px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-      left: 222px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
-      left: 262px;
-    }
+    .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) { display: none; }
   }
-
-  /* Narrow windows reserve separate rows for window chrome, actions and the Space dock. */
-  @container hub-shell (width < 1100px) {
-    /* Move the presentation row, keeping the tested arc geometry and beacon sizes intact. */
-    .hub-scope-switcher.hub-part-entry[data-arc] { top: 76px; }
-    .hub-scope-shell.hub-part-layout[data-layout="horizon"] {
-      --hub-layout-switcher-extent: 196px;
-    }
-
-    .hub-scope-search-pill.hub-part-root {
-      left: 18px;
-      top: 52px;
-    }
-
-    .hub-scope-shell.hub-part-status {
-      right: 14px;
-      top: 52px;
-    }
-
-    .hub-scope-switcher.hub-part-entry:is(
-        [data-kind="create"],
-        [data-kind="join"],
-        [data-kind="more"]
-      ) {
-      left: 58px;
-      top: 52px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-      left: 98px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
-      left: 138px;
-    }
+  .hub-scope-shell.hub-part-status { right: 344px; }
+  @container hub-shell (width < 1440px) {
+    .hub-scope-shell.hub-part-status { right: 202px; }
+  }
+  .hub-scope-switcher.hub-part-entry[data-arc-action] {
+    position: absolute; width: 40px; height: 40px;
+  }
+  .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
+    display: grid; place-items: center; width: 40px; height: 40px;
+    border: var(--hub-line-width) dashed var(--hub-line-default);
+    border-radius: 50%; color: var(--hub-text-secondary); background: transparent;
   }
 
   .hub-scope-switcher.hub-part-item[data-pill] {
@@ -1119,7 +1059,7 @@
   .hub-scope-sysnav.hub-part-root {
     position: absolute;
     left: var(--hub-layout-gutter);
-    top: calc(50cqh - 114px);
+    top: var(--hub-sysnav-top, calc(50cqh - 114px));
     z-index: var(--hub-layer-local-tooltip);
     width: var(--_dock-w);
     padding: 6px;
@@ -2520,4 +2460,16 @@
   .hub-exp-horizon .hub-scope-home-hero.hub-part-place {
     display: none;
   }
+}
+
+/* A zoomed compact shell has a separate orbit lane below caption controls.
+ * Desktop widths from 900 px retain the unshifted backdrop horizon. */
+@container hub-shell (width < 900px) {
+  .hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc] { top: 56px; }
+  .hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc-action] { margin-block-start: 56px; }
+}
+
+.hub-exp-horizon .hub-scope-sysnav [data-destination="overflow"] .hub-scope-icon-button {
+  block-size: 40px; inline-size: calc(var(--_dock-w) - 12px);
+  justify-content: flex-start; padding-inline: 11px;
 }

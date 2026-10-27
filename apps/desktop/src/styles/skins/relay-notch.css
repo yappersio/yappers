@@ -186,21 +186,11 @@
     background: var(--_line, transparent);
     box-shadow: none;
     opacity: 1;
-    clip-path: polygon(
-      evenodd,
-      0 0,
-      calc(100% - var(--_cut)) 0,
-      100% var(--_cut),
-      100% 100%,
-      0 100%,
-      0 0,
-      var(--_line-w) var(--_line-w),
-      var(--_line-w) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
-      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
-      var(--_line-w) var(--_line-w)
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-ring);
     forced-color-adjust: none;
     pointer-events: none;
   }
@@ -212,23 +202,11 @@
     inset: 0;
     z-index: var(--hub-layer-local-raised);
     background: var(--_line);
-    clip-path: polygon(
-      evenodd,
-      0 0,
-      calc(100% - var(--_cut)) 0,
-      100% var(--_cut),
-      100% 100%,
-      var(--_cut) 100%,
-      0 calc(100% - var(--_cut)),
-      0 0,
-      var(--_line-w) var(--_line-w),
-      var(--_line-w) calc(100% - var(--_cut) - var(--_line-w) * 0.4142),
-      calc(var(--_cut) + var(--_line-w) * 0.4142) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
-      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
-      var(--_line-w) var(--_line-w)
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: var(--_cut);
+    clip-path: var(--hub-cut-ring);
     forced-color-adjust: none;
     pointer-events: none;
   }

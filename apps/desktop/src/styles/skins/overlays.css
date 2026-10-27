@@ -161,7 +161,11 @@
     inset: 0;
     z-index: var(--hub-layer-local-behind);
     background: var(--_edge);
-    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-ring);
     pointer-events: none;
   }
 
@@ -173,7 +177,11 @@
     inset: var(--hub-line-width);
     z-index: var(--hub-layer-local-behind);
     background: var(--hub-surface-overlay);
-    clip-path: polygon(0 0, calc(100% - var(--_cut) + 0.5858px) 0, 100% calc(var(--_cut) - 0.5858px), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-inner-fill);
     pointer-events: none;
   }
 

@@ -788,7 +788,8 @@ async function capture(browser, group, options, defects, notes) {
       } else if (step.kind === "click-named") {
         const scope = step.scope ? page.locator(`[data-scope="${step.scope}"]`) : page;
         await scope.getByRole(step.role, { name: step.name, exact: true }).first().click();
-      } else if (step.kind === "click-target") await page.locator(step.selector).first().click();
+      } else if (step.kind === "hover-target") await page.locator(step.selector).first().hover();
+      else if (step.kind === "click-target") await page.locator(step.selector).first().click();
       else if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
       else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
       else if (step.kind === "wait") await page.waitForTimeout(step.ms);
@@ -840,6 +841,12 @@ async function capture(browser, group, options, defects, notes) {
         // Keep explicitly scrolled specimens on their requested control at every size.
         for (const step of scenarioSteps) {
           if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
+          else if (step.kind === "hover-target") {
+            // A resize moves the dock out from under the pointer. Re-establish the
+            // requested hover state at each size, including its compositor morph.
+            await page.locator(step.selector).first().hover();
+            await page.waitForTimeout(250);
+          }
           else if (step.kind === "scroll") {
             const name = await page.evaluate(key => window.__HUB_PREVIEW__.t(key), step.nameKey);
             await page.getByRole(step.role, { name, exact: true }).first().scrollIntoViewIfNeeded();
@@ -886,6 +893,30 @@ async function capture(browser, group, options, defects, notes) {
         }), undefined, { timeout: READY_TIMEOUT_MS });
       }
       if (options.screenshots) {
+        const regions = await page.evaluate(() => {
+          const root = document.querySelector('[data-region="switcher"]');
+          if (!root) return null;
+          const boxes = [];
+          for (const node of root.querySelectorAll('[data-switcher-item],[data-part="label"],[data-dock-action-name]')) {
+            if (node.closest('[data-far]') || !node.checkVisibility({ opacityProperty:true })) continue;
+            const r = node.getBoundingClientRect();
+            let left=r.left, right=r.right, top=r.top, bottom=r.bottom;
+            const scroller=node.closest('[data-scroller]');
+            if (scroller) { const c=scroller.getBoundingClientRect(); left=Math.max(left,c.left);right=Math.min(right,c.right);top=Math.max(top,c.top);bottom=Math.min(bottom,c.bottom); }
+            if (right>left && bottom>top) boxes.push({left,right,top,bottom});
+          }
+          const dock = boxes.length ? { left:Math.max(0,Math.min(...boxes.map(r=>r.left))-12),
+            top:Math.max(0,Math.min(...boxes.map(r=>r.top))-12),
+            right:Math.min(innerWidth,Math.max(...boxes.map(r=>r.right))+12),
+            bottom:Math.min(innerHeight,Math.max(...boxes.map(r=>r.bottom))+12) } : null;
+          const horizon=document.documentElement.classList.contains('hub-exp-horizon');
+          const relay=document.documentElement.classList.contains('hub-exp-relay');
+          const rail=document.querySelector('[data-region="sysnav"]');const r=rail?.getBoundingClientRect();
+          const banner=document.querySelector('header[data-region="banner"]')?.getBoundingClientRect();
+          return {dock,horizon,relay,rail:r?{left:r.left,top:r.top,right:r.right,bottom:r.bottom}:null,
+            headerBottom:Math.min(innerHeight,Math.max((banner?.bottom??0)+8,horizon?(dock?.bottom??0):0))};
+        });
+        if (regions) await writeFile(path.join(outDir, `${testCase.name}--regions.json`),JSON.stringify(regions));
         await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
       }
       if (options.keyboard) {

@@ -63,10 +63,10 @@ import { LANDMARK_FIRST_X, LANDMARK_PITCH, horizonY } from "./skyline";
 const SKELETON_ITEMS = 4;
 /** A Space's (and a folder's) box, and an action's (the mockup's `.lm` widths). */
 const SPACE_W = 92;
-const ACTION_W = 64;
+const ACTION_W = SPACE_W;
 /** The gaps before the crane and before the door (the mockup's `x + 2` after `x += 96` and `x += 70`). */
-const CREATE_LEAD = 20;
-const JOIN_LEAD = 6;
+const CREATE_LEAD = 4;
+const JOIN_LEAD = 4;
 /** The room kept between the skyline and the search plate. */
 const TRAIL_ROOM = 16;
 
@@ -315,6 +315,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
               <LandmarkArt sprite={item.kind === "create" ? CRANE : DOOR} />
             </span>
+            {item.kind === "create" && <svg data-dock-plus="" aria-hidden="true" viewBox="0 0 20 20" width="20" height="20"><path d="M10 3v14M3 10h14" fill="none" stroke="currentColor" strokeWidth="2" /></svg>}
             <span data-scope="switcher" data-part="label" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
               <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
                 {item.kind === "create" ? text.create : text.join}
@@ -332,7 +333,8 @@ function availableWidth(list: HTMLElement): number {
   const search = bar?.querySelector<HTMLElement>('[data-scope="search-pill"][data-part="root"]') ?? null;
   const start = list.getBoundingClientRect().left;
   const end = search?.getBoundingClientRect().left ?? bar?.getBoundingClientRect().right ?? start;
-  return end - start - TRAIL_ROOM;
+  const scale = bar ? bar.getBoundingClientRect().width / bar.clientWidth : 1;
+  return (end - start) / scale - TRAIL_ROOM;
 }
 
 const NO_WINDOW = { width: 1440, height: 900 };

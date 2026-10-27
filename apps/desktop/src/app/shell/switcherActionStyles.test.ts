@@ -15,6 +15,8 @@ function stylesheet(name: string): string {
 }
 
 const RELAY = stylesheet("skins/shell-relay.css");
+const RELAY_CUT = stylesheet("skins/relay-cut-corner.css");
+const DOCK_ACTIONS = stylesheet("skins/dock-actions.css");
 const PIXEL = stylesheet("skins/shell-pixel.css");
 const PRIMITIVES = stylesheet("components/primitives.css");
 
@@ -27,26 +29,40 @@ function rules(css: string, selector: string): string[] {
 }
 
 const RELAY_BUTTON = '.hub-part-item[data-door="action"]';
-const RELAY_ENTRY = '.hub-part-entry';
 const PIXEL_ACTION = ':is([data-kind="create"], [data-kind="join"])';
 
 describe("Relay's create and join buttons", () => {
   it("have a hover, a pressed and a focus state each, of their own", () => {
     expect(rules(RELAY, `${RELAY_BUTTON}:hover`).join(" ")).toContain("color: var(--hub-accent)");
-    expect(rules(RELAY, `${RELAY_BUTTON}:active`).join(" ")).toContain("background: var(--hub-accent)");
-    expect(rules(RELAY, `${RELAY_BUTTON}:focus-visible`).join(" ")).toContain("border-color: transparent");
+    expect(rules(RELAY, `${RELAY_BUTTON}:active`).join(" ")).toContain(
+      "background: var(--hub-accent)",
+    );
+    expect(rules(RELAY, `${RELAY_BUTTON}:focus-visible`).join(" ")).toContain(
+      "border-color: transparent",
+    );
     // The doors' focus ring is drawn on the button's ::after, so the ring is the same as theirs.
-    expect(rules(RELAY, '.hub-part-item[data-door]:focus-visible::after')).not.toHaveLength(0);
+    expect(
+      rules(RELAY_CUT, ".hub-part-item[data-door]:focus-visible").join(" ").replace(/\s/gu, ""),
+    ).toContain("--_line:var(--hub-focus-ring)");
+    expect(
+      rules(RELAY_CUT, ".hub-part-item[data-door]::after").join(" ").replace(/\s/gu, ""),
+    ).toContain("clip-path:var(--hub-cut-ring)");
+    expect(
+      rules(RELAY_CUT, ".hub-part-item[data-door]:focus-visible::before").join(" "),
+    ).toContain("opacity: 1");
   });
 
-  it("draw the dashed edge on each button, not on a tile around both", () => {
-    expect(rules(RELAY, RELAY_BUTTON).join(" ")).toContain("border: 1px dashed var(--hub-line-default)");
+  it("frame each action with the shared diagonal edge inside a complete dock cell", () => {
+    expect(rules(RELAY_CUT, RELAY_BUTTON).join(" ").replace(/\s/gu, "")).toContain(
+      "--_line:var(--hub-line-default)",
+    );
     expect(RELAY).not.toContain('[data-kind="actions"]');
-    // One box each: the two entries are 30 px tall, the second 6 px below the first.
-    expect(rules(RELAY, `${RELAY_ENTRY}:is([data-kind="create"], [data-kind="join"])`)).toEqual([
-      "height: 30px;",
-    ]);
-    expect(rules(RELAY, `${RELAY_ENTRY}[data-kind="join"]`)).toEqual(["margin-block-start: 6px;"]);
+    expect(rules(DOCK_ACTIONS, ".hub-part-actions > .hub-part-entry").join(" ")).toContain(
+      "block-size: 124px",
+    );
+    expect(rules(DOCK_ACTIONS, ".hub-part-actions > .hub-part-entry").join(" ")).toContain(
+      "block-size: 72px",
+    );
   });
 
   it("fade the hover edge with opacity alone, and not at all under reduced motion", () => {
@@ -69,7 +85,7 @@ describe("Pixel City's crane and door", () => {
 
 describe("a button's icon slot", () => {
   it("centres a glyph taller than the slot, so an unsized lucide icon stays on the label's middle", () => {
-    const slots = rules(PRIMITIVES, '.hub-scope-button.hub-part-icon');
+    const slots = rules(PRIMITIVES, ".hub-scope-button.hub-part-icon");
     expect(slots.find((body) => body.includes("inline-size"))).toContain("align-content: center");
   });
 });
