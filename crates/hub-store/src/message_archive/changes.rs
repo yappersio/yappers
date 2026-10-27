@@ -96,6 +96,15 @@ pub(crate) struct PreparedEdit {
 }
 
 impl PreparedEdit {
+    pub(super) fn carrier_entry(
+        &self,
+        history_seq: u64,
+    ) -> super::model::MessageArchiveHistoryEntry {
+        super::model::MessageArchiveHistoryEntry::Edit {
+            history_seq,
+            edit: self.edit.clone(),
+        }
+    }
     /// The history log subject the edit's row is appended under: its DM's newest edit.
     pub(super) const fn log_subject(&self) -> LogSubject {
         LogSubject::Edit {

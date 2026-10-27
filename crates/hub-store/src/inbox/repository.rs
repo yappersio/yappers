@@ -136,7 +136,7 @@ impl InboxReceiveDisposition {
 }
 
 pub struct InboxRepository<'store> {
-    store: &'store Store,
+    pub(super) store: &'store Store,
 }
 
 trait InboxPacketEvidence {
@@ -1205,7 +1205,7 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
-    fn receive_with_prepared_authority_kind_hook<F, H>(
+    pub(super) fn receive_with_prepared_authority_kind_hook<F, H>(
         &self,
         verified: &VerifiedPacket,
         prepared_authority: &crate::PreparedAcceptedArtifactIngress,

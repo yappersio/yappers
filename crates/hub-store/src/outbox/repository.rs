@@ -167,6 +167,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(MessageArchiveHook {
+                own_history: None,
                 mailbox: None,
                 local_device,
                 plaintext,
@@ -663,6 +664,15 @@ impl<'store> OutboxRepository<'store> {
             )?;
         }
         super::mailbox_next::insert_compact(&write, mailbox.as_ref())?;
+        if let (Some(prepared), Some(author)) = (
+            prepared_message_archive.as_ref(),
+            message_archive.and_then(|hook| hook.own_history),
+        ) {
+            crate::mailbox_next::send_intent::stage_own_history_in_write(
+                self.store, &write, author, prepared,
+            )
+            .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+        }
         write.commit()?;
         Ok(delivery)
     }

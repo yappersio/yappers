@@ -163,6 +163,7 @@ struct Usage {
 }
 
 struct MessageArchiveHook<'message> {
+    own_history: Option<&'message crate::mailbox_next::send_intent::OwnHistoryAuthor<'message>>,
     /// Optional current mailbox intent committed with this already-existing authoring path.
     mailbox: Option<crate::mailbox_next::send_intent::PacketSendOptions>,
     local_device: &'message DeviceKeyBundle,

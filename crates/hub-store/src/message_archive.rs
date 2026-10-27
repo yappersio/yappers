@@ -4,7 +4,7 @@
 mod admission;
 mod attachments;
 mod audit;
-mod carrier;
+pub(crate) mod carrier;
 mod changes;
 mod codec;
 mod copied_history;

@@ -50,6 +50,7 @@ use super::{
     keys::{decode_sequence, log_subject_key},
     model::{MessageArchiveHistoryEntry, MessageArchiveRepository, MessageArchiveStoreError},
 };
+pub(crate) mod mailbox;
 
 /// The most carrier intents one device keeps; the next one drops the one with the lowest
 /// `history_seq`.

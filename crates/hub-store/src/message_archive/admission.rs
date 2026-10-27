@@ -92,6 +92,60 @@ pub(crate) enum PreparedDirectMessage {
 }
 
 impl PreparedDirectMessage {
+    pub(super) fn carrier_entry_in_write(
+        &self,
+        write: &redb::WriteTransaction,
+        history_seq: u64,
+    ) -> Result<super::model::MessageArchiveHistoryEntry, MessageArchiveStoreError> {
+        use super::model::MessageArchiveHistoryEntry;
+        match self {
+            Self::Message(prepared) => {
+                let message = prepared
+                    .existing_record()
+                    .map(|(message, _)| message)
+                    .or_else(|| prepared.insert_record().map(|record| record.message))
+                    .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+                Ok(MessageArchiveHistoryEntry::Message {
+                    history_seq,
+                    message: message.clone(),
+                })
+            }
+            Self::Edit(prepared) => Ok(prepared.carrier_entry(history_seq)),
+            Self::Delete(change) => Ok(MessageArchiveHistoryEntry::Delete {
+                history_seq,
+                peer_account_id: change.peer_account_id,
+                target: change.target,
+                deleted_at_ms: change.deleted_at_ms,
+            }),
+            Self::Reaction(_) => {
+                let LogSubject::Reaction {
+                    account_id,
+                    peer_account_id,
+                    target,
+                    reactor,
+                    index,
+                } = self.log_subject()?
+                else {
+                    return Err(MessageArchiveStoreError::InvalidRecord);
+                };
+                let key = super::reactions::log_subject_key(
+                    account_id,
+                    peer_account_id,
+                    target,
+                    reactor,
+                    index,
+                );
+                let table = write.open_table(crate::schema::MESSAGE_ARCHIVE_REACTIONS)?;
+                let raw = table
+                    .get(key.as_slice())?
+                    .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+                Ok(MessageArchiveHistoryEntry::Reaction {
+                    history_seq,
+                    reaction: super::reactions::archived_reaction(&key, raw.value())?,
+                })
+            }
+        }
+    }
     /// The history log subject whose row the change appends: the DM, its edit, its delete or
     /// the reaction.
     pub(super) fn log_subject(&self) -> Result<LogSubject, MessageArchiveStoreError> {
