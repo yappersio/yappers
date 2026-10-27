@@ -142,7 +142,10 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   const virtual = useVirtualizer({
     count: ordered.length,
     getScrollElement: () => scroll.current,
-    estimateSize: (index) => (ordered[index]?.type === "heading" ? 36 : 142),
+    estimateSize: (index) => {
+      const entry = ordered[index];
+      return entry?.type === "heading" ? 32 : entry && actionableInbox(entry.item) ? 104 : 64;
+    },
     getItemKey: (index) => `${ordered[index].type}:${ordered[index].id}`,
     overscan: 5,
     // Preserve a reading anchor on prepend; at the top, show fresh news immediately.

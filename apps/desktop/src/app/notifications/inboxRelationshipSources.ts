@@ -1,3 +1,5 @@
+import { knownMemberNames } from "../../features/people/personName";
+import { inboxContactName } from "./inboxActor";
 import type { AppSnapshot, ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { backupBuddyStore } from "../../features/backup/backupBuddyStore";
@@ -48,10 +50,10 @@ export function createInboxRelationshipSources(
 
   function readContactSource(account: ReadyInboxAccount, now: number) {
     const inbox = inboxStore.getState();
+    const members = knownMemberNames(scopedSpaceQueryStore.getState().entries);
+    names = new Map(members);
+    for (const contact of account.contacts) names.set(contact.accountId, inboxContactName(contact, members));
     if (beforeContacts !== account.contacts) {
-      names = new Map(
-        account.contacts.map((contact) => [contact.accountId, contact.profile?.displayName ?? ""]),
-      );
       friends = new Set(
         account.contacts
           .filter((contact) => contact.state === "accepted")

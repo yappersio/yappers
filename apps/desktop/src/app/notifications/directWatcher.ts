@@ -1,3 +1,4 @@
+import { inboxContactName } from "./inboxActor";
 import { invitePreviewSessions } from "../../features/messageBody/invitePreviewSession";
 import { findSpaceLinkAtoms } from "../../features/messageBody/spaceLinks";
 import { detectSpaceInviteLinkMessage } from "../../features/messages/messagePresentation";
@@ -80,7 +81,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
           id,
           kind: invite ? "spaceInvite" : fresh.replyTo?.mentionsReader ? "reply" : "directMessage",
           at: fresh.createdAtMs,
-          actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
+          actor: inboxContactName(contact, knownMemberNames(deps.queryStore.getState().entries)),
           context: "",
           source: invite
             ? {

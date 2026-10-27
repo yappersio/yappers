@@ -191,7 +191,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
                 ? "mention"
                 : "channelMessage",
           at: message.createdAtMs,
-          actor: author.name,
+          actor: author.kind === "id" ? "" : author.name,
           context: channel.name,
           source: {
             type: "channel",
@@ -200,7 +200,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
             message: message.createOperationId,
             createdAt: message.createdAtMs,
           },
-          ext: {},
+          ext: { actorId: message.authorAccountId },
         },
       );
     }

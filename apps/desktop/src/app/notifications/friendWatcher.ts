@@ -6,6 +6,7 @@
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { contactDisplayName, knownMemberNames } from "../../features/people/personName";
+import { inboxContactName } from "./inboxActor";
 import { friendChanges } from "./friendChanges";
 import { decideFriend } from "./notificationDecision";
 import { friendAcceptedNotice, friendRequestNotice } from "./notificationText";
@@ -39,14 +40,14 @@ export function createFriendWatcher(context: WatcherContext): Watcher {
               id: `friend:${contact.accountId}:${contact.requestId}`,
               kind: "friendRequest",
               at: deps.environment.now(),
-              actor: contactDisplayName(contact, names),
+              actor: inboxContactName(contact, names),
               context: "",
               source: {
                 type: "friend",
                 peer: contact.accountId,
                 requestId: contact.requestId ?? "",
               },
-              ext: {},
+              ext: { actorId: contact.accountId },
             },
           );
         }
@@ -61,14 +62,14 @@ export function createFriendWatcher(context: WatcherContext): Watcher {
               id: `friend-accepted:${contact.accountId}:${contact.requestId}`,
               kind: "friendAccepted",
               at: deps.environment.now(),
-              actor: contactDisplayName(contact, names),
+              actor: inboxContactName(contact, names),
               context: "",
               source: {
                 type: "status",
                 key: `friend-accepted:${contact.accountId}`,
                 route: "/people",
               },
-              ext: {},
+              ext: { actorId: contact.accountId },
             },
           );
         }

@@ -4,10 +4,17 @@ import {
   CheckCheck,
   Download,
   MessageCircle,
+  MoreHorizontal,
   Phone,
   ShieldCheck,
   Users,
 } from "lucide-react";
+import { useState } from "react";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { useKnownMemberNames } from "../../features/people/personName";
+import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { inboxActorName, inboxActorPeer, inboxContactName } from "./inboxActor";
 import { useStore } from "zustand";
 import { useI18n } from "../../i18n/I18nProvider";
 import { conversationStore, conversationKey } from "../../features/messages/conversationStore";
@@ -46,12 +53,34 @@ export function InboxRow({
   const { locale } = useI18n(),
     text = inboxCopy(locale);
   const definition = inboxDefinition(item.kind);
-  const title = inboxTitle(item.kind, locale, item.actor || text.unknownActor, item.count);
+  const owner = useStore(inboxStore, (state) => state.accountId);
+  const members = useKnownMemberNames();
+  const channelPeer = useStore(scopedSpaceQueryStore, (state) => {
+    if (state.accountId !== owner || item.source.type !== "channel") return undefined;
+    const source = item.source;
+    for (const entry of Object.values(state.entries)) {
+      if (entry.kind !== "messages" || entry.spaceId !== source.space || entry.channelId !== source.channel) continue;
+      const message = entry.messages.find((message) => message.createOperationId === source.message);
+      if (message) return message.authorAccountId;
+    }
+    return undefined;
+  });
+  const peer = inboxActorPeer(item) ?? channelPeer;
+  const contactName = useStore(canonicalStore, (state) => {
+    const account = state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
+    if (account?.state !== "ready" || account.accountId !== owner) return "";
+    const contact = account.contacts.find((contact) => contact.accountId === peer);
+    return contact ? inboxContactName(contact, members) : "";
+  });
+  const actor = contactName || inboxActorName(peer ? members.get(peer) : "") || inboxActorName(item.actor) || text.unknownActor;
+  const title = inboxTitle(item.kind, locale, actor, item.count);
+  const actorAt = title.indexOf(actor);
+  const unread = inboxUnread(item);
+  const [negativeBusy, setNegativeBusy] = useState(false);
   const showContent = useStore(
     notificationPreferencesStore,
     (state) => state.preferences.showContent,
   );
-  const owner = useStore(inboxStore, (state) => state.accountId);
   const liveExcerpt = useStore(conversationStore, (state) => {
     if (!showContent || item.source.type !== "direct" || !owner) return "";
     const source = item.source;
@@ -63,9 +92,18 @@ export function InboxRow({
       )?.text ?? ""
     );
   });
-  const context = liveExcerpt || item.context || registeredInboxContext(item.kind, locale);
+  const channelContext = useStore(scopedSpaceQueryStore, (state) => {
+    if (state.accountId !== owner || item.source.type !== "channel") return "";
+    const source = item.source;
+    const entries = Object.values(state.entries);
+    const list = entries.find((entry) => entry.kind === "spaceList");
+    const channels = entries.find((entry) => entry.kind === "channels" && entry.spaceId === source.space);
+    const space = list?.kind === "spaceList" ? list.spaces.find((space) => space.spaceId === source.space)?.name : "";
+    const channel = channels?.kind === "channels" ? channels.channels.find((channel) => channel.channelId === source.channel)?.name : "";
+    return channel ? [space, `#${channel}`].filter(Boolean).join(" \u00b7 ") : "";
+  });
+  const context = liveExcerpt || channelContext || item.context || registeredInboxContext(item.kind, locale);
   const source = item.source;
-  const peer = "peer" in source ? source.peer : null;
   const Icon =
     definition.category === "security" || definition.category === "backup"
       ? ShieldCheck
@@ -92,7 +130,7 @@ export function InboxRow({
               : -Math.floor(minutes / 1440),
           minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day",
         );
-  const action = !item.outcome ? definition.action : undefined;
+  const action = definition.action ?? (item.kind === "spaceInvite" ? "invite" : undefined);
   const secondary = action === "buddy" ? text.later : text.decline;
   const primary =
     action === "friend"
@@ -103,18 +141,34 @@ export function InboxRow({
           ? text.add
           : action === "call"
             ? text.call
-            : text.recheck;
+            : action === "invite"
+              ? text.open
+              : text.recheck;
   return (
     <article
       tabIndex={0}
       data-inbox-index={index}
       data-inbox-item={item.id}
+      data-inbox-kind={item.kind}
+      data-inbox-outcome={item.outcome ?? "pending"}
+      data-inbox-acknowledged={item.acknowledgedAt === null ? "false" : "true"}
+      data-inbox-peer={peer}
+      data-inbox-space={"space" in source ? source.space ?? undefined : undefined}
+      data-inbox-channel={"channel" in source ? source.channel : undefined}
+      data-inbox-message={"message" in source ? source.message : undefined}
+      data-inbox-event-count={item.count}
       className="inbox-row"
-      data-action-kind={definition.action}
-      data-unread={inboxUnread(item) ? "" : undefined}
+      data-action-kind={action}
+      data-unread={unread ? "" : undefined}
       aria-posinset={position}
       aria-setsize={total}
-      aria-label={`${title}${inboxUnread(item) ? `. ${text.unread}` : ""}`}
+      aria-label={`${title}${unread ? `. ${text.unread}` : ""}`}
+      aria-describedby={`${context ? `inbox-context-${index} ` : ""}inbox-meta-${index}`}
+      onClick={(event) => {
+        // Portaled menu clicks still bubble through their React ancestors.
+        if ((event.target as HTMLElement).closest("button, [role=menu], [role=menuitem]")) return;
+        onOpen();
+      }}
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.target === event.currentTarget) {
           event.preventDefault();
@@ -122,85 +176,68 @@ export function InboxRow({
         }
       }}
     >
-      <span className="inbox-row-avatar">
+      <span className="inbox-row-avatar" data-actor={peer ? "" : undefined} aria-hidden="true">
         {peer ? (
-          <HubAvatar
-            seed={peer}
-            name={item.actor || text.unknownActor}
-            size="lg"
-            standalone={false}
-          />
+          <HubAvatar seed={peer} name={actor} size="compact" standalone={false} />
         ) : (
-          <Icon size={28} aria-hidden="true" />
+          <Icon size={18} aria-hidden="true" />
         )}
       </span>
-      <HubTooltip content={title}>
-        <HubButton
-          variant="quiet"
-          size="sm"
-          className="inbox-item-button"
-          aria-label={title}
-          aria-describedby={`${context ? `inbox-context-${index} ` : ""}inbox-meta-${index}`}
-          style={{ blockSize: "auto", padding: 0 }}
-          onClick={onOpen}
-        >
-          <span className="inbox-row-copy" data-user-text="">
-            <strong className="inbox-title">{title}</strong>
-            {context && (
-              <span
-                id={`inbox-context-${index}`}
-                className="inbox-context"
-                data-user-text={item.context ? "" : undefined}
-                dir="auto"
-              >
-                {context}
-              </span>
-            )}
-            {item.outcome ? (
-              <span id={`inbox-meta-${index}`} className="inbox-outcome">
-                {text.outcome(item.outcome)}
-              </span>
-            ) : (
-              <time id={`inbox-meta-${index}`} dateTime={new Date(item.at).toISOString()}>
-                {time}
-              </time>
-            )}
-          </span>
-        </HubButton>
-      </HubTooltip>
-      <div className="inbox-row-actions">
+      <div className="inbox-row-copy">
+        <div className="inbox-row-heading">
+          <HubTooltip kind="truncation" content={title}>
+            <span className="inbox-title" data-truncate="" data-user-text="">
+              {actorAt < 0 ? title : <>{title.slice(0, actorAt)}<strong>{actor}</strong>{title.slice(actorAt + actor.length)}</>}
+            </span>
+          </HubTooltip>
+          <time id={`inbox-meta-${index}`} dateTime={new Date(item.at).toISOString()}>{time}</time>
+        </div>
+        {context && (
+          <HubTooltip kind="truncation" content={context}>
+            <span id={`inbox-context-${index}`} className="inbox-context" data-truncate="" data-user-text="" dir="auto">{context}</span>
+          </HubTooltip>
+        )}
         {action ? (
-          <>
+          <div className="inbox-row-actions" onClick={(event) => event.stopPropagation()}>
             <HubButton
               size="sm"
               variant="primary"
-              aria-label={`${primary}: ${item.actor || item.context || title}`}
-              busy={busy}
-              disabled={disabled}
-              onClick={() => onAction()}
-            >
-              {primary}
-            </HubButton>
+              data-inbox-action="primary"
+              aria-label={`${primary}: ${actorAt >= 0 ? actor : title}`}
+              state={item.outcome ? "done" : busy && !negativeBusy ? "busy" : "idle"}
+              doneLabel={item.outcome ? text.outcome(item.outcome) : undefined}
+              disabled={disabled || !!item.outcome}
+              onClick={() => { setNegativeBusy(false); if (action === "invite") onOpen(); else onAction(); }}
+            >{primary}</HubButton>
             {(action === "friend" || action === "join" || action === "buddy") && (
               <HubButton
                 size="sm"
                 variant="quiet"
-                aria-label={`${secondary}: ${item.actor || text.unknownActor}`}
-                disabled={disabled}
-                onClick={() => onAction(true)}
-              >
-                {secondary}
-              </HubButton>
+                data-inbox-action="secondary"
+                aria-label={`${secondary}: ${actor}`}
+                busy={busy && negativeBusy}
+                disabled={disabled || !!item.outcome}
+                onClick={() => { setNegativeBusy(true); onAction(true); }}
+              >{secondary}</HubButton>
             )}
-          </>
-        ) : inboxUnread(item) ? (
-          <HubIconButton
-            size="sm"
-            label={`${text.read}: ${title}`}
-            icon={<CheckCheck size={16} />}
-            onClick={() => acknowledgeInbox(item.id)}
-          />
+          </div>
+        ) : item.outcome && item.outcome !== "read" ? (
+          <span className="inbox-outcome">{text.outcome(item.outcome)}</span>
         ) : null}
+      </div>
+      <span className="inbox-unread-dot" aria-hidden="true" />
+      <div className="inbox-row-tools" onClick={(event) => event.stopPropagation()}>
+        {unread && (
+          <HubIconButton size="sm" label={text.read} icon={<CheckCheck size={16} />}
+            data-inbox-action="read" onClick={() => acknowledgeInbox(item.id)} />
+        )}
+        <HubMenu label={text.more}
+          trigger={{ kind: "custom", render: (props) => <button {...props} className="hub-icon-button hub-scope-icon-button hub-part-root" data-scope="icon-button" data-part="root" data-size="sm" aria-label={text.more} data-inbox-action="more"><MoreHorizontal size={16} aria-hidden="true" /></button> }}
+          items={[
+            { id: "open", label: text.open, onSelect: onOpen },
+            ...(unread ? [{ id: "read", label: text.read, onSelect: () => acknowledgeInbox(item.id) }] : []),
+          ]}
+        />
       </div>
     </article>
   );

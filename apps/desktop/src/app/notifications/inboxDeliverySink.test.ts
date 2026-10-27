@@ -3,8 +3,8 @@ import { createHarness } from "./notificationHarness";
 import { createInboxDeliverySink } from "./inboxDeliverySink";
 import type { InboxItem } from "./inboxModel";
 it.each([
-  ["en", "Someone"],
-  ["tr", "Birisi"],
+  ["en", "Unknown person"],
+  ["tr", "Bilinmeyen ki\u015fi"],
 ])("unknown OS requesters have a localized name in %s", (locale, name) => {
   const harness = createHarness();
   harness.world.focused = false;

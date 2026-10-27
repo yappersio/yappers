@@ -1,5 +1,5 @@
-import { inboxMessages as enCopy, inboxTitles as enTitles } from "../../i18n/catalogs/en/inbox";
-import { inboxMessages as trCopy, inboxTitles as trTitles } from "../../i18n/catalogs/tr/inbox";
+import { inboxTitles as enTitles } from "../../i18n/catalogs/en/inbox";
+import { inboxTitles as trTitles } from "../../i18n/catalogs/tr/inbox";
 export const INBOX_CATEGORIES = [
   "friends",
   "spaces",
@@ -72,8 +72,8 @@ export function registeredInboxTitle(
   const title = (locale === "tr" ? trTitles : enTitles)[kind];
   return typeof title === "function" ? title(actor, count) : title;
 }
-export function registeredInboxContext(kind: InboxKind, locale: string): string {
-  return inboxDefinition(kind).prompt ? (locale === "tr" ? trCopy : enCopy).addBackPrompt : "";
+export function registeredInboxContext(_kind: InboxKind, _locale: string): string {
+  return "";
 }
 export interface InboxPreferences {
   categories: Record<InboxCategory, boolean>;

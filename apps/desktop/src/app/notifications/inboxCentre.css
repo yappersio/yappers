@@ -51,30 +51,30 @@
     font: var(--hub-type-caption);
   }
   .inbox-row {
+    --inbox-row-surface: var(--hub-surface-reading);
     position: relative;
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) auto;
+    grid-template-columns: 36px minmax(0, 1fr) 6px;
     align-items: start;
-    gap: var(--hub-space-2);
-    padding: var(--hub-space-3);
-    margin: 0 var(--hub-space-2) var(--hub-space-2);
-    border: var(--hub-line-width) solid var(--hub-line-subtle);
+    column-gap: 10px;
+    min-block-size: 62px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    margin: 0 var(--hub-space-2) 2px;
+    border: var(--hub-line-width) solid transparent;
     border-radius: var(--hub-radius-control);
-    background: var(--hub-surface-reading);
+    background: var(--inbox-row-surface);
     color: var(--hub-text-primary);
+    cursor: pointer;
   }
   .inbox-row[data-unread] {
-    background: color-mix(in srgb, var(--hub-surface-reading) 94%, var(--hub-accent));
-    border-color: var(--hub-line-default);
+    --inbox-row-surface: color-mix(in srgb, var(--hub-surface-reading) 96%, var(--hub-accent));
   }
-  .inbox-row[data-unread]::before {
-    content: "";
-    position: absolute;
-    inset-inline-start: 0;
-    inset-block: var(--hub-space-3);
-    inline-size: var(--hub-space-1);
-    background: var(--hub-accent);
-    border-radius: var(--hub-radius-control);
+  .inbox-row:is(:hover, :focus-within) {
+    background: color-mix(in srgb, var(--inbox-row-surface) 92%, var(--hub-text-primary));
+  }
+  .inbox-row:active:not(:has(button:active)) {
+    background: color-mix(in srgb, var(--inbox-row-surface) 86%, var(--hub-text-primary));
   }
   .inbox-row:focus-visible {
     outline: calc(2 * var(--hub-line-width)) solid var(--hub-focus-ring);
@@ -83,55 +83,46 @@
   .inbox-row-avatar {
     display: grid;
     place-items: center;
-    inline-size: 32px;
-    block-size: 32px;
+    inline-size: 36px;
+    block-size: 36px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--hub-accent) 10%, var(--hub-surface-reading));
     color: var(--hub-text-secondary);
   }
+  .inbox-row-avatar[data-actor] { background: transparent; }
   .inbox-row-copy {
     min-inline-size: 0;
     display: grid;
-    gap: var(--hub-space-1);
-    color: var(--hub-text-primary);
+    gap: 2px;
+    align-self: center;
     font: var(--hub-type-body);
     text-align: start;
   }
-  .inbox-item-button {
-    display: block;
-    inline-size: 100%;
+  .inbox-row-heading {
+    display: flex;
+    align-items: baseline;
+    gap: var(--hub-space-2);
     min-inline-size: 0;
-    color: inherit;
-    text-align: start;
-  }
-  .inbox-item-button > .hub-part-label-stack,
-  .inbox-item-button > .hub-part-label-stack > .hub-part-label {
-    display: block;
-    inline-size: 100%;
-    min-inline-size: 0;
-    white-space: normal;
   }
   .inbox-title {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    flex: 1;
     min-inline-size: 0;
-    max-inline-size: 100%;
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font: var(--hub-type-body);
-    font-weight: 600;
-    color: inherit;
-    text-align: start;
-    padding: 0;
-    margin: 0;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    font-weight: 400;
+    color: var(--hub-text-secondary);
   }
+  .inbox-title strong { font-weight: 600; }
+  .inbox-row[data-unread] .inbox-title { font-weight: 500; color: var(--hub-text-primary); }
+  .inbox-row[data-unread] .inbox-title strong { font-weight: 700; }
   .inbox-context {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    display: block;
+    min-inline-size: 0;
     overflow: hidden;
-    overflow-wrap: anywhere;
-    margin: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--hub-text-secondary);
     font: var(--hub-type-caption);
   }
@@ -141,15 +132,45 @@
     color: var(--hub-text-tertiary);
     font: var(--hub-type-caption);
   }
+  .inbox-row time { flex-shrink: 0; white-space: nowrap; }
+  .inbox-unread-dot {
+    align-self: center;
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+  }
+  .inbox-row[data-unread] .inbox-unread-dot { background: var(--hub-accent); }
   .inbox-row-actions {
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--hub-space-1);
+    align-items: center;
+    gap: var(--hub-space-2);
     min-inline-size: 0;
+    margin-block-start: var(--hub-space-2);
   }
   .inbox-row-actions > .hub-scope-button {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    block-size: var(--hub-control-sm);
     white-space: nowrap;
+  }
+  .inbox-row-tools {
+    position: absolute;
+    inset-inline-end: var(--hub-space-2);
+    inset-block-start: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: var(--hub-line-width) solid var(--hub-line-subtle);
+    border-radius: var(--hub-radius-control);
+    background: var(--hub-surface-reading);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .inbox-row:is(:hover, :focus-within) .inbox-row-tools {
+    opacity: 1;
+    pointer-events: auto;
   }
   .inbox-empty {
     margin: auto;
@@ -200,7 +221,7 @@
   }
   .hub-exp-lens .inbox-row {
     border-block-end-width: calc(2 * var(--hub-line-width));
-    background: color-mix(in srgb, var(--hub-surface-reading) 98%, var(--hub-text-primary));
+    --inbox-row-surface: color-mix(in srgb, var(--hub-surface-reading) 98%, var(--hub-text-primary));
   }
   /* Horizon: carried glass against a continuous atmospheric reading layer. */
   .hub-exp-horizon [data-inbox-centre] {
@@ -215,7 +236,7 @@
     letter-spacing: 0.05em;
   }
   .hub-exp-horizon .inbox-row {
-    background: color-mix(in srgb, var(--hub-surface-reading) 94%, transparent);
+    --inbox-row-surface: color-mix(in srgb, var(--hub-surface-reading) 94%, transparent);
     box-shadow: var(--hub-shadow-control);
   }
   /* Pixel City: square framed rows, dithered dividers and stepped signal markers. */
@@ -229,7 +250,7 @@
     border-radius: var(--hub-radius-control);
     box-shadow: var(--hub-shadow-control);
   }
-  .hub-exp-pixel .inbox-row[data-unread]::before {
+  .hub-exp-pixel .inbox-unread-dot {
     border-radius: 0;
   }
   /* Relay: stencil labels, indexed strips and interrupted technical borders. */
@@ -260,11 +281,11 @@
     margin-inline: var(--hub-space-2);
   }
   .hub-exp-sky .inbox-row {
-    background: color-mix(in srgb, var(--hub-surface-reading) 97%, var(--hub-accent));
+    --inbox-row-surface: color-mix(in srgb, var(--hub-surface-reading) 97%, var(--hub-accent));
     box-shadow: inset 0 1px var(--hub-line-subtle);
   }
   .hub-exp-sky .inbox-row[data-unread] {
-    background: color-mix(in srgb, var(--hub-surface-reading) 92%, var(--hub-accent));
+    --inbox-row-surface: color-mix(in srgb, var(--hub-surface-reading) 92%, var(--hub-accent));
   }
   :root:has(.mobile-shell) [data-inbox-centre] {
     inline-size: 100%;
@@ -274,15 +295,21 @@
     --hub-motion-morph-out: 110ms;
   }
   :root:has(.mobile-shell) .inbox-row {
-    grid-template-columns: 32px minmax(0, 1fr) var(--hub-hit-min);
-    padding: var(--hub-space-2);
+    padding: 10px 8px;
+    column-gap: 8px;
   }
-  :root:has(.mobile-shell) .inbox-row[data-action-kind] {
-    grid-template-columns: 32px minmax(0, 1fr);
+  :root:has(.mobile-shell) .inbox-row-actions > .hub-scope-button {
+    min-block-size: var(--hub-hit-min);
   }
-  :root:has(.mobile-shell) .inbox-row[data-action-kind] > .inbox-row-actions {
-    grid-column: 2;
-    flex-direction: row;
-    justify-content: flex-end;
+  /* Keep the touch-sized utility tray above the third-line actions. */
+  :root:has(.mobile-shell) .inbox-row[data-action-kind] .inbox-row-heading {
+    min-block-size: 34px;
+  }
+  :root:has(.mobile-shell) .inbox-row[data-action-kind] .inbox-row-tools {
+    inset-block-start: 0;
+    transform: none;
+  }
+  :root:has(.mobile-shell) .inbox-row[data-action-kind]:is(:hover, :focus-within) .inbox-context {
+    max-inline-size: calc(100% - 112px);
   }
 }

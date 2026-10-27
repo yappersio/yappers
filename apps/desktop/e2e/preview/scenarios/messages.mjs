@@ -5,6 +5,18 @@ import { accountId } from "../ids.mjs";
 const aiko = `/messages/classic/${accountId("aiko")}`;
 
 export const MESSAGES_SCENARIOS = [
+  { id: "notifications-layout", world: "default", route: "/spaces", steps: [
+    { kind: "seed-inbox", variant: "layout" }, { kind: "click-target", selector: "[data-inbox-bell]" },
+    { kind: "hover-target", selector: "[data-inbox-item]" },
+  ] },
+  { id: "notifications-layout-lower", world: "default", route: "/spaces", steps: [
+    { kind: "seed-inbox", variant: "layout" }, { kind: "click-target", selector: "[data-inbox-bell]" },
+    { kind: "scroll-inbox", fraction: 1 }, { kind: "hover-target", selector: '[data-inbox-kind="spaceInvite"]' },
+  ] },
+  { id: "notifications-layout-read", world: "default", route: "/spaces", steps: [
+    { kind: "seed-inbox", variant: "layout" }, { kind: "click-target", selector: "[data-inbox-bell]" },
+    { kind: "scroll-inbox", fraction: 1 }, { kind: "hover-target", selector: '[data-inbox-kind="friendAccepted"]' },
+  ] },
   { id: "notifications-ios-invites", world: "default", route: "/settings/notifications", steps: [{ kind: "seed-inbox", variant: "ios-invites" }] },
   { id: "backup-buddy-trusted", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-trusted" }] },
   { id: "backup-buddy-mutual", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-mutual" }] },

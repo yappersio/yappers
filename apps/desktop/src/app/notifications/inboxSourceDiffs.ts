@@ -239,8 +239,8 @@ export function diffPresence(
   if (before === null) return [];
   return after
     .filter((row) => !before.has(row.id) && friends.has(row.peer))
-    .map((row) =>
-      statusNews(
+    .map((row) => ({
+      ...statusNews(
         kind,
         `${kind}:${row.id}`,
         now,
@@ -248,7 +248,8 @@ export function diffPresence(
         "",
         names.get(row.peer),
       ),
-    );
+      ext: { actorId: row.peer },
+    }));
 }
 
 export function diffCallHistory(
