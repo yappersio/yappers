@@ -234,6 +234,16 @@ impl PairingBootstrapSource {
         &self.bundle
     }
 
+    /// Strict current interpretation of the frozen manifest child; no fallback reader.
+    pub(crate) fn manifest(
+        &self,
+    ) -> Result<hub_core::manifest::DeviceManifest, PairingBootstrapSourceError> {
+        self.bundle
+            .manifest
+            .decode()
+            .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)
+    }
+
     pub(crate) fn transcript(&self) -> &PairingPreAuthorizationTranscript {
         &self.transcript
     }
@@ -266,7 +276,7 @@ impl PairingBootstrapSource {
         &self,
         store: &Store,
     ) -> Result<(), PairingBootstrapSourceError> {
-        let account_id = self.bundle.manifest.id_body.account_id;
+        let account_id = self.manifest()?.id_body.account_id;
         if store.governance().persisted_frontier_token(account_id)? == self.governance.frontier() {
             return Ok(());
         }
@@ -303,7 +313,7 @@ impl PairingBootstrapSource {
         &self,
         store: &Store,
     ) -> Result<bool, PairingBootstrapSourceError> {
-        let account_id = self.bundle.manifest.id_body.account_id;
+        let account_id = self.manifest()?.id_body.account_id;
         let current = load_current_governance(store, account_id)?;
         Ok(self
             .target_generation(&current)
@@ -384,15 +394,16 @@ impl PairingBootstrapSource {
 
     fn validate_request(&self, request: &AccountGovernanceRequest) -> Option<()> {
         request.validate_shape().ok()?;
+        let manifest = self.manifest().ok()?;
         let unsigned = &request.unsigned;
-        if unsigned.account_id != self.bundle.manifest.id_body.account_id
-            || unsigned.target_manifest_id != self.bundle.manifest.manifest_id
+        if unsigned.account_id != manifest.id_body.account_id
+            || unsigned.target_manifest_id != manifest.manifest_id
             || unsigned.target_heads != self.bundle.catch_up.governance_heads
             || unsigned.bootstrap_hash != self.bootstrap_hash
             || unsigned.requester_device_id != self.transcript.offer.initiator_device_id
             || unsigned.requester_device_generation
                 != self.transcript.offer.proposed_device_generation
-            || unsigned.requester_manifest_id != self.bundle.manifest.manifest_id
+            || unsigned.requester_manifest_id != manifest.manifest_id
             || unsigned.initiator_endpoint_id != self.transcript.offer.initiator_endpoint_id
             || unsigned.responder_endpoint_id != self.bundle.source_endpoint_id
             || unsigned.limit != self.bundle.catch_up.governance_page_records
@@ -418,6 +429,7 @@ impl PairingBootstrapSource {
     ) -> Option<Vec<AccountGovernancePage>> {
         let per_page =
             usize::from(request.unsigned.limit).min(MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES);
+        let manifest = self.manifest().ok()?;
         let closure_id = derive_account_governance_closure_id(closure).ok()?;
         let mut pages = Vec::new();
         let mut offset = 0;
@@ -453,7 +465,7 @@ impl PairingBootstrapSource {
                             bootstrap_hash: request.unsigned.bootstrap_hash,
                             responder_device_id: self.source.device_id(),
                             responder_device_generation: self.source.generation(),
-                            responder_manifest_id: self.bundle.manifest.manifest_id,
+                            responder_manifest_id: manifest.manifest_id,
                             initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
                             responder_endpoint_id: request.unsigned.responder_endpoint_id,
                             closure: closure.clone(),
@@ -554,7 +566,10 @@ fn build_bundle(
         source_device_generation,
         source_endpoint_id,
         source_route,
-        account_route,
+        account_route: account_route
+            .map(|route| hub_core::codec::CanonicalBytes::from_value(&route))
+            .transpose()
+            .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?,
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads,
             governance_page_records: PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS as u16,
@@ -611,7 +626,10 @@ impl fmt::Debug for PairingBootstrapSource {
         formatter
             .debug_struct("PairingBootstrapSource")
             .field("session_id", &self.bundle.session_id)
-            .field("manifest_id", &self.bundle.manifest.manifest_id)
+            .field(
+                "manifest_id",
+                &self.manifest().ok().map(|manifest| manifest.manifest_id),
+            )
             .field("source_device_id", &self.source.device_id())
             .field("governance_operations", &self.governance.operations().len())
             .field("document_hints", &self.bundle.document_hints.len())

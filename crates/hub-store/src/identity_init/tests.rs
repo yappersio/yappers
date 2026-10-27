@@ -797,7 +797,8 @@ fn status_reads_during_staging_never_unlink_the_writers_temp_journal() {
     assert!(store.current_pairing_attempt().unwrap().is_none());
 }
 
-fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
+/// Existing deterministic transcript shared with the adjacent actual-journal attack tests.
+pub(super) fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
     pairing_transcript_for_session(initiator, PairingSessionId::from_bytes([40; 16]))
 }
 

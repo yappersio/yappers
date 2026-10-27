@@ -4,6 +4,9 @@ mod region_growth;
 mod wire_pairing_activation;
 use region_growth::encode_canonical_body;
 
+#[path = "pairing_recovery/targets.rs"]
+mod targets;
+
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use hub_core::{

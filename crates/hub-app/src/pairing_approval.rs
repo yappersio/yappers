@@ -340,9 +340,10 @@ impl<'app> PairingApprovalUseCases<'app> {
     ) -> Result<PairingBootstrapReport, PairingApprovalError> {
         let source = &prepared.source;
         let bundle = source.bundle();
+        let manifest = source.manifest()?;
         let report = PairingBootstrapReport {
-            account_id: bundle.manifest.id_body.account_id,
-            manifest_id: bundle.manifest.manifest_id,
+            account_id: manifest.id_body.account_id,
+            manifest_id: manifest.manifest_id,
             device_id: source.transcript().offer.initiator_device_id,
             device_generation: source.transcript().offer.proposed_device_generation,
             authorization_operation_id: bundle.authorization_operation_id,

@@ -377,11 +377,11 @@ impl PairingRecoveryService for PairingRecoveryIngress {
                     "AuthorityRejected",
                 )
             })?;
-        self.refresh_source_publication(pending.source.bundle().manifest.id_body.account_id)?;
+        self.refresh_source_publication(authority.manifest().id_body.account_id)?;
         // SW-17: the new device acknowledged its installed recovery: it holds its credentials.
         let offer = &pending.source.transcript().offer;
         self.app.note_sibling_contact(
-            pending.source.bundle().manifest.id_body.account_id,
+            authority.manifest().id_body.account_id,
             (
                 self.local_device.device_id(),
                 self.local_device.generation(),
@@ -645,7 +645,6 @@ mod tests {
                     signing_public_key: fixture.new_device().signing_key().public_key(),
                     encryption_public_key: conflicting_key.encryption_key().public_key(),
                     iroh_endpoint_id: IrohEndpointId::from_bytes([131; 32]),
-                    mailbox_inbox_id: fixture.mailbox_inbox_id(),
                 },
                 GovernanceRefs::new(vec![fixture.current_head()]).unwrap(),
                 2,

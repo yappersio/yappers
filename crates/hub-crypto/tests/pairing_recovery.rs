@@ -4,6 +4,9 @@ mod pairing_activation;
 mod region_growth;
 use region_growth::encode_canonical_body;
 
+#[path = "pairing_recovery/targets.rs"]
+mod targets;
+
 use hub_core::{
     bounded::BoundedString,
     governance::GovernanceRefs,

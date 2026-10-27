@@ -183,8 +183,23 @@ fn authorize_prepared_with_ttl(
                 .mailbox()
                 .prepare_control_image(state.account, state, &pins)
         })
-        .transpose()
-        .map_err(mailbox_error)?;
+        .transpose();
+    let mailbox = match mailbox {
+        Ok(image) => image,
+        Err(
+            hub_store::mailbox_next::MailboxError::PendingAuthority
+            | hub_store::mailbox_next::MailboxError::Unsupported(_)
+            | hub_store::mailbox_next::MailboxError::Canonical(
+                hub_core::codec::CanonicalWireError::Unknown(_),
+            ),
+        ) => {
+            // No configured authority means no roster publication, not a failed
+            // ordinary pairing. The exact existing owner image remains untouched.
+            tracing::warn!("pairing mailbox image unavailable; store enrollment remains pending");
+            None
+        }
+        Err(error) => return Err(mailbox_error(error)),
+    };
     let kind = if changed {
         hub_store::mailbox_next::control::PairingCommitKind::Append
     } else {

@@ -26,6 +26,8 @@ use crate::{
 use super::marker;
 
 const JOURNAL_FILE: &str = "paired-identity.pending";
+#[cfg(test)]
+mod target_tests;
 const JOURNAL_TEMP_FILE: &str = "paired-identity.pending.tmp";
 const JOURNAL_MAGIC: &[u8; 8] = b"HUBPAIR\0";
 const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
