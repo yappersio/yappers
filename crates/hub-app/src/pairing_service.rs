@@ -220,6 +220,7 @@ pub struct PairingConfirmationService<E, C> {
     initiator: Arc<DeviceKeyBundle>,
     bootstrap_store: Option<Arc<Store>>,
     endpoint_secret: Option<Arc<IrohEndpointSecret>>,
+    mailbox_catalog: Arc<hub_net::mailbox_catalog::MailboxCatalog>,
     validation_started: broadcast::Sender<PairingValidationStarted>,
     authorization_staged: broadcast::Sender<PairingAuthorizationStaged>,
     bootstrap_installs: broadcast::Sender<PairingBootstrapInstalled>,
@@ -234,6 +235,7 @@ impl<E, C> Clone for PairingConfirmationService<E, C> {
             initiator: Arc::clone(&self.initiator),
             bootstrap_store: self.bootstrap_store.as_ref().map(Arc::clone),
             endpoint_secret: self.endpoint_secret.as_ref().map(Arc::clone),
+            mailbox_catalog: Arc::clone(&self.mailbox_catalog),
             validation_started: self.validation_started.clone(),
             authorization_staged: self.authorization_staged.clone(),
             bootstrap_installs: self.bootstrap_installs.clone(),
@@ -255,6 +257,7 @@ impl<E, C> PairingConfirmationService<E, C> {
             initiator,
             bootstrap_store: None,
             endpoint_secret: None,
+            mailbox_catalog: Arc::new(hub_net::mailbox_catalog::MailboxCatalog::default()),
             validation_started,
             authorization_staged,
             bootstrap_installs,
@@ -283,6 +286,17 @@ impl<E, C> PairingConfirmationService<E, C> {
         service.bootstrap_store = Some(store);
         service.endpoint_secret = Some(Arc::new(endpoint_secret));
         service
+    }
+
+    /// Uses an immutable explicitly configured catalog to verify installed seed rosters.
+    /// Carried bootstrap introductions never extend this trust boundary.
+    #[must_use]
+    pub fn with_mailbox_catalog(
+        mut self,
+        catalog: Arc<hub_net::mailbox_catalog::MailboxCatalog>,
+    ) -> Self {
+        self.mailbox_catalog = catalog;
+        self
     }
 
     #[must_use]

@@ -72,29 +72,8 @@ impl Store {
         operations: &[GovernanceEnvelope],
         manifest: &ValidatedManifest,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
-        let value = manifest.manifest();
-        let account_id = operations
-            .first()
-            .map(|operation| operation.unsigned.id_body.account_id);
-        if account_id != Some(value.id_body.account_id) {
-            return Err(GovernanceManifestCommitError::AuthorityMismatch);
-        }
-        let frontier = value.id_body.governance_heads.as_slice();
-        let read = self.database().begin_read()?;
-        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
-        let prepared_writer = prepare_governance_writer_manifest_transition_in_read(&read, value)?;
-        drop(read);
-        let write = crate::durable_write(&self.database())?;
-        let checked_writer =
-            check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
-        merge_closure_in_write(&write, operations, frontier)?;
-        let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
-        apply_checked_writer_manifest_transition_in_write(checked_writer)?;
-        write.commit()?;
-        Ok(GovernanceManifestCommit {
-            frontier: frontier.to_vec(),
-            manifest: manifest_outcome,
-        })
+        self.begin_merge_governance_manifest(operations, manifest)?
+            .commit()
     }
 
     pub fn append_revoke_with_manifest_and_freezes(

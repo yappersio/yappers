@@ -413,12 +413,14 @@ where
             }
             outcome => outcome?,
         };
-        let (activation, active_authority) = crate::pairing_activation::activate_installed_pairing(
-            store,
-            opened.bundle().manifest.id_body.account_id,
-            &self.initiator,
-        )
-        .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
+        let (activation, active_authority) =
+            crate::pairing_activation::activate_installed_pairing_with_pins(
+                store,
+                opened.manifest().id_body.account_id,
+                &self.initiator,
+                |store| self.mailbox_catalog.pin(store).map(|pin| pin.service_key()),
+            )
+            .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
         pending.activation = Some(activation);
         pending.authority = Some(active_authority);
         pending.installed = true;
@@ -519,9 +521,13 @@ fn holds_same_authorization(
     store: &hub_store::Store,
     bundle: &hub_core::pairing_bootstrap::PairingBootstrapBundle,
 ) -> Result<bool, PairingConfirmationServiceError> {
+    let manifest = bundle
+        .manifest
+        .decode()
+        .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
     Ok(store
         .pairing_bootstraps()
-        .get(bundle.manifest.id_body.account_id)?
+        .get(manifest.id_body.account_id)?
         .is_some_and(|installed| {
             installed.bundle.session_id == bundle.session_id
                 && installed.bundle.transcript_digest == bundle.transcript_digest

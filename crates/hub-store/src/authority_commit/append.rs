@@ -16,6 +16,38 @@ impl AuthorityWrite {
 }
 
 impl Store {
+    /// Prepares the existing complete-closure merge for closed atomic account effects.
+    pub(crate) fn begin_merge_governance_manifest(
+        &self,
+        operations: &[GovernanceEnvelope],
+        manifest: &ValidatedManifest,
+    ) -> Result<AuthorityWrite, GovernanceManifestCommitError> {
+        let value = manifest.manifest();
+        if operations.first().map(|op| op.unsigned.id_body.account_id)
+            != Some(value.id_body.account_id)
+        {
+            return Err(GovernanceManifestCommitError::AuthorityMismatch);
+        }
+        let frontier = value.id_body.governance_heads.as_slice();
+        let read = self.database().begin_read()?;
+        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        let prepared_writer = prepare_governance_writer_manifest_transition_in_read(&read, value)?;
+        drop(read);
+        let write = crate::durable_write(&self.database())?;
+        let checked_writer =
+            check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
+        merge_closure_in_write(&write, operations, frontier)?;
+        let outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
+        apply_checked_writer_manifest_transition_in_write(checked_writer)?;
+        Ok(AuthorityWrite {
+            write,
+            result: GovernanceManifestCommit {
+                frontier: frontier.to_vec(),
+                manifest: outcome,
+            },
+        })
+    }
+
     /// Prepares the house authority transition without committing or exposing it publicly.
     pub(crate) fn begin_governance_manifest(
         &self,

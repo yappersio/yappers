@@ -195,6 +195,10 @@ impl PendingDevicePairing {
             OsEntropy,
             SystemPairingClock::new(),
             app.shared_store(),
+        )
+        .with_mailbox_catalog(
+            app.mailbox_catalog()
+                .map_err(|error| DevicePairingError::Mailbox(Box::new(error)))?,
         );
         let validation_started = service.subscribe_validation_started();
         let authorization_staged = service.subscribe_authorization_staged();
@@ -746,6 +750,9 @@ fn wall_time_ms() -> Result<u64, DevicePairingError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DevicePairingError {
+    /// Explicit local service trust could not be captured for this pairing.
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox_next::MailboxError>),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("local identity is already initialized")]
