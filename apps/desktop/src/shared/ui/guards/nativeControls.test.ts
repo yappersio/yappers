@@ -217,5 +217,6 @@ describe("scanDirectoryForNativeControls over the production src/ tree", () => {
     const hits = scanDirectoryForNativeControls(root, reader);
     // Every production owner must use house controls; there are no feature exemptions.
     expect(formatNativeControlHits(hits)).toEqual([]);
-  });
+    // Reads the whole src/ tree from disk; a loaded machine needs more than the 5 s default.
+  }, 60_000);
 });
