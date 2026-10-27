@@ -19,7 +19,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{GovernanceOpId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
@@ -475,7 +475,6 @@ impl Fixture {
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
         let approver_endpoint = IrohEndpointId::from_bytes(*approver_transport.public().as_bytes());
         let initiator_endpoint =
             IrohEndpointId::from_bytes(*initiator_transport.public().as_bytes());
@@ -489,7 +488,6 @@ impl Fixture {
             .unwrap();
         let stale_manifest = manifest(
             &root,
-            mailbox,
             1,
             authorize_approver.unsigned.governance_op_id,
             vec![entry(&approver, approver_endpoint)],
@@ -523,7 +521,7 @@ impl Fixture {
         let proof_bytes =
             ManifestProofBytes::new(encode_canonical_body(&stale_proof).unwrap()).unwrap();
         let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &stale_proof.manifest,
+            &stale_proof.manifest.decode().unwrap(),
             stale_proof.governance_operations.as_slice(),
         )
         .unwrap();
@@ -569,7 +567,6 @@ impl Fixture {
             .unwrap();
         let current_manifest = manifest(
             &root,
-            mailbox,
             2,
             authorization.unsigned.governance_op_id,
             vec![entry(&approver, approver_endpoint)],
@@ -641,7 +638,7 @@ impl Fixture {
     fn provider(&self, reject: bool) -> GovernanceProvider {
         GovernanceProvider {
             approver: Arc::clone(&self.approver),
-            manifest: self.bundle.manifest.clone(),
+            manifest: self.bundle.manifest.decode().unwrap(),
             governance: self.governance.clone(),
             reject,
         }
@@ -660,7 +657,7 @@ fn entry(device: &DeviceKeyBundle, endpoint_id: IrohEndpointId) -> ActiveDeviceE
 
 fn manifest(
     root: &RootSigningKey,
-    mailbox: MailboxInboxId,
+
     generation: u32,
     head: GovernanceOpId,
     mut entries: Vec<ActiveDeviceEntry>,

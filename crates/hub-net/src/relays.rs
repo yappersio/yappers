@@ -630,25 +630,22 @@ async fn probe_relay_with(
 }
 
 /// Closes a probe endpoint when dropped, without waiting for the close.
-pub(crate) struct ProbeEndpoint(Option<Endpoint>);
+pub(crate) struct ProbeEndpoint(Endpoint);
 
 impl ProbeEndpoint {
     pub(crate) fn new(endpoint: Endpoint) -> Self {
-        Self(Some(endpoint))
+        Self(endpoint)
     }
 
     pub(crate) fn get(&self) -> &Endpoint {
-        self.0
-            .as_ref()
-            .expect("a probe endpoint is held until dropped")
+        &self.0
     }
 }
 
 impl Drop for ProbeEndpoint {
     fn drop(&mut self) {
-        if let Some(endpoint) = self.0.take()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let endpoint = self.0.clone();
             runtime.spawn(async move { endpoint.close().await });
         }
     }

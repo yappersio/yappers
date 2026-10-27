@@ -15,7 +15,7 @@ use hub_core::{
         AudioSessionProof, AudioSessionRole, AudioSessionTranscript,
     },
     governance::GovernanceRefs,
-    ids::{AccountId, AudioSessionId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, AudioSessionId, IrohEndpointId, PacketId},
     limits::{
         AUDIO_CHANNELS, AUDIO_FRAME_DURATION_MS, AUDIO_MAX_BITRATE_BPS, AUDIO_MIN_BITRATE_BPS,
         AUDIO_SAMPLE_RATE_HZ, STREAM_CONNECTION_RECEIVE_WINDOW_BYTES,
@@ -582,6 +582,7 @@ fn build_manifest(
     endpoint_id: IrohEndpointId,
 ) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation,
@@ -594,7 +595,6 @@ fn build_manifest(
             iroh_endpoint_id: endpoint_id,
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{IrohEndpointId, MailboxInboxId},
+    ids::IrohEndpointId,
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
         ManifestGovernanceProof, ManifestIdBody, derive_manifest_id,
@@ -42,33 +42,34 @@ fn single_device_manifest_proof(
     device: &DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
 ) -> ManifestGovernanceProof {
-    let mailbox = MailboxInboxId::from_bytes([31; 32]);
     let authorization = root
         .authorize_device(
             device,
             endpoint_id,
-            mailbox,
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
         .unwrap();
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: root.account_id(),
         generation: 1,
         governance_heads: GovernanceRefs::new(vec![authorization.unsigned.governance_op_id])
             .unwrap(),
         active_devices: ActiveDevices::new(vec![entry(device, endpoint_id)]).unwrap(),
-        mailbox_inbox_id: mailbox,
     };
     ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: DeviceManifest {
-            version: WireVersion::new(),
-            manifest_id: derive_manifest_id(&id_body).unwrap(),
-            id_body,
-        },
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(DeviceManifest {
+                version: WireVersion::new(),
+                manifest_id: derive_manifest_id(&id_body).unwrap(),
+                id_body,
+            }),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(vec![authorization]).unwrap(),
         checkpoint: None,
     }

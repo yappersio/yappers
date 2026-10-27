@@ -18,7 +18,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{GovernanceOpId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
@@ -291,7 +291,6 @@ impl Fixture {
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
         let source = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap());
         let requester = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap());
         let source_transport = SecretKey::from_bytes(&[31; 32]);
@@ -323,7 +322,6 @@ impl Fixture {
             .unwrap();
         let stale_manifest = manifest(
             &root,
-            mailbox,
             1,
             vec![authorize_source.unsigned.governance_op_id],
             vec![entry(&source, source_endpoint_id)],
@@ -357,7 +355,7 @@ impl Fixture {
         let proof_bytes =
             ManifestProofBytes::new(encode_canonical_body(&stale_proof).unwrap()).unwrap();
         let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &stale_proof.manifest,
+            &stale_proof.manifest.decode().unwrap(),
             stale_proof.governance_operations.as_slice(),
         )
         .unwrap();
@@ -405,7 +403,6 @@ impl Fixture {
             .unwrap();
         let current_manifest = manifest(
             &root,
-            mailbox,
             2,
             vec![authorization.unsigned.governance_op_id],
             vec![entry(&source, source_endpoint_id)],
@@ -579,7 +576,7 @@ fn entry(device: &DeviceKeyBundle, endpoint_id: IrohEndpointId) -> ActiveDeviceE
 
 fn manifest(
     root: &RootSigningKey,
-    mailbox: MailboxInboxId,
+
     generation: u32,
     mut heads: Vec<GovernanceOpId>,
     mut entries: Vec<ActiveDeviceEntry>,

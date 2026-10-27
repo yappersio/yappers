@@ -2145,8 +2145,8 @@ pub enum ProtocolResourceError {
     AuthorityExchangeDeadlineLimit,
     #[error("authority exchange policy exceeds production ceilings")]
     AuthorityExchangeInvalidPolicy,
-    #[error("mailbox fetch response byte budget reached")]
-    MailboxFetchResponseByteLimit,
+    #[error("declared frame byte budget reached")]
+    FrameByteLimit,
     #[error("post-ALPN protocol accept deadline elapsed")]
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]

@@ -25,12 +25,11 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_page_id,
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DirectAddresses, RelayUrls},
+    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
     manifest_refresh::ManifestRefreshBody,
     message::MessageType,
     wire::{
-        Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, GovernanceActionKind,
+        Ed25519PublicKey, Ed25519Signature, GovernanceActionKind,
         HubCardGovernanceBootstrapPurpose, HubCardGovernanceBootstrapRequestNonce, WireVersion,
     },
 };
@@ -104,11 +103,6 @@ fn candidate_card(
             manifest_id: target_manifest_id,
             manifest_generation: 5,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([33; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([34; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([35; 16]),
         },
         device_signature: Ed25519Signature::from_bytes([36; 64]),
     }

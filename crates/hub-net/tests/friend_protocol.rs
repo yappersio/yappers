@@ -7,7 +7,7 @@ use hub_core::{
     codec::encode_canonical_body,
     friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendPacketBody, FriendRequestBody},
     governance::GovernanceRefs,
-    ids::{DeliveryId, IrohEndpointId, MailboxInboxId},
+    ids::{DeliveryId, IrohEndpointId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
         ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, derive_manifest_id,
@@ -59,19 +59,18 @@ impl AccountFixture {
             .authorize_device(
                 &device,
                 endpoint_id,
-                MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             generation: 1,
             governance_heads: GovernanceRefs::new(vec![authorization.unsigned.governance_op_id])
                 .unwrap(),
             active_devices: ActiveDevices::new(vec![device_entry(&device, endpoint_id)]).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
         };
         let manifest = DeviceManifest {
             version: WireVersion::new(),
@@ -83,7 +82,8 @@ impl AccountFixture {
             proof: ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest,
+                manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                    .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(vec![authorization]).unwrap(),
                 checkpoint: None,
             },
@@ -96,7 +96,7 @@ impl AccountFixture {
 
     fn authority_source(&self) -> ArtifactAuthorityEvidenceSource {
         ArtifactAuthorityEvidenceSource::new(
-            self.proof.manifest.clone(),
+            self.proof.manifest.decode().unwrap(),
             Arc::from(self.proof.governance_operations.as_slice().to_vec()),
             Some(self.proof_bytes()),
         )
@@ -153,8 +153,8 @@ fn packet(
     };
     encrypt_packet(
         &sender.device,
-        &sender.proof.manifest,
-        &receiver.proof.manifest,
+        &sender.proof.manifest.decode().unwrap(),
+        &receiver.proof.manifest.decode().unwrap(),
         PacketMetadata {
             delivery_id: DeliveryId::from_bytes([marker; 16]),
             delivery_revision: 0,

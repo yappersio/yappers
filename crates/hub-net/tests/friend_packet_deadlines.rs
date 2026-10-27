@@ -6,7 +6,7 @@ use std::{
 use hub_core::{
     friend::{FriendPacketBody, ReceiptBody},
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{DeliveryId, IrohEndpointId, MailboxInboxId},
+    ids::{DeliveryId, IrohEndpointId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
         ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, derive_manifest_id,
@@ -62,7 +62,6 @@ impl AccountFixture {
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
         let endpoint_id = IrohEndpointId::from_bytes([marker; 32]);
-        let mailbox_inbox_id = MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]);
         let mut previous = None;
         let mut operations = Vec::with_capacity(operation_count);
         for logical_height in 0..operation_count {
@@ -70,7 +69,6 @@ impl AccountFixture {
                 .authorize_device(
                     &device,
                     endpoint_id,
-                    mailbox_inbox_id,
                     GovernanceRefs::new(previous.into_iter().collect()).unwrap(),
                     logical_height as u64,
                 )
@@ -79,12 +77,12 @@ impl AccountFixture {
             operations.push(authorization);
         }
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             generation: 1,
             governance_heads: GovernanceRefs::new(vec![previous.unwrap()]).unwrap(),
             active_devices: ActiveDevices::new(vec![device_entry(&device, endpoint_id)]).unwrap(),
-            mailbox_inbox_id,
         };
         let manifest = DeviceManifest {
             version: WireVersion::new(),
@@ -102,7 +100,8 @@ impl AccountFixture {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: self.manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(self.manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(self.operations.to_vec())
                 .unwrap(),
             checkpoint: None,

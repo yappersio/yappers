@@ -10,7 +10,7 @@ use hub_core::{
     account_governance::{AccountGovernancePage, AccountGovernanceRequest},
     bounded::{BoundedString, BoundedVec},
     governance::GovernanceRefs,
-    ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{IrohEndpointId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
@@ -509,12 +509,12 @@ impl Fixture {
             .authorize_device(
                 &approver,
                 approver_endpoint_id,
-                MailboxInboxId::from_bytes([33; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -528,17 +528,19 @@ impl Fixture {
                 iroh_endpoint_id: approver_endpoint_id,
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([33; 32]),
         };
         let manifest_id = derive_manifest_id(&id_body).unwrap();
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: DeviceManifest {
-                version: WireVersion::new(),
-                manifest_id,
-                id_body,
-            },
+            manifest: hub_core::codec::CanonicalBytes::from_value(
+                &(DeviceManifest {
+                    version: WireVersion::new(),
+                    manifest_id,
+                    id_body,
+                }),
+            )
+            .expect("canonical manifest fixture"),
             governance_operations: BoundedVec::new(vec![authorize_approver]).unwrap(),
             checkpoint: None,
         };
@@ -566,7 +568,7 @@ impl Fixture {
             initiator_nonce: PairingNonce::from_bytes([43; 32]),
         };
         let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &proof.manifest,
+            &proof.manifest.decode().unwrap(),
             proof.governance_operations.as_slice(),
         )
         .unwrap();

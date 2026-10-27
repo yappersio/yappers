@@ -15,8 +15,7 @@ use hub_core::{
         GovernanceUnsigned, derive_governance_op_id,
     },
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DirectAddresses, RelayUrls},
+    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
     manifest_refresh::{
         ManifestRefreshBody, ManifestRefreshClosureIdBody, ManifestRefreshEvidenceEntry,
         ManifestRefreshEvidenceSetHashBody, ManifestRefreshPage, ManifestRefreshPageEnvelopes,
@@ -27,8 +26,8 @@ use hub_core::{
     },
     message::MessageType,
     wire::{
-        Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, GovernanceActionKind,
-        ManifestRefreshRequestNonce, WireVersion,
+        Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, ManifestRefreshRequestNonce,
+        WireVersion,
     },
 };
 use hub_net::{
@@ -96,11 +95,6 @@ fn route_card(
             manifest_id,
             manifest_generation: 2,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([33; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([34; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([35; 16]),
         },
         device_signature: Ed25519Signature::from_bytes([36; 64]),
     }

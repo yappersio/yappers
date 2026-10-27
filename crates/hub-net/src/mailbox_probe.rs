@@ -1,144 +1,169 @@
-//! Checks that a mailbox route answers (test round 1, T39): what the desktop
-//! runs before a custom mailbox becomes the one the account's HubCard names.
-//!
-//! [`probe_mailbox`] binds a throwaway endpoint with a fresh key that
-//! publishes nothing, on the transport and relays the account network uses,
-//! and asks the mailbox the one question every Hub mailbox answers without
-//! effect: a resolve of a random friend secret, which finds nothing. A
-//! well-formed answer, whatever it says, shows the route reaches a Hub
-//! mailbox; the answer itself is not read. The endpoint is closed on every
-//! path, a timeout and a dropped call included.
-
-use std::time::Duration;
+//! Signed mailbox discovery; transport hints never install trust.
+#![deny(missing_docs)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use hub_core::{
-    ids::MailboxRequestId, mailbox::MailboxResolveRequest, wire::FriendSubmissionSecret,
+    codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    mailbox_next::{
+        ids::StoreId,
+        replies::DescribeReply,
+        service::{Descriptor, StoreIntroduction},
+    },
+    wire::Ed25519PublicKey,
 };
-use iroh::{Endpoint, SecretKey, endpoint::BindError};
-use tokio::time::Instant;
+use hub_crypto::mailbox_next::verify_service_description;
 
-use crate::{
-    EndpointConfig, EndpointMode, IrohEndpointAddr, MailboxClient, MailboxClientError,
-    relays::{ProbeEndpoint, RelayChoice},
-};
+mod exchange;
+#[cfg(test)]
+mod privacy_tests;
+use crate::IrohEndpointAddr;
+pub use exchange::{ProbeError, ProbeOutcome, ProbeRequest, probe_mailbox, probe_session};
 
-/// Checks that `destination` answers as a Hub mailbox within `timeout`, over
-/// `mode`'s transport and on `relays`: the transport and relays the account
-/// network runs on (the local-only transport uses no relays whatever the
-/// choice). Answers the time the whole probe took, the throwaway endpoint's
-/// bind included, so never a bare round trip.
-pub async fn probe_mailbox(
-    destination: IrohEndpointAddr,
-    mode: EndpointMode,
-    relays: &RelayChoice,
-    timeout: Duration,
-) -> Result<Duration, MailboxProbeError> {
-    let started = Instant::now();
-    let deadline = started + timeout;
-    let endpoint = match tokio::time::timeout_at(deadline, bind_probe_endpoint(mode, relays)).await
-    {
-        Ok(bound) => ProbeEndpoint::new(bound.map_err(MailboxProbeError::Bind)?),
-        Err(_) => return Err(MailboxProbeError::Unreachable),
-    };
-    // Both values are random, and neither leaves the probe: the key is only
-    // the source of 32 fresh bytes.
-    let entropy = SecretKey::generate().to_bytes();
-    let mut friend_secret = [0_u8; 16];
-    let mut request_id = [0_u8; 16];
-    friend_secret.copy_from_slice(&entropy[..16]);
-    request_id.copy_from_slice(&entropy[16..]);
-    let request =
-        MailboxResolveRequest::any_current(FriendSubmissionSecret::from_bytes(friend_secret));
-    let answer = tokio::time::timeout_at(
-        deadline,
-        MailboxClient::new().resolve(
-            endpoint.get(),
-            destination,
-            MailboxRequestId::from_bytes(request_id),
-            &request,
-        ),
-    )
-    .await;
-    match answer {
-        Ok(Ok(_)) => Ok(started.elapsed()),
-        Ok(Err(error)) => Err(classify(error)),
-        Err(_) => Err(MailboxProbeError::Unreachable),
+/// A service authority chosen by installed configuration, never by a carried self-signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorePin {
+    store_id: StoreId,
+    service_key: Ed25519PublicKey,
+}
+impl StorePin {
+    /// Wraps an already configured identity and service verification key.
+    pub const fn configured(store_id: StoreId, service_key: Ed25519PublicKey) -> Self {
+        Self {
+            store_id,
+            service_key,
+        }
+    }
+    /// Stable service identity, independent of transport endpoint rotation.
+    pub const fn store_id(self) -> StoreId {
+        self.store_id
+    }
+    /// Configured signature authority retained across refresh and failover.
+    pub const fn service_key(self) -> Ed25519PublicKey {
+        self.service_key
     }
 }
 
-/// The throwaway endpoint of a probe: no address lookup, so it publishes
-/// nothing; the relays of the account network, and its IP transports, so the
-/// probe reaches the mailbox the way the account network would.
-async fn bind_probe_endpoint(
-    mode: EndpointMode,
-    relays: &RelayChoice,
-) -> Result<Endpoint, BindError> {
-    EndpointConfig::new(SecretKey::generate(), mode)
-        .relays(relays.clone())
-        .bind_unpublished()
-        .await
+/// A fresh service-signed route whose relay bytes remain untrusted hints.
+#[derive(Clone)]
+pub struct VerifiedStoreRoute {
+    pin: StorePin,
+    descriptor: Descriptor,
+    introduction: StoreIntroduction,
 }
-
-/// A failed resolve as the probe reports it: no connection, or none in time,
-/// is a route that does not answer; a connection that answers otherwise than
-/// a mailbox does is no mailbox, as is an endpoint that refuses the mailbox
-/// protocol in the handshake (D7: no mailbox, or one too old to serve it).
-fn classify(error: MailboxClientError) -> MailboxProbeError {
-    match error {
-        MailboxClientError::Connect(crate::HubConnectError::PeerLacksProtocol(_)) => {
-            MailboxProbeError::NotAMailbox(error)
+impl VerifiedStoreRoute {
+    /// Stable configured authority used to verify this route.
+    pub const fn pin(&self) -> StorePin {
+        self.pin
+    }
+    /// Exact understood signed descriptor, including retained ignorable fields.
+    pub const fn descriptor(&self) -> &Descriptor {
+        &self.descriptor
+    }
+    /// Matching compact signed introduction for tickets and authority locators.
+    pub const fn introduction(&self) -> &StoreIntroduction {
+        &self.introduction
+    }
+    /// Signed transport identity, authenticated separately when connecting.
+    pub const fn endpoint(&self) -> [u8; 32] {
+        self.descriptor.endpoint
+    }
+    /// Builds candidate addresses without changing any relay policy.
+    /// Every use must still dial through HubDialer/connect_alpn on the shared endpoint factory.
+    pub fn destination(&self) -> Result<IrohEndpointAddr, DescriptionError> {
+        let endpoint = iroh::EndpointId::from_bytes(&self.descriptor.endpoint)
+            .map_err(|_| DescriptionError::InvalidEndpoint)?;
+        let mut destination = IrohEndpointAddr::new(endpoint);
+        for bytes in self.descriptor.relays.as_slice() {
+            let text = std::str::from_utf8(bytes.as_slice())
+                .map_err(|_| DescriptionError::InvalidRelay)?;
+            let relay: iroh::RelayUrl = text.parse().map_err(|_| DescriptionError::InvalidRelay)?;
+            destination = destination.with_relay_url(relay);
         }
-        MailboxClientError::Connect(_) | MailboxClientError::Timeout => {
-            MailboxProbeError::Unreachable
-        }
-        other => MailboxProbeError::NotAMailbox(other),
+        Ok(destination)
     }
 }
 
+/// A scoped refusal to interpret or use one store's discovery response.
 #[derive(Debug, thiserror::Error)]
-pub enum MailboxProbeError {
-    /// Nothing connected, or nothing answered, in time.
-    #[error("the mailbox did not answer in time")]
-    Unreachable,
-    /// The endpoint answered, but not as a Hub mailbox does.
-    #[error("the endpoint answered, but not as a Hub mailbox does: {0}")]
-    NotAMailbox(#[source] MailboxClientError),
-    #[error("the probe endpoint could not bind: {0}")]
-    Bind(#[source] BindError),
+pub enum DescriptionError {
+    /// A body is malformed, noncanonical or has unsupported critical fields.
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    /// The configured service authority did not authenticate the complete pair.
+    #[error(transparent)]
+    Signature(#[from] hub_crypto::CryptoError),
+    /// Corrected time is beyond this signed route's lifetime; only refresh may use it.
+    #[error("mailbox descriptor has expired")]
+    Expired,
+    /// Corrected time precedes the signed descriptor's validity interval.
+    #[error("mailbox descriptor is not yet valid")]
+    NotYetValid,
+    /// The connected endpoint differs from the service-signed transport identity.
+    #[error("mailbox probe reached a different transport endpoint")]
+    EndpointMismatch,
+    /// A no-signup probe received an unsolicited admission certificate.
+    #[error("mailbox probe received an unsolicited allocation certificate")]
+    UnexpectedCertificate,
+    /// The advertised transport bytes are not an Iroh endpoint identity.
+    #[error("mailbox descriptor contains an invalid endpoint identity")]
+    InvalidEndpoint,
+    /// A signed relay hint is not a complete UTF-8 relay URL.
+    #[error("mailbox descriptor contains an invalid relay hint")]
+    InvalidRelay,
+}
+
+/// Verifies configured identity, paired signatures and freshness using caller-corrected time.
+/// A cached expired endpoint may supply this refresh; its signature can name a new
+/// endpoint, but this does not prove the new endpoint is reachable. The unsigned
+/// server-time hint never replaces corrected_now_ms or changes the configured pin.
+pub fn verify_description(
+    pin: StorePin,
+    reply: &DescribeReply,
+    corrected_now_ms: u64,
+) -> Result<VerifiedStoreRoute, DescriptionError> {
+    decode_canonical_body::<DescribeReply>(&encode_canonical_body(reply)?)?;
+    let descriptor = reply.descriptor.decode()?;
+    let introduction = reply.introduction.decode()?;
+    verify_service_description(pin.store_id, pin.service_key, &descriptor, &introduction)?;
+    if corrected_now_ms < descriptor.issued_at {
+        return Err(DescriptionError::NotYetValid);
+    }
+    if corrected_now_ms > descriptor.expires_at {
+        return Err(DescriptionError::Expired);
+    }
+    let route = VerifiedStoreRoute {
+        pin,
+        descriptor,
+        introduction,
+    };
+    route.destination()?;
+    Ok(route)
+}
+
+/// Verifies a no-signup probe reached the currently advertised authenticated endpoint.
+pub fn verify_probe_description(
+    pin: StorePin,
+    connected_endpoint: [u8; 32],
+    reply: &DescribeReply,
+    corrected_now_ms: u64,
+) -> Result<VerifiedStoreRoute, DescriptionError> {
+    let route = verify_description(pin, reply, corrected_now_ms)?;
+    if reply.certificate.is_some() {
+        return Err(DescriptionError::UnexpectedCertificate);
+    }
+    if route.endpoint() != connected_endpoint {
+        return Err(DescriptionError::EndpointMismatch);
+    }
+    Ok(route)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::HubConnectError;
+mod tests;
 
-    #[test]
-    fn only_a_missing_answer_is_unreachable() {
-        assert!(matches!(
-            classify(MailboxClientError::Timeout),
-            MailboxProbeError::Unreachable
-        ));
-        assert!(matches!(
-            classify(MailboxClientError::Connect(HubConnectError::Timeout)),
-            MailboxProbeError::Unreachable
-        ));
-        assert!(matches!(
-            classify(MailboxClientError::InvalidResponse),
-            MailboxProbeError::NotAMailbox(MailboxClientError::InvalidResponse)
-        ));
-        // D7: an endpoint that refuses the mailbox protocol answered.
-        let refusal = crate::PeerLacksProtocol::new(
-            iroh::SecretKey::from_bytes(&[0xd7; 32]).public(),
-            crate::HubProtocol::Mailbox.alpn(),
-            None,
-        );
-        assert!(matches!(
-            classify(MailboxClientError::Connect(
-                HubConnectError::PeerLacksProtocol(refusal)
-            )),
-            MailboxProbeError::NotAMailbox(MailboxClientError::Connect(
-                HubConnectError::PeerLacksProtocol(_)
-            ))
-        ));
-    }
-}
+#[cfg(test)]
+mod pair_tests;
