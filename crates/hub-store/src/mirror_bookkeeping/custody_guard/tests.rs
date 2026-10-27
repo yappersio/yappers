@@ -1019,10 +1019,7 @@ fn cached_page_checkpoint_rejects_same_room_insertion_without_advancing_old_curs
 
 #[test]
 fn reproved_cleanup_rechecks_actual_peer_frontier_in_the_retirement_writer() {
-    use hub_core::{
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-    };
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
     struct Entropy(u8);
     impl EntropySource for Entropy {
@@ -1044,7 +1041,6 @@ fn reproved_cleanup_rechecks_actual_peer_frontier_in_the_retirement_writer() {
         .authorize_device(
             &first_device,
             IrohEndpointId::from_bytes([34; 32]),
-            MailboxInboxId::from_bytes([35; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -1097,7 +1093,6 @@ fn reproved_cleanup_rechecks_actual_peer_frontier_in_the_retirement_writer() {
         .authorize_device(
             &second_device,
             IrohEndpointId::from_bytes([44; 32]),
-            MailboxInboxId::from_bytes([45; 32]),
             GovernanceRefs::new(vec![first.unsigned.governance_op_id]).unwrap(),
             1,
         )

@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 233] = [
+const EXPECTED_TABLES: [&str; 232] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -135,8 +135,7 @@ const EXPECTED_TABLES: [&str; 233] = [
     "local_packet_activity",
     "device_routes",
     "hub_cards",
-    "local_mailbox_routes",
-    "local_mailbox_route_grace",
+    "local_hub_cards",
     "mailbox_terminal",
     "mailbox_send_meta",
     "mailbox_send_inner",
@@ -301,7 +300,7 @@ const EXPECTED_TABLES: [&str; 233] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 131);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 132);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -370,10 +369,8 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
     database
 }
 
-/// No pre-release store is migrated: a store with today's table set under any other version,
-/// older (the last pre-v1 schemas 125 and 126 among them, and 130, the last before the
-/// consolidated index tables of 131) or newer, is refused by version, repeatedly, and neither
-/// the database nor the identity and vault files beside it change.
+/// Every other marker, including 131, is refused before decoding account rows.
+/// Repeated attempts leave the database and its identity/vault files unchanged.
 #[test]
 fn other_schema_version_is_refused_without_touching_the_store() {
     for version in [
@@ -384,6 +381,7 @@ fn other_schema_version_is_refused_without_touching_the_store() {
         128,
         129,
         130,
+        131,
         CURRENT_SCHEMA_VERSION + 1,
         u64::MAX,
     ] {

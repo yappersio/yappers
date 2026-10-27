@@ -6,17 +6,17 @@ use hub_core::{
     audio::AUDIO_OFFER_CONTENT_TYPE,
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{
-        CanonicalBody, CanonicalWireError, decode_canonical_body, decode_wire_frame,
-        encode_wire_frame,
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        decode_wire_frame, encode_wire_frame,
     },
     friend::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendCarrierError,
         FriendDecisionBody, FriendPacketBody, FriendRequestBody,
     },
-    hub_card::{HubCard, HubCardShapeError, HubCardUnsigned},
+    hub_card::{HubCard, HubCardUnsigned},
     ids::{
         AccountId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId,
+        ManifestAuthorityEvidenceSetHash, ManifestId,
     },
     limits::{ABSOLUTE_FRAME_BODY_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES},
     manifest::{
@@ -32,18 +32,13 @@ use hub_core::{
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
     sender_authority::{ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactSubject},
     wire::{
-        ContentType, Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, HpkeEncapsulation,
-        KeyWrapSuite, PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext,
-        X25519PublicKey,
+        ContentType, Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
+        PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext, X25519PublicKey,
     },
 };
 
 fn bytes32(value: u8) -> [u8; 32] {
     [value; 32]
-}
-
-fn string<const N: usize>(value: &str) -> BoundedString<N> {
-    BoundedString::new(value.to_owned()).unwrap()
 }
 
 fn authority(packet: &PacketEnvelope) -> ArtifactAuthorityCarrier {
@@ -128,7 +123,6 @@ fn proof(account_id: AccountId, device_id: DeviceId) -> ManifestGovernanceProof 
 fn hub_card() -> HubCard {
     let account_id = AccountId::from_bytes(bytes32(1));
     let device_id = DeviceId::from_bytes(bytes32(2));
-    let mailbox_inbox_id = MailboxInboxId::from_bytes(bytes32(7));
     let proof = proof(account_id, device_id);
     let manifest_id = proof.manifest.decode().unwrap().manifest_id;
     let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
@@ -148,19 +142,6 @@ fn hub_card() -> HubCard {
             manifest_id,
             manifest_generation: 1,
             inline_manifest_proof: Some(proof_bytes),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(bytes32(8)),
-            mailbox_service_direct_addresses: BoundedVec::new(vec![
-                string("127.0.0.1:2000"),
-                string("127.0.0.1:3000"),
-            ])
-            .unwrap(),
-            mailbox_service_relay_urls: BoundedVec::new(vec![
-                string("https://mail-a.example"),
-                string("https://mail-b.example"),
-            ])
-            .unwrap(),
-            mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([9; 16]),
         },
         device_signature: Ed25519Signature::from_bytes([10; 64]),
     }
@@ -270,7 +251,7 @@ fn hub_card_rejects_noncanonical_manifest_proof() {
     card.unsigned.inline_manifest_proof = Some(BoundedBytes::new(vec![0xff]).unwrap());
     assert_eq!(
         card.unsigned.validate_shape(),
-        Err(HubCardShapeError::InvalidManifestProof)
+        Err(CanonicalShapeError::new("invalid canonical child"))
     );
 }
 
@@ -280,18 +261,40 @@ fn hub_card_rejects_manifest_selector_mismatch() {
     card.unsigned.manifest_generation = 2;
     assert_eq!(
         card.unsigned.validate_shape(),
-        Err(HubCardShapeError::ManifestSelectorMismatch)
+        Err(CanonicalShapeError::new("card manifest selector mismatch"))
     );
 }
 
 #[test]
-fn hub_card_rejects_duplicate_mailbox_hints() {
+fn hub_card_rejects_duplicate_live_route_hints() {
     let mut card = hub_card();
-    card.unsigned.mailbox_service_direct_addresses =
-        BoundedVec::new(vec![string("127.0.0.1:2000"), string("127.0.0.1:2000")]).unwrap();
+    use hub_core::manifest::{
+        DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned, DirectRouteAddress,
+    };
+    let address = DirectRouteAddress::Ipv4 {
+        octets: [127, 0, 0, 1],
+        port: 2000,
+    };
+    card.unsigned.route = Some(DeviceRouteEnvelope {
+        version: WireVersion::new(),
+        unsigned: DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: card.unsigned.account_id,
+            device_id: card.unsigned.signer_device_id,
+            device_generation: card.unsigned.signer_device_generation,
+            route_generation: 1,
+            issued_at_ms: 1,
+            expires_at_ms: 2,
+            hint_mode: DeviceRouteHintMode::DIRECT_ONLY,
+            direct_addresses: BoundedVec::new(vec![address, address]).unwrap(),
+            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        },
+        device_signature: Ed25519Signature::from_bytes([1; 64]),
+    });
     assert_eq!(
         card.unsigned.validate_shape(),
-        Err(HubCardShapeError::MailboxDirectAddressesNotSortedUnique)
+        Err(CanonicalShapeError::new("invalid card route"))
     );
 }
 
@@ -320,7 +323,7 @@ fn hub_card_rejects_endpoint_substitution_from_another_active_device() {
 
     assert_eq!(
         card.unsigned.validate_shape(),
-        Err(HubCardShapeError::SignerManifestMismatch)
+        Err(CanonicalShapeError::new("card signer authority mismatch"))
     );
 }
 

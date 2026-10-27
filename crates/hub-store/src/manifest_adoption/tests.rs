@@ -7,13 +7,8 @@ use hub_core::{
     },
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{
-        AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,
-        PairingSessionId,
-    },
-    manifest::{
-        DeviceManifest, DeviceRouteEnvelope, DeviceRouteUnsigned, DirectAddresses, RelayUrls,
-    },
+    ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, ManifestId, PairingSessionId},
+    manifest::{DeviceManifest, DeviceRouteEnvelope, DeviceRouteUnsigned, RelayUrls},
     manifest_refresh::{
         AssembledManifestRefreshClosure, ManifestRefreshClosureIdBody,
         ManifestRefreshEvidenceEntry, ManifestRefreshEvidenceSetHashBody, ManifestRefreshRequest,
@@ -24,8 +19,7 @@ use hub_core::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
     wire::{
-        CatalogRequestNonce, FriendSubmissionSecret, ManifestRefreshRequestNonce,
-        PairingTranscriptDigest, WireVersion,
+        CatalogRequestNonce, ManifestRefreshRequestNonce, PairingTranscriptDigest, WireVersion,
     },
 };
 use hub_crypto::{
@@ -42,8 +36,6 @@ use crate::{
 
 const REQUESTER_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([31; 32]);
 const RESPONDER_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([32; 32]);
-const MAILBOX_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([80; 32]);
-const MOVED_MAILBOX_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([82; 32]);
 
 struct PatternEntropy(u8);
 
@@ -75,12 +67,11 @@ impl Fixture {
         let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
         let responder = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let added = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
-        let mailbox = MailboxInboxId::from_bytes([40; 32]);
+
         let authorize_responder = root
             .authorize_device(
                 &responder,
                 RESPONDER_ENDPOINT,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -89,7 +80,6 @@ impl Fixture {
             .authorize_pending_device(
                 &requester,
                 REQUESTER_ENDPOINT,
-                mailbox,
                 GovernanceRefs::new(vec![authorize_responder.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -116,7 +106,6 @@ impl Fixture {
             .authorize_device(
                 &added,
                 IrohEndpointId::from_bytes([35; 32]),
-                mailbox,
                 GovernanceRefs::new(vec![activation.unsigned.governance_op_id]).unwrap(),
                 3,
             )
@@ -156,40 +145,25 @@ impl Fixture {
             store.manifests().put_trusted(&validated).unwrap(),
             ManifestPutOutcome::Inserted
         );
-        let initial_card = self.card(
-            self.initial_responder.clone(),
-            &self.initial_manifest,
-            1,
-            MAILBOX_ENDPOINT,
-        );
+        let initial_card = self.card(self.initial_responder.clone(), &self.initial_manifest, 1);
         let verified = verify_hub_card(&initial_card, &self.initial_manifest).unwrap();
         store
             .hub_cards()
-            .put_current_local_route(&validated, &verified, 1)
+            .put_current_local_route(&validated, &verified)
             .unwrap();
         install_ready_writer(store, self);
         put_checkpoint_bytes(store, &[9, 8, 7, 6]);
     }
 
     fn case(&self, route_generation: u64) -> AdoptionCase {
-        self.case_with_route_card(route_generation, 2, MAILBOX_ENDPOINT)
+        self.case_with_route_card(route_generation, 2)
     }
 
     /// The responder keeps its stable manifest endpoint; only its signed route and the
-    /// refreshed card's rotation epoch and mailbox service vary between cases.
-    fn case_with_route_card(
-        &self,
-        route_generation: u64,
-        rotation_epoch: u32,
-        mailbox_endpoint: IrohEndpointId,
-    ) -> AdoptionCase {
+    /// refreshed card's discovery epoch vary between cases.
+    fn case_with_route_card(&self, route_generation: u64, rotation_epoch: u32) -> AdoptionCase {
         let advertised = device_route(&self.root, &self.responder, route_generation);
-        let route_card = self.card(
-            advertised,
-            &self.target_manifest,
-            rotation_epoch,
-            mailbox_endpoint,
-        );
+        let route_card = self.card(advertised, &self.target_manifest, rotation_epoch);
         let mut envelopes = self.target_governance.clone();
         envelopes.sort_by_key(|operation| operation.unsigned.governance_op_id);
         let evidence = ManifestRefreshEvidenceSetHashBody::new(
@@ -246,7 +220,6 @@ impl Fixture {
         route: DeviceRouteEnvelope,
         manifest: &DeviceManifest,
         rotation_epoch: u32,
-        mailbox_endpoint: IrohEndpointId,
     ) -> HubCard {
         self.responder
             .sign_hub_card(HubCardUnsigned {
@@ -269,11 +242,6 @@ impl Fixture {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: mailbox_endpoint,
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([81; 16]),
             })
             .unwrap()
     }
@@ -343,7 +311,6 @@ struct RawState {
     manifest_state: BTreeMap<Vec<u8>, Vec<u8>>,
     pairing: BTreeMap<Vec<u8>, Vec<u8>>,
     routes: BTreeMap<Vec<u8>, Vec<u8>>,
-    grace: BTreeMap<Vec<u8>, Vec<u8>>,
     route_current: BTreeMap<Vec<u8>, Vec<u8>>,
     checkpoints: BTreeMap<Vec<u8>, Vec<u8>>,
 }
@@ -375,19 +342,14 @@ fn newer_responder_route_adopts_atomically_and_installs_route() {
     assert_ne!(after.pairing, before.pairing);
     assert_ne!(after.routes, before.routes);
     assert!(after.checkpoints.is_empty());
-    let routes = store
+    let card = store
         .hub_cards()
-        .mailbox_poll_routes(fixture.account_id(), 2)
+        .local_route_card(fixture.account_id())
         .unwrap()
         .unwrap();
+    assert_eq!(card.unsigned.iroh_endpoint_id, RESPONDER_ENDPOINT);
     assert_eq!(
-        routes.current().unsigned.iroh_endpoint_id,
-        RESPONDER_ENDPOINT
-    );
-    assert_eq!(
-        routes
-            .current()
-            .unsigned
+        card.unsigned
             .route
             .as_ref()
             .map(|route| route.unsigned.route_generation),
@@ -396,14 +358,13 @@ fn newer_responder_route_adopts_atomically_and_installs_route() {
 }
 
 #[test]
-fn equal_epoch_route_conflict_commits_authority_and_removes_route() {
+fn same_discovery_epoch_permits_a_new_authenticated_device_route() {
     let directory = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
-    // The installed card holds rotation epoch 1, so a refreshed card naming another mailbox
-    // service at that epoch conflicts: the authority commits and the local route is removed.
-    let case = fixture.case_with_route_card(2, 1, MOVED_MAILBOX_ENDPOINT);
+    // Live device routes advance independently of the account discovery epoch.
+    let case = fixture.case_with_route_card(2, 1);
     let result = store
         .adopt_same_account_manifest(&case.request, &case.refresh, 2)
         .unwrap();
@@ -412,17 +373,19 @@ fn equal_epoch_route_conflict_commits_authority_and_removes_route() {
     assert_eq!(result.governance, GovernanceDeltaApplyOutcome::Applied);
     assert_eq!(result.manifest, ManifestPutOutcome::Inserted);
     assert_eq!(result.writer, PairingWriterManifestOutcome::Advanced);
-    assert_eq!(result.route, SameAccountRouteOutcome::Removed);
-    assert!(state.routes.is_empty());
-    assert!(state.grace.is_empty());
+    assert!(matches!(
+        result.route,
+        SameAccountRouteOutcome::Installed(HubCardPutOutcome::Updated)
+    ));
+    assert!(!state.routes.is_empty());
     assert!(state.checkpoints.is_empty());
-    assert!(
-        store
-            .hub_cards()
-            .mailbox_poll_routes(fixture.account_id(), 2)
-            .unwrap()
-            .is_none()
-    );
+    let card = store
+        .hub_cards()
+        .local_route_card(fixture.account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.unsigned.rotation_epoch, 1);
+    assert_eq!(card.unsigned.route.unwrap().unsigned.route_generation, 2);
 }
 
 #[test]
@@ -498,10 +461,9 @@ fn injected_adoption_fault_reopens_all_state_unchanged() {
     assert_eq!(
         reopened
             .hub_cards()
-            .mailbox_poll_routes(fixture.account_id(), 2)
+            .local_route_card(fixture.account_id())
             .unwrap()
             .unwrap()
-            .current()
             .unsigned
             .route,
         Some(fixture.initial_responder)
@@ -592,7 +554,7 @@ impl GuardRace {
             ),
             Self::Route => mutate_existing(
                 &write,
-                schema::LOCAL_MAILBOX_ROUTES,
+                schema::LOCAL_HUB_CARDS,
                 fixture.account_id().as_bytes(),
             ),
             Self::RouteRevision => mutate_existing(&write, schema::HUB_CARD_CURRENT, b"revision"),
@@ -781,8 +743,7 @@ fn raw_state(store: &Store) -> RawState {
         manifests: raw_table(&read, schema::MANIFESTS),
         manifest_state: raw_table(&read, schema::MANIFEST_STATE),
         pairing: raw_table(&read, schema::PAIRING_BOOTSTRAPS),
-        routes: raw_table(&read, schema::LOCAL_MAILBOX_ROUTES),
-        grace: raw_table(&read, schema::LOCAL_MAILBOX_ROUTE_GRACE),
+        routes: raw_table(&read, schema::LOCAL_HUB_CARDS),
         route_current: raw_table(&read, schema::HUB_CARD_CURRENT),
         checkpoints: raw_table(&read, schema::ACCOUNT_VIEW_CHECKPOINTS),
     }

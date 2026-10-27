@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
     ids::{AccountId, GovernanceOpId, IrohEndpointId, ManifestId},
     manifest::{DeviceManifest, DeviceRouteEnvelope},
@@ -175,7 +175,7 @@ fn prepare_same_account_manifest_adoption(
         .as_ref()
         .map(|route| prepare_route_admission_in_read(&read, governance.authority(), route, now_ms))
         .transpose()?;
-    let route = prepare_adoption_route_in_read(&read, target_manifest, refresh, now_ms)?;
+    let route = prepare_adoption_route_in_read(&read, target_manifest, refresh)?;
     drop(read);
 
     let mut prepared = PreparedSameAccountManifestAdoption {
@@ -240,7 +240,6 @@ fn prepare_adoption_route_in_read(
     read: &redb::ReadTransaction,
     target_manifest: &DeviceManifest,
     refresh: &AssembledManifestRefreshClosure,
-    now_ms: u64,
 ) -> Result<PreparedAdoptionRoute, SameAccountManifestAdoptionError> {
     let account_id = refresh.closure.responder_account;
     match prepare_adopted_refresh_route_in_read(
@@ -248,7 +247,6 @@ fn prepare_adoption_route_in_read(
         target_manifest,
         &refresh.route_card,
         &refresh.envelopes,
-        now_ms,
     ) {
         Ok(route) => Ok(PreparedAdoptionRoute::Install(Box::new(route))),
         Err(error) if is_nonfatal_route_conflict(&error) => Ok(PreparedAdoptionRoute::Remove(
@@ -445,11 +443,7 @@ fn validate_commitments(
 }
 
 fn is_nonfatal_route_conflict(error: &crate::HubCardStoreError) -> bool {
-    matches!(
-        error,
-        crate::HubCardStoreError::ManifestLineageConflicted
-            | crate::HubCardStoreError::RotationEpochConflicted { .. }
-    )
+    matches!(error, crate::HubCardStoreError::ManifestLineageConflicted)
 }
 
 fn writer_changed(outcome: PairingWriterManifestOutcome) -> bool {

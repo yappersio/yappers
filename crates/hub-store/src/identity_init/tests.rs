@@ -2,7 +2,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
@@ -776,7 +776,6 @@ fn pairing_transcript_for_session(
         .authorize_device(
             &approver,
             approver_endpoint_id,
-            MailboxInboxId::from_bytes([33; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -791,13 +790,14 @@ fn pairing_transcript_for_session(
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(governance_operations).unwrap(),
         checkpoint: None,
     };
     let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-        &proof.manifest,
+        &proof.manifest.decode().unwrap(),
         proof.governance_operations.as_slice(),
     )
     .unwrap();
@@ -863,7 +863,6 @@ fn identity_with_mnemonic(seed: u8, words: &str) -> (InitialIdentity, AccountId)
         .authorize_device(
             &device,
             endpoint_secret.endpoint_id(),
-            MailboxInboxId::from_bytes([seed.wrapping_add(3); 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )

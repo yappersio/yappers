@@ -554,12 +554,10 @@ mod tests {
     use hub_core::{
         governance::{GovernanceEnvelope, GovernanceRefs},
         hub_card::HubCardUnsigned,
-        ids::MailboxInboxId,
         manifest::{
-            DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-            RelayUrls,
+            DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, RelayUrls,
         },
-        wire::{FriendSubmissionSecret, WireVersion},
+        wire::WireVersion,
     };
     use hub_crypto::{
         AccountMnemonic, CryptographicallyVerifiedHubCard, DeviceKeyBundle, EntropyError,
@@ -583,7 +581,7 @@ mod tests {
         root: RootSigningKey,
         device: DeviceKeyBundle,
         endpoint: IrohEndpointId,
-        mailbox: MailboxInboxId,
+
         governance: Vec<GovernanceEnvelope>,
         manifest: ValidatedManifest,
     }
@@ -596,12 +594,11 @@ mod tests {
                 .unwrap();
             let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
             let endpoint = IrohEndpointId::from_bytes([30; 32]);
-            let mailbox = MailboxInboxId::from_bytes([31; 32]);
+
             let authorize = root
                 .authorize_device(
                     &device,
                     endpoint,
-                    mailbox,
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -620,7 +617,7 @@ mod tests {
                 root,
                 device,
                 endpoint,
-                mailbox,
+
                 governance,
                 manifest,
             }
@@ -669,11 +666,6 @@ mod tests {
                     manifest_id: self.manifest.manifest_id(),
                     manifest_generation: self.manifest.manifest().id_body.generation,
                     inline_manifest_proof: None,
-                    mailbox_service_endpoint_id: IrohEndpointId::from_bytes([40; 32]),
-                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    mailbox_inbox_id: self.mailbox,
-                    friend_submission_secret: FriendSubmissionSecret::from_bytes([41; 16]),
                 })
                 .unwrap();
             verify_hub_card(&card, self.manifest.manifest()).unwrap()
@@ -698,7 +690,6 @@ mod tests {
                 .authorize_device(
                     &second,
                     IrohEndpointId::from_bytes([51; 32]),
-                    self.mailbox,
                     GovernanceRefs::new(vec![self.governance[0].unsigned.governance_op_id])
                         .unwrap(),
                     1,

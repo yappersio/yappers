@@ -18,20 +18,16 @@ use hub_core::{
     governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
-        AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, MailboxInboxId,
+        AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId,
         ManifestAuthorityEvidenceSetHash, ManifestId, PeerGovernanceEvidenceSetHash,
     },
-    manifest::{DirectAddresses, RelayUrls},
     manifest_authority::{
         ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
         ManifestAuthorityCommitment, ManifestAuthoritySubject,
         derive_manifest_authority_binding_id,
     },
     message::MessageType,
-    wire::{
-        CatalogRequestNonce, DocumentKind, Ed25519PublicKey, Ed25519Signature,
-        FriendSubmissionSecret, WireVersion,
-    },
+    wire::{CatalogRequestNonce, DocumentKind, Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 
 fn descriptors(account: AccountId) -> Vec<SyncDocumentDescriptor> {
@@ -102,13 +98,6 @@ fn hub_card(account_marker: u8) -> HubCard {
             manifest_id: ManifestId::from_bytes([account_marker.wrapping_add(3); 32]),
             manifest_generation: 1,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
-                [account_marker.wrapping_add(4); 32],
-            ),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([account_marker.wrapping_add(5); 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([account_marker; 16]),
         },
         device_signature: Ed25519Signature::from_bytes([account_marker.wrapping_add(6); 64]),
     }

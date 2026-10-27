@@ -17,13 +17,12 @@ use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
     ids::{
-        AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestId, PacketId, PairingSessionId, RelationshipEventId,
+        AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, ManifestId,
+        PacketId, PairingSessionId, RelationshipEventId,
     },
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
-        DeviceManifest, DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
-        ManifestProofBytes, RelayUrls,
+        DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
     },
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
@@ -51,8 +50,8 @@ use hub_core::{
         derive_relationship_quarantine_set_hash,
     },
     wire::{
-        ContentType, DocumentKind, FriendDecisionKind, FriendSubmissionSecret, PacketKind,
-        PairingMode, PairingNonce, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
+        ContentType, DocumentKind, FriendDecisionKind, PacketKind, PairingMode, PairingNonce,
+        PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -244,7 +243,10 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: fixture.initial_sender_manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(fixture.initial_sender_manifest.clone()),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(
             fixture.initial_sender_governance.as_slice().to_vec(),
         )
@@ -299,7 +301,6 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
         .authorize_pending_device(
             &target,
             proposal.stable_device_proof.unsigned.iroh_endpoint_id,
-            fixture.initial_sender_manifest.id_body.mailbox_inbox_id,
             refs([authorization.unsigned.governance_op_id]),
             1,
         )

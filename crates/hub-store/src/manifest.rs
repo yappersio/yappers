@@ -1286,7 +1286,6 @@ store_error_from_redb!(ManifestStoreError);
 mod tests {
     use hub_core::{
         governance::GovernanceRefs,
-        ids::MailboxInboxId,
         manifest::{ActiveDevices, ManifestIdBody, derive_manifest_id},
         wire::WireVersion,
     };
@@ -1583,12 +1582,12 @@ mod tests {
 
     fn test_manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation,
             governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
             active_devices: ActiveDevices::new(Vec::new()).expect("active devices"),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

@@ -14,10 +14,7 @@ use hub_core::{
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::GovernanceRefs,
-    ids::{
-        AccountId, DeviceId, EncryptionKeyId, FriendRequestId, MailboxInboxId, ManifestId,
-        RelationshipEventId,
-    },
+    ids::{AccountId, DeviceId, EncryptionKeyId, FriendRequestId, ManifestId, RelationshipEventId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
     peer_governance::{
@@ -194,12 +191,12 @@ pub(crate) fn open_store_with_accepted_contact(
 
 fn accepted_checkpoint(local_account: AccountId, peer_account: AccountId) -> AccountViewCheckpoint {
     let manifest_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: local_account,
         generation: 1,
         governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
         active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([31; 32]),
     };
     let manifest = DeviceManifest {
         version: WireVersion::new(),

@@ -21,10 +21,10 @@ use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
     ids::{
-        AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestId, RelationshipEventId,
+        AccountId, DeliveryId, FriendRequestId, GovernanceOpId, IrohEndpointId, ManifestId,
+        RelationshipEventId,
     },
-    manifest::{DeviceManifest, DirectAddresses, RelayUrls},
+    manifest::DeviceManifest,
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{
         RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
@@ -38,8 +38,8 @@ use hub_core::{
     },
     relationship_store::RelationshipQuarantineFrontier,
     wire::{
-        ContentType, DocumentKind, FriendDecisionKind, FriendSubmissionSecret, PacketKind,
-        PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
+        ContentType, DocumentKind, FriendDecisionKind, PacketKind, PayloadClass, ReceiptStatus,
+        RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{

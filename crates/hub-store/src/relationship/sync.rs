@@ -588,10 +588,7 @@ mod tests {
         codec::encode_canonical_body,
         document::RelationshipDocumentIdBody,
         governance::GovernanceRefs,
-        ids::{
-            AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId,
-            PeerGovernanceEvidenceSetHash,
-        },
+        ids::{AccountId, FriendRequestId, IrohEndpointId, PeerGovernanceEvidenceSetHash},
         relationship::{
             RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
             RelationshipEventUnsigned, derive_relationship_event_id,
@@ -646,7 +643,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([21; 32]),
-                    MailboxInboxId::from_bytes([22; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )

@@ -5,14 +5,14 @@ use region_growth::encode_canonical_body;
 use hub_core::{
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{IrohEndpointId, MailboxInboxId},
+    ids::IrohEndpointId,
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned,
         DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, RelayUrls, derive_manifest_id,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
+        RelayUrls, derive_manifest_id,
     },
-    wire::{Ed25519Signature, FriendSubmissionSecret, WireVersion},
+    wire::{Ed25519Signature, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
@@ -120,11 +120,6 @@ impl Fixture {
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap(),
             ),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([21; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([8; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([22; 16]),
         }
     }
 

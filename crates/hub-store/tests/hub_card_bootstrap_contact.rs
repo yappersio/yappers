@@ -7,9 +7,8 @@
 use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls},
-    wire::{FriendSubmissionSecret, WireVersion},
+    ids::{AccountId, IrohEndpointId},
+    wire::WireVersion,
 };
 use hub_crypto::{
     AccountMnemonic, CryptographicallyVerifiedHubCard, DeviceKeyBundle, EntropyError,
@@ -48,12 +47,11 @@ impl PeerFixture {
             .derive_root_signing_key()
             .unwrap();
         let device = device(10);
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
+
         let authorize = root
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([40; 32]),
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -78,11 +76,6 @@ impl PeerFixture {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([50; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: mailbox,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([60; 16]),
             })
             .unwrap();
         let verified_card = verify_hub_card(&card, &manifest).unwrap();

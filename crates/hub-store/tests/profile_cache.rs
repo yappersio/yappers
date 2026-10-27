@@ -1,7 +1,7 @@
 use hub_core::{
     domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId},
     profile_card::{ProfileCardExt, ProfileCardUnsigned},
     wire::WireVersion,
 };
@@ -48,7 +48,6 @@ impl Fixture {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([40; 32]),
-                MailboxInboxId::from_bytes([30; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

@@ -42,6 +42,9 @@ pub enum StoreError {
     MissingSchema,
     #[error("Hub durable index is corrupt: {0}")]
     Corrupt(&'static str),
+    /// A retained account body has future semantics; callers keep it read-only.
+    #[error("stored account body requires a newer reader: {0:?}")]
+    UnknownBody(hub_core::codec::UnknownPart),
     #[error("vault record does not exist")]
     VaultNotFound,
     #[error("vault record already exists")]
@@ -144,6 +147,7 @@ impl StoreError {
             | Self::VaultConflict { .. }
             | Self::IdentityInitConflict
             | Self::AccountBackupConflict => StoreFailureKind::Other,
+            Self::UnknownBody(_) => StoreFailureKind::Other,
         }
     }
 }

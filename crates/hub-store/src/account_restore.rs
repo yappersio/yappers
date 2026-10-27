@@ -516,8 +516,6 @@ impl Store {
         let manifest = authority.manifest();
         if !(manifest == &history.snapshot.manifest
             || manifest.id_body.generation > history.snapshot.manifest.id_body.generation)
-            || manifest.id_body.mailbox_inbox_id
-                != history.snapshot.manifest.id_body.mailbox_inbox_id
             || !manifest
                 .id_body
                 .active_devices
@@ -651,7 +649,6 @@ impl Store {
             || payload.iroh_endpoint_id != identity.iroh_endpoint_id()
             || payload.signing_public_key != binding.signing_public_key()
             || payload.encryption_public_key != binding.encryption_public_key()
-            || payload.mailbox_inbox_id != history.snapshot.manifest.id_body.mailbox_inbox_id
         {
             return Err(StoreError::IdentityInitCorrupt(
                 "root reconciliation credential mismatch",
@@ -937,7 +934,6 @@ impl Store {
         if payload.device_id != pending.status.device_id
             || payload.device_generation != pending.status.device_generation
             || payload.iroh_endpoint_id != pending.status.endpoint_id
-            || payload.mailbox_inbox_id != history.snapshot.manifest.id_body.mailbox_inbox_id
             || payload.signing_public_key != device_binding.signing_public_key()
             || payload.encryption_public_key != device_binding.encryption_public_key()
         {
@@ -1382,7 +1378,7 @@ mod tests {
         root: &hub_crypto::RootSigningKey,
         device: &DeviceKeyBundle,
         endpoint: IrohEndpointId,
-        inbox: hub_core::ids::MailboxInboxId,
+
         parents: hub_core::governance::GovernanceRefs,
         height: u64,
     ) -> hub_core::governance::GovernanceEnvelope {
@@ -1395,7 +1391,6 @@ mod tests {
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
                 iroh_endpoint_id: endpoint,
-                mailbox_inbox_id: inbox,
             },
             parents,
             height,
@@ -1440,13 +1435,12 @@ mod tests {
 
     fn activation_fixture() -> ActivationFixture {
         use hub_core::{
-            bounded::BoundedVec,
             governance::GovernanceRefs,
             hub_card::HubCardUnsigned,
             ids::MailboxRequestId,
             mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             manifest_authority::ManifestAuthorityCommitment,
-            wire::{FriendSubmissionSecret, WireVersion},
+            wire::WireVersion,
         };
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
@@ -1456,15 +1450,9 @@ mod tests {
         let account = root.account_id();
         let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let old_endpoint = IrohEndpointId::from_bytes([181; 32]);
-        let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
+
         let old_authorization = root
-            .authorize_device(
-                &old,
-                old_endpoint,
-                inbox,
-                GovernanceRefs::new(vec![]).unwrap(),
-                0,
-            )
+            .authorize_device(&old, old_endpoint, GovernanceRefs::new(vec![]).unwrap(), 0)
             .unwrap();
         let mut governance = vec![old_authorization];
         let complete = hub_viewbase::validate_complete_governance(account, &governance).unwrap();
@@ -1483,11 +1471,6 @@ mod tests {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([182; 32]),
-                mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
-                mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
-                mailbox_inbox_id: inbox,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([183; 16]),
             })
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
@@ -1509,7 +1492,7 @@ mod tests {
             version: WireVersion::new(),
             request_id: MailboxRequestId::from_bytes([185; 16]),
             account_id: account,
-            service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+            service_endpoint_id: IrohEndpointId::from_bytes([182; 32]),
             claimant_endpoint_id: endpoint.endpoint_id(),
             nonce: pending.nonce(),
             commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
@@ -1537,7 +1520,6 @@ mod tests {
             &root,
             &device,
             endpoint.endpoint_id(),
-            inbox,
             manifest.id_body.governance_heads.clone(),
             1,
         );
@@ -2105,7 +2087,6 @@ mod tests {
             &fixture.root,
             &sibling,
             IrohEndpointId::from_bytes([231; 32]),
-            manifest.id_body.mailbox_inbox_id,
             manifest.id_body.governance_heads.clone(),
             fixture
                 .governance
@@ -2148,13 +2129,12 @@ mod tests {
     #[test]
     fn verified_history_installs_a_child_crash_recovers_and_ready_drops_old_credentials() {
         use hub_core::{
-            bounded::BoundedVec,
             governance::GovernanceRefs,
             hub_card::HubCardUnsigned,
             ids::MailboxRequestId,
             mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             manifest_authority::ManifestAuthorityCommitment,
-            wire::{FriendSubmissionSecret, WireVersion},
+            wire::WireVersion,
         };
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
@@ -2164,15 +2144,9 @@ mod tests {
         let account = root.account_id();
         let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let old_endpoint = IrohEndpointId::from_bytes([35; 32]);
-        let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
+
         let old_authorization = root
-            .authorize_device(
-                &old,
-                old_endpoint,
-                inbox,
-                GovernanceRefs::new(vec![]).unwrap(),
-                0,
-            )
+            .authorize_device(&old, old_endpoint, GovernanceRefs::new(vec![]).unwrap(), 0)
             .unwrap();
         let history = vec![old_authorization];
         let complete = hub_viewbase::validate_complete_governance(account, &history).unwrap();
@@ -2190,11 +2164,6 @@ mod tests {
             manifest_id: old_manifest.manifest_id,
             manifest_generation: old_manifest.id_body.generation,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
-            mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
-            mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
-            mailbox_inbox_id: inbox,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([37; 16]),
         };
         let old_card = old.sign_hub_card(card_body.clone()).unwrap();
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
@@ -2219,7 +2188,7 @@ mod tests {
             version: WireVersion::new(),
             request_id: MailboxRequestId::from_bytes([39; 16]),
             account_id: account,
-            service_endpoint_id: card_body.mailbox_service_endpoint_id,
+            service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
             claimant_endpoint_id: endpoint.endpoint_id(),
             nonce: pending.nonce(),
             commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
@@ -2256,7 +2225,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )
@@ -2272,7 +2240,6 @@ mod tests {
             &root,
             &device,
             endpoint.endpoint_id(),
-            inbox,
             old_manifest.id_body.governance_heads.clone(),
             1,
         );
@@ -2341,7 +2308,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 old_manifest.id_body.governance_heads.clone(),
                 1,
             )
@@ -2401,7 +2367,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 revoked_manifest.id_body.governance_heads.clone(),
                 2,
             )
@@ -2455,7 +2420,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 GovernanceRefs::new(union_heads.clone()).unwrap(),
                 1,
             )
@@ -2605,7 +2569,7 @@ mod tests {
         let verified_card = hub_crypto::verify_hub_card(&new_card, &manifest).unwrap();
         store
             .hub_cards()
-            .put_current_local_route(&trusted, &verified_card, 101)
+            .put_current_local_route(&trusted, &verified_card)
             .unwrap();
         let ready = store.complete_account_restore(2).unwrap();
         assert_eq!(ready.phase, AccountRestoreJournalPhase::Ready);
@@ -2698,7 +2662,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([7; 32]),
-                hub_core::ids::MailboxInboxId::from_bytes([12; 32]),
                 hub_core::governance::GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )
@@ -3102,18 +3065,10 @@ mod tests {
             .map(|operation| operation.unsigned.id_body.logical_height)
             .max()
             .unwrap();
-        let inbox = store
-            .manifests()
-            .get_trusted(status.account_id, identity.manifest_id())
-            .unwrap()
-            .unwrap()
-            .id_body
-            .mailbox_inbox_id;
         let added = root
             .authorize_device(
                 &DeviceKeyBundle::generate(1, &mut Entropy(200)).unwrap(),
                 IrohEndpointId::from_bytes([199; 32]),
-                inbox,
                 hub_core::governance::GovernanceRefs::new(frontier.clone()).unwrap(),
                 height + 1,
             )

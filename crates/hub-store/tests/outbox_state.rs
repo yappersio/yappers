@@ -1444,12 +1444,12 @@ fn devices_manifest(
         .collect::<Vec<_>>();
     entries.sort_unstable_by_key(|entry| entry.device_id);
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
         active_devices: ActiveDevices::new(entries).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

@@ -301,7 +301,7 @@ mod tests {
         *ACCOUNT.get_or_init(|| hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap().account_id())
     }
     fn install(store: &Store, device: &DeviceKeyBundle) {
-        use hub_core::{governance::GovernanceRefs, ids::MailboxInboxId};
+        use hub_core::governance::GovernanceRefs;
         use hub_crypto::{AccountMnemonic, IrohEndpointSecret, VaultPassword, VaultRecord};
         let mnemonic = AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
         let root = mnemonic.derive_root_signing_key().unwrap();
@@ -322,7 +322,6 @@ mod tests {
             .authorize_device(
                 device,
                 endpoint.endpoint_id(),
-                MailboxInboxId::from_bytes([7; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

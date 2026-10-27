@@ -1,4 +1,13 @@
-﻿use std::collections::{BTreeMap, BTreeSet};
+//! Pure current live-card selection preserves manifest, discovery and device-route high waters.
+#![deny(missing_docs)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     hub_card::HubCard,
@@ -8,17 +17,29 @@ use hub_core::{
 
 use super::{CardAuthority, HubCardSnapshot, HubCardStoreError, StoredCard};
 
+/// A bounded proposal either advances state, is refused, or records an authenticated conflict.
 pub(super) enum ProposedEvaluation {
+    /// The proposal can be installed under the supplied complete authority.
     Accept,
+    /// Refusal leaves the existing monotonic state intact.
     Reject(HubCardStoreError),
+    /// The conflicting signed evidence remains durable until a later valid advance.
     RecordConflict(HubCardStoreError),
 }
 
+/// Evaluates complete authority, discovery epochs and per-device live route generations.
 pub(super) fn evaluate_proposed(
     existing: &[StoredCard],
     proposed: &HubCard,
     proposed_authority: &CardAuthority,
 ) -> ProposedEvaluation {
+    if proposed_authority.manifest.id_body.account_id != proposed.unsigned.account_id
+        || existing
+            .iter()
+            .any(|stored| stored.card.unsigned.account_id != proposed.unsigned.account_id)
+    {
+        return ProposedEvaluation::Reject(HubCardStoreError::AuthorityMismatch);
+    }
     if existing.is_empty() {
         return ProposedEvaluation::Accept;
     }
@@ -38,11 +59,13 @@ pub(super) fn evaluate_proposed(
         return ProposedEvaluation::Reject(HubCardStoreError::ManifestLineageRollback);
     }
 
-    let max_rotation_epoch = existing
+    let Some(max_rotation_epoch) = existing
         .iter()
         .map(|stored| stored.card.unsigned.rotation_epoch)
         .max()
-        .expect("non-empty cards");
+    else {
+        return ProposedEvaluation::Reject(HubCardStoreError::Corrupt("no existing live card"));
+    };
     match proposed.unsigned.rotation_epoch.cmp(&max_rotation_epoch) {
         std::cmp::Ordering::Less => {
             return ProposedEvaluation::Reject(HubCardStoreError::RotationEpochRollback {
@@ -50,20 +73,7 @@ pub(super) fn evaluate_proposed(
                 proposed: proposed.unsigned.rotation_epoch,
             });
         }
-        std::cmp::Ordering::Equal => {
-            if existing
-                .iter()
-                .filter(|stored| stored.card.unsigned.rotation_epoch == max_rotation_epoch)
-                .any(|stored| !same_account_route(&stored.card, proposed))
-            {
-                return ProposedEvaluation::RecordConflict(
-                    HubCardStoreError::RotationEpochConflicted {
-                        epoch: max_rotation_epoch,
-                    },
-                );
-            }
-        }
-        std::cmp::Ordering::Greater => {}
+        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {}
     }
 
     if existing.iter().any(|stored| {
@@ -114,6 +124,7 @@ pub(super) fn evaluate_proposed(
     ProposedEvaluation::Accept
 }
 
+/// Selects superseded signer evidence and cards whose signer is no longer active.
 pub(super) fn stale_route_keys(
     existing: &[StoredCard],
     proposed: &HubCard,
@@ -131,10 +142,17 @@ pub(super) fn stale_route_keys(
         .collect()
 }
 
+/// Selects the unique current authority and independent device routes without granting stale rights.
 pub(super) fn current_snapshot(
     account_id: AccountId,
     stored: &[StoredCard],
 ) -> Result<HubCardSnapshot, HubCardStoreError> {
+    if stored.iter().any(|stored| {
+        stored.card.unsigned.account_id != account_id
+            || stored.authority.manifest.id_body.account_id != account_id
+    }) {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
     let maximal = stored
         .iter()
         .filter(|candidate| {
@@ -151,32 +169,22 @@ pub(super) fn current_snapshot(
     if manifest_ids.len() != 1 {
         return Err(HubCardStoreError::ManifestLineageConflicted);
     }
-    let manifest_id = *manifest_ids.iter().next().expect("one maximal manifest");
-    let max_manifest_generation = maximal[0].card.unsigned.manifest_generation;
+    let dominant = maximal
+        .first()
+        .copied()
+        .ok_or(HubCardStoreError::Corrupt("no maximal live card"))?;
+    let manifest_id = dominant.card.unsigned.manifest_id;
+    let max_manifest_generation = dominant.card.unsigned.manifest_generation;
     let max_rotation_epoch = stored
         .iter()
         .map(|stored| stored.card.unsigned.rotation_epoch)
         .max()
-        .expect("stored account has cards");
-    let rotation_cards = stored
-        .iter()
-        .filter(|stored| stored.card.unsigned.rotation_epoch == max_rotation_epoch)
-        .collect::<Vec<_>>();
-    let route = &rotation_cards[0].card;
-    if rotation_cards
-        .iter()
-        .any(|stored| !same_account_route(&stored.card, route))
-    {
-        return Err(HubCardStoreError::RotationEpochConflicted {
-            epoch: max_rotation_epoch,
-        });
-    }
+        .ok_or(HubCardStoreError::Corrupt("no stored live card"))?;
     let candidates = stored
         .iter()
         .filter(|stored| {
             stored.card.unsigned.manifest_id == manifest_id
                 && stored.card.unsigned.rotation_epoch == max_rotation_epoch
-                && same_account_route(&stored.card, route)
         })
         .collect::<Vec<_>>();
     if candidates.is_empty() {
@@ -221,7 +229,10 @@ pub(super) fn current_snapshot(
                 }
             })
             .collect::<Vec<_>>();
-        let selected = current[0];
+        let selected = current
+            .first()
+            .copied()
+            .ok_or(HubCardStoreError::Corrupt("no current device route"))?;
         if max_generation != 0
             && current
                 .iter()
@@ -233,7 +244,7 @@ pub(super) fn current_snapshot(
         }
         cards.push(selected.card.clone());
     }
-    let manifest = &maximal[0].authority.manifest;
+    let manifest = &dominant.authority.manifest;
     let mut device_routes = Vec::<DeviceRouteEnvelope>::new();
     for entry in manifest.id_body.active_devices.as_slice() {
         let routes = stored
@@ -264,7 +275,7 @@ pub(super) fn current_snapshot(
         };
         if current.iter().any(|binding| **binding != *selected) {
             return Err(HubCardStoreError::RouteGenerationConflicted {
-                generation: max_generation.expect("current route has a generation"),
+                generation: selected.unsigned.route_generation,
             });
         }
         device_routes.push(selected.clone());
@@ -281,13 +292,19 @@ pub(super) fn current_snapshot(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Authenticated relationship between two complete governance frontiers.
 pub(super) enum ManifestRelation {
+    /// Both cards name the same exact manifest.
     Same,
+    /// The existing frontier causally precedes the proposed authority.
     ExistingAncestor,
+    /// The proposal would regress the installed authority.
     ProposedAncestor,
+    /// Neither complete frontier contains the other.
     Incomparable,
 }
 
+/// Compares complete authenticated governance heads, independently of routing hints.
 pub(super) fn manifest_relation(
     existing: &StoredCard,
     proposed: &HubCard,
@@ -319,6 +336,7 @@ pub(super) fn manifest_relation(
     }
 }
 
+/// Collects the exact manifest-rooted closure; incomplete evidence yields no authority.
 pub(super) fn reachable_governance(
     proof: &ManifestGovernanceProof,
 ) -> Option<BTreeSet<hub_core::ids::GovernanceOpId>> {
@@ -328,7 +346,8 @@ pub(super) fn reachable_governance(
         .iter()
         .map(|operation| (operation.unsigned.governance_op_id, operation))
         .collect::<BTreeMap<_, _>>();
-    let mut pending = proof.manifest.id_body.governance_heads.as_slice().to_vec();
+    let manifest = proof.manifest.decode().ok()?;
+    let mut pending = manifest.id_body.governance_heads.as_slice().to_vec();
     let mut reachable = BTreeSet::new();
     while let Some(operation_id) = pending.pop() {
         if !reachable.insert(operation_id) {
@@ -343,15 +362,6 @@ pub(super) fn reachable_governance(
 fn same_signer(left: &HubCard, right: &HubCard) -> bool {
     left.unsigned.signer_device_id == right.unsigned.signer_device_id
         && left.unsigned.signer_device_generation == right.unsigned.signer_device_generation
-}
-
-fn same_account_route(left: &HubCard, right: &HubCard) -> bool {
-    left.unsigned.mailbox_service_endpoint_id == right.unsigned.mailbox_service_endpoint_id
-        && left.unsigned.mailbox_service_direct_addresses
-            == right.unsigned.mailbox_service_direct_addresses
-        && left.unsigned.mailbox_service_relay_urls == right.unsigned.mailbox_service_relay_urls
-        && left.unsigned.mailbox_inbox_id == right.unsigned.mailbox_inbox_id
-        && left.unsigned.friend_submission_secret == right.unsigned.friend_submission_secret
 }
 
 fn signer_active_in(stored: &StoredCard, manifest: &DeviceManifest) -> bool {

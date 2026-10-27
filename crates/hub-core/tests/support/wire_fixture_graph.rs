@@ -12,8 +12,8 @@ use hub_core::{
     },
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
-        AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId,
-        ManifestId, PairingSessionId,
+        AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, ManifestId,
+        PairingSessionId,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint,
@@ -34,10 +34,10 @@ use hub_core::{
     relationship_proof::RelationshipLaneProofCarrier,
     wire::{
         CapabilitySecret, ContentType, DescriptorCarrierKind, DeviceOperationKind, DocumentKind,
-        Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, GovernanceActionKind,
-        HpkeEncapsulation, KeyWrapSuite, MailboxCommandCarrierKind, PacketKind, PacketNonce,
-        PairingCarrierKind, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
-        WrappedKeyCiphertext, X25519PublicKey, derive_encryption_key_id,
+        Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, HpkeEncapsulation, KeyWrapSuite,
+        MailboxCommandCarrierKind, PacketKind, PacketNonce, PairingCarrierKind, PayloadClass,
+        ReceiptStatus, RelationshipEventKind, WireVersion, WrappedKeyCiphertext, X25519PublicKey,
+        derive_encryption_key_id,
     },
 };
 
@@ -86,7 +86,6 @@ impl FixtureGraph {
         let device_id = DeviceId::from_bytes(bytes32(2));
         let signing_public_key = Ed25519PublicKey::from_bytes(bytes32(3));
         let encryption_public_key = X25519PublicKey::from_bytes(bytes32(4));
-        let mailbox_inbox_id = MailboxInboxId::from_bytes(bytes32(5));
         let capability_secret = CapabilitySecret::from_bytes(bytes32(6));
         let recipient_account_id = AccountId::from_bytes(bytes32(22));
         let recipient_device_id = DeviceId::from_bytes(bytes32(23));
@@ -210,13 +209,6 @@ impl FixtureGraph {
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             inline_manifest_proof: Some(proof_bytes.clone()),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(bytes32(11)),
-            mailbox_service_direct_addresses: BoundedVec::new(Vec::new())
-                .expect("empty mailbox addresses must fit"),
-            mailbox_service_relay_urls: BoundedVec::new(Vec::new())
-                .expect("empty mailbox relay URLs must fit"),
-            mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([12; 16]),
         };
         let hub_card = HubCard {
             version,

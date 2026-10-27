@@ -1,10 +1,7 @@
 use hub_core::{
     bounded::BoundedVec,
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{
-        AccountId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
-        PeerGovernanceRequestId,
-    },
+    ids::{AccountId, GovernanceOpId, IrohEndpointId, ManifestId, PeerGovernanceRequestId},
     peer_governance::{
         PeerGovernanceEvidenceEntry, PeerGovernanceEvidenceSetHashBody,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
@@ -51,7 +48,6 @@ fn peer_closure() -> (AccountId, DeviceKeyBundle, GovernanceEnvelope, ManifestId
         .authorize_device(
             &device,
             IrohEndpointId::from_bytes([4; 32]),
-            MailboxInboxId::from_bytes([5; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -87,7 +83,6 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
         .authorize_device(
             &local_device,
             IrohEndpointId::from_bytes([9; 32]),
-            MailboxInboxId::from_bytes([10; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -493,7 +488,6 @@ fn authorize_peer_device(
     root.authorize_device(
         &test_device(seed),
         IrohEndpointId::from_bytes([seed; 32]),
-        MailboxInboxId::from_bytes([5; 32]),
         GovernanceRefs::new(parents).unwrap(),
         logical_height,
     )

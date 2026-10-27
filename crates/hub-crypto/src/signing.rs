@@ -78,7 +78,7 @@ use hub_core::{
         SignedFriendCancellation, SignedFriendRejection, SignedFriendRequest,
     },
     governance::{GovernanceEnvelope, GovernanceUnsigned, SignedOp, SignedOpUnsigned},
-    hub_card::{HubCard, HubCardUnsigned},
+    hub_card::HubCard,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned,
         HubCardGovernanceBootstrapPage, HubCardGovernanceBootstrapPageUnsigned,
@@ -468,12 +468,6 @@ signed_body! {
 signed_body! {
     PairingStableDeviceProof, PairingStableDeviceProofUnsigned, PairingControl, device_signature;
     validate_shape, InvalidProtocolBody; pub verify_pairing_stable_device_proof;
-    [] []
-}
-
-signed_body! {
-    HubCard, HubCardUnsigned, HubCard, device_signature;
-    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 

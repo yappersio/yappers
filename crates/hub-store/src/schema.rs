@@ -276,10 +276,8 @@ pub(crate) const LOCAL_PACKET_ACTIVITY: TableDefinition<&[u8], &[u8]> =
 pub(crate) const DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("device_routes");
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
-pub(crate) const LOCAL_MAILBOX_ROUTES: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("local_mailbox_routes");
-pub(crate) const LOCAL_MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("local_mailbox_route_grace");
+pub(crate) const LOCAL_HUB_CARDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("local_hub_cards");
 pub(crate) const MAILBOX_TERMINAL: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mailbox_terminal");
 pub(crate) const MAILBOX_RECEIPT_OBLIGATIONS: TableDefinition<&[u8], &[u8]> =

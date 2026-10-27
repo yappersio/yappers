@@ -10,14 +10,14 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_evidence_set_hash,
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
-        DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-        ManifestIdBody, RelayUrls, derive_manifest_id,
+        DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned, ManifestIdBody, RelayUrls,
+        derive_manifest_id,
     },
     wire::{
-        Ed25519Signature, FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
+        Ed25519Signature, HubCardGovernanceBootstrapPurpose,
         HubCardGovernanceBootstrapRequestNonce, WireVersion,
     },
 };
@@ -62,7 +62,6 @@ impl Fixture {
         let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
         let endpoint_id = IrohEndpointId::from_bytes([9; 32]);
         let route = route(root.account_id(), &responder, 1);
-        let mailbox_inbox_id = MailboxInboxId::from_bytes([10; 32]);
         let operation = root
             .authorize_device(
                 &responder,
@@ -106,11 +105,6 @@ impl Fixture {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([11; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([12; 16]),
             })
             .unwrap();
         let (request, anchor, pages) = bootstrap(&responder, &manifest, &operation, &card);

@@ -13,7 +13,7 @@ use hub_core::{
     governance::{
         DocumentIdBody, GovernanceEnvelope, GovernanceRefs, ScopeIdBody, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::DeviceRouteUnsigned,
     pairing::{
@@ -77,12 +77,11 @@ impl Fixture {
         let endpoint_secret = IrohEndpointSecret::from_bytes([30; 32]);
         let first_endpoint = FIRST_ENDPOINT;
         let second_endpoint = endpoint_secret.endpoint_id();
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
+
         let first_authorization = root
             .authorize_device(
                 &first,
                 first_endpoint,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -97,7 +96,8 @@ impl Fixture {
         let proof = hub_core::manifest::ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: first_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(first_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
                 first_governance,
             )
@@ -156,7 +156,6 @@ impl Fixture {
             .authorize_pending_device(
                 &second,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
-                mailbox,
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
             )

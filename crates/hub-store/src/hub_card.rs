@@ -8,10 +8,7 @@ use hub_core::{
     hub_card::HubCard,
     hub_card_governance_bootstrap::derive_hub_card_hash,
     ids::{AccountId, DeviceId, GovernanceOpId, HubCardHash, ManifestId},
-    limits::{
-        ACTIVE_DEVICES, DEFAULT_MAILBOX_COPY_TTL_MS, DEVICE_MANIFEST_BODY_BYTES,
-        HUB_CARD_NETWORK_BODY_BYTES,
-    },
+    limits::{ACTIVE_DEVICES, DEVICE_MANIFEST_BODY_BYTES, HUB_CARD_NETWORK_BODY_BYTES},
     manifest::{DeviceManifest, DeviceRouteEnvelope, ManifestGovernanceProof},
     manifest_authority::ManifestAuthorityCommitment,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
@@ -34,6 +31,8 @@ use crate::{
 
 pub(crate) mod local_route;
 mod state;
+mod stored;
+use stored::{decode_stored_value, decode_value};
 
 use state::{
     ProposedEvaluation, current_snapshot, evaluate_proposed, reachable_governance, stale_route_keys,
@@ -73,7 +72,6 @@ pub const MAX_HUB_CARDS_PER_ACCOUNT: usize = 128;
 pub const MAX_HUB_CARDS_TOTAL: usize = 4_096;
 pub const MAX_HUB_CARD_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
 pub const MAX_HUB_CARD_BYTES_TOTAL: usize = 64 * 1024 * 1024;
-pub const MAILBOX_ROUTE_GRACE_MS: u64 = DEFAULT_MAILBOX_COPY_TTL_MS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HubCardPutOutcome {
@@ -187,42 +185,6 @@ impl std::fmt::Debug for HubCardSnapshot {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct MailboxGraceRouteSnapshot {
-    card: HubCard,
-    expires_at_ms: u64,
-}
-
-impl MailboxGraceRouteSnapshot {
-    #[must_use]
-    pub fn card(&self) -> &HubCard {
-        &self.card
-    }
-
-    #[must_use]
-    pub const fn expires_at_ms(&self) -> u64 {
-        self.expires_at_ms
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct MailboxPollRoutesSnapshot {
-    current: HubCard,
-    grace: Option<MailboxGraceRouteSnapshot>,
-}
-
-impl MailboxPollRoutesSnapshot {
-    #[must_use]
-    pub fn current(&self) -> &HubCard {
-        &self.current
-    }
-
-    #[must_use]
-    pub const fn grace(&self) -> Option<&MailboxGraceRouteSnapshot> {
-        self.grace.as_ref()
-    }
-}
-
 pub struct HubCardRepository<'store> {
     store: &'store Store,
 }
@@ -299,7 +261,6 @@ impl<'store> HubCardRepository<'store> {
         &self,
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCard,
-        now_ms: u64,
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         if validated_manifest.manifest() != verified_card.resolved_manifest()
             || verified_card.card().unsigned.account_id
@@ -313,7 +274,6 @@ impl<'store> HubCardRepository<'store> {
             validated_manifest,
             verified_card.card(),
             &[],
-            now_ms,
         )?;
         drop(read);
         let write = crate::durable_write(&self.store.database())?;
@@ -605,22 +565,6 @@ impl<'store> HubCardRepository<'store> {
         Ok(outcome)
     }
 
-    pub fn mailbox_poll_routes(
-        &self,
-        account_id: AccountId,
-        now_ms: u64,
-    ) -> Result<Option<MailboxPollRoutesSnapshot>, HubCardStoreError> {
-        let read = self.store.database().begin_read()?;
-        if let Some(current_card) = local_route::current_in_read(&read, account_id)? {
-            let grace = local_route::grace_in_read(&read, &current_card, now_ms)?;
-            return Ok(Some(MailboxPollRoutesSnapshot {
-                current: current_card,
-                grace,
-            }));
-        }
-        Ok(None)
-    }
-
     pub fn current(
         &self,
         account_id: AccountId,
@@ -857,7 +801,6 @@ fn prepare_local_transport_route_install(
         validated_manifest,
         card,
         &[],
-        now_ms,
     ) {
         Ok(route) => PreparedLocalRouteInstall::Install(Box::new(route)),
         Err(error) if is_nonfatal_local_route_conflict(&error) => {
@@ -940,11 +883,7 @@ enum CheckedLocalRouteInstall<'prepared, 'write> {
 }
 
 fn is_nonfatal_local_route_conflict(error: &HubCardStoreError) -> bool {
-    matches!(
-        error,
-        HubCardStoreError::ManifestLineageConflicted
-            | HubCardStoreError::RotationEpochConflicted { .. }
-    )
+    matches!(error, HubCardStoreError::ManifestLineageConflicted)
 }
 
 fn local_transport_route_install_digest(prepared: &PreparedLocalTransportRouteInstall) -> [u8; 32] {
@@ -1113,6 +1052,9 @@ where
                 });
             }
             Err(HubCardStoreError::Store(error)) => return Err(error.into()),
+            Err(error @ HubCardStoreError::Canonical(CanonicalWireError::Unknown(_))) => {
+                return Err(error);
+            }
             Ok(_) | Err(_) => {
                 tracing::warn!(account = ?account_id, "skipping a HubCard row that does not decode");
                 unreadable.push((key.value().to_vec(), value.value().to_vec()));
@@ -1976,20 +1918,19 @@ fn card_authority(card: &HubCard) -> Option<CardAuthority> {
     let Ok(proof) = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice()) else {
         return None;
     };
+    let manifest = proof.manifest.decode().ok()?;
     let mut catalog = ManifestCatalog::new();
     if catalog
-        .validate_and_insert(&proof.manifest, proof.governance_operations.as_slice())
+        .validate_and_insert(&manifest, proof.governance_operations.as_slice())
         .is_err()
-        || catalog
-            .validated_manifest(proof.manifest.manifest_id)
-            .is_none()
+        || catalog.validated_manifest(manifest.manifest_id).is_none()
     {
         return None;
     }
     let reachable = reachable_governance(&proof)?;
     Some(CardAuthority {
         local_account: None,
-        manifest: proof.manifest,
+        manifest,
         reachable,
     })
 }
@@ -2106,7 +2047,6 @@ fn validate_bootstrap_contact_validated(
         || card.unsigned.account_id != manifest.id_body.account_id
         || card.unsigned.manifest_id != manifest.manifest_id
         || card.unsigned.manifest_generation != manifest.id_body.generation
-        || card.unsigned.mailbox_inbox_id != manifest.id_body.mailbox_inbox_id
         || signer.signing_public_key != card.unsigned.signer_public_key
     {
         return Err(HubCardStoreError::AuthorityMismatch);
@@ -2120,7 +2060,11 @@ fn validate_bootstrap_contact_validated(
         .map_err(HubCardStoreError::from)?
         .as_slice()
         != proof_bytes.as_slice()
-        || proof.manifest != *manifest
+        || proof
+            .manifest
+            .decode()
+            .map_err(|_| HubCardStoreError::AuthorityMismatch)?
+            != *manifest
         || proof.governance_operations.as_slice() != governance.operations()
         || proof.checkpoint.is_some()
     {
@@ -2368,7 +2312,6 @@ fn current_descriptor_payload(
         Ok(snapshot) => selected_descriptor_payload(&snapshot),
         Err(
             HubCardStoreError::ManifestLineageConflicted
-            | HubCardStoreError::RotationEpochConflicted { .. }
             | HubCardStoreError::RouteGenerationConflicted { .. }
             | HubCardStoreError::EndpointIdConflicted
             | HubCardStoreError::DivergentHighWater,
@@ -2389,9 +2332,11 @@ fn current_descriptor_payload(
 }
 
 fn selected_descriptor_payload(snapshot: &HubCardSnapshot) -> Result<Vec<u8>, HubCardStoreError> {
-    let route = snapshot.cards().first().ok_or(HubCardStoreError::Corrupt(
-        "current HubCard descriptor has no selected card",
-    ))?;
+    if snapshot.cards().is_empty() {
+        return Err(HubCardStoreError::Corrupt(
+            "current HubCard descriptor has no selected card",
+        ));
+    }
     let mut payload = Vec::new();
     payload.push(1);
     payload.extend_from_slice(snapshot.account_id().as_bytes());
@@ -2410,18 +2355,6 @@ fn selected_descriptor_payload(snapshot: &HubCardSnapshot) -> Result<Vec<u8>, Hu
     for head in snapshot.manifest().id_body.governance_heads.as_slice() {
         payload.extend_from_slice(head.as_bytes());
     }
-    payload.extend_from_slice(route.unsigned.mailbox_service_endpoint_id.as_bytes());
-    append_strings(
-        &mut payload,
-        route.unsigned.mailbox_service_direct_addresses.as_slice(),
-    )?;
-    append_strings(
-        &mut payload,
-        route.unsigned.mailbox_service_relay_urls.as_slice(),
-    )?;
-    payload.extend_from_slice(route.unsigned.mailbox_inbox_id.as_bytes());
-    payload.extend_from_slice(route.unsigned.friend_submission_secret.as_bytes());
-
     let mut card_keys = snapshot
         .cards()
         .iter()
@@ -2474,20 +2407,6 @@ fn selected_descriptor_payload(snapshot: &HubCardSnapshot) -> Result<Vec<u8>, Hu
 fn append_count(output: &mut Vec<u8>, count: usize) -> Result<(), HubCardStoreError> {
     let count = u16::try_from(count).map_err(|_| HubCardStoreError::InvalidCard)?;
     output.extend_from_slice(&count.to_be_bytes());
-    Ok(())
-}
-
-fn append_strings<T>(output: &mut Vec<u8>, values: &[T]) -> Result<(), HubCardStoreError>
-where
-    T: AsRef<str>,
-{
-    append_count(output, values.len())?;
-    for value in values {
-        let bytes = value.as_ref().as_bytes();
-        let length = u16::try_from(bytes.len()).map_err(|_| HubCardStoreError::InvalidCard)?;
-        output.extend_from_slice(&length.to_be_bytes());
-        output.extend_from_slice(bytes);
-    }
     Ok(())
 }
 
@@ -2683,127 +2602,15 @@ fn encode_detached_value(
     Ok(encoded)
 }
 
-fn decode_stored_value(
-    encoded: &[u8],
-) -> Result<(HubCard, Option<CardAuthority>), HubCardStoreError> {
-    if encoded.len() < VALUE_HEADER_BYTES {
-        return Err(HubCardStoreError::Corrupt("HubCard value is truncated"));
-    }
-    if u16::from_be_bytes(encoded[..2].try_into().expect("fixed version")) != VALUE_VERSION {
-        return Err(HubCardStoreError::Corrupt(
-            "HubCard value version is unsupported",
-        ));
-    }
-    let declared = u32::from_be_bytes(encoded[2..6].try_into().expect("fixed length")) as usize;
-    let card_end = VALUE_HEADER_BYTES
-        .checked_add(declared)
-        .filter(|end| declared <= HUB_CARD_NETWORK_BODY_BYTES && *end <= encoded.len())
-        .ok_or(HubCardStoreError::Corrupt(
-            "HubCard value length is invalid",
-        ))?;
-    let card = decode_canonical_body(&encoded[VALUE_HEADER_BYTES..card_end])
-        .map_err(|_| HubCardStoreError::Corrupt("HubCard canonical value is invalid"))?;
-    if card_end == encoded.len() {
-        return Ok((card, None));
-    }
-    let suffix = &encoded[card_end..];
-    if suffix.len() < DETACHED_AUTHORITY_HEADER_BYTES || suffix[0] != DETACHED_AUTHORITY_TAG {
-        return Err(HubCardStoreError::Corrupt(
-            "HubCard detached authority header is invalid",
-        ));
-    }
-    let local_account = AccountId::from_bytes(
-        suffix[1..33]
-            .try_into()
-            .expect("fixed detached local account"),
-    );
-    let manifest_len =
-        u32::from_be_bytes(suffix[33..37].try_into().expect("fixed manifest length")) as usize;
-    let reachable_len =
-        u32::from_be_bytes(suffix[37..41].try_into().expect("fixed reachable length")) as usize;
-    if manifest_len > DEVICE_MANIFEST_BODY_BYTES || reachable_len > MAX_PEER_GOVERNANCE_RECORDS {
-        return Err(HubCardStoreError::Corrupt(
-            "HubCard detached authority bounds are invalid",
-        ));
-    }
-    let manifest_end = DETACHED_AUTHORITY_HEADER_BYTES
-        .checked_add(manifest_len)
-        .ok_or(HubCardStoreError::Corrupt(
-            "HubCard detached authority length is invalid",
-        ))?;
-    let expected = manifest_end
-        .checked_add(
-            reachable_len
-                .checked_mul(32)
-                .ok_or(HubCardStoreError::Corrupt(
-                    "HubCard detached authority length is invalid",
-                ))?,
-        )
-        .ok_or(HubCardStoreError::Corrupt(
-            "HubCard detached authority length is invalid",
-        ))?;
-    if expected != suffix.len() {
-        return Err(HubCardStoreError::Corrupt(
-            "HubCard detached authority length is invalid",
-        ));
-    }
-    let manifest = decode_canonical_body::<DeviceManifest>(
-        &suffix[DETACHED_AUTHORITY_HEADER_BYTES..manifest_end],
-    )
-    .map_err(|_| HubCardStoreError::Corrupt("HubCard detached manifest is invalid"))?;
-    if local_account == manifest.id_body.account_id {
-        return Err(HubCardStoreError::Corrupt(
-            "HubCard detached authority scope is invalid",
-        ));
-    }
-    let mut reachable = BTreeSet::new();
-    let mut previous = None;
-    for bytes in suffix[manifest_end..].chunks_exact(32) {
-        let operation_id = GovernanceOpId::from_bytes(bytes.try_into().expect("governance id"));
-        if previous.is_some_and(|previous| previous >= operation_id)
-            || !reachable.insert(operation_id)
-        {
-            return Err(HubCardStoreError::Corrupt(
-                "HubCard detached governance ids are not sorted and unique",
-            ));
-        }
-        previous = Some(operation_id);
-    }
-    Ok((
-        card,
-        Some(CardAuthority {
-            local_account: Some(local_account),
-            manifest,
-            reachable,
-        }),
-    ))
-}
-
-fn decode_value(encoded: &[u8]) -> Result<HubCard, HubCardStoreError> {
-    if encoded.len() < VALUE_HEADER_BYTES {
-        return Err(HubCardStoreError::Corrupt("HubCard value is truncated"));
-    }
-    if u16::from_be_bytes(encoded[..2].try_into().expect("fixed version")) != VALUE_VERSION {
-        return Err(HubCardStoreError::Corrupt(
-            "HubCard value version is unsupported",
-        ));
-    }
-    let declared = u32::from_be_bytes(encoded[2..6].try_into().expect("fixed length")) as usize;
-    if declared > HUB_CARD_NETWORK_BODY_BYTES || declared != encoded.len() - VALUE_HEADER_BYTES {
-        return Err(HubCardStoreError::Corrupt(
-            "HubCard value length is invalid",
-        ));
-    }
-    decode_canonical_body(&encoded[VALUE_HEADER_BYTES..])
-        .map_err(|_| HubCardStoreError::Corrupt("HubCard canonical value is invalid"))
-}
-
 /// Repair of the deferred check: drops the rows that do not decode and rewrites the descriptor
 /// of each account they belonged to from its remaining rows. A dropped card is fetched again
 /// from its peer, which publishes it.
 pub(crate) fn repair_hub_cards(store: &Store) -> Result<(), StoreError> {
     let to_store = |error: HubCardStoreError| match error {
         HubCardStoreError::Store(error) => error,
+        HubCardStoreError::Canonical(CanonicalWireError::Unknown(part)) => {
+            StoreError::UnknownBody(part)
+        }
         _ => StoreError::Corrupt("HubCard repair failed"),
     };
     let write = crate::durable_write(&store.database())?;
@@ -2852,8 +2659,11 @@ pub(crate) fn repair_hub_cards(store: &Store) -> Result<(), StoreError> {
 pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::HUB_CARDS)?;
-    let audit = card_accounts(&table)
-        .and_then(|accounts| audit_table(&table, &accounts))
+    let (supported, unknown) = stored::supported_accounts(&table).map_err(|error| match error {
+        HubCardStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("HubCard scope inspection failed"),
+    })?;
+    let audit = audit_table(&table, &supported)
         .and_then(
             |audit| match audit.unreadable.is_empty() && audit.malformed.is_empty() {
                 true => Ok(audit),
@@ -2900,12 +2710,15 @@ pub(crate) fn audit_hub_cards(database: &redb::Database) -> Result<(), StoreErro
                 "current HubCard descriptor exceeds byte quota",
             ));
         }
-        let cards = audit.accounts.get(&account_id).ok_or(StoreError::Corrupt(
-            "current HubCard descriptor is dangling",
-        ))?;
         let (revision, stored_payload) = decode_current_descriptor(value.value())
             .map_err(|_| StoreError::Corrupt("current HubCard descriptor is invalid"))?;
         maximum_descriptor_revision = maximum_descriptor_revision.max(revision);
+        if unknown.contains(&account_id) {
+            continue;
+        }
+        let cards = audit.accounts.get(&account_id).ok_or(StoreError::Corrupt(
+            "current HubCard descriptor is dangling",
+        ))?;
         let expected_payload = current_descriptor_payload(account_id, cards)
             .map_err(|_| StoreError::Corrupt("current HubCard descriptor rebuild failed"))?;
         if stored_payload != expected_payload {
@@ -3051,8 +2864,6 @@ pub enum HubCardStoreError {
     ManifestLineageConflicted,
     #[error("HubCard rotation epoch rollback: installed {installed}, proposed {proposed}")]
     RotationEpochRollback { installed: u32, proposed: u32 },
-    #[error("HubCard rotation epoch {epoch} has conflicting account routes")]
-    RotationEpochConflicted { epoch: u32 },
     #[error("route generation rollback: installed {installed}, proposed {proposed}")]
     RouteGenerationRollback { installed: u64, proposed: u64 },
     #[error("route generation {generation} has conflicting signed envelopes")]
@@ -3071,19 +2882,9 @@ pub enum HubCardStoreError {
     GlobalByteQuotaExceeded,
     #[error("current HubCard descriptor exceeds byte quota")]
     CurrentDescriptorByteQuotaExceeded,
-    #[error("mailbox grace route table exceeds the record quota")]
-    GraceRouteQuotaExceeded,
-    #[error("mailbox grace route table exceeds the byte quota")]
-    GraceRouteByteQuotaExceeded,
-    #[error("mailbox route rotation is already in its grace period")]
-    GraceRotationInProgress,
-    #[error("mailbox service transition must preserve inbox and submission capability")]
-    GraceCapabilityMismatch,
-    #[error("mailbox route grace expiry overflow")]
-    GraceExpiryOverflow,
-    #[error("local mailbox route table exceeds the record quota")]
+    #[error("local live-card table exceeds the record quota")]
     LocalRouteQuotaExceeded,
-    #[error("local mailbox route table exceeds the byte quota")]
+    #[error("local live-card table exceeds the byte quota")]
     LocalRouteByteQuotaExceeded,
     #[error(transparent)]
     Manifest(#[from] crate::ManifestStoreError),
@@ -3118,13 +2919,12 @@ mod tests {
     use hub_core::{
         governance::GovernanceRefs,
         hub_card::HubCardUnsigned,
-        ids::{IrohEndpointId, MailboxInboxId},
+        ids::IrohEndpointId,
         manifest::{
             DeviceManifestCheckpointUnsigned, DeviceRouteDirectAddresses, DeviceRouteHintMode,
-            DeviceRouteUnsigned, DirectAddresses, GovernanceProofOperations, ManifestProofBytes,
-            RelayUrls,
+            DeviceRouteUnsigned, GovernanceProofOperations, ManifestProofBytes, RelayUrls,
         },
-        wire::{FriendSubmissionSecret, WireVersion},
+        wire::WireVersion,
     };
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
@@ -3168,7 +2968,6 @@ mod tests {
                 .authorize_device(
                     &device_a,
                     IrohEndpointId::from_bytes([83; 32]),
-                    MailboxInboxId::from_bytes([85; 32]),
                     GovernanceRefs::new(Vec::new()).expect("parents"),
                     0,
                 )
@@ -3177,7 +2976,6 @@ mod tests {
                 .authorize_device(
                     &device_b,
                     IrohEndpointId::from_bytes([84; 32]),
-                    MailboxInboxId::from_bytes([85; 32]),
                     GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                         .expect("parents"),
                     1,
@@ -3235,7 +3033,6 @@ mod tests {
             &self,
             binding: DeviceRouteEnvelope,
             rotation_epoch: u32,
-            mailbox_endpoint: u8,
         ) -> CryptographicallyVerifiedHubCard {
             let card = self
                 .device_a
@@ -3252,12 +3049,6 @@ mod tests {
                     manifest_id: self.manifest.manifest_id(),
                     manifest_generation: self.manifest.manifest().id_body.generation,
                     inline_manifest_proof: None,
-                    mailbox_service_endpoint_id: IrohEndpointId::from_bytes([mailbox_endpoint; 32]),
-                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new())
-                        .expect("mailbox addresses"),
-                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("mailbox relays"),
-                    mailbox_inbox_id: self.manifest.manifest().id_body.mailbox_inbox_id,
-                    friend_submission_secret: FriendSubmissionSecret::from_bytes([86; 16]),
                 })
                 .expect("card");
             verify_hub_card(&card, self.manifest.manifest()).expect("verified card")
@@ -3295,7 +3086,7 @@ mod tests {
                 .manifests()
                 .put_trusted(&self.manifest)
                 .expect("manifest install");
-            let old = self.card(Self::binding(&self.account_id, &self.device_a, 1), 1, 87);
+            let old = self.card(Self::binding(&self.account_id, &self.device_a, 1), 1);
             store
                 .hub_cards()
                 .put_current_local_route_with_route(&self.manifest, &old, 1)
@@ -3320,9 +3111,7 @@ mod tests {
 
         fn raw_route(&self, store: &Store) -> Vec<u8> {
             let read = store.database().begin_read().expect("route read");
-            let routes = read
-                .open_table(schema::LOCAL_MAILBOX_ROUTES)
-                .expect("routes");
+            let routes = read.open_table(schema::LOCAL_HUB_CARDS).expect("routes");
             let route = routes
                 .get(self.account_id.as_bytes().as_slice())
                 .expect("route row")
@@ -3342,7 +3131,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([marker; 32]),
-                MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).expect("parents"),
                 0,
             )
@@ -3357,7 +3145,8 @@ mod tests {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorization])
                 .expect("governance proof"),
             checkpoint: None,
@@ -3378,16 +3167,6 @@ mod tests {
                 inline_manifest_proof: Some(
                     ManifestProofBytes::new(encode_canonical_body(&proof).expect("proof bytes"))
                         .expect("bounded proof"),
-                ),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
-                    [marker.wrapping_add(2); 32],
-                ),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new())
-                    .expect("mailbox addresses"),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("mailbox relays"),
-                mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes(
-                    [marker.wrapping_add(3); 16],
                 ),
             })
             .expect("card");
@@ -3413,7 +3192,6 @@ mod tests {
         let card = fixture.card(
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
             1,
-            87,
         );
         let store = Store::open(Some(temp.path())).unwrap();
         store
@@ -3421,9 +3199,12 @@ mod tests {
             .put_bootstrap_contact_validated(local, &closure, &card)
             .unwrap();
         let swapped = fixture.card(
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2),
             1,
-            88,
+        );
+        assert_ne!(
+            encode_canonical_body(card.card()).unwrap(),
+            encode_canonical_body(swapped.card()).unwrap()
         );
         assert!(
             store
@@ -3501,7 +3282,6 @@ mod tests {
         let card = fixture.card(
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
             1,
-            87,
         );
         let store = Store::open(Some(temp.path())).expect("store");
         let mut prepared = store
@@ -3529,12 +3309,14 @@ mod tests {
         let original = fixture.card(
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
             1,
-            87,
         );
         let swapped = fixture.card(
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2),
             1,
-            88,
+        );
+        assert_ne!(
+            encode_canonical_body(original.card()).unwrap(),
+            encode_canonical_body(swapped.card()).unwrap()
         );
         let store = Store::open(Some(temp.path())).expect("store");
         let prepared = store
@@ -3576,7 +3358,6 @@ mod tests {
         let card = fixture.card(
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
             1,
-            87,
         );
         let store = Store::open(Some(temp.path())).expect("store");
 
@@ -3654,7 +3435,8 @@ mod tests {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: closure.manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(closure.manifest().clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
                 .expect("proof operations"),
             checkpoint: None,
@@ -3681,12 +3463,6 @@ mod tests {
                     ManifestProofBytes::new(encode_canonical_body(&proof).expect("proof bytes"))
                         .expect("bounded proof"),
                 ),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([87; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new())
-                    .expect("mailbox addresses"),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("mailbox relays"),
-                mailbox_inbox_id: closure.manifest().id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([86; 16]),
             })
             .expect("inline card");
         let card = verify_hub_card(&card, closure.manifest()).expect("verified inline card");
@@ -3753,7 +3529,8 @@ mod tests {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: closure.manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(closure.manifest().clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
                 .expect("proof operations"),
             checkpoint: Some(checkpoint),
@@ -3780,12 +3557,6 @@ mod tests {
                     ManifestProofBytes::new(encode_canonical_body(&proof).expect("proof bytes"))
                         .expect("bounded proof"),
                 ),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([87; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new())
-                    .expect("mailbox addresses"),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("mailbox relays"),
-                mailbox_inbox_id: closure.manifest().id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([86; 16]),
             })
             .expect("inline checkpoint card");
         let card = verify_hub_card(&card, closure.manifest()).expect("verified card");
@@ -4038,7 +3809,7 @@ mod tests {
         fixture.install(&store);
         let rotated_binding =
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2);
-        let rotated = fixture.card(rotated_binding.clone(), 2, 89);
+        let rotated = fixture.card(rotated_binding.clone(), 2);
 
         let report = store
             .hub_cards()
@@ -4064,31 +3835,35 @@ mod tests {
     }
 
     #[test]
-    fn atomic_local_transport_route_verified_conflict_removes_route() {
+    fn atomic_live_route_advance_at_same_discovery_epoch_keeps_current_card() {
         let temp = tempfile::tempdir().expect("tempdir");
         let fixture = LocalInstallFixture::new();
         let store = Store::open(Some(temp.path())).expect("store");
         fixture.install(&store);
         let proposed_binding =
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2);
-        let conflicted = fixture.card(proposed_binding.clone(), 1, 89);
+        let updated = fixture.card(proposed_binding.clone(), 1);
 
         let report = store
             .hub_cards()
-            .put_current_local_route_with_route(&fixture.manifest, &conflicted, 2)
-            .expect("verified conflict");
+            .put_current_local_route_with_route(&fixture.manifest, &updated, 2)
+            .expect("verified live-route advance");
         assert_eq!(
             report.device_route,
             Some(crate::DeviceRouteInstallOutcome::Updated)
         );
-        assert_eq!(report.route, LocalRouteInstallOutcome::RemovedConflict);
+        assert_eq!(
+            report.route,
+            LocalRouteInstallOutcome::Installed(HubCardPutOutcome::Updated)
+        );
         assert_eq!(fixture.selected(&store), proposed_binding);
-        assert!(
+        assert_eq!(
             store
                 .hub_cards()
                 .local_route_card(fixture.account_id)
                 .expect("route")
-                .is_none()
+                .expect("current card"),
+            *updated.card()
         );
     }
 
@@ -4103,7 +3878,6 @@ mod tests {
         let conflicted = fixture.card(
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2),
             1,
-            89,
         );
         let prepared =
             prepare_local_transport_route_install(&store, &fixture.manifest, &conflicted, 2)
@@ -4170,7 +3944,7 @@ mod tests {
         local_route_install_hooks::set_before_apply(fixture.account_id, 1, Box::new(concurrent));
         let rotated_binding =
             LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2);
-        let rotated = fixture.card(rotated_binding.clone(), 2, 89);
+        let rotated = fixture.card(rotated_binding.clone(), 2);
         let report = store
             .hub_cards()
             .put_current_local_route_with_route(&fixture.manifest, &rotated, 2)
@@ -4229,7 +4003,6 @@ mod tests {
             let proposed = fixture.card(
                 LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2),
                 2,
-                89,
             );
             let prepared =
                 prepare_local_transport_route_install(&store, &fixture.manifest, &proposed, 2)

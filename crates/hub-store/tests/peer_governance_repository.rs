@@ -1,6 +1,6 @@
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     wire::WireVersion,
 };
@@ -42,7 +42,6 @@ fn verified_peer_closure_round_trips_across_restart() {
         .authorize_device(
             &peer_device,
             IrohEndpointId::from_bytes([4; 32]),
-            MailboxInboxId::from_bytes([5; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -119,7 +118,6 @@ fn manifest_proof_import_commits_governance_and_manifest_atomically() {
         .authorize_device(
             &peer_device,
             IrohEndpointId::from_bytes([14; 32]),
-            MailboxInboxId::from_bytes([15; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -130,7 +128,10 @@ fn manifest_proof_import_commits_governance_and_manifest_atomically() {
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: governance.reduction().manifest.clone().unwrap(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(governance.reduction().manifest.clone().unwrap()),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(vec![authorize.clone()]).unwrap(),
         checkpoint: None,
     };
@@ -144,13 +145,19 @@ fn manifest_proof_import_commits_governance_and_manifest_atomically() {
     assert_eq!(
         store
             .manifests()
-            .get_trusted(peer_root.account_id(), proof.manifest.manifest_id)
+            .get_trusted(
+                peer_root.account_id(),
+                proof.manifest.decode().unwrap().manifest_id
+            )
             .unwrap(),
-        Some(proof.manifest.clone())
+        Some(proof.manifest.decode().unwrap())
     );
 
     let mut invalid = proof.clone();
-    invalid.manifest.id_body.mailbox_inbox_id = MailboxInboxId::from_bytes([20; 32]);
+    let mut forged = invalid.manifest.decode().unwrap();
+    forged.id_body.generation += 1;
+    forged.manifest_id = hub_core::manifest::derive_manifest_id(&forged.id_body).unwrap();
+    invalid.manifest = hub_core::codec::CanonicalBytes::from_value(&forged).unwrap();
     assert!(matches!(
         store
             .peer_governance()
@@ -181,8 +188,11 @@ fn manifest_proof_import_commits_governance_and_manifest_atomically() {
     assert_eq!(
         reopened
             .manifests()
-            .get_trusted(peer_root.account_id(), proof.manifest.manifest_id)
+            .get_trusted(
+                peer_root.account_id(),
+                proof.manifest.decode().unwrap().manifest_id
+            )
             .unwrap(),
-        Some(proof.manifest)
+        Some(proof.manifest.decode().unwrap())
     );
 }

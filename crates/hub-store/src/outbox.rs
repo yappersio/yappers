@@ -1216,7 +1216,6 @@ mod tests {
             .authorize_device(
                 &peer_device,
                 IrohEndpointId::from_bytes(*peer_device.device_id().as_bytes()),
-                MailboxInboxId::from_bytes([31; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -1424,6 +1423,7 @@ mod tests {
         governance_heads: Vec<GovernanceOpId>,
     ) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -1436,7 +1436,6 @@ mod tests {
                 iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

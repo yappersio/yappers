@@ -348,7 +348,11 @@ impl<'store> PeerGovernanceRepository<'store> {
     ) -> Result<PeerGovernanceFrontier, PeerGovernanceStoreError> {
         verify_manifest_governance_proof(proof)
             .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
-        let peer_account = proof.manifest.id_body.account_id;
+        let manifest = proof
+            .manifest
+            .decode()
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        let peer_account = manifest.id_body.account_id;
         let governance = proof.governance_operations.as_slice();
         validate_closure(local_account, peer_account, governance)?;
         let complete = validate_complete_governance(peer_account, governance)
@@ -356,21 +360,21 @@ impl<'store> PeerGovernanceRepository<'store> {
         let derived = complete
             .authority_snapshot()
             .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
-        if derived.manifest() != &proof.manifest {
+        if derived.manifest() != &manifest {
             return Err(PeerGovernanceStoreError::InvalidEvidence);
         }
         let mut manifests = ManifestCatalog::new();
         if let Some(checkpoint) = &proof.checkpoint {
             manifests
-                .validate_and_insert_with_checkpoint(&proof.manifest, governance, checkpoint)
+                .validate_and_insert_with_checkpoint(&manifest, governance, checkpoint)
                 .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
         } else {
             manifests
-                .validate_and_insert(&proof.manifest, governance)
+                .validate_and_insert(&manifest, governance)
                 .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
         }
         let _manifest = manifests
-            .validated_manifest(proof.manifest.manifest_id)
+            .validated_manifest(manifest.manifest_id)
             .ok_or(PeerGovernanceStoreError::InvalidEvidence)?;
 
         let prepared = self
@@ -1100,10 +1104,7 @@ fn add_audited_usage(
 
 #[cfg(test)]
 mod tests {
-    use hub_core::{
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-    };
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
     use super::*;
@@ -1132,7 +1133,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([7; 32]),
-                MailboxInboxId::from_bytes([8; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

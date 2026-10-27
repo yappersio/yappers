@@ -117,9 +117,8 @@ pub enum FriendInviteError {
 mod tests {
     use crate::{
         hub_card::{HubCard, HubCardUnsigned},
-        ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-        manifest::{DirectAddresses, RelayUrls},
-        wire::{Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, WireVersion},
+        ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
+        wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
     };
 
     use super::*;
@@ -140,11 +139,6 @@ mod tests {
                 manifest_id: ManifestId::from_bytes([6; 32]),
                 manifest_generation: 1,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: MailboxInboxId::from_bytes([8; 32]),
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([9; 16]),
             },
             device_signature: Ed25519Signature::from_bytes([10; 64]),
         }

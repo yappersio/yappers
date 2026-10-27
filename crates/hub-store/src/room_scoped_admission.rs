@@ -2178,7 +2178,7 @@ mod tests {
     use hub_core::{
         bounded::BoundedVec,
         governance::{GovernanceEnvelope, GovernanceRefs},
-        ids::{IrohEndpointId, MailboxInboxId, RoomChannelId},
+        ids::{IrohEndpointId, RoomChannelId},
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,
         room_operation::RoomOperationKind,
@@ -2256,7 +2256,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([endpoint_marker; 32]),
-                    MailboxInboxId::from_bytes([endpoint_marker; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -3906,7 +3905,6 @@ mod tests {
                 .authorize_device(
                     &account.device,
                     endpoint.endpoint_id(),
-                    MailboxInboxId::from_bytes([73; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )

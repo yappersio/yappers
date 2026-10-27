@@ -755,14 +755,12 @@ mod tests {
         },
         hub_card::HubCardUnsigned,
         ids::{
-            AccountId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
-            RelationshipEventId,
+            AccountId, DeviceId, FriendRequestId, IrohEndpointId, ManifestId, RelationshipEventId,
         },
         manifest::{
             ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteHintMode,
-            DeviceRouteUnsigned, DirectAddresses, GovernanceProofOperations,
-            ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls,
-            derive_manifest_id,
+            DeviceRouteUnsigned, GovernanceProofOperations, ManifestGovernanceProof,
+            ManifestIdBody, ManifestProofBytes, RelayUrls, derive_manifest_id,
         },
         relationship::{
             RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -780,8 +778,7 @@ mod tests {
             RelationshipGovernanceHeads,
         },
         wire::{
-            ContactState, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
-            RelationshipEventKind, WireVersion,
+            ContactState, DeviceOperationKind, DocumentKind, RelationshipEventKind, WireVersion,
         },
     };
     use hub_crypto::{
@@ -870,7 +867,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let mailbox = MailboxInboxId::from_bytes([20; 32]);
+
             let old_endpoint = IrohEndpointId::from_bytes([21; 32]);
             let current_endpoint = IrohEndpointId::from_bytes([24; 32]);
             let target_endpoint = IrohEndpointId::from_bytes([25; 32]);
@@ -880,7 +877,6 @@ mod tests {
                 .authorize_device(
                     &old_device,
                     old_endpoint,
-                    mailbox,
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -890,7 +886,6 @@ mod tests {
                 .authorize_device(
                     &current_device,
                     current_endpoint,
-                    mailbox,
                     GovernanceRefs::new(vec![authorize_old.unsigned.governance_op_id]).unwrap(),
                     1,
                 )
@@ -899,7 +894,6 @@ mod tests {
                 .authorize_device(
                     &target_device,
                     target_endpoint,
-                    mailbox,
                     GovernanceRefs::new(vec![authorize_current.unsigned.governance_op_id]).unwrap(),
                     2,
                 )
@@ -936,7 +930,8 @@ mod tests {
             let old_proof = ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest: old_manifest.clone(),
+                manifest: hub_core::codec::CanonicalBytes::from_value(&(old_manifest.clone()))
+                    .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(proof_operations).unwrap(),
                 checkpoint: None,
             };
@@ -957,11 +952,6 @@ mod tests {
                         ManifestProofBytes::new(encode_canonical_body(&old_proof).unwrap())
                             .unwrap(),
                     ),
-                    mailbox_service_endpoint_id: IrohEndpointId::from_bytes([22; 32]),
-                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    mailbox_inbox_id: mailbox,
-                    friend_submission_secret: FriendSubmissionSecret::from_bytes([23; 16]),
                 })
                 .unwrap();
             let card = current_device
@@ -978,11 +968,6 @@ mod tests {
                     manifest_id: manifest.manifest_id,
                     manifest_generation: manifest.id_body.generation,
                     inline_manifest_proof: None,
-                    mailbox_service_endpoint_id: IrohEndpointId::from_bytes([22; 32]),
-                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    mailbox_inbox_id: mailbox,
-                    friend_submission_secret: FriendSubmissionSecret::from_bytes([23; 16]),
                 })
                 .unwrap();
             let mut current_proof_operations = governance.clone();
@@ -990,7 +975,8 @@ mod tests {
             let current_proof = ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest: manifest.clone(),
+                manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                    .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(current_proof_operations)
                     .unwrap(),
                 checkpoint: None,
@@ -1012,11 +998,6 @@ mod tests {
                         ManifestProofBytes::new(encode_canonical_body(&current_proof).unwrap())
                             .unwrap(),
                     ),
-                    mailbox_service_endpoint_id: IrohEndpointId::from_bytes([22; 32]),
-                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    mailbox_inbox_id: mailbox,
-                    friend_submission_secret: FriendSubmissionSecret::from_bytes([23; 16]),
                 })
                 .unwrap();
             Self {
@@ -2507,12 +2488,12 @@ mod tests {
 
     fn empty_manifest(account: AccountId) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: account,
             generation: 1,
             governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
             active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([40; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

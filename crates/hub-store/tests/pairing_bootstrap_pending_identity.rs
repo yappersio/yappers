@@ -4,7 +4,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     pairing::{
@@ -73,13 +73,11 @@ impl Fixture {
         let source = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(target_seed)).unwrap();
         let endpoint_secret = IrohEndpointSecret::from_bytes([endpoint_seed; 32]);
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
 
         let approver_authorization = root
             .authorize_device(
                 &approver,
                 IrohEndpointId::from_bytes([31; 32]),
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -95,7 +93,8 @@ impl Fixture {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: approver_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(approver_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(approver_governance).unwrap(),
             checkpoint: None,
         };
@@ -150,7 +149,6 @@ impl Fixture {
             .authorize_device(
                 &source,
                 IrohEndpointId::from_bytes([32; 32]),
-                mailbox,
                 parent.clone(),
                 1,
             )
@@ -159,7 +157,6 @@ impl Fixture {
             .authorize_pending_device(
                 &target,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
-                mailbox,
                 parent,
                 1,
             )

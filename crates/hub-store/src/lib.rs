@@ -254,9 +254,8 @@ pub use hub_card::local_route_install_hooks;
 pub use hub_card::{
     HubCardPutOutcome, HubCardRepository, HubCardSnapshot, HubCardStoreError,
     LOCAL_ROUTE_INSTALL_ATTEMPTS, LocalRouteInstallOutcome, LocalTransportRouteInstallReport,
-    MAILBOX_ROUTE_GRACE_MS, MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL,
-    MAX_HUB_CARDS_PER_ACCOUNT, MAX_HUB_CARDS_TOTAL, MailboxGraceRouteSnapshot,
-    MailboxPollRoutesSnapshot, PreparedHubCardContact,
+    MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL, MAX_HUB_CARDS_PER_ACCOUNT,
+    MAX_HUB_CARDS_TOTAL, PreparedHubCardContact,
 };
 pub use identity_init::{
     InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity,

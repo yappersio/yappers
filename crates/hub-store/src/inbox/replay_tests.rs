@@ -18,7 +18,7 @@ use super::{
 use crate::{InboxReceiveContext, InboxReceiveKind, InboxStoreError, Store, StoreError, schema};
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, DeliveryId, IrohEndpointId, PacketId},
     limits::{PACKET_BODY_BYTES, RECEIPT_BODY_BYTES},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
@@ -100,7 +100,6 @@ impl Fixture {
                 .authorize_device(
                     &sender,
                     IrohEndpointId::from_bytes(*sender.device_id().as_bytes()),
-                    MailboxInboxId::from_bytes([1; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -2015,12 +2014,12 @@ fn manifest(
         .collect();
     entries.sort_unstable_by_key(|entry| entry.device_id);
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
         active_devices: ActiveDevices::new(entries).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

@@ -142,7 +142,6 @@ impl Account {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([endpoint_marker; 32]),
-                MailboxInboxId::from_bytes([endpoint_marker; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

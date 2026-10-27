@@ -39,13 +39,7 @@ impl Fixture {
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let endpoint_secret = IrohEndpointSecret::from_bytes([8; 32]);
         let authorize = root
-            .authorize_device(
-                &device,
-                endpoint_secret.endpoint_id(),
-                MailboxInboxId::from_bytes([9; 32]),
-                refs([]),
-                0,
-            )
+            .authorize_device(&device, endpoint_secret.endpoint_id(), refs([]), 0)
             .unwrap();
         let initial_governance =
             validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize))
@@ -65,7 +59,6 @@ impl Fixture {
             .authorize_device(
                 &alternate,
                 IrohEndpointId::from_bytes([18; 32]),
-                MailboxInboxId::from_bytes([19; 32]),
                 refs([authorize.unsigned.governance_op_id]),
                 1,
             )
@@ -94,7 +87,6 @@ impl Fixture {
             .authorize_device(
                 &peer_device,
                 IrohEndpointId::from_bytes([28; 32]),
-                MailboxInboxId::from_bytes([29; 32]),
                 refs([]),
                 0,
             )
@@ -209,13 +201,7 @@ impl Fixture {
         .unwrap();
         let authorization = self
             .root
-            .authorize_device(
-                &device,
-                IrohEndpointId::from_bytes([75; 32]),
-                self.sender_manifest.id_body.mailbox_inbox_id,
-                references,
-                2,
-            )
+            .authorize_device(&device, IrohEndpointId::from_bytes([75; 32]), references, 2)
             .unwrap();
         let mut operations = self.sender_governance.as_slice().to_vec();
         operations.push(authorization);
@@ -245,7 +231,6 @@ impl Fixture {
             .authorize_device(
                 &replacement,
                 IrohEndpointId::from_bytes([64; 32]),
-                self.peer_manifest.id_body.mailbox_inbox_id,
                 refs([self.peer_authorize.unsigned.governance_op_id]),
                 1,
             )
@@ -468,11 +453,6 @@ impl Fixture {
                 manifest_id: sender_manifest.manifest_id,
                 manifest_generation: sender_manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([50; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: sender_manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
             })
             .unwrap();
         let payload = FriendRequestPayload {
@@ -560,11 +540,6 @@ impl Fixture {
                 manifest_id: self.peer_manifest.manifest_id,
                 manifest_generation: self.peer_manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([65; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.peer_manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
             })
             .unwrap();
         let payload = FriendDecisionPayload {

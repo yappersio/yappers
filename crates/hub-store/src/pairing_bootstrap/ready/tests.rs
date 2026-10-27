@@ -4,10 +4,7 @@ use hub_core::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
     },
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{
-        AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,
-        PairingSessionId,
-    },
+    ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, ManifestId, PairingSessionId},
     manifest::{ActiveDevices, DeviceManifest, derive_manifest_id},
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
@@ -56,12 +53,11 @@ impl Fixture {
             .unwrap();
         let responder = device(10);
         let writer = device(20);
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
+
         let responder_authorization = root
             .authorize_device(
                 &responder,
                 IrohEndpointId::from_bytes([40; 32]),
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -70,7 +66,6 @@ impl Fixture {
             .authorize_pending_device(
                 &writer,
                 IrohEndpointId::from_bytes([41; 32]),
-                mailbox,
                 GovernanceRefs::new(vec![responder_authorization.unsigned.governance_op_id])
                     .unwrap(),
                 1,
@@ -313,7 +308,6 @@ fn foreign_account_manifest() -> DeviceManifest {
         .authorize_device(
             &foreign,
             IrohEndpointId::from_bytes([71; 32]),
-            MailboxInboxId::from_bytes([72; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )

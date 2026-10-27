@@ -11,7 +11,7 @@ use hub_core::{
         DocumentIdBody, GovernanceEnvelope, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+    ids::{AccountId, IrohEndpointId, ManifestId},
     relationship_store::RelationshipQuarantineFrontier,
     view::{ContactView, SpaceDirectoryViews},
     wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
@@ -70,7 +70,6 @@ impl Identity {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([marker; 32]),
-                    MailboxInboxId::from_bytes([marker; 32]),
                     GovernanceRefs::new(parents).unwrap(),
                     height,
                 )

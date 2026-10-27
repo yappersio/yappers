@@ -8,7 +8,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// only when a row format breaks. A table missing from an existing store is created empty, and a
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
-pub const CURRENT_SCHEMA_VERSION: u64 = 131;
+pub const CURRENT_SCHEMA_VERSION: u64 = 132;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
@@ -126,8 +126,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
-    write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
-    write.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
+    write.open_table(schema::LOCAL_HUB_CARDS)?;
     write.open_table(schema::MAILBOX_TERMINAL)?;
     write.open_table(schema::MAILBOX_RECEIPT_OBLIGATIONS)?;
     write.open_table(schema::MAILBOX_RECEIPT_OBLIGATION_USAGE)?;
