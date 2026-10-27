@@ -1,7 +1,14 @@
 import { notificationLevelsStore } from "./notificationLevels";
 import { channelLookState } from "./channelLookActivity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-const io = vi.hoisted(() => ({ marker: vi.fn(), pages: vi.fn(), read: vi.fn(), write: vi.fn() }));
+import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
+const io = vi.hoisted(() => ({
+  marker: vi.fn(),
+  pages: vi.fn(),
+  read: vi.fn(),
+  write: vi.fn(),
+  listeners: new Set<(event: AppInvalidatedEvent) => void>(),
+}));
 vi.mock("./deviceInboxDatabase", () => ({
   readDeviceInbox: io.read,
   writeDeviceInbox: io.write,
@@ -9,12 +16,21 @@ vi.mock("./deviceInboxDatabase", () => ({
 }));
 vi.mock("../../bridge/stateEvents", async (original) => ({
   ...(await original<typeof import("../../bridge/stateEvents")>()),
-  listenForInvalidations: async () => () => {},
+  listenForInvalidations: async (listener: (event: AppInvalidatedEvent) => void) => {
+    io.listeners.add(listener);
+    return () => {
+      io.listeners.delete(listener);
+    };
+  },
 }));
 vi.mock("../../bridge/scopedMessagesBridge", async (original) => ({
   ...(await original<typeof import("../../bridge/scopedMessagesBridge")>()),
   scopedChannelReadMarker: io.marker,
   scopedChannelMessages: io.pages,
+}));
+vi.mock("../../features/backup/backupBuddyStore", async (original) => ({
+  ...(await original<typeof import("../../features/backup/backupBuddyStore")>()),
+  refreshBackupBuddies: vi.fn().mockResolvedValue(undefined),
 }));
 import { startInboxSources } from "./inboxSources";
 import { createHarness } from "./notificationHarness";
@@ -30,9 +46,12 @@ import {
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
-import { activateInbox, inboxStore } from "./inboxStore";
+import { activateInbox, addInboxEvent, inboxStore } from "./inboxStore";
+import { channelMessageCursor, inboxUnread } from "./inboxModel";
 import { installInboxDelivery } from "./inboxPublisher";
 import { beginChannelLook } from "./channelLookActivity";
+import { backupBuddyStore } from "../../features/backup/backupBuddyStore";
+import type { AccountBackupStatus } from "../../features/settings/accountStateExport";
 let stop = () => {};
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -43,6 +62,7 @@ beforeEach(async () => {
     removeEventListener: vi.fn(),
   });
   notificationLevelsStore.setState({ levels: {}, totals: {} });
+  backupBuddyStore.setState({ accountId: null, status: null, flow: null });
   io.read.mockResolvedValue(undefined);
   io.marker.mockResolvedValue(null);
   io.pages.mockResolvedValue({ messages: [] });
@@ -50,15 +70,202 @@ beforeEach(async () => {
   const load = harness.canonical.getState().loadState;
   if (load.kind !== "ready") throw new Error("missing fixture");
   canonicalStore.getState().acceptSnapshot(load.snapshot);
+  scopedSpaceQueryStore.getState().reset();
   scopedSpaceQueryStore.getState().activateAccount(ME);
   await activateInbox(ME);
 });
 afterEach(async () => {
   stop();
+  backupBuddyStore.setState({ accountId: null, status: null, flow: null });
+  io.listeners.clear();
   await activateInbox(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it.each([true, false])(
+  "only quiets the first valid buddy snapshot (already picked: %s)",
+  async (alreadyPicked) => {
+    const status: AccountBackupStatus = {
+      enabled: true,
+      importPending: false,
+      ownBackup: null,
+      waitingForUnlock: false,
+      heldForOthers: 0,
+      heldBytes: 0,
+      unverified: false,
+      buddies: [],
+    };
+    const picked = {
+      accountId: BOB,
+      trustsBack: true,
+      trusted: false,
+      verifiedAtMs: null,
+      holdingBytes: null,
+    };
+    const sink = vi.fn(),
+      uninstall = installInboxDelivery(sink);
+    backupBuddyStore.setState({ accountId: ME, status: null });
+    stop = startInboxSources(ME);
+    try {
+      await vi.advanceTimersByTimeAsync(500); // A missing status is not a baseline.
+      backupBuddyStore.setState({ status: { ...status, buddies: alreadyPicked ? [picked] : [] } });
+      await vi.advanceTimersByTimeAsync(1000);
+      backupBuddyStore.setState({ status: { ...status, buddies: [picked] } });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(
+        inboxStore.getState().document.items.filter((row) => row.kind === "buddyPicked"),
+      ).toHaveLength(1);
+      expect(sink.mock.calls.filter((call) => call[0].kind === "buddyPicked")).toHaveLength(
+        alreadyPicked ? 0 : 1,
+      );
+    } finally {
+      uninstall();
+    }
+  },
+);
+
+function invalidate(scopes: AppInvalidatedEvent["scopes"], full = false, accountId = ME) {
+  for (const listener of io.listeners)
+    listener({
+      revision: 2,
+      accountId,
+      sessionId: 1,
+      full,
+      fullCause: full ? "command" : null,
+      scopes,
+    });
+}
+async function pendingMention(channel = GENERAL) {
+  const event = {
+    id: `pending:${channel}`,
+    kind: "mention" as const,
+    at: Date.now(),
+    actor: "Bob",
+    context: "general",
+    source: {
+      type: "channel" as const,
+      space: SPACE,
+      channel,
+      message: "d".repeat(64),
+      createdAt: Date.now() - 1000,
+    },
+    ext: {},
+  };
+  await addInboxEvent(ME, event);
+  return event;
+}
+it.each([
+  {
+    name: "a local manual read's Space-list invalidation",
+    scopes: [{ kind: "spaceList" }] as AppInvalidatedEvent["scopes"],
+    full: false,
+  },
+  { name: "an own-post command invalidation", scopes: [], full: true },
+])(
+  "resolves a pending mention live after $name without a changed channel count",
+  async ({ scopes, full }) => {
+    scopedSpaceQueryStore.getState().replace(scopedChannelsKey(SPACE), {
+      kind: "channels",
+      spaceId: SPACE,
+      status: "ready",
+      requestGeneration: 1,
+      categories: [],
+      errorCode: null,
+      channels: [channelSummary({ channelId: GENERAL, unreadCount: 0 })],
+    });
+    const event = await pendingMention();
+    stop = startInboxSources(ME);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome,
+    ).toBeNull();
+    // A scope is only a reason to re-read authority, never evidence that a
+    // sibling or this device read the row. An unchanged local marker keeps it pending.
+    invalidate(scopes, full);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome,
+    ).toBeNull();
+    io.marker.mockClear();
+    io.marker.mockResolvedValue(channelMessageCursor({ ...event.source, createdAt: Date.now() }));
+    for (let i = 0; i < 5; i++) invalidate(scopes, full);
+    await vi.advanceTimersByTimeAsync(1000);
+    const item = inboxStore.getState().document.items.find((row) => row.id === event.id)!;
+    expect(item.outcome).toBe("read");
+    expect(inboxUnread(item)).toBe(false);
+    expect(io.marker).toHaveBeenCalledExactlyOnceWith(SPACE, GENERAL);
+    expect(io.pages).not.toHaveBeenCalled();
+  },
+);
+it("drains only unresolved native markers in bounded passes even without loaded channel lists", async () => {
+  for (let i = 0; i < 15; i++) await pendingMention(i.toString(16).padStart(64, "0"));
+  stop = startInboxSources(ME);
+  await vi.advanceTimersByTimeAsync(300);
+  invalidate([{ kind: "spaceList" }], false, BOB);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(io.marker).not.toHaveBeenCalled();
+  io.marker.mockResolvedValue("f".repeat(80));
+  for (let i = 0; i < 5; i++) invalidate([{ kind: "spaceList" }]);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(io.marker).toHaveBeenCalledTimes(10);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(io.marker).toHaveBeenCalledTimes(15);
+  expect(inboxStore.getState().document.items.every((row) => row.outcome === "read")).toBe(true);
+  invalidate([{ kind: "spaceList" }]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(io.marker).toHaveBeenCalledTimes(15);
+  expect(io.pages).not.toHaveBeenCalled();
+});
+it("does not lose an invalidation while an older marker read is still in flight", async () => {
+  const event = await pendingMention();
+  let finish!: (cursor: string | null) => void;
+  io.marker.mockReturnValueOnce(
+    new Promise<string | null>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  stop = startInboxSources(ME);
+  await vi.advanceTimersByTimeAsync(300);
+  invalidate([{ kind: "spaceList" }]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(io.marker).toHaveBeenCalledTimes(1);
+  io.marker.mockResolvedValue(channelMessageCursor(event.source));
+  invalidate([{ kind: "spaceList" }]);
+  await vi.advanceTimersByTimeAsync(300);
+  finish(null);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(io.marker).toHaveBeenCalledTimes(2);
+  expect(inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome).toBe(
+    "read",
+  );
+  expect(io.pages).not.toHaveBeenCalled();
+});
+it("ordinary channel invalidations add no marker or page reads even with a pending mention", async () => {
+  notificationLevelsStore.setState({ levels: { [SPACE]: "mentions" } });
+  scopedSpaceQueryStore.getState().replace(scopedChannelsKey(SPACE), {
+    kind: "channels",
+    spaceId: SPACE,
+    status: "ready",
+    requestGeneration: 1,
+    categories: [],
+    errorCode: null,
+    channels: [channelSummary({ channelId: GENERAL, unreadCount: 0 })],
+  });
+  const event = await pendingMention();
+  stop = startInboxSources(ME);
+  await vi.advanceTimersByTimeAsync(500);
+  io.marker.mockClear();
+  for (let i = 0; i < 20; i++) {
+    invalidate([{ kind: "spaceChannel", spaceId: SPACE, channelId: GENERAL }]);
+    await vi.advanceTimersByTimeAsync(300);
+  }
+  expect(io.marker).not.toHaveBeenCalled();
+  expect(io.pages).not.toHaveBeenCalled();
+  expect(
+    inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome,
+  ).toBeNull();
 });
 function channels(unread: number, count = 10) {
   scopedSpaceQueryStore.getState().replace(scopedChannelsKey(SPACE), {

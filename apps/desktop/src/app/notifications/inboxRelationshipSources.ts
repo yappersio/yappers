@@ -37,6 +37,7 @@ export function createInboxRelationshipSources(
         .slice(0, 500)
     : null;
   let beforeBuddies = parseBuddyObservations(saved.buddyEpisodes);
+  let buddyBaselineTaken = false;
   let staleBefore: boolean | undefined;
   let degraded = false,
     firstSnapshot = true;
@@ -152,7 +153,16 @@ export function createInboxRelationshipSources(
             (buddy) => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null,
           ),
       };
-      const picks = diffBuddyPicks(beforeBuddies, backup.status.buddies, names, now);
+      const picks = diffBuddyPicks(
+        beforeBuddies,
+        backup.status.buddies,
+        names,
+        now,
+        buddyBaselineTaken ? "live" : "baseline",
+      );
+      // A valid empty snapshot is also a baseline. An unseen peer arriving
+      // afterwards is a live pick, even though it has no persisted episode.
+      buddyBaselineTaken = true;
       beforeBuddies = picks.observed;
       rememberInboxObservation("buddyEpisodes", picks.observed);
       for (const { event, quiet } of picks.events) emit(event, quiet);

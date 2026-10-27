@@ -9,6 +9,7 @@ import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQu
 import { scopedBlockedAuthors } from "../../features/scopedSpaces/scopedTimelineAdapter";
 import { scopedChannelMessages, scopedChannelReadMarker } from "../../bridge/scopedMessagesBridge";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { inboxStore, resolveInbox } from "./inboxStore";
 import { MentionBackfillPlan, type BackfillChannel } from "./mentionBackfillPlan";
@@ -27,6 +28,7 @@ import {
   type InboxSourceContext,
   type InboxSourceContacts,
 } from "./inboxSourceContext";
+const READ_MARKER_BATCH = 10;
 /** Bounded Space catch-up and changed-entry Space projections. */
 export function createInboxSpaceSources(
   context: InboxSourceContext,
@@ -44,6 +46,7 @@ export function createInboxSpaceSources(
     rolesSeen = new Map<string, string>();
   const voiceSeen = new Map<string, Set<string>>();
   const markerFlights = new Map<string, Promise<string | null>>();
+  const pendingMarkers = new Set<string>();
   const cursors: Record<string, string | null> = {};
   const backfillPlan = new MentionBackfillPlan(channelLookVersion());
   function marker(space: string, channel: string): Promise<string | null> {
@@ -58,9 +61,55 @@ export function createInboxSpaceSources(
         }
         return cursor;
       })
-      .finally(() => markerFlights.delete(key));
+      .finally(() => {
+        markerFlights.delete(key);
+        if (active() && pendingMarkers.size) schedule();
+      });
     markerFlights.set(key, flight);
     return flight;
+  }
+  function invalidateReadMarkers(event: AppInvalidatedEvent) {
+    // Manual reads and admitted own posts publish SpaceList when they advance
+    // the local marker. That does not refresh cached channel unread counts.
+    // Channel-only arrivals must keep their existing live-look/backfill path
+    // without adding a marker IPC for every ordinary incoming message.
+    if (!event.full && !event.scopes.some((scope) => scope.kind === "spaceList")) return;
+    for (const item of inboxStore.getState().document.items) {
+      if (item.outcome || item.source.type !== "channel") continue;
+      const { space, channel } = item.source;
+      pendingMarkers.add(`${space}/${channel}`);
+    }
+  }
+  function refreshReadMarkers() {
+    const unresolved = new Set(
+      inboxStore
+        .getState()
+        .document.items.flatMap((item) =>
+          !item.outcome && item.source.type === "channel"
+            ? [`${item.source.space}/${item.source.channel}`]
+            : [],
+        ),
+    );
+    let admitted = 0;
+    for (const key of pendingMarkers) {
+      if (!unresolved.has(key)) {
+        pendingMarkers.delete(key);
+        continue;
+      }
+      // Retain a dirty key until the older read settles: sharing that older
+      // flight alone could miss the advance that invalidated it.
+      if (markerFlights.has(key)) continue;
+      if (admitted === READ_MARKER_BATCH || markerFlights.size >= READ_MARKER_BATCH) {
+        // In-flight completions schedule the next pass; do not poll a full
+        // batch while the native reads are still blocked.
+        if (markerFlights.size < READ_MARKER_BATCH) schedule();
+        break;
+      }
+      pendingMarkers.delete(key);
+      admitted++;
+      const [space, channel] = key.split("/");
+      void marker(space, channel).catch(() => {});
+    }
   }
   const backfill = new CatchUpQueue(
     async (key) => {
@@ -255,11 +304,16 @@ export function createInboxSpaceSources(
       }
     }
     queueMentionBackfill();
+    refreshReadMarkers();
     return joinedSpaces;
   }
   return {
     read: (now: number) => ({ joinedSpaces: readSpaceSources(now), channelCursors: cursors }),
     reset: () => backfillPlan.reset(),
-    stop: () => backfill.setOpen(false),
+    invalidateReadMarkers,
+    stop: () => {
+      pendingMarkers.clear();
+      backfill.setOpen(false);
+    },
   };
 }
