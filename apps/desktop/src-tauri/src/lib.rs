@@ -161,9 +161,11 @@ pub(crate) fn shutdown_on_worker(
     let app = app.clone();
     block_on_worker(async move {
         let state = app.try_state::<state::DesktopState>()?;
-        tokio::time::timeout(timeout, state.shutdown_network())
+        let outcome = tokio::time::timeout(timeout, state.shutdown_network())
             .await
-            .ok()
+            .ok();
+        state.flush_deadhand_activity();
+        outcome
     })
     .flatten()
 }

@@ -432,6 +432,12 @@ impl DesktopState {
             .fetch_max(now_ms, Ordering::AcqRel);
     }
 
+    pub(crate) fn flush_deadhand_activity(&self) {
+        if let Err(error) = self.app.flush_deadhand_activity() {
+            tracing::warn!(%error, "the final deadhand activity write did not finish");
+        }
+    }
+
     /// Moves the deadhand status on: the app password was set or removed,
     /// which turns the triggers available or off.
     pub(super) fn deadhand_moved(&self) {

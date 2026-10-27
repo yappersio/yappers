@@ -94,14 +94,14 @@ async fn an_unlock_whose_activity_write_failed_does_not_make_the_wipe_due_early(
         AppPasswordEntry::Unlocked
     ));
     // Include an unlocked-owner retry while the same short-lived fault is
-    // still present. The native locked branch does not retry presence later.
-    assert!(app.record_deadhand_presence(UNLOCK_AT + 30_000).is_err());
+    // still present. The independent activity record makes these writes durable.
+    assert!(app.record_deadhand_presence(UNLOCK_AT + 30_000).is_ok());
     // Relocking uses the same public core call; it too sees the write fault.
-    assert!(app.record_deadhand_presence(RELOCK_AT).is_err());
+    assert!(app.record_deadhand_presence(RELOCK_AT).is_ok());
     std::fs::remove_dir(&staging).unwrap();
-    let saved = app.deadhand_settings().unwrap().last_unlocked_ms();
     drop(app);
     let app = HubApp::open(Some(directory.path())).unwrap();
+    let saved = app.deadhand_settings().unwrap().last_unlocked_ms();
     assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
     let prematurely_due = app.deadhand_inactivity_due(T0 + 4 * DAY_MS);
     assert!(!directory.path().join("deadhand.wipe").exists());
@@ -115,4 +115,45 @@ async fn an_unlock_whose_activity_write_failed_does_not_make_the_wipe_due_early(
         "successful unlock was forgotten: wipe became due only 1.5 days \
          after authentication despite a configured three-day period"
     );
+}
+
+#[tokio::test]
+async fn an_acknowledged_unlock_survives_crash_without_a_status_read_or_retry() {
+    let (directory, app) = configured_account().await;
+    let staging = directory.path().join("deadhand.bin.tmp");
+    std::fs::create_dir(&staging).unwrap();
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+    // No relock, status read, due check, quit hook or destructor flush before loss of RAM.
+    drop(app);
+    for now in [T0 + 3 * DAY_MS, T0 + 4 * DAY_MS] {
+        assert_eq!(
+            hub_app::deadhand_start(directory.path(), now, &[])
+                .await
+                .unwrap(),
+            hub_app::DeadhandStart::Continue
+        );
+    }
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+    std::fs::remove_dir(&staging).unwrap();
+    assert!(!app.deadhand_inactivity_due(UNLOCK_AT + 3 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(UNLOCK_AT + 4 * DAY_MS));
+}
+
+#[tokio::test]
+async fn unlock_is_not_acknowledged_when_neither_activity_path_can_be_written() {
+    let (directory, app) = configured_account().await;
+    std::fs::create_dir(directory.path().join("deadhand.bin.tmp")).unwrap();
+    std::fs::create_dir(directory.path().join("deadhand.activity.tmp")).unwrap();
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await,
+        Err(hub_app::AppPasswordError::ActivityNotSaved)
+    ));
+    assert!(app.app_password_status().unwrap().keys_sealed());
 }

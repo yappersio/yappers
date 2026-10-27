@@ -132,6 +132,8 @@ pub enum AppPasswordError {
     RestorePending,
     #[error("the deadhand triggers could not be turned off")]
     TriggersOff(#[source] std::io::Error),
+    #[error("the inactivity timer activity could not be saved")]
+    ActivityNotSaved,
     #[error("the app password worker stopped")]
     WorkerStopped,
     #[error(transparent)]
@@ -225,9 +227,9 @@ impl HubApp {
         let identity = self.app_password_identity()?;
         match self.check_app_password(identity, password, now_ms).await? {
             PasswordCheck::App { device } => {
+                self.record_deadhand_unlock(now_ms)?;
                 self.replace_app_password_open(Some(device));
                 self.replace_app_password_open_root(None);
-                self.record_deadhand_unlock(now_ms);
                 self.biometric_password_entered();
                 Ok(AppPasswordEntry::Unlocked)
             }
@@ -322,7 +324,7 @@ impl HubApp {
         }
         // A new sealing: a biometric wrap of the old data key opens nothing any more.
         self.disable_biometric_unlock();
-        self.record_deadhand_unlock(now_ms);
+        self.record_deadhand_unlock(now_ms)?;
         Ok(())
     }
 

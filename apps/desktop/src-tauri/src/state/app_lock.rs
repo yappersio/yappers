@@ -547,7 +547,8 @@ pub(super) fn map_app_password_error(error: AppPasswordError) -> DesktopStateErr
         AppPasswordError::Conflict => AppLockErrorKind::Conflict,
         AppPasswordError::SameAsDuress => AppLockErrorKind::SameAsDuress,
         AppPasswordError::RestorePending => AppLockErrorKind::RestorePending,
-        AppPasswordError::WorkerStopped
+        AppPasswordError::ActivityNotSaved
+        | AppPasswordError::WorkerStopped
         | AppPasswordError::TriggersOff(_)
         | AppPasswordError::Unlock(_)
         | AppPasswordError::Vault(_)
