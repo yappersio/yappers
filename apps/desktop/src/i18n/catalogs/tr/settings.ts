@@ -209,17 +209,23 @@ export const settingsMessages: MessageCatalog["settings"] = {
   iconLicenseTrigger: "Simge lisansı (CC BY 3.0)",
   emojiCreditTitle: "Emoji",
   emojiGraphicsCredit:
-    "Twemoji \u00e7izimleri Twitter ve katk\u0131da bulunanlara aittir; jdecked/twemoji taraf\u0131ndan s\u00fcrd\u00fcr\u00fcl\u00fcr ve Creative Commons At\u0131f 4.0 (CC BY 4.0) ile sunulur. Kaynak: github.com/jdecked/twemoji. Lisans: creativecommons.org/licenses/by/4.0/.",
+    "Twemoji \u00e7izimleri Twitter ve katk\u0131da bulunanlara aittir; jdecked/twemoji " +
+    "taraf\u0131ndan s\u00fcrd\u00fcr\u00fcl\u00fcr ve Creative Commons At\u0131f 4.0 (CC " +
+    "BY 4.0) ile sunulur. Kaynak: github.com/jdecked/twemoji. Lisans: " +
+    "creativecommons.org/licenses/by/4.0/.",
   emojiDataCredit:
-    "Emoji verileri Emojibase (MIT), a\u00e7\u0131klamalar Unicode CLDR (Unicode License v3) kaynakl\u0131d\u0131r. \u00c7izimler ve veriler uygulamada yerel olarak bulunur.",
+    "Emoji verileri Emojibase (MIT), a\u00e7\u0131klamalar Unicode CLDR (Unicode License " +
+    "v3) kaynakl\u0131d\u0131r. \u00c7izimler ve veriler uygulamada yerel olarak bulunur.",
   emojiLicenseTrigger: "Emoji kaynaklar\u0131 ve lisanslar\u0131",
   noiseCreditTitle: "Gürültü engelleme",
   noiseCredit:
-    "Yapay zekâlı gürültü engelleme; Jean-Marc Valin, Mozilla ve Xiph.Org Foundation'ın RNNoise'unu Joe Neeman'ın nnnoiseless kitaplığıyla kullanır (BSD-3-Clause).",
+    "Yapay zekâlı gürültü engelleme; Jean-Marc Valin, Mozilla ve Xiph.Org Foundation'ın " +
+    "RNNoise'unu Joe Neeman'ın nnnoiseless kitaplığıyla kullanır (BSD-3-Clause).",
   noiseLicenseTrigger: "RNNoise lisansı",
   soundsCreditTitle: "Arayüz sesleri",
   soundsCredit:
-    "Arayüz sesleri, Daniel Belyi'nin Web Audio ile üretilen Cuelume ses kitaplığının uyarlanmış bir kopyasıyla çalınır (MIT).",
+    "Arayüz sesleri, Daniel Belyi'nin Web Audio ile üretilen Cuelume ses kitaplığının " +
+    "uyarlanmış bir kopyasıyla çalınır (MIT).",
   soundsLicenseTrigger: "Ses lisansı (MIT)",
   yes: "Evet",
   no: "Hayır",
@@ -243,7 +249,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   releaseCopiesTitle: "Bazı kopyalar silinsin mi?",
   contributionStale: "Bu ayarlar değişti. Güncel değerlere bakıp tekrar kaydet.",
   releaseCopiesEstimate: (count: number, bytes: string) =>
-    `Yaklaşık ${count} kopya (${bytes}) silinir. Kendi dosyaların kalır; tekrar indirmek için biri çevrimiçi olmalı.`,
+    `Yaklaşık ${count} kopya (${bytes}) silinir. Kendi dosyaların kalır; tekrar indirmek ` +
+    `için biri çevrimiçi olmalı.`,
   releaseCopiesConfirm: "Kaydet ve sil",
   releaseCopiesChanged: "Bu arada ayarlar değişti.",
   conditions: "Koşullar",

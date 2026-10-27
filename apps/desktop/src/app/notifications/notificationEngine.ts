@@ -30,7 +30,7 @@ export interface NotificationEngine {
   stop(): void;
 }
 
-/** At most this many system notifications per `TOAST_WINDOW_MS`: a flood does not bury the desktop. */
+/** Bound OS toasts per window so a flood cannot bury the desktop. */
 export const TOAST_LIMIT = 5;
 export const TOAST_WINDOW_MS = 5_000;
 

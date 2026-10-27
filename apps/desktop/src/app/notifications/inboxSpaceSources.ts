@@ -1,0 +1,260 @@
+import { groupDataSnapshot } from "../../features/groups/groupData";
+import { readChatPreferences } from "../../features/groups/chatPreferences";
+import { CatchUpQueue } from "../../features/messages/catchUpQueue";
+import {
+  scopedSpaceQueryStore,
+  type ScopedQueryEntry,
+} from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { scopedBlockedAuthors } from "../../features/scopedSpaces/scopedTimelineAdapter";
+import { scopedChannelMessages, scopedChannelReadMarker } from "../../bridge/scopedMessagesBridge";
+import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { inboxStore, resolveInbox } from "./inboxStore";
+import { MentionBackfillPlan, type BackfillChannel } from "./mentionBackfillPlan";
+import { channelLookState, channelLookVersion } from "./channelLookActivity";
+import { groupNotificationsSilent } from "./groupNotificationPolicy";
+import { backfillMentions } from "./mentionBackfill";
+import { notificationLevelsStore, spaceNotificationLevel } from "./notificationLevels";
+import {
+  isChannelMuted,
+  isSpaceMuted,
+  notificationPreferencesStore,
+} from "./notificationPreferences";
+import * as diff from "./inboxSourceDiffs";
+import {
+  suppressedInboxEvent,
+  type InboxSourceContext,
+  type InboxSourceContacts,
+} from "./inboxSourceContext";
+/** Bounded Space catch-up and changed-entry Space projections. */
+export function createInboxSpaceSources(
+  context: InboxSourceContext,
+  contacts: () => InboxSourceContacts,
+  joinsFacts: Record<string, string[]>,
+  readChannelMessages: (
+    entry: Extract<ScopedQueryEntry, { kind: "messages" }>,
+    now: number,
+  ) => void,
+) {
+  const { accountId, startedAt, changed, emit, allowed, spaceName, schedule } = context;
+  const active = context.active;
+  let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
+  const ownNames = new Map<string, string>(),
+    rolesSeen = new Map<string, string>();
+  const voiceSeen = new Map<string, Set<string>>();
+  const markerFlights = new Map<string, Promise<string | null>>();
+  const cursors: Record<string, string | null> = {};
+  const backfillPlan = new MentionBackfillPlan(channelLookVersion());
+  function marker(space: string, channel: string): Promise<string | null> {
+    const key = `${space}/${channel}`;
+    const held = markerFlights.get(key);
+    if (held) return held;
+    const flight = scopedChannelReadMarker(space, channel)
+      .then((cursor) => {
+        if (active() && inboxStore.getState().accountId === accountId) {
+          cursors[key] = cursor;
+          resolveInbox({ channelCursors: { [key]: cursor } });
+        }
+        return cursor;
+      })
+      .finally(() => markerFlights.delete(key));
+    markerFlights.set(key, flight);
+    return flight;
+  }
+  const backfill = new CatchUpQueue(
+    async (key) => {
+      const [space, channel] = key.split("/");
+      const prefs = notificationPreferencesStore.getState().preferences;
+      const groupData = groupDataSnapshot();
+      const group =
+        groupData.accountId === accountId
+          ? groupData.groups.find((row) => row.groupId === space && row.textChannelId === channel)
+          : null;
+      if (groupNotificationsSilent(group, readChatPreferences(accountId).muted)) return;
+      if (
+        !active() ||
+        inboxStore.getState().readFailed ||
+        !allowed("mention") ||
+        isSpaceMuted(prefs, space) ||
+        isChannelMuted(prefs, space, channel) ||
+        spaceNotificationLevel(prefs, notificationLevelsStore.getState(), space) === "nothing"
+      )
+        return;
+      const load = canonicalStore.getState().loadState;
+      if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return;
+      const account = load.snapshot.account;
+      const cursor = await marker(space, channel);
+      const page = (await scopedChannelMessages(space, channel, null, 20)).messages;
+      if (!active()) return;
+      const channels = Object.values(scopedSpaceQueryStore.getState().entries).find(
+        (entry) => entry.kind === "channels" && entry.spaceId === space,
+      );
+      const name =
+        channels?.kind === "channels"
+          ? (channels.channels.find((row) => row.channelId === channel)?.name ?? "")
+          : "";
+      const events = backfillMentions({
+        page,
+        cursor,
+        account: accountId,
+        names: [account.profile?.displayName ?? null, ownNames.get(space) ?? null],
+        blocked: scopedBlockedAuthors(account.contacts),
+        space,
+        channel,
+        context: `${name} / ${spaceName(space)}`,
+        now: Date.now(),
+        startedAt,
+      });
+      for (const event of events) emit(event, true);
+    },
+    () => Date.now(),
+  );
+  backfill.setOpen(true);
+
+  function readMemberRoles(entry: Extract<ScopedQueryEntry, { kind: "members" }>, now: number) {
+    if (!diff.changedSource(changed, entry.members)) return;
+
+    const own = entry.members.find((member) => member.accountId === accountId);
+    if (own) {
+      if (own.displayName) ownNames.set(entry.spaceId, own.displayName);
+      const key = `${own.isOwner}:${own.isAdmin}:${own.roleIds.join()}`;
+      for (const event of diff.diffOwnRole(
+        rolesSeen.get(entry.spaceId),
+        key,
+        entry.spaceId,
+        spaceName(entry.spaceId),
+        now,
+      )) {
+        if (!suppressedInboxEvent(event, accountId)) emit(event);
+      }
+      rolesSeen.set(entry.spaceId, key);
+    }
+  }
+
+  function readVoiceParticipants(
+    entry: Extract<ScopedQueryEntry, { kind: "voiceParticipants" }>,
+    now: number,
+  ) {
+    const { names, friends } = contacts();
+    if (!allowed("voiceActivity") || !diff.changedSource(changed, entry.participants)) return;
+
+    const key = `${entry.spaceId}/${entry.channelId}`;
+    const peers = entry.participants
+      .filter((peer) => !peer.blocked && peer.accountId !== accountId)
+      .map((peer) => ({
+        id: `${peer.accountId}:${peer.deviceId}:${peer.sinceMs}`,
+        peer: peer.accountId,
+      }));
+    for (const event of diff.diffPresence(
+      voiceSeen.get(key) ?? null,
+      peers,
+      friends,
+      names,
+      "voiceActivity",
+      `/spaces/${entry.spaceId}/channels/${entry.channelId}`,
+      now,
+    ))
+      emit(event);
+    voiceSeen.set(key, new Set(peers.map((peer) => peer.id)));
+  }
+
+  function readJoinRequests(
+    entry: Extract<ScopedQueryEntry, { kind: "joinRequests" }>,
+    now: number,
+  ) {
+    const { names, friends } = contacts();
+    joinsFacts[entry.spaceId] = entry.requests.map(
+      (row) => `${row.requesterAccountId}:${row.requestedAtMs}`,
+    );
+    for (const event of diff.diffJoinRequests(
+      entry.requests,
+      entry.spaceId,
+      spaceName(entry.spaceId),
+      names,
+      now,
+    )) {
+      emit(event, event.source.type === "join" && event.source.requestedAt < startedAt);
+    }
+  }
+
+  function queueMentionBackfill() {
+    const inbox = inboxStore.getState();
+    const query = scopedSpaceQueryStore.getState();
+    if (query.accountId !== accountId) return;
+    const unresolved = new Set(
+      inbox.document.items.flatMap((item) =>
+        !item.outcome && item.source.type === "channel"
+          ? [`${item.source.space}/${item.source.channel}`]
+          : [],
+      ),
+    );
+    const channelsForPass: BackfillChannel[] = [];
+    for (const entry of Object.values(query.entries)) {
+      if (entry.kind !== "channels" || entry.status !== "ready") continue;
+      for (const channel of entry.channels) {
+        if (channel.channelType !== "text") continue;
+        const key = `${entry.spaceId}/${channel.channelId}`;
+        const activity = channelLookState(accountId, key);
+        channelsForPass.push({
+          key,
+          unread: channel.unreadCount,
+          liveVersion: activity.version,
+          pending: activity.pending > 0,
+          unresolved: unresolved.has(key),
+        });
+      }
+    }
+    const pass = backfillPlan.pass(channelsForPass);
+    backfill.add(pass.backfill);
+    if (backfillPlan.deferred) schedule();
+    for (const key of pass.markers) {
+      if (pass.backfill.includes(key)) continue;
+      const [space, channel] = key.split("/");
+      void marker(space, channel).catch(() => {});
+    }
+  }
+
+  function readSpaceSources(now: number): Set<string> | undefined {
+    const query = scopedSpaceQueryStore.getState();
+    let joinedSpaces: Set<string> | undefined;
+    if (query.accountId === accountId) {
+      const list = query.entries[SCOPED_SPACE_LIST_KEY];
+      if (list?.kind === "spaceList" && list.status === "ready") {
+        joinedSpaces = new Set(
+          list.spaces.filter((space) => space.isMember).map((space) => space.spaceId),
+        );
+        if (beforeSpaces !== list.spaces) {
+          for (const event of diff.diffSpaceAccess(beforeSpaces, list.spaces, now)) {
+            if (!suppressedInboxEvent(event, accountId)) emit(event);
+          }
+          beforeSpaces = list.spaces;
+        }
+      }
+      for (const entry of Object.values(query.entries)) {
+        if (entry.status !== "ready" || !diff.changedSource(changed, entry)) continue;
+        switch (entry.kind) {
+          case "messages":
+            readChannelMessages(entry, now);
+            break;
+          case "members":
+            readMemberRoles(entry, now);
+            break;
+          case "voiceParticipants":
+            readVoiceParticipants(entry, now);
+            break;
+          case "joinRequests":
+            readJoinRequests(entry, now);
+            break;
+        }
+      }
+    }
+    queueMentionBackfill();
+    return joinedSpaces;
+  }
+  return {
+    read: (now: number) => ({ joinedSpaces: readSpaceSources(now), channelCursors: cursors }),
+    reset: () => backfillPlan.reset(),
+    stop: () => backfill.setOpen(false),
+  };
+}

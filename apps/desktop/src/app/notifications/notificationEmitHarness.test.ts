@@ -4,7 +4,15 @@ vi.mock("./deviceInboxDatabase", () => ({
   writeDeviceInbox: async () => {},
 }));
 import { createHarness, NOW } from "./notificationHarness";
-import { ALICE, GENERAL, ME, SPACE, directMessage, scopedMessage } from "./notificationFixtures";
+import {
+  ALICE,
+  GENERAL,
+  RANDOM,
+  ME,
+  SPACE,
+  directMessage,
+  scopedMessage,
+} from "./notificationFixtures";
 import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
 import { activateInbox, flushInboxWrites, inboxStore } from "./inboxStore";
 import { createInboxDeliverySink } from "./inboxDeliverySink";
@@ -24,7 +32,7 @@ afterEach(async () => {
 it.each(
   [true, false]
     .flatMap((focused) => ["channel", "direct"].map((kind) => ({ focused, kind, mention: false })))
-    .concat([{ focused: false, kind: "channel", mention: true }]),
+    .concat([false, true].map((focused) => ({ focused, kind: "channel", mention: true }))),
 )(
   "production emit matches master subject/coalescing/focus: $kind focused=$focused",
   async ({ focused, kind, mention }) => {
@@ -61,7 +69,9 @@ it.each(
         harness.world.open = { kind: "channel", spaceId: SPACE, channelId: GENERAL };
         await harness.emit([{ kind: "spaceChannel", spaceId: SPACE, channelId: GENERAL }]);
         harness.world.focused = focused;
-        harness.world.open = null;
+        harness.world.open = mention
+          ? { kind: "channel", spaceId: SPACE, channelId: RANDOM }
+          : null;
         harness.world.pages.set(
           `${SPACE}/${GENERAL}`,
           [3, 2, 1].map((i) =>
@@ -92,7 +102,7 @@ it.each(
     expect(inboxStore.getState().document.items).toHaveLength(mention ? 1 : 0);
   },
 );
-it("a peer quoting their own DM stays OS-only; only replies to the reader enter the bell", async () => {
+it("only DM replies to the reader enter the bell", async () => {
   const harness = createHarness();
   const events = vi.fn();
   harness.deps.emit = events;

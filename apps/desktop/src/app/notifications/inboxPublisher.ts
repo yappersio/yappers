@@ -1,4 +1,10 @@
-import { acknowledgeInbox, addInboxEvent, inboxStore } from "./inboxStore";
+import {
+  acknowledgeInbox,
+  addInboxEvent,
+  inboxStore,
+  inboxSession,
+  upgradeInboxBackfill,
+} from "./inboxStore";
 import { inboxPreferencesStore } from "./inboxPreferences";
 import { inboxDefinition, inboxKindEnabled } from "./inboxRegistry";
 import {
@@ -15,6 +21,13 @@ export type InboxDeliverySink = (
   notice?: Notice,
 ) => void;
 let sink: InboxDeliverySink | null = null;
+let session = -1;
+const deliveredWithoutStorage = new Set<string>();
+const quietBackfills = new Set<string>();
+function remember(set: Set<string>, id: string) {
+  set.add(id);
+  if (set.size > 500) set.delete(set.values().next().value!);
+}
 const pending = new Map<
   string,
   {
@@ -46,6 +59,12 @@ export function publishInboxEvent(
   notice?: Notice,
 ): void {
   if (inboxStore.getState().accountId !== accountId) return;
+  const own = inboxSession();
+  if (session !== own) {
+    session = own;
+    deliveredWithoutStorage.clear();
+    quietBackfills.clear();
+  }
   const enabled = inboxKindEnabled(event.kind, inboxPreferencesStore.getState().preferences);
   if (!enabled && inboxDefinition(event.kind).category !== "friends") return;
   const prefs = notificationPreferencesStore.getState().preferences;
@@ -59,11 +78,13 @@ export function publishInboxEvent(
   if (source.type === "channel" && isChannelMuted(prefs, source.space, source.channel)) return;
   // DND suppresses attention, not security history or actionable source recovery.
   const quiet =
+    delivery === null ||
     prefs.doNotDisturb ||
     inboxDefinition(event.kind).os === "quiet" ||
     (delivery?.toast === false && delivery.sound === null);
   const deliverWithoutStorage = () => {
-    if (!enabled || quiet) return;
+    if (!enabled || quiet || !sink || deliveredWithoutStorage.has(event.id)) return;
+    remember(deliveredWithoutStorage, event.id);
     sink?.(
       {
         ...metadataInboxEvent(event),
@@ -83,17 +104,28 @@ export function publishInboxEvent(
     return;
   }
   void addInboxEvent(accountId, event).then((fresh) => {
-    if (inboxStore.getState().accountId !== accountId) return;
+    if (inboxStore.getState().accountId !== accountId || own !== inboxSession()) return;
     if (!enabled && fresh) acknowledgeInbox(event.id);
     if (inboxStore.getState().readFailed) {
       deliverWithoutStorage();
       return;
     }
-    if (!fresh || !enabled || quiet) return;
-    const item = inboxStore
+    let item = inboxStore
       .getState()
       .document.items.find((item) => item.id === event.id || item.receipts.includes(event.id));
-    if (!item || item.outcome) return;
+    if (!item || item.outcome || item.acknowledgedAt !== null) return;
+    if (fresh && event.backfilled && quiet && item.id === event.id) {
+      const current = new Set(inboxStore.getState().document.items.map((row) => row.id));
+      for (const id of quietBackfills) if (!current.has(id)) quietBackfills.delete(id);
+      quietBackfills.add(item.id);
+    }
+    if (!enabled || quiet) return;
+    const upgrade = quietBackfills.delete(item.id);
+    if (!fresh && !upgrade) return;
+    if (upgrade) {
+      upgradeInboxBackfill(item.id, event);
+      item = inboxStore.getState().document.items.find((row) => row.id === item!.id)!;
+    }
     const key = `${accountId}:${item.id}`;
     const previous = pending.get(key);
     if (previous) {
@@ -115,6 +147,7 @@ export function publishInboxEvent(
         pending.delete(key);
         if (
           inboxStore.getState().accountId !== accountId ||
+          inboxSession() !== own ||
           !inboxKindEnabled(event.kind, inboxPreferencesStore.getState().preferences) ||
           notificationPreferencesStore.getState().preferences.doNotDisturb
         )

@@ -93,6 +93,7 @@ export function InboxRow({
           minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day",
         );
   const action = !item.outcome ? definition.action : undefined;
+  const secondary = action === "buddy" ? text.later : text.decline;
   const primary =
     action === "friend"
       ? text.accept
@@ -184,11 +185,11 @@ export function InboxRow({
               <HubButton
                 size="sm"
                 variant="quiet"
-                aria-label={`${action === "buddy" ? text.later : text.decline}: ${item.actor || text.unknownActor}`}
+                aria-label={`${secondary}: ${item.actor || text.unknownActor}`}
                 disabled={disabled}
                 onClick={() => onAction(true)}
               >
-                {action === "buddy" ? text.later : text.decline}
+                {secondary}
               </HubButton>
             )}
           </>

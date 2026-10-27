@@ -18,7 +18,9 @@ import { conversationQueryAdapter } from "../../features/messages/ConversationQu
 import { conversationStore } from "../../features/messages/conversationStore";
 import { fetchScopedSpaceChannels } from "../../features/scopedSpaces/scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
-import { fetchScopedVoiceParticipants } from "../../features/scopedSpaces/scopedVoiceParticipantsQuery";
+import {
+  fetchScopedVoiceParticipants,
+} from "../../features/scopedSpaces/scopedVoiceParticipantsQuery";
 import { scopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { logoNotification } from "../../shared/ui/brand/logoMotionSignals";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";

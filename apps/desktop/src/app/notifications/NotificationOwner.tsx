@@ -83,6 +83,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
         now: () => Date.now(),
         windowFocused: () => windowAttention.attended(),
         openConversation: () => openConversationOf(latest.current.pathname),
+        pathname: () => latest.current.pathname,
         appLocked: () => locked.current,
         onWindowShown: (handler) => {
           const onVisibility = () => {

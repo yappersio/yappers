@@ -2,6 +2,7 @@ import { createStore } from "zustand/vanilla";
 import { clearDeviceInbox, readDeviceInbox, writeDeviceInbox } from "./deviceInboxDatabase";
 import {
   ingestInbox,
+  metadataInboxEvent,
   parseInboxItem,
   reconcileInbox,
   trimInbox,
@@ -53,6 +54,7 @@ export const inboxStore = createStore<{
   nudge: false,
 }));
 let generation = 0;
+export const inboxSession = () => generation;
 let writing = Promise.resolve();
 let ready: Promise<void> = Promise.resolve();
 let writeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -243,6 +245,25 @@ export async function enrichInboxInvite(
       : item,
   );
   if (!items.some((item, i) => item !== state.document.items[i])) return;
+  inboxStore.setState({ document: { ...state.document, items } });
+  persistInbox();
+}
+
+/** Promote quiet history once without duplicating its receipt or resetting resolution state. */
+export function upgradeInboxBackfill(id: string, incoming: InboxEvent): void {
+  const state = inboxStore.getState();
+  const event = metadataInboxEvent(incoming);
+  const items = state.document.items.map((item) => {
+    if (item.id !== id || item.outcome || item.acknowledgedAt !== null) return item;
+    let source = event.source;
+    if (
+      source.type === "channel" &&
+      item.source.type === "channel" &&
+      channelMessageCursor(item.source) > channelMessageCursor(source)
+    )
+      source = item.source;
+    return { ...item, actor: event.actor, context: event.context, source, at: Date.now() };
+  });
   inboxStore.setState({ document: { ...state.document, items } });
   persistInbox();
 }

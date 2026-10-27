@@ -2,13 +2,30 @@ import type { NotificationEnvironment } from "./watcherContext";
 import type { NotificationPreferences } from "./notificationPreferences";
 import type { NotificationSounds } from "./notificationSounds";
 import type { OsNotifier } from "./osNotifier";
-import type { InboxKind } from "./inboxRegistry";
+import type { InboxItem } from "./inboxModel";
+import { isChannelOpen, isDirectOpen } from "./openConversation";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
 import { registeredInboxContext } from "./inboxRegistry";
 import { deliveredNotice } from "./notificationDeliveryPolicy";
 import type { InboxDeliverySink } from "./inboxPublisher";
-export const ordinaryInboxMessage = (kind: InboxKind) =>
-  kind === "directMessage" || kind === "channelMessage";
+function viewingDestination(event: InboxItem, environment: NotificationEnvironment): boolean {
+  if (!environment.windowFocused() || environment.appLocked()) return false;
+  const source = event.source,
+    open = environment.openConversation();
+  if (source.type === "channel") return isChannelOpen(open, source.space, source.channel);
+  if (source.type === "direct" || source.type === "invite" || source.type === "call")
+    return isDirectOpen(open, source.peer);
+  const route =
+    source.type === "status"
+      ? source.route
+      : source.type === "ownJoin" && source.verdict === "declined"
+        ? "/spaces"
+        : source.type === "join" || source.type === "ownJoin"
+          ? `/spaces/${source.space}`
+          : "/people";
+  const pathname = environment.pathname?.();
+  return pathname === route || pathname?.startsWith(`${route}/`) === true;
+}
 export function createInboxDeliverySink(options: {
   current(): boolean;
   preferences(): NotificationPreferences;
@@ -28,10 +45,9 @@ export function createInboxDeliverySink(options: {
     if (delivery?.sound) options.sounds.play(delivery.sound);
     if (
       !preferences.desktop ||
+      delivery === null ||
       delivery?.toast === false ||
-      (!ordinaryInboxMessage(event.kind) &&
-        options.environment.windowFocused() &&
-        !options.environment.appLocked())
+      viewingDestination(event, options.environment)
     )
       return;
     const now = options.environment.now();

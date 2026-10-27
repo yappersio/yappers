@@ -21,7 +21,7 @@ it("only unread text channels qualify, including role/everyone candidates", () =
   ] as ScopedChannelSummary[];
   expect(backfillCandidates(channels)).toEqual([channels[1]]);
 });
-it("recovers old unread mentions/replies/roles, bounds twenty and excludes own/blocked/read rows", () => {
+it("backfills at most twenty old unread mentions, replies and roles", () => {
   const input = {
     page: Array.from({ length: 40 }, (_, i) => message(i + 1)),
     account: "me",

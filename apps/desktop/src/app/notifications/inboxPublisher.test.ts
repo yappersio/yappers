@@ -138,3 +138,56 @@ it("ordinary messages are OS-only and disabled non-Friends kinds are dropped", a
   expect(inboxStore.getState().document.items).toEqual([]);
   expect(sink).toHaveBeenCalledTimes(2);
 });
+
+it("promotes a quiet unread backfill once when its live event arrives", async () => {
+  const historical = { ...event("late-live"), backfilled: true as const };
+  publishInboxEvent("one", historical, { toast: false, sound: null });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sink).not.toHaveBeenCalled();
+  publishInboxEvent(
+    "one",
+    { ...historical, backfilled: undefined },
+    { toast: true, sound: "mention" },
+  );
+  publishInboxEvent(
+    "one",
+    { ...historical, backfilled: undefined },
+    { toast: true, sound: "mention" },
+  );
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sink).toHaveBeenCalledTimes(1);
+  expect(inboxStore.getState().document.items).toHaveLength(1);
+  expect(inboxStore.getState().document.items[0].count).toBe(1);
+});
+it("never promotes acknowledged or resolved backfilled rows", async () => {
+  publishInboxEvent(
+    "one",
+    { ...event("seen-history"), backfilled: true },
+    { toast: false, sound: null },
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  acknowledgeInbox("seen-history");
+  publishInboxEvent("one", event("seen-history"), { toast: true, sound: "mention" });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(sink).not.toHaveBeenCalled();
+});
+it("keeps explicit no-delivery decisions quiet while retaining the bell row", async () => {
+  publishInboxEvent("one", event("watching"), null);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(inboxStore.getState().document.items).toHaveLength(1);
+  expect(sink).not.toHaveBeenCalled();
+});
+
+it("failed-session deduplication resets at a new inbox lifetime", async () => {
+  inboxStore.setState({ readFailed: true });
+  publishInboxEvent("one", event("failed-duplicate"));
+  publishInboxEvent("one", event("failed-duplicate"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sink).toHaveBeenCalledTimes(1);
+  await activateInbox("one");
+  inboxStore.setState({ readFailed: true });
+  publishInboxEvent("one", event("failed-duplicate"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sink).toHaveBeenCalledTimes(2);
+  expect(inboxStore.getState().document.items).toEqual([]);
+});

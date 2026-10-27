@@ -35,3 +35,49 @@ it.each([
   sink(item, undefined);
   expect(show.mock.calls[0][0].title).toContain(name);
 });
+
+it.each(["friend", "reply", "invite"])(
+  "focused %s toasts except at its viewed destination",
+  (kind) => {
+    const harness = createHarness();
+    harness.world.focused = true;
+    let path = "/settings/about";
+    harness.deps.environment.pathname = () => path;
+    const show = vi.fn();
+    const sink = createInboxDeliverySink({
+      current: () => true,
+      preferences: () => harness.preferences.getState().preferences,
+      visualNotice: vi.fn(),
+      locale: () => "en",
+      environment: harness.deps.environment,
+      sounds: harness.sounds,
+      notifier: { show },
+      mobile: false,
+    });
+    const item: InboxItem = {
+      id: "notice",
+      at: Date.now(),
+      actor: "Aiko",
+      context: "",
+      kind: kind === "friend" ? "friendRequest" : kind === "reply" ? "reply" : "spaceInvite",
+      source:
+        kind === "friend"
+          ? { type: "friend", peer: "a", requestId: "r" }
+          : kind === "reply"
+            ? { type: "direct", peer: "a", sequence: "1", createdAt: 1 }
+            : { type: "invite", peer: "a", sequence: "1", createdAt: 1, space: null },
+      count: 1,
+      receipts: ["notice"],
+      acknowledgedAt: null,
+      outcome: null,
+      ext: {},
+    };
+    sink(item, { toast: true, sound: "friendRequest" });
+    expect(show).toHaveBeenCalledTimes(1);
+    path = "/people";
+    harness.world.open = { kind: "direct", peerAccountId: "a" };
+    sink(item, { toast: true, sound: "friendRequest" });
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(harness.sounds.play).toHaveBeenCalledTimes(2);
+  },
+);

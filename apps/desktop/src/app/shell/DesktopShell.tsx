@@ -12,7 +12,9 @@ import { useEffect } from "react";
 import { Navigate, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
-import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
+import {
+  ManagedBackgroundLifecycleOwner,
+} from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { DmCallIncomingHost } from "../../features/messages/calls/DmCallIncomingCard";
 import { useDmCallOwner } from "../../features/messages/calls/useDmCallOwner";
 import { CurrentDeviceRevocationOwner } from "../../features/devices/CurrentDeviceRevocation";
@@ -23,7 +25,9 @@ import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQu
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedDeletedSpaces } from "../../features/scopedSpaces/useScopedDeletedSpaces";
 import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
-import { useScopedSpacesInvalidationOwner } from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
+import {
+  useScopedSpacesInvalidationOwner,
+} from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
 import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { PortalHost } from "../../shared/ui/portal/PortalHost";
@@ -110,7 +114,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   // A Space its owner deleted is told to the member and left for them, whichever
   // route is open (test round 1, T29a).
   useScopedDeletedSpaces(account.accountId);
-  // Join requests on both sides (#35, #36): this device's own waiting ones and the ones it approves.
+  // Join requests on both sides: this device waits for some and approves others.
   useScopedJoinsOwner(account.accountId);
 
   useEffect(() => {

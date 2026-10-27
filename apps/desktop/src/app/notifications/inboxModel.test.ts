@@ -61,7 +61,7 @@ describe("notification source reconciliation", () => {
       }),
     ).toBe("read");
   });
-  it("uses exact backend cursors, including their operation tie-break, with their complete operation boundary", () => {
+  it("uses exact backend cursors and operation tie-breaks", () => {
     const source = {
       type: "channel" as const,
       space: "s",
@@ -271,7 +271,7 @@ describe("bounded notification ingestion", () => {
     expect(rows.every((row) => row.receipts.length <= 20)).toBe(true);
     expect(rows.reduce((n, row) => n + row.count, 0)).toBe(45);
   });
-  it("deduplicates stable receipts across restarts and coalesces only the same conversation", () => {
+  it("deduplicates receipts across restarts and coalesces within a conversation", () => {
     const first = {
       ...event(
         { type: "channel", space: "tokyo", channel: "general", message: "m1", createdAt: now },

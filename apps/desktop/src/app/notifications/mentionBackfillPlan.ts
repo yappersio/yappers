@@ -4,9 +4,11 @@ export interface BackfillChannel {
   unread: number;
   liveVersion: number;
   pending?: boolean;
+  unresolved?: boolean;
 }
 export class MentionBackfillPlan {
   private observed = new Map<string, { unread: number; liveVersion: number }>();
+  deferred = false;
   constructor(private readonly initialVersion = 0) {}
   reset() {
     this.observed.clear();
@@ -14,25 +16,25 @@ export class MentionBackfillPlan {
   pass(channels: readonly BackfillChannel[]): { backfill: string[]; markers: string[] } {
     const backfill: string[] = [],
       markers: string[] = [];
+    let admitted = 0;
+    this.deferred = false;
     for (const channel of channels) {
       if (channel.pending) continue;
       const before = this.observed.get(channel.key);
       const live = channel.liveVersion > (before?.liveVersion ?? this.initialVersion);
-      if (channel.unread > 0 && (!before || (channel.unread > before.unread && !live))) {
-        if (backfill.length < 10) backfill.push(channel.key);
+      const catchUp = channel.unread > 0 && (!before || (channel.unread > before.unread && !live));
+      const marker = channel.unresolved && (!before || channel.unread < before.unread);
+      if (catchUp || marker) {
+        if (admitted === 10) {
+          this.deferred = true;
+          continue;
+        }
+        admitted++;
+        if (catchUp) backfill.push(channel.key);
+        if (marker) markers.push(channel.key);
       }
-      if (!before || channel.unread < before.unread) markers.push(channel.key);
       this.observed.set(channel.key, { unread: channel.unread, liveVersion: channel.liveVersion });
     }
-    const admitted = new Set(backfill);
-    return {
-      backfill,
-      markers: markers.filter((key) => {
-        if (admitted.has(key)) return true;
-        if (admitted.size >= 10) return false;
-        admitted.add(key);
-        return true;
-      }),
-    };
+    return { backfill, markers };
   }
 }

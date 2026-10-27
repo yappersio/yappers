@@ -16,12 +16,12 @@ export function beginChannelLook(account: string, key: string) {
   const identity = `${account}:${key}`;
   const previous = channelLookState(account, key);
   rememberBounded(activity, identity, { ...previous, pending: previous.pending + 1 }, 512);
-  return (fresh: boolean) => {
+  return (observed: boolean) => {
     const held = channelLookState(account, key);
     rememberBounded(
       activity,
       identity,
-      { pending: Math.max(0, held.pending - 1), version: fresh ? ++version : held.version },
+      { pending: Math.max(0, held.pending - 1), version: observed ? ++version : held.version },
       512,
     );
     for (const listener of listeners) listener();
