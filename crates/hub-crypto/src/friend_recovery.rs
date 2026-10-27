@@ -1,0 +1,129 @@
+//! Independent root friend-history proof; endpoint checks precede account lookup.
+#![deny(
+    warnings,
+    missing_docs,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use crate::CryptoError;
+
+/// Verifies the restoring root's canonical proof against both actual TLS endpoints.
+pub fn verify_friend_recovery_read(
+    request: &hub_core::friend_recovery::RecoveryReadRequest,
+    authenticated_claimant: hub_core::ids::IrohEndpointId,
+    service: hub_core::ids::IrohEndpointId,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if request.unsigned.claimant_endpoint_id != authenticated_claimant
+        || request.unsigned.service_endpoint_id != service
+    {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
+    crate::signing::verify_canonical(
+        hub_core::wire::Ed25519PublicKey::from_bytes(*request.unsigned.account_id.as_bytes()),
+        hub_core::domains::SignatureDomain::FriendRecoveryRead,
+        &request.unsigned,
+        request.root_signature,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    //! A retired label or frame code cannot authorize the current friend stream.
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use hub_core::{
+        codec::{encode_canonical_body, encode_wire_frame},
+        friend_recovery::{FriendRecoveryFrame, FriendRecoveryKind, RecoveryReadUnsigned},
+        ids::IrohEndpointId,
+        wire::WireVersion,
+    };
+    fn golden(name: &str) -> Vec<u8> {
+        let prefix = format!("{name}=");
+        let hex = include_str!("../../../testdata/wire-protocol/friend-recovery-vectors.txt")
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+    fn preimage(label: &[u8], code: u16, body: &[u8]) -> Vec<u8> {
+        [
+            b"HUBSIG\0\0".as_slice(),
+            &(label.len() as u16).to_be_bytes(),
+            label,
+            &1_u16.to_be_bytes(),
+            &code.to_be_bytes(),
+            &(body.len() as u32).to_be_bytes(),
+            body,
+        ]
+        .concat()
+    }
+    #[test]
+    fn current_friend_label_and_frame_binding_match_the_independent_signature() {
+        let root = crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([9; 32]));
+        let claimant = IrohEndpointId::from_bytes([2; 32]);
+        let service = IrohEndpointId::from_bytes([3; 32]);
+        let unsigned = RecoveryReadUnsigned {
+            version: WireVersion::new(),
+            request_id: [4; 16],
+            account_id: root.account_id(),
+            service_endpoint_id: service,
+            claimant_endpoint_id: claimant,
+            nonce: [5; 32],
+            expected: None,
+            after: None,
+            limit: 512,
+            ext: Default::default(),
+        };
+        let request = root.sign_friend_recovery_read(unsigned).unwrap();
+        assert_eq!(root.account_id().as_bytes(), golden("account").as_slice());
+        assert_eq!(
+            encode_canonical_body(&request.unsigned).unwrap(),
+            golden("read-unsigned")
+        );
+        assert_eq!(
+            request.root_signature.as_bytes(),
+            golden("read-signature").as_slice()
+        );
+        verify_friend_recovery_read(&request, claimant, service).unwrap();
+        let frame = FriendRecoveryFrame {
+            kind: FriendRecoveryKind::READ,
+            request_id: [4; 16],
+            payload: hub_core::bounded::BoundedBytes::new(encode_canonical_body(&request).unwrap())
+                .unwrap(),
+            ext: Default::default(),
+        };
+        assert_eq!(encode_canonical_body(&frame).unwrap(), golden("read-frame"));
+        let wire = encode_wire_frame(&frame).unwrap();
+        assert_eq!(
+            hub_core::frame::FrameHeader::decode(&wire)
+                .unwrap()
+                .message_type()
+                .code(),
+            0x002c
+        );
+        let body = encode_canonical_body(&request.unsigned).unwrap();
+        for (label, code) in [
+            (b"hub.mailbox-recovery-read-signature.v1".as_slice(), 0x002c),
+            (b"hub.friend-recovery-read-signature.v1".as_slice(), 0x000c),
+            (b"hub.mailbox-recovery-read-signature.v1".as_slice(), 0x000c),
+        ] {
+            let mut replay = request.clone();
+            replay.root_signature = root.sign_mailbox_bytes(&preimage(label, code, &body));
+            assert!(verify_friend_recovery_read(&replay, claimant, service).is_err());
+        }
+        let mut foreign = request;
+        foreign.root_signature =
+            crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([10; 32])).sign_mailbox_bytes(
+                &preimage(b"hub.friend-recovery-read-signature.v1", 0x002c, &body),
+            );
+        assert!(verify_friend_recovery_read(&foreign, claimant, service).is_err());
+    }
+}

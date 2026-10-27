@@ -73,10 +73,11 @@ impl RootSigningKey {
             root_signature: signature,
         })
     }
-    pub fn sign_recovery_read(
+    /// Signs an exact endpoint-bound friend-history read under its independent frame domain.
+    pub fn sign_friend_recovery_read(
         &self,
-        unsigned: hub_core::mailbox_recovery::RecoveryReadUnsigned,
-    ) -> Result<hub_core::mailbox_recovery::RecoveryReadRequest, CryptoError> {
+        unsigned: hub_core::friend_recovery::RecoveryReadUnsigned,
+    ) -> Result<hub_core::friend_recovery::RecoveryReadRequest, CryptoError> {
         if unsigned.account_id != self.account_id() {
             return Err(CryptoError::SigningIdentityMismatch);
         }
@@ -84,10 +85,10 @@ impl RootSigningKey {
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         let signature = crate::signing::sign_canonical(
             &self.signing_key,
-            hub_core::domains::SignatureDomain::RecoveryRead,
+            hub_core::domains::SignatureDomain::FriendRecoveryRead,
             &unsigned,
         )?;
-        Ok(hub_core::mailbox_recovery::RecoveryReadRequest {
+        Ok(hub_core::friend_recovery::RecoveryReadRequest {
             version: hub_core::wire::WireVersion::new(),
             unsigned,
             root_signature: signature,

@@ -15,6 +15,7 @@ const WIRE_VERSION: u16 = 1;
 /// then the signature, AAD and HPKE info strings of the Space attachment key grant (ADR 0045),
 /// retired for the channel object key grant; then the content-offer metadata and key slot AADs.
 pub const RESERVED_DOMAINS: &[&[u8]] = &[
+    b"hub.mailbox-recovery-read-signature.v1",
     b"hub.dm-typing-notice-signature.v1",
     b"hub.room-core.actor.v1",
     b"hub.room-core.anchor-actor.v1",
@@ -123,7 +124,8 @@ pub enum TranscriptError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignatureDomain {
     AccountBackup,
-    RecoveryRead,
+    /// Root signature for the independent friend-assisted history frame.
+    FriendRecoveryRead,
     BackupTrust,
     BackupRetrieve,
     RestoreRendezvousGrant,
@@ -190,7 +192,7 @@ impl SignatureDomain {
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
             Self::AccountBackup => b"hub.account-backup-signature.v1",
-            Self::RecoveryRead => b"hub.mailbox-recovery-read-signature.v1",
+            Self::FriendRecoveryRead => b"hub.friend-recovery-read-signature.v1",
             Self::BackupTrust => b"hub.account-backup-trust-signature.v1",
             Self::BackupRetrieve => b"hub.account-backup-retrieve-signature.v1",
             Self::RestoreRendezvousGrant => b"hub.restore-rendezvous-grant-signature.v1",
@@ -266,7 +268,7 @@ impl SignatureDomain {
     pub const fn message_type(self) -> MessageType {
         match self {
             Self::AccountBackup => MessageType::BackupFileChunk,
-            Self::RecoveryRead => MessageType::MailboxCommand,
+            Self::FriendRecoveryRead => MessageType::FriendRecoveryFrame,
             Self::BackupTrust => MessageType::BackupBuddyRequest,
             Self::BackupRetrieve => MessageType::BackupBuddyRequest,
             Self::RestoreRendezvousGrant => MessageType::Packet,

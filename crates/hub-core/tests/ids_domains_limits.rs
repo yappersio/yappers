@@ -96,10 +96,14 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x002c), None);
+    assert_eq!(
+        MessageType::from_code(0x002c),
+        Some(MessageType::FriendRecoveryFrame)
+    );
+    assert_eq!(MessageType::from_code(0x002d), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x2c];
+    let invalid_postcard_code = [0x2d];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 
     // The retired message types' codes are reserved: no type holds one, and a frame naming one is
@@ -772,7 +776,7 @@ macro_rules! every_domain {
 fn reserved_domains_are_never_reused() {
     let signature = every_domain!(SignatureDomain:
         SignatureDomain::AccountBackup,
-        SignatureDomain::RecoveryRead,
+        SignatureDomain::FriendRecoveryRead,
         SignatureDomain::BackupTrust,
         SignatureDomain::BackupRetrieve,
         SignatureDomain::RestoreRendezvousGrant,
@@ -945,7 +949,7 @@ fn root_record_domains_pin_their_framed_carriers() {
             b"hub.account-backup-signature.v1".as_slice(),
         ),
         (
-            SignatureDomain::RecoveryRead,
+            SignatureDomain::FriendRecoveryRead,
             0x000c_u16,
             b"hub.mailbox-recovery-read-signature.v1".as_slice(),
         ),

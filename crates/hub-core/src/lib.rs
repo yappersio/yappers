@@ -46,6 +46,8 @@ pub mod frame;
 pub mod friend;
 pub mod friend_code;
 pub mod friend_invite;
+/// Independent root-authorized friend-assisted history framing and bodies.
+pub mod friend_recovery;
 pub mod friend_request_attempt;
 pub mod friend_request_control;
 pub mod governance;
@@ -57,7 +59,6 @@ pub mod key_bundle;
 pub mod limits;
 pub mod mailbox;
 pub mod mailbox_next;
-pub mod mailbox_recovery;
 mod mailbox_resolver_governance;
 pub mod manifest;
 pub mod manifest_authority;

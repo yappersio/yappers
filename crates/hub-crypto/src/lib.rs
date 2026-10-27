@@ -28,6 +28,8 @@ pub mod endpoint_secret;
 pub mod entropy;
 pub mod envelope;
 pub mod error;
+/// Root authorization for friend-assisted history on its independent carrier.
+pub mod friend_recovery;
 pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
@@ -41,6 +43,7 @@ pub mod pairing_recovery;
 pub mod profile_card;
 pub mod push;
 pub mod recovery;
+pub use friend_recovery::verify_friend_recovery_read;
 pub mod restore_rendezvous;
 pub mod room_join_link;
 pub mod room_scoped_session;
@@ -143,7 +146,7 @@ pub use recovery::{
     create_recovery_claim_page_proof, create_recovery_probe_proof,
     verify_recovery_ancestry_header_proof, verify_recovery_ancestry_page_proof,
     verify_recovery_ancestry_request_proof, verify_recovery_claim_header_proof,
-    verify_recovery_claim_page_proof, verify_recovery_probe_proof, verify_recovery_read,
+    verify_recovery_claim_page_proof, verify_recovery_probe_proof,
 };
 pub use restore_rendezvous::{
     RestoreRendezvousSecrets, SealedRendezvousGrant, open_rendezvous_grant, open_restore_locator,

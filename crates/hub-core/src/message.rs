@@ -49,6 +49,8 @@ pub enum MessageType {
     BackupFileChunk = 0x002a,
     /// Bounded mailbox operation envelope; its service handler remains unwired.
     MailboxFrame = 0x002b,
+    /// Root-authorized friend-assisted history; separate from mailbox custody.
+    FriendRecoveryFrame = 0x002c,
 }
 
 impl MessageType {
@@ -104,6 +106,7 @@ impl MessageType {
             0x0029 => Some(Self::BackupBuddyResponse),
             0x002a => Some(Self::BackupFileChunk),
             0x002b => Some(Self::MailboxFrame),
+            0x002c => Some(Self::FriendRecoveryFrame),
             _ => None,
         }
     }

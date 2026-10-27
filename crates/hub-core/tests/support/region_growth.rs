@@ -243,7 +243,6 @@ const OWNERS: &[&str] = &[
     "RecoveryClaimPageBody",
     "RecoveryHolderHint",
     "RecoveryProbeBody",
-    "RecoveryReadOutcomeResponse",
     "RelationshipContactAccepted",
     "RelationshipContactRemoved",
     "RelationshipContactRequested",

@@ -125,13 +125,13 @@ struct Journal {
 }
 
 pub struct VerifiedAccountRestoreHistory {
-    snapshot: hub_core::mailbox_recovery::RecoveryReadSnapshot,
+    snapshot: hub_core::friend_recovery::RecoveryReadSnapshot,
     governance: Vec<hub_core::governance::GovernanceEnvelope>,
     manifest: hub_viewbase::ValidatedManifest,
     card: hub_crypto::CryptographicallyVerifiedHubCard,
 }
 impl VerifiedAccountRestoreHistory {
-    pub fn snapshot(&self) -> &hub_core::mailbox_recovery::RecoveryReadSnapshot {
+    pub fn snapshot(&self) -> &hub_core::friend_recovery::RecoveryReadSnapshot {
         &self.snapshot
     }
     pub fn governance(&self) -> &[hub_core::governance::GovernanceEnvelope] {
@@ -546,11 +546,11 @@ impl Store {
     pub fn prepare_peer_account_restore_history(
         &self,
         local_account: AccountId,
-        request: &hub_core::mailbox_recovery::RecoveryReadRequest,
+        request: &hub_core::friend_recovery::RecoveryReadRequest,
         authenticated_claimant: IrohEndpointId,
         service_endpoint: IrohEndpointId,
     ) -> StoreResult<Option<VerifiedAccountRestoreHistory>> {
-        hub_crypto::verify_recovery_read(request, authenticated_claimant, service_endpoint)
+        hub_crypto::verify_friend_recovery_read(request, authenticated_claimant, service_endpoint)
             .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery root proof"))?;
         let account = request.unsigned.account_id;
         if account == local_account || request.unsigned.after.is_some() {
@@ -587,7 +587,7 @@ impl Store {
         {
             return Err(StoreError::IdentityInitConflict);
         }
-        let snapshot = hub_core::mailbox_recovery::RecoveryReadSnapshot {
+        let snapshot = hub_core::friend_recovery::RecoveryReadSnapshot {
             version: hub_core::wire::WireVersion::new(),
             request_id: request.unsigned.request_id,
             account_id: account,
@@ -597,7 +597,7 @@ impl Store {
             commitment,
             manifest: current.manifest().clone(),
             card: card.clone(),
-            routes: hub_core::mailbox_recovery::RecoveryRoutes::new(
+            routes: hub_core::friend_recovery::RecoveryRoutes::new(
                 current.device_routes().to_vec(),
             )
             .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery route bound"))?,
@@ -793,7 +793,7 @@ impl Store {
 
     pub fn prepare_account_restore_history(
         &self,
-        snapshot: &hub_core::mailbox_recovery::RecoveryReadSnapshot,
+        snapshot: &hub_core::friend_recovery::RecoveryReadSnapshot,
         governance: &[hub_core::governance::GovernanceEnvelope],
     ) -> StoreResult<VerifiedAccountRestoreHistory> {
         snapshot
@@ -1435,10 +1435,9 @@ mod tests {
 
     fn activation_fixture() -> ActivationFixture {
         use hub_core::{
+            friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             governance::GovernanceRefs,
             hub_card::HubCardUnsigned,
-            ids::MailboxRequestId,
-            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             manifest_authority::ManifestAuthorityCommitment,
             wire::WireVersion,
         };
@@ -1490,7 +1489,7 @@ mod tests {
         store.stage_account_restore(&pending).unwrap();
         let snapshot = RecoveryReadSnapshot {
             version: WireVersion::new(),
-            request_id: MailboxRequestId::from_bytes([185; 16]),
+            request_id: [185; 16],
             account_id: account,
             service_endpoint_id: IrohEndpointId::from_bytes([182; 32]),
             claimant_endpoint_id: endpoint.endpoint_id(),
@@ -2129,10 +2128,9 @@ mod tests {
     #[test]
     fn verified_history_installs_a_child_crash_recovers_and_ready_drops_old_credentials() {
         use hub_core::{
+            friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             governance::GovernanceRefs,
             hub_card::HubCardUnsigned,
-            ids::MailboxRequestId,
-            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             manifest_authority::ManifestAuthorityCommitment,
             wire::WireVersion,
         };
@@ -2186,7 +2184,7 @@ mod tests {
         store.stage_account_restore(&pending).unwrap();
         let snapshot = RecoveryReadSnapshot {
             version: WireVersion::new(),
-            request_id: MailboxRequestId::from_bytes([39; 16]),
+            request_id: [39; 16],
             account_id: account,
             service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
             claimant_endpoint_id: endpoint.endpoint_id(),
