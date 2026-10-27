@@ -23,7 +23,6 @@ use hub_core::{
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, IrohEndpointSecret, OsEntropy,
     PairingExporterSecret, VaultError, VaultRecord, VaultRecordKind,
-    create_pairing_authorization_proposal,
 };
 use hub_net::{
     AuthenticatedTransportPeer, IrohSecretKey, PairingResponseDelivery, PairingService,
@@ -396,7 +395,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         }
         let initial_route =
             pairing_initial_route(&self.initiator, authenticated.transcript(), now.wall_ms())?;
-        let proposal = create_pairing_authorization_proposal(
+        let proposal = crate::mailbox_next::pairing::authorization_proposal_for_targets(
             &self.initiator,
             authenticated.transcript(),
             Some(initial_route),

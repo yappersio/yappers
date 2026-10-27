@@ -888,6 +888,8 @@ fn pairing_transcript_for_session(
             approver_route: None,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_authority,
+
+            ext: Default::default(),
         },
     }
 }

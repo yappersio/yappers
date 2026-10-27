@@ -126,6 +126,7 @@ impl HubApp {
             approver_route: Some(approver_route),
             approver_nonce: PairingNonce::from_bytes(nonce),
             manifest_authority: exchange.carrier,
+            ext: pairing_targets(self, identity.account_id()),
         };
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),
@@ -143,6 +144,34 @@ impl HubApp {
             destination,
             authority_pages: exchange.pages,
         })
+    }
+}
+
+fn pairing_targets(
+    app: &HubApp,
+    account: hub_core::ids::AccountId,
+) -> hub_core::pairing::PairingChallengeExtensions {
+    let result = app.mailbox_catalog().and_then(|catalog| {
+        crate::mailbox_next::pairing::challenge_extensions(app.store(), account, |store| {
+            catalog.pin(store).map(|pin| pin.service_key())
+        })
+    });
+    match result {
+        Ok(ext) => ext,
+        Err(error) => {
+            let unsupported = matches!(
+                error,
+                hub_store::mailbox_next::MailboxError::Unsupported(_)
+                    | hub_store::mailbox_next::MailboxError::Canonical(
+                        hub_core::codec::CanonicalWireError::Unknown(_)
+                    )
+            );
+            tracing::warn!(
+                unsupported,
+                "pairing mailbox targets unavailable; store enrollment remains pending"
+            );
+            Default::default()
+        }
     }
 }
 

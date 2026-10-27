@@ -11,14 +11,16 @@ use super::PairingApproverChallenge;
 use crate::{
     bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalBytes, CanonicalShapeError, CanonicalWireError, extensions},
-    mailbox_next::bootstrap::PairingSlotTarget,
+    mailbox_next::bootstrap::{MAX_PAIRING_SLOT_TARGETS, PairingSlotTarget},
 };
 use serde::{Deserialize, Serialize};
 
 /// Bounded canonical target entries, with count-only Debug.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct PairingSlotTargets(BoundedVec<CanonicalBytes<PairingSlotTarget, 112>, 3>);
+pub struct PairingSlotTargets(
+    BoundedVec<CanonicalBytes<PairingSlotTarget, 112>, MAX_PAIRING_SLOT_TARGETS>,
+);
 impl PairingSlotTargets {
     /// Validates one to three entries, retaining unknown children without authority.
     pub fn from_targets(
