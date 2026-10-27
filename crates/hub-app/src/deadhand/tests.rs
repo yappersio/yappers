@@ -828,7 +828,13 @@ async fn a_wrong_password_cannot_create_pending_unlock_activity() {
             .await
             .is_err()
     );
-    assert!(app.app_password.deadhand_file.lock().unwrap().is_none());
+    assert!(
+        app.app_password
+            .deadhand_pending_activity
+            .lock()
+            .unwrap()
+            .is_none()
+    );
     assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
     assert!(app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
 }
@@ -864,7 +870,13 @@ fn the_final_flush_repairs_settings_without_renewing_activity() {
         activity
     );
     assert!(!directory.path().join(ACTIVITY_FILE).exists());
-    assert!(app.app_password.deadhand_file.lock().unwrap().is_none());
+    assert!(
+        app.app_password
+            .deadhand_pending_activity
+            .lock()
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

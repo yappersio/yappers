@@ -92,10 +92,9 @@ pub(crate) struct AppPasswordState {
     open: Mutex<Option<UnlockedLocalDevice>>,
     open_root: Mutex<Option<RootVaultSession>>,
     pub(crate) operations: tokio::sync::Mutex<()>,
-    /// Serializes the rewrites of the deadhand settings file: a presence
-    /// record can race a settings change, which holds `operations`. Keeps the latest
-    /// authenticated activity until its settings write succeeds, including after relock.
-    pub(crate) deadhand_file: Mutex<Option<u64>>,
+    /// Serializes deadhand settings/activity writes and holds the latest authenticated
+    /// activity until its independent durable record commits, including after relock.
+    pub(crate) deadhand_pending_activity: Mutex<Option<u64>>,
 }
 
 /// A correct entry: the app password's open vault, or the duress password.

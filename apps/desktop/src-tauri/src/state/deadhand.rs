@@ -7,7 +7,7 @@
 //! - While the app runs, `deadhand_commands.rs` ticks every minute
 //!   ([`DesktopState::deadhand_tick_now`]): locked (the startup prompt or the
 //!   lock screen) past the period, it wipes; unlocked, it records the
-//!   presence the timer counts from, at most hourly. A lock records it too.
+//!   presence the timer counts from hourly, or after a clock correction. A lock records it too.
 //! - A wipe ([`DesktopState::deadhand_wipe`]) locks the UI, destroys the keys,
 //!   then ends calls, voice, transfers and the network (bounded). The command
 //!   that asked for it has hidden the window; it then clears the webview's own
@@ -387,7 +387,7 @@ impl DesktopState {
 
     /// The running inactivity timer: locked past the period it answers
     /// [`DeadhandTick::Wipe`]; unlocked it records the presence the timer
-    /// counts from, at most every [`PRESENCE_INTERVAL_MS`].
+    /// counts from every [`PRESENCE_INTERVAL_MS`], or after a backward clock correction.
     pub(crate) fn deadhand_tick_now(&self) -> DeadhandTick {
         now_ms().map_or(DeadhandTick::Idle, |now| self.deadhand_tick(now))
     }

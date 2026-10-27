@@ -19,7 +19,9 @@
 //!   a password set or changed, a trigger changed, or a presence the desktop
 //!   records while unlocked and when it locks. The settings file is plain so
 //!   the check needs no key: moving the clock back, or deleting the file,
-//!   defeats it. A file that does not read counts as no trigger.
+//!   defeats it. An independent plain activity record commits before an unlock is
+//!   acknowledged and survives settings staging failures. Startup reads it too.
+//!   A file that does not read counts as no trigger.
 //!
 //!   The clock alone never wipes: the first check past the period only arms
 //!   the wipe ([`WIPE_GRACE_MS`]), and a check at least that long after it
@@ -207,7 +209,7 @@ impl HubApp {
     pub fn deadhand_settings(&self) -> Result<DeadhandSettings, DeadhandError> {
         let mut pending = self
             .app_password
-            .deadhand_file
+            .deadhand_pending_activity
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         settings_with_activity(self.store().data_dir(), &mut pending).map(|stored| stored.view())
@@ -221,7 +223,7 @@ impl HubApp {
     pub fn deadhand_inactivity_due(&self, now_ms: u64) -> bool {
         let mut pending = self
             .app_password
-            .deadhand_file
+            .deadhand_pending_activity
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let data_dir = self.store().data_dir();
@@ -236,7 +238,7 @@ impl HubApp {
     pub fn record_deadhand_presence(&self, now_ms: u64) -> Result<(), DeadhandError> {
         let mut pending = self
             .app_password
-            .deadhand_file
+            .deadhand_pending_activity
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         // Retain activity before any fallible I/O. Retries must keep this timestamp,
@@ -263,7 +265,7 @@ impl HubApp {
     pub fn flush_deadhand_activity(&self) -> Result<(), DeadhandError> {
         let mut pending = self
             .app_password
-            .deadhand_file
+            .deadhand_pending_activity
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let data_dir = self.store().data_dir();
@@ -387,8 +389,8 @@ impl HubApp {
         Ok(())
     }
 
-    /// Records an authenticated unlock. A failed write leaves pending activity that
-    /// settings reads and locked due checks retry without forgetting its deadline.
+    /// An unlock needs durable activity before it is acknowledged. Settings failures
+    /// leave an independent activity record for startup and locked checks to retry.
     pub(crate) fn record_deadhand_unlock(&self, now_ms: u64) -> Result<(), AppPasswordError> {
         self.record_deadhand_presence(now_ms).map_err(|error| {
             tracing::warn!(%error, "the deadhand's unlock activity could not be made durable");
@@ -400,7 +402,7 @@ impl HubApp {
     pub(crate) fn remove_deadhand_settings(&self) -> std::io::Result<()> {
         let mut pending = self
             .app_password
-            .deadhand_file
+            .deadhand_pending_activity
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         remove_settings_file(self.store().data_dir())?;
@@ -469,7 +471,7 @@ impl HubApp {
         // The password entry that allowed the change is an unlock too.
         let mut pending = self
             .app_password
-            .deadhand_file
+            .deadhand_pending_activity
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let activity = pending.unwrap_or(0).max(now_ms);
@@ -806,7 +808,7 @@ fn remove_activity(data_dir: &Path) -> std::io::Result<()> {
 }
 
 /// Applies pending activity even when its settings retry fails. The caller holds
-/// `deadhand_file`; startup also reads the independent durable activity record.
+/// `deadhand_pending_activity`; startup also reads the independent durable activity record.
 fn settings_with_activity(
     data_dir: &Path,
     pending: &mut Option<u64>,

@@ -63,9 +63,10 @@ export function ProviderEmbedView({ plan, playing, poster = { title: null, thumb
       >
         {active && <HubButton type="button" variant="link" size="xs"
           icon={<Square aria-hidden="true" />} onClick={onStop}>{text.stopVideo}</HubButton>}
-        <HubButton type="button" variant="link" size="xs" onClick={() => onOpenLink(plan.href)}>
+        {!browser && <HubButton type="button" variant="link" size="xs"
+          onClick={() => onOpenLink(plan.href)}>
           {text.openInBrowser}
-        </HubButton>
+        </HubButton>}
       </span>
       {(url === null || spotify) && <p data-scope="link-embed" data-part="note" data-type="caption"
         className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-note"
