@@ -39,6 +39,7 @@ pub(super) fn reduce_devices<F: Family>(
     reachability.steps = *work;
     let mut authorizations: AuthorizationGroups<F::Authorization> = BTreeMap::new();
     let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();
+    let mut activations = BTreeMap::new();
     for id in accepted_ids {
         match &node(nodes, id)?.action {
             Action::Authorize(payload)
@@ -63,6 +64,19 @@ pub(super) fn reduce_devices<F: Family>(
                         relationship_lane_map_root: payload.relationship_lane_map_root,
                         room_lane_map_root: payload.room_lane_map_root,
                     });
+            }
+            Action::Activate(payload)
+                if only_device.is_none_or(|device| device == payload.device_id) =>
+            {
+                let key = (
+                    payload.device_id,
+                    payload.device_generation,
+                    payload.authorization_op_id,
+                );
+                activations
+                    .entry(key)
+                    .and_modify(|current: &mut GovernanceOpId| *current = (*current).min(*id))
+                    .or_insert(*id);
             }
             Action::Authorize(_) | Action::Activate(_) | Action::RevokeWithLanes(_) => {}
         }
@@ -146,18 +160,9 @@ pub(super) fn reduce_devices<F: Family>(
             prior_evidence.sort_unstable();
             prior_evidence.dedup();
             let activation_id = selected_authorization_id.and_then(|authorization_id| {
-                accepted_ids
-                    .iter()
+                activations
+                    .get(&(device_id, expected_generation, authorization_id))
                     .copied()
-                    .filter(|id| {
-                        nodes.get(id).is_some_and(|node| {
-                            matches!(&node.action, Action::Activate(payload)
-                        if payload.device_id == device_id
-                            && payload.device_generation == expected_generation
-                            && payload.authorization_op_id == authorization_id)
-                        })
-                    })
-                    .min()
             });
             generations.push(DeviceGenerationState {
                 device_generation: expected_generation,
