@@ -416,11 +416,7 @@ struct PhotoServer {
     router: hub_net::HubRouter,
 }
 impl PhotoServer {
-    async fn start_with_mailbox_route(
-        app: Arc<HubApp>,
-        mode: hub_net::EndpointMode,
-        route: &crate::DefaultMailboxRoute,
-    ) -> Result<Self, String> {
+    async fn start(app: Arc<HubApp>, mode: hub_net::EndpointMode) -> Result<Self, String> {
         let node = app
             .unlock_local_device_password(&hub_crypto::VaultPassword::new(TEST_PASSWORD), now_ms())
             .map_err(|error| error.to_string())?
@@ -631,10 +627,9 @@ fn revoke_sibling(app: &HubApp, device: hub_core::ids::DeviceId, generation: u32
 async fn sibling_without_a_space_fetches_after_sync_and_revocation_before_send_denies_it() {
     let (owner, sibling) = NetworkAccount::siblings().await;
     let (mailbox_endpoint, route) = mailbox(0x9a).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -771,10 +766,9 @@ async fn unresolved_own_reference_recovers_on_the_same_selected_operation_withou
  {
     let (owner, sibling) = NetworkAccount::siblings().await;
     let (mailbox_endpoint, route) = mailbox(0x9e).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -897,17 +891,15 @@ async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_deni
     let owner = NetworkAccount::new(true);
     let friend = NetworkAccount::new(true);
     let (mailbox_endpoint, route) = mailbox(0x9b).await;
-    let owner_server = bounded(PhotoServer::start_with_mailbox_route(
+    let owner_server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
-    let friend_server = bounded(PhotoServer::start_with_mailbox_route(
+    let friend_server = bounded(PhotoServer::start(
         Arc::clone(&friend.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -1017,10 +1009,9 @@ async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_deni
 async fn stranger_cannot_reserve_all_photo_connections_with_one_endpoint() {
     let owner = NetworkAccount::new(true);
     let (mailbox_endpoint, route) = mailbox(0x9c).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -1081,17 +1072,15 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
     let owner = NetworkAccount::new(true);
     let friend = NetworkAccount::new(true);
     let (mailbox_endpoint, route) = mailbox(0x9d).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
-    let receiver = bounded(PhotoServer::start_with_mailbox_route(
+    let receiver = bounded(PhotoServer::start(
         Arc::clone(&friend.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -1206,10 +1195,9 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
 async fn a_photo_request_waits_for_the_owners_work_permits() {
     let owner = NetworkAccount::new(true);
     let (mailbox_endpoint, route) = mailbox(0x9d).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -1298,17 +1286,15 @@ async fn a_request_shows_its_preview_until_the_accepted_friend_s_photo_replaces_
     let friend = NetworkAccount::new(true);
     let dials = photo_dials(&friend.app);
     let (mailbox_endpoint, route) = mailbox(0x9e).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
-    let receiver = bounded(PhotoServer::start_with_mailbox_route(
+    let receiver = bounded(PhotoServer::start(
         Arc::clone(&friend.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();

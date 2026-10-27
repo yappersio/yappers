@@ -54,8 +54,7 @@ async fn publish(
     let result = async {
         let now_ms = current_time_ms()?;
         let prepared = node.prepare_local_hub_card(&app, now_ms)?;
-        node.publish_local_hub_card(&app, &route, &prepared, now_ms)
-            .await?;
+        node.publish_local_hub_card(&app, &prepared, now_ms).await?;
         Ok::<_, HubKeyCommandError>(prepared)
     }
     .await;

@@ -34,7 +34,7 @@ pub struct AccountFriendInviteReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountFriendControlReport {
     pub delivery: FriendControlDelivery,
-    pub local_friend_code_published: bool,
+    pub local_authority_published: bool,
     pub network_refresh: AccountNetworkRefreshOutcome,
 }
 
@@ -95,15 +95,14 @@ impl AccountNetworkSupervisor {
         work: Option<RequestWork>,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
-        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
+        let (app, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
             let peer =
                 import_friend_invite_on_endpoint(&app, &endpoint, identity.account_id(), &invite)
                     .await?;
-            let (_, published) =
-                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            let (_, published) = local_card_bounded(&app, identity, &endpoint, &device, now_ms)?;
             // The card goes first, within its bound: a peer that answers at once fetches it.
-            let local_friend_code_published = published.await;
+            let local_authority_published = published.await;
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -115,14 +114,14 @@ impl AccountNetworkSupervisor {
             )
             .await
             .map_err(AccountFriendControlError::from)?;
-            Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
+            Ok::<_, AccountFriendControlError>((delivery, local_authority_published))
         }
         .await;
-        let ((delivery, local_friend_code_published), network_refresh) =
+        let ((delivery, local_authority_published), network_refresh) =
             self.finish_friend_operation(operation).await?;
         Ok(AccountFriendControlReport {
             delivery,
-            local_friend_code_published,
+            local_authority_published,
             network_refresh,
         })
     }
@@ -153,15 +152,14 @@ impl AccountNetworkSupervisor {
         display_name: FriendDisplayName,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
-        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
+        let (app, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
             let peer =
                 resolve_friend_code_on_endpoint(&app, &endpoint, identity.account_id(), code)
                     .await?;
-            let (_, published) =
-                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            let (_, published) = local_card_bounded(&app, identity, &endpoint, &device, now_ms)?;
             // The card goes first, within its bound: a peer that answers at once fetches it.
-            let local_friend_code_published = published.await;
+            let local_authority_published = published.await;
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -173,14 +171,14 @@ impl AccountNetworkSupervisor {
             )
             .await
             .map_err(AccountFriendControlError::from)?;
-            Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
+            Ok::<_, AccountFriendControlError>((delivery, local_authority_published))
         }
         .await;
-        let ((delivery, local_friend_code_published), network_refresh) =
+        let ((delivery, local_authority_published), network_refresh) =
             self.finish_friend_operation(operation).await?;
         Ok(AccountFriendControlReport {
             delivery,
-            local_friend_code_published,
+            local_authority_published,
             network_refresh,
         })
     }
@@ -190,27 +188,26 @@ impl AccountNetworkSupervisor {
         request_id: FriendRequestId,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
-        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
+        let (app, identity, endpoint, device) = self.friend_operation_parts()?;
         // A missing sibling card must fail before publication or any refresh side effects.
         crate::friend_request_outbound::pending_peer_card(&app, identity.account_id(), request_id)?;
         let operation = async {
-            let (_, published) =
-                local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
+            let (_, published) = local_card_bounded(&app, identity, &endpoint, &device, now_ms)?;
             // The card goes first, within its bound: the requester fetches it on the accept.
-            let local_friend_code_published = published.await;
+            let local_authority_published = published.await;
             let delivery = send_friend_accept_on_endpoint(
                 &app, identity, &endpoint, &device, request_id, now_ms,
             )
             .await
             .map_err(AccountFriendControlError::from)?;
-            Ok::<_, AccountFriendControlError>((delivery, local_friend_code_published))
+            Ok::<_, AccountFriendControlError>((delivery, local_authority_published))
         }
         .await;
-        let ((delivery, local_friend_code_published), network_refresh) =
+        let ((delivery, local_authority_published), network_refresh) =
             self.finish_friend_operation(operation).await?;
         Ok(AccountFriendControlReport {
             delivery,
-            local_friend_code_published,
+            local_authority_published,
             network_refresh,
         })
     }
@@ -222,7 +219,6 @@ impl AccountNetworkSupervisor {
     ) -> Result<
         (
             std::sync::Arc<crate::HubApp>,
-            crate::DefaultMailboxRoute,
             hub_store::LocalIdentity,
             hub_net::IrohEndpoint,
             std::sync::Arc<DeviceKeyBundle>,
@@ -230,11 +226,9 @@ impl AccountNetworkSupervisor {
         AccountFriendControlError,
     > {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
         let runtime = self.active_runtime()?;
         Ok((
             app,
-            mailbox,
             runtime.identity(),
             runtime.endpoint().clone(),
             runtime.signing_device(),
@@ -288,23 +282,20 @@ fn local_card_publishing(
     identity: hub_store::LocalIdentity,
     endpoint: &hub_net::IrohEndpoint,
     device: &std::sync::Arc<DeviceKeyBundle>,
-    mailbox: &crate::DefaultMailboxRoute,
+
     now_ms: u64,
 ) -> Result<(crate::PreparedLocalHubCard, CardPublish), LocalHubCardError> {
     let prepared =
         app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
-    let (app, endpoint, device, mailbox, card) = (
+    let (app, endpoint, device, card) = (
         std::sync::Arc::clone(app),
         endpoint.clone(),
         std::sync::Arc::clone(device),
-        mailbox.clone(),
         prepared.clone(),
     );
     let publish = tokio::spawn(async move {
         let published = app
-            .publish_local_hub_card_for_active_device(
-                identity, &endpoint, &device, &mailbox, &card, now_ms,
-            )
+            .publish_local_hub_card_for_active_device(identity, &endpoint, &device, &card, now_ms)
             .await;
         if let Err(error) = &published {
             tracing::warn!(%error, "friend operation: the card was not published to the mailbox");
@@ -331,7 +322,7 @@ fn local_card_bounded(
     identity: hub_store::LocalIdentity,
     endpoint: &hub_net::IrohEndpoint,
     device: &std::sync::Arc<DeviceKeyBundle>,
-    mailbox: &crate::DefaultMailboxRoute,
+
     now_ms: u64,
 ) -> Result<
     (
@@ -340,8 +331,7 @@ fn local_card_bounded(
     ),
     LocalHubCardError,
 > {
-    let (prepared, publish) =
-        local_card_publishing(app, identity, endpoint, device, mailbox, now_ms)?;
+    let (prepared, publish) = local_card_publishing(app, identity, endpoint, device, now_ms)?;
     Ok((prepared, publish.within(CARD_PUBLISH_WAIT)))
 }
 

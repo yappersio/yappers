@@ -178,7 +178,6 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
             phone.identity,
             &phone_push.endpoint,
             &phone.device,
-            &route,
             &card,
             test_now_ms(),
         )

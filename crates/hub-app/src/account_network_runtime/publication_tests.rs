@@ -744,11 +744,7 @@ async fn paired_contact_runtime_phase(
         };
     let a1_server = match tokio::time::timeout(
         Duration::from_secs(30),
-        AccountProtocolServer::start_with_mailbox_route(
-            Arc::clone(&setup.a1.app),
-            EndpointMode::LocalOnly,
-            &mailbox_route,
-        ),
+        AccountProtocolServer::start(Arc::clone(&setup.a1.app), EndpointMode::LocalOnly),
     )
     .await
     {
@@ -765,11 +761,7 @@ async fn paired_contact_runtime_phase(
     };
     let b_server = match tokio::time::timeout(
         Duration::from_secs(30),
-        AccountProtocolServer::start_with_mailbox_route(
-            Arc::clone(&setup.b.app),
-            EndpointMode::LocalOnly,
-            &mailbox_route,
-        ),
+        AccountProtocolServer::start(Arc::clone(&setup.b.app), EndpointMode::LocalOnly),
     )
     .await
     {
@@ -1457,20 +1449,14 @@ async fn forced_live_failure_persists_receipt_marker_and_governance_before_reope
         .unwrap();
     let sender = TestAccount::new();
     let (mailbox, route) = mailbox(181).await;
-    let receiver_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&receiver_app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
-    let sender_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&sender.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let receiver_server =
+        AccountProtocolServer::start(Arc::clone(&receiver_app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    let sender_server =
+        AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
     let authored = authored_request(&sender.app, &sender_server, &receiver_app, 21);
     let packet_id = authored.request.packet.packet_id;
     let receiver_account = receiver_server.identity().account_id();
@@ -1551,13 +1537,10 @@ async fn friend_failure_returns_receipt_and_wake_recovers_marker() {
         AccountNetworkRuntime::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly, &route)
             .await
             .unwrap();
-    let sender_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&sender.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let sender_server =
+        AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
     let authored = authored_request(&sender.app, &sender_server, &receiver.app, 22);
     let packet_id = authored.request.packet.packet_id;
     let receiver_account = receiver_runtime.identity().account_id();
@@ -1995,20 +1978,12 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
     let sender = TestAccount::new();
     let receiver = TestAccount::new();
     let (mailbox, route) = mailbox(219).await;
-    let source = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&sender.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
-    let target = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&receiver.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let source = AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let target = AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let requested = authored_request(&sender.app, &source, &receiver.app, 39);
     let request_id = requested.request_id;
     send_request(&source, target.endpoint_addr(), &requested).await;
@@ -2262,13 +2237,9 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
 async fn live_dm_typing_lock_epoch_clears_and_closes_subscription_without_another_endpoint() {
     let account = TestAccount::new();
     let (mailbox, route) = mailbox(220).await;
-    let server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&account.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let server = AccountProtocolServer::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let identity = server.identity();
     let endpoint = server.endpoint().id();
     let mut events = account
@@ -2320,13 +2291,9 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
         AccountNetworkRuntime::start(Arc::clone(&sender.app), EndpointMode::LocalOnly, &route)
             .await
             .unwrap();
-    let target = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&receiver.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let target = AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let source = &runtime.server;
     let requested = authored_request(&sender.app, source, &receiver.app, 41);
     send_request(source, target.endpoint_addr(), &requested).await;
@@ -2402,20 +2369,14 @@ async fn a_friend_request_waits_for_the_receivers_work_permits() {
     let receiver = TestAccount::new();
     let sender = TestAccount::new();
     let (mailbox, route) = mailbox(183).await;
-    let receiver_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&receiver.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
-    let sender_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&sender.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let receiver_server =
+        AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    let sender_server =
+        AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
     let authored = authored_request(&sender.app, &sender_server, &receiver.app, 23);
     let receiver_account = receiver_server.identity().account_id();
     let sender_account = sender_server.identity().account_id();
@@ -2475,20 +2436,14 @@ async fn catalog_and_governance_requests_wait_for_the_responders_work_permits() 
     let responder = TestAccount::new();
     let requester = TestAccount::new();
     let (mailbox, route) = mailbox(185).await;
-    let responder_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&responder.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
-    let requester_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&requester.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let responder_server =
+        AccountProtocolServer::start(Arc::clone(&responder.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    let requester_server =
+        AccountProtocolServer::start(Arc::clone(&requester.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
     let responder_identity = responder_server.identity();
     let responder_authority = responder
         .app
@@ -2621,20 +2576,12 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
     let sender = TestAccount::new();
     let receiver = TestAccount::new();
     let (mailbox, route) = mailbox(187).await;
-    let source = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&sender.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
-    let target = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&receiver.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let source = AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let target = AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let requested = authored_request(&sender.app, &source, &receiver.app, 43);
     send_request(&source, target.endpoint_addr(), &requested).await;
     crate::friend_request_outbound::send_friend_accept_on_endpoint(
@@ -2716,20 +2663,12 @@ async fn accepting_without_the_pending_peer_card_is_retryable_and_writes_nothing
     let sender = TestAccount::new();
     let receiver = TestAccount::new();
     let (mailbox, route) = mailbox(231).await;
-    let source = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&sender.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
-    let target = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&receiver.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let source = AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let target = AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let requested = authored_request(&sender.app, &source, &receiver.app, 39);
     send_request(&source, target.endpoint_addr(), &requested).await;
     let local = target.identity().account_id();

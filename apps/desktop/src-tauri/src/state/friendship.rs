@@ -395,7 +395,7 @@ impl DesktopState {
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
             report.delivery,
-            report.local_friend_code_published,
+            report.local_authority_published,
             report.network_refresh.failure().is_some(),
         )
     }
@@ -472,7 +472,7 @@ impl DesktopState {
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
             report.delivery,
-            report.local_friend_code_published,
+            report.local_authority_published,
             report.network_refresh.failure().is_some(),
         )
     }

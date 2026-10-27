@@ -65,7 +65,7 @@ async fn resolver_code_is_capability_checked_then_imported_durably() {
     let now_ms = current_time_ms();
     let card_b = node_b.prepare_local_hub_card(&app_b, now_ms).unwrap();
     node_b
-        .publish_local_hub_card(&app_b, &route, &card_b, now_ms)
+        .publish_local_hub_card(&app_b, &card_b, now_ms)
         .await
         .unwrap();
     let self_code = resolve_friend_code(&app_b, &node_b, &route, card_b.friend_code())

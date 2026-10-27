@@ -7,9 +7,9 @@ use hub_net::{IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_hints};
 use hub_store::{LocalIdentity, OutboxState};
 
 use crate::{
-    DefaultMailboxRoute, DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetryError,
-    DeliveryRetryReport, DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError,
-    HubApp, LocalDeviceNode, LocalHubCardError,
+    DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryReport,
+    DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError, HubApp, LocalDeviceNode,
+    LocalHubCardError,
     delivery_retry::{DeliveryManifestRefreshContext, DeliveryRetryBatch},
 };
 
@@ -184,7 +184,7 @@ pub(crate) async fn cancel_friend_delivery_on_endpoint(
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,
     device: std::sync::Arc<DeviceKeyBundle>,
-    mailbox: &DefaultMailboxRoute,
+
     peer_account: AccountId,
     delivery_id: DeliveryId,
     now_ms: u64,

@@ -109,13 +109,9 @@ async fn authorized_target() -> AuthorizedTarget {
     joiner_task.abort();
     assert!(joiner_task.await.unwrap_err().is_cancelled());
     node.shutdown().await;
-    let server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&source),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
+    let server = AccountProtocolServer::start(Arc::clone(&source), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     AuthorizedTarget {
         _source_directory: source_directory,
         target_directory,

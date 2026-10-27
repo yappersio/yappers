@@ -456,15 +456,10 @@ async fn repair(
             .prepare_local_hub_card(app, unix_now_ms_saturating())
             .map_err(|_| AccountRestoreReason::ActivationFailed)?;
         if let Err(error) = node
-            .publish_local_hub_card(app, mailbox, &prepared, unix_now_ms_saturating())
+            .publish_local_hub_card(app, &prepared, unix_now_ms_saturating())
             .await
         {
-            if matches!(
-                error,
-                crate::LocalHubCardError::ResolverRejected(
-                    hub_core::wire::MailboxOutcome::REJECTED
-                )
-            ) {
+            if error.authority_refresh_required() {
                 *repaired = false;
             }
             return Err(AccountRestoreReason::MailboxUnavailable);

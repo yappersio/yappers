@@ -28,7 +28,6 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<DeliveryCancelReport, AccountPacketError> {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (
@@ -42,7 +41,6 @@ impl AccountNetworkSupervisor {
             identity,
             &endpoint,
             device,
-            &mailbox,
             peer_account,
             delivery_id,
             now_ms,

@@ -162,8 +162,7 @@ async fn accept(
     let result = async {
         let now_ms = super::hub_key::current_time_ms()?;
         let local = node.prepare_local_hub_card(&app, now_ms)?;
-        node.publish_local_hub_card(&app, &route, &local, now_ms)
-            .await?;
+        node.publish_local_hub_card(&app, &local, now_ms).await?;
         send_friend_accept(&app, &node, request_id, now_ms)
             .await
             .map_err(FriendCommandError::from)
@@ -190,8 +189,7 @@ async fn poll(
     let result = async {
         let now_ms = super::hub_key::current_time_ms()?;
         let local = node.prepare_local_hub_card(&app, now_ms)?;
-        node.publish_local_hub_card(&app, &route, &local, now_ms)
-            .await?;
+        node.publish_local_hub_card(&app, &local, now_ms).await?;
         let proof = local
             .card()
             .unsigned
@@ -329,8 +327,7 @@ async fn request(
     let result = async {
         let now_ms = super::hub_key::current_time_ms()?;
         let local = node.prepare_local_hub_card(&app, now_ms)?;
-        node.publish_local_hub_card(&app, &route, &local, now_ms)
-            .await?;
+        node.publish_local_hub_card(&app, &local, now_ms).await?;
         let peer = resolve_friend_code(&app, &node, code).await?;
         send_friend_request(
             &app,

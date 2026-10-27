@@ -44,8 +44,7 @@ pub(super) async fn send(
     let result = async {
         let now_ms = current_time_ms()?;
         let local = node.prepare_local_hub_card(&app, now_ms)?;
-        node.publish_local_hub_card(&app, &route, &local, now_ms)
-            .await?;
+        node.publish_local_hub_card(&app, &local, now_ms).await?;
         send_friend_packet(&app, &node, peer_account, content_type, &payload, now_ms)
             .await
             .map_err(FriendCommandError::from)
@@ -125,8 +124,7 @@ pub(super) async fn retry(
     let result = async {
         let now_ms = current_time_ms()?;
         let local = node.prepare_local_hub_card(&app, now_ms)?;
-        node.publish_local_hub_card(&app, &route, &local, now_ms)
-            .await?;
+        node.publish_local_hub_card(&app, &local, now_ms).await?;
         retry_friend_deliveries(&app, &node, peer_account, now_ms)
             .await
             .map_err(FriendCommandError::from)

@@ -7,10 +7,10 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, VaultPassword, VaultRecordKind};
 use hub_net::EndpointMode;
 use hub_store::VaultKey;
-use hub_viewbase::ManifestCatalog;
+use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use super::*;
-use crate::{AccountInitializationOutcome, InitialVaultProtector};
+use crate::{AccountInitializationOutcome, InitialVaultProtector, rebuild::load_governance};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -241,58 +241,4 @@ async fn refreshed_device_route_is_not_persisted_before_atomic_hub_card_install(
     first_node.shutdown().await;
     second_node.shutdown().await;
     third_node.shutdown().await;
-}
-
-#[tokio::test]
-async fn proofless_local_card_builds_bounded_resolver_governance_pages() {
-    let directory = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    let password = VaultPassword::new("proofless-resolver-pages-test");
-    assert!(matches!(
-        app.create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::Password(&password))
-            .unwrap(),
-        AccountInitializationOutcome::Ready(_)
-    ));
-    let node = app
-        .unlock_local_device_password(&password, 1)
-        .unwrap()
-        .bind(EndpointMode::LocalOnly)
-        .await
-        .unwrap();
-    let inline = node.prepare_local_hub_card(&app, 10).unwrap();
-    let proofless = node
-        .signing_device()
-        .sign_hub_card(hub_core::hub_card::HubCardUnsigned {
-            inline_manifest_proof: None,
-            ..inline.card().unsigned.clone()
-        })
-        .unwrap();
-
-    let (intent, pages) = resolver_update_authority(
-        &app,
-        node.identity().account_id(),
-        &proofless,
-        hub_core::ids::MailboxRequestId::from_bytes([74; 16]),
-    )
-    .unwrap();
-    let MailboxResolverAuthority::PagedClosure {
-        evidence_set_hash,
-        operation_count,
-        aggregate_closure_byte_count,
-        target_governance_heads,
-    } = intent.authority
-    else {
-        panic!("proofless card must use paged resolver authority");
-    };
-    assert_eq!(operation_count as usize, pages[0].envelopes.len());
-    assert_eq!(pages.len(), 1);
-    assert!(pages[0].complete);
-    assert_eq!(pages[0].evidence_set_hash, evidence_set_hash);
-    assert_eq!(
-        pages[0].aggregate_closure_byte_count,
-        aggregate_closure_byte_count
-    );
-    assert_eq!(pages[0].target_governance_heads, target_governance_heads);
-
-    node.shutdown().await;
 }

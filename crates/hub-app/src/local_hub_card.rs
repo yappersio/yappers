@@ -1,48 +1,24 @@
 //! Device-signed live card ownership and bounded configured publication callers.
 //! Live route composition is independent of mailbox placement and lookup secrets.
 use crate::{
-    AccountRebuildError, HubApp, ImportHubCardError, LocalDeviceNode,
-    LocalDeviceRouteEnvelopeError, rebuild::load_governance,
+    AccountRebuildError, HubApp, ImportHubCardError, LocalDeviceNode, LocalDeviceRouteEnvelopeError,
 };
 use hub_core::{
     bounded::{BoundedString, LimitError},
-    codec::{CanonicalWireError, encode_canonical_body},
-    governance::GovernanceEnvelope,
+    codec::CanonicalWireError,
     hub_card::HubCard,
-    hub_card_governance_bootstrap::{
-        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
-        MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES,
-        derive_hub_card_governance_bootstrap_aggregate_closure_byte_count,
-        derive_hub_card_governance_bootstrap_evidence_set_hash,
-    },
-    ids::{AccountId, MailboxRequestId},
-    mailbox::{
-        MAX_MAILBOX_COMMAND_LIFETIME_MS, MailboxAuthorizedRequest, MailboxError,
-        MailboxResolverAuthority, MailboxResolverGovernancePage,
-        MailboxResolverGovernancePageEnvelopes, MailboxResolverUpdateIntent,
-        derive_mailbox_payload_hash,
-    },
     manifest::{DirectAddresses, RelayUrls},
-    wire::{MailboxOperation, MailboxOutcome, WireVersion},
 };
-use hub_crypto::{CryptoError, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
-use hub_net::{
-    EndpointHintError, IrohEndpoint, IrohEndpointAddr, MailboxClient,
-    protocols::mailbox::ClientError as MailboxClientError,
-};
-use hub_store::{
-    GovernanceStoreError, HubCardStoreError, LocalIdentity, PairingBootstrapStoreError, StoreError,
-};
-use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
-use std::collections::{BTreeMap, BTreeSet};
+use hub_crypto::{CryptoError, DeviceKeyBundle};
+use hub_net::{IrohEndpoint, IrohEndpointAddr};
+use hub_store::{GovernanceStoreError, HubCardStoreError, LocalIdentity, StoreError};
+use hub_viewbase::{CompleteGovernanceError, ManifestError};
 mod card;
 mod prepare;
-mod resolver;
 use prepare::current_local_card;
-use resolver::resolver_update_authority;
 
 #[derive(Clone, Debug)]
-/// Explicit legacy caller configuration, independent of signed live cards.
+/// Explicit caller configuration, independent of signed live cards.
 pub struct DefaultMailboxRoute {
     destination: IrohEndpointAddr,
 }
@@ -87,7 +63,8 @@ impl std::fmt::Debug for PreparedLocalHubCard {
 }
 
 #[derive(Clone, Debug)]
-/// Successful publication retains the prepared card used by the caller.
+/// Every named source confirmed the account's frozen current authority snapshot.
+/// The prepared card separately retains this caller's current local live route.
 pub struct PublishedLocalHubCard {
     prepared: PreparedLocalHubCard,
 }
@@ -101,18 +78,17 @@ impl PublishedLocalHubCard {
 }
 
 impl LocalDeviceNode {
+    /// Publishes the current authority snapshot through configured mailbox sources.
     pub async fn publish_local_hub_card(
         &self,
         app: &HubApp,
-        mailbox: &DefaultMailboxRoute,
         prepared: &PreparedLocalHubCard,
         now_ms: u64,
     ) -> Result<PublishedLocalHubCard, LocalHubCardError> {
         app.publish_local_hub_card_for_active_device(
             self.identity(),
             self.endpoint(),
-            self.signing_device(),
-            mailbox,
+            &self.shared_signing_device(),
             prepared,
             now_ms,
         )
@@ -120,15 +96,17 @@ impl LocalDeviceNode {
     }
 }
 impl HubApp {
+    /// Publishes this current account's frozen authority through configured slots.
+    /// A prepared live card is not itself an admission or permanent-code capability.
     pub(crate) async fn publish_local_hub_card_for_active_device(
         &self,
         identity: LocalIdentity,
         endpoint: &IrohEndpoint,
-        device: &DeviceKeyBundle,
-        mailbox: &DefaultMailboxRoute,
+        device: &std::sync::Arc<DeviceKeyBundle>,
         prepared: &PreparedLocalHubCard,
         now_ms: u64,
     ) -> Result<PublishedLocalHubCard, LocalHubCardError> {
+        use crate::mailbox_next::authority::current::{AuthorityPublishError, publish};
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalHubCardError::LocalIdentityMismatch);
         }
@@ -137,57 +115,35 @@ impl HubApp {
         if current != prepared.card {
             return Err(LocalHubCardError::PreparedCardStale);
         }
-
-        let mut request_id = [0_u8; 16];
-        OsEntropy.fill(&mut request_id)?;
-        let request_id = MailboxRequestId::from_bytes(request_id);
-        let (intent, pages) =
-            resolver_update_authority(self, identity.account_id(), &current, request_id)?;
-        let payload = encode_canonical_body(&intent)?;
-        let command = device.sign_mailbox_device_command(
-            hub_core::mailbox::MailboxDeviceCommandUnsigned {
-                ext: Default::default(),
-                version: WireVersion::new(),
-                operation: MailboxOperation::RESOLVER_UPDATE,
-                request_id,
-                account_id: identity.account_id(),
-                device_id: identity.device_id(),
-                device_generation: identity.device_generation(),
-                manifest_id: current.unsigned.manifest_id,
-                client_endpoint_id: identity.iroh_endpoint_id(),
-                mailbox_inbox_id: current.unsigned.mailbox_inbox_id,
-                issued_at_ms: now_ms,
-                expires_at_ms: now_ms
-                    .checked_add(MAX_MAILBOX_COMMAND_LIFETIME_MS)
-                    .ok_or(LocalHubCardError::CommandExpiryOverflow)?,
-                payload_hash: derive_mailbox_payload_hash(&payload),
-            },
-        )?;
-        let request = match current.unsigned.inline_manifest_proof.clone() {
-            Some(proof) => MailboxAuthorizedRequest::new(command, proof, &intent)?,
-            None => MailboxAuthorizedRequest::new_without_manifest_proof(command, &intent)?,
-        };
-        let client = MailboxClient::new();
-        let outcome = if pages.is_empty() {
-            client
-                .resolver_update(endpoint, mailbox.destination(), &request, &current)
-                .await?
-        } else {
-            client
-                .resolver_update_with_governance(
-                    endpoint,
-                    mailbox.destination(),
-                    &request,
-                    &current,
-                    &pages,
-                )
-                .await?
-        };
-        if outcome.outcome != MailboxOutcome::ACCEPTED {
-            if outcome.outcome == MailboxOutcome::REJECTED {
-                self.request_root_reconcile_restore(identity);
-            }
-            return Err(LocalHubCardError::ResolverRejected(outcome.outcome));
+        let resources = self
+            .mailbox_resources
+            .get(identity.account_id())
+            .map_err(AuthorityPublishError::from)
+            .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
+        let catalog = self
+            .mailbox_catalog()
+            .map_err(AuthorityPublishError::from)
+            .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
+        let report = publish(
+            self.shared_store(),
+            catalog,
+            resources,
+            endpoint,
+            std::sync::Arc::clone(device),
+            prepared.card.clone(),
+            self.message_clock().now_ms(now_ms),
+        )
+        .await
+        .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
+        if report.authority_changed {
+            return Err(LocalHubCardError::Publication(Box::new(
+                AuthorityPublishError::AuthorityChanged,
+            )));
+        }
+        if !report.complete() {
+            return Err(LocalHubCardError::Publication(Box::new(
+                AuthorityPublishError::Pending,
+            )));
         }
         Ok(PublishedLocalHubCard {
             prepared: prepared.clone(),
@@ -214,57 +170,65 @@ fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, Lim
 
 #[derive(Debug, thiserror::Error)]
 pub enum LocalHubCardError {
+    /// Current pinned record publication is pending or refused.
+    #[error(transparent)]
+    Publication(Box<crate::mailbox_next::authority::current::AuthorityPublishError>),
     /// Current live card construction or complete signature binding failed.
     #[error(transparent)]
     Card(#[from] card::CardBuildError),
+    /// The endpoint's device is not the currently installed local identity.
     #[error("local node and application identity differ")]
     LocalIdentityMismatch,
+    /// No current unexpired local card exists.
     #[error("local HubCard route is unavailable")]
     LocalRouteUnavailable,
+    /// Another guarded route/card operation superseded the prepared value.
     #[error("prepared HubCard is no longer the current local route")]
     PreparedCardStale,
+    /// The complete governance closure differs from its captured frontier.
     #[error("current governance frontier changed during HubCard preparation")]
     GovernanceFrontierMismatch,
-    #[error("current governance proof does not fit the inline HubCard limit")]
-    ManifestProofUnavailable,
-    #[error("HubCard rotation epoch is exhausted")]
-    RotationEpochExhausted,
-    #[error("mailbox command expiry overflow")]
-    CommandExpiryOverflow,
-    #[error("mailbox resolver rejected HubCard publication with outcome {0:?}")]
-    ResolverRejected(MailboxOutcome),
-    #[error(transparent)]
-    Entropy(#[from] EntropyError),
+    /// A configured address or canonical proof collection exceeded its bound.
     #[error(transparent)]
     Limit(#[from] LimitError),
+    /// Current canonical framing is malformed or has unsupported semantics.
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
+    /// Existing device signatures or complete card bindings failed.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
-    #[error(transparent)]
-    Mailbox(#[from] MailboxError),
-    #[error(transparent)]
-    MailboxClient(#[from] MailboxClientError),
-    #[error(transparent)]
-    EndpointHint(#[from] EndpointHintError),
+    /// Local identity/storage could not be read or committed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// Current governance source storage failed.
     #[error(transparent)]
     GovernanceStore(#[from] GovernanceStoreError),
+    /// The complete account governance could not be validated.
     #[error(transparent)]
     Governance(#[from] CompleteGovernanceError),
+    /// No valid current account manifest can be projected.
     #[error(transparent)]
     Manifest(#[from] ManifestError),
+    /// Loading the current bounded governance closure failed.
     #[error(transparent)]
     Rebuild(#[from] AccountRebuildError),
+    /// The provisional signed transport route could not be prepared atomically.
     #[error(transparent)]
     LocalBinding(#[from] LocalDeviceRouteEnvelopeError),
+    /// Durable signed-card comparison or installation failed.
     #[error(transparent)]
     HubCardStore(#[from] HubCardStoreError),
-    #[error(transparent)]
-    PairingBootstrapStore(#[from] PairingBootstrapStoreError),
+    /// Existing validated card import/atomic route installation failed.
     #[error(transparent)]
     Import(#[from] ImportHubCardError),
+}
+
+impl LocalHubCardError {
+    /// Only an authenticated changed current head requests account-authority acquisition.
+    pub(crate) fn authority_refresh_required(&self) -> bool {
+        matches!(self, Self::Publication(error)
+            if matches!(error.as_ref(), crate::mailbox_next::authority::current::AuthorityPublishError::AuthorityChanged))
+    }
 }
 
 #[cfg(test)]

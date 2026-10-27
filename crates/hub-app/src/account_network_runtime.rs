@@ -368,25 +368,23 @@ impl AccountNetworkRuntime {
         let (server, content) = match content {
             Some(content) => {
                 let signals = content.signals();
-                let (server, serve) =
-                    match AccountProtocolServer::start_with_mailbox_route_and_content(
-                        Arc::clone(&app),
-                        mode,
-                        &config.relays,
-                        mailbox,
-                        &content,
-                    )
-                    .await
-                    {
-                        Ok(started) => started,
-                        Err(error) => {
-                            return Err(Self::stop_publication_after_startup_error(
-                                relationship_publication,
-                                error.into(),
-                            )
-                            .await);
-                        }
-                    };
+                let (server, serve) = match AccountProtocolServer::start_with_content(
+                    Arc::clone(&app),
+                    mode,
+                    &config.relays,
+                    &content,
+                )
+                .await
+                {
+                    Ok(started) => started,
+                    Err(error) => {
+                        return Err(Self::stop_publication_after_startup_error(
+                            relationship_publication,
+                            error.into(),
+                        )
+                        .await);
+                    }
+                };
                 let lifecycle =
                     match start_dm_attachment_maintenance(&app, server.signing_device(), signals)
                         .await
@@ -408,11 +406,10 @@ impl AccountNetworkRuntime {
                 };
                 (server, Some(content))
             }
-            None => match AccountProtocolServer::start_with_mailbox_route_and_relays(
+            None => match AccountProtocolServer::start_with_relays(
                 Arc::clone(&app),
                 mode,
                 &config.relays,
-                mailbox,
             )
             .await
             {
@@ -798,7 +795,6 @@ impl AccountNetworkRuntime {
                 server.endpoint().clone(),
                 identity,
                 Arc::clone(&device),
-                mailbox.clone(),
             ) {
                 Ok(runtime) => runtime,
                 Err(error) => return Err(backgrounds.fail(error.into()).await),
@@ -1128,7 +1124,6 @@ impl AccountNetworkRuntime {
         {
             return;
         }
-        let mailbox = service.mailbox().clone();
         if let Err(error) = service.join_ready().await {
             self.degradations
                 .note(AccountNetworkChildRuntime::RoutePublication, error, true);
@@ -1140,7 +1135,6 @@ impl AccountNetworkRuntime {
                 self.server.endpoint().clone(),
                 self.identity(),
                 self.server.signing_device(),
-                mailbox,
             );
             let mut publication = match started {
                 Ok(publication) => publication,

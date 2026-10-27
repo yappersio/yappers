@@ -453,20 +453,12 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
         .await
         .unwrap();
     let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let old_a_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&a.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
-    let old_b_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&b.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
+    let old_a_server = AccountProtocolServer::start(Arc::clone(&a.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let old_b_server = AccountProtocolServer::start(Arc::clone(&b.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let a_id = old_a_server.identity().account_id();
     let b_id = old_b_server.identity().account_id();
     let request = send_friend_request_on_endpoint(
@@ -789,20 +781,13 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
         .await
         .unwrap();
     let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let observer_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&observer.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
-    let peer_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&peer.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
+    let observer_server =
+        AccountProtocolServer::start(Arc::clone(&observer.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    let peer_server = AccountProtocolServer::start(Arc::clone(&peer.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let observer_account = observer_server.identity().account_id();
     let observer_device = observer_server.signing_device();
     let observed_now_ms = now_ms().unwrap();
@@ -891,13 +876,9 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             .unwrap(),
     );
     root.lock();
-    let peer_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&peer.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
+    let peer_server = AccountProtocolServer::start(Arc::clone(&peer.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let newer = peer
         .app
         .prepared_local_hub_card(now_ms().unwrap())

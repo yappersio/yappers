@@ -1010,15 +1010,10 @@ async fn attempt(
             .prepare_local_hub_card(app, unix_now_ms_saturating())
             .map_err(|_| Reason::ActivationFailed)?;
         if let Err(error) = node
-            .publish_local_hub_card(app, mailbox, &prepared, unix_now_ms_saturating())
+            .publish_local_hub_card(app, &prepared, unix_now_ms_saturating())
             .await
         {
-            if matches!(
-                error,
-                crate::LocalHubCardError::ResolverRejected(
-                    hub_core::wire::MailboxOutcome::REJECTED
-                )
-            ) {
+            if error.authority_refresh_required() {
                 super::root_reconcile::refresh_initialized_history(
                     app,
                     keys,

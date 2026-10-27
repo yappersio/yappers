@@ -92,12 +92,12 @@ async fn offline_friend_request_through(policy: MailboxAbusePolicy) {
     let now_ms = current_time_ms();
     let card_a = node_a.prepare_local_hub_card(&app_a, now_ms).unwrap();
     node_a
-        .publish_local_hub_card(&app_a, &route, &card_a, now_ms)
+        .publish_local_hub_card(&app_a, &card_a, now_ms)
         .await
         .unwrap();
     let card_b = node_b.prepare_local_hub_card(&app_b, now_ms).unwrap();
     node_b
-        .publish_local_hub_card(&app_b, &route, &card_b, now_ms)
+        .publish_local_hub_card(&app_b, &card_b, now_ms)
         .await
         .unwrap();
     let peer = resolve_friend_code(&app_a, &node_a, &route, card_b.friend_code())

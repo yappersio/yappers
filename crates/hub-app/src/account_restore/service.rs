@@ -349,16 +349,12 @@ async fn attempt(
             identity,
             endpoint,
             device,
-            mailbox,
             &prepared,
             unix_now_ms_saturating(),
         )
         .await
     {
-        if matches!(
-            error,
-            crate::LocalHubCardError::ResolverRejected(hub_core::wire::MailboxOutcome::REJECTED)
-        ) {
+        if error.authority_refresh_required() {
             super::root_reconcile::refresh_initialized_history(
                 app, keys, identity, endpoint, mailbox, owner, cancel,
             )

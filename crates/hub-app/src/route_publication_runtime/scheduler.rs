@@ -1,4 +1,4 @@
-use std::{future::pending, sync::Arc, time::Duration};
+use std::{future::pending, sync::Arc};
 
 use hub_core::{ids::DeviceRouteEnvelopeDigest, manifest::derive_device_route_envelope_digest};
 use hub_crypto::DeviceKeyBundle;
@@ -10,7 +10,7 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{DefaultMailboxRoute, HubApp, backoff::capped_doubling};
+use crate::HubApp;
 
 use super::{
     MAX_ROUTE_PUBLICATION_ATTEMPTS, PreparedPublication, ROUTE_PUBLICATION_DEBOUNCE,
@@ -23,7 +23,6 @@ struct RuntimeInputs {
     endpoint: IrohEndpoint,
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
-    mailbox: DefaultMailboxRoute,
 }
 
 struct PublishCompletion {
@@ -32,43 +31,11 @@ struct PublishCompletion {
     result: Result<RoutePublicationReport, RoutePublicationRuntimeError>,
 }
 
-/// The failed publications of one route, by its digest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FailedAttempts {
-    pub(super) digest: DeviceRouteEnvelopeDigest,
-    pub(super) count: u8,
-}
-
-pub(super) struct StartupReplyGate {
-    reply: Option<oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>>,
-}
-
-impl StartupReplyGate {
-    pub(super) const fn new(
-        reply: oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>,
-    ) -> Self {
-        Self { reply: Some(reply) }
-    }
-
-    /// Answers the startup wait once the startup trigger enqueued its
-    /// publication to the account's resolver.
-    pub(super) fn observe_enqueued(
-        &mut self,
-        trigger: RoutePublicationTrigger,
-        route_generation: u64,
-    ) {
-        if trigger != RoutePublicationTrigger::Startup {
-            return;
-        }
-        if let Some(reply) = self.reply.take() {
-            let _ = reply.send(Ok(RoutePublicationReport {
-                route_generation,
-                attempts: 1,
-                ..RoutePublicationReport::default()
-            }));
-        }
-    }
-}
+mod policy;
+pub(super) use policy::{
+    FailedAttempts, StartupReplyGate, consume_due, earliest_deadline, publication_due,
+    record_prepare_failure, refresh_deadline, retry_delay_ms,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_runtime(
@@ -76,7 +43,6 @@ pub(super) fn spawn_runtime(
     endpoint: IrohEndpoint,
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
-    mailbox: DefaultMailboxRoute,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<RoutePublicationSnapshot>>,
     startup_reply: oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>,
@@ -87,7 +53,6 @@ pub(super) fn spawn_runtime(
             endpoint,
             identity,
             device,
-            mailbox,
         },
         command_rx,
         snapshots,
@@ -284,33 +249,6 @@ async fn optional_deadline(deadline: Option<Instant>) {
     }
 }
 
-/// Clears `deadline` once it is due, so a fired deadline never fires again.
-pub(super) fn consume_due(deadline: &mut Option<Instant>, now: Instant) {
-    if deadline.is_some_and(|due| due <= now) {
-        *deadline = None;
-    }
-}
-
-pub(super) fn earliest_deadline(
-    prepare: Option<Instant>,
-    publish: Option<Instant>,
-) -> Option<Instant> {
-    prepare.into_iter().chain(publish).min()
-}
-
-/// Whether the current, not yet published route is to be sent now: nothing
-/// is in flight, its failures left attempts, and its retry is due.
-pub(super) fn publication_due(
-    in_flight: Option<DeviceRouteEnvelopeDigest>,
-    failed: Option<FailedAttempts>,
-    retry_deadline: Option<Instant>,
-    now: Instant,
-) -> bool {
-    in_flight.is_none()
-        && failed.is_none_or(|failed| failed.count < MAX_ROUTE_PUBLICATION_ATTEMPTS)
-        && retry_deadline.is_none_or(|due| due <= now)
-}
-
 async fn prepare_publication(
     inputs: &RuntimeInputs,
 ) -> Result<PreparedPublication, RoutePublicationRuntimeError> {
@@ -358,12 +296,9 @@ fn spawn_publication(
     let endpoint = inputs.endpoint.clone();
     let identity = inputs.identity;
     let device = Arc::clone(&inputs.device);
-    let mailbox = inputs.mailbox.clone();
     jobs.spawn(async move {
-        let result = publish_to_resolver(
-            &app, &endpoint, identity, &device, &mailbox, &prepared, attempt,
-        )
-        .await;
+        let result =
+            publish_authority(&app, &endpoint, identity, &device, &prepared, attempt).await;
         PublishCompletion {
             digest: prepared.digest,
             trigger,
@@ -372,12 +307,11 @@ fn spawn_publication(
     });
 }
 
-async fn publish_to_resolver(
+async fn publish_authority(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     identity: LocalIdentity,
     device: &Arc<DeviceKeyBundle>,
-    mailbox: &DefaultMailboxRoute,
     prepared: &PreparedPublication,
     attempt: u8,
 ) -> Result<RoutePublicationReport, RoutePublicationRuntimeError> {
@@ -385,7 +319,6 @@ async fn publish_to_resolver(
         identity,
         endpoint,
         device,
-        mailbox,
         &prepared.prepared,
         system_now_ms()?,
     )
@@ -393,7 +326,7 @@ async fn publish_to_resolver(
     require_current_digest(app, identity, prepared.digest)?;
     Ok(RoutePublicationReport {
         route_generation: prepared.route.unsigned.route_generation,
-        resolver_accepted: true,
+        authority_published: true,
         attempts: attempt,
         ..RoutePublicationReport::default()
     })
@@ -419,32 +352,6 @@ fn require_current_digest(
         return Err(RoutePublicationRuntimeError::Superseded);
     }
     Ok(())
-}
-
-pub(super) fn retry_delay_ms(attempts: u8) -> u64 {
-    let nominal = capped_doubling(
-        u32::from(attempts),
-        Duration::from_secs(1),
-        8,
-        Duration::from_secs(300),
-    );
-    u64::try_from(crate::backoff::spread_down(nominal, 5).as_millis()).unwrap_or(u64::MAX)
-}
-
-/// When a route that expires at `expires_at_ms` is signed again: the horizon before it,
-/// at least a second from now.
-pub(super) fn refresh_deadline(expires_at_ms: u64) -> Instant {
-    let now_ms = hub_core::time::unix_now_ms_saturating();
-    let wait_ms = expires_at_ms
-        .saturating_sub(ROUTE_PUBLICATION_REFRESH_HORIZON_MS)
-        .saturating_sub(now_ms)
-        .max(1_000);
-    Instant::now() + Duration::from_millis(wait_ms)
-}
-
-pub(super) fn record_prepare_failure(attempts: &mut u8) -> bool {
-    *attempts = attempts.saturating_add(1);
-    *attempts < MAX_ROUTE_PUBLICATION_ATTEMPTS
 }
 
 fn system_now_ms() -> Result<u64, RoutePublicationRuntimeError> {

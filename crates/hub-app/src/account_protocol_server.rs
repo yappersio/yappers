@@ -23,9 +23,9 @@ use tokio::sync::mpsc;
 
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
-    CurrentManifestAuthority, DefaultMailboxRoute, DeviceCatalogError, DmCallNetwork,
-    FriendIngressError, FriendPacketIngressError, HubApp, IncomingAudioSessions,
-    LocalDeviceBindError, LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
+    CurrentManifestAuthority, DeviceCatalogError, DmCallNetwork, FriendIngressError,
+    FriendPacketIngressError, HubApp, IncomingAudioSessions, LocalDeviceBindError,
+    LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
     ManifestRefreshIngress, ManifestRefreshRoute, PairingRecoveryIngress, PairingRuntimeError,
     PeerGovernanceError,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
@@ -80,42 +80,32 @@ impl AccountProtocolServer {
         app: Arc<HubApp>,
         mode: EndpointMode,
     ) -> Result<Self, AccountProtocolServerError> {
-        Ok(
-            Self::start_inner(app, mode, &RelayChoice::Default, None, None)
-                .await?
-                .0,
-        )
-    }
-
-    pub async fn start_with_mailbox_route(
-        app: Arc<HubApp>,
-        mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
-    ) -> Result<Self, AccountProtocolServerError> {
-        Self::start_with_mailbox_route_and_relays(app, mode, &RelayChoice::Default, mailbox).await
-    }
-
-    pub(crate) async fn start_with_mailbox_route_and_relays(
-        app: Arc<HubApp>,
-        mode: EndpointMode,
-        relays: &RelayChoice,
-        mailbox: &DefaultMailboxRoute,
-    ) -> Result<Self, AccountProtocolServerError> {
-        Ok(Self::start_inner(app, mode, relays, Some(mailbox), None)
+        Ok(Self::start_inner(app, mode, &RelayChoice::Default, None)
             .await?
             .0)
     }
 
-    pub(crate) async fn start_with_mailbox_route_and_content(
+    pub(crate) async fn start_with_relays(
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,
-        mailbox: &DefaultMailboxRoute,
+    ) -> Result<Self, AccountProtocolServerError> {
+        Ok(Self::start_inner(app, mode, relays, None).await?.0)
+    }
+
+    pub(crate) async fn start_with_content(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+
         content: &AccountContentRuntimeConfig,
     ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
-        let (server, runtime) =
-            Self::start_inner(app, mode, relays, Some(mailbox), Some(content)).await?;
-        Ok((server, runtime.expect("content runtime requested")))
+        let (server, runtime) = Self::start_inner(app, mode, relays, Some(content)).await?;
+        let Some(runtime) = runtime else {
+            server.shutdown().await?;
+            return Err(AccountProtocolServerError::ContentRuntimeUnavailable);
+        };
+        Ok((server, runtime))
     }
 
     /// The recovery service's context, and the restore rendezvous grants due this session,
@@ -165,7 +155,6 @@ impl AccountProtocolServer {
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,
-        mailbox: Option<&DefaultMailboxRoute>,
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
         let unlocked = app.unlock_local_device_platform_user().await?;
@@ -598,6 +587,7 @@ impl AccountProtocolServer {
         drop(self.dm_call_network);
         crate::scoped_room::detach_voice_link_transport(&self.app, self.voice_link_transport);
         let endpoint_id = self.router.endpoint().id();
+        self.app.mailbox_resources.close_from(endpoint_id);
         let stopped = self.router.shutdown().await;
         // A connection holds its endpoint's sockets for as long as it is
         // held: the friend-packet connections this endpoint pooled, closed
@@ -627,6 +617,9 @@ fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountProtocolServerError {
+    /// The requested optional content worker was not constructed.
+    #[error("requested content runtime is unavailable")]
+    ContentRuntimeUnavailable,
     #[error(transparent)]
     DmTyping(#[from] crate::DmTypingError),
     #[error("account network runtime failed to shut down")]

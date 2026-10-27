@@ -48,14 +48,14 @@ async fn local_account_publishes_and_reuses_resolvable_hub_card() {
     let now_ms = current_time_ms();
     let prepared = node.prepare_local_hub_card(&app, now_ms).unwrap();
     let published = node
-        .publish_local_hub_card(&app, &route, &prepared, now_ms)
+        .publish_local_hub_card(&app, &prepared, now_ms)
         .await
         .unwrap();
     assert_eq!(published.prepared().card(), prepared.card());
 
     let retry = node.prepare_local_hub_card(&app, now_ms + 1).unwrap();
     assert_eq!(retry.card(), prepared.card());
-    node.publish_local_hub_card(&app, &route, &retry, now_ms + 1)
+    node.publish_local_hub_card(&app, &retry, now_ms + 1)
         .await
         .unwrap();
 
@@ -103,7 +103,7 @@ async fn large_account_publishes_and_resolves_proofless_hub_card() {
     let now_ms = current_time_ms();
     let prepared = node.prepare_local_hub_card(&app, now_ms).unwrap();
     assert!(prepared.card().unsigned.inline_manifest_proof.is_none());
-    node.publish_local_hub_card(&app, &route, &prepared, now_ms)
+    node.publish_local_hub_card(&app, &prepared, now_ms)
         .await
         .unwrap();
 
