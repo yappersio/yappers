@@ -1697,6 +1697,7 @@ impl<'store> OutboxRepository<'store> {
                 )?;
             }
             prune_terminal_history(
+                write,
                 &mut outbox,
                 &mut terminal_index,
                 &mut receipts,
@@ -1922,6 +1923,7 @@ fn apply_receipt_in_write(
         }
     }
     prune_terminal_history(
+        write,
         &mut outbox,
         &mut terminal_index,
         &mut receipts,

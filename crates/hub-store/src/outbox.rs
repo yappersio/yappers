@@ -552,6 +552,7 @@ mod tests {
                 insert_terminal_index(&mut terminal_index, sequence as u64, delivery_id).unwrap();
                 if sequence + 1 == MAX_TERMINAL_DELIVERIES - 1 {
                     prune_terminal_history(
+                        &write,
                         &mut outbox,
                         &mut terminal_index,
                         &mut write.open_table(schema::OUTBOX_RECEIPTS).unwrap(),
@@ -600,6 +601,7 @@ mod tests {
             let mut attempts = write.open_table(schema::OUTBOX_ATTEMPTS).unwrap();
             let revisions = write.open_table(schema::OUTBOX_REVISIONS).unwrap();
             prune_terminal_history(
+                &write,
                 &mut outbox,
                 &mut terminal_index,
                 &mut receipts,
