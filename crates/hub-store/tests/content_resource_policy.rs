@@ -45,39 +45,50 @@ fn default_is_revision_zero_and_on_with_sensible_limits() {
     record.policy.validate().unwrap();
 }
 
-/// Owner, 2026-10-24: copies have no age limit. A record saved while the age
-/// limit existed still opens, its old value ignored, and a new save writes 0
-/// in its place.
+/// SO1: schema 132 stores only current policy fields. Neither retired layout
+/// (zero or nonzero age bytes) is interpreted as the current record.
 #[test]
-fn a_record_saved_with_the_retired_age_limit_still_opens() {
+fn current_record_omits_retired_bytes_and_refuses_both_retired_layouts() {
     const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
         TableDefinition::new("content_resource_policy");
 
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let saved = store
-        .content_resource_policy()
-        .replace(0, enabled_policy())
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
+    for age in [0, 30_u64 * 24 * 60 * 60 * 1_000] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .content_resource_policy()
+            .replace(0, enabled_policy())
+            .unwrap();
+        let path = store.database_path();
+        drop(store);
 
-    let database = redb::Database::open(path).unwrap();
-    let write = database.begin_write().unwrap();
-    let mut table = write.open_table(CONTENT_RESOURCE_POLICY).unwrap();
-    let mut value = table.get("local").unwrap().unwrap().value().to_vec();
-    assert_eq!(value[36..44], [0; 8], "the retired field is written 0");
-    value[36..44].copy_from_slice(&(30_u64 * 24 * 60 * 60 * 1_000).to_be_bytes());
-    let checksum = blake3::derive_key("hub.content-resource-policy-store.v1", &value[..44]);
-    value[44..].copy_from_slice(&checksum);
-    table.insert("local", value.as_slice()).unwrap();
-    drop(table);
-    write.commit().unwrap();
-    drop(database);
+        let database = redb::Database::open(path).unwrap();
+        let write = database.begin_write().unwrap();
+        let mut table = write.open_table(CONTENT_RESOURCE_POLICY).unwrap();
+        let current = table.get("local").unwrap().unwrap().value().to_vec();
+        assert_eq!(current.len(), 36 + 32);
+        assert_eq!(
+            current[36..],
+            blake3::derive_key("hub.content-resource-policy-store.v1", &current[..36])
+        );
+        let mut value = current[..36].to_vec();
+        value.extend_from_slice(&age.to_be_bytes());
+        value.extend_from_slice(&blake3::derive_key(
+            "hub.content-resource-policy-store.v1",
+            &value,
+        ));
+        assert_eq!(value.len(), 44 + 32);
+        table.insert("local", value.as_slice()).unwrap();
+        drop(table);
+        write.commit().unwrap();
+        drop(database);
 
-    let reopened = Store::open(Some(temp.path())).unwrap();
-    reopened.run_deferred_audits();
-    assert_eq!(reopened.content_resource_policy().get().unwrap(), saved);
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        assert!(matches!(
+            reopened.content_resource_policy().get(),
+            Err(ContentResourcePolicyStoreError::InvalidRecord)
+        ));
+    }
 }
 
 #[test]
