@@ -3,7 +3,7 @@ import type { NotificationPreferences } from "./notificationPreferences";
 import type { NotificationSounds } from "./notificationSounds";
 import type { OsNotifier } from "./osNotifier";
 import type { InboxKind } from "./inboxRegistry";
-import { inboxTitle } from "./inboxCopy";
+import { inboxCopy, inboxTitle } from "./inboxCopy";
 import { registeredInboxContext } from "./inboxRegistry";
 import { deliveredNotice } from "./notificationDeliveryPolicy";
 import type { InboxDeliverySink } from "./inboxPublisher";
@@ -48,14 +48,18 @@ export function createInboxDeliverySink(options: {
           : source.type === "friend" || source.type === "buddy"
             ? { kind: "person" as const, accountId: source.peer }
             : undefined;
-    const notice =
-      (preferences.showContent && event.count > 1) || !original
-        ? {
-            title: inboxTitle(event.kind, locale, event.actor, event.count),
-            body: event.context || registeredInboxContext(event.kind, locale),
-            target,
-          }
-        : original;
+    const notice = !original
+      ? {
+          title: inboxTitle(
+            event.kind,
+            locale,
+            event.actor || inboxCopy(locale).unknownActor,
+            event.count,
+          ),
+          body: event.context || registeredInboxContext(event.kind, locale),
+          target,
+        }
+      : original;
     options.notifier.show(
       deliveredNotice(
         {

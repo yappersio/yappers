@@ -158,13 +158,18 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
   useEffect(() => {
     let alive = true;
     let stop: (() => void) | null = null;
+    const startedAt = Date.now();
     activateBackupBuddies(accountId);
     void activateInbox(accountId).then(() => {
-      if (alive && !inboxStore.getState().readFailed)
-        stop = startInboxSources(accountId, () => ({
-          pathname: latest.current.pathname,
-          attended: windowAttention.attended() && !locked.current,
-        }));
+      if (alive)
+        stop = startInboxSources(
+          accountId,
+          () => ({
+            pathname: latest.current.pathname,
+            attended: windowAttention.attended() && !locked.current,
+          }),
+          startedAt,
+        );
     });
     return () => {
       alive = false;

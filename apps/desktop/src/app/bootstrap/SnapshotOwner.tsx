@@ -1,3 +1,4 @@
+import { createInboxLifetimeGuard } from "../notifications/inboxLifetime";
 import { discardInbox } from "../notifications/inboxStore";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { createContext, useContext, useEffect, useMemo, type PropsWithChildren } from "react";
@@ -14,27 +15,17 @@ export function SnapshotOwner({ children }: PropsWithChildren) {
   }, []);
 
   useEffect(() => {
-    let previous: { accountId: string; deviceId: string; deviceGeneration: number } | null = null;
+    const observe = createInboxLifetimeGuard((account) => {
+      void discardInbox(account).catch(() => {});
+    });
     const check = () => {
       const load = canonicalStore.getState().loadState;
       if (load.kind !== "ready") return;
       const account = load.snapshot.account;
-      const next = account.state === "ready" && !account.backupPending ? account : null;
-      if (
-        previous &&
-        (!next ||
-          previous.accountId !== next.accountId ||
-          previous.deviceId !== next.deviceId ||
-          previous.deviceGeneration !== next.deviceGeneration)
-      ) {
-        void discardInbox(previous.accountId).catch(() => {});
-      }
-      if (!next && !previous) {
-        void discardInbox(
-          "accountId" in account ? (account.accountId ?? undefined) : undefined,
-        ).catch(() => {});
-      }
-      previous = next;
+      observe(
+        account.state === "ready" && !account.backupPending ? account : null,
+        "accountId" in account ? (account.accountId ?? undefined) : undefined,
+      );
     };
     check();
     return canonicalStore.subscribe(check);

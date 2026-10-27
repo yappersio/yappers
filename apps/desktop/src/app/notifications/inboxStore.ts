@@ -226,3 +226,23 @@ export function discardInbox(accountId?: string): Promise<void> {
   writing = writing.catch(() => {}).then(() => clearDeviceInbox(accountId));
   return writing;
 }
+
+/** Late preview metadata cannot delay delivery, cross an account lifetime or persist a ticket. */
+export async function enrichInboxInvite(
+  accountId: string,
+  id: string,
+  patch: { linkHash?: string; space?: string },
+): Promise<void> {
+  const own = generation;
+  await ready;
+  const state = inboxStore.getState();
+  if (own !== generation || state.accountId !== accountId || state.readFailed) return;
+  const items = state.document.items.map((item) =>
+    item.id === id && item.source.type === "invite"
+      ? { ...item, source: { ...item.source, ...patch } }
+      : item,
+  );
+  if (!items.some((item, i) => item !== state.document.items[i])) return;
+  inboxStore.setState({ document: { ...state.document, items } });
+  persistInbox();
+}

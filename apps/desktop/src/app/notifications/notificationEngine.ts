@@ -64,7 +64,10 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
       attention,
       deliver(delivery: Delivery | null, notice: Notice | null, event) {
         if (!active()) return;
-        if (event && deps.emit) { deps.emit(event, delivery, notice); return; }
+        if (event && deps.emit) {
+          deps.emit(event, delivery, notice);
+          return;
+        }
         if (delivery === null) return;
         deps.visualNotice?.(accountId);
         if (delivery.sound !== null) deps.sounds.play(delivery.sound);
@@ -77,7 +80,11 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
         const shown = shownNotice(attention(), notice, deps.environment.copy());
         // Mobile keeps only typed IDs in its private receipt while the visible
         // notification remains masked. Desktop's locked notice remains targetless.
-        deps.notifier.show((isAndroidRuntime() || isIosRuntime()) && notice.target !== undefined ? { ...shown, target: notice.target } : shown);
+        deps.notifier.show(
+          (isAndroidRuntime() || isIosRuntime()) && notice.target !== undefined
+            ? { ...shown, target: notice.target }
+            : shown,
+        );
       },
       coalesce: (key, load) => coalesceLoad(deps.queryStore, `notification:${key}`, load),
     };

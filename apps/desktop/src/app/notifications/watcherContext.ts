@@ -54,6 +54,7 @@ export interface NotificationEngineDeps {
   fetchVoiceParticipants(spaceId: string, channelId: string): Promise<void>;
   /** Optional decorative motion; no notice payload or authority crosses this output. */
   visualNotice?(accountId: string): void;
+  enrichInvite?(id: string, patch: { linkHash?: string; space?: string }): void;
   emit?(event: InboxEvent, delivery: Delivery | null, notice: Notice | null): void;
   notifier: OsNotifier;
   sounds: NotificationSounds;

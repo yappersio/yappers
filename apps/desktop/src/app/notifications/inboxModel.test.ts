@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   actionableInbox,
+  channelMessageCursor,
+  inboxTimeGroup,
   ingestInbox,
   inboxUnread,
   parseInboxItem,
@@ -59,7 +61,7 @@ describe("notification source reconciliation", () => {
       }),
     ).toBe("read");
   });
-  it("uses exact backend cursors, including their operation tie-break, over stale UI marks", () => {
+  it("uses exact backend cursors, including their operation tie-break, with their complete operation boundary", () => {
     const source = {
       type: "channel" as const,
       space: "s",
@@ -70,7 +72,6 @@ describe("notification source reconciliation", () => {
     const cursor = (operation: string) => "0000000000000064" + operation.repeat(64);
     expect(
       resolveInboxItem(item(source), {
-        channelRead: { "s/c": 999 },
         channelCursors: { "s/c": cursor("a") },
       }),
     ).toBeNull();
@@ -125,8 +126,20 @@ describe("notification source reconciliation", () => {
       createdAt: 100,
     });
     expect(resolveInboxItem(message, {})).toBeNull();
-    expect(resolveInboxItem(message, { channelRead: { "tokyo/general": 99 } })).toBeNull();
-    expect(resolveInboxItem(message, { channelRead: { "tokyo/general": 100 } })).toBe("read");
+    expect(
+      resolveInboxItem(message, {
+        channelCursors: {
+          "tokyo/general": channelMessageCursor({ createdAt: 99, message: "z".repeat(64) }),
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveInboxItem(message, {
+        channelCursors: {
+          "tokyo/general": channelMessageCursor({ createdAt: 100, message: "z".repeat(64) }),
+        },
+      }),
+    ).toBe("read");
   });
   it("keeps own join verdicts until viewed, dismissed, or their Space is gone", () => {
     const declined = {
@@ -333,8 +346,20 @@ describe("bounded notification ingestion", () => {
     };
     const burst = ingestInbox(ingestInbox([], newer, now), older, now)[0];
     expect(burst.at).toBe(now);
-    expect(resolveInboxItem(burst, { channelRead: { "tokyo/general": 150 } })).toBeNull();
-    expect(resolveInboxItem(burst, { channelRead: { "tokyo/general": 200 } })).toBe("read");
+    expect(
+      resolveInboxItem(burst, {
+        channelCursors: {
+          "tokyo/general": channelMessageCursor({ createdAt: 150, message: "z".repeat(64) }),
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveInboxItem(burst, {
+        channelCursors: {
+          "tokyo/general": channelMessageCursor({ createdAt: 200, message: "z".repeat(64) }),
+        },
+      }),
+    ).toBe("read");
   });
   it("direct bursts retain incomparable sequence/time read boundaries", () => {
     const first = {
@@ -416,4 +441,36 @@ describe("bounded notification ingestion", () => {
     expect(native.spaceInvite).toBe(true);
     expect(native.deviceAdded).toBe(true);
   });
+});
+
+it("historical catch-up retains the actual date without allowing a future time", () => {
+  const now = Date.now(),
+    old = now - 3 * 86400_000;
+  const event: InboxEvent = {
+    id: "backfill-old",
+    kind: "mention",
+    at: now,
+    actor: "Aiko",
+    context: "general",
+    source: { type: "channel", space: "s", channel: "c", message: "m", createdAt: old },
+    backfilled: true,
+    ext: {},
+  };
+  const row = ingestInbox([], event, now)[0];
+  expect(row.at).toBe(old);
+  expect(inboxTimeGroup(row.at, now)).toBe("earlier");
+  expect(row).not.toHaveProperty("backfilled");
+  expect(
+    ingestInbox(
+      [],
+      {
+        ...event,
+        source: {
+          ...(event.source as Extract<InboxSource, { type: "channel" }>),
+          createdAt: now + 1000,
+        },
+      },
+      now,
+    )[0].at,
+  ).toBe(now);
 });

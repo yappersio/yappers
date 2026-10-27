@@ -1,9 +1,12 @@
+import { groupDataSnapshot } from "../../features/groups/groupData";
+import { readChatPreferences } from "../../features/groups/chatPreferences";
+import { groupNotificationsSilent } from "./groupNotificationPolicy";
 import { MentionBackfillPlan, type BackfillChannel } from "./mentionBackfillPlan";
 import { channelLookState, channelLookVersion, followChannelLooks } from "./channelLookActivity";
 import { diffBuddyPicks, parseBuddyObservations } from "./buddyPickDiff";
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { screenShareStore } from "../../features/screenShare/screenShareStore";
-import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
+import type { AppSnapshot, ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationStore } from "../../features/messages/conversationStore";
@@ -11,7 +14,10 @@ import { dmCallLogStore } from "../../features/messages/calls/dmCallLogStore";
 import { dmCallStore } from "../../features/messages/calls/dmCallStore";
 import { scopedJoinsStore } from "../../features/scopedSpaces/scopedJoins";
 import { fetchScopedJoinRequests } from "../../features/scopedSpaces/scopedSpaceQueries";
-import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import {
+  type ScopedQueryEntry,
+  scopedSpaceQueryStore,
+} from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { updateStore } from "../../features/updates/updateStore";
@@ -36,6 +42,7 @@ import { notificationLevelsStore, spaceNotificationLevel } from "./notificationL
 import { inboxKindEnabled } from "./inboxRegistry";
 import { inboxPreferencesStore } from "./inboxPreferences";
 import { scopedBlockedAuthors } from "../../features/scopedSpaces/scopedTimelineAdapter";
+type ReadyAccount = Extract<AppSnapshot["account"], { state: "ready" }>;
 const quiet = { toast: false, sound: null } as const;
 let requestSourceRefresh = () => {};
 export function refreshInboxSources() {
@@ -46,6 +53,7 @@ export function refreshInboxSources() {
 export function startInboxSources(
   accountId: string,
   view?: () => { pathname: string; attended: boolean },
+  startedAt = Date.now(),
 ): () => void {
   let alive = true;
   let scheduled: ReturnType<typeof setTimeout> | null = null;
@@ -89,7 +97,6 @@ export function startInboxSources(
   const reactions = new Map<string, readonly ScopedReaction[]>();
   const downloads = new Map<string, string>();
   let sharesSeen: Set<string> | null = null;
-  const startedAt = Date.now();
   const backfillPlan = new MentionBackfillPlan(channelLookVersion());
   const emit = (event: InboxEvent, initial = false) => {
     if (alive) publishInboxEvent(accountId, event, initial ? quiet : undefined);
@@ -125,8 +132,15 @@ export function startInboxSources(
     async (key) => {
       const [space, channel] = key.split("/");
       const prefs = notificationPreferencesStore.getState().preferences;
+      const groupData = groupDataSnapshot();
+      const group =
+        groupData.accountId === accountId
+          ? groupData.groups.find((row) => row.groupId === space && row.textChannelId === channel)
+          : null;
+      if (groupNotificationsSilent(group, readChatPreferences(accountId).muted)) return;
       if (
         !alive ||
+        inboxStore.getState().readFailed ||
         !allowed("mention") ||
         isSpaceMuted(prefs, space) ||
         isChannelMuted(prefs, space, channel) ||
@@ -196,21 +210,8 @@ export function startInboxSources(
             suppressed(`permissionsEdited:${space}`) ||
             suppressed(`ownershipTransferred:${space}`));
   }
-  function read() {
-    scheduled = null;
+  function readContactSource(account: ReadyAccount, now: number) {
     const inbox = inboxStore.getState();
-    if (!alive || !inbox.ready || inbox.readFailed || inbox.accountId !== accountId) return;
-    const load = canonicalStore.getState().loadState;
-    if (
-      load.kind !== "ready" ||
-      load.snapshot.account.state !== "ready" ||
-      load.snapshot.account.accountId !== accountId
-    )
-      return;
-    const snapshot = load.snapshot,
-      account = snapshot.account;
-    if (account.state !== "ready") return;
-    const now = Date.now();
     if (beforeContacts !== account.contacts) {
       names = new Map(
         account.contacts.map((contact) => [contact.accountId, contact.profile?.displayName ?? ""]),
@@ -240,7 +241,7 @@ export function startInboxSources(
         now,
       ))
         emit(event, beforeContacts === null && event.kind === "friendRequest");
-      if (!inbox.document.firstFriendSeen && friends.size) {
+      if (!inbox.readFailed && !inbox.document.firstFriendSeen && friends.size) {
         setBuddyNudge(
           beforeContacts === null || beforeContacts.some((c) => c.state === "accepted"),
         );
@@ -256,6 +257,9 @@ export function startInboxSources(
           .map((contact) => ({ peer: contact.accountId, requestId: contact.requestId, ext: {} })),
       );
     }
+  }
+
+  function readDeviceSource(account: ReadyAccount, now: number) {
     if (beforeDevices !== account.devices.items) {
       for (const event of diff.diffDevices(beforeDevices, account.devices.items, now)) {
         if (!suppressedEvent(event)) emit(event);
@@ -263,105 +267,106 @@ export function startInboxSources(
       beforeDevices = account.devices.items;
       rememberInboxObservation("observedDevices", account.devices.items.slice(0, 500));
     }
+  }
+
+  function readNetworkSource(snapshot: AppSnapshot, now: number) {
     if (diff.changedSource(changed, snapshot)) {
       const next = snapshot.backend.mailbox.state === "degraded";
       for (const event of diff.diffDegraded(degraded, next, now)) emit(event, firstSnapshot);
       degraded = next;
       firstSnapshot = false;
     }
-    const query = scopedSpaceQueryStore.getState();
-    let joinedSpaces: Set<string> | undefined;
-    if (query.accountId === accountId) {
-      const list = query.entries[SCOPED_SPACE_LIST_KEY];
-      if (list?.kind === "spaceList" && list.status === "ready") {
-        joinedSpaces = new Set(
-          list.spaces.filter((space) => space.isMember).map((space) => space.spaceId),
+  }
+
+  function readChannelMessages(
+    entry: Extract<ScopedQueryEntry, { kind: "messages" }>,
+    now: number,
+  ) {
+    if (!diff.changedSource(changed, entry.messages)) return;
+
+    const route = `/spaces/${entry.spaceId}/channels/${entry.channelId}`;
+    for (const message of entry.messages) {
+      if (message.authorAccountId === accountId) {
+        reactionNews(
+          `channel:${entry.spaceId}:${message.createOperationId}`,
+          message.reactions,
+          route,
         );
-        if (beforeSpaces !== list.spaces) {
-          for (const event of diff.diffSpaceAccess(beforeSpaces, list.spaces, now)) {
-            if (!suppressedEvent(event)) emit(event);
-          }
-          beforeSpaces = list.spaces;
-        }
-      }
-      for (const entry of Object.values(query.entries)) {
-        if (entry.status !== "ready" || !diff.changedSource(changed, entry)) continue;
-        if (entry.kind === "channels" && diff.changedSource(changed, entry.channels)) {
-          // Decisions use counts and live activity, not the list object's identity.
-        }
-        if (entry.kind === "messages" && diff.changedSource(changed, entry.messages)) {
-          const route = `/spaces/${entry.spaceId}/channels/${entry.channelId}`;
-          for (const message of entry.messages) {
-            if (message.authorAccountId === accountId) {
-              reactionNews(
-                `channel:${entry.spaceId}:${message.createOperationId}`,
-                message.reactions,
-                route,
-              );
-            } else if (message.content.kind === "available") {
-              for (const file of message.content.attachments) {
-                downloadNews(file.originOperationId, file.state, file.plaintextBytes, route);
-              }
-            }
-          }
-        }
-        if (entry.kind === "members" && diff.changedSource(changed, entry.members)) {
-          const own = entry.members.find((member) => member.accountId === accountId);
-          if (own) {
-            if (own.displayName) ownNames.set(entry.spaceId, own.displayName);
-            const key = `${own.isOwner}:${own.isAdmin}:${own.roleIds.join()}`;
-            for (const event of diff.diffOwnRole(
-              rolesSeen.get(entry.spaceId),
-              key,
-              entry.spaceId,
-              spaceName(entry.spaceId),
-              now,
-            )) {
-              if (!suppressedEvent(event)) emit(event);
-            }
-            rolesSeen.set(entry.spaceId, key);
-          }
-        }
-        if (
-          entry.kind === "voiceParticipants" &&
-          allowed("voiceActivity") &&
-          diff.changedSource(changed, entry.participants)
-        ) {
-          const key = `${entry.spaceId}/${entry.channelId}`;
-          const peers = entry.participants
-            .filter((peer) => !peer.blocked && peer.accountId !== accountId)
-            .map((peer) => ({
-              id: `${peer.accountId}:${peer.deviceId}:${peer.sinceMs}`,
-              peer: peer.accountId,
-            }));
-          for (const event of diff.diffPresence(
-            voiceSeen.get(key) ?? null,
-            peers,
-            friends,
-            names,
-            "voiceActivity",
-            `/spaces/${entry.spaceId}/channels/${entry.channelId}`,
-            now,
-          ))
-            emit(event);
-          voiceSeen.set(key, new Set(peers.map((peer) => peer.id)));
-        }
-        if (entry.kind === "joinRequests") {
-          joinsFacts[entry.spaceId] = entry.requests.map(
-            (row) => `${row.requesterAccountId}:${row.requestedAtMs}`,
-          );
-          for (const event of diff.diffJoinRequests(
-            entry.requests,
-            entry.spaceId,
-            spaceName(entry.spaceId),
-            names,
-            now,
-          )) {
-            emit(event, event.source.type === "join" && event.source.requestedAt < startedAt);
-          }
+      } else if (message.content.kind === "available") {
+        for (const file of message.content.attachments) {
+          downloadNews(file.originOperationId, file.state, file.plaintextBytes, route);
         }
       }
     }
+  }
+
+  function readMemberRoles(entry: Extract<ScopedQueryEntry, { kind: "members" }>, now: number) {
+    if (!diff.changedSource(changed, entry.members)) return;
+
+    const own = entry.members.find((member) => member.accountId === accountId);
+    if (own) {
+      if (own.displayName) ownNames.set(entry.spaceId, own.displayName);
+      const key = `${own.isOwner}:${own.isAdmin}:${own.roleIds.join()}`;
+      for (const event of diff.diffOwnRole(
+        rolesSeen.get(entry.spaceId),
+        key,
+        entry.spaceId,
+        spaceName(entry.spaceId),
+        now,
+      )) {
+        if (!suppressedEvent(event)) emit(event);
+      }
+      rolesSeen.set(entry.spaceId, key);
+    }
+  }
+
+  function readVoiceParticipants(
+    entry: Extract<ScopedQueryEntry, { kind: "voiceParticipants" }>,
+    now: number,
+  ) {
+    if (!allowed("voiceActivity") || !diff.changedSource(changed, entry.participants)) return;
+
+    const key = `${entry.spaceId}/${entry.channelId}`;
+    const peers = entry.participants
+      .filter((peer) => !peer.blocked && peer.accountId !== accountId)
+      .map((peer) => ({
+        id: `${peer.accountId}:${peer.deviceId}:${peer.sinceMs}`,
+        peer: peer.accountId,
+      }));
+    for (const event of diff.diffPresence(
+      voiceSeen.get(key) ?? null,
+      peers,
+      friends,
+      names,
+      "voiceActivity",
+      `/spaces/${entry.spaceId}/channels/${entry.channelId}`,
+      now,
+    ))
+      emit(event);
+    voiceSeen.set(key, new Set(peers.map((peer) => peer.id)));
+  }
+
+  function readJoinRequests(
+    entry: Extract<ScopedQueryEntry, { kind: "joinRequests" }>,
+    now: number,
+  ) {
+    joinsFacts[entry.spaceId] = entry.requests.map(
+      (row) => `${row.requesterAccountId}:${row.requestedAtMs}`,
+    );
+    for (const event of diff.diffJoinRequests(
+      entry.requests,
+      entry.spaceId,
+      spaceName(entry.spaceId),
+      names,
+      now,
+    )) {
+      emit(event, event.source.type === "join" && event.source.requestedAt < startedAt);
+    }
+  }
+
+  function queueMentionBackfill() {
+    const inbox = inboxStore.getState();
+    const query = scopedSpaceQueryStore.getState();
     const channelsForPass: BackfillChannel[] = [];
     for (const entry of Object.values(query.entries)) {
       if (entry.kind !== "channels" || entry.status !== "ready") continue;
@@ -394,6 +399,48 @@ export function startInboxSources(
         void marker(space, channel).catch(() => {});
       }
     }
+  }
+
+  function readSpaceSources(now: number): Set<string> | undefined {
+    const query = scopedSpaceQueryStore.getState();
+    let joinedSpaces: Set<string> | undefined;
+    if (query.accountId === accountId) {
+      const list = query.entries[SCOPED_SPACE_LIST_KEY];
+      if (list?.kind === "spaceList" && list.status === "ready") {
+        joinedSpaces = new Set(
+          list.spaces.filter((space) => space.isMember).map((space) => space.spaceId),
+        );
+        if (beforeSpaces !== list.spaces) {
+          for (const event of diff.diffSpaceAccess(beforeSpaces, list.spaces, now)) {
+            if (!suppressedEvent(event)) emit(event);
+          }
+          beforeSpaces = list.spaces;
+        }
+      }
+      for (const entry of Object.values(query.entries)) {
+        if (entry.status !== "ready" || !diff.changedSource(changed, entry)) continue;
+        switch (entry.kind) {
+          case "messages":
+            readChannelMessages(entry, now);
+            break;
+          case "members":
+            readMemberRoles(entry, now);
+            break;
+          case "voiceParticipants":
+            readVoiceParticipants(entry, now);
+            break;
+          case "joinRequests":
+            readJoinRequests(entry, now);
+            break;
+        }
+      }
+    }
+    queueMentionBackfill();
+    return joinedSpaces;
+  }
+
+  function readJoinSource() {
+    const inbox = inboxStore.getState();
     const joins = scopedJoinsStore.getState();
     if (joins.accountId === accountId && joins.read && diff.changedSource(changed, joins.read)) {
       for (const entry of joins.read.counts) {
@@ -411,6 +458,9 @@ export function startInboxSources(
         }
       }
     }
+  }
+
+  function readBackupSource(now: number) {
     const backup = backupBuddyStore.getState();
     if (
       backup.accountId === accountId &&
@@ -437,6 +487,9 @@ export function startInboxSources(
       }
       staleBefore = stale;
     }
+  }
+
+  function readConversationSource() {
     const conversations = conversationStore.getState();
     if (conversations.accountId === accountId) {
       for (const [key, entry] of Object.entries(conversations.entries)) {
@@ -466,6 +519,9 @@ export function startInboxSources(
         }
       }
     }
+  }
+
+  function readCallSource(now: number) {
     const calls = dmCallLogStore.getState();
     if (calls.accountId === accountId)
       for (const [peer, entries] of Object.entries(calls.peers)) {
@@ -481,6 +537,9 @@ export function startInboxSources(
     if (dmCallStore.getState().accountId === accountId && call?.direction === "outgoing") {
       returnedCalls[call.peerAccountId] = call.startedAtMs;
     }
+  }
+
+  function readShareSource(now: number) {
     const shares = screenShareStore.getState().state.streams;
     if (allowed("screenShare") && diff.changedSource(changed, shares)) {
       const peers = shares
@@ -504,9 +563,18 @@ export function startInboxSources(
       }
       sharesSeen = new Set(peers.map((peer) => peer.id));
     }
+  }
+
+  function readReleaseSource(now: number) {
     const version = updateStore.getState().release?.version ?? null;
     for (const event of diff.diffRelease(lastUpdate, version, now)) emit(event);
     lastUpdate = version;
+  }
+
+  function reconcileSources(joinedSpaces: Set<string> | undefined) {
+    const inbox = inboxStore.getState();
+    const backup = backupBuddyStore.getState();
+    const joins = scopedJoinsStore.getState();
     const currentView = view?.();
     const resolvedStatuses = new Set<string>(),
       viewedStatuses = new Set<string>();
@@ -560,6 +628,34 @@ export function startInboxSources(
       viewedStatuses,
     });
   }
+
+  function read() {
+    scheduled = null;
+    const inbox = inboxStore.getState();
+    if (!alive || !inbox.ready || inbox.accountId !== accountId) return;
+    const load = canonicalStore.getState().loadState;
+    if (
+      load.kind !== "ready" ||
+      load.snapshot.account.state !== "ready" ||
+      load.snapshot.account.accountId !== accountId
+    )
+      return;
+    const snapshot = load.snapshot,
+      account = snapshot.account;
+    if (account.state !== "ready") return;
+    const now = Date.now();
+    readContactSource(account, now);
+    readDeviceSource(account, now);
+    readNetworkSource(snapshot, now);
+    const joinedSpaces = readSpaceSources(now);
+    readJoinSource();
+    readBackupSource(now);
+    readConversationSource();
+    readCallSource(now);
+    readShareSource(now);
+    readReleaseSource(now);
+    reconcileSources(joinedSpaces);
+  }
   const subscriptions = [
     followChannelLooks(schedule),
     canonicalStore.subscribe(schedule),
@@ -576,7 +672,7 @@ export function startInboxSources(
   let unlisten: (() => void) | null = null;
   void listenForInvalidations((event) => {
     if (!alive || (event.accountId !== null && event.accountId !== accountId)) return;
-    if (event.full) {
+    if (event.full && event.fullCause !== "command") {
       fetchedJoins.clear();
       backfillPlan.reset();
     }

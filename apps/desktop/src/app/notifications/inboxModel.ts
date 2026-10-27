@@ -33,6 +33,8 @@ export type InboxSource =
   | { type: "call"; peer: string; callId: string; endedAt: number }
   | { type: "status"; key: string; route: string };
 export interface InboxEvent {
+  /** Transient catch-up provenance, removed before persistence. */
+  backfilled?: true;
   id: string;
   kind: InboxKind;
   at: number;
@@ -60,7 +62,6 @@ export interface InboxFacts {
   viewedSpace?: string | null;
   viewedSpaceList?: boolean;
   buddies?: Readonly<Record<string, { trusted: boolean; trustsBack: boolean }>>;
-  channelRead?: Readonly<Record<string, number>>;
   channelCursors?: Readonly<Record<string, string | null>>;
   directRead?: Readonly<Record<string, { sequence: string | null; createdAt: number | null }>>;
   joinedSpaces?: ReadonlySet<string>;
@@ -129,7 +130,7 @@ export function resolveInboxItem(item: InboxItem, facts: InboxFacts): InboxOutco
         const cursor = facts.channelCursors[key];
         return cursor && channelMessageCursor(source) <= cursor ? "read" : null;
       }
-      return (facts.channelRead?.[key] ?? -1) >= source.createdAt ? "read" : null;
+      return null;
     }
     case "direct": {
       const mark = facts.directRead?.[source.peer];
@@ -191,7 +192,12 @@ export function ingestInbox(
   incoming: InboxEvent,
   now: number,
 ): InboxItem[] {
-  const event = { ...metadataInboxEvent(incoming), at: now };
+  const { backfilled, ...metadata } = metadataInboxEvent(incoming);
+  const at =
+    backfilled && metadata.source.type === "channel"
+      ? Math.min(now, metadata.source.createdAt)
+      : now;
+  const event = { ...metadata, at };
   if (items.some((item) => item.id === event.id || item.receipts.includes(event.id)))
     return [...items];
   const coalesces = [
@@ -216,7 +222,7 @@ export function ingestInbox(
           inboxUnread(item) &&
           item.receipts.length < INBOX_RECEIPT_LIMIT &&
           item.kind === event.kind &&
-          now - item.at < 60_000 &&
+          Math.abs(event.at - item.at) < 60_000 &&
           key(item.source) === key(event.source),
       )
     : null;
@@ -416,7 +422,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
   )
     return null;
   if (value.kind === "directMessage" || value.kind === "channelMessage") return null;
-  const item = metadataInboxEvent(value as unknown as InboxItem) as InboxItem;
+  const { backfilled: _transient, ...item } = metadataInboxEvent(
+    value as unknown as InboxItem,
+  ) as InboxItem;
   return {
     ...item,
     receipts: item.receipts.slice(-INBOX_RECEIPT_LIMIT),

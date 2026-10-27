@@ -57,19 +57,12 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     const delivery = decideDirectMessage(context.preferences(), context.attention(), peerAccountId);
     if (delivery === null && !deps.emit) return;
     for (const fresh of deps.emit ? [...result.fresh].reverse() : [newest]) {
-      const bell = fresh.replyTo?.mentionsReader || findSpaceLinkAtoms(fresh.text).length > 0;
-      if (fresh !== newest && !bell) continue;
       const atom = findSpaceLinkAtoms(fresh.text)[0];
       const invite = atom
         ? detectSpaceInviteLinkMessage(fresh.text.slice(atom.start, atom.end))
         : null;
-      const linkHash = invite && deps.emit ? await inviteFingerprint(invite.link) : null;
-      const session = invitePreviewSessions.getSnapshot();
-      const preview =
-        invite && session?.accountId === context.accountId
-          ? await session.cache.load(invite.link).catch(() => null)
-          : null;
-      if (!context.active()) return;
+      if (fresh !== newest && !invite && !fresh.replyTo?.mentionsReader) continue;
+      const id = `direct:${peerAccountId}:${fresh.archiveSeq}`;
       context.deliver(
         fresh === newest ? delivery : { toast: false, sound: null },
         {
@@ -84,7 +77,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
           target: { kind: "direct", peerAccountId },
         },
         {
-          id: `direct:${peerAccountId}:${fresh.archiveSeq}`,
+          id,
           kind: invite ? "spaceInvite" : fresh.replyTo?.mentionsReader ? "reply" : "directMessage",
           at: fresh.createdAtMs,
           actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
@@ -93,11 +86,10 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
             ? {
                 type: "invite",
                 peer: peerAccountId,
-                space: preview?.spaceId ?? null,
+                space: null,
                 sequence: fresh.archiveSeq,
                 createdAt: fresh.createdAtMs,
                 delivery: fresh.deliveryId,
-                ...(linkHash ? { linkHash } : {}),
               }
             : {
                 type: "direct",
@@ -109,6 +101,21 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
           ext: {},
         },
       );
+      if (invite && deps.emit && deps.enrichInvite) {
+        const session = invitePreviewSessions.getSnapshot();
+        void Promise.all([
+          inviteFingerprint(invite.link).catch(() => null),
+          session?.accountId === context.accountId
+            ? session.cache.load(invite.link).catch(() => null)
+            : Promise.resolve(null),
+        ]).then(([linkHash, preview]) => {
+          if (context.active())
+            deps.enrichInvite?.(id, {
+              ...(linkHash ? { linkHash } : {}),
+              ...(preview?.spaceId ? { space: preview.spaceId } : {}),
+            });
+        });
+      }
     }
   }
 

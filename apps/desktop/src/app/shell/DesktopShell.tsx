@@ -1,3 +1,4 @@
+import { inboxLifetimeKey } from "../notifications/inboxLifetime";
 import { GroupCallNotice } from "../../features/groups/GroupCallNotice";
 import { useGroupsOwner } from "../../features/groups/groupData";
 // The product shell's root route (design-system 9): the account-bound
@@ -45,7 +46,10 @@ import { useDurableSendsOwner } from "../../features/composer/durableSends";
 import { ScopedJoinRequestsSheetHost } from "../../features/scopedSpaces/ScopedJoinRequestsSheet";
 import { useScopedJoinsOwner } from "../../features/scopedSpaces/useScopedJoinsOwner";
 import { MessageClockNotice } from "../../features/messageClock/MessageClockNotice";
-import { MirrorDiskNotice, MirrorLimitNotice } from "../../features/scopedSpaces/ScopedMirrorControl";
+import {
+  MirrorDiskNotice,
+  MirrorLimitNotice,
+} from "../../features/scopedSpaces/ScopedMirrorControl";
 import { RestoreOwner } from "../../features/restore/RestoreOwner";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
@@ -85,7 +89,9 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   const spaceList = useScopedSpaceListOwner(account.accountId);
   const listEntry = useScopedSpaceQuery(account.accountId, SCOPED_SPACE_LIST_KEY);
   const listStatus: SwitcherStatus =
-    spaceList.spaces.length > 0 || listEntry?.status === "ready" || listEntry?.status === "refreshing"
+    spaceList.spaces.length > 0 ||
+    listEntry?.status === "ready" ||
+    listEntry?.status === "refreshing"
       ? "ready"
       : listEntry?.status === "error"
         ? "error"
@@ -124,18 +130,12 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       }));
     void (async () => {
       await uiLayoutStore.getState().hydrate(account.accountId);
-      if (
-        cancelled ||
-        uiLayoutStore.getState().accountId !== account.accountId
-      ) {
+      if (cancelled || uiLayoutStore.getState().accountId !== account.accountId) {
         return;
       }
       void (await uiLayoutStore
         .getState()
-        .reconcile(
-          eligibleRefs,
-          spaceList.authoritativeIds ?? undefined,
-        ));
+        .reconcile(eligibleRefs, spaceList.authoritativeIds ?? undefined));
     })();
     return () => {
       cancelled = true;
@@ -156,7 +156,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
     <>
       <ManagedBackgroundLifecycleOwner />
       <CurrentDeviceRevocationOwner />
-      <NotificationOwner accountId={account.accountId} />
+      <NotificationOwner key={inboxLifetimeKey(account)} accountId={account.accountId} />
       <GroupCallNotice accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />

@@ -1,3 +1,4 @@
+import { enrichInboxInvite } from "./inboxStore";
 import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
 import { inboxCopy } from "./inboxCopy";
 import { playsLocalNotificationSound } from "./notificationDeliveryPolicy";
@@ -80,6 +81,9 @@ export function createDesktopNotificationEngine(
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
     visualNotice: logoNotification,
     notifier,
+    enrichInvite: (id, patch) => {
+      if (owner) void enrichInboxInvite(owner, id, patch);
+    },
     emit: (event, delivery, notice) => {
       if (owner) publishInboxEvent(owner, event, delivery, notice ?? undefined);
     },

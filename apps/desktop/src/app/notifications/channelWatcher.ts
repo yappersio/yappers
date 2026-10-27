@@ -1,3 +1,4 @@
+import { groupNotificationsSilent } from "./groupNotificationPolicy";
 import { beginChannelLook } from "./channelLookActivity";
 import { isChannelMuted, isSpaceMuted } from "./notificationPreferences";
 import { groupDataSnapshot } from "../../features/groups/groupData";
@@ -100,13 +101,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
             (g) => g.groupId === spaceId && g.textChannelId === channelId,
           )
         : null;
-    if (
-      group &&
-      (group.archived ||
-        group.syncing ||
-        readChatPreferences(context.accountId).muted.includes(`group:${spaceId}`))
-    )
-      return false;
+    if (groupNotificationsSilent(group, readChatPreferences(context.accountId).muted)) return false;
     if (channel === null || channel.channelType !== "text") return false;
     if (space !== null && (!space.isMember || space.archived)) return false;
 

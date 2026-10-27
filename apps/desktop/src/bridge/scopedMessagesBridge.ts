@@ -362,7 +362,7 @@ export async function scopedChannelReadMarker(
   const cursor = await invoke<unknown>("scoped_channel_read_marker", { spaceId, channelId });
   if (cursor === null) return null;
   if (typeof cursor !== "string" || !/^[a-f0-9]{80}$/.test(cursor)) {
-    throw new Error("invalid_channel_read_marker");
+    throw new BridgeValidationError("invalid_channel_read_marker");
   }
   return cursor;
 }

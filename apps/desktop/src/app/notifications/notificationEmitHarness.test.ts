@@ -22,10 +22,12 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 it.each(
-  [true, false].flatMap((focused) => ["channel", "direct"].map((kind) => ({ focused, kind }))),
+  [true, false]
+    .flatMap((focused) => ["channel", "direct"].map((kind) => ({ focused, kind, mention: false })))
+    .concat([{ focused: false, kind: "channel", mention: true }]),
 )(
   "production emit matches master subject/coalescing/focus: $kind focused=$focused",
-  async ({ focused, kind }) => {
+  async ({ focused, kind, mention }) => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     notificationPreferencesStore.setState({ preferences: DEFAULT_NOTIFICATION_PREFERENCES });
@@ -62,7 +64,9 @@ it.each(
         harness.world.open = null;
         harness.world.pages.set(
           `${SPACE}/${GENERAL}`,
-          [3, 2, 1].map((i) => scopedMessage({ text: `burst ${i}`, createdAtMs: NOW + i })),
+          [3, 2, 1].map((i) =>
+            scopedMessage({ text: `${mention ? "@Caner " : ""}burst ${i}`, createdAtMs: NOW + i }),
+          ),
         );
         await harness.emit([{ kind: "spaceChannel", spaceId: SPACE, channelId: GENERAL }]);
       } else {
@@ -79,12 +83,13 @@ it.each(
         await harness.emit([{ kind: "conversation", peerAccountId: ALICE }]);
       }
     }
+    await vi.advanceTimersByTimeAsync(400);
     expect(calls).toHaveBeenCalledTimes(1);
     const { target: _target, ...words } = calls.mock.calls[0][0];
     expect(words).toEqual(reference.notifier.show.mock.calls[0][0]);
     expect(words.body).toContain("burst 3");
     expect(real.sounds.play.mock.calls).toEqual(reference.sounds.play.mock.calls);
-    expect(inboxStore.getState().document.items).toEqual([]);
+    expect(inboxStore.getState().document.items).toHaveLength(mention ? 1 : 0);
   },
 );
 it("a peer quoting their own DM stays OS-only; only replies to the reader enter the bell", async () => {

@@ -50,6 +50,7 @@ export function backfillMentions(input: {
       {
         id: `channel:${input.space}:${input.channel}:${message.createOperationId}`,
         kind,
+        backfilled: true as const,
         at: input.now,
         actor: "",
         context: input.context,
