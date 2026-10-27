@@ -116,7 +116,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       nowMs: deps.environment.now(),
     });
     rememberBounded(seen, key, result.seen, MAX_WATCHED_CHANNELS);
-    observed();
+    // Late-synced history leaves the channel to the mention catch-up rather than counting as live.
+    if (!result.late) observed();
     if (result.fresh.length === 0) return;
 
     const names = ownNames(spaceId, account.displayName);

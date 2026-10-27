@@ -72,6 +72,11 @@ export function createInboxSpaceSources(
           ? groupData.groups.find((row) => row.groupId === space && row.textChannelId === channel)
           : null;
       if (groupNotificationsSilent(group, readChatPreferences(accountId).muted)) return;
+      // An archived or left Space costs no marker read or page fetch, as live looks skip it.
+      const list = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
+      const summary =
+        list?.kind === "spaceList" ? list.spaces.find((row) => row.spaceId === space) : undefined;
+      if (summary !== undefined && (!summary.isMember || summary.archived)) return;
       if (
         !active() ||
         inboxStore.getState().readFailed ||
@@ -163,7 +168,7 @@ export function createInboxSpaceSources(
     entry: Extract<ScopedQueryEntry, { kind: "joinRequests" }>,
     now: number,
   ) {
-    const { names, friends } = contacts();
+    const { names } = contacts();
     joinsFacts[entry.spaceId] = entry.requests.map(
       (row) => `${row.requesterAccountId}:${row.requestedAtMs}`,
     );

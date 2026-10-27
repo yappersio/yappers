@@ -52,6 +52,17 @@ describe("the first time a channel is seen", () => {
     expect(detect([mine, alices]).fresh).toEqual([]);
   });
 
+  it("flags late-synced foreign history once the channel was seen, never own or blocked", () => {
+    const old = scopedMessage({ createdAtMs: NOW - RECENT_MESSAGE_MS - 1, text: "@me offline" });
+    const seenBefore: ChannelSeen = { ids: new Set() };
+    expect(detect([old]).late).toBe(false);
+    expect(detect([old], seenBefore)).toMatchObject({ fresh: [], late: true });
+    expect(detect([old], { ids: new Set([old.messageId]) }).late).toBe(false);
+    expect(detect([scopedMessage({ ...old, authorAccountId: ME })], seenBefore).late).toBe(false);
+    expect(detect([old], seenBefore, new Set([old.authorAccountId])).late).toBe(false);
+    expect(detect([recent()], seenBefore).late).toBe(false);
+  });
+
   it("takes nothing when the newest message is old: history that only just synced", () => {
     const old = scopedMessage({ createdAtMs: NOW - RECENT_MESSAGE_MS - 1 });
     expect(detect([old]).fresh).toEqual([]);
