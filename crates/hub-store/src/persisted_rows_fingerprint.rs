@@ -241,7 +241,12 @@ impl Store {
                 | "peer_governance_room_recency" => {
                     hash_table::<&[u8], u64>(&read, &mut hasher, name)?
                 }
-                known if BYTE_TABLE_NAMES.contains(&known) => {
+                known
+                    if BYTE_TABLE_NAMES.contains(&known)
+                        || crate::mailbox_next::schema::TABLES
+                            .iter()
+                            .any(|table| table.name() == known) =>
+                {
                     hash_table::<&[u8], &[u8]>(&read, &mut hasher, name)?
                 }
                 _ => {
@@ -305,7 +310,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
         let first = store.persisted_rows_fingerprint().unwrap();
-        assert_eq!(first.table_count, 205);
+        assert_eq!(
+            first.table_count,
+            205 + crate::mailbox_next::schema::TABLES.len()
+        );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
         write
@@ -328,10 +336,20 @@ mod tests {
             .unwrap()
             .insert(b"test".as_slice(), b"value".as_slice())
             .unwrap();
+        for table in crate::mailbox_next::schema::TABLES {
+            write
+                .open_table(table)
+                .unwrap()
+                .insert(b"test".as_slice(), b"mailbox-value".as_slice())
+                .unwrap();
+        }
         write.commit().unwrap();
         let changed = store.persisted_rows_fingerprint().unwrap();
         assert_ne!(changed.digest, first.digest);
-        assert_eq!(changed.row_count, first.row_count + 4);
+        assert_eq!(
+            changed.row_count,
+            first.row_count + 4 + crate::mailbox_next::schema::TABLES.len() as u64
+        );
     }
     #[test]
     fn unknown_table_is_refused_instead_of_silently_omitted() {
