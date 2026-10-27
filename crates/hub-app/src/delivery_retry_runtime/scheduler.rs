@@ -7,7 +7,7 @@ use hub_core::ids::{AccountId, DeliveryId};
 use hub_core::time::unix_now_ms_saturating;
 use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 

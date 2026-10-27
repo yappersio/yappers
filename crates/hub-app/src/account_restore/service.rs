@@ -1,8 +1,7 @@
 //! One account-network-owned mailbox completion child, sharing its normal endpoint.
 use super::*;
-use hub_core::ids::MailboxRequestId;
 use hub_core::time::unix_now_ms_saturating;
-use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::DeviceKeyBundle;
 use hub_net::IrohEndpoint;
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
 use tokio::{sync::watch, task::JoinHandle};

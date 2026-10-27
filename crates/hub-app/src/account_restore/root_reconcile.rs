@@ -4,8 +4,7 @@
 use super::*;
 use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
-    friend_recovery::RecoveryReadUnsigned, governance::GovernanceRefs, ids::MailboxRequestId,
-    wire::WireVersion,
+    friend_recovery::RecoveryReadUnsigned, governance::GovernanceRefs, wire::WireVersion,
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{EndpointMode, MailboxClient, friend_recovery::RecoveryReadError};

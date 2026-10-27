@@ -484,7 +484,6 @@ impl AccountNetworkRuntime {
             &app,
             server.endpoint().clone(),
             server.identity().account_id(),
-            config.mailbox_poll.local_mailbox,
         );
         let profile_photos = crate::profile_photo::ProfilePhotoRuntime::spawn(
             Arc::clone(&app),
@@ -553,7 +552,6 @@ impl AccountNetworkRuntime {
                 endpoint: server.endpoint().clone(),
                 device: server.signing_device(),
                 account_id: server.identity().account_id(),
-                destination: mailbox.destination(),
                 poll: backgrounds
                     .mailbox_poll
                     .as_ref()

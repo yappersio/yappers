@@ -185,23 +185,16 @@ enum Round {
 }
 
 /// Keeps `app`'s [`MessageClock`] for `account`'s network on `endpoint` (see the module doc);
-/// stops when dropped. `local_mailbox` is this process's own mailbox, never a time source.
+/// stops when dropped. This device's endpoint is never a time source.
 pub(crate) fn spawn(
     app: &Arc<HubApp>,
     endpoint: IrohEndpoint,
     account: AccountId,
-    local_mailbox: Option<iroh::EndpointId>,
 ) -> MessageClockTask {
     // The task never holds the app across a wait: a closed network lets it go at once.
     let lapsed = Arc::clone(&app.message_clock.lapsed);
     let app = Arc::downgrade(app);
-    MessageClockTask(tokio::spawn(keep(
-        app,
-        lapsed,
-        endpoint,
-        account,
-        local_mailbox,
-    )))
+    MessageClockTask(tokio::spawn(keep(app, lapsed, endpoint, account)))
 }
 
 /// The task [`spawn`] started; aborted when dropped, with the network it runs on.
@@ -219,7 +212,6 @@ async fn keep(
     lapsed: Arc<tokio::sync::Notify>,
     endpoint: IrohEndpoint,
     account: AccountId,
-    local_mailbox: Option<iroh::EndpointId>,
 ) {
     let mut homes = endpoint.home_relay_status();
     let mut failures: u32 = 0;
@@ -243,7 +235,7 @@ async fn keep(
                 tokio::time::sleep_until(last + MIN_ROUND_GAP).await;
             }
             last_round = Some(tokio::time::Instant::now());
-            let round = sample(&app, &endpoint, local_mailbox, &relay).await;
+            let round = sample(&app, &endpoint, &relay).await;
             let Some(app) = app.upgrade() else { return };
             let raw_ms = hub_core::time::unix_now_ms_saturating();
             let notice_before = app.message_clock.notice_offset_ms(raw_ms);
@@ -286,12 +278,7 @@ async fn keep(
 }
 
 /// One round: configured service Describe hints, then the independent relay health Date.
-async fn sample(
-    app: &Weak<HubApp>,
-    endpoint: &IrohEndpoint,
-    local_mailbox: Option<iroh::EndpointId>,
-    relay: &iroh::RelayUrl,
-) -> Round {
+async fn sample(app: &Weak<HubApp>, endpoint: &IrohEndpoint, relay: &iroh::RelayUrl) -> Round {
     let catalog = {
         let Some(app) = app.upgrade() else {
             return Round::Unreachable;
@@ -301,10 +288,7 @@ async fn sample(
             Err(_) => return Round::NoAgreement,
         }
     };
-    let mut excluded = vec![endpoint.id()];
-    if let Some(local) = local_mailbox {
-        excluded.push(local);
-    }
+    let excluded = [endpoint.id()];
     let Some(configured) = catalog.stores().find(|service| {
         service
             .endpoints()

@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::{hub_card::HubCard, ids::AccountId};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
