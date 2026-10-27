@@ -7780,8 +7780,9 @@ struct PeerKnowledge {
     held: HashSet<RoomOperationId>,
     /// `held` by when each was first noted, oldest first.
     held_order: VecDeque<RoomOperationId>,
-    /// Every scope the peer sent heads for in this session, with whether its
-    /// latest round of them was unprompted and when it began.
+    /// At most `SCOPED_SYNC_MAX_TRACKED_HEADS` scopes the peer sent heads for,
+    /// with whether the latest round was unprompted and when it began. A new
+    /// scope at capacity evicts the first key, with no scan of scopes or members.
     heads_rounds: BTreeMap<RoomScopeId, (bool, tokio::time::Instant)>,
     /// When this side last sent the peer a heads digest of each topic.
     digests_sent: BTreeMap<RoomScopeId, tokio::time::Instant>,
@@ -8351,6 +8352,9 @@ impl PeerKnowledge {
                     && previous.is_none_or(|(_, began)| began < *sent)
             });
         let unprompted = previous.is_some() && !answers_digest;
+        if previous.is_none() && self.heads_rounds.len() >= SCOPED_SYNC_MAX_TRACKED_HEADS {
+            self.heads_rounds.pop_first();
+        }
         self.heads_rounds.insert(scope_id, (unprompted, now));
         unprompted
     }
@@ -10143,5 +10147,47 @@ impl HistoryReadProbe {
         app.scoped_room_runtime
             .history_backfill()
             .unsupported(room, self.0.history_session.as_ref().unwrap().id);
+    }
+}
+
+#[cfg(test)]
+mod heads_round_tests {
+    use super::*;
+
+    #[test]
+    fn many_empty_heads_frames_keep_session_scope_bookkeeping_bounded() {
+        let mut peer = PeerKnowledge::default();
+        let mut last = None;
+        for index in 1..=SCOPED_SYNC_MAX_TRACKED_HEADS * 8 {
+            let mut channel = [0; 32];
+            channel[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            let scope = RoomScopeIdBody {
+                version: hub_core::wire::WireVersion::new(),
+                kind: RoomScopeKind::CHANNEL_AUTHORITY,
+                room_id: RoomId::from_bytes([1; 32]),
+                channel_id: Some(hub_core::ids::RoomChannelId::from_bytes(channel)),
+                subject_account_id: None,
+                authority_grant_id: None,
+            };
+            scope.validate_shape().unwrap();
+            let scope_id = derive_room_scope_id(&scope).unwrap();
+            let topic = derive_room_scoped_gossip_topic(&scope).unwrap();
+            // The same bookkeeping an empty Heads page runs in handle_heads,
+            // before returning without operation lookups or authority checks.
+            peer.unprompted_heads(scope_id, topic, 0);
+            peer.note_scope_heads(scope_id, 0, &[]);
+            assert!(peer.heads_rounds.len() <= SCOPED_SYNC_MAX_TRACKED_HEADS);
+            assert!(peer.scope_heads.len() <= SCOPED_SYNC_MAX_TRACKED_HEADS);
+            last = Some((scope_id, topic));
+        }
+        assert_eq!(peer.heads_rounds.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
+        let (scope_id, topic) = last.unwrap();
+        for _ in 0..SCOPED_SYNC_MAX_TRACKED_HEADS * 2 {
+            assert!(peer.unprompted_heads(scope_id, topic, 0));
+            assert!(peer.unprompted_heads(scope_id, topic, 1));
+            peer.note_scope_heads(scope_id, 0, &[]);
+        }
+        assert_eq!(peer.heads_rounds.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
+        assert_eq!(peer.scope_heads.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
     }
 }
