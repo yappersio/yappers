@@ -716,11 +716,7 @@ pub fn run() {
             link_preview_commands::cancel_link_image,
             link_preview_commands::fetch_link_metadata,
             link_preview_commands::fetch_link_media,
-            link_video_window::link_video_window_supported,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_open,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_close
+            link_video_window::link_video_browser_required
         ]);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder
