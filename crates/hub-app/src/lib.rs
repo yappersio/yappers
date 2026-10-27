@@ -624,6 +624,7 @@ pub struct HubApp {
     /// Explicit installed/user-approved service trust, replaced by the settings owner.
     mailbox_catalog: Mutex<Arc<hub_net::mailbox_catalog::MailboxCatalog>>,
     mailbox_resources: mailbox_next::resources::AccountResourceRegistry,
+    mailbox_acquisition: mailbox_next::acquisition::AcquisitionCoordinator,
     account_authority: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>>,
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     local_device_route_operations: Mutex<()>,
@@ -908,6 +909,7 @@ impl HubApp {
                 hub_net::mailbox_catalog::MailboxCatalog::default(),
             )),
             mailbox_resources: mailbox_next::resources::AccountResourceRegistry::default(),
+            mailbox_acquisition: mailbox_next::acquisition::AcquisitionCoordinator::new(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             store_audits: store_audits::DeferredStoreAudits::default(),

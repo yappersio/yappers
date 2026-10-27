@@ -331,7 +331,7 @@ async fn request(
         let local = node.prepare_local_hub_card(&app, &route, now_ms)?;
         node.publish_local_hub_card(&app, &route, &local, now_ms)
             .await?;
-        let peer = resolve_friend_code(&app, &node, &route, code).await?;
+        let peer = resolve_friend_code(&app, &node, code).await?;
         send_friend_request(
             &app,
             &node,
@@ -420,7 +420,7 @@ async fn resolve(
         EndpointMode::Public
     };
     let node = unlocked.bind(mode).await?;
-    let result = resolve_friend_code(&app, &node, &route, code).await;
+    let result = resolve_friend_code(&app, &node, code).await;
     node.shutdown().await;
     let resolved = result?;
     let imported = resolved.imported();

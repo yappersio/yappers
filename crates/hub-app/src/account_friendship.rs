@@ -155,14 +155,9 @@ impl AccountNetworkSupervisor {
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
         let operation = async {
-            let peer = resolve_friend_code_on_endpoint(
-                &app,
-                &endpoint,
-                &mailbox,
-                identity.account_id(),
-                code,
-            )
-            .await?;
+            let peer =
+                resolve_friend_code_on_endpoint(&app, &endpoint, identity.account_id(), code)
+                    .await?;
             let (_, published) =
                 local_card_bounded(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
             // The card goes first, within its bound: a peer that answers at once fetches it.
