@@ -537,3 +537,62 @@ fn the_inactivity_timer_sleeps_until_its_next_deadline() {
         "a presence long due is looked at again after a minute, not in a busy loop"
     );
 }
+
+#[tokio::test]
+async fn a_marker_write_failure_keeps_the_inactivity_owner_alive_for_a_bounded_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+    let start = state
+        .deadhand_status()
+        .unwrap()
+        .last_unlocked_at_ms
+        .unwrap();
+    assert_eq!(state.deadhand_tick(start + 3 * DAY_MS), DeadhandTick::Idle);
+    let tick = state.deadhand_tick(start + 4 * DAY_MS);
+    assert_eq!(tick, DeadhandTick::Wipe);
+    let marker = directory.path().join("deadhand.wipe");
+    std::fs::create_dir(&marker).unwrap();
+    let stop = crate::deadhand_commands::inactivity_timer_step(&state, tick, async {
+        state.deadhand_wipe().await.map_err(Into::into)
+    })
+    .await;
+    assert!(!stop, "a recoverable marker failure must not end the owner");
+    assert!(
+        tokio::time::timeout(Duration::ZERO, state.deadhand_woken().notified())
+            .await
+            .is_err(),
+        "the failed wipe must not leave its own immediate retry wake"
+    );
+    assert!(!state.deadhand_wiping());
+    assert!(directory.path().join("vault").exists());
+    assert_eq!(
+        next_deadhand_wait(
+            start + 4 * DAY_MS,
+            Some(true),
+            true,
+            Some(start + 4 * DAY_MS),
+            start,
+        ),
+        Some(MIN_DEADHAND_WAIT)
+    );
+    std::fs::remove_dir(&marker).unwrap();
+    // Reevaluate instead of blindly retrying an old wipe: a new presence defers it.
+    state.record_deadhand_presence(start + 4 * DAY_MS);
+    assert_eq!(state.deadhand_tick(start + 4 * DAY_MS), DeadhandTick::Idle);
+    assert_eq!(state.deadhand_tick(start + 7 * DAY_MS), DeadhandTick::Idle);
+    let tick = state.deadhand_tick(start + 8 * DAY_MS);
+    assert_eq!(tick, DeadhandTick::Wipe);
+    assert!(
+        crate::deadhand_commands::inactivity_timer_step(&state, tick, async {
+            state.deadhand_wipe().await.map_err(Into::into)
+        })
+        .await,
+        "an actual wipe owns shutdown"
+    );
+}

@@ -147,9 +147,13 @@ pub(crate) fn install(app: &AppHandle) {
         // password or the lock change; with the timer off it only waits for a change.
         loop {
             let state = app.state::<DesktopState>();
-            if state.deadhand_tick_now() == DeadhandTick::Wipe {
-                // A refusal means another wipe runs, which restarts the app.
-                let _ = wipe_and_restart::<()>(&app, &state).await;
+            if inactivity_timer_step(
+                &state,
+                state.deadhand_tick_now(),
+                wipe_and_restart::<()>(&app, &state),
+            )
+            .await
+            {
                 return;
             }
             let wait = state.deadhand_next_wait();
@@ -164,6 +168,31 @@ pub(crate) fn install(app: &AppHandle) {
             }
         }
     });
+}
+
+/// Only a wipe that owns shutdown ends the timer. A marker-write failure leaves
+/// it alive; the owner's bounded deadline wait precedes reevaluating all state.
+pub(crate) async fn inactivity_timer_step(
+    state: &DesktopState,
+    tick: DeadhandTick,
+    wipe: impl std::future::Future<Output = Result<(), CommandError>>,
+) -> bool {
+    if tick == DeadhandTick::Wipe {
+        if let Err(error) = wipe.await {
+            tracing::warn!(
+                ?error,
+                "the inactivity wipe could not start; the timer will retry"
+            );
+            // lock_for_wipe notifies this owner too. Consume that queued wake
+            // before it waits, or each failed attempt would immediately wake itself.
+            // The next wait reads settings/lock/activity again after this drain.
+            let _ =
+                tokio::time::timeout(std::time::Duration::ZERO, state.deadhand_woken().notified())
+                    .await;
+        }
+        return state.deadhand_wiping();
+    }
+    false
 }
 
 fn emit(app: &AppHandle, status: &DeadhandStatusResponse) {
