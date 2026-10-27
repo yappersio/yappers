@@ -464,3 +464,110 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
             .unwrap()
     );
 }
+
+#[test]
+fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let id = owner
+        .app
+        .scoped_rooms()
+        .submit_report(
+            owner.device(),
+            statement(&owner, room, AccountId::from_bytes([9; 32])),
+            1100,
+        )
+        .unwrap();
+    let forged = member
+        .device()
+        .sign_space_report_status(ReportStatusStatement {
+            version: WireVersion::new(),
+            room_id: room,
+            report_id: id,
+            moderator: member.id,
+            device_id: member.device().device_id(),
+            device_generation: member.device().generation(),
+            state: 2,
+            created_at_ms: 1100,
+            ext: Default::default(),
+        })
+        .unwrap();
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .receive_report_status(
+                room,
+                owner.id,
+                topic(room).unwrap(),
+                ReportStatusBytes::from_value(&forged).unwrap(),
+                1100
+            )
+            .is_err()
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, member.id, 1050)
+        .unwrap();
+    exchange(&owner, &member, room);
+    let report = owner
+        .app
+        .store()
+        .private_report(room, id)
+        .unwrap()
+        .unwrap()
+        .report;
+    member
+        .app
+        .scoped_rooms()
+        .receive_report(room, owner.id, topic(room).unwrap(), report, 1100)
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .resolve_report(member.device(), room, id, 2, 1100)
+        .unwrap();
+    let decision = member
+        .app
+        .store()
+        .private_report_status(room, id)
+        .unwrap()
+        .unwrap()
+        .status;
+    owner
+        .app
+        .scoped_rooms()
+        .remove_admin(owner.device(), room, member.id, 1200)
+        .unwrap();
+    exchange(&owner, &member, room);
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .receive_report_status(
+                room,
+                member.id,
+                topic(room).unwrap(),
+                decision.clone(),
+                1300
+            )
+            .is_err()
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .receive_report_status(room, owner.id, topic(room).unwrap(), decision, 1300)
+        .unwrap();
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .reports(room, None, 1300)
+            .unwrap()
+            .rows[0]
+            .state,
+        2
+    );
+}
