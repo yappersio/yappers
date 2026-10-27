@@ -1565,7 +1565,7 @@ mod tests {
             .await
             .unwrap();
         for marker in [9, 10] {
-            node.prepare_local_hub_card(&state.app, &route(marker), now_ms().unwrap())
+            node.prepare_local_hub_card(&state.app, now_ms().unwrap())
                 .unwrap();
         }
         node.shutdown().await;

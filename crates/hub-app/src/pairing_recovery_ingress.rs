@@ -147,7 +147,7 @@ impl PairingRecoveryIngress {
             })?;
         // Only the verified successor preparation path can consume a historical
         // installed card. Normal consumers still demand exact current authority.
-        let Some(card) = self
+        if self
             .app
             .store()
             .hub_cards()
@@ -155,14 +155,12 @@ impl PairingRecoveryIngress {
             .map_err(|_| {
                 recovery_unavailable("recovery local publication predecessor", "HubCardStore")
             })?
-        else {
-            // A protocol server without a configured mailbox has no HubCard
-            // publication; the source still validates current membership below.
+            .is_none()
+        {
+            // Before a local live card exists, the source still validates
+            // current membership below without creating publication state.
             return Ok(());
-        };
-        let mailbox = crate::DefaultMailboxRoute::from_hub_card(&card).map_err(|_| {
-            recovery_unavailable("recovery local publication mailbox", "InvalidRoute")
-        })?;
+        }
         let now_ms = hub_core::time::unix_now_ms().map_err(|_| {
             recovery_unavailable("recovery local publication clock", "ClockUnavailable")
         })?;
@@ -171,9 +169,7 @@ impl PairingRecoveryIngress {
                 identity,
                 endpoint,
                 &self.local_device,
-                &mailbox,
                 now_ms,
-                &mut OsEntropy,
             )
             .map_err(|_| {
                 recovery_unavailable(

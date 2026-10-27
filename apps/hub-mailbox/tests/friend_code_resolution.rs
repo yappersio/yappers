@@ -63,9 +63,7 @@ async fn resolver_code_is_capability_checked_then_imported_durably() {
         .await
         .unwrap();
     let now_ms = current_time_ms();
-    let card_b = node_b
-        .prepare_local_hub_card(&app_b, &route, now_ms)
-        .unwrap();
+    let card_b = node_b.prepare_local_hub_card(&app_b, now_ms).unwrap();
     node_b
         .publish_local_hub_card(&app_b, &route, &card_b, now_ms)
         .await

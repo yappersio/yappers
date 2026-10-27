@@ -336,9 +336,6 @@ fn merge_fragment(
         operation.unsigned.id_body.action_payload.as_slice(),
     )
     .map_err(|_| AccountRecoveryError::InvalidAuthorization)?;
-    if payload.mailbox_inbox_id != context.material.mailbox_inbox_id() {
-        return Err(AccountRecoveryError::InvalidAuthorization);
-    }
     merge_operations(
         app,
         context,
@@ -405,17 +402,16 @@ fn merge_operations(
     operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let complete = hub_viewbase::validate_complete_governance(context.account_id, &operations)?;
     let manifest = complete.authority_snapshot()?.manifest().clone();
-    if manifest.id_body.mailbox_inbox_id != context.material.mailbox_inbox_id()
-        || !manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .any(|entry| {
-                entry.device_id == payload.device_id
-                    && entry.device_generation == payload.device_generation
-                    && entry.iroh_endpoint_id == endpoint
-            })
+    if !manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.device_id == payload.device_id
+                && entry.device_generation == payload.device_generation
+                && entry.iroh_endpoint_id == endpoint
+        })
     {
         return Err(AccountRecoveryError::AuthorizationRejected);
     }
@@ -608,9 +604,7 @@ mod tests {
                 .as_millis(),
         )
         .unwrap();
-        let prepared = node
-            .prepare_local_hub_card(&relaunched, &mailbox, now_ms)
-            .unwrap();
+        let prepared = node.prepare_local_hub_card(&relaunched, now_ms).unwrap();
         assert_eq!(prepared.card().unsigned.manifest_id, manifest.manifest_id);
         node.shutdown().await;
     }
@@ -773,7 +767,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     retired_endpoint,
-                    material.mailbox_inbox_id(),
                     hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
                     height,
                 )
@@ -802,7 +795,6 @@ mod tests {
             root.authorize_device(
                 &device,
                 first_identity.iroh_endpoint_id(),
-                material.mailbox_inbox_id(),
                 hub_core::governance::GovernanceRefs::new(vec![head]).unwrap(),
                 height + 1,
             )

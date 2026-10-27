@@ -88,7 +88,6 @@ impl HubApp {
             device,
             now_ms,
             minimum_selection_expires_at_ms,
-            entropy,
         )?;
         let authority = self.current_manifest_authority(identity.account_id())?;
         let approver = authority

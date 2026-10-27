@@ -543,10 +543,10 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
         .await
         .unwrap();
     let a_card = a_node
-        .prepare_local_hub_card(&a.app, &mailbox_route, now_ms().unwrap())
+        .prepare_local_hub_card(&a.app, now_ms().unwrap())
         .unwrap();
     let b_card = b_node
-        .prepare_local_hub_card(&b.app, &mailbox_route, now_ms().unwrap())
+        .prepare_local_hub_card(&b.app, now_ms().unwrap())
         .unwrap();
     cache_card_without_peer_governance(&a, &b);
     cache_card_without_peer_governance(&b, &a);

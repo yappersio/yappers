@@ -2249,7 +2249,7 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
         .await
         .unwrap();
     let original = node
-        .prepare_local_hub_card(&state.app, &route_a, now_ms().unwrap())
+        .prepare_local_hub_card(&state.app, now_ms().unwrap())
         .unwrap();
     node.publish_local_hub_card(&state.app, &route_a, &original, now_ms().unwrap())
         .await

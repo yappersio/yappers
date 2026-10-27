@@ -351,7 +351,6 @@ impl NetworkAccount {
                             .public()
                             .as_bytes(),
                     ),
-                    hub_core::ids::MailboxInboxId::from_bytes([90; 32]),
                     hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -428,7 +427,7 @@ impl PhotoServer {
             .bind(mode)
             .await
             .map_err(|error| error.to_string())?;
-        node.prepare_local_hub_card(&app, route, now_ms())
+        node.prepare_local_hub_card(&app, now_ms())
             .map_err(|error| format!("prepare local card: {error}"))?;
         let identity = node.identity();
         let device = node.shared_signing_device();

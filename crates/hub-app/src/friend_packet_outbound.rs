@@ -2,7 +2,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, PacketId},
     wire::{ContentType, PayloadClass},
 };
-use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
+use hub_crypto::{DeviceKeyBundle, EntropyError, OsEntropy};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_hints};
 use hub_store::{LocalIdentity, OutboxState};
 
@@ -197,16 +197,13 @@ pub(crate) async fn cancel_friend_delivery_on_endpoint(
     let Some((envelope, copy)) = mailbox_copy else {
         return Ok(report);
     };
-    let mut entropy = OsEntropy;
     let Ok(route) = FriendPacketRoute::prepare_for_active_device(
         app,
         identity,
         endpoint,
         &device,
-        mailbox,
         peer_account,
         now_ms,
-        &mut entropy,
     ) else {
         return Ok(report);
     };
@@ -328,14 +325,11 @@ impl FriendPacketRoute {
         identity: LocalIdentity,
         endpoint: &IrohEndpoint,
         device: &std::sync::Arc<DeviceKeyBundle>,
-        mailbox: &DefaultMailboxRoute,
+
         peer_account: AccountId,
         now_ms: u64,
-        entropy: &mut impl EntropySource,
     ) -> Result<Self, FriendPacketOutboundError> {
-        app.prepare_local_hub_card_for_active_device(
-            identity, endpoint, device, mailbox, now_ms, entropy,
-        )?;
+        app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
         Self::from_current_authority(
             app,
             identity.account_id(),

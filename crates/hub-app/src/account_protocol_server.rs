@@ -202,13 +202,11 @@ impl AccountProtocolServer {
             };
         }
         let now_ms = try_with_node_shutdown!(system_now_ms());
-        let prepared_card = match mailbox {
-            // Card preparation installs its transport binding and route atomically.
-            Some(mailbox) => Some(try_with_node_shutdown!(
-                node.prepare_local_hub_card(&app, mailbox, now_ms)
-            )),
-            None => try_with_node_shutdown!(node.refresh_local_hub_card_route(&app, now_ms)),
-        };
+        // Live card/route installation belongs to account networking even when
+        // mailbox setup is pending or no service catalog is configured.
+        let prepared_card = Some(try_with_node_shutdown!(
+            node.prepare_local_hub_card(&app, now_ms)
+        ));
         let identity = node.identity();
         let authority =
             try_with_node_shutdown!(app.current_manifest_authority(identity.account_id()));
@@ -256,13 +254,7 @@ impl AccountProtocolServer {
             IrohVoiceLinkAcceptHandler::channel(crate::scoped_room::voice_link_capacity(&app));
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
-            ManifestRefreshRoute::new(
-                card.unsigned.rotation_epoch,
-                card.unsigned.mailbox_service_endpoint_id,
-                card.unsigned.mailbox_service_direct_addresses.clone(),
-                card.unsigned.mailbox_service_relay_urls.clone(),
-                card.unsigned.friend_submission_secret.clone(),
-            )
+            ManifestRefreshRoute::new(card.unsigned.rotation_epoch)
         });
         let (_, _, endpoint) = node.into_runtime_parts();
         let shutdown_endpoint = endpoint.clone();
@@ -312,8 +304,7 @@ impl AccountProtocolServer {
                         identity,
                         Arc::clone(&device),
                         crate::dm_history::DmHistorySessionConfig::production(),
-                    )
-                    .with_endpoint(endpoint.clone()),
+                    ),
                 )?
                 .accept_handler(
                     HubProtocol::PeerGovernance,
@@ -548,7 +539,6 @@ impl AccountProtocolServer {
                 &self.device,
                 now_ms,
                 minimum_selection_expires_at_ms,
-                &mut hub_crypto::OsEntropy,
             )?;
         self.ingress.replace(services);
         self.authority_manifest_id = authority.manifest().manifest_id;

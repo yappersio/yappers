@@ -46,16 +46,14 @@ async fn local_account_publishes_and_reuses_resolvable_hub_card() {
         .unwrap();
     let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let now_ms = current_time_ms();
-    let prepared = node.prepare_local_hub_card(&app, &route, now_ms).unwrap();
+    let prepared = node.prepare_local_hub_card(&app, now_ms).unwrap();
     let published = node
         .publish_local_hub_card(&app, &route, &prepared, now_ms)
         .await
         .unwrap();
     assert_eq!(published.prepared().card(), prepared.card());
 
-    let retry = node
-        .prepare_local_hub_card(&app, &route, now_ms + 1)
-        .unwrap();
+    let retry = node.prepare_local_hub_card(&app, now_ms + 1).unwrap();
     assert_eq!(retry.card(), prepared.card());
     node.publish_local_hub_card(&app, &route, &retry, now_ms + 1)
         .await
@@ -103,7 +101,7 @@ async fn large_account_publishes_and_resolves_proofless_hub_card() {
         .unwrap();
     let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let now_ms = current_time_ms();
-    let prepared = node.prepare_local_hub_card(&app, &route, now_ms).unwrap();
+    let prepared = node.prepare_local_hub_card(&app, now_ms).unwrap();
     assert!(prepared.card().unsigned.inline_manifest_proof.is_none());
     node.publish_local_hub_card(&app, &route, &prepared, now_ms)
         .await
@@ -162,7 +160,6 @@ fn grow_governance_past_inline_limit(app: &HubApp) {
             .authorize_device(
                 &device,
                 endpoint_id,
-                mailbox_inbox_id,
                 GovernanceRefs::new(frontier.clone()).unwrap(),
                 logical_height,
             )

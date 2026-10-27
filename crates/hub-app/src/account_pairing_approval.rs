@@ -89,9 +89,7 @@ impl AccountNetworkSupervisor {
                 identity,
                 &preparing_endpoint,
                 &preparing_device,
-                &mailbox,
                 now_ms,
-                &mut entropy,
             )?;
             let prepared = preparing_app.prepare_pairing_transcript_for_active_device(
                 identity,
@@ -283,25 +281,12 @@ impl AccountNetworkSupervisor {
                 runtime.signing_device(),
             )
         };
-        // A successor keeps the verified installed card's chosen mailbox even
-        // while strict current-card readers reject its previous manifest.
-        let mailbox = match app
-            .store()
-            .hub_cards()
-            .local_route_for_authority_refresh(identity.account_id())
-        {
-            Ok(Some(card)) => crate::DefaultMailboxRoute::from_hub_card(&card)?,
-            Ok(None) => self.mailbox_route()?,
-            Err(error) => return Err(LocalHubCardError::from(error).into()),
-        };
         match tokio::task::spawn_blocking(move || {
             app.prepare_local_hub_card_for_active_device(
                 identity,
                 &endpoint,
                 &device,
-                &mailbox,
                 wall_time_ms()?,
-                &mut OsEntropy,
             )
             .map_err(AccountPairingApprovalError::from)
         })

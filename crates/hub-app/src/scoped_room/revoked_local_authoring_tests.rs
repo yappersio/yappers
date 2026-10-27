@@ -55,7 +55,7 @@ impl Account {
             DefaultMailboxRoute::from_endpoint_addr(IrohEndpointAddr::new(node.endpoint().id()))
                 .unwrap();
         let card = node
-            .prepare_local_hub_card(&app, &mailbox, now_ms())
+            .prepare_local_hub_card(&app, now_ms())
             .unwrap()
             .card()
             .clone();
@@ -102,7 +102,6 @@ impl Account {
             .authorize_device(
                 &replacement,
                 IrohEndpointId::from_bytes([0x6b; 32]),
-                old.manifest().id_body.mailbox_inbox_id,
                 GovernanceRefs::new(heads.clone()).unwrap(),
                 1,
             )

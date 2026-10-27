@@ -138,7 +138,6 @@ async fn account_network_supervisor_applies_a_sibling_authority_change_in_place(
         .authorize_device(
             &added_device,
             IrohEndpointId::from_bytes(*added_endpoint.as_bytes()),
-            proof.manifest.id_body.mailbox_inbox_id,
             proof.manifest.id_body.governance_heads.clone(),
             1,
         )
@@ -262,7 +261,7 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
         .await
         .unwrap();
     let receiver_card = receiver_node
-        .prepare_local_hub_card(&receiver, &mailbox_route, now_ms())
+        .prepare_local_hub_card(&receiver, now_ms())
         .unwrap();
     let receiver_proof = receiver
         .current_manifest_proof(receiver_identity.account_id())
@@ -295,7 +294,7 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
         .await
         .unwrap();
     let sender_card = sender_node
-        .prepare_local_hub_card(&sender, &mailbox_route, now_ms())
+        .prepare_local_hub_card(&sender, now_ms())
         .unwrap();
     let sender_proof = sender
         .current_manifest_proof(sender_identity.account_id())

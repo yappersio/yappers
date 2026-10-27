@@ -69,12 +69,8 @@ async fn authorized_target() -> AuthorizedTarget {
         .bind(EndpointMode::LocalOnly)
         .await
         .unwrap();
-    node.prepare_local_hub_card(
-        &source,
-        &mailbox_route,
-        hub_core::time::unix_now_ms().unwrap(),
-    )
-    .unwrap();
+    node.prepare_local_hub_card(&source, hub_core::time::unix_now_ms().unwrap())
+        .unwrap();
     let prepared = source
         .prepare_pairing_transcript(
             &node,
@@ -328,7 +324,6 @@ fn authorize_another_pending_device(source: &HubApp, account_id: AccountId) -> G
         .authorize_pending_device(
             &device,
             IrohEndpointId::from_bytes([0x71; 32]),
-            reduction.mailbox_inbox_id.unwrap(),
             GovernanceRefs::new(reduction.governance_heads.clone()).unwrap(),
             height,
         )

@@ -323,9 +323,7 @@ async fn refresh_and_hub_card_publication_serialize_route_generation_and_admissi
             identity,
             &second_endpoint,
             &second_device,
-            &mailbox,
             now_ms + DEVICE_ROUTE_LIFETIME_MS,
-            &mut OsEntropy,
         );
         second_done_tx.send(result).unwrap();
     });

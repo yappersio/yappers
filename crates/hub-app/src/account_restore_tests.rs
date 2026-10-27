@@ -279,7 +279,7 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
         hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[242; 32]).public());
     let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
     let card = owner_node
-        .prepare_local_hub_card(&owner, &mailbox, now())
+        .prepare_local_hub_card(&owner, now())
         .unwrap()
         .card()
         .clone();
@@ -664,7 +664,7 @@ async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime
         hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[243; 32]).public());
     let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
     let card = owner_node
-        .prepare_local_hub_card(&owner, &mailbox, now())
+        .prepare_local_hub_card(&owner, now())
         .unwrap()
         .card()
         .clone();
@@ -950,7 +950,7 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
         hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[244; 32]).public());
     let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
     let older_card = owner_node
-        .prepare_local_hub_card(&owner, &mailbox, now())
+        .prepare_local_hub_card(&owner, now())
         .unwrap()
         .card()
         .clone();
@@ -1007,7 +1007,7 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
     owner.rebuild_current_account_authority(account).unwrap();
     owner.rebuild_account_view(account).unwrap();
     let newer_card = owner_node
-        .prepare_local_hub_card(&owner, &mailbox, now())
+        .prepare_local_hub_card(&owner, now())
         .unwrap()
         .card()
         .clone();
@@ -1225,7 +1225,7 @@ async fn joined_friend_restore_fixture_with(
     let mailbox = override_mailbox
         .unwrap_or_else(|| crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap());
     let card = owner_node
-        .prepare_local_hub_card(&owner, &mailbox, now())
+        .prepare_local_hub_card(&owner, now())
         .unwrap()
         .card()
         .clone();

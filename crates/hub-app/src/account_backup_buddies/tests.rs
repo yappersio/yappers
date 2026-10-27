@@ -124,7 +124,7 @@ impl BuddyServer {
             .bind(hub_net::EndpointMode::LocalOnly)
             .await
             .unwrap();
-        node.prepare_local_hub_card(&app, route, now_ms()).unwrap();
+        node.prepare_local_hub_card(&app, now_ms()).unwrap();
         let identity = node.identity();
         let device = node.shared_signing_device();
         let authority = app

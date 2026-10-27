@@ -341,9 +341,7 @@ async fn attempt(
             identity,
             endpoint,
             device,
-            mailbox,
             unix_now_ms_saturating(),
-            &mut OsEntropy,
         )
         .map_err(|_| Reason::ActivationFailed)?;
     if let Err(error) = app

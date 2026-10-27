@@ -92,7 +92,7 @@ async fn pairing_route_commit_includes_matching_local_hub_card_and_restart_recon
     .await
     .unwrap();
     let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
-    node.prepare_local_hub_card(&app, &mailbox, 1).unwrap();
+    node.prepare_local_hub_card(&app, 1).unwrap();
 
     let prepared = app
         .prepare_pairing_transcript(

@@ -132,7 +132,6 @@ impl Account {
                 root.authorize_device(
                     device,
                     endpoint_id(index),
-                    MailboxInboxId::from_bytes(INBOX),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -242,15 +241,8 @@ fn mailbox_destination() -> IrohEndpointAddr {
 /// Gives `app` its own card: the account's own mailbox route.
 fn install_own_route(app: &HubApp, endpoint: &IrohEndpoint, device: &DeviceKeyBundle) {
     let identity = app.store().local_identity().unwrap().unwrap();
-    app.prepare_local_hub_card_for_active_device(
-        identity,
-        endpoint,
-        device,
-        &crate::DefaultMailboxRoute::from_endpoint_addr(mailbox_destination()).unwrap(),
-        wall_now_ms(),
-        &mut Entropy(150),
-    )
-    .unwrap();
+    app.prepare_local_hub_card_for_active_device(identity, endpoint, device, wall_now_ms())
+        .unwrap();
 }
 
 fn intents(app: &HubApp, account: AccountId) -> Vec<DmSiblingCarrierIntent> {
@@ -810,7 +802,6 @@ async fn revoked_sibling_is_never_slotted_and_a_newly_paired_one_is() {
         .authorize_device(
             &paired,
             endpoint_id(7),
-            MailboxInboxId::from_bytes(INBOX),
             GovernanceRefs::new(heads(&author, account.id())).unwrap(),
             2,
         )
@@ -822,7 +813,6 @@ async fn revoked_sibling_is_never_slotted_and_a_newly_paired_one_is() {
         .authorize_pending_device(
             &pending,
             endpoint_id(8),
-            MailboxInboxId::from_bytes(INBOX),
             GovernanceRefs::new(heads(&author, account.id())).unwrap(),
             3,
         )

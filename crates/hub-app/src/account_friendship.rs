@@ -9,7 +9,7 @@ use hub_core::{
     ids::FriendRequestId,
     request_work::RequestWork,
 };
-use hub_crypto::{DeviceKeyBundle, OsEntropy};
+use hub_crypto::DeviceKeyBundle;
 
 use crate::{
     AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
@@ -291,14 +291,8 @@ fn local_card_publishing(
     mailbox: &crate::DefaultMailboxRoute,
     now_ms: u64,
 ) -> Result<(crate::PreparedLocalHubCard, CardPublish), LocalHubCardError> {
-    let prepared = app.prepare_local_hub_card_for_active_device(
-        identity,
-        endpoint,
-        device,
-        mailbox,
-        now_ms,
-        &mut OsEntropy,
-    )?;
+    let prepared =
+        app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
     let (app, endpoint, device, mailbox, card) = (
         std::sync::Arc::clone(app),
         endpoint.clone(),

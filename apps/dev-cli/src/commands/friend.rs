@@ -161,7 +161,7 @@ async fn accept(
     let node = unlocked.bind(mode).await?;
     let result = async {
         let now_ms = super::hub_key::current_time_ms()?;
-        let local = node.prepare_local_hub_card(&app, &route, now_ms)?;
+        let local = node.prepare_local_hub_card(&app, now_ms)?;
         node.publish_local_hub_card(&app, &route, &local, now_ms)
             .await?;
         send_friend_accept(&app, &node, request_id, now_ms)
@@ -189,7 +189,7 @@ async fn poll(
     let node = unlocked.bind(mode).await?;
     let result = async {
         let now_ms = super::hub_key::current_time_ms()?;
-        let local = node.prepare_local_hub_card(&app, &route, now_ms)?;
+        let local = node.prepare_local_hub_card(&app, now_ms)?;
         node.publish_local_hub_card(&app, &route, &local, now_ms)
             .await?;
         let proof = local
@@ -328,7 +328,7 @@ async fn request(
     let node = unlocked.bind(mode).await?;
     let result = async {
         let now_ms = super::hub_key::current_time_ms()?;
-        let local = node.prepare_local_hub_card(&app, &route, now_ms)?;
+        let local = node.prepare_local_hub_card(&app, now_ms)?;
         node.publish_local_hub_card(&app, &route, &local, now_ms)
             .await?;
         let peer = resolve_friend_code(&app, &node, code).await?;

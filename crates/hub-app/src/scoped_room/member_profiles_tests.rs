@@ -1380,7 +1380,7 @@ async fn install_local_card(account: &TestAccount, password: &str) {
         .expect("bind an endpoint");
     let mailbox =
         DefaultMailboxRoute::from_endpoint_addr(node.endpoint().addr()).expect("a mailbox route");
-    node.prepare_local_hub_card(&account.app, &mailbox, system_now_ms())
+    node.prepare_local_hub_card(&account.app, system_now_ms())
         .expect("install the local card");
 }
 

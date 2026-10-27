@@ -1,7 +1,7 @@
 use std::{future::pending, sync::Arc, time::Duration};
 
 use hub_core::{ids::DeviceRouteEnvelopeDigest, manifest::derive_device_route_envelope_digest};
-use hub_crypto::{DeviceKeyBundle, OsEntropy};
+use hub_crypto::DeviceKeyBundle;
 use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
 use hub_store::LocalIdentity;
 use tokio::{
@@ -322,16 +322,13 @@ async fn prepare_publication(
     let endpoint = inputs.endpoint.clone();
     let identity = inputs.identity;
     let device = Arc::clone(&inputs.device);
-    let mailbox = inputs.mailbox.clone();
     tokio::task::spawn_blocking(move || {
         let prepared = app.prepare_local_hub_card_for_active_device_through(
             identity,
             &endpoint,
             &device,
-            &mailbox,
             now_ms,
             minimum_selection_expires_at_ms,
-            &mut OsEntropy,
         )?;
         let route = prepared
             .card()

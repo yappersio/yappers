@@ -453,7 +453,7 @@ async fn repair(
         status.phase = AccountRestorePhase::Activating;
         publish(app, owner, sender, status);
         let prepared = node
-            .prepare_local_hub_card(app, mailbox, unix_now_ms_saturating())
+            .prepare_local_hub_card(app, unix_now_ms_saturating())
             .map_err(|_| AccountRestoreReason::ActivationFailed)?;
         if let Err(error) = node
             .publish_local_hub_card(app, mailbox, &prepared, unix_now_ms_saturating())
