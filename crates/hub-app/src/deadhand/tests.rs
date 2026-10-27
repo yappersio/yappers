@@ -735,3 +735,99 @@ mod windows {
         );
     }
 }
+
+#[test]
+fn pending_presence_is_authoritative_and_retries_without_renewing_at_retry_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..Default::default()
+        },
+    );
+    let staging = directory.path().join(STAGED_SETTINGS_FILE);
+    fs::create_dir(&staging).unwrap();
+    let activity = T0 + 5 * DAY_MS / 2;
+    assert!(app.record_deadhand_presence(activity).is_err());
+    assert!(app.record_deadhand_presence(activity - 1).is_err());
+    assert_eq!(
+        app.deadhand_settings().unwrap().last_unlocked_ms(),
+        Some(activity)
+    );
+    assert_eq!(
+        load_settings(directory.path()).unwrap().last_unlocked_ms,
+        T0
+    );
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+    // A persistent write fault cannot turn retries into fresh activity forever.
+    assert!(!app.deadhand_inactivity_due(activity + 3 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(activity + 4 * DAY_MS));
+    fs::remove_dir(&staging).unwrap();
+    assert!(app.deadhand_inactivity_due(activity + 4 * DAY_MS));
+    assert_eq!(
+        load_settings(directory.path()).unwrap().last_unlocked_ms,
+        activity
+    );
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap().last_unlocked_ms(),
+        Some(activity)
+    );
+}
+
+#[test]
+fn a_locked_due_check_saves_pending_presence_after_the_fault_clears() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..Default::default()
+        },
+    );
+    let staging = directory.path().join(STAGED_SETTINGS_FILE);
+    fs::create_dir(&staging).unwrap();
+    let activity = T0 + 5 * DAY_MS / 2;
+    assert!(app.record_deadhand_presence(activity).is_err());
+    fs::remove_dir(&staging).unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap().last_unlocked_ms(),
+        Some(activity)
+    );
+    assert!(!app.deadhand_inactivity_due(activity + 3 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(activity + 4 * DAY_MS));
+}
+
+#[tokio::test]
+async fn a_wrong_password_cannot_create_pending_unlock_activity() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "right");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..Default::default()
+        },
+    );
+    let staging = directory.path().join(STAGED_SETTINGS_FILE);
+    fs::create_dir(&staging).unwrap();
+    assert!(
+        app.unlock_app_password(password("wrong"), T0 + 5 * DAY_MS / 2)
+            .await
+            .is_err()
+    );
+    assert!(app.app_password.deadhand_file.lock().unwrap().is_none());
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+}

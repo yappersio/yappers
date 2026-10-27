@@ -201,7 +201,12 @@ pub enum DeadhandError {
 
 impl HubApp {
     pub fn deadhand_settings(&self) -> Result<DeadhandSettings, DeadhandError> {
-        load_settings(self.store().data_dir()).map(|stored| stored.view())
+        let mut pending = self
+            .app_password
+            .deadhand_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        settings_with_activity(self.store().data_dir(), &mut pending).map(|stored| stored.view())
     }
 
     /// Whether the inactivity timer's period has passed since the app was
@@ -210,13 +215,14 @@ impl HubApp {
     /// ([`HubApp::begin_deadhand_wipe`]).
     #[must_use]
     pub fn deadhand_inactivity_due(&self, now_ms: u64) -> bool {
-        let _file = self
+        let mut pending = self
             .app_password
             .deadhand_file
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let data_dir = self.store().data_dir();
-        load_settings(data_dir).is_ok_and(|stored| inactivity_wipe_due(data_dir, &stored, now_ms))
+        settings_with_activity(data_dir, &mut pending)
+            .is_ok_and(|stored| inactivity_wipe_due(data_dir, &stored, now_ms))
     }
 
     /// Records that the app is unlocked at `now_ms`, which the inactivity
@@ -224,18 +230,24 @@ impl HubApp {
     /// and when an unlocked app locks. Nothing is written while the timer is
     /// off.
     pub fn record_deadhand_presence(&self, now_ms: u64) -> Result<(), DeadhandError> {
-        let _file = self
+        let mut pending = self
             .app_password
             .deadhand_file
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Retain activity before any fallible I/O. Retries must keep this timestamp,
+        // never substitute the retry time, which could extend a locked app's deadline.
+        *pending = Some(pending.unwrap_or(0).max(now_ms));
         let data_dir = self.store().data_dir();
         let mut stored = load_settings(data_dir)?;
         if stored.inactivity_days.is_none() {
+            *pending = None;
             return Ok(());
         }
-        stored.last_unlocked_ms = now_ms;
-        store_settings(data_dir, &stored)
+        stored.last_unlocked_ms = stored.last_unlocked_ms.max(pending.unwrap());
+        store_settings(data_dir, &stored)?;
+        *pending = None;
+        Ok(())
     }
 
     /// Turns the panic trigger on with `shortcut`, changes its shortcut, or
@@ -348,8 +360,8 @@ impl HubApp {
         Ok(())
     }
 
-    /// Records an unlock for the inactivity timer; a failure only leaves the
-    /// timer counting from an earlier one.
+    /// Records an authenticated unlock. A failed write leaves pending activity that
+    /// settings reads and locked due checks retry without forgetting its deadline.
     pub(crate) fn record_deadhand_unlock(&self, now_ms: u64) {
         if let Err(error) = self.record_deadhand_presence(now_ms) {
             tracing::warn!(%error, "the deadhand's last unlock could not be recorded");
@@ -358,12 +370,14 @@ impl HubApp {
 
     /// Turns every trigger off, for the removal of the app password.
     pub(crate) fn remove_deadhand_settings(&self) -> std::io::Result<()> {
-        let _file = self
+        let mut pending = self
             .app_password
             .deadhand_file
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        remove_settings_file(self.store().data_dir())
+        remove_settings_file(self.store().data_dir())?;
+        *pending = None;
+        Ok(())
     }
 
     async fn check_deadhand_password(
@@ -425,13 +439,18 @@ impl HubApp {
             self.verify_recovery_proof(proof).await?;
         }
         // The password entry that allowed the change is an unlock too.
-        next.last_unlocked_ms = now_ms;
-        let _file = self
+        let mut pending = self
             .app_password
             .deadhand_file
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        *pending = Some(pending.unwrap_or(0).max(now_ms));
+        next.last_unlocked_ms = load_settings(self.store().data_dir())?
+            .last_unlocked_ms
+            .max(next.last_unlocked_ms)
+            .max(pending.unwrap());
         store_settings(self.store().data_dir(), &next)?;
+        *pending = None;
         Ok(next.view())
     }
 
@@ -710,11 +729,39 @@ fn load_settings(data_dir: &Path) -> Result<StoredDeadhand, DeadhandError> {
     }
 }
 
+/// Applies pending activity even when its durable retry fails. The caller holds
+/// `deadhand_file`, so neither a newer presence nor a settings change can be lost.
+fn settings_with_activity(
+    data_dir: &Path,
+    pending: &mut Option<u64>,
+) -> Result<StoredDeadhand, DeadhandError> {
+    let mut stored = load_settings(data_dir)?;
+    let Some(activity) = *pending else {
+        return Ok(stored);
+    };
+    if stored.inactivity_days.is_none() || stored.last_unlocked_ms >= activity {
+        *pending = None;
+        return Ok(stored);
+    }
+    stored.last_unlocked_ms = activity;
+    // A retry is not fresh activity: do not disarm a grace period that began
+    // after this activity's own deadline. The due check rejects older arming times.
+    match persist_settings(data_dir, &stored) {
+        Ok(()) => *pending = None,
+        Err(error) => tracing::warn!(%error, "the deadhand's pending activity write will retry"),
+    }
+    Ok(stored)
+}
+
 /// Replaces the settings file whole: a staged copy is on the disk before it
 /// is renamed over the old one. Settings with every trigger off leave no
 /// file.
 fn store_settings(data_dir: &Path, stored: &StoredDeadhand) -> Result<(), DeadhandError> {
     disarm(data_dir).map_err(|source| io_error("disarm", data_dir, source))?;
+    persist_settings(data_dir, stored)
+}
+
+fn persist_settings(data_dir: &Path, stored: &StoredDeadhand) -> Result<(), DeadhandError> {
     if stored.is_off() {
         return remove_settings_file(data_dir)
             .map_err(|source| io_error("remove settings", data_dir, source));

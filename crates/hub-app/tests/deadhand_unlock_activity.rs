@@ -80,7 +80,6 @@ async fn a_saved_relock_moves_the_wipe_deadline_positive_control() {
 }
 
 #[tokio::test]
-#[ignore = "open bug: a failed activity write after an unlock is dropped, not retried"]
 async fn an_unlock_whose_activity_write_failed_does_not_make_the_wipe_due_early() {
     let (directory, app) = configured_account().await;
     // Isolate only deadhand's staging write: File::create cannot open a

@@ -422,13 +422,14 @@ impl DesktopState {
     }
 
     /// Records that the app is unlocked at `now_ms`, for the inactivity timer.
-    /// A failure only leaves the timer counting from an earlier presence.
+    /// The core retains failed writes as pending activity and retries them even locked.
     pub(super) fn record_deadhand_presence(&self, now_ms: u64) {
-        if self.app.record_deadhand_presence(now_ms).is_ok() {
-            self.deadhand
-                .last_presence_ms
-                .store(now_ms, Ordering::Release);
+        if let Err(error) = self.app.record_deadhand_presence(now_ms) {
+            tracing::warn!(%error, "the deadhand presence write is pending");
         }
+        self.deadhand
+            .last_presence_ms
+            .fetch_max(now_ms, Ordering::AcqRel);
     }
 
     /// Moves the deadhand status on: the app password was set or removed,
