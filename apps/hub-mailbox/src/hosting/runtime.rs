@@ -1,0 +1,264 @@
+//! One dedicated-host listener and optional fixed R5 worker over the current service.
+//! The shared endpoint factory owns routing/privacy; custody commits never await
+//! provider I/O. Shutdown closes admission and retains ownership with live jobs.
+
+use super::{HostError, HostIdentity, LEDGER_FILE, MESSAGE_FILE};
+use crate::{
+    PushGateway, Service, ServiceConfigError, ServiceStartError, mailbox::PushAdapterError,
+};
+use hub_mailbox_store::{Store, StoreError};
+use hub_net::{
+    EndpointConfig, EndpointMode, HandshakeAdmissionPolicy, HubRouterBuildError, HubRouterBuilder,
+    IrohEndpointAddr, ProtocolLimits, RelayChoice,
+    mailbox::{MailboxHandler, ServiceError},
+};
+use std::{num::NonZeroU16, sync::Arc, time::Duration};
+use tokio::{sync::watch, task::JoinHandle};
+
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(test)]
+mod tests;
+
+/// Explicit runtime inputs, with no additional serialized or signed config body.
+pub struct ServeOptions {
+    /// Public or isolated loopback transport; the shared factory enforces it.
+    pub mode: EndpointMode,
+    /// Stable UDP bind port; absent means the shared factory chooses one.
+    pub bind_port: Option<NonZeroU16>,
+    /// Configured relay authority; service hints never change this trust choice.
+    pub relays: RelayChoice,
+    /// UTF-8 signed service region, at most 32 bytes.
+    pub region: String,
+    /// Existing R5 HTTPS gateway, or None to advertise push as unavailable.
+    pub push_gateway: Option<String>,
+    /// Combined message/ledger cache bytes, checked against the reference ceiling.
+    pub cache_bytes: usize,
+}
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            mode: EndpointMode::Public,
+            bind_port: None,
+            relays: RelayChoice::Default,
+            region: String::new(),
+            push_gateway: None,
+            cache_bytes: 512 * 1024 * 1024,
+        }
+    }
+}
+
+/// A startup/shutdown failure never changes the configured identity or deletes data.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    /// Stable identity/configuration could not be loaded.
+    #[error(transparent)]
+    Host(#[from] HostError),
+    /// Advertised region/routing bounds are invalid.
+    #[error(transparent)]
+    Config(#[from] ServiceConfigError),
+    /// The native clock cannot produce a usable reading.
+    #[error("mailbox clock is unavailable")]
+    Clock,
+    /// Native random incarnation entropy is unavailable or returned zero.
+    #[error("mailbox incarnation entropy is unavailable")]
+    Entropy,
+    /// Persistent current-format custody/ledger opening failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// Protocol worker construction failed.
+    #[error(transparent)]
+    Service(#[from] ServiceStartError),
+    /// The shared transport could not bind the configured sockets.
+    #[error("mailbox endpoint could not bind: {0}")]
+    Bind(#[from] iroh::endpoint::BindError),
+    /// The current protocol could not register on the shared router.
+    #[error(transparent)]
+    Router(#[from] HubRouterBuildError),
+    /// Configured R5 gateway construction failed.
+    #[error(transparent)]
+    Push(#[from] PushAdapterError),
+    /// A blocking startup or owned background worker failed.
+    #[error("mailbox host worker failed")]
+    Worker(#[from] tokio::task::JoinError),
+    /// Startup or shutdown exceeded its fixed allowance.
+    #[error("mailbox host deadline elapsed")]
+    Timeout,
+    /// Protocol work could not finish its graceful shutdown.
+    #[error(transparent)]
+    Drain(#[from] ServiceError),
+    /// The transport could not complete shutdown.
+    #[error("mailbox router shutdown failed")]
+    RouterShutdown,
+}
+
+/// Owns the sole mailbox listener and one optional content-free R5 dispatch loop.
+pub struct HostedService {
+    router: iroh::protocol::Router,
+    service: Arc<Service>,
+    stop: watch::Sender<bool>,
+    push: Option<JoinHandle<()>>,
+}
+impl HostedService {
+    /// Opens current custody, binds once and registers only the current mailbox handler.
+    /// Public relay readiness has a single 30-second startup allowance. Cancellation
+    /// leaves stable identities and any committed data untouched.
+    pub async fn start(
+        identity: Arc<HostIdentity>,
+        options: ServeOptions,
+    ) -> Result<Self, ServeError> {
+        let clock = crate::system_clock();
+        let sample = clock().ok_or(ServeError::Clock)?;
+        let relays = if options.mode == EndpointMode::LocalOnly {
+            Vec::new()
+        } else {
+            options
+                .relays
+                .preferred_urls()
+                .into_iter()
+                .map(|url| url.to_string().into_bytes())
+                .collect::<Vec<_>>()
+        };
+        let hint = relays
+            .first()
+            .filter(|bytes| bytes.len() <= 256)
+            .cloned()
+            .unwrap_or_default();
+        let config = identity
+            .service_config(Arc::clone(&clock))?
+            .routing(&options.region, relays, hint)?
+            .push_enabled(options.push_gateway.is_some());
+        let mut store_config = config.store_config(identity.store_id());
+        store_config.cache_bytes = options.cache_bytes;
+        let message = identity.directory().join(MESSAGE_FILE);
+        let ledger = identity.directory().join(LEDGER_FILE);
+        let mut incarnation = [0; 16];
+        getrandom::fill(&mut incarnation).map_err(|_| ServeError::Entropy)?;
+        if incarnation == [0; 16] {
+            return Err(ServeError::Entropy);
+        }
+        let store = tokio::task::spawn_blocking(move || {
+            Store::open(message, ledger, store_config, sample, incarnation)
+        })
+        .await??;
+        let service = Service::new(Arc::new(store), config)?;
+        let gateway = options
+            .push_gateway
+            .as_deref()
+            .map(|url| PushGateway::new(url, identity.endpoint_key()))
+            .transpose()?;
+        let mut endpoint_config =
+            EndpointConfig::new(identity.endpoint_key(), options.mode).relays(options.relays);
+        if let Some(port) = options.bind_port {
+            endpoint_config = if options.mode == EndpointMode::LocalOnly {
+                endpoint_config.local_port(port)
+            } else {
+                endpoint_config.bind_port(port)
+            };
+        }
+        let endpoint = tokio::time::timeout(START_TIMEOUT, endpoint_config.bind())
+            .await
+            .map_err(|_| ServeError::Timeout)??;
+        let router = HubRouterBuilder::new(endpoint)
+            .with_handshake_admission(HandshakeAdmissionPolicy::MAILBOX_SERVICE)
+            .accept_handler_with_limits(
+                hub_net::HubProtocol::Mailbox,
+                MailboxHandler::new(Arc::clone(&service)),
+                ProtocolLimits::mailbox_service(),
+            )?
+            .spawn()?;
+        let (stop, cancelled) = watch::channel(false);
+        let mut hosted = Self {
+            router,
+            service,
+            stop,
+            push: None,
+        };
+        if options.mode != EndpointMode::LocalOnly
+            && tokio::time::timeout(START_TIMEOUT, hosted.router.endpoint().online())
+                .await
+                .is_err()
+        {
+            let _ = hosted.shutdown().await;
+            return Err(ServeError::Timeout);
+        }
+        if let Some(gateway) = gateway {
+            hosted.push = Some(spawn_push(gateway, Arc::clone(&hosted.service), cancelled));
+        }
+        Ok(hosted)
+    }
+
+    /// Current transport address; the endpoint's discovery and relays remain shared.
+    pub fn endpoint_addr(&self) -> IrohEndpointAddr {
+        self.router.endpoint().addr()
+    }
+
+    /// Current service for local admin diagnostics; this grants no account actor.
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+
+    /// Stops optional wake dispatch, drains admitted work, then closes the listener.
+    /// Live store-only work retains its directory lock even if a deadline expires.
+    pub async fn shutdown(mut self) -> Result<(), ServeError> {
+        let _ = self.stop.send(true);
+        let drain = tokio::time::timeout(STOP_TIMEOUT, self.service.shutdown()).await;
+        let router = tokio::time::timeout(STOP_TIMEOUT, self.router.shutdown()).await;
+        let push = if let Some(task) = self.push.take() {
+            Some(tokio::time::timeout(STOP_TIMEOUT, task).await)
+        } else {
+            None
+        };
+        drain.map_err(|_| ServeError::Timeout)??;
+        router
+            .map_err(|_| ServeError::Timeout)?
+            .map_err(|_| ServeError::RouterShutdown)?;
+        if let Some(result) = push {
+            result.map_err(|_| ServeError::Timeout)??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HostedService {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        let endpoint = self.router.endpoint().clone();
+        if !endpoint.is_closed()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                endpoint.close().await;
+            });
+        }
+    }
+}
+
+fn spawn_push(
+    gateway: PushGateway,
+    service: Arc<Service>,
+    mut cancel: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => break,
+                _ = interval.tick() => {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.changed() => break,
+                        result = gateway.flush(&service) => {
+                            if let Err(error) = result {
+                                tracing::warn!(error = ?error, "mailbox wake dispatch failed");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
