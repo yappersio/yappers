@@ -291,6 +291,8 @@ impl HubApp {
         .await?;
         let record = record?;
         reseal_fault(account_id, ResealStage::Sealed)?;
+        // Refuse an unsaved renewal before changing which password opens the vault.
+        self.record_deadhand_unlock(now_ms)?;
         // The open vault goes in before the swap: a device unlock racing it
         // gets the open copy rather than a refusal from the new sealing.
         let previous = self.replace_app_password_open(Some(unlocked));
@@ -323,7 +325,6 @@ impl HubApp {
         }
         // A new sealing: a biometric wrap of the old data key opens nothing any more.
         self.disable_biometric_unlock();
-        self.record_deadhand_unlock(now_ms)?;
         Ok(())
     }
 

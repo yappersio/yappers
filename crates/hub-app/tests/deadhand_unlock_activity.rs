@@ -157,3 +157,31 @@ async fn unlock_is_not_acknowledged_when_neither_activity_path_can_be_written() 
     ));
     assert!(app.app_password_status().unwrap().keys_sealed());
 }
+
+#[tokio::test]
+async fn a_failed_activity_save_does_not_commit_a_new_password() {
+    let (directory, app) = configured_account().await;
+    let settings_stage = directory.path().join("deadhand.bin.tmp");
+    let activity_stage = directory.path().join("deadhand.activity.tmp");
+    std::fs::create_dir(&settings_stage).unwrap();
+    std::fs::create_dir(&activity_stage).unwrap();
+    assert!(matches!(
+        app.set_app_password(
+            Some(VaultPassword::new(PASSWORD)),
+            VaultPassword::new("a replacement password"),
+            UNLOCK_AT
+        )
+        .await,
+        Err(hub_app::AppPasswordError::ActivityNotSaved)
+    ));
+    drop(app);
+    std::fs::remove_dir(settings_stage).unwrap();
+    std::fs::remove_dir(activity_stage).unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT + 1_000)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+}
