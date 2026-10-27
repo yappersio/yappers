@@ -22,12 +22,26 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 // (`--hub-sysnav-trailing`, Night's Devices) gets it rendered there, in a
 // second list after the status, so the focus order is the visual order.
 
-import { Bell, Boxes, ContactRound, House, Laptop, MessageCircle, MoreHorizontal, PanelsTopLeft, Settings, type LucideIcon } from "lucide-react";
+import {
+  Bell,
+  Boxes,
+  ContactRound,
+  House,
+  Laptop,
+  MessageCircle,
+  MoreHorizontal,
+  PanelsTopLeft,
+  Settings,
+  type LucideIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
-import { conversationStore, type ConversationEntry } from "../../features/messages/conversationStore";
+import {
+  conversationStore,
+  type ConversationEntry,
+} from "../../features/messages/conversationStore";
 import { compareDecimalStrings } from "../../features/messages/messagesModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
@@ -35,7 +49,11 @@ import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { SlidingIndicator } from "../../shared/ui/primitive/HubSegmented";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import { buildSettingsRoute, productLocationState, productRoutePaths } from "../router/routeDescriptors";
+import {
+  buildSettingsRoute,
+  productLocationState,
+  productRoutePaths,
+} from "../router/routeDescriptors";
 import { useShellMetrics, type SystemDestination } from "./RegionSlots";
 
 type Destination = SystemDestination;
@@ -84,8 +102,9 @@ export function unreadDirectMessages(entries: Readonly<Record<string, Conversati
 function usePendingRequests(): number {
   return useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? state.loadState.snapshot.account.contacts.filter((contact) => contact.state === "pending" && contact.canAccept)
-          .length
+      ? state.loadState.snapshot.account.contacts.filter(
+          (contact) => contact.state === "pending" && contact.canAccept,
+        ).length
       : 0,
   );
 }
@@ -104,7 +123,17 @@ interface SysnavLinkProps {
   fallback: boolean;
 }
 
-function SysnavLink({ to, active, accountId, label, name, icon, badge, tooltip, fallback }: SysnavLinkProps) {
+function SysnavLink({
+  to,
+  active,
+  accountId,
+  label,
+  name,
+  icon,
+  badge,
+  tooltip,
+  fallback,
+}: SysnavLinkProps) {
   const link = (
     <Link
       to={to}
@@ -114,18 +143,38 @@ function SysnavLink({ to, active, accountId, label, name, icon, badge, tooltip, 
       data-scope="sysnav"
       data-part="item"
       data-kind={name === null ? "settings" : "destination"}
-      data-route-focus-fallback={fallback ? "" : undefined} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item"
+      data-route-focus-fallback={fallback ? "" : undefined}
+      className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item"
     >
-      <span data-scope="sysnav" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-icon">
+      <span
+        data-scope="sysnav"
+        data-part="icon"
+        aria-hidden="true"
+        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-icon"
+      >
         {icon}
       </span>
       {name !== null && (
-        <span data-scope="sysnav" data-part="label" data-type="nav-item" aria-hidden="true" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-label">
+        <span
+          data-scope="sysnav"
+          data-part="label"
+          data-type="nav-item"
+          aria-hidden="true"
+          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-label"
+        >
           {name}
         </span>
       )}
       {badge}
-      {active && <SlidingIndicator group={INDICATOR_GROUP} data-scope="sysnav" data-part="indicator" aria-hidden="true" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-indicator" />}
+      {active && (
+        <SlidingIndicator
+          group={INDICATOR_GROUP}
+          data-scope="sysnav"
+          data-part="indicator"
+          aria-hidden="true"
+          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-indicator"
+        />
+      )}
     </Link>
   );
   return (
@@ -157,9 +206,24 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
         : id === "messages" && count > 0
           ? text.sysnav.messagesUnread(count)
           : text.routes[id];
-  if (id === "activity") return <li data-scope="sysnav" data-part="entry" data-destination="activity" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"><InboxBell /></li>;
+  if (id === "activity")
+    return (
+      <li
+        data-scope="sysnav"
+        data-part="entry"
+        data-destination="activity"
+        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
+      >
+        <InboxBell />
+      </li>
+    );
   return (
-    <li data-scope="sysnav" data-part="entry" data-destination={id} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
+    <li
+      data-scope="sysnav"
+      data-part="entry"
+      data-destination={id}
+      className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
+    >
       <SysnavLink
         to={productRoutePaths[id]}
         active={isUnder(pathname, productRoutePaths[id])}
@@ -171,8 +235,19 @@ function DestinationEntry({ id, icon: Icon, accountId, count }: DestinationEntry
         fallback={id === "home"}
         badge={
           count > 0 ? (
-            <span data-scope="sysnav" data-part="badge" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-badge">
-              <HubBadge kind="attention" tone="danger" emphasis="solid" size="xs" value={count} format={formatCount} />
+            <span
+              data-scope="sysnav"
+              data-part="badge"
+              className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-badge"
+            >
+              <HubBadge
+                kind="attention"
+                tone="danger"
+                emphasis="solid"
+                size="xs"
+                value={count}
+                format={formatCount}
+              />
             </span>
           ) : null
         }
@@ -197,58 +272,120 @@ export function SystemNav({
   const { pathname } = useLocation();
   const { trailingDestinations, width, labelsAlways } = useShellMetrics();
   const navigate = useNavigate();
-  const overflow = width === "compact" || width === "narrow" || width === "standard" || width === "wide" || (labelsAlways && width !== "ultra");
+  const overflow =
+    width === "compact" ||
+    width === "narrow" ||
+    width === "standard" ||
+    width === "wide" ||
+    (labelsAlways && width !== "ultra");
   const pending = usePendingRequests();
   const unread = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
   const text = messages.shell;
   const trailing = placement === "trailing";
   const counts: Partial<Record<Destination, number>> = { people: pending, messages: unread };
   const available = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()));
-  const primary = new Set<Destination>(width === "compact" ? ["activity"] : ["home", "messages", "people", "activity"]);
-  const shown = available.filter(({ id }) => overflow ? !trailing && primary.has(id) : trailingDestinations.includes(id) === trailing);
-  const overflowItems = available.filter(({ id }) => !primary.has(id)).map(({ id, icon: Icon }) => ({
-    id,
-    label: `${text.routes[id]}${counts[id] ? ` (${formatCount(counts[id]!)})` : ""}`,
-    icon: <Icon size={18} />,
-    onSelect: () => { navigate(productRoutePaths[id], { state: productLocationState(accountId) }); },
-  }));
+  const primary = new Set<Destination>(
+    width === "compact" ? ["activity"] : ["home", "messages", "people", "activity"],
+  );
+  const shown = available.filter(({ id }) =>
+    overflow ? !trailing && primary.has(id) : trailingDestinations.includes(id) === trailing,
+  );
+  const hiddenCount = available
+    .filter(({ id }) => !primary.has(id))
+    .reduce((total, { id }) => total + (counts[id] ?? 0), 0);
+  const overflowItems = available
+    .filter(({ id }) => !primary.has(id))
+    .map(({ id, icon: Icon }) => ({
+      id,
+      label: `${text.routes[id]}${counts[id] ? ` (${formatCount(counts[id]!)})` : ""}`,
+      icon: <Icon size={18} />,
+      onSelect: () => {
+        navigate(productRoutePaths[id], { state: productLocationState(accountId) });
+      },
+    }));
   const entries = shown.map(({ id, icon }) => (
     <DestinationEntry key={id} id={id} icon={icon} accountId={accountId} count={counts[id] ?? 0} />
   ));
 
   if (trailing) {
     return shown.length === 0 ? null : (
-      <div data-scope="sysnav" data-part="trailing" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-trailing">
-        <ul data-scope="sysnav" data-part="list" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list">
+      <div
+        data-scope="sysnav"
+        data-part="trailing"
+        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-trailing"
+      >
+        <ul
+          data-scope="sysnav"
+          data-part="list"
+          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list"
+        >
           {entries}
         </ul>
       </div>
     );
   }
   return (
-    <nav data-scope="sysnav" data-part="root" data-region="sysnav" data-overflow={overflow ? "" : undefined} aria-label={text.regions.sysnav} className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root">
-      <ul data-scope="sysnav" data-part="list" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list">
+    <nav
+      data-scope="sysnav"
+      data-part="root"
+      data-region="sysnav"
+      data-overflow={overflow ? "" : undefined}
+      aria-label={text.regions.sysnav}
+      className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root"
+    >
+      <ul
+        data-scope="sysnav"
+        data-part="list"
+        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list"
+      >
         {entries}
-        {overflow && <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow">
-          <HubMenu label={text.regions.sysnav} trigger={{ kind: "icon", icon: <MoreHorizontal size={18} /> }} items={[
-            ...overflowItems,
-            { id: "settings", label: text.sysnav.settings, icon: <Settings size={18} />,
-              onSelect: () => { navigate(buildSettingsRoute("appearance"), { state: productLocationState(accountId) }); } },
-          ]} />
-        </li>}
-        {!overflow && <li data-scope="sysnav" data-part="entry" data-destination="settings" className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
-          <SysnavLink
-            to={buildSettingsRoute("appearance")}
-            active={isUnder(pathname, productRoutePaths.settings)}
-            accountId={accountId}
-            label={text.sysnav.settings}
-            name={null}
-            icon={<Settings size={18} />}
-            tooltip
-            fallback={false}
-            badge={null}
-          />
-        </li>}
+        {overflow && (
+          <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow">
+            <HubMenu
+              label={`${text.regions.sysnav}${hiddenCount ? ` (${hiddenCount})` : ""}`}
+              trigger={{
+                kind: "icon",
+                icon: <MoreHorizontal size={18} />,
+                badge: hiddenCount ? (
+                  <HubBadge kind="attention" tone="danger" value={hiddenCount} />
+                ) : undefined,
+              }}
+              items={[
+                ...overflowItems,
+                {
+                  id: "settings",
+                  label: text.sysnav.settings,
+                  icon: <Settings size={18} />,
+                  onSelect: () => {
+                    navigate(buildSettingsRoute("appearance"), {
+                      state: productLocationState(accountId),
+                    });
+                  },
+                },
+              ]}
+            />
+          </li>
+        )}
+        {!overflow && (
+          <li
+            data-scope="sysnav"
+            data-part="entry"
+            data-destination="settings"
+            className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
+          >
+            <SysnavLink
+              to={buildSettingsRoute("appearance")}
+              active={isUnder(pathname, productRoutePaths.settings)}
+              accountId={accountId}
+              label={text.sysnav.settings}
+              name={null}
+              icon={<Settings size={18} />}
+              tooltip
+              fallback={false}
+              badge={null}
+            />
+          </li>
+        )}
       </ul>
     </nav>
   );

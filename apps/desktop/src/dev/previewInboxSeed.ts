@@ -36,13 +36,19 @@ export async function seedInboxPreview(variant: string): Promise<void> {
   if (variant === "profile-note") { if (peer) openPersonProfile(peer.accountId); return; }
   if (variant === "nudge") { setBuddyNudge(false); return; }
   if (variant === "empty") { inboxStore.setState({ document: { ...inboxStore.getState().document, items: [] } }); return; }
-  const old = inboxStore.getState().document.items.filter(item => item.kind === "friendRequest" || item.kind === "joinRequest" || item.kind === "buddyPicked");
+  const old = inboxStore.getState().document.items.filter(item => item.kind === "friendRequest" || item.kind === "joinRequest");
+  // The fixture must not depend on the production adapter's 250 ms hydration schedule.
+  if (peer) old.push({
+    id: `buddy:${peer.accountId}:1`, kind: "buddyPicked", at: now - 10_000,
+    actor: name, context: "", source: { type: "buddy", peer: peer.accountId }, ext: {},
+    count: 1, receipts: [`buddy:${peer.accountId}:1`], acknowledgedAt: null, outcome: null,
+  });
   const make = (event: InboxEvent, read = false): InboxItem => ({ ...event, count: 1, receipts: [event.id], acknowledgedAt: read ? now : null, outcome: null });
   const events: InboxEvent[] = [
     { id: "fixture:mention", kind: "mention", at: now - 20_000, actor: name, context: "#general · Tokyo Crew", source: { type: "channel", space: previewIds.space("tokyo"), channel: previewIds.channel("tokyo", "general"), message: "ab".repeat(32), createdAt: now }, ext: {} },
     { id: "fixture:missed", kind: "missedCall", at: now - 80_000, actor: name, context: "", source: { type: "call", peer: peer?.accountId ?? previewIds.account("aiko"), callId: "12".repeat(16), endedAt: now }, ext: {} },
     { id: "fixture:device", kind: "deviceAdded", at: now - 180_000, actor: "", context: "MacBook Air", source: { type: "status", key: "fixture:device", route: "/devices" }, ext: {} },
-    { id: "fixture:file", kind: "downloadComplete", at: now - 2 * 86400_000, actor: "", context: "Tokyo weekend photos.zip", source: { type: "status", key: "fixture:file", route: "/settings/contribution" }, ext: {} },
+    { id: "fixture:file", kind: "downloadComplete", at: now - 2 * 86400_000, actor: "", context: "", source: { type: "status", key: "fixture:file", route: "/settings/contribution" }, ext: {} },
     { id: "fixture:update", kind: "updateAvailable", at: now - 3 * 86400_000, actor: "", context: "0.8.1", source: { type: "status", key: "fixture:update", route: "/settings/about" }, ext: {} },
     { id: "fixture:accepted", kind: "friendAccepted", at: now - 9 * 86400_000, actor: "Kenji Sato", context: "", source: { type: "status", key: "fixture:accepted", route: "/people" }, ext: {} },
   ];
