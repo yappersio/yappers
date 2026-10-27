@@ -1,4 +1,5 @@
 import { appLockStore } from "../features/lock/appLockStore";
+import { updateInboxPreferences } from "../app/notifications/inboxPreferences";
 import { invoke } from "@tauri-apps/api/core";
 import { previewIds } from "../../e2e/preview/index.mjs";
 import { inboxStore, persistInbox, setBuddyNudge } from "../app/notifications/inboxStore";
@@ -15,13 +16,16 @@ export async function seedInboxPreview(variant: string): Promise<void> {
     await new Promise(resolve => window.setTimeout(resolve, 30));
   }
   const load = canonicalStore.getState().loadState;
+  if (variant === "ios-invites") { updateInboxPreferences({ category: "messages", enabled: false }); return; }
   if (load.kind !== "ready" || load.snapshot.account.state !== "ready") throw new Error("Inbox fixture has no account");
   const peer = load.snapshot.account.contacts.find(contact => contact.accountId === previewIds.account("aiko") && contact.state === "accepted")
     ?? load.snapshot.account.contacts.find(contact => contact.state === "accepted");
   const name = peer?.profile?.displayName ?? "Aiko Tanaka";
   const now = Date.now();
   if (peer) {
-    await invoke("preview_seed_backup", { enabled: variant !== "buddy-off" && variant !== "buddy-password", buddies: [{ accountId: peer.accountId, trusted: variant === "buddy-verified", trustsBack: true, verifiedAtMs: variant === "buddy-verified" ? now - 90_000 : null, holdingBytes: 48_213 }] });
+    const trusted = ["buddy-trusted", "buddy-mutual", "buddy-verified"].includes(variant);
+    const trustsBack = variant !== "buddy-trusted";
+    await invoke("preview_seed_backup", { enabled: variant !== "buddy-off" && variant !== "buddy-password", buddies: [{ accountId: peer.accountId, trusted, trustsBack, verifiedAtMs: variant === "buddy-verified" ? now - 90_000 : null, holdingBytes: trusted && trustsBack ? 48_213 : null }] });
     await refreshBackupBuddies();
   }
   if (variant === "buddy-password") {

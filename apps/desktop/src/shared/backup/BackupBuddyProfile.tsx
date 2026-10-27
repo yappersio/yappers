@@ -16,7 +16,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
   const buddy = state.status?.buddies.find(entry => entry.accountId === peer);
   return <div className="backup-buddy-profile">
     {buddy?.trusted && <span className="backup-buddy-badge"><ShieldCheck size={14} aria-hidden="true" />{text.badge}</span>}
-    {buddy?.trustsBack && !buddy.trusted ? <p className="backup-buddy-note"><em>{text.note}<HubButton type="button" variant="link" size="sm" className="backup-buddy-link" onClick={event => openBackupBuddy(peer, name, event.currentTarget)}>{text.addBack}</HubButton></em></p>
+    {buddy?.trustsBack && !buddy.trusted ? <p className="backup-buddy-note"><em>{text.note}<HubButton type="button" variant="link" size="sm" className="backup-buddy-link" onClick={event => openBackupBuddy(peer, name, event.currentTarget)}><em>{text.addBack}</em></HubButton></em></p>
       : <HubButton size="sm" variant="quiet" icon={<ShieldCheck size={16} />} onClick={event => openBackupBuddy(peer, name, event.currentTarget)}>{buddy?.trusted ? text.states[buddyProtection(buddy)] : text.action}</HubButton>}
   </div>;
 }

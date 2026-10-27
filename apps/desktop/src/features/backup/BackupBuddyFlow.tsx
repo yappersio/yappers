@@ -35,8 +35,7 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
     if (!flow || !status || !friend || busy) return;
     const revoke = buddy?.trusted === true;
     const answer = await confirm({ title: revoke ? text.stopTitle : text.confirmTitle,
-      description: `${flow.name}
-${revoke ? text.stopDescription : text.benefit}`, confirmLabel: revoke ? text.stop : text.add,
+      description: revoke ? `${flow.name} — ${text.stopDescription}` : text.confirmDescription(flow.name), confirmLabel: revoke ? text.stop : text.add,
       tone: revoke ? "danger" : "neutral",
       target: { key: `buddy:${accountId}:${flow.peer}:${revoke}`, invalidatedMessage: text.failed, isCurrent: () => {
         const state = backupBuddyStore.getState(), load = canonicalStore.getState().loadState;
