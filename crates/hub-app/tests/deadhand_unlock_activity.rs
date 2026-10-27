@@ -1,0 +1,119 @@
+//! DF-W02: a successful unlock moves the inactivity wipe's deadline, even when writing the
+//! new activity fails for a moment. Real HubApp authentication and settings APIs with
+//! disposable Windows DPAPI vault files; no network, OS clock change, UI or wipe call.
+#![cfg(windows)]
+
+use hub_app::{AppPasswordEntry, DeadhandRecoveryProof, HubApp, InitialVaultProtector};
+use hub_crypto::VaultPassword;
+
+const T0: u64 = 1_800_000_000_000;
+const DAY_MS: u64 = 86_400_000;
+const UNLOCK_AT: u64 = T0 + 5 * DAY_MS / 2;
+const RELOCK_AT: u64 = UNLOCK_AT + 60_000;
+const PASSWORD: &str = "disposable deadhand password";
+
+async fn configured_account() -> (tempfile::TempDir, HubApp) {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    // WindowsUser seals bytes using DPAPI; no named keychain credential is
+    // installed. Both vaults and every fault-injection path are in this tempdir.
+    let created = app
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    assert!(created.is_ready());
+    let words: Vec<&str> = created
+        .account()
+        .backup_words()
+        .expect("new Windows account exposes its recovery words")
+        .split_whitespace()
+        .collect();
+    app.set_app_password(None, VaultPassword::new(PASSWORD), T0)
+        .await
+        .unwrap();
+    let settings = app
+        .set_deadhand_inactivity(
+            VaultPassword::new(PASSWORD),
+            Some(3),
+            Some(DeadhandRecoveryProof::Words([
+                (0, words[0]),
+                (1, words[1]),
+                (2, words[2]),
+            ])),
+            T0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(settings.inactivity_days(), Some(3));
+    assert_eq!(settings.last_unlocked_ms(), Some(T0));
+    drop(created);
+    // Start with sealed keys exactly as a fresh process would.
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    (directory, app)
+}
+
+#[tokio::test]
+async fn a_saved_relock_moves_the_wipe_deadline_positive_control() {
+    let (directory, app) = configured_account().await;
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+    // This is the public core call used by DesktopState::app_lock. The native
+    // UI lock method is private; this test does not claim to drive that UI.
+    app.record_deadhand_presence(RELOCK_AT).unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap().last_unlocked_ms(),
+        Some(RELOCK_AT)
+    );
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+    // The real implementation still arms and becomes due at the renewed
+    // period plus its grace; no deletion is performed by this predicate.
+    assert!(!app.deadhand_inactivity_due(RELOCK_AT + 3 * DAY_MS));
+    assert!(app.deadhand_inactivity_due(RELOCK_AT + 4 * DAY_MS));
+    assert!(!directory.path().join("deadhand.wipe").exists());
+}
+
+#[tokio::test]
+#[ignore = "open bug: a failed activity write after an unlock is dropped, not retried"]
+async fn an_unlock_whose_activity_write_failed_does_not_make_the_wipe_due_early() {
+    let (directory, app) = configured_account().await;
+    // Isolate only deadhand's staging write: File::create cannot open a
+    // directory as a file. Vaults, store, settings reads and auth writes are
+    // untouched. Removing this empty directory ends the injected I/O fault.
+    let staging = directory.path().join("deadhand.bin.tmp");
+    std::fs::create_dir(&staging).unwrap();
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+    // Include an unlocked-owner retry while the same short-lived fault is
+    // still present. The native locked branch does not retry presence later.
+    assert!(app.record_deadhand_presence(UNLOCK_AT + 30_000).is_err());
+    // Relocking uses the same public core call; it too sees the write fault.
+    assert!(app.record_deadhand_presence(RELOCK_AT).is_err());
+    std::fs::remove_dir(&staging).unwrap();
+    let saved = app.deadhand_settings().unwrap().last_unlocked_ms();
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    let prematurely_due = app.deadhand_inactivity_due(T0 + 4 * DAY_MS);
+    assert!(!directory.path().join("deadhand.wipe").exists());
+    eprintln!(
+        "saved_activity={saved:?}, accepted_unlock={UNLOCK_AT}, \
+         checked_at={}, prematurely_due={prematurely_due}",
+        T0 + 4 * DAY_MS
+    );
+    assert!(
+        !prematurely_due,
+        "successful unlock was forgotten: wipe became due only 1.5 days \
+         after authentication despite a configured three-day period"
+    );
+}

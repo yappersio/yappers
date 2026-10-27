@@ -124,3 +124,89 @@ pub fn push_target(registration: &PushRegistrationPlain, class: PushWakeClass) -
         token,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::UNIX_EPOCH;
+
+    use hub_core::{bounded::BoundedBytes, push::PushRegistrationPlainExt, wire::WireVersion};
+    use tokio::time::Instant;
+
+    use super::*;
+    use crate::{
+        apns::{self, ApnsConfig},
+        fcm,
+        limits::{Limiter, Rate},
+    };
+
+    fn registration(platform: PushPlatform, environment: PushEnvironment) -> PushRegistrationPlain {
+        PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform,
+            environment,
+            token: BoundedBytes::new(vec![b'a'; 32]).unwrap(),
+            voip_token: None,
+            created_at_ms: 1,
+            ext: PushRegistrationPlainExt::default(),
+        }
+    }
+
+    /// Whether a wake to `second` right after one to `first` is refused by
+    /// the three-second recipient spacing.
+    fn second_wake_is_spaced(
+        first: &PushRegistrationPlain,
+        second: &PushRegistrationPlain,
+    ) -> bool {
+        let mut limiter = Limiter::new(16);
+        let now = Instant::now();
+        let rates = [Rate::spaced(Duration::from_secs(3))];
+        let key = |registration: &PushRegistrationPlain| {
+            push_target(registration, PushWakeClass::MESSAGE).rate_key()
+        };
+        limiter.take(key(first), &rates, 1.0, now).unwrap();
+        limiter.take(key(second), &rates, 1.0, now).is_err()
+    }
+
+    /// S4: FCM ignores the environment, so the same token under another one
+    /// is the same recipient and shares its rate.
+    #[test]
+    #[ignore = "open bug: the recipient rate key includes the environment FCM ignores"]
+    fn fcm_environment_cannot_reset_the_same_recipient_spacing() {
+        let production = registration(PushPlatform::FCM, PushEnvironment::PRODUCTION);
+        let sandbox = registration(PushPlatform::FCM, PushEnvironment::SANDBOX);
+        production.validate_shape().unwrap();
+        sandbox.validate_shape().unwrap();
+        assert_eq!(
+            fcm::message(&production, PushWakeClass::MESSAGE),
+            fcm::message(&sandbox, PushWakeClass::MESSAGE)
+        );
+        assert!(
+            second_wake_is_spaced(&production, &sandbox),
+            "the same FCM request must share its recipient bucket regardless of ignored environment"
+        );
+    }
+
+    /// S4: APNs sends every environment but Sandbox to production, so an
+    /// unknown environment is the production recipient and shares its rate.
+    #[test]
+    #[ignore = "open bug: an unknown APNs environment gets its own recipient rate key"]
+    fn unknown_apns_environment_cannot_reset_the_production_recipient_spacing() {
+        let production = registration(PushPlatform::APNS, PushEnvironment::PRODUCTION);
+        let other = registration(PushPlatform::APNS, PushEnvironment(42));
+        other.validate_shape().unwrap();
+        let config = ApnsConfig {
+            key_id: "K".into(),
+            team_id: "T".into(),
+            bundle_id: "io.yappers.app".into(),
+            base_url: None,
+        };
+        assert_eq!(
+            apns::build_request(&config, &production, PushWakeClass::MESSAGE, UNIX_EPOCH),
+            apns::build_request(&config, &other, PushWakeClass::MESSAGE, UNIX_EPOCH)
+        );
+        assert!(
+            second_wake_is_spaced(&production, &other),
+            "identical production APNs requests must share their recipient bucket"
+        );
+    }
+}
