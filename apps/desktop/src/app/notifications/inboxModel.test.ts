@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { actionableInbox, ingestInbox, inboxUnread, parseInboxItem, reconcileInbox, resolveInboxItem, trimInbox, INBOX_AGE_MS, type InboxEvent, type InboxItem, type InboxSource } from "./inboxModel";
-import { DEFAULT_INBOX_PREFERENCES, INBOX_KINDS, inboxKindEnabled } from "./inboxRegistry";
+import { DEFAULT_INBOX_PREFERENCES, INBOX_KINDS, inboxEventGates, inboxKindEnabled } from "./inboxRegistry";
 const now = 1_800_000_000_000;
 const event = (source: InboxSource, id = "event"): InboxEvent => ({ id, kind: "friendRequest", at: now, actor: "Aiko", context: "", source, ext: {} });
 const item = (source: InboxSource): InboxItem => ({ ...event(source), acknowledgedAt: null, outcome: null, count: 1, receipts: ["event"] });
@@ -27,6 +27,20 @@ describe("notification source reconciliation", () => {
     expect(resolveInboxItem(message, {})).toBeNull();
     expect(resolveInboxItem(message, { channelRead: { "tokyo/general": 99 } })).toBeNull();
     expect(resolveInboxItem(message, { channelRead: { "tokyo/general": 100 } })).toBe("read");
+  });
+  it("keeps own join verdicts until viewed, dismissed, or their Space is gone", () => {
+    const declined = { ...item({ type: "ownJoin", space: "tokyo", requestedAt: 12, verdict: "declined" }), kind: "joinDeclined" as const };
+    expect(resolveInboxItem(declined, {})).toBeNull();
+    expect(resolveInboxItem(declined, { ownJoins: { tokyo: { requestedAt: 12, status: "declined" } } })).toBeNull();
+    expect(resolveInboxItem(declined, { ownJoins: {} })).toBe("handled");
+    expect(resolveInboxItem(declined, { viewedSpaceList: true })).toBe("read");
+    const approved = { ...declined, kind: "joinApproved" as const, source: { ...declined.source, verdict: "approved" } as InboxSource };
+    expect(resolveInboxItem(approved, {})).toBeNull();
+    expect(resolveInboxItem(approved, { joinedSpaces: new Set(["tokyo"]) })).toBeNull();
+    expect(resolveInboxItem(approved, { viewedSpace: "tokyo" })).toBe("read");
+    expect(resolveInboxItem(approved, { joinedSpaces: new Set() })).toBe("gone");
+    expect(parseInboxItem(approved)).toEqual(approved);
+    expect(parseInboxItem({ ...approved, source: { ...approved.source, verdict: "invented" } })).toBeNull();
   });
   it("compares decimal archive sequences without losing precision and honors time marks", () => {
     const message = item({ type: "direct", peer: "aiko", sequence: "18446744073709551615", createdAt: 100 });
@@ -116,5 +130,10 @@ describe("bounded notification ingestion", () => {
     expect(inboxKindEnabled("reaction", DEFAULT_INBOX_PREFERENCES)).toBe(false);
     expect(inboxKindEnabled("voiceActivity", DEFAULT_INBOX_PREFERENCES)).toBe(false);
     expect(inboxKindEnabled("reaction", { ...DEFAULT_INBOX_PREFERENCES, reactions: true })).toBe(true);
+    const native = inboxEventGates({ ...DEFAULT_INBOX_PREFERENCES, categories: { ...DEFAULT_INBOX_PREFERENCES.categories, messages: false } });
+    expect(native.directMessage).toBe(false);
+    expect(native.mention).toBe(false);
+    expect(native.spaceInvite).toBe(true);
+    expect(native.deviceAdded).toBe(true);
   });
 });

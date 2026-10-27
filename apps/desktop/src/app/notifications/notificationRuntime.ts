@@ -1,6 +1,7 @@
 import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
 import { shownNotice } from "./notificationDecision";
+import { registeredInboxContext } from "./inboxRegistry";
 import { logoNotification as inboxLogoNotice } from "../../shared/ui/brand/logoMotionSignals";
 // The notification engine on the real app (plan slice T5): the stores, bridge calls and outputs
 // `createNotificationEngine` takes, wired to the desktop. The only module of the feature that
@@ -96,7 +97,7 @@ export function createDesktopNotificationEngine(
         if (preferences.doNotDisturb) return;
         inboxLogoNotice(accountId);
         if (delivery?.sound) localSounds.play(delivery.sound);
-        if (!preferences.desktop || delivery?.toast === false || environment.windowFocused()) return;
+        if (!preferences.desktop || delivery?.toast === false || (environment.windowFocused() && !environment.appLocked())) return;
         const now = environment.now(); recent = recent.filter(at => now - at < 5000);
         if (recent.length >= 5) return;
         recent.push(now);
@@ -105,7 +106,7 @@ export function createDesktopNotificationEngine(
         const target = source.type === "channel" ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel }
           : source.type === "direct" || source.type === "invite" || source.type === "call" ? { kind: "direct" as const, peerAccountId: source.peer }
           : source.type === "friend" || source.type === "buddy" ? { kind: "person" as const, accountId: source.peer } : undefined;
-        const notice = event.count > 1 || !original ? { title: inboxTitle(event.kind, locale, event.actor, event.count), body: event.context || inboxCopy(locale).title, target } : original;
+        const notice = event.count > 1 || !original ? { title: inboxTitle(event.kind, locale, event.actor, event.count), body: event.context || registeredInboxContext(event.kind, locale), target } : original;
         notifier.show(shownNotice({ windowFocused: environment.windowFocused(), open: environment.openConversation(), locked: environment.appLocked() },
           preferences.showContent ? notice : { title: environment.copy().lockedTitle, body: environment.copy().lockedBody, target }, environment.copy()));
       });

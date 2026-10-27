@@ -43,6 +43,17 @@ fn policy() -> Policy {
         enabled: true,
         show_content: true,
         do_not_disturb: false,
+        events_enabled: [
+            "directMessage",
+            "channelMessage",
+            "mention",
+            "reply",
+            "roleMention",
+            "spaceInvite",
+        ]
+        .into_iter()
+        .map(|kind| (kind.to_owned(), true))
+        .collect(),
         muted_spaces: vec![],
         muted_channels: vec![],
         muted_chats: vec![],
@@ -315,4 +326,76 @@ fn a_call_screen_names_the_caller_only_with_content_shown_and_the_app_unlocked()
         None,
         "content hidden"
     );
+}
+
+fn invitation_text() -> String {
+    let endpoint = hub_net::IrohSecretKey::from_bytes(&[0x22; 32]).public();
+    let address = hub_net::IrohEndpointAddr::new(endpoint)
+        .with_ip_addr("127.0.0.1:49152".parse().expect("a local address"));
+    hub_app::ScopedJoinLink::new(
+        hub_core::ids::RoomId::from_bytes([0x11; 32]),
+        hub_core::ids::RoomOperationId::from_bytes([0x33; 32]),
+        hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x44; 32])),
+        hub_app::ScopedEndpointHint::from_endpoint_addr(&address).expect("a local hint"),
+    )
+    .into_text()
+    .expect("a canonical link")
+}
+
+#[test]
+fn registry_gates_keep_messages_and_space_invitations_independent() {
+    let mut rules = policy();
+    let invitation = invitation_text();
+    assert_eq!(direct_event_kind(&invitation), "spaceInvite");
+    assert_eq!(
+        direct_event_kind(&format!("A trip: **{invitation}**")),
+        "spaceInvite"
+    );
+    assert_eq!(
+        direct_event_kind(&format!("yappers://spaces/join?link={invitation}")),
+        "spaceInvite"
+    );
+    assert_eq!(direct_event_kind("yapjoin1:not-a-ticket"), "directMessage");
+
+    rules.events_enabled.insert("directMessage".into(), false);
+    assert!(!direct_message_open(&rules, "p1", "hello"));
+    assert!(direct_message_open(&rules, "p1", &invitation));
+    rules.events_enabled.insert("spaceInvite".into(), false);
+    assert!(!direct_message_open(&rules, "p1", &invitation));
+    rules.events_enabled.insert("directMessage".into(), true);
+    assert!(direct_message_open(&rules, "p1", "hello"));
+}
+
+#[test]
+fn disabled_message_events_do_not_notify_channels_or_publish_message_wakes() {
+    let mut rules = policy();
+    rules
+        .events_enabled
+        .values_mut()
+        .for_each(|enabled| *enabled = false);
+    assert_eq!(channel_level(&rules, "s1", "c1"), None);
+    assert!(!direct_message_open(&rules, "p1", "hello"));
+    assert!(!wake_interests(&rules).enabled);
+    rules.events_enabled.insert("spaceInvite".into(), true);
+    assert!(
+        !wake_interests(&rules).enabled,
+        "transport-only message wakes cannot identify an invitation before fetching its DM"
+    );
+    assert!(
+        direct_open(&rules, "p1"),
+        "incoming call admission remains independent of message news"
+    );
+    rules.events_enabled.insert("mention".into(), true);
+    assert!(wake_interests(&rules).enabled);
+    assert_eq!(channel_level(&rules, "s1", "c1"), Some(Level::All));
+}
+
+#[test]
+fn unknown_registry_kinds_fail_closed_and_the_registry_is_bounded() {
+    let mut rules = policy();
+    assert!(!rules.event_enabled("futureKind"));
+    rules.events_enabled = (0..65)
+        .map(|index| (format!("kind{index}"), true))
+        .collect();
+    assert!(!rules.bounded());
 }

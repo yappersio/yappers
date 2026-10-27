@@ -1,5 +1,5 @@
 import { applyBackupBuddyStatus } from "../../features/backup/backupBuddyStore";
-import { Bell, CheckCheck, Download, MessageCircle, ShieldCheck, Users } from "lucide-react";
+import { Bell, Boxes, CheckCheck, Download, MessageCircle, Phone, ShieldCheck, Users } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useStore } from "zustand";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -28,7 +28,7 @@ import { startDmCall } from "../../features/messages/calls/dmCallActions";
 import { dmCallStore } from "../../features/messages/calls/dmCallStore";
 import { acknowledgeInbox, inboxStore, recordInboxOutcome } from "./inboxStore";
 import { actionableInbox, inboxTimeGroup, inboxUnread, type InboxItem } from "./inboxModel";
-import { inboxDefinition, inboxKindEnabled } from "./inboxRegistry";
+import { inboxDefinition, inboxKindEnabled, registeredInboxContext } from "./inboxRegistry";
 import { inboxPreferencesStore } from "./inboxPreferences";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
 import "./inboxCentre.css";
@@ -106,6 +106,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     if (source.type === "channel") path = buildSpaceChannelRoute(source.space, source.channel);
     else if (source.type === "direct" || source.type === "invite" || source.type === "call") path = buildConversationRoute(source.peer);
     else if (source.type === "join") path = buildSpaceRoute(source.space);
+    else if (source.type === "ownJoin") path = source.verdict === "approved" ? buildSpaceRoute(source.space) : "/spaces";
     else if (source.type === "status") path = source.route;
     onNavigate(); acknowledgeInbox(item.id); inboxStore.setState({ open: false });
     void navigate(path, { state: { ...productLocationState(accountId), ...(source.type === "channel" ? { jumpToOperationId: source.message } : {}),
@@ -162,8 +163,8 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     virtual.scrollToIndex(target, { align: "auto" });
   }
   return <div className="inbox-centre-layout">
-    <div className="inbox-toolbar"><HubButton size="sm" variant="quiet" aria-pressed={recent} onClick={() => { stableOrder.current = []; setRecent(!recent); }}>{recent ? text.all : text.recent}</HubButton>
-      <HubTooltip content={text.markAll}><HubIconButton size="sm" label={text.markAll} icon={<CheckCheck size={18} />} onClick={() => acknowledgeInbox()} /></HubTooltip></div>
+    {items.length > 0 && <div className="inbox-toolbar"><HubButton size="sm" variant="quiet" aria-pressed={recent} onClick={() => { stableOrder.current = []; setRecent(!recent); }}>{recent ? text.all : text.recent}</HubButton>
+      <HubIconButton size="sm" label={text.markAll} icon={<CheckCheck size={18} />} disabled={!items.some(item => inboxUnread(item) && inboxKindEnabled(item.kind, preferences))} onClick={() => acknowledgeInbox()} /></div>}
     {failed && <p className="inbox-save-error" role="status">{text.storage}</p>}
     <div ref={scroll} className="inbox-scroll" role="feed" aria-label={text.title} onKeyDown={keyboard}>
       {ordered.length === 0 ? <p className="inbox-empty">{text.empty}</p> : <div style={{ height: virtual.getTotalSize(), position: "relative", width: "100%" }}>
@@ -184,23 +185,27 @@ function InboxRow({ item, index, position, total, now, localeTag, busy, disabled
   const { locale } = useI18n(), text = inboxCopy(locale);
   const definition = inboxDefinition(item.kind);
   const title = inboxTitle(item.kind, locale, item.actor, item.count);
+  const context = item.context || registeredInboxContext(item.kind, locale);
   const source = item.source;
   const peer = "peer" in source ? source.peer : null;
-  const Icon = definition.category === "security" || definition.category === "backup" ? ShieldCheck : definition.category === "files" ? Download : definition.category === "friends" ? Users : MessageCircle;
+  const Icon = definition.category === "security" || definition.category === "backup" ? ShieldCheck : definition.category === "files" ? Download : definition.category === "friends" ? Users : definition.category === "spaces" ? Boxes : definition.category === "calls" ? Phone : definition.category === "app" ? Bell : MessageCircle;
   const minutes = Math.max(0, Math.floor((now - item.at) / 60_000));
   const time = minutes === 0 ? text.now : new Intl.RelativeTimeFormat(localeTag, { numeric: "auto", style: "short" }).format(minutes < 60 ? -minutes : minutes < 1440 ? -Math.floor(minutes / 60) : -Math.floor(minutes / 1440), minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day");
   const action = !item.outcome ? definition.action : undefined;
   const primary = action === "friend" ? text.accept : action === "join" ? text.approve : action === "buddy" ? text.add : action === "call" ? text.call : text.recheck;
-  return <article tabIndex={0} data-inbox-index={index} data-inbox-item={item.id} className="inbox-row" data-unread={inboxUnread(item) ? "" : undefined}
+  return <article tabIndex={0} data-inbox-index={index} data-inbox-item={item.id} className="inbox-row" data-action-kind={definition.action} data-unread={inboxUnread(item) ? "" : undefined}
     aria-posinset={position} aria-setsize={total} aria-label={title} onKeyDown={event => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); onOpen(); } }}>
     <span className="inbox-row-avatar">{peer ? <HubAvatar seed={peer} name={item.actor} size="sm" standalone={false} /> : <Icon size={22} aria-hidden="true" />}</span>
-    <div className="inbox-row-copy"><HubTooltip content={title}><button type="button" className="inbox-title" onClick={onOpen}>{title}</button></HubTooltip>
-      {item.context && <p className="inbox-context" data-user-text="" dir="auto">{item.context}</p>}
-      {item.outcome ? <p className="inbox-outcome">{text.outcome(item.outcome)}</p> : <time dateTime={new Date(item.at).toISOString()}>{time}</time>}
-    </div>
+    <HubTooltip content={title}><HubButton variant="quiet" size="sm" className="inbox-item-button" aria-label={title}
+      aria-describedby={`${context ? `inbox-context-${index} ` : ""}inbox-meta-${index}`} style={{ blockSize: "auto", padding: 0 }} onClick={onOpen}>
+      <span className="inbox-row-copy" data-user-text=""><strong className="inbox-title">{title}</strong>
+        {context && <span id={`inbox-context-${index}`} className="inbox-context" data-user-text={item.context ? "" : undefined} dir="auto">{context}</span>}
+        {item.outcome ? <span id={`inbox-meta-${index}`} className="inbox-outcome">{text.outcome(item.outcome)}</span> : <time id={`inbox-meta-${index}`} dateTime={new Date(item.at).toISOString()}>{time}</time>}
+      </span>
+    </HubButton></HubTooltip>
     <div className="inbox-row-actions">{action ? <>
-      <HubButton size="sm" variant="primary" busy={busy} disabled={disabled} onClick={() => onAction()}>{primary}</HubButton>
-      {(action === "friend" || action === "join" || action === "buddy") && <HubButton size="sm" variant="quiet" disabled={disabled} onClick={() => onAction(true)}>{action === "buddy" ? text.later : text.decline}</HubButton>}
-    </> : inboxUnread(item) ? <HubIconButton size="sm" label={text.read} icon={<CheckCheck size={16} />} onClick={() => acknowledgeInbox(item.id)} /> : null}</div>
+      <HubButton size="sm" variant="primary" aria-label={`${primary}: ${item.actor || item.context || title}`} busy={busy} disabled={disabled} onClick={() => onAction()}>{primary}</HubButton>
+      {(action === "friend" || action === "join" || action === "buddy") && <HubButton size="sm" variant="quiet" aria-label={`${action === "buddy" ? text.later : text.decline}: ${item.actor}`} disabled={disabled} onClick={() => onAction(true)}>{action === "buddy" ? text.later : text.decline}</HubButton>}
+    </> : inboxUnread(item) ? <HubIconButton size="sm" label={`${text.read}: ${title}`} icon={<CheckCheck size={16} />} onClick={() => acknowledgeInbox(item.id)} /> : null}</div>
   </article>;
 }

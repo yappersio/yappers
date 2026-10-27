@@ -33,7 +33,6 @@ export function startInboxSources(accountId: string, view?: () => { pathname: st
   let beforeDevices: readonly DeviceSnapshot[] | null = null;
   let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
   let beforeBuddies: Map<string, boolean> | null = null;
-  let beforeJoins = scopedJoinsStore.getState().read;
   let lastSnapshot: object | null = null;
   let lastUpdate: string | null = null;
   let degraded = false;
@@ -164,11 +163,7 @@ export function startInboxSources(accountId: string, view?: () => { pathname: st
     }
     const joins = scopedJoinsStore.getState();
     if (joins.accountId === accountId && joins.read) {
-      if (beforeJoins && beforeJoins !== joins.read) for (const join of beforeJoins.pending) {
-        const next = joins.read.pending.find(entry => entry.spaceId === join.spaceId);
-        if (join.status === "waiting" && (next?.status === "declined" || (!next && facts.joinedSpaces?.has(join.spaceId)))) status(next ? "joinDeclined" : "joinApproved", `join-answer:${join.spaceId}:${join.requestedAtMs}`, "", join.spaceName ?? "", next ? "/spaces" : `/spaces/${join.spaceId}`);
-      }
-      beforeJoins = joins.read;
+      facts.ownJoins = Object.fromEntries(joins.read.pending.map(join => [join.spaceId, { requestedAt: join.requestedAtMs, status: join.status }]));
       const queue = joins.read.counts.filter(entry => (fetchedJoins.get(entry.spaceId) ?? -1) !== entry.count);
       for (const entry of queue) {
         fetchedJoins.set(entry.spaceId, entry.count);
@@ -183,7 +178,8 @@ export function startInboxSources(accountId: string, view?: () => { pathname: st
     const backup = backupBuddyStore.getState();
     if (backup.accountId === accountId && backup.status) {
       facts.buddies = Object.fromEntries(backup.status.buddies.map(buddy => [buddy.accountId, buddy]));
-      const stale = backupIsStale(backup.status, Date.now()); facts.verifiedBackup = !stale && backup.status.buddies.some(buddy => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null);
+      const stale = backupIsStale(backup.status, Date.now()); facts.verifiedBackup = backup.status.enabled && !stale && backup.status.buddies.some(buddy => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null);
+      if (!backup.status.enabled || !backup.status.buddies.some(buddy => buddy.trusted)) facts.resolvedStatuses = new Set([...(facts.resolvedStatuses ?? []), ...inboxStore.getState().document.items.filter(item => item.kind === "backupStale" && item.source.type === "status").map(item => item.source.type === "status" ? item.source.key : "")]);
       for (const buddy of backup.status.buddies) if (buddy.trustsBack && !buddy.trusted) emit({ id: `buddy:${buddy.accountId}:${beforeBuddies?.get(buddy.accountId) === false ? Date.now() : "pick"}`, kind: "buddyPicked", at: Date.now(), actor: names.get(buddy.accountId) ?? buddy.accountId.slice(0, 12), context: "",
         source: { type: "buddy", peer: buddy.accountId }, ext: {} }, beforeBuddies === null);
       beforeBuddies = new Map(backup.status.buddies.map(buddy => [buddy.accountId, buddy.trustsBack]));
@@ -218,6 +214,8 @@ export function startInboxSources(accountId: string, view?: () => { pathname: st
     facts.channelRead = channelMarks;
     const currentView = view?.();
     if (currentView?.attended) {
+      facts.viewedSpace = /^\/spaces\/([a-f0-9]{64})(?:\/|$)/.exec(currentView.pathname)?.[1] ?? null;
+      facts.viewedSpaceList = currentView.pathname === "/spaces";
       const viewable = new Set<InboxKind>(["friendAccepted", "joinApproved", "joinDeclined", "deviceAdded", "deviceRemoved", "accountRestored", "downloadComplete", "downloadFailed", "updateAvailable"]);
       facts.viewedStatuses = new Set(inboxStore.getState().document.items.filter(item => viewable.has(item.kind) && item.source.type === "status"
         && (currentView.pathname === item.source.route || currentView.pathname.startsWith(`${item.source.route}/`))).map(item => item.source.type === "status" ? item.source.key : ""));

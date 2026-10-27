@@ -1,6 +1,6 @@
 export const INBOX_CATEGORIES = ["friends", "spaces", "messages", "calls", "security", "backup", "files", "app"] as const;
 export type InboxCategory = typeof INBOX_CATEGORIES[number];
-type Definition = { category: InboxCategory; default: boolean; os: "on" | "quiet"; action?: "friend" | "join" | "buddy" | "call" | "recheck"; optIn?: "reactions" | "voice"; followUp?: string };
+type Definition = { category: InboxCategory; default: boolean; os: "on" | "quiet"; action?: "friend" | "join" | "buddy" | "call" | "recheck"; optIn?: "reactions" | "voice"; followUp?: string; prompt?: { en: string; tr: string } };
 type Title = string | ((actor: string, count: number) => string);
 function entry(definition: Definition, en: Title, tr: Title) { return { ...definition, title: { en, tr } }; }
 /** The catalogue is the sole authority for category, defaults, OS delivery and row actions. */
@@ -26,7 +26,7 @@ export const INBOX_KINDS = {
   deviceAdded: entry({ category: "security", default: true, os: "on" }, "A new device was added to your account", "Hesabına yeni cihaz eklendi"),
   deviceRemoved: entry({ category: "security", default: true, os: "on" }, "A device was removed from your account", "Hesabından cihaz kaldırıldı"),
   accountRestored: entry({ category: "security", default: true, os: "on", followUp: "Device snapshots do not expose restore-versus-pair provenance" }, "Your account was restored on a new device", "Hesabın yeni cihazda geri yüklendi"),
-  buddyPicked: entry({ category: "backup", default: true, os: "on", action: "buddy" }, a => `${a} picked you as a backup buddy`, a => `${a} seni yedek arkadaşı olarak ekledi`),
+  buddyPicked: entry({ category: "backup", default: true, os: "on", action: "buddy", prompt: { en: "Add them too?", tr: "Siz de ekleyin?" } }, a => `${a} picked you as a backup buddy`, a => `${a} sizi güvenilir arkadaş olarak ekledi`),
   backupStale: entry({ category: "backup", default: true, os: "on", action: "recheck" }, "Re-check your backup", "Yedeğini yeniden doğrula"),
   backupFound: entry({ category: "backup", default: true, os: "on" }, "Your account backup was found", "Hesabının yedeği bulundu"),
   downloadComplete: entry({ category: "files", default: true, os: "on" }, "Download finished", "İndirme tamamlandı"),
@@ -39,6 +39,9 @@ export const inboxDefinition = (kind: InboxKind): Definition => INBOX_KINDS[kind
 export function registeredInboxTitle(kind: InboxKind, locale: string, actor: string, count = 1): string {
   const title = INBOX_KINDS[kind].title[locale === "tr" ? "tr" : "en"];
   return typeof title === "function" ? title(actor, count) : title;
+}
+export function registeredInboxContext(kind: InboxKind, locale: string): string {
+  return INBOX_KINDS[kind].prompt?.[locale === "tr" ? "tr" : "en"] ?? "";
 }
 export interface InboxPreferences {
   categories: Record<InboxCategory, boolean>;
@@ -53,4 +56,8 @@ export function inboxKindEnabled(kind: InboxKind, preferences: InboxPreferences)
   const definition = inboxDefinition(kind);
   if (definition.category === "security") return true;
   return preferences.categories[definition.category] && (definition.optIn ? preferences[definition.optIn] : definition.default);
+}
+/** Local native background adapters receive the same registry decisions as the live webview. */
+export function inboxEventGates(preferences: InboxPreferences): Record<InboxKind, boolean> {
+  return Object.fromEntries((Object.keys(INBOX_KINDS) as InboxKind[]).map(kind => [kind, inboxKindEnabled(kind, preferences)])) as Record<InboxKind, boolean>;
 }

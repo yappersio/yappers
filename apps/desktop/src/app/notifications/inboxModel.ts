@@ -5,6 +5,7 @@ export type InboxOutcome = "accepted" | "declined" | "handled" | "read" | "retur
 export type InboxSource =
   | { type: "friend"; peer: string; requestId: string }
   | { type: "join"; space: string; peer: string; requestedAt: number }
+  | { type: "ownJoin"; space: string; requestedAt: number; verdict: "approved" | "declined" }
   | { type: "buddy"; peer: string }
   | { type: "channel"; space: string; channel: string; message: string; createdAt: number }
   | { type: "direct"; peer: string; sequence: string; createdAt: number; delivery?: string }
@@ -28,6 +29,9 @@ export interface InboxItem extends InboxEvent {
 export interface InboxFacts {
   contacts?: Readonly<Record<string, { state: string; requestId: string | null; canAccept: boolean }>>;
   joins?: Readonly<Record<string, readonly string[]>>;
+  ownJoins?: Readonly<Record<string, { requestedAt: number; status: string }>>;
+  viewedSpace?: string | null;
+  viewedSpaceList?: boolean;
   buddies?: Readonly<Record<string, { trusted: boolean; trustsBack: boolean }>>;
   channelRead?: Readonly<Record<string, number>>;
   directRead?: Readonly<Record<string, { sequence: string | null; createdAt: number | null }>>;
@@ -51,6 +55,13 @@ export function resolveInboxItem(item: InboxItem, facts: InboxFacts): InboxOutco
       return contact?.state === "pending" && contact.canAccept && contact.requestId === source.requestId ? null : "handled";
     }
     case "join": return facts.joins?.[source.space] === undefined ? null : facts.joins[source.space].includes(`${source.peer}:${source.requestedAt}`) ? null : "handled";
+    case "ownJoin": {
+      if (source.verdict === "approved") return facts.viewedSpace === source.space ? "read" : facts.joinedSpaces && !facts.joinedSpaces.has(source.space) ? "gone" : null;
+      if (facts.viewedSpaceList) return "read";
+      if (facts.ownJoins === undefined) return null;
+      const pending = facts.ownJoins[source.space];
+      return pending?.requestedAt === source.requestedAt && pending.status === "declined" ? null : "handled";
+    }
     case "buddy": return facts.buddies === undefined ? null : facts.buddies[source.peer]?.trusted ? "added" : !facts.buddies[source.peer]?.trustsBack ? "gone" : null;
     case "channel": return (facts.channelRead?.[`${source.space}/${source.channel}`] ?? -1) >= source.createdAt ? "read" : null;
     case "direct": {
@@ -119,7 +130,7 @@ export function parseInboxItem(value: unknown): InboxItem | null {
   if (definition.category === "security" && source.type !== "status") return null;
   if (value.readSources !== undefined && (source.type !== "direct" || !Array.isArray(value.readSources) || value.readSources.length < 1 || value.readSources.length > 100
     || !value.readSources.every(boundary => record(boundary) && boundary.type === "direct" && boundary.peer === source.peer && typeof boundary.sequence === "string" && /^\d{1,20}$/.test(boundary.sequence) && Number.isSafeInteger(boundary.createdAt)))) return null;
-  const keys = source.type === "friend" ? ["peer", "requestId"] : source.type === "join" ? ["space", "peer"] : source.type === "buddy" ? ["peer"]
+  const keys = source.type === "friend" ? ["peer", "requestId"] : source.type === "join" ? ["space", "peer"] : source.type === "ownJoin" ? ["space"] : source.type === "buddy" ? ["peer"]
     : source.type === "channel" ? ["space", "channel", "message"] : source.type === "direct" ? ["peer", "sequence"] : source.type === "invite" ? ["peer", "sequence"]
     : source.type === "call" ? ["peer", "callId"] : source.type === "status" ? ["key", "route"] : null;
   if (!keys || !keys.every(key => text(source[key], 1000))) return null;
@@ -128,6 +139,7 @@ export function parseInboxItem(value: unknown): InboxItem | null {
   if (source.type === "invite" && source.linkHash !== undefined && !/^[a-f0-9]{64}$/.test(String(source.linkHash))) return null;
   if (["channel", "direct", "invite"].includes(String(source.type)) && !Number.isSafeInteger(source.createdAt)) return null;
   if (source.type === "join" && !Number.isSafeInteger(source.requestedAt)) return null;
+  if (source.type === "ownJoin" && (!Number.isSafeInteger(source.requestedAt) || !["approved", "declined"].includes(String(source.verdict)))) return null;
   if (source.type === "call" && !Number.isSafeInteger(source.endedAt)) return null;
   if ((source.type === "direct" || source.type === "invite") && !/^\d{1,20}$/.test(String(source.sequence))) return null;
   if (source.type === "status" && (typeof source.route !== "string" || !/^\/(settings|devices|spaces|people|messages)(\/|$)/.test(source.route))) return null;

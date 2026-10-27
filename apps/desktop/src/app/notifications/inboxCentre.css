@@ -12,9 +12,10 @@
   .inbox-row[data-unread]::before { content: ""; position: absolute; inset-inline-start: 0; inset-block: var(--hub-space-3); inline-size: 3px; background: var(--hub-accent); border-radius: var(--hub-radius-control); }
   .inbox-row:focus-visible { outline: 2px solid var(--hub-focus-ring); outline-offset: -2px; }
   .inbox-row-avatar { display: grid; place-items: center; min-inline-size: 0; color: var(--hub-text-secondary); }
-  .inbox-row-copy { min-inline-size: 0; display: grid; gap: var(--hub-space-1); }
+  .inbox-row-copy { min-inline-size: 0; display: grid; gap: var(--hub-space-1); color: var(--hub-text-primary); font: var(--hub-type-body); text-align: start; }
+  .inbox-item-button { display: block; inline-size: 100%; min-inline-size: 0; color: inherit; text-align: start; }
+  .inbox-item-button > .hub-part-label-stack, .inbox-item-button > .hub-part-label-stack > .hub-part-label { display: block; inline-size: 100%; min-inline-size: 0; white-space: normal; }
   .inbox-title { display: block; min-inline-size: 0; max-inline-size: 100%; font: var(--hub-type-body); font-weight: 600; color: inherit; text-align: start; padding: 0; margin: 0; border: 0; background: transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-  .inbox-title:focus-visible { outline: 2px solid var(--hub-focus-ring); outline-offset: 2px; }
   .inbox-context { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; margin: 0; color: var(--hub-text-secondary); font: var(--hub-type-caption); }
   .inbox-outcome, .inbox-row time { margin: 0; color: var(--hub-text-tertiary); font: var(--hub-type-caption); }
   .inbox-row-actions { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-1); min-inline-size: 0; max-inline-size: 112px; }
@@ -29,6 +30,7 @@
   .hub-exp-relay .inbox-group { text-transform: uppercase; font-family: var(--hub-font-display); letter-spacing: .08em; }
   .hub-exp-relay .inbox-row { border-style: dashed; }
   :root:has(.mobile-shell) [data-inbox-centre] { inline-size: 100%; block-size: var(--hub-mobile-viewport-height, 100dvh); max-block-size: var(--hub-mobile-viewport-height, 100dvh); --hub-motion-morph: 130ms; --hub-motion-morph-out: 110ms; }
-  :root:has(.mobile-shell) .inbox-row { grid-template-columns: 28px minmax(0, 1fr); gap: var(--hub-space-2); min-block-size: 124px; padding: var(--hub-space-2); }
-  :root:has(.mobile-shell) .inbox-row-actions { grid-column: 2; flex-direction: row; justify-content: flex-end; max-inline-size: none; }
+  :root:has(.mobile-shell) .inbox-row { grid-template-columns: 28px minmax(0, 1fr) var(--hub-hit-min); gap: var(--hub-space-2); min-block-size: 124px; padding: var(--hub-space-2); }
+  :root:has(.mobile-shell) .inbox-row[data-action-kind] { grid-template-columns: 28px minmax(0, 1fr); min-block-size: calc(4 * var(--hub-space-8) + var(--hub-space-4)); }
+  :root:has(.mobile-shell) .inbox-row[data-action-kind] > .inbox-row-actions { grid-column: 2; flex-direction: row; justify-content: flex-end; max-inline-size: none; min-block-size: var(--hub-hit-min); }
 }

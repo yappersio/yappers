@@ -96,7 +96,7 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     }
     const kind = dmCallEndNotice(entry);
     if (kind === null) return;
-    if (kind === "missed") deps.missed?.(entry);
+    if (kind === "missed" && deps.missed) return;
     deps.notify({
       tone: kind === "failed" ? "warning" : "info",
       title: dmCallNoticeText(deps.messages().calls, kind, deps.peerName(entry.peerAccountId)),
@@ -138,6 +138,7 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
       const id = key(event.owner, event.entry.callId);
       if (!tracked.has(id) || ended.has(id)) return;
       ended.add(id); if (ended.size > 64) ended.delete(ended.values().next().value!);
+      if (dmCallEndNotice(event.entry) === "missed") deps.missed?.(event.entry);
       if (ownership.locked) recordDmCallEnded(deps.logStore, event.entry);
       else handleEnded(event);
     }

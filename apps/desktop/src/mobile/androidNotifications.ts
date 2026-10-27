@@ -111,6 +111,7 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
   // Leaving the screen is the last moment the webview runs: Rust gets the newest rules then.
   const resumed = () => { if (document.visibilityState === "visible") { changed(); void refreshNativeNotificationStatus().catch(() => undefined); } else changed(); };
   const unsubscribe = notificationPreferencesStore.subscribe(changed);
+  const stopCategories = inboxPreferencesStore.subscribe(changed);
   const stopLevels = notificationLevelsStore.subscribe(changed);
   if (isAndroidRuntime()) void requestAndroidNative("background.session", { active: true }).catch(() => undefined);
   let policyQueued = false;
@@ -131,7 +132,7 @@ export function startAndroidNotifications(accountId: string, locked: () => boole
   document.addEventListener("visibilitychange", resumed);
   changed();
   return () => {
-    session.stopped = true; session.pending = []; session.drainAgain = false; unsubscribe(); stopLevels(); stopCanonical(); stopQueries(); stopGroups();
+    session.stopped = true; session.pending = []; session.drainAgain = false; unsubscribe(); stopCategories(); stopLevels(); stopCanonical(); stopQueries(); stopGroups();
     window.removeEventListener("hub:notification-click", clicked); window.removeEventListener("focus", resumed); document.removeEventListener("visibilitychange", resumed);
     if (current === session) {
       current = null;
@@ -166,3 +167,4 @@ export function createAndroidOsNotifier(): OsNotifier {
     }).catch(() => undefined);
   } };
 }
+import { inboxPreferencesStore } from "../app/notifications/inboxPreferences";

@@ -12,6 +12,7 @@ export function inboxCopy(locale: string) {
     recheck: tr ? "Doğrula" : "Re-check", open: tr ? "Aç" : "Open", now: tr ? "Şimdi" : "Now",
     always: tr ? "Her zaman açık" : "Always on", categories: tr ? "Bildirim türleri" : "Notification categories",
     reactions: tr ? "Mesajlarıma tepkiler" : "Reactions to my messages", voice: tr ? "Arkadaşların sesli etkinliği" : "Friends’ voice activity",
+    inviteBackground: tr ? "Uygulama kapalıyken davetleri almak için Mesajlar'ı da açık tut." : "Keep Messages on to receive invites while the app is closed.",
     failed: tr ? "İşlem tamamlanamadı. Yeniden dene." : "Could not finish. Try again.",
     storage: tr ? "Bildirimler bu cihazda kaydedilemedi" : "Notifications could not be saved on this device",
     delivery: tr ? "Teslimat günlüğü" : "Delivery log", diagnostics: tr ? "Tanılama" : "Diagnostics",
