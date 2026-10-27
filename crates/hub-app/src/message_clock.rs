@@ -19,17 +19,18 @@ use std::{
 use hub_core::{
     codec::decode_canonical_body,
     direct_message::DirectMessageEdit,
-    ids::{AccountId, MailboxRequestId},
+    ids::AccountId,
     message_clock::{
         CLOCK_NOTICE_MS, CLOCK_SAMPLES, MailboxTimeSample, agreed_offset, author_stamp, corrected,
         mailbox_offset,
     },
 };
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::{IrohEndpoint, MailboxClient, relay_clock_offset};
+use hub_net::{IrohEndpoint, relay_clock_offset};
 use iroh::Watcher;
 
 use crate::{HubApp, StateInvalidationScope};
+mod mailbox_time;
 
 /// How long an agreed offset stands without a new round.
 const OFFSET_MAX_AGE: Duration = Duration::from_secs(2 * 60 * 60);
@@ -242,7 +243,7 @@ async fn keep(
                 tokio::time::sleep_until(last + MIN_ROUND_GAP).await;
             }
             last_round = Some(tokio::time::Instant::now());
-            let round = sample(&app, &endpoint, account, local_mailbox, &relay).await;
+            let round = sample(&app, &endpoint, local_mailbox, &relay).await;
             let Some(app) = app.upgrade() else { return };
             let raw_ms = hub_core::time::unix_now_ms_saturating();
             let notice_before = app.message_clock.notice_offset_ms(raw_ms);
@@ -284,31 +285,41 @@ async fn keep(
     }
 }
 
-/// One round: [`CLOCK_SAMPLES`] time requests to `account`'s mailbox, then the health check
-/// of `relay`.
+/// One round: configured service Describe hints, then the independent relay health Date.
 async fn sample(
     app: &Weak<HubApp>,
     endpoint: &IrohEndpoint,
-    account: AccountId,
     local_mailbox: Option<iroh::EndpointId>,
     relay: &iroh::RelayUrl,
 ) -> Round {
-    let destination = {
+    let catalog = {
         let Some(app) = app.upgrade() else {
             return Round::Unreachable;
         };
-        let raw_ms = hub_core::time::unix_now_ms_saturating();
-        match app.mailbox_poll_destinations(account, raw_ms) {
-            Ok(destinations) => destinations.as_slice().first().cloned(),
-            Err(_) => None,
+        match app.mailbox_catalog() {
+            Ok(catalog) => catalog,
+            Err(_) => return Round::NoAgreement,
         }
     };
-    let Some(destination) =
-        destination.filter(|destination| local_mailbox.is_none_or(|local| local != destination.id))
-    else {
+    let mut excluded = vec![endpoint.id()];
+    if let Some(local) = local_mailbox {
+        excluded.push(local);
+    }
+    let Some(configured) = catalog.stores().find(|service| {
+        service
+            .endpoints()
+            .iter()
+            .any(|candidate| !excluded.contains(candidate))
+    }) else {
         return Round::NoAgreement;
     };
-    let client = MailboxClient::new();
+    let source =
+        match mailbox_time::ClockSource::connect(endpoint, configured, &excluded, SAMPLE_TIMEOUT)
+            .await
+        {
+            Ok(source) => source,
+            Err(_) => return Round::Unreachable,
+        };
     let mut samples = Vec::with_capacity(CLOCK_SAMPLES);
     let mut reached = false;
     for _ in 0..CLOCK_SAMPLES {
@@ -317,20 +328,19 @@ async fn sample(
             return Round::Unreachable;
         }
         let started = Instant::now();
-        let answer = tokio::time::timeout(
-            SAMPLE_TIMEOUT,
-            client.time(
-                endpoint,
-                destination.clone(),
-                MailboxRequestId::from_bytes(request_id),
-            ),
-        )
-        .await;
+        let answer = tokio::time::timeout(SAMPLE_TIMEOUT, source.sample(request_id)).await;
         let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let Ok(Ok(answer)) = answer else { continue };
+        let answer = match answer {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(
+                mailbox_time::ClockSourceError::Signature(_)
+                | mailbox_time::ClockSourceError::Binding,
+            )) => return Round::NoAgreement,
+            _ => continue,
+        };
         reached = true;
         // A server whose clock is not synced says so: no sample from it this round.
-        let Some(server_ms) = answer.server_utc_ms else {
+        let Some(server_ms) = answer else {
             return Round::NoAgreement;
         };
         samples.push(MailboxTimeSample {

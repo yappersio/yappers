@@ -34,13 +34,21 @@ impl ManifestRefreshIngress {
             .local_identity()
             .map_err(|_| ManifestRefreshNetworkError::Unavailable)?
             .ok_or(ManifestRefreshNetworkError::Unavailable)?;
-        let routes = self
+        let card = self
             .app
             .store()
             .hub_cards()
-            .mailbox_poll_routes(identity.account_id(), now_ms)?
+            .local_route_card(identity.account_id())?
             .ok_or(ManifestRefreshNetworkError::Unavailable)?;
-        Ok(routes.current().clone())
+        if card
+            .unsigned
+            .route
+            .as_ref()
+            .is_some_and(|route| route.unsigned.expires_at_ms <= now_ms)
+        {
+            return Err(ManifestRefreshNetworkError::Unavailable);
+        }
+        Ok(card)
     }
 
     pub(super) fn prepare_public(

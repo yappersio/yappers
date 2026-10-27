@@ -42,6 +42,12 @@ pub struct FriendCode {
     secret: [u8; 16],
 }
 
+impl std::fmt::Debug for FriendCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("FriendCode([REDACTED])")
+    }
+}
+
 impl FriendCode {
     /// Wraps a lookup publisher and random lookup secret without asserting authority.
     pub const fn new(publisher: [u8; 32], secret: [u8; 16]) -> Self {
@@ -167,6 +173,13 @@ mod tests {
     //! Fixed-length and tamper-rejection vectors; no network resolution occurs.
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn debug_never_exposes_lookup_identity_or_secret() {
+        let code = FriendCode::new([3; 32], [7; 16]);
+        assert_eq!(format!("{code:?}"), "FriendCode([REDACTED])");
+        assert!(!format!("{code:?}").contains(&code.encode()));
+    }
 
     #[test]
     fn exact_standard_layout_and_roundtrip() {
