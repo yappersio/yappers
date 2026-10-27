@@ -17,6 +17,8 @@ pub use frame_budget::FrameByteBudget;
 pub mod live_audio;
 #[cfg(any(test, feature = "swarm-hooks"))]
 pub mod local_pkarr;
+/// Explicit installed mailbox pins and their verified configured service entries.
+pub mod mailbox_catalog;
 /// Signed current mailbox discovery verified against configured service pins.
 pub mod mailbox_probe;
 pub mod peer_protocol;
