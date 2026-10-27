@@ -338,7 +338,8 @@ impl<'store> PairingBootstrapRepository<'store> {
         bundle: &PairingBootstrapBundle,
         prepared: &PreparedBootstrap,
     ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
-        let account_id = bundle.manifest.id_body.account_id;
+        let manifest = decoded_manifest(bundle)?;
+        let account_id = manifest.id_body.account_id;
         let read = self.store.database().begin_read()?;
         let prepared_manifest = prepare_trusted_in_read(&read, &prepared.validated_manifest)?;
         let existing = bootstrap_snapshot_in_read(&read, account_id)?;
@@ -369,7 +370,7 @@ impl<'store> PairingBootstrapRepository<'store> {
         merge_closure_in_write(
             &write,
             &prepared.topological_operations,
-            bundle.manifest.id_body.governance_heads.as_slice(),
+            manifest.id_body.governance_heads.as_slice(),
         )?;
         apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         state::apply_checked_in_write(checked_bootstrap)?;
@@ -448,7 +449,7 @@ fn validate_pending_bundle(
             pending.transcript(),
             pending.proposal(),
             PairingRecoveryDeviceSelector {
-                account_id: bundle.manifest.id_body.account_id,
+                account_id: decoded_manifest(bundle)?.id_body.account_id,
                 device_id: bundle.source_device_id,
                 device_generation: bundle.source_device_generation,
             },
@@ -513,15 +514,11 @@ pub(crate) fn audit_pairing_bootstraps(database: &redb::Database) -> Result<(), 
                 })?;
             let account_id = AccountId::from_bytes(account_bytes);
             let bootstrap = decode_value(value.value(), account_id)?;
+            let manifest = decoded_manifest(&bootstrap.bundle)?;
             let durable = snapshot_in_read(&read, account_id)?;
             let closure = select_exact_ancestor_closure(
                 &durable.operations,
-                bootstrap
-                    .bundle
-                    .manifest
-                    .id_body
-                    .governance_heads
-                    .as_slice(),
+                manifest.id_body.governance_heads.as_slice(),
             )?;
             let opened = OpenedBootstrapRef::durable(&bootstrap.bundle)?;
             let prepared = PreparedBootstrap::from_installed_artifact(&opened, &closure)?;
@@ -621,7 +618,7 @@ fn verify_ready_install_in_read(
     bootstrap: &PairingBootstrapSnapshot,
     durable: &crate::governance::GovernanceReadSnapshot,
 ) -> Result<(), PairingBootstrapStoreError> {
-    let account_id = bootstrap.bundle.manifest.id_body.account_id;
+    let account_id = decoded_manifest(&bootstrap.bundle)?.id_body.account_id;
     let current = validate_complete_governance(account_id, &durable.operations)?;
     let authority = current.authority_snapshot()?;
     let manifest = authority.manifest();
@@ -711,7 +708,8 @@ impl PreparedBootstrap {
         bundle
             .validate_shape()
             .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
-        let account_id = bundle.manifest.id_body.account_id;
+        let bootstrap_manifest = decoded_manifest(bundle)?;
+        let account_id = bootstrap_manifest.id_body.account_id;
         let mut operations_by_id = BTreeMap::new();
         for operation in governance {
             if operation.unsigned.id_body.account_id != account_id
@@ -724,7 +722,7 @@ impl PreparedBootstrap {
         }
         validate_exact_ancestor_closure(
             &operations_by_id,
-            bundle.manifest.id_body.governance_heads.as_slice(),
+            bootstrap_manifest.id_body.governance_heads.as_slice(),
         )?;
         if operations_by_id
             .get(&bundle.authorization_operation_id)
@@ -767,14 +765,14 @@ impl PreparedBootstrap {
         let authority = complete.authority_snapshot()?;
         if !complete.reduction().rejected.is_empty()
             || complete.reduction().accepted.len() != operations.len()
-            || authority.manifest() != &bundle.manifest
+            || authority.manifest() != &bootstrap_manifest
         {
             return Err(PairingBootstrapStoreError::AuthorityMismatch);
         }
         let mut catalog = ManifestCatalog::new();
-        catalog.validate_and_insert(&bundle.manifest, &operations)?;
+        catalog.validate_and_insert(&bootstrap_manifest, &operations)?;
         let validated_manifest = catalog
-            .validated_manifest(bundle.manifest.manifest_id)
+            .validated_manifest(bootstrap_manifest.manifest_id)
             .ok_or(PairingBootstrapStoreError::AuthorityMismatch)?;
         let mut topological_operations = operations;
         topological_operations.sort_by_key(|operation| {
@@ -834,11 +832,23 @@ impl<'a> OpenedBootstrapRef<'a> {
     }
 }
 
+/// Decodes the exact current child without turning future fields into damaged storage.
+fn decoded_manifest(
+    bundle: &PairingBootstrapBundle,
+) -> Result<hub_core::manifest::DeviceManifest, PairingBootstrapStoreError> {
+    bundle.manifest.decode().map_err(|error| match error {
+        hub_core::codec::CanonicalWireError::Unknown(part) => {
+            PairingBootstrapStoreError::Store(StoreError::UnknownBody(part))
+        }
+        _ => PairingBootstrapStoreError::InvalidBootstrap,
+    })
+}
+
 fn pairing_source(
     bundle: &PairingBootstrapBundle,
 ) -> Result<PairingRecoveryDeviceSelector, PairingBootstrapStoreError> {
     Ok(PairingRecoveryDeviceSelector {
-        account_id: bundle.manifest.id_body.account_id,
+        account_id: decoded_manifest(bundle)?.id_body.account_id,
         device_id: bundle.source_device_id,
         device_generation: bundle.source_device_generation,
     })

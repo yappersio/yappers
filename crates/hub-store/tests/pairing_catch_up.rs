@@ -208,7 +208,8 @@ impl Fixture {
                 require_complete_governance: true,
                 require_complete_document_catalog: true,
             },
-            manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                .expect("canonical manifest fixture"),
             document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
         };
         Self {
@@ -260,7 +261,7 @@ impl Fixture {
                 account_id: self.account_id(),
                 requester_device_id: self.second.device_id(),
                 requester_device_generation: self.second.generation(),
-                requester_manifest_id: self.bundle.manifest.manifest_id,
+                requester_manifest_id: self.bundle.manifest.decode().unwrap().manifest_id,
                 initiator_endpoint_id: self.second_endpoint,
                 responder_endpoint_id: self.first_endpoint,
                 request_nonce: CatalogRequestNonce::from_bytes([41; 32]),
@@ -293,7 +294,7 @@ impl Fixture {
                         account_id: self.account_id(),
                         responder_device_id: self.first.device_id(),
                         responder_device_generation: self.first.generation(),
-                        responder_manifest_id: self.bundle.manifest.manifest_id,
+                        responder_manifest_id: self.bundle.manifest.decode().unwrap().manifest_id,
                         initiator_endpoint_id: self.second_endpoint,
                         responder_endpoint_id: self.first_endpoint,
                         catalog_id,
@@ -798,6 +799,8 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
                 fixture
                     .bundle
                     .manifest
+                    .decode()
+                    .unwrap()
                     .id_body
                     .governance_heads
                     .as_slice()
@@ -818,7 +821,14 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
         .governance()
         .append(
             &revoke,
-            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .as_slice(),
         )
         .unwrap();
     assert!(matches!(

@@ -15,6 +15,7 @@ pub mod channel_object;
 pub mod channel_object_grant;
 pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_object_key_grant};
 pub use signing::verify_channel_object_key_grant_signature;
+mod canonical;
 pub mod content;
 mod provider;
 
@@ -117,9 +118,11 @@ pub use outbox_payload::{
 };
 pub use pairing::{
     PAIRING_EXPORTER_LABEL, PairingExporterSecret, VerifiedPairingAuthorizationProposal,
-    create_pairing_authorization_proposal, open_pairing_confirmation, pairing_exporter_context,
-    seal_pairing_confirmation, verify_pairing_approver_route_for_manifest,
-    verify_pairing_authorization_proposal, verify_pairing_initial_route_for_manifest,
+    create_pairing_authorization_proposal,
+    create_pairing_authorization_proposal_with_slot_proposals, open_pairing_confirmation,
+    pairing_exporter_context, seal_pairing_confirmation,
+    verify_pairing_approver_route_for_manifest, verify_pairing_authorization_proposal,
+    verify_pairing_initial_route_for_manifest,
 };
 pub use pairing_bootstrap::{
     OpenedPairingBootstrap, open_pairing_bootstrap, open_pairing_bootstrap_confirmation,

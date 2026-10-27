@@ -511,7 +511,8 @@ fn validate_recovery_bundle(
         &bundle.authorization_operation,
     )
     .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    let source = active_device(bundle, request.unsigned.source)?;
+    let manifest = bundle.manifest.decode().map_err(crate::canonical::error)?;
+    let source = active_device(&manifest, request.unsigned.source)?;
     if source.signing_public_key != source_signing_public_key
         || source.iroh_endpoint_id != request.unsigned.source_endpoint_id
     {
@@ -524,7 +525,7 @@ fn validate_recovery_bundle(
         verify_device_route_signature(source_signing_public_key, route)
             .map_err(|_| CryptoError::PairingRecoveryFailed)?;
     }
-    for entry in bundle.manifest.id_body.active_devices.as_slice() {
+    for entry in manifest.id_body.active_devices.as_slice() {
         validate_hpke_public_key(entry.encryption_public_key)
             .map_err(|_| CryptoError::PairingRecoveryFailed)?;
     }
@@ -532,11 +533,10 @@ fn validate_recovery_bundle(
 }
 
 fn active_device(
-    bundle: &PairingBootstrapBundle,
+    manifest: &hub_core::manifest::DeviceManifest,
     selector: PairingRecoveryDeviceSelector,
 ) -> Result<&hub_core::manifest::ActiveDeviceEntry, CryptoError> {
-    bundle
-        .manifest
+    manifest
         .id_body
         .active_devices
         .as_slice()

@@ -420,21 +420,27 @@ fn authorization_proposal_binds_exact_transcript_and_transport() {
     changed.stable_device_proof.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([90; 32]);
     assert_eq!(
         changed.validate_for_transcript(&transcript),
-        Err(PairingShapeError::AuthorizationTranscriptMismatch)
+        Err(hub_core::codec::CanonicalShapeError::new(
+            "pairing authorization transcript mismatch"
+        ))
     );
 
     let mut changed = proposal.clone();
     changed.transcript_digest = PairingTranscriptDigest::from_bytes([91; 32]);
     assert_eq!(
         changed.validate_for_transcript(&transcript),
-        Err(PairingShapeError::AuthorizationTranscriptMismatch)
+        Err(hub_core::codec::CanonicalShapeError::new(
+            "pairing authorization transcript mismatch"
+        ))
     );
 
     let mut changed = proposal;
     changed.stable_device_proof.device_signature = Ed25519Signature::from_bytes([0; 64]);
     assert_eq!(
         changed.validate_shape(),
-        Err(PairingShapeError::InvalidStableDeviceProof)
+        Err(hub_core::codec::CanonicalShapeError::new(
+            "invalid pairing proposal core"
+        ))
     );
 }
 
@@ -575,7 +581,11 @@ fn pairing_limits_and_secret_ownership_are_explicit() {
     );
     assert_eq!(
         PAIRING_AUTHORIZATION_PROPOSAL_BYTES,
-        8_192 + hub_core::limits::SMALL_EXTENSION_BYTES
+        hub_core::limits::PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES + 1_024
+    );
+    assert_eq!(
+        hub_core::limits::PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES,
+        8_448
     );
     assert_eq!(PAIRING_QR_ZBASE32_CHARS, 2_048);
     assert_eq!(PAIRING_QR_VISIBLE_CHARS, 2_056);
@@ -974,6 +984,7 @@ fn authorization_proposal() -> PairingAuthorizationProposal {
     let transcript = transcript();
     let offer = &transcript.offer;
     PairingAuthorizationProposal {
+        ext: Default::default(),
         version: WireVersion::new(),
         session_id: offer.session_id,
         requested_account_id: transcript.challenge.requested_account_id,

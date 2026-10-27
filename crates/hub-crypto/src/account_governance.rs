@@ -60,8 +60,9 @@ pub fn verify_account_governance_pages_for_bootstrap(
     {
         return Err(CryptoError::SelectorMismatch);
     }
-    if request.unsigned.account_id != bundle.manifest.id_body.account_id
-        || request.unsigned.target_manifest_id != bundle.manifest.manifest_id
+    let manifest = bundle.manifest.decode().map_err(crate::canonical::error)?;
+    if request.unsigned.account_id != manifest.id_body.account_id
+        || request.unsigned.target_manifest_id != manifest.manifest_id
         || request.unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
         || request.unsigned.bootstrap_hash != bootstrap_hash
     {
@@ -86,7 +87,7 @@ pub fn verify_account_governance_pages_for_bootstrap(
     let assembled = assemble_account_governance_pages(request, pages)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let first = pages.first().ok_or(CryptoError::InvalidProtocolBody)?;
-    if first.unsigned.responder_manifest_id != bundle.manifest.manifest_id
+    if first.unsigned.responder_manifest_id != manifest.manifest_id
         || first.unsigned.responder_device_id != bundle.source_device_id
         || first.unsigned.responder_device_generation != bundle.source_device_generation
         || first.unsigned.responder_endpoint_id != bundle.source_endpoint_id
@@ -94,7 +95,7 @@ pub fn verify_account_governance_pages_for_bootstrap(
         return Err(CryptoError::SelectorMismatch);
     }
     let responder = active_device(
-        bundle,
+        &manifest,
         first.unsigned.responder_device_id,
         first.unsigned.responder_device_generation,
         first.unsigned.responder_endpoint_id,
@@ -109,13 +110,12 @@ pub fn verify_account_governance_pages_for_bootstrap(
 }
 
 fn active_device(
-    bundle: &PairingBootstrapBundle,
+    manifest: &hub_core::manifest::DeviceManifest,
     device_id: hub_core::ids::DeviceId,
     generation: u32,
     endpoint_id: hub_core::ids::IrohEndpointId,
 ) -> Result<&hub_core::manifest::ActiveDeviceEntry, CryptoError> {
-    bundle
-        .manifest
+    manifest
         .id_body
         .active_devices
         .as_slice()

@@ -15,7 +15,7 @@ pub fn pairing_activation(
             DeviceActivatedPayload {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                account_id: bundle.manifest.id_body.account_id,
+                account_id: bundle.manifest.decode().unwrap().id_body.account_id,
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 authorization_op_id: bundle.authorization_operation_id,

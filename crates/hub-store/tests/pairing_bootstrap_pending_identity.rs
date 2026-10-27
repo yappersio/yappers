@@ -179,7 +179,8 @@ impl Fixture {
             transcript_digest: proposal.transcript_digest,
             authorization_operation_id: target_authorization.unsigned.governance_op_id,
             authorization_operation: target_authorization,
-            manifest: manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                .expect("canonical manifest fixture"),
             source_device_id: approver.device_id(),
             source_device_generation: approver.generation(),
             source_endpoint_id: IrohEndpointId::from_bytes([31; 32]),
@@ -401,7 +402,10 @@ fn discarded_bootstrap_preserves_imports_and_new_attempt_merges_same_account_evi
     assert!(
         store
             .manifests()
-            .get_trusted(fixture.account_id(), fixture.bundle.manifest.manifest_id)
+            .get_trusted(
+                fixture.account_id(),
+                fixture.bundle.manifest.decode().unwrap().manifest_id
+            )
             .unwrap()
             .is_some()
     );
@@ -460,7 +464,7 @@ fn discarded_bootstrap_preserves_imports_and_new_attempt_merges_same_account_evi
         .manifest()
         .clone();
     next.bundle.catch_up.governance_heads = manifest.id_body.governance_heads.clone();
-    next.bundle.manifest = manifest;
+    next.bundle.manifest = hub_core::codec::CanonicalBytes::from_value(&(manifest)).unwrap();
     store
         .pairing_bootstraps()
         .install_opened_for_pending_identity(&next.opened_initial(&next.bundle), &next.governance)
@@ -476,7 +480,10 @@ fn discarded_bootstrap_preserves_imports_and_new_attempt_merges_same_account_evi
     assert!(
         store
             .manifests()
-            .get_trusted(fixture.account_id(), fixture.bundle.manifest.manifest_id)
+            .get_trusted(
+                fixture.account_id(),
+                fixture.bundle.manifest.decode().unwrap().manifest_id
+            )
             .unwrap()
             .is_some()
     );
@@ -683,8 +690,17 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
     let non_selected = competing;
     bundle.authorization_operation_id = non_selected.unsigned.governance_op_id;
     bundle.authorization_operation = non_selected;
-    bundle.manifest = complete.authority_snapshot().unwrap().manifest().clone();
-    bundle.catch_up.governance_heads = bundle.manifest.id_body.governance_heads.clone();
+    bundle.manifest = hub_core::codec::CanonicalBytes::from_value(
+        &(complete.authority_snapshot().unwrap().manifest().clone()),
+    )
+    .unwrap();
+    bundle.catch_up.governance_heads = bundle
+        .manifest
+        .decode()
+        .unwrap()
+        .id_body
+        .governance_heads
+        .clone();
 
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -753,7 +769,10 @@ fn assert_no_bootstrap_rows(store: &Store, fixture: &Fixture) {
     assert!(
         store
             .manifests()
-            .get_trusted(fixture.account_id(), fixture.bundle.manifest.manifest_id)
+            .get_trusted(
+                fixture.account_id(),
+                fixture.bundle.manifest.decode().unwrap().manifest_id
+            )
             .unwrap()
             .is_none()
     );
@@ -787,17 +806,28 @@ fn installed_pending_bootstrap_and_device_activation_survive_separate_crashes() 
     fixture.bundle.authorization_operation = pending;
     let pending_authority =
         validate_complete_governance(fixture.account_id(), &fixture.governance).unwrap();
-    fixture.bundle.manifest = pending_authority
-        .authority_snapshot()
+    fixture.bundle.manifest = hub_core::codec::CanonicalBytes::from_value(
+        &(pending_authority
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone()),
+    )
+    .unwrap();
+    fixture.bundle.catch_up.governance_heads = fixture
+        .bundle
+        .manifest
+        .decode()
         .unwrap()
-        .manifest()
+        .id_body
+        .governance_heads
         .clone();
-    fixture.bundle.catch_up.governance_heads =
-        fixture.bundle.manifest.id_body.governance_heads.clone();
     assert!(
         fixture
             .bundle
             .manifest
+            .decode()
+            .unwrap()
             .id_body
             .active_devices
             .as_slice()
@@ -825,7 +855,14 @@ fn installed_pending_bootstrap_and_device_activation_survive_separate_crashes() 
         .unwrap()
         .unwrap();
     assert_eq!(durable.bundle, fixture.bundle);
-    let parents = durable.bundle.manifest.id_body.governance_heads.clone();
+    let parents = durable
+        .bundle
+        .manifest
+        .decode()
+        .unwrap()
+        .id_body
+        .governance_heads
+        .clone();
     let activation = fixture
         .target
         .signing_key()

@@ -1579,8 +1579,12 @@ pub const PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES: usize =
 pub const PAIRING_CONFIRMATION_BYTES: usize = 96 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_COMPLETION_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_AUTHORIZATION_REQUEST_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
-pub const PAIRING_AUTHORIZATION_PROPOSAL_BYTES: usize =
+/// Existing bounded proposal core, excluding its final E1024 extension region.
+pub const PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES: usize =
     8_192 + crate::limits::SMALL_EXTENSION_BYTES;
+/// Current complete pairing proposal bound, including critical mailbox slot proposals.
+pub const PAIRING_AUTHORIZATION_PROPOSAL_BYTES: usize =
+    PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES + 1_024;
 pub const PAIRING_BOOTSTRAP_BUNDLE_BYTES: usize = 196_608;
 pub const PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES: usize = PAIRING_BOOTSTRAP_BUNDLE_BYTES + 16;
 pub const PAIRING_BOOTSTRAP_ENVELOPE_BYTES: usize = 197_000;

@@ -184,13 +184,13 @@ impl PairingBootstrapService for BootstrapService {
             .sign_account_governance_request(AccountGovernanceRequestUnsigned {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                account_id: bundle.manifest.id_body.account_id,
-                target_manifest_id: bundle.manifest.manifest_id,
+                account_id: bundle.manifest.decode().unwrap().id_body.account_id,
+                target_manifest_id: bundle.manifest.decode().unwrap().manifest_id,
                 target_heads,
                 bootstrap_hash: envelope.bootstrap_hash,
                 requester_device_id: self.initiator.device_id(),
                 requester_device_generation: self.initiator.generation(),
-                requester_manifest_id: bundle.manifest.manifest_id,
+                requester_manifest_id: bundle.manifest.decode().unwrap().manifest_id,
                 initiator_endpoint_id: transcript.offer.initiator_endpoint_id,
                 responder_endpoint_id: transcript.challenge.approver_endpoint_id,
                 request_nonce: AccountGovernanceRequestNonce::from_bytes([81; 32]),
@@ -483,7 +483,6 @@ impl Fixture {
             .authorize_device(
                 &approver,
                 approver_endpoint,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -498,7 +497,8 @@ impl Fixture {
         let stale_proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: stale_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(stale_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
                 .unwrap(),
             checkpoint: None,
@@ -563,7 +563,6 @@ impl Fixture {
             .authorize_pending_device(
                 &initiator,
                 initiator_endpoint,
-                mailbox,
                 GovernanceRefs::new(vec![authorize_approver.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -582,7 +581,8 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization.clone(),
-            manifest: current_manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(current_manifest))
+                .expect("canonical manifest fixture"),
             source_device_id: approver.device_id(),
             source_device_generation: approver.generation(),
             source_endpoint_id: approver_endpoint,
@@ -667,12 +667,12 @@ fn manifest(
 ) -> DeviceManifest {
     entries.sort_by_key(|value| value.device_id);
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: root.account_id(),
         generation,
         governance_heads: GovernanceRefs::new(vec![head]).unwrap(),
         active_devices: ActiveDevices::new(entries).unwrap(),
-        mailbox_inbox_id: mailbox,
     };
     DeviceManifest {
         version: WireVersion::new(),

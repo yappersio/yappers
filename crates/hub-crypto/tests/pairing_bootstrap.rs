@@ -407,7 +407,7 @@ fn bootstrap_requires_complete_bounded_catch_up_scans() {
     oversized.catch_up.governance_page_records = 513;
     assert!(oversized.validate_shape().is_err());
 
-    let account = fixture.bundle.manifest.id_body.account_id;
+    let account = fixture.bundle.manifest.decode().unwrap().id_body.account_id;
     let id_body = DocumentIdBody {
         version: WireVersion::new(),
         scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
@@ -494,13 +494,13 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
             ext: Default::default(),
             version: WireVersion::new(),
-            account_id: fixture.bundle.manifest.id_body.account_id,
-            target_manifest_id: fixture.bundle.manifest.manifest_id,
+            account_id: fixture.bundle.manifest.decode().unwrap().id_body.account_id,
+            target_manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
             target_heads: heads.clone(),
             bootstrap_hash: envelope.bootstrap_hash,
             requester_device_id: fixture.initiator.device_id(),
             requester_device_generation: fixture.initiator.generation(),
-            requester_manifest_id: fixture.bundle.manifest.manifest_id,
+            requester_manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
             initiator_endpoint_id: fixture.transcript.offer.initiator_endpoint_id,
             responder_endpoint_id: fixture.transcript.challenge.approver_endpoint_id,
             request_nonce: AccountGovernanceRequestNonce::from_bytes([81; 32]),
@@ -580,7 +580,7 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     let mut governance = fixture.governance.clone();
     governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
-        fixture.bundle.manifest.id_body.account_id,
+        fixture.bundle.manifest.decode().unwrap().id_body.account_id,
         &governance,
     )
     .unwrap();
@@ -605,7 +605,7 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
             bootstrap_hash: request.unsigned.bootstrap_hash,
             responder_device_id: fixture.approver.device_id(),
             responder_device_generation: fixture.approver.generation(),
-            responder_manifest_id: fixture.bundle.manifest.manifest_id,
+            responder_manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
             initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
             responder_endpoint_id: request.unsigned.responder_endpoint_id,
             closure_id: derive_account_governance_closure_id(&closure).unwrap(),
@@ -679,7 +679,9 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     // serve it. Its selector comes from the selected authorization, not membership.
     assert_eq!(
         wrong_source_bundle.validate_shape(),
-        Err(hub_core::pairing_bootstrap::PairingBootstrapShapeError::InvalidSourceBinding)
+        Err(hub_core::codec::CanonicalShapeError::new(
+            "pairing source is not active"
+        ))
     );
     assert!(derive_pairing_bootstrap_hash(&wrong_source_bundle).is_err());
     assert!(
@@ -764,7 +766,7 @@ fn print_pairing_bootstrap_vectors() {
     let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
     let (envelope, confirmation) = bootstrap_vector_fixture(&fixture, &secret, &exporter);
     let output = format!(
-        "bootstrap-hash={}\nbootstrap-encapsulation={}\nbootstrap-ciphertext-hash={}\nbootstrap-envelope-hash={}\nconfirmation-encapsulation={}\nconfirmation-ciphertext={}\nconfirmation-body-hash={}",
+        "bootstrap-hash={}\nbootstrap-encapsulation={}\nbootstrap-ciphertext-hash={}\nbootstrap-envelope-hash={}\nconfirmation-encapsulation={}\nconfirmation-ciphertext={}\nconfirmation-body-hash={}\ncanonical-bundle={}\nbootstrap-ciphertext={}\ncanonical-envelope={}\ncanonical-confirmation={}",
         hex(envelope.bootstrap_hash.as_bytes()),
         hex(envelope.encapsulation.as_bytes()),
         hex(blake3::hash(envelope.ciphertext.as_slice()).as_bytes()),
@@ -772,6 +774,10 @@ fn print_pairing_bootstrap_vectors() {
         hex(confirmation.encapsulation.as_bytes()),
         hex(confirmation.ciphertext.as_bytes()),
         hex(blake3::hash(&encode_canonical_body(&confirmation).unwrap()).as_bytes()),
+        hex(&encode_canonical_body(&fixture.bundle).unwrap()),
+        hex(envelope.ciphertext.as_slice()),
+        hex(&encode_canonical_body(&envelope).unwrap()),
+        hex(&encode_canonical_body(&confirmation).unwrap()),
     );
     if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
         std::fs::write(path, format!("{output}\n")).unwrap();
@@ -937,7 +943,8 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization,
-            manifest: current_manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(current_manifest))
+                .expect("canonical manifest fixture"),
             source_device_id: approver.device_id(),
             source_device_generation: approver.generation(),
             source_endpoint_id: approver_endpoint,

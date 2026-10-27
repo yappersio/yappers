@@ -188,7 +188,18 @@ fn validate_evidence(
         assemble_catalog_peer_governance_summaries(unsigned.account_id, &evidence.pages)
             .map_err(|_| PairingCatchUpStoreError::InvalidPagination)?;
     let target = target_device(bootstrap)?;
-    let account_id = bootstrap.bundle.manifest.id_body.account_id;
+    let account_id = bootstrap
+        .bundle
+        .manifest
+        .decode()
+        .map_err(|error| match error {
+            hub_core::codec::CanonicalWireError::Unknown(part) => {
+                PairingCatchUpStoreError::Store(StoreError::UnknownBody(part))
+            }
+            _ => PairingCatchUpStoreError::InvalidEvidence,
+        })?
+        .id_body
+        .account_id;
     if unsigned.account_id != account_id
         || unsigned.requester_device_id != target.device_id
         || unsigned.requester_device_generation != target.device_generation

@@ -69,6 +69,7 @@ pub fn seal_pairing_bootstrap(
 
 pub struct OpenedPairingBootstrap {
     bundle: PairingBootstrapBundle,
+    manifest: hub_core::manifest::DeviceManifest,
     binding: Binding,
 }
 
@@ -76,6 +77,12 @@ impl OpenedPairingBootstrap {
     #[must_use]
     pub fn bundle(&self) -> &PairingBootstrapBundle {
         &self.bundle
+    }
+
+    /// Parsed manifest whose keys and bundle bindings were checked; complete
+    /// accepted account governance remains a separate required validation.
+    pub fn manifest(&self) -> &hub_core::manifest::DeviceManifest {
+        &self.manifest
     }
 
     pub(crate) const fn bootstrap_hash(&self) -> PairingBootstrapHash {
@@ -125,7 +132,7 @@ pub fn open_pairing_bootstrap(
     bundle
         .validate_for_transcript(transcript)
         .map_err(|_| CryptoError::PairingConfirmationFailed)?;
-    verify_bundle_crypto(&bundle)?;
+    let manifest = verify_bundle_crypto(&bundle)?;
     if bundle.authorization_operation_id != envelope.authorization_operation_id
         || derive_pairing_bootstrap_hash(&bundle)
             .map_err(|_| CryptoError::PairingConfirmationFailed)?
@@ -133,7 +140,11 @@ pub fn open_pairing_bootstrap(
     {
         return Err(CryptoError::PairingConfirmationFailed);
     }
-    Ok(OpenedPairingBootstrap { bundle, binding })
+    Ok(OpenedPairingBootstrap {
+        bundle,
+        manifest,
+        binding,
+    })
 }
 
 pub fn seal_pairing_bootstrap_confirmation(
@@ -145,10 +156,7 @@ pub fn seal_pairing_bootstrap_confirmation(
     entropy: &mut impl EntropySource,
 ) -> Result<PairingBootstrapConfirmation, CryptoError> {
     validate_secrets(session_secret, exporter_secret)?;
-    crate::verify_governance_operation_crypto(
-        opened.bundle.manifest.id_body.account_id,
-        activation,
-    )?;
+    crate::verify_governance_operation_crypto(opened.manifest.id_body.account_id, activation)?;
     let hub_core::governance::GovernanceSigner::Device { signing_public_key } = activation.signer
     else {
         return Err(CryptoError::PairingConfirmationFailed);
@@ -233,14 +241,16 @@ pub fn open_pairing_bootstrap_confirmation(
     Ok(())
 }
 
-fn verify_bundle_crypto(bundle: &PairingBootstrapBundle) -> Result<(), CryptoError> {
-    let account_id = bundle.manifest.id_body.account_id;
+fn verify_bundle_crypto(
+    bundle: &PairingBootstrapBundle,
+) -> Result<hub_core::manifest::DeviceManifest, CryptoError> {
+    let manifest = bundle.manifest.decode().map_err(crate::canonical::error)?;
+    let account_id = manifest.id_body.account_id;
     verify_root_governance(account_id, &bundle.authorization_operation)?;
-    for entry in bundle.manifest.id_body.active_devices.as_slice() {
+    for entry in manifest.id_body.active_devices.as_slice() {
         validate_hpke_public_key(entry.encryption_public_key)?;
     }
-    let source = bundle
-        .manifest
+    let source = manifest
         .id_body
         .active_devices
         .as_slice()
@@ -259,7 +269,7 @@ fn verify_bundle_crypto(bundle: &PairingBootstrapBundle) -> Result<(), CryptoErr
     if let Some(route) = &bundle.source_route {
         verify_device_route_signature(source.signing_public_key, route)?;
     }
-    Ok(())
+    Ok(manifest)
 }
 
 #[derive(Clone, Copy)]

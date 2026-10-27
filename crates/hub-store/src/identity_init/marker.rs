@@ -125,7 +125,15 @@ impl LocalIdentity {
         bootstrap: &crate::PairingBootstrapSnapshot,
         manifest: &DeviceManifest,
     ) -> StoreResult<Self> {
-        let account_id = bootstrap.bundle.manifest.id_body.account_id;
+        let account_id = bootstrap
+            .bundle
+            .manifest
+            .decode()
+            .map_err(|error| {
+                super::canonical_identity_error(error, "paired bootstrap manifest is invalid")
+            })?
+            .id_body
+            .account_id;
         let ready = bootstrap.ready.ok_or(StoreError::IdentityInitCorrupt(
             "paired local identity bootstrap is not ready",
         ))?;

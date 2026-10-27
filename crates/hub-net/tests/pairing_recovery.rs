@@ -317,7 +317,6 @@ impl Fixture {
             .authorize_device(
                 &source,
                 source_endpoint_id,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -332,7 +331,8 @@ impl Fixture {
         let stale_proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: stale_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(stale_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorize_source.clone()])
                 .unwrap(),
             checkpoint: None,
@@ -399,7 +399,6 @@ impl Fixture {
             .authorize_pending_device(
                 &requester,
                 requester_endpoint_id,
-                mailbox,
                 GovernanceRefs::new(vec![authorize_source.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -418,7 +417,8 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization.clone(),
-            manifest: current_manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(current_manifest))
+                .expect("canonical manifest fixture"),
             source_device_id: source.device_id(),
             source_device_generation: source.generation(),
             source_endpoint_id,
@@ -548,7 +548,7 @@ fn governance_page(
             bootstrap_hash: request.unsigned.bootstrap_hash,
             responder_device_id: source.device_id(),
             responder_device_generation: source.generation(),
-            responder_manifest_id: bundle.manifest.manifest_id,
+            responder_manifest_id: bundle.manifest.decode().unwrap().manifest_id,
             initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
             responder_endpoint_id: request.unsigned.responder_endpoint_id,
             closure_id: derive_account_governance_closure_id(&closure)
@@ -587,12 +587,12 @@ fn manifest(
     heads.sort();
     entries.sort_by_key(|entry| entry.device_id);
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: root.account_id(),
         generation,
         governance_heads: GovernanceRefs::new(heads).unwrap(),
         active_devices: ActiveDevices::new(entries).unwrap(),
-        mailbox_inbox_id: mailbox,
     };
     DeviceManifest {
         version: WireVersion::new(),

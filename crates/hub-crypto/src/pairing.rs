@@ -1,5 +1,12 @@
 //! QR pairing confirmation bound to the public transcript and live Iroh connection.
 
+mod proposals;
+pub use proposals::{
+    create_pairing_authorization_proposal,
+    create_pairing_authorization_proposal_with_slot_proposals,
+    verify_pairing_authorization_proposal,
+};
+
 use std::fmt;
 
 use hub_core::{
@@ -60,67 +67,6 @@ impl VerifiedPairingAuthorizationProposal {
     pub fn proposal(&self) -> &PairingAuthorizationProposal {
         &self.0
     }
-}
-
-pub fn create_pairing_authorization_proposal(
-    initiator: &DeviceKeyBundle,
-    transcript: &PairingPreAuthorizationTranscript,
-    initial_route: Option<DeviceRouteEnvelope>,
-) -> Result<PairingAuthorizationProposal, CryptoError> {
-    transcript
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let offer = &transcript.offer;
-    if initiator.device_id() != offer.initiator_device_id
-        || initiator.generation() != offer.proposed_device_generation
-        || initiator.signing_key().public_key() != offer.signing_public_key
-        || initiator.encryption_key().public_key() != offer.encryption_public_key
-    {
-        return Err(CryptoError::SelectorMismatch);
-    }
-    let transcript_digest = derive_pairing_transcript_digest(transcript)
-        .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-    let stable_device_proof =
-        initiator.sign_pairing_stable_device_proof(PairingStableDeviceProofUnsigned {
-            ext: Default::default(),
-            version: hub_core::wire::WireVersion::new(),
-            session_id: offer.session_id,
-            requested_account_id: transcript.challenge.requested_account_id,
-            transcript_digest,
-            device_id: initiator.device_id(),
-            device_generation: initiator.generation(),
-            signing_public_key: initiator.signing_key().public_key(),
-            encryption_public_key: initiator.encryption_key().public_key(),
-            iroh_endpoint_id: offer.initiator_endpoint_id,
-        })?;
-    let proposal = PairingAuthorizationProposal {
-        version: hub_core::wire::WireVersion::new(),
-        session_id: offer.session_id,
-        requested_account_id: transcript.challenge.requested_account_id,
-        initiator_device_id: initiator.device_id(),
-        proposed_device_generation: initiator.generation(),
-        signing_public_key: initiator.signing_key().public_key(),
-        encryption_public_key: initiator.encryption_key().public_key(),
-        transcript_digest,
-        stable_device_proof,
-        initial_route,
-    };
-    proposal
-        .validate_for_transcript(transcript)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    Ok(proposal)
-}
-
-pub fn verify_pairing_authorization_proposal(
-    proposal: &PairingAuthorizationProposal,
-    transcript: &PairingPreAuthorizationTranscript,
-) -> Result<VerifiedPairingAuthorizationProposal, CryptoError> {
-    proposal
-        .validate_for_transcript(transcript)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_pairing_stable_device_proof(proposal.signing_public_key, &proposal.stable_device_proof)?;
-    validate_hpke_public_key(proposal.encryption_public_key)?;
-    Ok(VerifiedPairingAuthorizationProposal(proposal.clone()))
 }
 
 pub fn verify_pairing_initial_route_for_manifest(

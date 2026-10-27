@@ -627,7 +627,8 @@ fn install_ready_writer(store: &Store, fixture: &Fixture) {
         transcript_digest: PairingTranscriptDigest::from_bytes([52; 32]),
         authorization_operation_id: fixture.initial_governance[1].unsigned.governance_op_id,
         authorization_operation: fixture.initial_governance[1].clone(),
-        manifest: fixture.initial_manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(fixture.initial_manifest.clone()))
+            .expect("canonical manifest fixture"),
         source_device_id: fixture.responder.device_id(),
         source_device_generation: fixture.responder.generation(),
         source_endpoint_id: RESPONDER_ENDPOINT,

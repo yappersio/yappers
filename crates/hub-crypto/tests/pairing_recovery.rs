@@ -57,6 +57,8 @@ fn recovery_roundtrip_accepts_authorization_ancestor_and_alternate_active_source
         !fixture
             .bundle
             .manifest
+            .decode()
+            .unwrap()
             .id_body
             .governance_heads
             .as_slice()
@@ -407,7 +409,8 @@ impl Fixture {
                 require_complete_governance: true,
                 require_complete_document_catalog: true,
             },
-            manifest: current_manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(current_manifest))
+                .expect("canonical manifest fixture"),
             account_route: None,
             document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
         };

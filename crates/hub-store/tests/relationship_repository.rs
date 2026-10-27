@@ -323,7 +323,8 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
         source_device_generation: fixture.device.generation(),
         source_endpoint_id,
         source_route: None,
-        manifest: pairing_manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(pairing_manifest.clone()))
+            .expect("canonical manifest fixture"),
         account_route: None,
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads: pairing_manifest.id_body.governance_heads.clone(),

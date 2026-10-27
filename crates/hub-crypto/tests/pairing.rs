@@ -35,6 +35,9 @@ use hub_crypto::{
 
 const PAIRING_VECTOR: &str =
     include_str!("../../../testdata/crypto-v1/hub-pairing-psk-confirmation.txt");
+#[path = "pairing/mailbox_proposals.rs"]
+mod mailbox_proposals;
+
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

@@ -42,6 +42,7 @@ struct Fixture {
     responder: DeviceKeyBundle,
     writer: DeviceKeyBundle,
     governance: Vec<GovernanceEnvelope>,
+    manifest: DeviceManifest,
     snapshot: PairingBootstrapSnapshot,
 }
 
@@ -108,7 +109,8 @@ impl Fixture {
             transcript_digest: PairingTranscriptDigest::from_bytes([51; 32]),
             authorization_operation_id: writer_authorization.unsigned.governance_op_id,
             authorization_operation: writer_authorization,
-            manifest: manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                .expect("canonical manifest fixture"),
             source_device_id: responder.device_id(),
             source_device_generation: responder.generation(),
             source_endpoint_id: IrohEndpointId::from_bytes([40; 32]),
@@ -142,6 +144,7 @@ impl Fixture {
             responder,
             writer,
             governance,
+            manifest,
             snapshot,
         }
     }
@@ -151,7 +154,7 @@ impl Fixture {
     }
 
     fn current_manifest(&self) -> &DeviceManifest {
-        &self.snapshot.bundle.manifest
+        &self.manifest
     }
 
     fn advanced_manifest(&self) -> DeviceManifest {

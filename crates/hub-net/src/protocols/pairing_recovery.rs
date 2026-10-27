@@ -216,6 +216,8 @@ fn source_signing_key(
 ) -> Result<Ed25519PublicKey, PairingRecoveryProtocolError> {
     bundle
         .manifest
+        .decode()
+        .map_err(|_| PairingRecoveryProtocolError::Unavailable)?
         .id_body
         .active_devices
         .as_slice()
@@ -387,19 +389,23 @@ fn recovery_governance_request(
     entropy: &mut impl EntropySource,
 ) -> Result<AccountGovernanceRequest, PairingRecoveryClientError> {
     let bundle = opened.bundle();
+    let manifest = bundle
+        .manifest
+        .decode()
+        .map_err(|_| CryptoError::PairingRecoveryFailed)?;
     let mut nonce = [0_u8; 32];
     entropy.fill(&mut nonce)?;
     requester
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
             ext: Default::default(),
             version: WireVersion::new(),
-            account_id: bundle.manifest.id_body.account_id,
-            target_manifest_id: bundle.manifest.manifest_id,
+            account_id: manifest.id_body.account_id,
+            target_manifest_id: manifest.manifest_id,
             target_heads: bundle.catch_up.governance_heads.clone(),
             bootstrap_hash: opened.metadata().bootstrap_hash,
             requester_device_id: recovery_request.unsigned.requester.device_id,
             requester_device_generation: recovery_request.unsigned.requester.device_generation,
-            requester_manifest_id: bundle.manifest.manifest_id,
+            requester_manifest_id: manifest.manifest_id,
             initiator_endpoint_id: recovery_request.unsigned.requester_endpoint_id,
             responder_endpoint_id: recovery_request.unsigned.source_endpoint_id,
             request_nonce: AccountGovernanceRequestNonce::from_bytes(nonce),

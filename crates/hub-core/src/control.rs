@@ -596,7 +596,12 @@ fn validate_governance_request_for_bootstrap(
         .map_err(|_| PairingControlError::InvalidPayload)?;
     let unsigned = &request.unsigned;
     if unsigned.account_id != transcript.challenge.requested_account_id
-        || unsigned.target_manifest_id != bundle.manifest.manifest_id
+        || unsigned.target_manifest_id
+            != bundle
+                .manifest
+                .decode()
+                .map_err(|_| PairingControlError::InvalidPayload)?
+                .manifest_id
         || unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
         || unsigned.limit != bundle.catch_up.governance_page_records
         || unsigned.bootstrap_hash != envelope.bootstrap_hash
@@ -643,7 +648,12 @@ fn validate_governance_request_for_recovery(
         .map_err(|_| PairingControlError::InvalidPayload)?;
     let unsigned = &request.unsigned;
     if unsigned.account_id != recovery_request.unsigned.requester.account_id
-        || unsigned.target_manifest_id != bundle.manifest.manifest_id
+        || unsigned.target_manifest_id
+            != bundle
+                .manifest
+                .decode()
+                .map_err(|_| PairingControlError::InvalidPayload)?
+                .manifest_id
         || unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
         || unsigned.limit != bundle.catch_up.governance_page_records
         || unsigned.bootstrap_hash != metadata.bootstrap_hash
