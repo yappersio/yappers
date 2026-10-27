@@ -880,8 +880,11 @@ async fn durable_activity_supersedes_arming_from_before_the_unlock_after_restart
         },
     );
     assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
+    let old_arming = fs::read(directory.path().join(ARMED_FILE)).unwrap();
     fs::create_dir(directory.path().join(STAGED_SETTINGS_FILE)).unwrap();
     app.record_deadhand_presence(T0 + 3 * DAY_MS + 1).unwrap();
+    // Model an old arming unlink not surviving a crash. The durable activity must win.
+    fs::write(directory.path().join(ARMED_FILE), old_arming).unwrap();
     drop(app);
     assert_eq!(
         deadhand_start(directory.path(), T0 + 4 * DAY_MS, &[])
@@ -980,4 +983,40 @@ fn only_unsaved_pending_activity_is_kept_above_an_older_concurrent_presence() {
             .last_unlocked_ms,
         activity
     );
+}
+
+#[tokio::test]
+async fn a_failed_partial_or_complete_marker_write_is_removed_before_returning() {
+    for bytes in [&b"HUB"[..], &WIPE_MARKER[..]] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        store(
+            directory.path(),
+            StoredDeadhand {
+                inactivity_days: Some(3),
+                last_unlocked_ms: T0,
+                ..Default::default()
+            },
+        );
+        let keep = directory.path().join("private-data");
+        fs::write(&keep, b"must survive a refused wipe").unwrap();
+        let result = write_wipe_marker_using(directory.path(), |file| {
+            file.write_all(bytes)?;
+            Err(std::io::Error::other(
+                "injected failure after marker creation",
+            ))
+        });
+        assert!(result.is_err());
+        assert!(!wipe_marker_present(directory.path()).unwrap());
+        // Activity after the refusal cancels the old due decision across restart too.
+        app.record_deadhand_presence(T0 + DAY_MS).unwrap();
+        drop(app);
+        assert_eq!(
+            deadhand_start(directory.path(), T0 + 2 * DAY_MS, &[])
+                .await
+                .unwrap(),
+            DeadhandStart::Continue
+        );
+        assert_eq!(fs::read(keep).unwrap(), b"must survive a refused wipe");
+    }
 }

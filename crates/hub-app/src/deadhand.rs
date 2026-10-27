@@ -870,10 +870,33 @@ fn remove_settings_file(data_dir: &Path) -> std::io::Result<()> {
 }
 
 fn write_wipe_marker(data_dir: &Path) -> Result<(), DeadhandError> {
+    write_wipe_marker_using(data_dir, |file| file.write_all(WIPE_MARKER))
+}
+
+fn write_wipe_marker_using(
+    data_dir: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> Result<(), DeadhandError> {
     let path = data_dir.join(WIPE_MARKER_FILE);
-    write_synced(&path, WIPE_MARKER)
-        .map_err(|source| io_error("write wipe marker", &path, source))?;
-    sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))
+    let mut file =
+        File::create(&path).map_err(|source| io_error("create wipe marker", &path, source))?;
+    let result = write(&mut file)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| sync_directory(data_dir));
+    drop(file);
+    if let Err(source) = result {
+        // No keys were destroyed. A failed write/sync must not commit a wipe on restart.
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "the failed wipe marker could not be removed");
+        }
+        if let Err(error) = sync_directory(data_dir) {
+            tracing::warn!(%error, "the failed wipe marker removal could not be synced");
+        }
+        return Err(io_error("write wipe marker", &path, source));
+    }
+    Ok(())
 }
 
 fn wipe_marker_present(data_dir: &Path) -> Result<bool, DeadhandError> {
