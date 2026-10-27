@@ -33,16 +33,17 @@ pub(super) fn placeholders(
             );
         }
     }
-    let mailbox = app
+    let mailbox = match app
         .store()
         .mailbox()
         .mailbox_placeholders(local_account, peer)
-        .map_err(|error| match error {
-            hub_store::mailbox_next::MailboxError::Store(error) => {
-                MessageArchiveStoreError::Store(error)
-            }
-            _ => MessageArchiveStoreError::Corrupt("mailbox placeholder projection failed"),
-        })?;
+    {
+        Ok(rows) => rows,
+        Err(hub_store::mailbox_next::MailboxError::Store(error)) => {
+            return Err(MessageArchiveStoreError::Store(error).into());
+        }
+        Err(_) => Vec::new(),
+    };
     for row in mailbox {
         if shows_placeholder(row.content_type.as_str()) {
             projected.entry(row.packet_id).or_insert((
