@@ -11,7 +11,8 @@ mod region_growth;
 
 pub mod account_backup;
 pub mod account_backup_buddy;
-pub mod account_format_next;
+#[cfg(test)]
+mod account_format_vectors;
 pub mod account_governance;
 pub mod account_state_export;
 pub mod account_view;

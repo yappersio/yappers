@@ -2,10 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use hub_core::{
-    account_format_next::{ManifestIdBody, derive_manifest_id},
     bounded::BoundedVec,
     codec::{CanonicalWireError, decode_canonical_body_preserving_unknown},
     ids::{AccountId, DeliveryId, IrohEndpointId},
+    manifest::{ManifestIdBody, derive_manifest_id},
     wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 

@@ -3,13 +3,13 @@
 
 use super::*;
 use hub_core::{
-    account_format_next::{
-        DeviceAuthorizedPayload, GovernanceActionKind, GovernanceEnvelope, GovernanceOpIdBody,
-        GovernanceUnsigned, derive_governance_op_id,
-    },
     governance::{
         DeviceActivatedPayload, DeviceRevokedWithLanesPayload, GovernanceActionPayload,
         GovernanceRefs,
+    },
+    governance::{
+        DeviceAuthorizedPayload, GovernanceActionKind, GovernanceEnvelope, GovernanceOpIdBody,
+        GovernanceUnsigned, derive_governance_op_id,
     },
     ids::IrohEndpointId,
     wire::{SparseMerkleRoot, WireVersion},
@@ -204,8 +204,7 @@ fn manually_constructed_future_critical_manifest_and_operations_stay_unknown() {
     manifest.id_body = hub_core::codec::decode_canonical_body_preserving_unknown(&raw)
         .unwrap()
         .0;
-    manifest.manifest_id =
-        hub_core::account_format_next::derive_manifest_id(&manifest.id_body).unwrap();
+    manifest.manifest_id = hub_core::manifest::derive_manifest_id(&manifest.id_body).unwrap();
     assert!(matches!(
         witness.with_manifest(manifest),
         Err(MailboxAuthorityError::Canonical(

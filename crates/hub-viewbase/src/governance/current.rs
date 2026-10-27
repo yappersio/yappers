@@ -1,11 +1,13 @@
 //! Inbox-free authority witness backed by the same bounded governance reducer.
 
 use super::*;
-use hub_core::account_format_next::{
-    DeviceAuthorizedPayload as CurrentAuthorization, DeviceManifest as CurrentManifest,
-    GovernanceEnvelope as CurrentEnvelope,
-};
 use hub_core::codec::CanonicalWireError;
+use hub_core::{
+    governance::{
+        DeviceAuthorizedPayload as CurrentAuthorization, GovernanceEnvelope as CurrentEnvelope,
+    },
+    manifest::DeviceManifest as CurrentManifest,
+};
 
 /// Validation failures preserve unknown canonical evidence instead of treating it as permission.
 #[derive(Debug, thiserror::Error)]

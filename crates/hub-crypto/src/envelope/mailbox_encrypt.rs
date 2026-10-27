@@ -12,9 +12,9 @@
 use super::{PacketMetadata, PacketParties, encrypt_packet_prevalidated, validate_metadata};
 use crate::{CryptoError, DeviceKeyBundle, EntropySource};
 use hub_core::{
-    account_format_next::DeviceManifest,
     codec::{decode_canonical_body, encode_canonical_body},
     manifest::ActiveDeviceEntry,
+    manifest::DeviceManifest,
     packet::PacketEnvelope,
     wire::PacketNonce,
 };
