@@ -5,6 +5,8 @@ import { assertScopedId, assertSafeCount, array, record, exactKeys } from "./sco
 import type { Evidence, ReportDraft } from "../features/reporting/reportModel";
 export interface ReportRow { reportId: string; createdAtMs: number; targetKind: number; targetAccount: string | null; channelId: string | null; messageId: string | null; reason: number; note: string; evidence: (Evidence & {check: "matches" | "differs" | "notCheckable"})[]; state: number }
 export interface ReportsPage { accountId: string; spaceId: string; rows: ReportRow[]; nextCursor: string | null }
+export type ReportFact = Pick<ReportRow,"reportId"|"createdAtMs"|"state">;
+export interface ReportFactsPage {accountId:string;spaceId:string;rows:ReportFact[];nextCursor:string|null}
 const fail = () => { throw new BridgeValidationError("Invalid private report"); };
 export function parseReports(value: unknown, account: string, space: string): ReportsPage {
   const page = record(value, "Reports");
@@ -30,6 +32,19 @@ export function parseReports(value: unknown, account: string, space: string): Re
 export async function privateReports(accountId: string, spaceId: string, cursor: string | null = null) {
   assertScopedId(accountId,"Account"); assertScopedId(spaceId,"Space");
   return parseReports(await invoke("private_reports",{spaceId,cursor}),accountId,spaceId);
+}
+export function parseReportFacts(value:unknown,account:string,space:string): ReportFactsPage {
+  const page=record(value,"Report facts");exactKeys(page,["accountId","spaceId","rows","nextCursor"],"Report facts");
+  if (page.accountId !== account || page.spaceId !== space) fail();
+  const rows=array(page.rows,"Report facts");if (rows.length > 50) fail();
+  for (const value of rows) {const row=record(value,"Report fact");exactKeys(row,["reportId","createdAtMs","state"],"Report fact");assertScopedId(row.reportId,"Report");assertSafeCount(row.createdAtMs,"Report time");if (typeof row.state !== "number" || ![0,1,2].includes(row.state)) fail();}
+  if (page.nextCursor !== null) assertScopedId(page.nextCursor,"Report cursor");
+  if (new Set(rows.map((row) => (row as ReportFact).reportId)).size !== rows.length) fail();
+  return page as unknown as ReportFactsPage;
+}
+export async function privateReportFacts(accountId:string,spaceId:string,cursor:string|null=null) {
+  assertScopedId(accountId,"Account");assertScopedId(spaceId,"Space");
+  return parseReportFacts(await invoke("private_report_facts",{spaceId,cursor}),accountId,spaceId);
 }
 export async function submitReport(draft: ReportDraft) {
   const t = draft.target;

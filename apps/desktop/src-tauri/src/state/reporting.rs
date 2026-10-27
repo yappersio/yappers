@@ -71,6 +71,21 @@ pub struct ReportsResponse {
     rows: Vec<ReportDto>,
     next_cursor: Option<String>,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportFactDto {
+    report_id: String,
+    created_at_ms: u64,
+    state: u8,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportFactsResponse {
+    account_id: String,
+    space_id: String,
+    rows: Vec<ReportFactDto>,
+    next_cursor: Option<String>,
+}
 fn mapped(error: hub_app::ReportError) -> DesktopStateError {
     use hub_app::ReportError as E;
     DesktopStateError::Scoped(match error {
@@ -210,6 +225,22 @@ mod tests {
         };
         let receipt = state.submit_private_report(input).await.unwrap();
         assert!(!receipt.received);
+        let revision = state.revision.load(std::sync::atomic::Ordering::Acquire);
+        let network = state.network.lock().await;
+        let facts = state
+            .private_report_facts(space_id.clone(), None)
+            .await
+            .unwrap();
+        drop(network);
+        assert_eq!(facts.rows.len(), 1);
+        let facts_json = serde_json::to_value(&facts).unwrap();
+        assert_eq!(facts_json["rows"][0].as_object().unwrap().len(), 3);
+        assert!(!facts_json.to_string().contains("private note"));
+        assert!(!facts_json.to_string().contains("evidence"));
+        assert_eq!(
+            revision,
+            state.revision.load(std::sync::atomic::Ordering::Acquire)
+        );
         let page = state.private_reports(space_id.clone(), None).await.unwrap();
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].report_id, receipt.report_id);
@@ -235,6 +266,44 @@ fn evidence(input: ReportEvidenceInput) -> Result<ReportEvidence, DesktopStateEr
     })
 }
 impl DesktopState {
+    /// Background notifications receive no note/evidence/reporter projection and
+    /// never unlock a signing device or read canonical conversation content.
+    pub async fn private_report_facts(
+        &self,
+        space_id: String,
+        cursor: Option<String>,
+    ) -> Result<ReportFactsResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&space_id)?;
+        let after = cursor
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let _operation = self.operations.lock().await;
+        self.readonly_device_binding(context)?;
+        let page = self
+            .app
+            .scoped_rooms()
+            .reports(room, after, now_ms()?)
+            .map_err(mapped)?;
+        self.readonly_device_binding(context)?;
+        Ok(ReportFactsResponse {
+            account_id: encode_id(context.identity.account_id().as_bytes()),
+            space_id: encode_id(room.as_bytes()),
+            rows: page
+                .rows
+                .into_iter()
+                .map(|row| ReportFactDto {
+                    report_id: encode_id(row.report_id.as_bytes()),
+                    created_at_ms: row.statement.created_at_ms,
+                    state: row.state,
+                })
+                .collect(),
+            next_cursor: page.next.map(|id| encode_id(id.as_bytes())),
+        })
+    }
     async fn with_report_device<T: Send + 'static>(
         &self,
         run: impl FnOnce(&hub_crypto::DeviceKeyBundle, u64) -> Result<T, DesktopStateError>

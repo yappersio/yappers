@@ -5,6 +5,17 @@ use crate::{
 };
 use tauri::State;
 #[tauri::command]
+pub async fn private_report_facts(
+    space_id: String,
+    cursor: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::ReportFactsResponse, CommandError> {
+    state
+        .private_report_facts(space_id, cursor)
+        .await
+        .map_err(Into::into)
+}
+#[tauri::command]
 pub async fn submit_private_report(
     input: ReportInput,
     state: State<'_, DesktopState>,

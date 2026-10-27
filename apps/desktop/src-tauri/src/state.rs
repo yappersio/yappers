@@ -197,7 +197,7 @@ mod scoped_channel_access;
 mod scoped_channel_permissions;
 mod scoped_dashboard;
 mod scoped_moderation;
-pub use reporting::{ReportInput, ReportReceiptResponse, ReportsResponse};
+pub use reporting::{ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse};
 mod scoped_moderation_log;
 pub use scoped_moderation_log::ScopedModerationLogResponse;
 mod scoped_presence_scale;

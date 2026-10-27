@@ -1,4 +1,4 @@
-import { privateReports } from "../../bridge/reportingBridge";
+import { privateReportFacts } from "../../bridge/reportingBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -25,7 +25,7 @@ export function createReportSources(context: InboxSourceContext) {
         try {
           const rows = [];let cursor: string|null = null;
           for (let page = 0; page < 6; page++) {
-            const result = await privateReports(context.accountId,space.spaceId,cursor);
+            const result = await privateReportFacts(context.accountId,space.spaceId,cursor);
             if (!context.active()) return;
             rows.push(...result.rows);cursor = result.nextCursor;if (!cursor) break;
           }
