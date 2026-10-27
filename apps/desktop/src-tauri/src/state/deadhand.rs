@@ -399,9 +399,10 @@ impl DesktopState {
         match self.app_locked() {
             Some(true) if self.app.deadhand_inactivity_due(now_ms) => DeadhandTick::Wipe,
             Some(false)
-                if now_ms
-                    .saturating_sub(self.deadhand.last_presence_ms.load(Ordering::Acquire))
-                    >= PRESENCE_INTERVAL_MS =>
+                if now_ms < self.deadhand.last_presence_ms.load(Ordering::Acquire)
+                    || now_ms
+                        .saturating_sub(self.deadhand.last_presence_ms.load(Ordering::Acquire))
+                        >= PRESENCE_INTERVAL_MS =>
             {
                 self.record_deadhand_presence(now_ms);
                 DeadhandTick::Idle
@@ -429,7 +430,7 @@ impl DesktopState {
         }
         self.deadhand
             .last_presence_ms
-            .fetch_max(now_ms, Ordering::AcqRel);
+            .store(now_ms, Ordering::Release);
     }
 
     pub(crate) fn flush_deadhand_activity(&self) {

@@ -241,20 +241,20 @@ impl HubApp {
             .unwrap_or_else(PoisonError::into_inner);
         // Retain activity before any fallible I/O. Retries must keep this timestamp,
         // never substitute the retry time, which could extend a locked app's deadline.
-        *pending = Some(pending.unwrap_or(0).max(now_ms));
+        let activity = pending.unwrap_or(0).max(now_ms);
+        *pending = Some(activity);
         let data_dir = self.store().data_dir();
         let mut stored = load_settings(data_dir)?;
         if stored.inactivity_days.is_none() {
             *pending = None;
             return Ok(());
         }
-        stored.last_unlocked_ms = stored.last_unlocked_ms.max(pending.unwrap());
-        store_activity(data_dir, stored.last_unlocked_ms)?;
-        match store_settings(data_dir, &stored) {
-            Ok(()) => *pending = None,
-            Err(error) => {
-                tracing::warn!(%error, "deadhand activity is durable; settings will retry")
-            }
+        stored.last_unlocked_ms = activity;
+        store_activity(data_dir, activity)?;
+        // The independent record resolved the pending write, even if settings still fail.
+        *pending = None;
+        if let Err(error) = store_settings(data_dir, &stored) {
+            tracing::warn!(%error, "deadhand activity is durable; settings will retry");
         }
         Ok(())
     }
@@ -269,7 +269,7 @@ impl HubApp {
         let data_dir = self.store().data_dir();
         let mut stored = load_settings(data_dir)?;
         if let Some(activity) = pending.or(load_activity(data_dir)?) {
-            stored.last_unlocked_ms = stored.last_unlocked_ms.max(activity);
+            stored.last_unlocked_ms = activity;
             store_activity(data_dir, stored.last_unlocked_ms)?;
             persist_settings(data_dir, &stored)?;
             *pending = None;
@@ -472,14 +472,13 @@ impl HubApp {
             .deadhand_file
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *pending = Some(pending.unwrap_or(0).max(now_ms));
-        next.last_unlocked_ms = load_settings(self.store().data_dir())?
-            .last_unlocked_ms
-            .max(next.last_unlocked_ms)
-            .max(pending.unwrap());
+        let activity = pending.unwrap_or(0).max(now_ms);
+        *pending = Some(activity);
+        next.last_unlocked_ms = activity;
         let data_dir = self.store().data_dir();
         if next.inactivity_days.is_some() || load_settings(data_dir)?.inactivity_days.is_some() {
-            store_activity(data_dir, next.last_unlocked_ms)?;
+            store_activity(data_dir, activity)?;
+            *pending = None;
         }
         store_settings(data_dir, &next)?;
         *pending = None;
@@ -820,12 +819,13 @@ fn settings_with_activity(
     let Some(activity) = pending.or(load_activity(data_dir)?) else {
         return Ok(stored);
     };
-    stored.last_unlocked_ms = stored.last_unlocked_ms.max(activity);
+    stored.last_unlocked_ms = activity;
     *pending = Some(activity);
     // Retrying is not new activity and must not restart an already-valid grace period.
-    match store_activity(data_dir, stored.last_unlocked_ms)
-        .and_then(|()| persist_settings(data_dir, &stored))
-    {
+    match store_activity(data_dir, activity).and_then(|()| {
+        *pending = None;
+        persist_settings(data_dir, &stored)
+    }) {
         Ok(()) => *pending = None,
         Err(error) => tracing::warn!(%error, "the deadhand's pending activity write will retry"),
     }

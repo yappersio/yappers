@@ -596,3 +596,28 @@ async fn a_marker_write_failure_keeps_the_inactivity_owner_alive_for_a_bounded_r
         "an actual wipe owns shutdown"
     );
 }
+
+#[tokio::test]
+async fn the_unlocked_owner_heals_a_saved_forward_clock_excursion_on_its_next_tick() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    let timer = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    let start = timer.last_unlocked_at_ms.unwrap();
+    assert_eq!(
+        state.deadhand_tick(start + 300 * DAY_MS),
+        DeadhandTick::Idle
+    );
+    assert_eq!(
+        state.deadhand_status().unwrap().last_unlocked_at_ms,
+        Some(start + 300 * DAY_MS)
+    );
+    let corrected = start + PRESENCE_INTERVAL_MS;
+    assert_eq!(state.deadhand_tick(corrected), DeadhandTick::Idle);
+    let settings = state.deadhand_status().unwrap();
+    assert_eq!(settings.last_unlocked_at_ms, Some(corrected));
+    assert_eq!(settings.wipe_due_at_ms, Some(corrected + 4 * DAY_MS));
+}
