@@ -32,6 +32,7 @@ it("recovers old unread mentions/replies/roles, bounds twenty and excludes own/b
     channel: "c",
     context: "general",
     now: 9_000_000,
+    startedAt: 8_999_000,
   };
   expect(backfillMentions(input)).toHaveLength(20);
   const rows = [
@@ -51,4 +52,36 @@ it("recovers old unread mentions/replies/roles, bounds twenty and excludes own/b
   expect(events.every((event) => event.at === input.now && !event.context.includes("hello"))).toBe(
     true,
   );
+});
+
+it("never quietly claims a live message; pre-run and outside-window messages still qualify", () => {
+  const events = backfillMentions({
+    page: [message(999), message(1000), message(1001)],
+    account: "me",
+    names: ["Deniz"],
+    blocked: new Set(),
+    cursor: null,
+    space: "s",
+    channel: "c",
+    context: "general",
+    now: 1002,
+    startedAt: 1000,
+  });
+  expect(events.map((event) => event.source.type === "channel" && event.source.createdAt)).toEqual([
+    999,
+  ]);
+  expect(
+    backfillMentions({
+      page: [message(1001)],
+      account: "me",
+      names: ["Deniz"],
+      blocked: new Set(),
+      cursor: null,
+      space: "s",
+      channel: "c",
+      context: "",
+      now: 1_000_000,
+      startedAt: 1000,
+    }),
+  ).toHaveLength(1);
 });

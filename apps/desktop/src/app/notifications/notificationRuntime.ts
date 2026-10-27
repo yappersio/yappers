@@ -1,7 +1,7 @@
 import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
-import { inboxCopy, inboxTitle } from "./inboxCopy";
-import { deliveredNotice, playsLocalNotificationSound } from "./notificationDeliveryPolicy";
-import { registeredInboxContext } from "./inboxRegistry";
+import { inboxCopy } from "./inboxCopy";
+import { playsLocalNotificationSound } from "./notificationDeliveryPolicy";
+import { createInboxDeliverySink } from "./inboxDeliverySink";
 import { logoNotification as inboxLogoNotice } from "../../shared/ui/brand/logoMotionSignals";
 // The notification engine on the real app (plan slice T5): the stores, bridge calls and outputs
 // `createNotificationEngine` takes, wired to the desktop. The only module of the feature that
@@ -97,59 +97,22 @@ export function createDesktopNotificationEngine(
     }),
   });
   let uninstall: (() => void) | null = null;
-  let recent: number[] = [];
   return {
     start(accountId) {
       uninstall?.();
       owner = accountId;
-      recent = [];
-      uninstall = installInboxDelivery((event, delivery, original) => {
-        if (owner !== accountId) return;
-        const preferences = notificationPreferencesStore.getState().preferences;
-        if (preferences.doNotDisturb) return;
-        inboxLogoNotice(accountId);
-        if (delivery?.sound) sounds.play(delivery.sound);
-        if (
-          !preferences.desktop ||
-          delivery?.toast === false ||
-          (environment.windowFocused() && !environment.appLocked())
-        )
-          return;
-        const now = environment.now();
-        recent = recent.filter((at) => now - at < 5000);
-        if (recent.length >= 5) return;
-        recent.push(now);
-        const locale = document.documentElement.lang;
-        const source = event.source;
-        const target =
-          source.type === "channel"
-            ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel }
-            : source.type === "direct" || source.type === "invite" || source.type === "call"
-              ? { kind: "direct" as const, peerAccountId: source.peer }
-              : source.type === "friend" || source.type === "buddy"
-                ? { kind: "person" as const, accountId: source.peer }
-                : undefined;
-        const notice =
-          (preferences.showContent && event.count > 1) || !original
-            ? {
-                title: inboxTitle(event.kind, locale, event.actor, event.count),
-                body: event.context || registeredInboxContext(event.kind, locale),
-                target,
-              }
-            : original;
-        notifier.show(
-          deliveredNotice(
-            {
-              windowFocused: environment.windowFocused(),
-              open: environment.openConversation(),
-              locked: environment.appLocked(),
-            },
-            notice,
-            environment.copy(),
-            isMobileRuntime(),
-          ),
-        );
-      });
+      uninstall = installInboxDelivery(
+        createInboxDeliverySink({
+          current: () => owner === accountId,
+          preferences: () => notificationPreferencesStore.getState().preferences,
+          visualNotice: () => inboxLogoNotice(accountId),
+          locale: () => document.documentElement.lang,
+          environment,
+          sounds,
+          notifier,
+          mobile: isMobileRuntime(),
+        }),
+      );
       engine.start(accountId);
     },
     stop() {

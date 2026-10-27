@@ -1,3 +1,4 @@
+import { beginChannelLook } from "./channelLookActivity";
 import { isChannelMuted, isSpaceMuted } from "./notificationPreferences";
 import { groupDataSnapshot } from "../../features/groups/groupData";
 import { readChatPreferences } from "../../features/groups/chatPreferences";
@@ -75,7 +76,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     return [profileName, local?.displayName ?? null];
   }
 
-  async function evaluate(spaceId: string, channelId: string): Promise<void> {
+  async function evaluate(spaceId: string, channelId: string): Promise<boolean> {
     const key = `${spaceId}/${channelId}`;
     if (
       isSpaceMuted(context.preferences(), spaceId) ||
@@ -83,13 +84,13 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       (!deps.emit && channelIsSilent(context.preferences(), { spaceId, channelId }))
     ) {
       seen.delete(key);
-      return;
+      return false;
     }
     let facts = readFacts(spaceId, channelId);
     if (facts.channel === null) {
       // A channel created a moment ago is not in the cached list yet.
       await deps.refreshChannels(spaceId);
-      if (!context.active()) return;
+      if (!context.active()) return false;
       facts = readFacts(spaceId, channelId);
     }
     const { space, channel } = facts;
@@ -105,13 +106,13 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         group.syncing ||
         readChatPreferences(context.accountId).muted.includes(`group:${spaceId}`))
     )
-      return;
-    if (channel === null || channel.channelType !== "text") return;
-    if (space !== null && (!space.isMember || space.archived)) return;
+      return false;
+    if (channel === null || channel.channelType !== "text") return false;
+    if (space !== null && (!space.isMember || space.archived)) return false;
 
     const page = await deps.fetchChannelMessages(spaceId, channelId);
     const account = readReadyAccount(deps.canonical, context.accountId);
-    if (!context.active() || account === null) return;
+    if (!context.active() || account === null) return false;
     const result = detectNewChannelMessages({
       seen: seen.get(key),
       page,
@@ -120,7 +121,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       nowMs: deps.environment.now(),
     });
     rememberBounded(seen, key, result.seen, MAX_WATCHED_CHANNELS);
-    if (result.fresh.length === 0) return;
+    if (result.fresh.length === 0) return false;
 
     const names = ownNames(spaceId, account.displayName);
     // A reply to one of the reader's own messages mentions it too (test round 1, T20), as a
@@ -135,7 +136,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     const mention = mentions(subject);
     // A Space's default level follows its member count (P-PRESENCE-SCALE section 4).
     await learnSpaceMemberTotal(spaceId);
-    if (!context.active()) return;
+    if (!context.active()) return false;
     const delivery = decideChannelMessage(
       context.preferences(),
       context.attention(),
@@ -143,16 +144,17 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       mention,
       spaceNotificationLevel(context.preferences(), notificationLevelsStore.getState(), spaceId),
     );
-    if (delivery === null && !deps.emit) return;
+    if (delivery === null && !deps.emit) return false;
     const level = spaceNotificationLevel(
       context.preferences(),
       notificationLevelsStore.getState(),
       spaceId,
     );
-    if (level === "nothing" || (level === "mentions" && !mention)) return;
+    if (level === "nothing" || (level === "mentions" && !mention)) return false;
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
     for (const message of deps.emit ? [...result.fresh].reverse() : [subject]) {
       const messageMention = mentions(message);
+      if (!messageMention && message !== subject) continue;
       if (level === "mentions" && !messageMention) continue;
       const messageDelivery = decideChannelMessage(
         context.preferences(),
@@ -169,7 +171,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
       });
       context.deliver(
-        messageDelivery,
+        message === subject ? messageDelivery : { toast: false, sound: null },
         {
           ...channelNotice(deps.environment.copy(), {
             spaceName: group?.name ?? space?.name ?? null,
@@ -205,12 +207,21 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         },
       );
     }
+    return true;
   }
 
   /** One look at a channel, shared with the look an event of its own asks for. */
   function look(spaceId: string, channelId: string): Promise<void> {
     return context
-      .coalesce(`channel:${spaceId}/${channelId}`, () => evaluate(spaceId, channelId))
+      .coalesce(`channel:${spaceId}/${channelId}`, async () => {
+        const finish = beginChannelLook(context.accountId, `${spaceId}/${channelId}`);
+        let fresh = false;
+        try {
+          fresh = await evaluate(spaceId, channelId);
+        } finally {
+          finish(fresh);
+        }
+      })
       .catch(() => undefined);
   }
 

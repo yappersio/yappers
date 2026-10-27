@@ -18,6 +18,16 @@ export interface InboxDocument {
   firstFriendSeen: boolean;
   ext: Record<string, unknown>;
 }
+export const INBOX_READ_TIMEOUT_MS = 5_000;
+function boundedRead<T>(operation: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error("inbox_read_timeout")),
+      INBOX_READ_TIMEOUT_MS,
+    );
+    operation.then(resolve, reject).finally(() => clearTimeout(timeout));
+  });
+}
 const empty = (): InboxDocument => ({
   version: 1,
   items: [],
@@ -88,44 +98,41 @@ export function activateInbox(accountId: string | null): Promise<void> {
   ready =
     accountId === null
       ? Promise.resolve()
-      : writing
-          .catch(() => {})
-          .then(() => readDeviceInbox(accountId))
-          .then(
-            (raw) => {
-              if (own !== generation) return;
-              const value = raw as Partial<InboxDocument> | undefined;
-              const document =
-                value?.version === 1 && Array.isArray(value.items)
-                  ? {
-                      ...empty(),
-                      items: trimInbox(
-                        value.items
-                          .slice(0, 1000)
-                          .map(parseInboxItem)
-                          .filter((item): item is InboxItem => item !== null),
-                        Date.now(),
-                      ),
-                      buddyNudgeSeen: value.buddyNudgeSeen === true,
-                      firstFriendSeen: value.firstFriendSeen === true,
-                      ext:
-                        value.ext && typeof value.ext === "object" && !Array.isArray(value.ext)
-                          ? value.ext
-                          : {},
-                    }
-                  : empty();
-              inboxStore.setState({
-                document,
-                ready: true,
-                nudge: document.firstFriendSeen && !document.buddyNudgeSeen,
-              });
-              if (raw !== undefined) persistInbox();
-            },
-            () => {
-              if (own === generation)
-                inboxStore.setState({ ready: true, readFailed: true, saveFailed: true });
-            },
-          );
+      : boundedRead(writing.catch(() => {}).then(() => readDeviceInbox(accountId))).then(
+          (raw) => {
+            if (own !== generation) return;
+            const value = raw as Partial<InboxDocument> | undefined;
+            const document =
+              value?.version === 1 && Array.isArray(value.items)
+                ? {
+                    ...empty(),
+                    items: trimInbox(
+                      value.items
+                        .slice(0, 1000)
+                        .map(parseInboxItem)
+                        .filter((item): item is InboxItem => item !== null),
+                      Date.now(),
+                    ),
+                    buddyNudgeSeen: value.buddyNudgeSeen === true,
+                    firstFriendSeen: value.firstFriendSeen === true,
+                    ext:
+                      value.ext && typeof value.ext === "object" && !Array.isArray(value.ext)
+                        ? value.ext
+                        : {},
+                  }
+                : empty();
+            inboxStore.setState({
+              document,
+              ready: true,
+              nudge: document.firstFriendSeen && !document.buddyNudgeSeen,
+            });
+            if (raw !== undefined) persistInbox();
+          },
+          () => {
+            if (own === generation)
+              inboxStore.setState({ ready: true, readFailed: true, saveFailed: true });
+          },
+        );
   return ready;
 }
 export async function addInboxEvent(accountId: string, event: InboxEvent): Promise<boolean> {

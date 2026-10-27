@@ -1,3 +1,5 @@
+import { MentionBackfillPlan, type BackfillChannel } from "./mentionBackfillPlan";
+import { channelLookState, channelLookVersion, followChannelLooks } from "./channelLookActivity";
 import { diffBuddyPicks, parseBuddyObservations } from "./buddyPickDiff";
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { screenShareStore } from "../../features/screenShare/screenShareStore";
@@ -24,7 +26,7 @@ import { inboxChangeSuppressed as suppressed } from "../../state/inboxLocalChang
 import * as diff from "./inboxSourceDiffs";
 import { scopedChannelMessages, scopedChannelReadMarker } from "../../bridge/scopedMessagesBridge";
 import { CatchUpQueue } from "../../features/messages/catchUpQueue";
-import { backfillCandidates, backfillMentions } from "./mentionBackfill";
+import { backfillMentions } from "./mentionBackfill";
 import {
   isChannelMuted,
   isSpaceMuted,
@@ -88,6 +90,7 @@ export function startInboxSources(
   const downloads = new Map<string, string>();
   let sharesSeen: Set<string> | null = null;
   const startedAt = Date.now();
+  const backfillPlan = new MentionBackfillPlan(channelLookVersion());
   const emit = (event: InboxEvent, initial = false) => {
     if (alive) publishInboxEvent(accountId, event, initial ? quiet : undefined);
   };
@@ -153,6 +156,7 @@ export function startInboxSources(
         channel,
         context: `${name} / ${spaceName(space)}`,
         now: Date.now(),
+        startedAt,
       });
       for (const event of events) emit(event, true);
     },
@@ -283,24 +287,7 @@ export function startInboxSources(
       for (const entry of Object.values(query.entries)) {
         if (entry.status !== "ready" || !diff.changedSource(changed, entry)) continue;
         if (entry.kind === "channels" && diff.changedSource(changed, entry.channels)) {
-          backfill.add(
-            backfillCandidates(entry.channels).map(
-              (channel) => `${entry.spaceId}/${channel.channelId}`,
-            ),
-          );
-          for (const channel of entry.channels) {
-            if (
-              inbox.document.items.some(
-                (item) =>
-                  !item.outcome &&
-                  item.source.type === "channel" &&
-                  item.source.space === entry.spaceId &&
-                  item.source.channel === channel.channelId,
-              )
-            ) {
-              void marker(entry.spaceId, channel.channelId).catch(() => {});
-            }
-          }
+          // Decisions use counts and live activity, not the list object's identity.
         }
         if (entry.kind === "messages" && diff.changedSource(changed, entry.messages)) {
           const route = `/spaces/${entry.spaceId}/channels/${entry.channelId}`;
@@ -373,6 +360,38 @@ export function startInboxSources(
             emit(event, event.source.type === "join" && event.source.requestedAt < startedAt);
           }
         }
+      }
+    }
+    const channelsForPass: BackfillChannel[] = [];
+    for (const entry of Object.values(query.entries)) {
+      if (entry.kind !== "channels" || entry.status !== "ready") continue;
+      for (const channel of entry.channels) {
+        if (channel.channelType !== "text") continue;
+        const key = `${entry.spaceId}/${channel.channelId}`;
+        const activity = channelLookState(accountId, key);
+        channelsForPass.push({
+          key,
+          unread: channel.unreadCount,
+          liveVersion: activity.version,
+          pending: activity.pending > 0,
+        });
+      }
+    }
+    const pass = backfillPlan.pass(channelsForPass);
+    backfill.add(pass.backfill);
+    for (const key of pass.markers) {
+      if (pass.backfill.includes(key)) continue;
+      const [space, channel] = key.split("/");
+      if (
+        inbox.document.items.some(
+          (item) =>
+            !item.outcome &&
+            item.source.type === "channel" &&
+            item.source.space === space &&
+            item.source.channel === channel,
+        )
+      ) {
+        void marker(space, channel).catch(() => {});
       }
     }
     const joins = scopedJoinsStore.getState();
@@ -542,6 +561,7 @@ export function startInboxSources(
     });
   }
   const subscriptions = [
+    followChannelLooks(schedule),
     canonicalStore.subscribe(schedule),
     scopedSpaceQueryStore.subscribe(schedule),
     scopedJoinsStore.subscribe(schedule),
@@ -556,30 +576,15 @@ export function startInboxSources(
   let unlisten: (() => void) | null = null;
   void listenForInvalidations((event) => {
     if (!alive || (event.accountId !== null && event.accountId !== accountId)) return;
-    if (event.full) fetchedJoins.clear();
+    if (event.full) {
+      fetchedJoins.clear();
+      backfillPlan.reset();
+    }
     if (event.full || event.scopes.some((scope) => scope.kind === "account")) {
       void refreshBackupBuddies().catch(() => {});
     }
     for (const scope of event.scopes)
       if (scope.kind === "space") fetchedJoins.delete(scope.spaceId);
-    for (const item of inboxStore.getState().document.items) {
-      if (
-        !item.outcome &&
-        item.source.type === "channel" &&
-        (event.full ||
-          event.scopes.some(
-            (scope) =>
-              scope.kind === "account" ||
-              scope.kind === "spaceList" ||
-              ((scope.kind === "space" || scope.kind === "spaceChannel") &&
-                item.source.type === "channel" &&
-                scope.spaceId === item.source.space &&
-                (scope.kind === "space" || scope.channelId === item.source.channel)),
-          ))
-      ) {
-        void marker(item.source.space, item.source.channel).catch(() => {});
-      }
-    }
     schedule();
   }).then(
     (stop) => {

@@ -57,6 +57,8 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     const delivery = decideDirectMessage(context.preferences(), context.attention(), peerAccountId);
     if (delivery === null && !deps.emit) return;
     for (const fresh of deps.emit ? [...result.fresh].reverse() : [newest]) {
+      const bell = fresh.replyTo?.mentionsReader || findSpaceLinkAtoms(fresh.text).length > 0;
+      if (fresh !== newest && !bell) continue;
       const atom = findSpaceLinkAtoms(fresh.text)[0];
       const invite = atom
         ? detectSpaceInviteLinkMessage(fresh.text.slice(atom.start, atom.end))
@@ -69,7 +71,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
           : null;
       if (!context.active()) return;
       context.deliver(
-        delivery,
+        fresh === newest ? delivery : { toast: false, sound: null },
         {
           ...directNotice(deps.environment.copy(), {
             sender: contactDisplayName(
@@ -83,7 +85,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
         },
         {
           id: `direct:${peerAccountId}:${fresh.archiveSeq}`,
-          kind: invite ? "spaceInvite" : fresh.replyTo ? "reply" : "directMessage",
+          kind: invite ? "spaceInvite" : fresh.replyTo?.mentionsReader ? "reply" : "directMessage",
           at: fresh.createdAtMs,
           actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
           context: "",

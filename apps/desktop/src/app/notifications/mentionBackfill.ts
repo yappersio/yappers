@@ -1,3 +1,4 @@
+import { RECENT_MESSAGE_MS } from "./channelMessages";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { InboxEvent } from "./inboxModel";
@@ -19,9 +20,12 @@ export function backfillMentions(input: {
   channel: string;
   context: string;
   now: number;
+  startedAt: number;
 }): InboxEvent[] {
   return input.page.slice(0, 20).flatMap((message) => {
     if (
+      (message.createdAtMs >= input.startedAt &&
+        message.createdAtMs >= input.now - RECENT_MESSAGE_MS) ||
       message.content.kind !== "available" ||
       message.authorAccountId === input.account ||
       message.newcomer ||

@@ -6,15 +6,15 @@ import {
   isChannelMuted,
   isSpaceMuted,
 } from "./notificationPreferences";
-import type { InboxEvent, InboxItem } from "./inboxModel";
+import { metadataInboxEvent, type InboxEvent, type InboxItem } from "./inboxModel";
 import type { Delivery } from "./notificationDecision";
 import type { Notice } from "./notificationText";
-type DeliverySink = (
+export type InboxDeliverySink = (
   event: InboxItem,
   delivery: Delivery | null | undefined,
   notice?: Notice,
 ) => void;
-let sink: DeliverySink | null = null;
+let sink: InboxDeliverySink | null = null;
 const pending = new Map<
   string,
   {
@@ -28,7 +28,7 @@ function clearPending() {
   for (const entry of pending.values()) clearTimeout(entry.timer);
   pending.clear();
 }
-export function installInboxDelivery(next: DeliverySink): () => void {
+export function installInboxDelivery(next: InboxDeliverySink): () => void {
   clearPending();
   sink = next;
   return () => {
@@ -62,27 +62,33 @@ export function publishInboxEvent(
     prefs.doNotDisturb ||
     inboxDefinition(event.kind).os === "quiet" ||
     (delivery?.toast === false && delivery.sound === null);
+  const deliverWithoutStorage = () => {
+    if (!enabled || quiet) return;
+    sink?.(
+      {
+        ...metadataInboxEvent(event),
+        at: Date.now(),
+        acknowledgedAt: null,
+        outcome: null,
+        count: 1,
+        receipts: [event.id],
+      },
+      delivery,
+      notice,
+    );
+  };
   // Ordinary unread messages belong in their conversation list, never in the bell.
   if (event.kind === "directMessage" || event.kind === "channelMessage") {
-    if (enabled && !quiet && delivery)
-      sink?.(
-        {
-          ...event,
-          at: Date.now(),
-          context: "",
-          acknowledgedAt: null,
-          outcome: null,
-          count: 1,
-          receipts: [event.id],
-        },
-        delivery,
-        notice,
-      );
+    if (delivery) deliverWithoutStorage();
     return;
   }
   void addInboxEvent(accountId, event).then((fresh) => {
     if (inboxStore.getState().accountId !== accountId) return;
     if (!enabled && fresh) acknowledgeInbox(event.id);
+    if (inboxStore.getState().readFailed) {
+      deliverWithoutStorage();
+      return;
+    }
     if (!fresh || !enabled || quiet) return;
     const item = inboxStore
       .getState()

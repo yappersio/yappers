@@ -1,3 +1,4 @@
+import { restartWithInboxCleanup } from "./bootstrap/startFresh";
 import { discardInbox } from "./notifications/inboxStore";
 // The startup states in the pre-product frame (design-system 10.14):
 // loading (the look's stage with the wordmark and a spinner, no card, shown
@@ -181,8 +182,7 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
       // The app restarts once the folder moved; a refusal shows in the dialog.
       action: async (): Promise<ConfirmActionResult<void>> => {
         try {
-          await discardInbox();
-          await moveDataAsideAndRestart();
+          await restartWithInboxCleanup(moveDataAsideAndRestart, discardInbox);
           return { ok: true };
         } catch (error) {
           return { ok: false, message: text.freshStartFailed(commandErrorCode(error)) };
