@@ -162,6 +162,7 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
                 {item.kind === "create" ? <Plus size={15} /> : <Link2 size={15} />}
               </span>
             </span>
+            {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
           </button>
         </HubTooltip>
       );

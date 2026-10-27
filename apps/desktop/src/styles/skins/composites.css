@@ -100,13 +100,11 @@
     --_cut: var(--hub-cut-m);
     --_line: var(--hub-line-default);
     --_line-w: var(--hub-line-width);
-    clip-path: polygon(
-      0 0,
-      calc(100% - var(--hub-cut-m)) 0,
-      100% var(--hub-cut-m),
-      100% 100%,
-      0 100%
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--hub-cut-m);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
 
   .hub-scope-composer.hub-part-bar:focus-within {
@@ -120,21 +118,11 @@
   .hub-scope-composer.hub-part-bar:focus-within::before {
     background: var(--_line);
     box-shadow: none;
-    clip-path: polygon(
-      evenodd,
-      0 0,
-      calc(100% - var(--_cut)) 0,
-      100% var(--_cut),
-      100% 100%,
-      0 100%,
-      0 0,
-      var(--_line-w) var(--_line-w),
-      var(--_line-w) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
-      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
-      var(--_line-w) var(--_line-w)
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-ring);
     forced-color-adjust: none;
   }
 
@@ -168,34 +156,22 @@
     inset: 0;
     z-index: var(--hub-layer-local-raised);
     background: var(--_line);
-    clip-path: polygon(
-      evenodd,
-      0 0,
-      calc(100% - var(--_cut)) 0,
-      100% var(--_cut),
-      100% 100%,
-      0 100%,
-      0 0,
-      var(--_line-w) var(--_line-w),
-      var(--_line-w) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
-      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
-      var(--_line-w) var(--_line-w)
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-ring);
     forced-color-adjust: none;
     pointer-events: none;
   }
 
   .hub-scope-composer.hub-part-send::before,
   .hub-scope-composer.hub-part-send::after {
-    clip-path: polygon(
-      0 0,
-      calc(100% - var(--hub-cut-s)) 0,
-      100% var(--hub-cut-s),
-      100% 100%,
-      0 100%
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--hub-cut-s);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
 
   .hub-scope-attachment-card.hub-part-root {

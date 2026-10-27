@@ -72,7 +72,11 @@
     border-radius: 0;
     background: var(--hub-surface-raised);
     /* The edge is the notched ring (styles/skins/relay-notch.css). */
-    clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--hub-cut-m);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
 
   .hub-scope-home-panel.hub-part-icon {

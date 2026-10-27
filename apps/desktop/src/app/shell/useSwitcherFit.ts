@@ -1,53 +1,79 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-
-/** Keep the full decorated strip only while its natural contents fit. Remember
- * that budget while the menu is mounted, so resizing cannot oscillate layouts. */
+import { SwitcherFitMemory, type SwitcherDensity } from "./switcherFitModel";
+/** Remember each richer presentation's width budget to prevent resize oscillation. */
 export function useSwitcherFit(
-  root: RefObject<HTMLElement | null>, enabled: boolean, forcedMenu: boolean, content: unknown,
-): boolean {
-  const required = useRef(0);
-  const [menu, setMenu] = useState(false);
+  root: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  content: unknown,
+): SwitcherDensity {
+  const memory = useRef(new SwitcherFitMemory());
+  const [density, setDensity] = useState<SwitcherDensity>("names");
   useLayoutEffect(() => {
-    if (root.current?.querySelector('.shell-spaces-menu[aria-expanded="true"]')) return;
-    required.current = 0;
-    setMenu(false);
-  }, [root, content]);
+    memory.current.reset();
+    setDensity("names");
+  }, [content]);
   useLayoutEffect(() => {
-    if (!enabled || forcedMenu) return;
+    if (!enabled) return;
     const element = root.current;
-    const shell = element?.closest<HTMLElement>('[data-scope="shell"][data-part="root"]');
-    if (!element || !shell) return;
+    if (!element) return;
     const measure = () => {
-      // An open menu keeps its trigger and keyboard focus through live updates
-      // or a resize. Its next closed measurement can restore the full strip.
-      if (element.querySelector('.shell-spaces-menu[aria-expanded="true"]')) return;
-      const width = shell.clientWidth;
-      if (menu) {
-        if (width >= required.current) setMenu(false);
-        return;
+      if (document.fonts.status !== "loaded") return;
+      const scroller = element.querySelector<HTMLElement>("[data-scroller]");
+      if (!scroller || element.clientWidth === 0) return;
+      const budget = element.clientWidth;
+      const gap = parseFloat(getComputedStyle(element).getPropertyValue("--hub-space-2")) || 8;
+      let overflow = Math.max(
+        scroller.scrollWidth - scroller.clientWidth,
+        element.scrollWidth - element.clientWidth,
+      );
+      const clipped =
+        density === "names" &&
+        [...scroller.querySelectorAll<HTMLElement>('[data-part="label"], [data-part="name"]')].some(
+          (label) =>
+            label.clientWidth > 1 &&
+            label.scrollWidth > label.clientWidth + 1 &&
+            getComputedStyle(label).overflowX !== "visible",
+        );
+      if (density !== "icons") {
+        const edge = scroller.getBoundingClientRect();
+        const cutAtEdge = [...scroller.querySelectorAll<HTMLElement>('[data-part="label"]')].some(
+          (label) => {
+            const rect = label.getBoundingClientRect();
+            return (
+              rect.width > 1 &&
+              rect.right > edge.left &&
+              rect.left < edge.right &&
+              (rect.left < edge.left - 1 || rect.right > edge.right + 1)
+            );
+          },
+        );
+        if (cutAtEdge) overflow = Math.max(overflow, 2);
       }
-      const scroller = element.querySelector<HTMLElement>('[data-scroller]');
-      if (!scroller) return;
-      const clippedLabel = [...element.querySelectorAll<HTMLElement>('[data-part="label"], [data-part="name"]')]
-        .some(label => label.clientWidth > 1 && label.scrollWidth > label.clientWidth + 1 &&
-          getComputedStyle(label).overflowX !== "visible");
-      const overflow = Math.max(scroller.scrollWidth - scroller.clientWidth,
-        element.scrollWidth - element.clientWidth);
-      if (clippedLabel || overflow > 1) {
-        const gap = parseFloat(getComputedStyle(element).getPropertyValue('--hub-space-2')) || 8;
-        required.current = clippedLabel ? Infinity : width + overflow + gap;
-        setMenu(true);
-      }
+      setDensity(memory.current.measure(budget, overflow, clipped, gap));
     };
     const observer = new ResizeObserver(measure);
-    observer.observe(shell);
     observer.observe(element);
     for (const child of element.children) observer.observe(child);
-    for (const label of element.querySelectorAll('[data-part="label"], [data-part="name"]')) observer.observe(label);
+    for (const label of element.querySelectorAll('[data-part="label"], [data-part="name"]'))
+      observer.observe(label);
+    for (const entry of element.querySelectorAll('[data-part="entry"]')) observer.observe(entry);
+    const scroller = element.querySelector<HTMLElement>("[data-scroller]");
+    scroller?.addEventListener("scroll", measure, { passive: true });
+    document.fonts.addEventListener("loadingdone", measure);
+    const mutations = new MutationObserver(measure);
+    mutations.observe(element, { childList: true, subtree: true });
     let active = true;
-    void document.fonts.ready.then(() => { if (active) measure(); });
+    void document.fonts.ready.then(() => {
+      if (active) measure();
+    });
     measure();
-    return () => { active = false; observer.disconnect(); };
-  }, [root, enabled, forcedMenu, content, menu]);
-  return enabled && menu;
+    return () => {
+      active = false;
+      observer.disconnect();
+      scroller?.removeEventListener("scroll", measure);
+      document.fonts.removeEventListener("loadingdone", measure);
+      mutations.disconnect();
+    };
+  }, [root, enabled, content, density]);
+  return enabled ? density : "names";
 }

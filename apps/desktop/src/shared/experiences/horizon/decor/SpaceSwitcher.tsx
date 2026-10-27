@@ -17,7 +17,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // them and bring each to the apex. When the focus moves, every beacon glides
 // to its new place on the arc (transform and opacity transitions on the
 // look's `--spring-ring`). Create and join are the glass pills beside "Jump
-// to" (the mockup's new-Space pill), pinned off the arc. Behaviour is the
+// to" in the original mockup; the actions now continue the dock's trailing arc. Behaviour is the
 // host's: every item spreads `useSwitcherItem` on its one button.
 
 import { AudioLines, Link2, Plus, RotateCcw } from "lucide-react";
@@ -41,7 +41,7 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { beaconPose, poseProperties, type BeaconPose } from "../geometry";
+import { arcY, beaconPose, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
 import { useLens } from "./useLens";
 
@@ -228,25 +228,21 @@ function BeaconEntry({
   );
 }
 
-/** Create and join: the glass pills beside "Jump to". */
-function ActionPill({ props, index }: { props: SpaceSwitcherProps; index: number }) {
+/** Trailing outlined planets continue the dock; both remain keyboard reachable. */
+function ActionPlanet({ props, index, x, y }: { props: SpaceSwitcherProps; index: number; x: number; y: number }) {
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
-  return (
-    <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-      <HubTooltip content={bindings["aria-label"]}>
-        <button type="button" {...anatomyProps("button", {
-"data-scope": "switcher",
-"data-part": "item",
-"data-pill": "",
-"data-action": "",
-...(bindings)
-})}>
-          {create ? <Plus size={17} aria-hidden="true" /> : <Link2 size={16} aria-hidden="true" />}
-        </button>
-      </HubTooltip>
-    </li>
-  );
+  return <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind}
+    data-index={index} data-arc-action="" style={{ left: x - 20, top: y - 20 }}
+    className="hub-scope-switcher hub-part-entry">
+    <HubTooltip content={bindings["aria-label"]}>
+      <button type="button" {...anatomyProps("button", { "data-scope": "switcher", "data-part": "item",
+        "data-action": "", ...bindings })}>
+        {create ? <Plus size={20} aria-hidden="true" /> : <Link2 size={20} aria-hidden="true" />}
+        {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
+      </button>
+    </HubTooltip>
+  </li>;
 }
 
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
@@ -293,6 +289,34 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const rest = currentPosition >= 0 ? currentPosition : (resting.current ?? Math.floor(last / 2));
   const center = Math.min(last, moved ?? rest);
   useEffect(() => setMoved(null), [currentId]);
+
+  // The backdrop's exact horizon geometry remains unchanged. Only its empty spacer goes.
+  useLayoutEffect(() => {
+    const element = list.current;
+    const layout = element?.closest<HTMLElement>('[data-layout="horizon"]');
+    if (!element || !layout) return;
+    const measure = () => {
+      let bottom = 0;
+      for (const entry of element.querySelectorAll<HTMLElement>('[data-arc]:not([data-far])')) {
+        const label = entry.querySelector<HTMLElement>('[data-scope="horizon-beacon"][data-part="label"]');
+        const css = getComputedStyle(entry);
+        // Reserve the destination pose, even while a formerly hidden label fades in.
+        // Its animated opacity can still be zero during this resize measurement.
+        if (!label || parseFloat(css.getPropertyValue("--lab")) < 0.05) continue;
+        bottom = Math.max(bottom, entry.offsetTop + parseFloat(css.getPropertyValue("--hy"))
+          + parseFloat(css.getPropertyValue("--hs")) * 29 + 2 + label.offsetHeight);
+      }
+      if (arc.length === 0) for (const entry of element.querySelectorAll<HTMLElement>('[data-arc-action]')) {
+        const label = entry.querySelector<HTMLElement>('[data-dock-action-name]');
+        if (label) bottom = Math.max(bottom, entry.offsetTop + 42 + label.offsetHeight);
+      }
+      layout.style.setProperty("--hub-layout-switcher-extent", `${Math.ceil(bottom)}px`);
+    };
+    const observer = new ResizeObserver(measure);
+    for (const label of element.querySelectorAll('[data-scope="horizon-beacon"][data-part="label"], [data-dock-action-name]')) observer.observe(label);
+    let live = true; void document.fonts.ready.then(() => { if (live) measure(); }); measure();
+    return () => { live = false; observer.disconnect(); };
+  }, [items, center, width]);
 
   // The wheel (or a touchpad's sideways swipe) anywhere over the arc's band steps the focus:
   // over a beacon, between beacons, over the labels. At either end it lets the page have it.
@@ -373,9 +397,13 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           onFocusBeacon={() => setMoved(position)}
         />
       ))}
-      {actions.map((itemIndex) => (
-        <ActionPill key={items[itemIndex].id} props={props} index={itemIndex} />
-      ))}
+      {actions.map((itemIndex, position) => {
+        const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
+        const tail = arc.length ? beaconPose(lastVisible, width).x : width / 2 - 84;
+        const x = tail + (arc.length ? 48 * (position + 1) : 168 * position);
+        return <ActionPlanet key={items[itemIndex].id} props={props} index={itemIndex}
+          x={x} y={arcY(x, width)} />;
+      })}
     </ul>
   );
 }

@@ -52,6 +52,7 @@ export const PREVIEW_SCENARIOS = {
   "startup-optimizing": "Startup storage optimization phase",
   "push-privacy": "Wake-up push follows the mobile privacy-mode default",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
+  "dock-many": "Fifteen Spaces with the Workspace and connected voice fixtures",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
@@ -338,7 +339,9 @@ export function buildPreviewWorld(scenario, options = {}) {
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
   const spaceSpecs =
     linkMapSpaces(scenario, baseSpecs) ?? withMessageLab(scenario, baseSpecs) ?? baseSpecs;
-  const crowdSpecs = options.crowd === true ? CROWD_SPACES : [];
+  const crowdSpecs = scenario === "dock-many" ? Array.from({ length: 10 }, (_, index) => ({
+    ...DEFAULT_SPACES[3], key: `dock-${index}`, name: CROWD_SPACES[index].name,
+  })) : options.crowd === true ? CROWD_SPACES : [];
   const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
   const voice = {
     channel: null,
@@ -349,6 +352,7 @@ export function buildPreviewWorld(scenario, options = {}) {
   };
   if (
     scenario === "voice-connected" ||
+    scenario === "dock-many" ||
     scenario === "voice-reconnecting" ||
     scenario === "voice-ptt-transmitting" ||
     scenario === "voice-storm" ||

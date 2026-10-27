@@ -5,7 +5,7 @@ import type { WorkspaceSource } from "../features/workspaces/model/types";
 
 /** Explicit fixture routes only. Normal app sessions never import this module. */
 export function seedWorkspacePreview(scenario: string | null, locale: "en" | "tr") {
-  if (scenario === "workspaces-custom-search") scenario = "workspaces-three";
+  if (["workspaces-custom-search", "workspaces-dock-many", "desktop-dock-hover"].includes(scenario ?? "")) scenario = "workspaces-three";
   if (!["workspaces-one", "workspaces-two", "workspaces-three", "workspaces-six-channels"].includes(scenario ?? "")) return;
   const document = createWorkspaceDocument(locale);
   const workspace = document.workspaces[document.order[0]];

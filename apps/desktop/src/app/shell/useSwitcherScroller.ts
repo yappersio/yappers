@@ -95,6 +95,11 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
     const observer = new ResizeObserver(() => {
       update();
       keepFocus();
+      const focused = document.activeElement;
+      if (currentId && !(focused instanceof HTMLElement && scroller.contains(focused))) {
+        const current = scroller.querySelector<HTMLElement>(`[data-switcher-item="${CSS.escape(currentId)}"]`);
+        if (current) reveal(scroller, current.closest<HTMLElement>('[data-part="entry"]') ?? current, vertical, true);
+      }
     });
     observer.observe(scroller);
     for (const child of scroller.children) observer.observe(child);
@@ -105,7 +110,7 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
       stopWheel();
       observer.disconnect();
     };
-  }, [ref, vertical, contentKey]);
+  }, [ref, vertical, contentKey, currentId]);
 
   useEffect(() => {
     const scroller = ref.current;

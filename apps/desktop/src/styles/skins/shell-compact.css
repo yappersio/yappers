@@ -1,5 +1,4 @@
-/* A narrow desktop uses menus, not smaller targets. Pack layouts retain their
- * rail/skyline positions; this shared completion owns the title-strip budget. */
+/* Header controls keep their targets; the Space dock takes the flexible middle budget. */
 .hub-scope-shell.hub-part-root:is([data-width="compact"], [data-width="narrow"], [data-width="standard"], [data-width="wide"]) {
   --_chrome-target: calc(var(--hub-space-8) + var(--hub-space-1));
   & .hub-scope-shell.hub-part-brand .hub-scope-wordmark:is(.hub-part-name, .hub-part-word, .hub-part-sign) {
@@ -38,7 +37,7 @@
     justify-content: center;
     padding-inline: 0;
   }
-  & .hub-scope-lens-band.hub-part-centre { gap: var(--hub-space-2); flex: 1 0 auto; min-width: max-content; }
+  & .hub-scope-lens-band.hub-part-centre { gap: var(--hub-space-2); flex: 1 1 0; min-width: 0; }
   & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip, .hub-scope-dm-call-chip) {
     container-type: normal;
     flex: 0 1 280px;
@@ -48,7 +47,7 @@
   }
 }
 
-/* The menu replaces landmarks at narrow widths, not their reserved caption row. */
+/* Only sub-900 compact shells replace the dock with a menu. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher[data-presentation="menu"] {
   right: auto;
   width: max-content;
@@ -77,8 +76,7 @@
 
 .hub-scope-shell.hub-part-root[data-width="compact"] .hub-scope-sysnav.hub-part-label { display: none; }
 
-/* A measured overflow can happen in any width class, including long translated
- * names or large docks. Its menu receives the same house geometry everywhere. */
+/* The compact menu uses the same house geometry in each look. */
 .hub-scope-shell.hub-part-root .hub-scope-switcher.hub-part-root[data-presentation="menu"] {
   display: flex;
   align-items: center;
@@ -92,4 +90,41 @@
   background: var(--hub-chrome-sunken);
   border-radius: var(--hub-radius-control);
   min-height: calc(var(--hub-space-8) + var(--hub-space-1));
+}
+
+/* The dock yields width before fixed nav, search, status and caption controls. */
+:is(.hub-exp-night, .hub-exp-lens, .hub-exp-sky) .hub-scope-switcher[data-presentation="dock"] {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.hub-scope-switcher.hub-part-root[data-density="short"] .hub-scope-switcher.hub-part-label[data-user-text] {
+  max-inline-size: 9ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hub-scope-switcher.hub-part-root[data-density="icons"] .hub-scope-switcher.hub-part-label[data-user-text] { display: none; }
+/* Pixel keeps the skyline and its signal marks; only the ground names step back. */
+.hub-exp-pixel .hub-scope-switcher[data-density="short"] .hub-part-name { max-inline-size: 7ch; }
+.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-density="icons"] .hub-scope-switcher.hub-part-label[data-user-text] {
+  display: flex;
+  background: transparent;
+  box-shadow: none;
+}
+.hub-exp-pixel .hub-scope-switcher[data-density="icons"] .hub-part-label :is(.hub-part-name, .hub-scope-avatar) {
+  display: none;
+}
+
+/* Below the desktop dock breakpoint (including zoom), the call keeps its named
+ * panel button; mute and leave remain available inside that panel. */
+.hub-scope-shell.hub-part-root[data-width="compact"] {
+  & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip) {
+    flex: 0 0 100px; min-width: 100px; max-width: 100px;
+  }
+  & .hub-scope-voice-chip.hub-part-root > .hub-scope-icon-button { display: none; }
+  & .hub-scope-lens-band.hub-part-centre { flex: 1 0 auto; min-width: max-content; }
+  & .shell-spaces-menu { gap: var(--hub-space-1); padding-inline: var(--hub-space-2); }
+}
+.hub-exp-pixel .hub-scope-shell.hub-part-root[data-width="compact"] [data-layout="pixel"] .hub-scope-switcher[data-presentation="menu"] {
+  left: calc(var(--pixel-dock-start) + 2 * var(--pixel-dock-target) + var(--hub-px) + var(--hub-space-4));
 }

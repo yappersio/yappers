@@ -78,12 +78,15 @@
   .workspace-desktop-only { margin:auto; color:var(--hub-text-secondary); font:var(--hub-type-body); }
   /* One header height per look, shared by every window and the nav's heading row, so their titles sit on one line. */
   .hub-exp-night,.hub-exp-pixel { --workspace-header-height:36px; }.hub-exp-horizon,.hub-exp-lens,.hub-exp-relay,.hub-exp-sky { --workspace-header-height:40px; }
-  .hub-exp-pixel .workspace-material,.hub-exp-relay .workspace-material { backdrop-filter:none; border:var(--hub-line-width,1px) solid var(--hub-line-default); }
-  .hub-exp-pixel .workspace-material.is-focused,.hub-exp-relay .workspace-material.is-focused { border-color:color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); }
+  .hub-exp-pixel .workspace-material { backdrop-filter:none; border:var(--hub-line-width,1px) solid var(--hub-line-default); }
+  .hub-exp-relay .workspace-material { backdrop-filter:none; --_line:var(--hub-line-default); border:var(--hub-line-width,1px) solid transparent; }
+  .hub-exp-pixel .workspace-material.is-focused { border-color:color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); }
+  .hub-exp-relay .workspace-material.is-focused { --_line:color-mix(in srgb,var(--hub-focus-ring) 70%,var(--hub-line-default)); border-color:transparent; }
   .hub-exp-pixel .workspace-material.is-focused::before,.hub-exp-relay .workspace-material.is-focused::before { box-shadow:none; }
-  .hub-exp-pixel .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])),.hub-exp-relay .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])) { border-style:var(--hub-focus-style,solid); border-color:var(--hub-focus-ring); }
+  .hub-exp-pixel .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])) { border-style:var(--hub-focus-style,solid); border-color:var(--hub-focus-ring); }
+  .hub-exp-relay .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])) { border-style:var(--hub-focus-style,solid); --_line:var(--hub-focus-ring); border-color:transparent; }
   .hub-exp-pixel .workspace-material:is(.is-floating,.is-moving),.hub-exp-relay .workspace-material:is(.is-floating,.is-moving) { background:var(--hub-surface-reading-solid); }
-  .hub-exp-relay .workspace-material,.hub-exp-relay .workspace-window { clip-path:polygon(var(--hub-cut-m,10px) 0,100% 0,100% calc(100% - var(--hub-cut-m,10px)),calc(100% - var(--hub-cut-m,10px)) 100%,0 100%,0 var(--hub-cut-m,10px)); }
+  .hub-exp-relay .workspace-material,.hub-exp-relay .workspace-window { --hub-cut-tl:var(--hub-cut-m); --hub-cut-tr:0px; --hub-cut-br:var(--hub-cut-m); --hub-cut-bl:0px; clip-path:var(--hub-cut-clip); }
   @container(max-width:340px) { .workspace-window-subtitle { display:none; }.workspace-window-header { gap:5px; padding-inline:7px; }.workspace-window-actions { gap:0; }.workspace-window-actions button { width:22px; min-width:22px; } }
   @media(prefers-reduced-motion:reduce) { .workspace-route * { animation:none; transition:none; scroll-behavior:auto; } }
   @media(forced-colors:active) { .workspace-material { background:Canvas; border:1px solid CanvasText; backdrop-filter:none; }.workspace-material.is-focused { border:2px solid Highlight; }.workspace-corner::after { border-color:Highlight; } }

@@ -107,6 +107,11 @@ export const MESSAGES_SCENARIOS = [
   { id: "workspaces-one", world: "voice-connected", route: "/workspaces" },
   { id: "workspaces-two", world: "voice-connected", route: "/workspaces" },
   { id: "workspaces-three", world: "voice-connected", route: "/workspaces" },
+  { id: "workspaces-dock-many", world: "dock-many", route: "/workspaces" },
+  { id: "desktop-dock-empty", world: "empty", route: "/spaces" },
+  { id: "desktop-dock-hover", world: "voice-connected", route: "/workspaces", steps: [
+    { kind: "hover-target", selector: '[data-switcher-item="create"]' },
+  ] },
   { id: "workspaces-six-channels", world: "default", route: "/workspaces" },
   { id: "settings-workspaces", world: "default", route: "/settings/workspaces" },
 ];

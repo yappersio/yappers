@@ -1,10 +1,11 @@
+import { relayCutContract } from "./relay-cut-contract.mjs";
 // Run from apps/desktop against an already running local mocked preview.
 // node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port]
 import { chromium } from "playwright-core";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 if (process.argv.includes("--help")) {
-  console.log("Usage: node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port=1430]");
+  console.log("Usage: node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port=1430] [scenario-list] [width-list]");
   process.exit(0);
 }
 const port = Number(process.argv[4] ?? 1430);
@@ -17,20 +18,26 @@ for (const look of looks) if (!supportedLooks.includes(look)) throw new Error(`U
 const configuration = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
 const { minWidth: minimumWidth, minHeight: minimumHeight } = configuration.app.windows.find(window => window.label === "main");
 const maximumWidth = 1920;
+const scenarios = (process.argv[5] ?? "workspaces-three").split(",");
 const widthStep = 50;
-const widths = [...new Set([
+const widths = process.argv[6] ? process.argv[6].split(",").map(Number) : [...new Set([
   ...Array.from({ length: Math.floor((maximumWidth - minimumWidth) / widthStep) + 1 }, (_, i) => minimumWidth + i * widthStep),
-  1100, 1280, 1440, maximumWidth,
+  900, 960, 1024, 1100, 1280, 1366, 1440, maximumWidth,
 ])].sort((a, b) => a - b);
 await mkdir(root, { recursive: true });
-await writeFile(`${root}/configuration.json`, JSON.stringify({ minimumWidth, minimumHeight, maximumWidth, widthStep, widths, looks }, null, 2));
+if (looks.includes("relay-dark")) {
+  const contract=await relayCutContract();
+  await writeFile(`${root}/relay-source-contract.json`,JSON.stringify(contract,null,2));
+  if (contract.issues.length) throw new Error("Relay cut geometry bypasses the shared primitive");
+}
+await writeFile(`${root}/configuration.json`, JSON.stringify({ minimumWidth, minimumHeight, maximumWidth, widthStep, widths, looks, scenarios }, null, 2));
 
 /** Ambient artwork can continue; moving control boxes must settle after resize. */
 async function waitForHeaderLayout(page) {
   await page.evaluate(() => new Promise(resolve => {
     let previous = "", stable = 0, frames = 0;
     const tick = () => {
-      const state = [...document.querySelectorAll('header[data-region="banner"] button,[data-region="switcher"] button')]
+      const state = [...document.querySelectorAll('header[data-region="banner"] button,[data-region="switcher"] button,[data-region="switcher"] [data-scope="horizon-beacon"][data-part="label"]')]
         .filter(node => !node.closest("[inert],[data-far]") && node.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
         .map(node => {
           const box = node.getBoundingClientRect();
@@ -74,7 +81,8 @@ function collectHeaderLayout() {
   const issues = [];
   for (let i = 0; i < boxes.length; i++) {
     const a = boxes[i];
-    if (!a.node.closest("[data-scroller]") && (a.rawLeft < -.5 || a.rawRight > innerWidth + .5)) {
+    if (!a.node.closest("[data-scroller]") && (a.rawLeft < -.5 || a.rawRight > innerWidth + .5
+      || a.top < -.5 || a.bottom > innerHeight + .5)) {
       issues.push({ kind: "outside", control: a.name });
     }
     for (let j = i + 1; j < boxes.length; j++) {
@@ -93,9 +101,81 @@ function collectHeaderLayout() {
     const cutsItself = label.clientWidth > 1 && getComputedStyle(label).overflowX !== "visible" && label.scrollWidth > label.clientWidth + 1;
     const cutsAtEdge = scroller && box.right > scroller.left && box.left < scroller.right &&
       (box.left < scroller.left - 1 || box.right > scroller.right + 1);
-    if (cutsItself || cutsAtEdge) issues.push({ kind: "cut-label", text: label.textContent.trim() });
+    const density = switcher?.dataset.density;
+    const shortening = density === "short" && getComputedStyle(label).textOverflow === "ellipsis";
+    const iconScroll = density === "icons";
+    if ((!shortening && cutsItself) || (!iconScroll && cutsAtEdge))
+      issues.push({ kind: "cut-label", text: label.textContent.trim() });
+  }
+  const shell = document.querySelector('[data-scope="shell"][data-part="root"]');
+  const logicalWidth = shell.clientWidth;
+  if (logicalWidth >= 900 && switcher?.dataset.presentation === "menu") issues.push({ kind: "dock-replaced" });
+  const brand = header.querySelector('[data-scope="shell"][data-part="brand"]');
+  const search = header.querySelector('[data-scope="search-pill"][data-part="root"]');
+  if (brand && search && logicalWidth >= 900 && !document.documentElement.classList.contains("hub-exp-pixel")) {
+    const a = brand.getBoundingClientRect(), b = search.getBoundingClientRect();
+    if (Math.abs((a.top+a.bottom)/2-(b.top+b.bottom)/2) > 8)
+      issues.push({ kind: "header-tools-wrapped", brandTop: a.top, searchTop: b.top });
+  }
+  const actions = [...(switcher?.querySelectorAll('[data-switcher-item="create"],[data-switcher-item="join"]') ?? [])];
+  if (logicalWidth >= 900 && actions.length !== 2) issues.push({ kind: "missing-dock-actions" });
+  if (logicalWidth >= 900 && switcher && !switcher.hasAttribute("data-has-spaces")
+    && actions.some(e => parseFloat(getComputedStyle(e).opacity)<.99)) issues.push({ kind: "hidden-empty-action" });
+  if (switcher?.querySelector('[data-switcher-item][title]')) issues.push({ kind: "native-title" });
+  for (const action of actions) if (action.tabIndex !== 0 || !action.getAttribute("aria-label")
+    || action.closest('[inert],[aria-hidden="true"]')) issues.push({ kind: "inaccessible-dock-action" });
+  if (document.documentElement.classList.contains("hub-exp-relay")) {
+    for (const element of document.querySelectorAll('body *')) {
+      if (!element.checkVisibility({ visibilityProperty: true }) || element.getBoundingClientRect().width < 2) continue;
+      const css = getComputedStyle(element);
+      const before = getComputedStyle(element,"::before"), after = getComputedStyle(element,"::after");
+      const shapes = [css, before, after].filter(p => p.clipPath.startsWith("polygon("));
+      if (!shapes.length) continue;
+      if (shapes.some(p => p.getPropertyValue("--hub-cut-primitive").trim() !== "1"))
+        issues.push({ kind: "unowned-relay-cut", surface: element.className });
+      const edge = parseFloat(css.borderTopWidth)>0 && !["transparent","rgba(0, 0, 0, 0)"].includes(css.borderTopColor);
+      const configured = shapes.some(p => {
+        const width = p.getPropertyValue("--_line-w").trim();
+        const colour = p.getPropertyValue("--_line").trim();
+        return width ? parseFloat(width)>0 && colour && colour!=="transparent"
+          : !!p.getPropertyValue("--_edge").trim();
+      });
+      // The inner editor shares its composer's complete frame and has no independent edge.
+      const editor = element.matches('.hub-scope-text-area.hub-part-control')
+        && element.closest('.hub-scope-composer');
+      if (element.matches('.workspace-material.is-focused') && !matchMedia('(forced-colors: active)').matches) {
+        const keyboard = element.matches(':has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"]))');
+        const probe = document.createElement('span');
+        probe.style.backgroundColor = keyboard ? css.getPropertyValue('--hub-focus-ring')
+          : `color-mix(in srgb,${css.getPropertyValue('--hub-focus-ring')} 70%,${css.getPropertyValue('--hub-line-default')})`;
+        element.append(probe);
+        const expected = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        if (after.backgroundColor !== expected)
+          issues.push({ kind: 'cut-focus-colour', actual: after.backgroundColor, expected });
+      }
+      if (!editor && (edge || configured) && ![before,after].some(p => p.content !== "none" && p.clipPath.includes("evenodd")
+        && !["transparent","rgba(0, 0, 0, 0)"].includes(p.backgroundColor)))
+        issues.push({ kind: "missing-cut-edge", surface: element.className });
+    }
   }
   const stage = document.querySelector('[data-scope="shell"][data-part="stage"]');
+  if (document.documentElement.classList.contains("hub-exp-horizon") && logicalWidth >= 900) {
+    const scale = shell.getBoundingClientRect().width / logicalWidth;
+    const labels = [...switcher.querySelectorAll('[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
+      .filter(e => e.checkVisibility({ opacityProperty: true }) && parseFloat(getComputedStyle(e).opacity) > .05);
+    const bottom = Math.max(...labels.map(e => e.getBoundingClientRect().bottom));
+    const gap = stage.getBoundingClientRect().top - bottom;
+    const wanted = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-shell-gutter")) * scale;
+    if (Number.isFinite(bottom) && Math.abs(gap-wanted)>2)
+      issues.push({ kind: "orbit-panel-gap", gap, wanted });
+    for (const planet of switcher.querySelectorAll('[data-arc]:not([data-far]) [data-switcher-item]')) {
+      const r = planet.getBoundingClientRect(), x=(r.left+r.right)/2/scale;
+      const curve=3250-Math.sqrt(3200**2-(x-logicalWidth/2)**2);
+      if (Math.abs((r.top+r.bottom)/2/scale-curve)>2)
+        issues.push({ kind: "orbit-detached", control: planet.getAttribute("aria-label") });
+    }
+  }
   return {
     issues,
     voicePill: !!header.querySelector('[data-scope="voice-chip"]'),
@@ -113,23 +193,29 @@ async function worker() {
     for (;;) {
       const look = jobs.shift();
       if (!look) break;
-      for (const locale of ["en", "tr"]) for (const zoom of [1, 1.5]) {
+      for (const scenario of scenarios) for (const locale of ["en", "tr"]) for (const zoom of [1, 1.5]) {
         const context = await browser.newContext({ viewport: { width: minimumWidth, height: 900 } });
         // The audit never contacts a remote source or starts a preview service.
         await context.route("**/*", route => route.request().url().startsWith(previewUrl) ? route.continue() : route.abort());
         try {
           const page = await context.newPage();
-          await page.goto(previewUrl + "?" + new URLSearchParams({ scenario: "workspaces-three", route: "/workspaces", look, locale, chatMode: "spaces" }));
+          await page.goto(previewUrl + "?" + new URLSearchParams({ scenario, route: "/workspaces", look, locale, chatMode: "spaces" }));
           await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
           await page.evaluate(() => window.__HUB_PREVIEW__.ready);
           await page.evaluate(value => { document.documentElement.style.zoom = String(value); }, zoom);
           await page.waitForTimeout(700);
           await page.evaluate(() => document.fonts.ready);
-          for (const height of [900, minimumHeight]) for (const width of widths) {
+          const scenarioWidths = process.argv[6] || scenario === "workspaces-three" ? widths
+            : [900,960,1024,1280,1366,1440,1920];
+          for (const height of [900, minimumHeight]) for (const width of scenarioWidths) {
             await page.setViewportSize({ width, height });
             await page.waitForTimeout(180);
             await waitForHeaderLayout(page);
-            results.push({ look, locale, zoom, width, height, ...await page.evaluate(collectHeaderLayout) });
+            if (scenario === "desktop-dock-hover") {
+              const create=page.locator('[data-switcher-item="create"]');
+              if (await create.count()) { await create.hover(); await page.waitForTimeout(200); }
+            }
+            results.push({ look, locale, scenario, zoom, width, height, ...await page.evaluate(collectHeaderLayout) });
           }
         } finally { await context.close(); }
       }
@@ -154,4 +240,5 @@ await writeFile(`${root}/summary.json`, JSON.stringify(summary, null, 2));
 console.log(JSON.stringify(summary));
 const failures = workers.filter(result => result.status === "rejected");
 for (const failure of failures) console.error(failure.reason);
-if (failures.length || results.some(result => result.issues.length) || results.length !== looks.length * widths.length * 8) process.exitCode = 1;
+if (failures.length || results.some(result => result.issues.length) || results.length !== looks.length * scenarios.reduce((total, scenario) =>
+  total + (process.argv[6] || scenario === "workspaces-three" ? widths.length : 7),0) * 8) process.exitCode = 1;

@@ -134,8 +134,6 @@
 .hub-exp-relay {
   --messages-plate-radius: 0px;
   --messages-bubble-shape-radius: 0px;
-  --messages-plate-clip: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
-  --messages-bubble-clip: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
   /* The accent tint the reading surface can carry: lime at 16 %, not a muddy rim. */
   --messages-accent-fill: color-mix(in srgb, var(--hub-accent) 16%, var(--hub-surface-reading-solid));
 

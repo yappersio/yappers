@@ -85,7 +85,11 @@ html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
   color: var(--hub-text-on-accent);
   font: 700 22px/1 var(--hub-font-display);
   font-stretch: 87.5%;
-  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: 8px;
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
 }
 
 .hub-exp-sky .hub-scope-space-channel .hub-scope-channel-start.hub-part-window {

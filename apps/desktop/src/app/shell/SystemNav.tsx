@@ -34,7 +34,9 @@ import {
   Settings,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { useVerticalNavFit } from "./useVerticalNavFit";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -272,7 +274,10 @@ export function SystemNav({
   const { pathname } = useLocation();
   const { trailingDestinations, width, labelsAlways } = useShellMetrics();
   const navigate = useNavigate();
-  const overflow =
+  const vertical = useStore(appliedAppearanceStore, state => state.effective.experience === "horizon");
+  const root = useRef<HTMLElement>(null);
+  const capacity = useVerticalNavFit(root, vertical && placement === "main", DESTINATIONS.length + 1);
+  const overflow = vertical ? capacity < DESTINATIONS.length + 1 :
     width === "compact" ||
     width === "narrow" ||
     width === "standard" ||
@@ -285,7 +290,8 @@ export function SystemNav({
   const counts: Partial<Record<Destination, number>> = { people: pending, messages: unread };
   const available = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()));
   const primary = new Set<Destination>(
-    width === "compact" ? ["activity"] : ["home", "messages", "people", "activity"],
+    vertical ? ["home", "messages", "activity", "people", "workspaces", "spaces", "devices"].slice(0, capacity - 1) as Destination[]
+      : width === "compact" ? ["activity"] : ["home", "messages", "people", "activity"],
   );
   const shown = available.filter(({ id }) =>
     overflow ? !trailing && primary.has(id) : trailingDestinations.includes(id) === trailing,
@@ -326,6 +332,7 @@ export function SystemNav({
   }
   return (
     <nav
+      ref={root}
       data-scope="sysnav"
       data-part="root"
       data-region="sysnav"
