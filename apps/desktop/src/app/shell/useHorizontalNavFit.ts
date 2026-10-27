@@ -44,10 +44,13 @@ export function useHorizontalNavFit(root: RefObject<HTMLElement | null>, enabled
             (pixel ? 16 : 0) + number(getComputedStyle(dock).columnGap)
           : chrome(dock) + [...dock.children].filter(node => node instanceof HTMLElement && inFlow(node))
             .reduce((sum, node) => sum + outer(node as HTMLElement), 0);
+        if (dock.hasAttribute("data-empty-dock"))
+          dockFloor = number(getComputedStyle(dock).getPropertyValue("--hub-empty-dock-min")) || dockFloor;
         dock.style.setProperty("--hub-header-dock-min", `${Math.ceil(dockFloor)}px`);
       }
       // Recurse only through grouping wrappers. Fixed controls retain their actual widths.
       const reserved = (node: HTMLElement): number => {
+        if (node.hasAttribute("data-header-space")) return 0;
         if (node === element) return 0;
         if (node === dock) return dockFloor;
         const flexibleStatus = node.matches('[data-scope="shell"][data-part="status"]') &&

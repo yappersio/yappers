@@ -358,6 +358,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const xs = streetCentres(street.length);
   const pinned = actionCentres(actions.map((index) => items[index]));
   const content = street.length === 0 ? 0 : (street.length - 1) * LANDMARK_PITCH + SPACE_W;
+  useLayoutEffect(() => {
+    const root = list.current?.closest<HTMLElement>('[data-region="switcher"]');
+    root?.style.setProperty("--hub-dock-natural-width", `${content + pinned.width + TRAIL_ROOM}px`);
+    return () => { root?.style.removeProperty("--hub-dock-natural-width"); };
+  }, [content, pinned.width]);
 
   // The street's room: from its start to the search plate, less the kept gap and the pinned
   // crane and door (observed, never in a commit).

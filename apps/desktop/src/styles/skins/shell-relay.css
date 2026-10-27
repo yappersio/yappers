@@ -1934,6 +1934,3 @@
     display: none;
   }
 }
-
-/* Settings joins the navigation menu: release its former reserved titlebar cell. */
-.hub-exp-relay [data-layout="relay"]:has(.hub-scope-sysnav[data-overflow]) .hub-scope-search-pill.hub-part-root { margin-inline-end: var(--hub-space-2); }

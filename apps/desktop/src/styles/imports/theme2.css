@@ -10,3 +10,4 @@
 @import url("../skins/dock-actions.css") layer(hub.skins);
 @import url("../skins/relay-cut-corner.css") layer(hub.skins);
 @import url("../skins/header-fit.css") layer(hub.skins);
+@import url("../skins/header-clusters.css") layer(hub.skins);

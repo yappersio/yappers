@@ -1,4 +1,5 @@
 import { relayCutContract } from "./relay-cut-contract.mjs";
+import { collectHeaderGaps } from "./header-gap-audit.mjs";
 // Run from apps/desktop against an already running local mocked preview.
 // node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port]
 import { chromium } from "playwright-core";
@@ -164,12 +165,13 @@ function collectHeaderLayout() {
     const scale = shell.getBoundingClientRect().width / logicalWidth;
     const labels = [...switcher.querySelectorAll('[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
       .filter(e => e.checkVisibility({ opacityProperty: true }) && parseFloat(getComputedStyle(e).opacity) > .05);
-    const bottom = Math.max(...labels.map(e => e.getBoundingClientRect().bottom));
+    const bottom = switcher.querySelector('[data-packed-dock]') ? header.getBoundingClientRect().bottom
+      : Math.max(...labels.map(e => e.getBoundingClientRect().bottom));
     const gap = stage.getBoundingClientRect().top - bottom;
     const wanted = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-shell-gutter")) * scale;
     if (Number.isFinite(bottom) && Math.abs(gap-wanted)>2)
       issues.push({ kind: "orbit-panel-gap", gap, wanted });
-    for (const planet of switcher.querySelectorAll('[data-arc]:not([data-far]) [data-switcher-item]')) {
+    for (const planet of switcher.querySelectorAll(':not([data-packed-dock]) > [data-arc]:not([data-far]) [data-switcher-item]')) {
       const r = planet.getBoundingClientRect(), x=(r.left+r.right)/2/scale;
       const curve=3250-Math.sqrt(3200**2-(x-logicalWidth/2)**2);
       if (Math.abs((r.top+r.bottom)/2/scale-curve)>2)
@@ -215,7 +217,10 @@ async function worker() {
               const create=page.locator('[data-switcher-item="create"]');
               if (await create.count()) { await create.hover(); await page.waitForTimeout(200); }
             }
-            results.push({ look, locale, scenario, zoom, width, height, ...await page.evaluate(collectHeaderLayout) });
+            const layout = await page.evaluate(collectHeaderLayout);
+            const gaps = await page.evaluate(collectHeaderGaps);
+            results.push({ look, locale, scenario, zoom, width, height, ...layout,
+              gaps: gaps.gaps, issues: [...layout.issues, ...gaps.issues] });
           }
         } finally { await context.close(); }
       }
@@ -233,6 +238,8 @@ const summary = looks.map(look => {
     overlapCases: cases.filter(result => result.issues.some(issue => issue.kind === "overlap")).length,
     outsideCases: cases.filter(result => result.issues.some(issue => issue.kind === "outside")).length,
     cutLabelCases: cases.filter(result => result.issues.some(issue => issue.kind === "cut-label")).length,
+    gapCases: cases.filter(result => result.issues.some(issue => issue.kind === "header-gap")).length,
+    maximumGap: Math.max(0, ...cases.flatMap(result => result.gaps.map(gap => gap.gap))),
     voicePillCases: cases.filter(result => result.voicePill).length,
   };
 });

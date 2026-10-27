@@ -1,38 +1,20 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Horizon's arc (design-system 4.4 "Horizon arc", the signature; the mockup's
-// `.ring` and `.beacon`): every Space stands on the globe's limb as a beacon,
-// the one in focus at the apex, the rest spaced by the fisheye of
-// `beaconPose` (58 / 40 / 32 / 24 / 18 / 14 px, one 58 px box scaled by
-// transform). The focused beacon has a halo, a dashed orbit with a sun
-// satellite turning in 26 s (ambient) and a larger label; labels fade beyond
-// |k| 2.15, beacons beyond 2.35. Counts are ember badges, live voice a green
-// disc with audio lines, and a new message sends one sonar ring from its
-// Space's beacon. Groups stand on the arc too, with a folder lens.
-//
-// Many Spaces scroll along the arc (owner 2026-09-29): the focus is the
-// current Space; keyboard focus inside the arc re-centres it on the focused
-// beacon, and the mouse wheel over the arc steps it along, so every Space can
-// be reached. Beacons beyond reach (|k| > 2.9) fade out at the arc's ends
-// (`data-far`): the pointer passes through them, the arrow keys still reach
-// them and bring each to the apex. When the focus moves, every beacon glides
-// to its new place on the arc (transform and opacity transitions on the
-// look's `--spring-ring`). Create and join are the glass pills beside "Jump
-// to" in the original mockup; the actions now continue the dock's trailing arc. Behaviour is the
-// host's: every item spreads `useSwitcherItem` on its one button.
+// Horizon's packed header dock: native beacon lenses, unread badges, focused orbit
+// rings and trailing action planets. Shared scrolling and roving focus keep every
+// Space reachable while the world's globe geometry remains independent.
 
 import { AudioLines, Link2, Plus, RotateCcw } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
+  useMemo,
   type CSSProperties,
-  type FocusEvent,
 } from "react";
 
-import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
+import type { SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
-import { createScrollingMark, listenBandWheel } from "../../../../app/shell/useSwitcherScroller";
+import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
@@ -41,14 +23,11 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { arcY, beaconPose, poseProperties, type BeaconPose } from "../geometry";
+import { poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
 import { useLens } from "./useLens";
 
 const SKELETON_BEACONS = 5;
-/** Wheel travel that moves the focus one beacon (a mouse notch is about 100). */
-const WHEEL_STEP = 60;
-
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
@@ -56,29 +35,6 @@ function formatCount(value: number): string {
 /** A beacon's pose as its inline style. */
 function poseStyle(pose: BeaconPose): CSSProperties {
   return { ...poseProperties(pose), zIndex: pose.z } as CSSProperties;
-}
-
-/**
- * The arc's band: the box around its beacons and their labels, up to the window's top edge (the
- * list itself spans the window, and the labels hang below their beacons' boxes).
- */
-function arcBand(list: HTMLElement) {
-  let band: { left: number; right: number; top: number; bottom: number } | null = null;
-  const parts = list.querySelectorAll<HTMLElement>(
-    '[data-part="entry"][data-arc]:not([data-far]) :is([data-part="item"], [data-part="label"])');
-  for (const entry of parts) {
-    const rect = entry.getBoundingClientRect();
-    if (rect.width === 0) continue;
-    band = band === null ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom } : {
-      left: Math.min(band.left, rect.left), right: Math.max(band.right, rect.right),
-      top: Math.min(band.top, rect.top), bottom: Math.max(band.bottom, rect.bottom),
-    };
-  }
-  return band === null ? null : { ...band, top: 0 };
-}
-
-function isArcItem(item: SwitcherItem): boolean {
-  return item.kind === "space" || item.kind === "group";
 }
 
 /**
@@ -144,26 +100,17 @@ function BeaconEntry({
   props,
   index,
   pose,
-  onFocusBeacon,
 }: {
   props: SpaceSwitcherProps;
   index: number;
   pose: BeaconPose;
-  onFocusBeacon(): void;
 }) {
   const base = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];
   const unread = item.kind === "space" || item.kind === "group" ? item.unread : null;
   const sonar = useSonar(unread);
-  // Only keyboard focus moves the arc: a click travels from where the beacon stands.
-  const bindings = {
-    ...base,
-    onFocus() {
-      base.onFocus();
-      if (document.activeElement?.matches(":focus-visible") === true) onFocusBeacon();
-    },
-  };
+  const bindings = base;
   if (item.kind !== "space" && item.kind !== "group") return null;
   const name = item.kind === "space" ? item.name : item.label;
   const beacon = (
@@ -173,6 +120,7 @@ function BeaconEntry({
 "data-beacon": item.kind,
 ...(bindings)
 })}>
+      <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-scope-switcher hub-part-thumb-frame">
       {item.kind === "space" ? (
         <SpaceLens item={item} />
       ) : (
@@ -181,6 +129,14 @@ function BeaconEntry({
         </span>
       )}
       <span ref={sonar} data-scope="horizon-beacon" data-part="sonar" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-sonar" />
+      </span>
+      <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
+        {/* The text is its own box, so a long name ends in an ellipsis while the label's pool
+            (its ::before) keeps its soft edge (THEME2: no label runs into its neighbour's). */}
+        <span data-scope="horizon-beacon" data-part="label-text" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label-text">
+          {name}
+        </span>
+      </span>
     </button>
   );
   return (
@@ -217,23 +173,17 @@ function BeaconEntry({
           <AudioLines size={10} />
         </span>
       )}
-      <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
-        {/* The text is its own box, so a long name ends in an ellipsis while the label's pool
-            (its ::before) keeps its soft edge (THEME2: no label runs into its neighbour's). */}
-        <span data-scope="horizon-beacon" data-part="label-text" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label-text">
-          {name}
-        </span>
-      </span>
+
     </li>
   );
 }
 
 /** Trailing outlined planets continue the dock; both remain keyboard reachable. */
-function ActionPlanet({ props, index, x, y }: { props: SpaceSwitcherProps; index: number; x: number; y: number }) {
+function ActionPlanet({ props, index }: { props: SpaceSwitcherProps; index: number }) {
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
   return <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind}
-    data-index={index} data-arc-action="" style={{ left: x - 20, top: y - 20 }}
+    data-index={index} data-arc-action=""
     className="hub-scope-switcher hub-part-entry">
     <HubTooltip content={bindings["aria-label"]}>
       <button type="button" {...anatomyProps("button", { "data-scope": "switcher", "data-part": "item",
@@ -248,162 +198,40 @@ function ActionPlanet({ props, index, x, y }: { props: SpaceSwitcherProps; index
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
   const list = useRef<HTMLUListElement>(null);
-  const { items, currentId, status } = props;
-  const arc = items.flatMap((item, index) => (isArcItem(item) ? [index] : []));
-  const actions = items.flatMap((item, index) =>
-    item.kind === "create" || item.kind === "join" ? [index] : [],
-  );
-  const currentIndex = currentId === null ? -1 : items.findIndex((item) => item.id === currentId);
-  const currentPosition = arc.indexOf(currentIndex);
-
-  // The arc spans the switcher's box (the window): measured by observation, never in a commit.
-  const [width, setWidth] = useState(() => (typeof window === "undefined" ? 1_440 : window.innerWidth));
+  const { items, currentId, orientation, status } = props;
+  const { places, actions } = switcherSections(items);
+  const contentKey = useMemo(() => ({ items, status }), [items, status]);
+  useSwitcherScroller(list, { orientation, currentId, contentKey });
   useLayoutEffect(() => {
-    const element = list.current;
-    if (element === null) return undefined;
-    // Coalesced to one update a frame, from the last size observed.
-    let frame = 0;
-    let latest = 0;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry === undefined || entry.contentRect.width <= 0) return;
-      latest = entry.contentRect.width;
-      if (frame !== 0) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        setWidth(latest);
-      });
-    });
-    observer.observe(element);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, []);
-
-  // The focus: the current Space, or the beacon the keyboard or the wheel moved to.
-  // Outside any Space (Home) the arc rests on the last Space shown, else on its middle.
-  const [moved, setMoved] = useState<number | null>(null);
-  const resting = useRef<number | null>(null);
-  if (currentPosition >= 0) resting.current = currentPosition;
-  const last = Math.max(0, arc.length - 1);
-  const rest = currentPosition >= 0 ? currentPosition : (resting.current ?? Math.floor(last / 2));
-  const center = Math.min(last, moved ?? rest);
-  useEffect(() => setMoved(null), [currentId]);
-
-  // The backdrop's exact horizon geometry remains unchanged. Only its empty spacer goes.
-  useLayoutEffect(() => {
-    const element = list.current;
-    const layout = element?.closest<HTMLElement>('[data-layout="horizon"]');
-    if (!element || !layout) return;
-    const measure = () => {
-      let bottom = 0;
-      for (const entry of element.querySelectorAll<HTMLElement>('[data-arc]:not([data-far])')) {
-        const label = entry.querySelector<HTMLElement>('[data-scope="horizon-beacon"][data-part="label"]');
-        const css = getComputedStyle(entry);
-        // Reserve the destination pose, even while a formerly hidden label fades in.
-        // Its animated opacity can still be zero during this resize measurement.
-        if (!label || parseFloat(css.getPropertyValue("--lab")) < 0.05) continue;
-        bottom = Math.max(bottom, entry.offsetTop + parseFloat(css.getPropertyValue("--hy"))
-          + parseFloat(css.getPropertyValue("--hs")) * 29 + 2 + label.offsetHeight);
-      }
-      if (arc.length === 0) for (const entry of element.querySelectorAll<HTMLElement>('[data-arc-action]')) {
-        const label = entry.querySelector<HTMLElement>('[data-dock-action-name]');
-        if (label) bottom = Math.max(bottom, entry.offsetTop + 42 + label.offsetHeight);
-      }
-      layout.style.setProperty("--hub-layout-switcher-extent", `${Math.ceil(bottom)}px`);
-    };
+    const layout = list.current?.closest<HTMLElement>('[data-layout="horizon"]');
+    const header = layout?.querySelector<HTMLElement>('header[data-region="banner"]');
+    if (!layout || !header) return;
+    const measure = () => layout.style.setProperty("--hub-layout-switcher-extent", `${header.offsetHeight}px`);
     const observer = new ResizeObserver(measure);
-    for (const label of element.querySelectorAll('[data-scope="horizon-beacon"][data-part="label"], [data-dock-action-name]')) observer.observe(label);
-    let live = true; void document.fonts.ready.then(() => { if (live) measure(); }); measure();
-    return () => { live = false; observer.disconnect(); };
-  }, [items, center, width]);
-
-  // The wheel (or a touchpad's sideways swipe) anywhere over the arc's band steps the focus:
-  // over a beacon, between beacons, over the labels. At either end it lets the page have it.
-  const wheel = useRef(0);
-  const step = useRef({ center, count: arc.length });
-  step.current = { center, count: arc.length };
-  useEffect(() => {
-    const element = list.current;
-    if (element === null) return undefined;
-    const scrolling = createScrollingMark(element);
-    const stop = listenBandWheel(element, () => arcBand(element), (event) => {
-      const { center: at, count } = step.current;
-      if (count === 0 || event.ctrlKey) return;
-      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
-      const direction = delta > 0 ? 1 : -1;
-      if (at + direction < 0 || at + direction > count - 1) return;
-      event.preventDefault();
-      wheel.current += delta;
-      if (Math.abs(wheel.current) < WHEEL_STEP) return;
-      wheel.current = 0;
-      scrolling.mark();
-      setMoved(at + direction);
-    });
-    return () => {
-      stop();
-      scrolling.dispose();
-    };
+    observer.observe(header);
+    measure();
+    return () => observer.disconnect();
   }, []);
-  const onBlur = (event: FocusEvent<HTMLUListElement>) => {
-    const next = event.relatedTarget;
-    if (!(next instanceof Node) || !event.currentTarget.contains(next)) setMoved(null);
-  };
-
   return (
-    <ul
-      ref={list}
-      data-scope="switcher"
-      data-part="list"
-      data-orientation={props.orientation}
-      data-status={status}
-      onBlur={onBlur} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list"
-    >
-      {status === "loading" &&
-        Array.from({ length: SKELETON_BEACONS }, (_, index) => (
-          <li
-            key={`skeleton-${index}`}
-            data-scope="switcher"
-            data-part="entry"
-            data-kind="skeleton"
-            data-arc=""
-            aria-hidden="true"
-            style={poseStyle(beaconPose(index - 2, width))} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
-          >
-            <span data-scope="horizon-beacon" data-part="skeleton" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-skeleton" />
-          </li>
-        ))}
-      {status === "error" && (
-        <li data-scope="switcher" data-part="entry" data-kind="error" role="alert" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-          <span data-scope="switcher" data-part="error" data-type="caption" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-error">
-            {messages.scopedSpaces.errorMessage(props.errorCode ?? null)}
-          </span>
-          <HubButton
-            size="xs"
-            variant="ghost"
-            icon={<RotateCcw size={14} aria-hidden="true" />}
-            onClick={props.onRetry}
-          >
-            {messages.shell.switcher.retry}
-          </HubButton>
+    <ul ref={list} data-scope="switcher" data-part="list" data-packed-dock="" data-scroller=""
+      data-orientation={orientation} data-status={status}
+      className="hub-has-scope hub-scope-switcher hub-has-part hub-part-list">
+      {status === "loading" && Array.from({ length: SKELETON_BEACONS }, (_, index) => (
+        <li key={index} data-scope="switcher" data-part="entry" data-kind="skeleton" aria-hidden="true"
+          className="hub-scope-switcher hub-part-entry">
+          <span data-scope="horizon-beacon" data-part="skeleton" className="hub-scope-horizon-beacon hub-part-skeleton" />
         </li>
-      )}
-      {arc.map((itemIndex, position) => (
-        <BeaconEntry
-          key={items[itemIndex].id}
-          props={props}
-          index={itemIndex}
-          pose={beaconPose(position - center, width)}
-          onFocusBeacon={() => setMoved(position)}
-        />
       ))}
-      {actions.map((itemIndex, position) => {
-        const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
-        const tail = arc.length ? beaconPose(lastVisible, width).x : width / 2 - 84;
-        const x = tail + (arc.length ? 48 * (position + 1) : 168 * position);
-        return <ActionPlanet key={items[itemIndex].id} props={props} index={itemIndex}
-          x={x} y={arcY(x, width)} />;
-      })}
+      {status === "error" && <li role="alert">
+        {messages.scopedSpaces.errorMessage(props.errorCode ?? null)}
+        <HubButton size="xs" variant="ghost" icon={<RotateCcw size={14} aria-hidden="true" />} onClick={props.onRetry}>
+          {messages.shell.switcher.retry}
+        </HubButton>
+      </li>}
+      {places.map(index => <BeaconEntry key={items[index].id} props={props} index={index}
+        pose={{ x: 0, y: 0, size: 36, scale: 1, act: items[index].id === currentId ? 1 : 0,
+          label: 1, opacity: 1, badge: 1, z: 1, reachable: true }} />)}
+      {actions.map(index => <ActionPlanet key={items[index].id} props={props} index={index} />)}
     </ul>
   );
 }

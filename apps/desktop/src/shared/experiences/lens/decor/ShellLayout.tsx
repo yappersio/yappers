@@ -66,6 +66,7 @@ export function ShellLayout({
         >
           {switcher}
         </div>
+        <span data-header-space="" aria-hidden="true" />
         <div data-scope="lens-band" data-part="end"
           className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-end"
         >

@@ -38,11 +38,14 @@ export function ShellLayout({
         <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
-        {home}
-        <span data-scope="sky-bar" data-part="rule" aria-hidden="true"
-          className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-rule"
-        />
-        {switcher}
+        <div data-header-cluster="left" className="hub-header-left">
+          {home}
+          <span data-scope="sky-bar" data-part="rule" aria-hidden="true"
+            className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-rule"
+          />
+          {switcher}
+        </div>
+        <span data-header-space="" aria-hidden="true" />
         {status}
         {search}
         {sysnav}

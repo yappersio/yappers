@@ -145,6 +145,7 @@ export function ShellLayout({
         <SkylineArt />
         {home}
         {switcher}
+        <span data-header-space="" aria-hidden="true" />
         {status}
         {search}
         {sysnav}

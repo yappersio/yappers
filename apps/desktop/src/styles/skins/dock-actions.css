@@ -33,10 +33,8 @@
 }
 .hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
   display: block;
-  position: absolute;
-  inset-block-start: calc(100% + 2px);
-  inset-inline-start: 50%;
-  transform: translateX(-50%);
+  position: static;
+  transform: none;
 }
 .hub-exp-lens .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) solid var(--hub-line-default);
@@ -102,12 +100,6 @@
   }
 }
 
-:is(.hub-exp-lens, .hub-exp-sky)
-  .hub-scope-switcher.hub-part-root:not([data-has-spaces])
-  .hub-part-actions {
-  gap: 96px;
-  padding-inline: var(--hub-space-6);
-}
 .hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
   max-inline-size: 144px;
   overflow: hidden;

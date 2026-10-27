@@ -71,6 +71,7 @@ import { buildSwitcherItems, type SpaceFacts, type SwitcherItem } from "./switch
 import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { useSwitcherFit } from "./useSwitcherFit";
+import { useEmptyDockFit } from "./useEmptyDockFit";
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
@@ -205,8 +206,9 @@ function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: 
 export function SwitcherHost({ accountId, data, render }: { accountId: string; data: SwitcherData; render?(props: SwitcherProps): ReactNode }) {
   const { switcherOrientation: orientation, width } = useShellMetrics();
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
+  const hasSpaces = data.items.some(item => item.kind === "space" || item.kind === "group");
   const horizontalMenu = experience !== "horizon" && orientation === "horizontal";
-  const compactSwitcher = horizontalMenu && width === "compact";
+  const compactSwitcher = horizontalMenu && width === "compact" && hasSpaces;
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
   const Switcher = useDecor("SpaceSwitcher");
@@ -233,7 +235,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
   const fitContent = `${locale}:${experience}:${data.items.map(item => `${item.id}:${itemName(item)}`).join("|")}:${[...openFolders].join("|")}`;
-  const density = useSwitcherFit(root, horizontalMenu && !compactSwitcher, fitContent);
+  const emptyDock = !hasSpaces && data.status === "ready";
+  const density = useSwitcherFit(root, (horizontalMenu || experience === "horizon") && !compactSwitcher && hasSpaces, fitContent);
+  useEmptyDockFit(root, emptyDock && !compactSwitcher, fitContent);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 
@@ -247,7 +251,6 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const joinCounts = useScopedJoins((state) => state.read?.counts);
   const joinRequestCounts = useMemo(() => new Map((joinCounts ?? []).map((entry) => [entry.spaceId, entry.count])), [joinCounts]);
-  const hasSpaces = data.items.some(item => item.kind === "space" || item.kind === "group");
   const dockActions = useDockActions(root, hasSpaces, `${fitContent}:${currentId}`);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
@@ -739,6 +742,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         "data-region": "switcher",
         "data-presentation": compactSwitcher ? "menu" : "dock",
         "data-density": density,
+        "data-empty-dock": emptyDock ? "" : undefined,
         "data-has-spaces": hasSpaces ? "" : undefined,
         "data-actions-open": dockActions.expanded ? "" : undefined,
         "data-actions-ready": dockActions.pointerReady ? "" : undefined,

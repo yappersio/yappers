@@ -20,7 +20,9 @@ export function useSwitcherFit(
       if (document.fonts.status !== "loaded") return;
       const scroller = element.querySelector<HTMLElement>("[data-scroller]");
       if (!scroller || element.clientWidth === 0) return;
-      const budget = element.clientWidth;
+      const free = element.closest('header[data-region="banner"]')?.querySelector<HTMLElement>('[data-header-space]');
+      const scale = element.getBoundingClientRect().width / element.offsetWidth || 1;
+      const budget = element.clientWidth + (free?.getBoundingClientRect().width ?? 0) / scale;
       const gap = parseFloat(getComputedStyle(element).getPropertyValue("--hub-space-2")) || 8;
       let overflow = Math.max(
         scroller.scrollWidth - scroller.clientWidth,
@@ -53,6 +55,8 @@ export function useSwitcherFit(
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    const freeSpace = element.closest('header[data-region="banner"]')?.querySelector<HTMLElement>('[data-header-space]');
+    if (freeSpace) observer.observe(freeSpace);
     for (const child of element.children) observer.observe(child);
     for (const label of element.querySelectorAll('[data-part="label"], [data-part="name"]'))
       observer.observe(label);

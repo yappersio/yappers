@@ -37,6 +37,7 @@ export function ShellLayout({
         />
         {brand}
         {switcher}
+        <span data-header-space="" aria-hidden="true" />
         {status}
         {search}
         {sysnav}
