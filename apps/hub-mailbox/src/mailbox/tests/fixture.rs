@@ -46,6 +46,12 @@ impl Fixture {
         Self::with_push(seed, false).await
     }
     pub async fn with_push(seed: u8, enabled: bool) -> Self {
+        let recovery =
+            MailboxRootSecrets::derive(&[seed; 64], StoreId::from_bytes([seed; 16])).unwrap();
+        Self::with_recovery(seed, enabled, recovery).await
+    }
+    /// Uses actual full-mnemonic-derived recovery material for root-offline protocol tests.
+    pub async fn with_recovery(seed: u8, enabled: bool, recovery: MailboxRootSecrets) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let service_key = MailboxSigningKey::from_seed([seed; 32].into());
         let service_public = service_key.public_key();
@@ -92,7 +98,6 @@ impl Fixture {
             }
         });
         let session = connect(&network, endpoint_id, 99).await;
-        let recovery = MailboxRootSecrets::derive(&[seed; 64], store_id).unwrap();
         let signup = recovery
             .recovery_signing()
             .sign_signup_describe(
@@ -230,7 +235,7 @@ impl Fixture {
         let roster = self
             .recovery
             .recovery_signing()
-            .sign_root_slot_roster(self.service.shared.store.config().service_key, roster)
+            .sign_root_slot_roster(self.service.service_key(), roster)
             .unwrap();
         let mut request = ControlMutation {
             roster: CanonicalBytes::from_value(&roster).unwrap(),

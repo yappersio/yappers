@@ -4,6 +4,7 @@
 pub(crate) mod fixture;
 mod isolation;
 mod operations;
+mod pairing_offline;
 
 mod pools;
 
