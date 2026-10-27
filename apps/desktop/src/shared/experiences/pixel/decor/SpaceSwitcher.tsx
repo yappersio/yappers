@@ -253,11 +253,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         >
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
             <SpaceLandmark item={item} />
-            {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                {formatCount(mentions)}
-              </span>
-            )}
+
             {item.voiceLive === true && <LiveBars />}
           </span>
           <span data-scope="switcher" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
@@ -267,6 +263,11 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               {item.name}
             </span>
           </span>
+            {!current && mentions !== null && (
+              <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+                {formatCount(mentions)}
+              </span>
+            )}
         </button>
       );
       return (
@@ -332,7 +333,9 @@ function availableWidth(list: HTMLElement): number {
   const bar = list.closest<HTMLElement>('[data-scope="shell"][data-part="titlebar"]');
   const search = bar?.querySelector<HTMLElement>('[data-scope="search-pill"][data-part="root"]') ?? null;
   const start = list.getBoundingClientRect().left;
-  const end = search?.getBoundingClientRect().left ?? bar?.getBoundingClientRect().right ?? start;
+  const dock = list.closest<HTMLElement>('[data-region="switcher"]');
+  const end = Math.min(search?.getBoundingClientRect().left ?? Infinity,
+    dock?.getBoundingClientRect().right ?? bar?.getBoundingClientRect().right ?? start);
   const scale = bar ? bar.getBoundingClientRect().width / bar.clientWidth : 1;
   return (end - start) / scale - TRAIL_ROOM;
 }

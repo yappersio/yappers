@@ -1,5 +1,7 @@
 import { relayCutContract } from "./relay-cut-contract.mjs";
 import { collectHeaderGaps } from "./header-gap-audit.mjs";
+import { collectHeaderBadges } from "./header-badge-audit.mjs";
+import { collectHeaderLogo } from "./header-logo-audit.mjs";
 // Run from apps/desktop against an already running local mocked preview.
 // node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port]
 import { chromium } from "playwright-core";
@@ -35,6 +37,8 @@ await writeFile(`${root}/configuration.json`, JSON.stringify({ minimumWidth, min
 
 /** Ambient artwork can continue; moving control boxes must settle after resize. */
 async function waitForHeaderLayout(page) {
+  // Logo centring is measured at rest, after its intentional notification hop.
+  await page.waitForFunction(() => !document.querySelector('header [data-scope="brand-bird"][data-notifying]'));
   await page.evaluate(() => new Promise(resolve => {
     let previous = "", stable = 0, frames = 0;
     const tick = () => {
@@ -219,8 +223,10 @@ async function worker() {
             }
             const layout = await page.evaluate(collectHeaderLayout);
             const gaps = await page.evaluate(collectHeaderGaps);
+            const badges = await page.evaluate(collectHeaderBadges);
+            const logo = await page.evaluate(collectHeaderLogo);
             results.push({ look, locale, scenario, zoom, width, height, ...layout,
-              gaps: gaps.gaps, issues: [...layout.issues, ...gaps.issues] });
+              gaps: gaps.gaps, badges: badges.badges, logo: logo.marks, issues: [...layout.issues, ...gaps.issues, ...badges.issues, ...logo.issues] });
           }
         } finally { await context.close(); }
       }
@@ -239,6 +245,8 @@ const summary = looks.map(look => {
     outsideCases: cases.filter(result => result.issues.some(issue => issue.kind === "outside")).length,
     cutLabelCases: cases.filter(result => result.issues.some(issue => issue.kind === "cut-label")).length,
     gapCases: cases.filter(result => result.issues.some(issue => issue.kind === "header-gap")).length,
+    badgeCases: cases.filter(result => result.issues.some(issue => issue.kind.startsWith("badge-"))).length,
+    logoCases: cases.filter(result => result.issues.some(issue => issue.kind.startsWith("logo-"))).length,
     maximumGap: Math.max(0, ...cases.flatMap(result => result.gaps.map(gap => gap.gap))),
     voicePillCases: cases.filter(result => result.voicePill).length,
   };

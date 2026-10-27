@@ -20,6 +20,7 @@ export const shellMessages: MessageCatalog["shell"] = {
     switcher: "Space'ler",
   },
   sysnav: {
+    more: "Di\u011fer",
     peopleAttention: (count: number) => `Kişiler, ${count} bekleyen istek`,
     activityAttention: (count: number) => `Etkinlik, ${count} sorunlu öğe`,
     messagesUnread: (count: number) => `Mesajlar, ${count} okunmamış`,

@@ -1,13 +1,5 @@
-// Relay's shell layout (design-system 4.6 "Shell", 9.9; the mockup's
-// `.stage` grid at 1440 x 900): a 40 px title bar across the top, then the
-// 96 px door column, the 264 px nav column, the stage and the 272 px context
-// column, with 1 px rules between them. The DOM order of 9.2 stays: the
-// switcher is rendered inside the title bar and placed into the door column
-// by the skin (styles/skins/shell-relay.css). Status, search and the measured
-// labelled navigation form the right-hand group; tab order follows the DOM. Region sizes are the experience's
-// tokens; the portal covers the area right of the door column and below the
-// title bar, which stay live. The status line's pip breathes (the mockup's
-// `pip`, 2.4 s) as an ambient loop.
+// Relay's titlebar has a compact brand, flexible labelled navigation, then
+// search and caption controls. The dock remains in its vertical rail.
 
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
@@ -58,12 +50,15 @@ export function ShellLayout({
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
         {brand}
-        {switcher}
-        <span data-header-space="" aria-hidden="true" />
-        {status}
-        {search}
-        {sysnav}
-        {windowControls}
+        <div data-header-middle="" className="hub-header-middle">
+          {switcher}
+          {sysnav}
+          {status}
+        </div>
+        <div data-header-cluster="right" className="hub-header-right">
+          {search}
+          {windowControls}
+        </div>
       </header>
       {nav}
       {stage}

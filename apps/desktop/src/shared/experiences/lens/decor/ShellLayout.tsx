@@ -1,16 +1,5 @@
-// Aperture's shell layout (design-system 4.3 "Shell", 9.9; the mockup's
-// `.band`, `.side` and `.sheet` at 1440 x 900): the title band across
-// the top on the frame colour (the aperture mark, the flexible Dock, then
-// status, search, measured destinations and caption buttons); under it, the
-// sidebar, stage and inspector on the shared shell gutter. Each panel owns its
-// reading plate; the transparent sheet groups stage and inspector for portal travel. The band's
-// three groups (`.band__left`, `.band__center`, `.band__right`) are
-// the layout's own wrappers. The DOM order of 9.2 stays: the switcher is
-// rendered in the title band's centre; search directly precedes the right-hand nav. The sheet is
-// a portal frame around the stage and the context column: a portal animates it
-// for both regions, so the sheet and what it holds rack out and develop
-// together, as the mockup's `.ui` does. While the shell is on screen, the
-// portal's lens parts bake at idle.
+// Lens keeps its aperture brand at the left, dock/navigation in the flexible
+// middle, and search/caption controls at the right. The shared portal sheet is stable.
 
 import { useCallback, useEffect } from "react";
 import { useStore } from "zustand";
@@ -56,23 +45,14 @@ export function ShellLayout({
         <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
-        <div data-scope="lens-band" data-part="start"
-          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-start"
-        >
-          {brand}
-        </div>
-        <div data-scope="lens-band" data-part="centre"
-          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-centre"
-        >
+        {brand}
+        <div data-header-middle="" className="hub-header-middle">
           {switcher}
-        </div>
-        <span data-header-space="" aria-hidden="true" />
-        <div data-scope="lens-band" data-part="end"
-          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-end"
-        >
-          {status}
-          {search}
           {sysnav}
+          {status}
+        </div>
+        <div data-header-cluster="right" className="hub-header-right">
+          {search}
           {windowControls}
         </div>
       </header>

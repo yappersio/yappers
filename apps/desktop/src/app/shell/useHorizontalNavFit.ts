@@ -50,7 +50,6 @@ export function useHorizontalNavFit(root: RefObject<HTMLElement | null>, enabled
       }
       // Recurse only through grouping wrappers. Fixed controls retain their actual widths.
       const reserved = (node: HTMLElement): number => {
-        if (node.hasAttribute("data-header-space")) return 0;
         if (node === element) return 0;
         if (node === dock) return dockFloor;
         const flexibleStatus = node.matches('[data-scope="shell"][data-part="status"]') &&

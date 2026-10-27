@@ -1,7 +1,5 @@
-// Horizon's compact header: brand and packed beacon/orbit slots on the left,
-// one flexible space, then search and window controls. The system navigation
-// remains a measured vertical rail; the world's globe and portal geometry stay
-// independent of header fitting. Panels start one shell gutter below the bar.
+// Horizon's brand and packed beacon dock precede search and caption controls.
+// The middle fills the header; the measured system-navigation rail stays vertical.
 
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
 
@@ -30,12 +28,15 @@ export function ShellLayout({
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
         {brand}
-        {switcher}
-        <span data-header-space="" aria-hidden="true" />
-        {status}
-        {search}
-        {windowControls}
-        {sysnav}
+        <div data-header-middle="" className="hub-header-middle">
+          {switcher}
+          {sysnav}
+          {status}
+        </div>
+        <div data-header-cluster="right" className="hub-header-right">
+          {search}
+          {windowControls}
+        </div>
       </header>
       {nav}
       {stage}

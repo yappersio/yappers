@@ -362,13 +362,12 @@ export function SystemNav({
           <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow"
             data-fit-hidden={!overflow ? "" : undefined} inert={!overflow || undefined} aria-hidden={!overflow || undefined}>
             <HubMenu
-              label={`${text.regions.sysnav}${hiddenCount ? ` (${hiddenCount})` : ""}`}
+              label={`${text.sysnav.more}${hiddenCount ? ` (${hiddenCount})` : ""}`}
               trigger={{
                 kind: "icon",
+                tooltipLabel: text.sysnav.more,
                 icon: <MoreHorizontal size={18} />,
-                badge: hiddenCount ? (
-                  <HubBadge kind="attention" tone="danger" value={hiddenCount} />
-                ) : undefined,
+                badge: hiddenCount ? <HubBadge kind="attention" tone="danger" value={hiddenCount} format={formatCount} /> : undefined,
               }}
               items={[
                 ...overflowItems,

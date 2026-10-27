@@ -32,7 +32,7 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
   const { drawer: drawerMode } = useShellMetrics();
   const home = productRoutePaths.home;
   return (
-    <div data-scope="shell" data-part="brand" className="hub-has-scope hub-scope-shell hub-has-part hub-part-brand">
+    <div data-header-cluster="left" data-scope="shell" data-part="brand" className="hub-has-scope hub-scope-shell hub-has-part hub-part-brand">
       {drawerMode && (
         <HubIconButton
           size="sm"

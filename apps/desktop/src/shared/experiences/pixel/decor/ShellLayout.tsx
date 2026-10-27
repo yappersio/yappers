@@ -1,15 +1,5 @@
-// Pixel City's shell layout (design-system 4.5 "Shell", 9.9; the mockup's
-// `.bar` and `.stage` at 1440 x 900): the 84 px skyline bar across the top
-// -- dithered sky bands, drifting pixel clouds, the far and near cities on
-// the fisheye horizon -- carrying the home dome (the wordmark as the Home
-// link), the flexible landmarks, search and measured navigation plates at
-// the right, the status sign on the ground and the
-// window controls; below it the 288 px nav column, the warm stage and the
-// 272 px context column, 2 px dividers inside the columns. The DOM order of
-// 9.2 stays; the skin (styles/skins/shell-pixel.css) places every part. The
-// bar is the world: no backdrop sits behind the panels. Clouds drift in 2 px
-// steps and the status sign's last bar blinks (ambient loops); the portal
-// covers everything under the bar, which stays live.
+// Pixel keeps the skyline behind the header. Brand, flexible dock/navigation,
+// search and caption controls follow the owner order; panels retain their grid.
 
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
@@ -144,12 +134,15 @@ export function ShellLayout({
         />
         <SkylineArt />
         {home}
-        {switcher}
-        <span data-header-space="" aria-hidden="true" />
-        {status}
-        {search}
-        {sysnav}
-        {windowControls}
+        <div data-header-middle="" className="hub-header-middle">
+          {switcher}
+          {sysnav}
+          {status}
+        </div>
+        <div data-header-cluster="right" className="hub-header-right">
+          {search}
+          {windowControls}
+        </div>
       </header>
       {nav}
       {stage}

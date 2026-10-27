@@ -129,6 +129,11 @@ function BeaconEntry({
         </span>
       )}
       <span ref={sonar} data-scope="horizon-beacon" data-part="sonar" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-sonar" />
+      {unread !== null && unread > 0 && (
+        <span data-scope="horizon-beacon" data-part="badge" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-badge">
+          {formatCount(unread)}
+        </span>
+      )}
       </span>
       <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
         {/* The text is its own box, so a long name ends in an ellipsis while the label's pool
@@ -163,11 +168,7 @@ function BeaconEntry({
       ) : (
         <HubTooltip content={item.label}>{beacon}</HubTooltip>
       )}
-      {unread !== null && unread > 0 && (
-        <span data-scope="horizon-beacon" data-part="badge" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-badge">
-          {formatCount(unread)}
-        </span>
-      )}
+
       {item.kind === "space" && item.voiceLive === true && (
         <span data-scope="horizon-beacon" data-part="voice" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-voice">
           <AudioLines size={10} />
