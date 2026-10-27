@@ -1,191 +1,200 @@
-//! Human-safe V1 friend-code text and binary codec.
+//! Permanent account lookup references with the exact published 53-byte layout.
+//!
+//! This codec has no network side effects and grants no account authority.
+//! The lookup secret is never formatted through Debug; root-signed discovery
+//! records must still be verified after resolving the reference (I27).
 
-use std::{fmt, str::FromStr, sync::OnceLock};
+#![deny(missing_docs)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
-use data_encoding::{DecodeKind, Encoding, Specification};
+use data_encoding::BASE64URL_NOPAD;
 
-use crate::{
-    limits::{
-        FRIEND_CODE_BINARY_BYTES, FRIEND_CODE_CHECKSUM_BYTES, FRIEND_CODE_SECRET_BYTES,
-        FRIEND_CODE_VISIBLE_CHARS, FRIEND_CODE_ZBASE32_CHARS,
-    },
-    wire::FriendSubmissionSecret,
-};
-
-const FRIEND_CODE_VERSION: u8 = 1;
-const COMPACT_PREFIX: &[u8; 4] = b"hub1";
-const DISPLAY_PREFIX: &str = "hub1-";
-const ZBASE32_ALPHABET: &str = "ybndrfg8ejkmcpqxot1uwisza345h769";
-const CHECKSUM_CONTEXT: &str = "hub.friend-code-checksum.v1";
-const MAX_NORMALIZED_INPUT_BYTES: usize = FRIEND_CODE_VISIBLE_CHARS * 4;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FriendCode {
-    secret: FriendSubmissionSecret,
-}
-
-impl FriendCode {
-    #[must_use]
-    pub const fn new(secret: FriendSubmissionSecret) -> Self {
-        Self { secret }
-    }
-
-    #[must_use]
-    pub fn secret(&self) -> FriendSubmissionSecret {
-        self.secret.clone()
-    }
-
-    #[must_use]
-    pub fn binary(&self) -> [u8; FRIEND_CODE_BINARY_BYTES] {
-        let mut binary = [0_u8; FRIEND_CODE_BINARY_BYTES];
-        binary[0] = FRIEND_CODE_VERSION;
-        binary[1..1 + FRIEND_CODE_SECRET_BYTES].copy_from_slice(self.secret.as_bytes());
-        binary[1 + FRIEND_CODE_SECRET_BYTES..]
-            .copy_from_slice(&checksum(FRIEND_CODE_VERSION, self.secret.as_bytes()));
-        binary
-    }
-
-    pub fn from_binary(binary: &[u8]) -> Result<Self, FriendCodeError> {
-        if binary.len() != FRIEND_CODE_BINARY_BYTES {
-            return Err(FriendCodeError::InvalidBinaryLength {
-                actual: binary.len(),
-            });
-        }
-        if binary[0] != FRIEND_CODE_VERSION {
-            return Err(FriendCodeError::UnsupportedVersion(binary[0]));
-        }
-
-        let mut secret = [0_u8; FRIEND_CODE_SECRET_BYTES];
-        secret.copy_from_slice(&binary[1..1 + FRIEND_CODE_SECRET_BYTES]);
-        let expected = checksum(FRIEND_CODE_VERSION, &secret);
-        if binary[1 + FRIEND_CODE_SECRET_BYTES..] != expected {
-            return Err(FriendCodeError::ChecksumMismatch);
-        }
-        Ok(Self::new(FriendSubmissionSecret::from_bytes(secret)))
-    }
-
-    #[must_use]
-    pub fn encode(&self) -> String {
-        let payload = zbase32().encode(&self.binary());
-        debug_assert_eq!(payload.len(), FRIEND_CODE_ZBASE32_CHARS);
-
-        let mut visible = String::with_capacity(FRIEND_CODE_VISIBLE_CHARS);
-        visible.push_str(DISPLAY_PREFIX);
-        for (index, chunk) in payload.as_bytes().chunks(4).enumerate() {
-            if index > 0 {
-                visible.push('-');
-            }
-            visible.push_str(std::str::from_utf8(chunk).expect("z-base-32 alphabet is ASCII"));
-        }
-        debug_assert_eq!(visible.len(), FRIEND_CODE_VISIBLE_CHARS);
-        visible
-    }
-
-    pub fn parse(input: &str) -> Result<Self, FriendCodeError> {
-        if input.len() > MAX_NORMALIZED_INPUT_BYTES {
-            return Err(FriendCodeError::InputTooLong);
-        }
-        if !input.is_ascii() {
-            return Err(FriendCodeError::NonAscii);
-        }
-
-        let mut compact = Vec::with_capacity(COMPACT_PREFIX.len() + FRIEND_CODE_ZBASE32_CHARS);
-        for byte in input.bytes() {
-            if byte == b' ' || byte == b'-' {
-                continue;
-            }
-            if compact.len() == COMPACT_PREFIX.len() + FRIEND_CODE_ZBASE32_CHARS {
-                return Err(FriendCodeError::InvalidTextLength {
-                    actual: compact.len() + 1,
-                });
-            }
-            compact.push(byte.to_ascii_lowercase());
-        }
-
-        let expected_len = COMPACT_PREFIX.len() + FRIEND_CODE_ZBASE32_CHARS;
-        if compact.len() != expected_len {
-            return Err(FriendCodeError::InvalidTextLength {
-                actual: compact.len(),
-            });
-        }
-        if &compact[..COMPACT_PREFIX.len()] != COMPACT_PREFIX {
-            return Err(FriendCodeError::InvalidPrefix);
-        }
-
-        let payload = &compact[COMPACT_PREFIX.len()..];
-        let binary = zbase32()
-            .decode(payload)
-            .map_err(|error| match error.kind {
-                DecodeKind::Trailing => FriendCodeError::NonCanonicalEncoding,
-                _ => FriendCodeError::InvalidAlphabet,
-            })?;
-        if binary.len() != FRIEND_CODE_BINARY_BYTES {
-            return Err(FriendCodeError::InvalidBinaryLength {
-                actual: binary.len(),
-            });
-        }
-        if zbase32().encode(&binary).as_bytes() != payload {
-            return Err(FriendCodeError::NonCanonicalEncoding);
-        }
-        Self::from_binary(&binary)
-    }
-}
-
-impl fmt::Display for FriendCode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for FriendCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.encode())
     }
 }
 
-impl FromStr for FriendCode {
+impl std::str::FromStr for FriendCode {
     type Err = FriendCodeError;
-
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::parse(value)
     }
 }
 
-fn checksum(
-    version: u8,
-    secret: &[u8; FRIEND_CODE_SECRET_BYTES],
-) -> [u8; FRIEND_CODE_CHECKSUM_BYTES] {
-    let mut input = [0_u8; 1 + FRIEND_CODE_SECRET_BYTES];
-    input[0] = version;
-    input[1..].copy_from_slice(secret);
-    let derived = blake3::derive_key(CHECKSUM_CONTEXT, &input);
-    [derived[0], derived[1]]
+/// Standard permanent lookup text prefix.
+pub const PERMANENT_CODE_PREFIX: &str = "yapcode1:";
+/// Family byte, publisher, lookup secret and four-byte checksum.
+pub const PERMANENT_CODE_BINARY_BYTES: usize = 53;
+/// Exact complete ASCII representation, including the nine-character prefix.
+pub const PERMANENT_CODE_TEXT_BYTES: usize = PERMANENT_CODE_PREFIX.len() + 71;
+const CHECKSUM_CONTEXT: &str = "hub.permanent-code.v1.checksum";
+
+/// Permanent discovery lookup reference, retained until explicit user rotation.
+#[derive(Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct FriendCode {
+    publisher: [u8; 32],
+    secret: [u8; 16],
 }
 
-fn zbase32() -> &'static Encoding {
-    static ENCODING: OnceLock<Encoding> = OnceLock::new();
-    ENCODING.get_or_init(|| {
-        let mut specification = Specification::new();
-        specification.symbols.push_str(ZBASE32_ALPHABET);
-        specification.check_trailing_bits = true;
-        specification
-            .encoding()
-            .expect("frozen z-base-32 specification is valid")
-    })
+impl FriendCode {
+    /// Wraps a lookup publisher and random lookup secret without asserting authority.
+    pub const fn new(publisher: [u8; 32], secret: [u8; 16]) -> Self {
+        Self { publisher, secret }
+    }
+
+    /// Public lookup publisher; this is not an account root verification key.
+    pub const fn publisher(&self) -> &[u8; 32] {
+        &self.publisher
+    }
+
+    /// Secret needed by the existing lookup sealing protocol; never log it.
+    pub const fn secret(&self) -> &[u8; 16] {
+        &self.secret
+    }
+
+    /// Encodes exactly 53 bytes with the standard four-byte domain-separated checksum.
+    pub fn binary(&self) -> [u8; PERMANENT_CODE_BINARY_BYTES] {
+        let mut binary = [0; PERMANENT_CODE_BINARY_BYTES];
+        for (target, value) in binary
+            .iter_mut()
+            .zip(std::iter::once(1).chain(self.publisher).chain(self.secret))
+        {
+            *target = value;
+        }
+        let checksum = checksum(binary.iter().copied().take(49));
+        for (target, value) in binary.iter_mut().skip(49).zip(checksum) {
+            *target = value;
+        }
+        binary
+    }
+
+    /// Reads only the standard fixed binary form; invalid family/checksum is rejected.
+    pub fn from_binary(bytes: &[u8]) -> Result<Self, FriendCodeError> {
+        if bytes.len() != PERMANENT_CODE_BINARY_BYTES {
+            return Err(FriendCodeError::InvalidLength);
+        }
+        let (family, rest) = bytes.split_first().ok_or(FriendCodeError::InvalidLength)?;
+        if *family != 1 {
+            return Err(FriendCodeError::UnsupportedFamily);
+        }
+        let (publisher, rest) = rest
+            .split_at_checked(32)
+            .ok_or(FriendCodeError::InvalidLength)?;
+        let (secret, actual_checksum) = rest
+            .split_at_checked(16)
+            .ok_or(FriendCodeError::InvalidLength)?;
+        let expected = checksum(bytes.iter().copied().take(49));
+        if actual_checksum != expected {
+            return Err(FriendCodeError::ChecksumMismatch);
+        }
+        Ok(Self::new(
+            publisher
+                .try_into()
+                .map_err(|_| FriendCodeError::InvalidLength)?,
+            secret
+                .try_into()
+                .map_err(|_| FriendCodeError::InvalidLength)?,
+        ))
+    }
+
+    /// Produces the prefix followed by exactly 71 unpadded Base64URL characters.
+    pub fn encode(&self) -> String {
+        format!(
+            "{PERMANENT_CODE_PREFIX}{}",
+            BASE64URL_NOPAD.encode(&self.binary())
+        )
+    }
+
+    /// Reads exact ASCII standard text with no retired format or normalization fallback.
+    pub fn parse(input: &str) -> Result<Self, FriendCodeError> {
+        if !input.is_ascii() {
+            return Err(FriendCodeError::InvalidEncoding);
+        }
+        if input.len() != PERMANENT_CODE_TEXT_BYTES {
+            return Err(FriendCodeError::InvalidLength);
+        }
+        let body = input
+            .strip_prefix(PERMANENT_CODE_PREFIX)
+            .ok_or(FriendCodeError::InvalidPrefix)?;
+        let binary = BASE64URL_NOPAD
+            .decode(body.as_bytes())
+            .map_err(|_| FriendCodeError::InvalidEncoding)?;
+        if BASE64URL_NOPAD.encode(&binary) != body {
+            return Err(FriendCodeError::InvalidEncoding);
+        }
+        Self::from_binary(&binary)
+    }
 }
 
+fn checksum(input: impl Iterator<Item = u8>) -> [u8; 4] {
+    let input = zeroize::Zeroizing::new(input.collect::<Vec<_>>());
+    let hash = blake3::derive_key(CHECKSUM_CONTEXT, &input);
+    let mut checksum = [0; 4];
+    for (target, value) in checksum.iter_mut().zip(hash) {
+        *target = value;
+    }
+    checksum
+}
+
+/// Typed permanent-code parse failures; none imply a valid account identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FriendCodeError {
-    #[error("friend-code input exceeds normalization scan limit")]
-    InputTooLong,
-    #[error("friend code must contain only ASCII characters")]
-    NonAscii,
-    #[error("friend-code text length is invalid after normalization: {actual}")]
-    InvalidTextLength { actual: usize },
-    #[error("friend-code prefix is invalid")]
+    /// The fixed binary or visible text length is incorrect.
+    #[error("permanent lookup code has invalid length")]
+    InvalidLength,
+    /// The standard text prefix is absent.
+    #[error("permanent lookup code prefix is invalid")]
     InvalidPrefix,
-    #[error("friend code contains a non-z-base-32 character")]
-    InvalidAlphabet,
-    #[error("friend code uses a non-canonical z-base-32 encoding")]
-    NonCanonicalEncoding,
-    #[error("friend-code binary length is invalid: {actual}")]
-    InvalidBinaryLength { actual: usize },
-    #[error("friend-code version is unsupported: {0}")]
-    UnsupportedVersion(u8),
-    #[error("friend-code checksum does not match")]
+    /// ASCII/Base64URL encoding is malformed or noncanonical.
+    #[error("permanent lookup code encoding is invalid")]
+    InvalidEncoding,
+    /// The fixed binary family discriminator is not supported.
+    #[error("permanent lookup code family is unsupported")]
+    UnsupportedFamily,
+    /// The published checksum does not match the publisher/secret binding.
+    #[error("permanent lookup code checksum does not match")]
     ChecksumMismatch,
+}
+
+#[cfg(test)]
+mod tests {
+    //! Fixed-length and tamper-rejection vectors; no network resolution occurs.
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    #[test]
+    fn exact_standard_layout_and_roundtrip() {
+        let code = FriendCode::new([3; 32], [7; 16]);
+        let binary = code.binary();
+        assert_eq!(binary.len(), 53);
+        assert_eq!(binary[0], 1);
+        assert_eq!(&binary[1..33], &[3; 32]);
+        assert_eq!(&binary[33..49], &[7; 16]);
+        let text = code.encode();
+        assert_eq!(text.len(), 80);
+        assert!(FriendCode::parse(&text).unwrap() == code);
+        assert_eq!(
+            &binary[49..],
+            &blake3::derive_key(CHECKSUM_CONTEXT, &binary[..49])[..4]
+        );
+    }
+
+    #[test]
+    fn tamper_and_nonstandard_encoding_are_rejected() {
+        let code = FriendCode::new([1; 32], [2; 16]);
+        let mut binary = code.binary();
+        binary[40] ^= 1;
+        assert!(matches!(
+            FriendCode::from_binary(&binary),
+            Err(FriendCodeError::ChecksumMismatch)
+        ));
+        assert!(FriendCode::parse(&(code.encode() + "=")).is_err());
+        assert!(FriendCode::parse(&code.encode().replace("yapcode1:", "yapcode2:")).is_err());
+    }
 }

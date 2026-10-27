@@ -1682,12 +1682,6 @@ pub const SYNC_SESSION_TRANSFERRED_BYTES: u64 = 16_777_216;
 pub const SYNC_SESSION_OPERATIONS_CHANGES: usize = 10_000;
 pub const SYNC_SESSION_DURATION_MS: u64 = 60_000;
 
-pub const FRIEND_CODE_BINARY_BYTES: usize = 19;
-pub const FRIEND_CODE_SECRET_BYTES: usize = 16;
-pub const FRIEND_CODE_CHECKSUM_BYTES: usize = 2;
-pub const FRIEND_CODE_ZBASE32_CHARS: usize = 31;
-pub const FRIEND_CODE_VISIBLE_CHARS: usize = 43;
-
 /// Maximum canonical body size accepted for a registered message type.
 #[must_use]
 pub const fn max_body_bytes(message_type: MessageType) -> usize {

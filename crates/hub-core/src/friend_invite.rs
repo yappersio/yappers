@@ -1,59 +1,75 @@
-//! Self-contained V2 friend-invite codec.
+//! Current friend discovery text codec with the retained house checksum domain.
+//!
+//! This bounded codec preserves exact signed discovery bytes and performs no
+//! network effects. Parsing establishes canonical shape, not root or service
+//! signature authority; callers must verify discovery before using its routes.
 
+#![deny(missing_docs)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::codec::CanonicalBytes;
+use crate::codec::CanonicalWireError;
+use crate::mailbox_next::request::FriendDiscovery;
 use data_encoding::BASE64URL_NOPAD;
 
-use crate::{
-    codec::{decode_canonical_body, encode_canonical_body},
-    hub_card::HubCard,
-    limits::QR_HUB_CARD_PAYLOAD_BYTES,
-};
-
-pub const FRIEND_INVITE_PREFIX: &str = "hubfriend2:";
-const FRIEND_INVITE_VERSION: u8 = 2;
-const FRIEND_INVITE_CHECKSUM_BYTES: usize = 4;
-const FRIEND_INVITE_CHECKSUM_CONTEXT: &str = "hub.friend-invite-checksum.v2";
-const FRIEND_INVITE_BINARY_BYTES: usize =
-    1 + QR_HUB_CARD_PAYLOAD_BYTES + FRIEND_INVITE_CHECKSUM_BYTES;
+/// Explicit approved current discovery-code prefix; no retired prefix is read.
+pub const FRIEND_INVITE_PREFIX: &str = "hubfriend1:";
+/// Maximum canonical discovery payload including all extension reservations.
+pub const FRIEND_INVITE_PAYLOAD_BYTES: usize = 2_105;
+/// Family byte, complete canonical discovery and four checksum bytes.
+pub const FRIEND_INVITE_BINARY_BYTES: usize = 1 + FRIEND_INVITE_PAYLOAD_BYTES + 4;
+/// Maximum complete ASCII representation; it need not fit one QR code.
 pub const FRIEND_INVITE_VISIBLE_CHARS: usize =
     FRIEND_INVITE_PREFIX.len() + (FRIEND_INVITE_BINARY_BYTES * 4).div_ceil(3);
+const CHECKSUM_CONTEXT: &str = "hub.friend-invite-checksum.v2";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Exact current discovery value wrapped for sharing; contains public invitation access.
+///
+/// Debug is absent because discovery contains invitation and authority-read material.
+#[derive(Clone, PartialEq, Eq)]
 pub struct FriendInvite {
-    card: HubCard,
+    discovery: CanonicalBytes<FriendDiscovery, FRIEND_INVITE_PAYLOAD_BYTES>,
 }
 
 impl FriendInvite {
-    pub fn new(card: HubCard) -> Result<Self, FriendInviteError> {
-        card.validate_shape()
-            .map_err(|_| FriendInviteError::InvalidCard)?;
-        let encoded = encode_canonical_body(&card).map_err(|_| FriendInviteError::InvalidCard)?;
-        if encoded.len() > QR_HUB_CARD_PAYLOAD_BYTES {
-            return Err(FriendInviteError::CardTooLarge);
-        }
-        Ok(Self { card })
+    /// Checks current canonical shape and preserves its exact signed child bytes.
+    ///
+    /// This does not verify root or service signatures. Unknown critical fields
+    /// return the original typed canonical Unknown error for feature-local handling.
+    pub fn new(discovery: &FriendDiscovery) -> Result<Self, FriendInviteError> {
+        Ok(Self {
+            discovery: CanonicalBytes::from_value(discovery)?,
+        })
     }
 
-    #[must_use]
-    pub const fn card(&self) -> &HubCard {
-        &self.card
+    /// Returns a validated typed discovery while retaining its original canonical bytes.
+    pub fn discovery(&self) -> Result<FriendDiscovery, CanonicalWireError> {
+        self.discovery.decode()
     }
 
-    pub fn encode(&self) -> Result<String, FriendInviteError> {
-        let card = encode_canonical_body(&self.card).map_err(|_| FriendInviteError::InvalidCard)?;
-        if card.len() > QR_HUB_CARD_PAYLOAD_BYTES {
-            return Err(FriendInviteError::CardTooLarge);
-        }
-        let mut binary = Vec::with_capacity(1 + card.len() + FRIEND_INVITE_CHECKSUM_BYTES);
-        binary.push(FRIEND_INVITE_VERSION);
-        binary.extend_from_slice(&card);
-        let checksum = checksum(&binary);
-        binary.extend_from_slice(&checksum);
-        Ok(format!(
-            "{FRIEND_INVITE_PREFIX}{}",
-            BASE64URL_NOPAD.encode(&binary)
-        ))
+    /// Borrows exact canonical discovery bytes for root/service verification or storage.
+    pub fn discovery_bytes(&self) -> &[u8] {
+        self.discovery.as_bytes()
     }
 
+    /// Encodes current-family discovery with the existing four-byte checksum framing.
+    pub fn encode(&self) -> String {
+        let mut binary = Vec::with_capacity(1 + self.discovery.as_bytes().len() + 4);
+        binary.push(1);
+        binary.extend_from_slice(self.discovery.as_bytes());
+        binary.extend_from_slice(&checksum(&binary));
+        format!("{FRIEND_INVITE_PREFIX}{}", BASE64URL_NOPAD.encode(&binary))
+    }
+
+    /// Reads only the current prefix/family and bounded canonical discovery payload.
+    ///
+    /// Checks checksum before decoding. Future semantics remain typed Unknown;
+    /// malformed framing, noncanonical text and exceeded bounds are separate errors.
     pub fn parse(input: &str) -> Result<Self, FriendInviteError> {
         if !input.is_ascii() {
             return Err(FriendInviteError::NonAscii);
@@ -67,104 +83,68 @@ impl FriendInvite {
         let binary = BASE64URL_NOPAD
             .decode(body.as_bytes())
             .map_err(|_| FriendInviteError::InvalidEncoding)?;
-        if binary.len() < 1 + FRIEND_INVITE_CHECKSUM_BYTES
-            || binary.len() > FRIEND_INVITE_BINARY_BYTES
+        if !(5..=FRIEND_INVITE_BINARY_BYTES).contains(&binary.len())
+            || BASE64URL_NOPAD.encode(&binary) != body
         {
             return Err(FriendInviteError::InvalidEncoding);
         }
-        if BASE64URL_NOPAD.encode(&binary) != body {
-            return Err(FriendInviteError::InvalidEncoding);
+        let checksum_start = binary
+            .len()
+            .checked_sub(4)
+            .ok_or(FriendInviteError::InvalidEncoding)?;
+        let (content, actual_checksum) = binary
+            .split_at_checked(checksum_start)
+            .ok_or(FriendInviteError::InvalidEncoding)?;
+        let (family, discovery) = content
+            .split_first()
+            .ok_or(FriendInviteError::InvalidEncoding)?;
+        if *family != 1 {
+            return Err(FriendInviteError::UnsupportedFamily(*family));
         }
-        if binary[0] != FRIEND_INVITE_VERSION {
-            return Err(FriendInviteError::UnsupportedVersion);
-        }
-        let checksum_start = binary.len() - FRIEND_INVITE_CHECKSUM_BYTES;
-        if binary[checksum_start..] != checksum(&binary[..checksum_start]) {
+        if actual_checksum != checksum(content) {
             return Err(FriendInviteError::ChecksumMismatch);
         }
-        let card = decode_canonical_body::<HubCard>(&binary[1..checksum_start])
-            .map_err(|_| FriendInviteError::InvalidCard)?;
-        Self::new(card)
+        Ok(Self {
+            discovery: CanonicalBytes::from_bytes(discovery.to_vec())?,
+        })
     }
 }
 
-fn checksum(input: &[u8]) -> [u8; FRIEND_INVITE_CHECKSUM_BYTES] {
-    let derived = blake3::derive_key(FRIEND_INVITE_CHECKSUM_CONTEXT, input);
-    [derived[0], derived[1], derived[2], derived[3]]
+fn checksum(input: &[u8]) -> [u8; 4] {
+    let digest = blake3::derive_key(CHECKSUM_CONTEXT, input);
+    let mut result = [0; 4];
+    for (target, value) in result.iter_mut().zip(digest) {
+        *target = value;
+    }
+    result
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+/// Current friend-discovery parse failures, with forward-format errors preserved.
+#[derive(Debug, thiserror::Error)]
 pub enum FriendInviteError {
-    #[error("friend invite must contain only ASCII characters")]
+    /// Text contains characters outside the ASCII code alphabet.
+    #[error("friend discovery code must contain ASCII characters only")]
     NonAscii,
-    #[error("friend invite exceeds the visible character limit")]
+    /// Text exceeds the full current discovery envelope limit.
+    #[error("friend discovery code exceeds the encoded length limit")]
     InputTooLong,
-    #[error("friend invite prefix is invalid")]
+    /// The explicit current-family prefix is absent.
+    #[error("friend discovery code prefix is invalid")]
     InvalidPrefix,
-    #[error("friend invite encoding is invalid or non-canonical")]
+    /// Base64URL, binary framing or canonical spelling is invalid.
+    #[error("friend discovery code encoding is invalid")]
     InvalidEncoding,
-    #[error("friend invite version is unsupported")]
-    UnsupportedVersion,
-    #[error("friend invite checksum does not match")]
+    /// The binary family byte is not supported; no older reader is attempted.
+    #[error("friend discovery code family is unsupported: {0}")]
+    UnsupportedFamily(u8),
+    /// Family and discovery bytes do not match the four-byte checksum.
+    #[error("friend discovery code checksum does not match")]
     ChecksumMismatch,
-    #[error("friend invite HubCard is invalid")]
-    InvalidCard,
-    #[error("friend invite HubCard exceeds the QR payload limit")]
-    CardTooLarge,
+    /// Canonical shape, size or Unknown error from the exact contained discovery.
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::{
-        hub_card::{HubCard, HubCardUnsigned},
-        ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
-        wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
-    };
-
-    use super::*;
-
-    fn card() -> HubCard {
-        HubCard {
-            version: WireVersion::new(),
-            unsigned: HubCardUnsigned {
-                ext: Default::default(),
-                version: WireVersion::new(),
-                account_id: AccountId::from_bytes([1; 32]),
-                rotation_epoch: 1,
-                signer_device_id: DeviceId::from_bytes([2; 32]),
-                signer_device_generation: 1,
-                signer_public_key: Ed25519PublicKey::from_bytes([3; 32]),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
-                route: None,
-                manifest_id: ManifestId::from_bytes([6; 32]),
-                manifest_generation: 1,
-                inline_manifest_proof: None,
-            },
-            device_signature: Ed25519Signature::from_bytes([10; 64]),
-        }
-    }
-
-    #[test]
-    fn round_trip_is_canonical_and_tamper_detected() {
-        let invite = FriendInvite::new(card()).unwrap();
-        let encoded = invite.encode().unwrap();
-        assert_eq!(FriendInvite::parse(&encoded).unwrap(), invite);
-
-        let mut tampered = encoded.into_bytes();
-        let last = tampered.last_mut().unwrap();
-        *last = if *last == b'A' { b'B' } else { b'A' };
-        assert!(FriendInvite::parse(std::str::from_utf8(&tampered).unwrap()).is_err());
-    }
-
-    #[test]
-    fn a_friend_code_and_non_ascii_input_are_not_invites() {
-        assert_eq!(
-            FriendInvite::parse("hub1-yret-nret-nret-nret-nret-nret-nre1-1da"),
-            Err(FriendInviteError::InvalidPrefix)
-        );
-        assert_eq!(
-            FriendInvite::parse("hubfriend2:ş"),
-            Err(FriendInviteError::NonAscii)
-        );
-    }
-}
+#[path = "friend_invite_tests.rs"]
+mod tests;

@@ -765,6 +765,8 @@ pub enum DesktopStateError {
     /// Plan slice FF1: neither a short code of 10 code characters nor a
     /// permanent code.
     CodeMalformed,
+    /// A future permanent-code family stays unsupported without changing saved data.
+    CodeUnsupported,
     /// Plan slice FF1: no record, or none that opens, stands under the code.
     CodeNotFound,
     /// Plan slice FF1: the code's ticket has expired.

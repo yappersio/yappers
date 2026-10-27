@@ -1436,6 +1436,9 @@ impl HubApp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShortCodeUseError {
+    /// Future code semantics remain unsupported without erasing stored references.
+    #[error("the permanent code requires a newer application")]
+    UnsupportedCodeFamily,
     #[error("the code is neither a short code nor a permanent code")]
     Malformed,
     #[error("no record stands under this code")]
@@ -1465,6 +1468,7 @@ pub enum ShortCodeUseError {
 impl From<ShortCodeError> for ShortCodeUseError {
     fn from(error: ShortCodeError) -> Self {
         match error {
+            ShortCodeError::UnsupportedCodeFamily => Self::UnsupportedCodeFamily,
             ShortCodeError::Malformed => Self::Malformed,
             ShortCodeError::TooLarge => Self::TooLarge,
             ShortCodeError::Unreadable => Self::Unreadable,

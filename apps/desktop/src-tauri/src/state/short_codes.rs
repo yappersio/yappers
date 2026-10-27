@@ -149,6 +149,7 @@ fn map_short_code_client_error(error: AccountShortCodeError) -> DesktopStateErro
 
 fn map_short_code_use_error(error: ShortCodeUseError) -> DesktopStateError {
     match error {
+        ShortCodeUseError::UnsupportedCodeFamily => DesktopStateError::CodeUnsupported,
         ShortCodeUseError::Malformed => DesktopStateError::CodeMalformed,
         // A record its owner did not publish reads as no record at all.
         ShortCodeUseError::NotFound

@@ -297,8 +297,12 @@ fn a_permanent_code_round_trips_and_opens_only_its_publishers_ticket() {
     let code = PermanentCode::new(publisher.public_key(), secret);
     let text = code.encode();
     assert!(text.starts_with(PERMANENT_CODE_PREFIX));
-    assert_eq!(text.len(), PERMANENT_CODE_PREFIX.len() + 70);
-    assert_eq!(PermanentCode::parse(&format!("  {text}\n")).unwrap(), code);
+    assert_eq!(text.len(), hub_core::friend_code::PERMANENT_CODE_TEXT_BYTES);
+    assert_eq!(PermanentCode::parse(&text).unwrap(), code);
+    assert_eq!(
+        PermanentCode::parse(&format!("  {text}\n")),
+        Err(ShortCodeError::Malformed)
+    );
     assert_eq!(code.publisher(), publisher.public_key());
     assert!(!format!("{code:?}").contains(&text[PERMANENT_CODE_PREFIX.len()..]));
 

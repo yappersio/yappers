@@ -158,6 +158,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
             DesktopStateError::ContactNotFriend => "contact_not_friend",
             DesktopStateError::CodeMalformed => "code_malformed",
+            DesktopStateError::CodeUnsupported => "code_unsupported",
             DesktopStateError::CodeNotFound => "code_not_found",
             DesktopStateError::CodeExpired => "code_expired",
             DesktopStateError::CodeUnreachable => "code_unreachable",
