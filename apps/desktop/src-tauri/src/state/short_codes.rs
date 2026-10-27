@@ -131,6 +131,15 @@ fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateErro
             DesktopStateError::FriendNetworkUnavailable
         }
         DesktopShortCodeNetworkError::ShortCode(error) => match error {
+            AccountShortCodeError::Discovery(error) => match error {
+                hub_app::mailbox_next::codes::CodeError::Canonical(
+                    hub_core::codec::CanonicalWireError::Unknown(_),
+                )
+                | hub_app::mailbox_next::codes::CodeError::Repository(
+                    hub_store::mailbox_next::MailboxError::Unsupported(_),
+                ) => DesktopStateError::CodeUnsupported,
+                _ => DesktopStateError::FriendInvitePreparation,
+            },
             AccountShortCodeError::Code(error) => map_short_code_use_error(error),
             AccountShortCodeError::Network(_) => DesktopStateError::FriendNetworkUnavailable,
             AccountShortCodeError::Friend(_) => DesktopStateError::FriendInvitePreparation,
@@ -149,7 +158,9 @@ fn map_short_code_client_error(error: AccountShortCodeError) -> DesktopStateErro
 
 fn map_short_code_use_error(error: ShortCodeUseError) -> DesktopStateError {
     match error {
-        ShortCodeUseError::UnsupportedCodeFamily => DesktopStateError::CodeUnsupported,
+        ShortCodeUseError::UnsupportedCodeFamily | ShortCodeUseError::UnsupportedDiscovery => {
+            DesktopStateError::CodeUnsupported
+        }
         ShortCodeUseError::Malformed => DesktopStateError::CodeMalformed,
         // A record its owner did not publish reads as no record at all.
         ShortCodeUseError::NotFound

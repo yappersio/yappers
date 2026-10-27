@@ -12,8 +12,8 @@ use std::sync::Arc;
 use hub_core::{
     codec::decode_canonical_body,
     friend_invite::FriendInvite,
-    hub_card::HubCard,
     ids::{AccountId, RoomId},
+    mailbox_next::request::FriendDiscovery,
 };
 use hub_crypto::{PermanentCode, ShortCode};
 use hub_net::short_code_registry::ShortCodeRegistry;
@@ -21,8 +21,7 @@ use hub_net::short_code_registry::ShortCodeRegistry;
 use crate::{
     AccountFriendControlError, AccountNetworkSupervisor, AccountNetworkSupervisorError, HubApp,
     ResolvedShortCode, ScopedRoomError, ShortCodeUseError, SpaceShortCode,
-    account_friendship::code_invite_of_card, scoped_room::ScopedRoomSessionClient,
-    short_codes::FriendCodeForm,
+    scoped_room::ScopedRoomSessionClient, short_codes::FriendCodeForm,
 };
 
 impl AccountNetworkSupervisor {
@@ -51,17 +50,13 @@ impl AccountNetworkSupervisor {
         self.short_code_client()?.friend_code(&invite, now_ms).await
     }
 
-    /// A fresh friend invite as of `now_ms`, as
-    /// [`Self::prepare_friend_invite`] makes it, in the form the friend
-    /// codes stand for: without the card's device route
-    /// (`crate::account_friendship::code_invite_of_card`).
+    /// Current root/service-verifiable discovery for the retained lookup keys.
+    /// Device routes are outside this payload.
     pub async fn prepare_code_invite(
         &mut self,
         now_ms: u64,
     ) -> Result<FriendInvite, AccountShortCodeError> {
-        let invite = self.prepare_friend_invite(now_ms).await?.friend_invite;
-        let device = self.active_runtime()?.signing_device();
-        Ok(code_invite_of_card(invite.card(), &device)?)
+        Ok(self.prepare_friend_invite(now_ms).await?.friend_invite)
     }
 
     /// What the code `input` names stands for; see
@@ -264,10 +259,10 @@ impl AccountShortCodeClient {
                 tracing::debug!(?error, "the Space member handed out no friend invite");
                 AccountShortCodeError::MemberHasNoFriendCode
             })?;
-        let invite = decode_canonical_body::<HubCard>(card.as_slice())
+        let invite = decode_canonical_body::<FriendDiscovery>(card.as_slice())
             .ok()
-            .and_then(|card| FriendInvite::new(card).ok())
-            .filter(|invite| invite.card().unsigned.account_id == account_id)
+            .filter(|discovery| discovery.account_id == account_id)
+            .and_then(|discovery| FriendInvite::new(&discovery).ok())
             .ok_or(AccountShortCodeError::MemberHasNoFriendCode)?;
         Ok(MemberFriendInvite {
             invite,
@@ -278,6 +273,9 @@ impl AccountShortCodeClient {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountShortCodeError {
+    /// Current mailbox discovery is pending, unsupported or failed its local authority checks.
+    #[error(transparent)]
+    Discovery(#[from] crate::mailbox_next::codes::CodeError),
     #[error(transparent)]
     Code(#[from] ShortCodeUseError),
     #[error(transparent)]

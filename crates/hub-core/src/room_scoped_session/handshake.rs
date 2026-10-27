@@ -22,9 +22,9 @@ pub type RoomScopedKeyBundleParts = BoundedVec<u16, ROOM_SCOPED_SESSION_KEY_BUND
 /// P-KEY-BUNDLE: one key bundle part's bytes, as [`RoomScopedFrameKind::KeyBundlePart`] carries
 /// them.
 pub type RoomScopedKeyBundlePartBytes = BoundedBytes<ROOM_SCOPED_SESSION_KEY_BUNDLE_PART_BYTES>;
-/// R-FRIEND-1: the canonical HubCard bytes a
-/// [`RoomScopedFrameKind::MemberInviteResponse`] carries, at most what a friend
-/// invite holds.
+/// R-FRIEND-1: canonical current FriendDiscovery bytes carried by
+/// [`RoomScopedFrameKind::MemberInviteResponse`]. The existing response bound
+/// remains independent of the larger direct-code text limit.
 pub type RoomScopedMemberInviteCard = BoundedBytes<QR_HUB_CARD_PAYLOAD_BYTES>;
 /// P-SPACE-CHECKPOINTS section 6: the attestations one
 /// [`RoomScopedFrameKind::CheckpointAttestations`] carries.

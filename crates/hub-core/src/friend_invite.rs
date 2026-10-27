@@ -30,10 +30,16 @@ const CHECKSUM_CONTEXT: &str = "hub.friend-invite-checksum.v2";
 
 /// Exact current discovery value wrapped for sharing; contains public invitation access.
 ///
-/// Debug is absent because discovery contains invitation and authority-read material.
+/// Debug redacts invitation and authority-read material.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FriendInvite {
     discovery: CanonicalBytes<FriendDiscovery, FRIEND_INVITE_PAYLOAD_BYTES>,
+}
+
+impl std::fmt::Debug for FriendInvite {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str("FriendInvite([REDACTED])")
+    }
 }
 
 impl FriendInvite {

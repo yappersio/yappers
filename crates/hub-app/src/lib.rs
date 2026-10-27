@@ -621,6 +621,8 @@ type FriendRequestLocks = Mutex<BTreeMap<FriendRequestLockKey, Weak<Mutex<()>>>>
 
 pub struct HubApp {
     store: Arc<Store>,
+    /// Explicit installed/user-approved service trust, replaced by the settings owner.
+    mailbox_catalog: Mutex<Arc<hub_net::mailbox_catalog::MailboxCatalog>>,
     account_authority: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>>,
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     local_device_route_operations: Mutex<()>,
@@ -901,6 +903,9 @@ impl HubApp {
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
             request_previews: friend_request_preview::RequestPreviews::default(),
             summary_targets: device_catalog::SummaryTargetCache::default(),
+            mailbox_catalog: Mutex::new(Arc::new(
+                hub_net::mailbox_catalog::MailboxCatalog::default(),
+            )),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             store_audits: store_audits::DeferredStoreAudits::default(),

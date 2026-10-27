@@ -8,14 +8,10 @@
 //!
 //! ## What a code stands for
 //!
-//! The ticket a long code would carry, in its binary form (the text without
-//! its prefix, base64url-decoded): a `hubfriend2:` friend invite for a
-//! personal friend code, a `yapinvite1:` invite link or a `yapjoin1:` join
-//! link for a Space code. [`ShortCodes::resolve`] turns it back into that
-//! text, so the existing flows take it from there; the long forms keep
-//! working everywhere. A friend code's ticket also carries the owner's
-//! display name, signed with it, which a resolver shows before anything is
-//! sent.
+//! Friend lookup tickets carry exact canonical FriendDiscovery, also shared
+//! as `hubfriend1:`. Space lookup tickets retain the binary body of their
+//! `yapinvite1:` or `yapjoin1:` link. The existing signed lookup envelope keeps
+//! its publisher binding, display name and friend-request work metadata.
 //!
 //! ## The publisher
 //!
@@ -35,15 +31,10 @@
 //! - the permanent friend code, `yapcode1:...`, is shared by QR, link or
 //!   copy and lives until it is rotated.
 //!
-//! Both stand for the same friend invite, which follows the account's
-//! HubCard (test round 1, T33): before each pass, and whenever the network
-//! starts again, the republisher makes the invite of the current card and
-//! keeps the codes standing for it, publishing them at once when it, or the
-//! display name, changed. A new mailbox, device or manifest reaches senders
-//! without the owner opening their code again, and an old mailbox is not
-//! left to its grace. The invite is the card without its device route
-//! (`crate::account_friendship::code_invite_of_card`), so the route's
-//! renewal every few minutes changes nothing a code stands for.
+//! Both stand for current root/service-verifiable discovery. Each pass obtains
+//! the current control image and publishes changed discovery/name bytes under
+//! the retained publisher and lookup keys. A device-route renewal does not
+//! change discovery; missing setup remains pending without inventing authority.
 //!
 //! ## Showing a friend code soon
 //!
@@ -104,33 +95,34 @@ use std::{
     time::Duration,
 };
 
-use data_encoding::BASE64URL_NOPAD;
 use hub_core::{
-    friend_invite::{FRIEND_INVITE_PREFIX, FriendInvite},
+    friend_invite::FriendInvite,
     ids::{AccountId, RoomId, RoomOperationId},
 };
 use hub_crypto::{
     DeviceKeyBundle, OsEntropy, PERMANENT_CODE_PREFIX, PermanentCode, SHORT_CODE_CHARS,
     SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_LIFETIME_MS,
-    SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodeError,
-    ShortCodePublisher, ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret,
-    open_permanent_ticket, open_short_ticket, seal_permanent_ticket, seal_short_ticket,
-    short_ticket_chunk_count,
+    SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodePublisher,
+    ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret, open_permanent_ticket,
+    open_short_ticket, seal_permanent_ticket, seal_short_ticket, short_ticket_chunk_count,
 };
-use hub_net::short_code_registry::{ShortCodeRegistry, ShortCodeRegistryError, publish_all};
+use hub_net::short_code_registry::{ShortCodeRegistry, publish_all};
 use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::{
-    AccountFriendControlError, AccountShortCodeError, HubApp,
-    account_friendship::code_invite_of_card,
+    AccountShortCodeError, HubApp,
     scoped_invite_link::{SCOPED_INVITE_LINK_PREFIX, ScopedInviteLink},
-    scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink},
+    scoped_join_link::ScopedJoinLink,
 };
 
 mod book;
+mod error;
+pub use error::ShortCodeUseError;
+mod payload;
+use payload::{discovery_invite, invite_body_error, ticket_binary, ticket_text};
 mod republisher;
 use book::*;
 pub use republisher::spawn_short_code_republisher;
@@ -494,11 +486,10 @@ impl<'app> ShortCodes<'app> {
         form: FriendCodeForm,
         change: impl FnOnce(&mut FriendCodes, &ShortCodePublisher) -> Result<(), ShortCodeUseError>,
     ) -> Result<(FriendCodes, ShortCodePublisher), ShortCodeUseError> {
-        let text = invite
-            .encode()
-            .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        let text = invite.encode();
         let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
-        let label = self.local_label(invite.card().unsigned.account_id);
+        let account = invite.discovery().map_err(invite_body_error)?.account_id;
+        let label = self.local_label(account);
         let publisher = self.publisher()?;
         let kept = self.book()?.as_ref().and_then(|book| book.friend.clone());
         let mut friend = kept.unwrap_or(FriendCodes {
@@ -507,14 +498,12 @@ impl<'app> ShortCodes<'app> {
             permanent: None,
             short: None,
         });
-        if !same_invite_but_route(&friend.ticket, &ticket) {
+        if friend.ticket != ticket {
             friend.ticket = ticket;
         }
         friend.label = label;
         change(&mut friend, &publisher)?;
-        let work_bits = self
-            .app
-            .friend_request_work_to_publish(invite.card().unsigned.account_id);
+        let work_bits = self.app.friend_request_work_to_publish(account);
         let published = self
             .publish_friend_form(
                 registry,
@@ -589,25 +578,21 @@ impl<'app> ShortCodes<'app> {
         if self.has_friend_codes()? {
             return Ok(false);
         }
-        let Some(prepared) = self
+        let Some(identity) = self
             .app
-            .prepared_local_hub_card(now_ms)
-            .map_err(AccountFriendControlError::from)?
+            .store()
+            .local_identity()
+            .map_err(hub_store::mailbox_next::MailboxError::from)
+            .map_err(crate::mailbox_next::codes::CodeError::from)?
         else {
             return Ok(false);
         };
-        let card = prepared.card();
-        if card.unsigned.signer_device_id != device.device_id()
-            || card.unsigned.signer_device_generation != device.generation()
-            || card.unsigned.signer_public_key != device.signing_key().public_key()
-        {
-            return Ok(false);
-        }
-        let text = code_invite_of_card(card, device)?
-            .encode()
-            .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        let label = self.local_label(identity.account_id());
+        let text = self
+            .app
+            .current_friend_invite(device, label.as_deref().unwrap_or(""))?
+            .encode();
         let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
-        let label = self.local_label(card.unsigned.account_id);
         let publisher = self.publisher()?;
         let short = new_friend_short(&publisher, now_ms)?;
         let mut made = false;
@@ -739,7 +724,7 @@ impl<'app> ShortCodes<'app> {
 
     /// The display name of the local account `account_id`'s profile, as a
     /// friend code's ticket carries it.
-    fn local_label(&self, account_id: AccountId) -> Option<String> {
+    pub(crate) fn local_label(&self, account_id: AccountId) -> Option<String> {
         let profile = self
             .app
             .current_account_view(account_id)
@@ -929,40 +914,33 @@ impl<'app> ShortCodes<'app> {
     pub(crate) fn follow_current_card(
         &self,
         device: &DeviceKeyBundle,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<bool, AccountShortCodeError> {
         let Some(kept) = self.book()?.as_ref().and_then(|book| book.friend.clone()) else {
             return Ok(false);
         };
-        let Some(prepared) = self
+        let Some(identity) = self
             .app
-            .prepared_local_hub_card(now_ms)
-            .map_err(AccountFriendControlError::from)?
+            .store()
+            .local_identity()
+            .map_err(hub_store::mailbox_next::MailboxError::from)
+            .map_err(crate::mailbox_next::codes::CodeError::from)?
         else {
             return Ok(false);
         };
-        let card = prepared.card();
-        let kept_text = ticket_text(ShortTicketKind::FriendInvite, &kept.ticket);
-        let kept_account = FriendInvite::parse(&kept_text)
+        let kept_account = discovery_invite(&kept.ticket)
             .ok()
-            .map(|invite| invite.card().unsigned.account_id);
-        if kept_account != Some(card.unsigned.account_id)
-            || card.unsigned.signer_device_id != device.device_id()
-            || card.unsigned.signer_device_generation != device.generation()
-            || card.unsigned.signer_public_key != device.signing_key().public_key()
-        {
+            .and_then(|invite| invite.discovery().ok())
+            .map(|discovery| discovery.account_id);
+        if kept_account != Some(identity.account_id()) {
             return Ok(false);
         }
-        let text = code_invite_of_card(card, device)?
-            .encode()
-            .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        let label = self.local_label(identity.account_id());
+        let text = self
+            .app
+            .current_friend_invite(device, label.as_deref().unwrap_or(""))?
+            .encode();
         let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
-        let label = self.local_label(card.unsigned.account_id);
-        let ticket = if same_invite_but_route(&kept.ticket, &ticket) {
-            kept.ticket.clone()
-        } else {
-            ticket
-        };
         if kept.ticket == ticket && kept.label == label {
             return Ok(false);
         }
@@ -990,7 +968,6 @@ impl<'app> ShortCodes<'app> {
         input: &str,
         now_ms: u64,
     ) -> Result<ResolvedShortCode, ShortCodeUseError> {
-        let input = input.trim();
         let opened = if input.starts_with(PERMANENT_CODE_PREFIX) {
             let code = PermanentCode::parse(input)?;
             let chunks = fetch_chunks(registry, |index| code.record_seed(index)).await?;
@@ -1000,20 +977,21 @@ impl<'app> ShortCodes<'app> {
             let chunks = fetch_chunks(registry, |index| code.record_seed(index)).await?;
             open_short_ticket(&code, &chunks, now_ms)?
         };
-        let text = ticket_text(opened.kind, &opened.ticket);
         match opened.kind {
-            ShortTicketKind::FriendInvite => FriendInvite::parse(&text)
-                .map(|invite| ResolvedShortCode::FriendInvite {
+            ShortTicketKind::FriendInvite => {
+                discovery_invite(&opened.ticket).map(|invite| ResolvedShortCode::FriendInvite {
                     invite,
                     display_name: opened.label,
                     request_work_bits: opened.friend_request_work_bits,
                 })
-                .map_err(|_| ShortCodeUseError::TicketMalformed),
+            }
             ShortTicketKind::SpaceInvite => {
+                let text = ticket_text(opened.kind, &opened.ticket)?;
                 ScopedInviteLink::parse(&text).map_err(|_| ShortCodeUseError::TicketMalformed)?;
                 Ok(ResolvedShortCode::SpaceInvite { link_text: text })
             }
             ShortTicketKind::SpaceJoin => {
+                let text = ticket_text(opened.kind, &opened.ticket)?;
                 ScopedJoinLink::parse(&text).map_err(|_| ShortCodeUseError::TicketMalformed)?;
                 Ok(ResolvedShortCode::SpaceJoin { link_text: text })
             }
@@ -1244,9 +1222,10 @@ async fn publish_chunks(
 
 /// The account whose friend invite `friend` stands for.
 fn friend_account(friend: &FriendCodes) -> Option<AccountId> {
-    FriendInvite::parse(&ticket_text(ShortTicketKind::FriendInvite, &friend.ticket))
+    discovery_invite(&friend.ticket)
         .ok()
-        .map(|invite| invite.card().unsigned.account_id)
+        .and_then(|invite| invite.discovery().ok())
+        .map(|discovery| discovery.account_id)
 }
 
 /// What `form`'s records carry for `friend`, sealed by `publisher` with
@@ -1290,23 +1269,6 @@ fn friend_fingerprint(
     }
     hasher.update(&[work_bits]);
     Some(*hasher.finalize().as_bytes())
-}
-
-/// Whether the friend invites in the tickets `kept` and `fresh` differ in
-/// their card's device route alone (see `ShortCodes::share_friend`).
-fn same_invite_but_route(kept: &[u8], fresh: &[u8]) -> bool {
-    let card = |ticket: &[u8]| {
-        FriendInvite::parse(&ticket_text(ShortTicketKind::FriendInvite, ticket))
-            .ok()
-            .map(|invite| hub_core::hub_card::HubCardUnsigned {
-                route: None,
-                ..invite.card().unsigned.clone()
-            })
-    };
-    match (card(kept), card(fresh)) {
-        (Some(kept), Some(fresh)) => kept == fresh,
-        _ => false,
-    }
 }
 
 /// The held friend codes noted at `path`; none when it is missing or
@@ -1395,33 +1357,6 @@ const fn space_short_code(kept: &KeptSpaceCode) -> SpaceShortCode {
     }
 }
 
-const fn ticket_prefix(kind: ShortTicketKind) -> &'static str {
-    match kind {
-        ShortTicketKind::FriendInvite => FRIEND_INVITE_PREFIX,
-        ShortTicketKind::SpaceInvite => SCOPED_INVITE_LINK_PREFIX,
-        ShortTicketKind::SpaceJoin => SCOPED_JOIN_LINK_PREFIX,
-    }
-}
-
-/// `text`'s binary form: its body, after `kind`'s prefix, base64url-decoded.
-fn ticket_binary(kind: ShortTicketKind, text: &str) -> Result<Vec<u8>, ShortCodeUseError> {
-    let body = text
-        .strip_prefix(ticket_prefix(kind))
-        .ok_or(ShortCodeUseError::TicketMalformed)?;
-    let binary = BASE64URL_NOPAD
-        .decode(body.as_bytes())
-        .map_err(|_| ShortCodeUseError::TicketMalformed)?;
-    if binary.is_empty() || binary.len() > SHORT_CODE_MAX_TICKET_BYTES {
-        return Err(ShortCodeUseError::TooLarge);
-    }
-    Ok(binary)
-}
-
-/// The text form of `binary`, of `kind`.
-fn ticket_text(kind: ShortTicketKind, binary: &[u8]) -> String {
-    format!("{}{}", ticket_prefix(kind), BASE64URL_NOPAD.encode(binary))
-}
-
 impl HubApp {
     /// Short-code use cases (plan slice FF1).
     #[must_use]
@@ -1431,63 +1366,6 @@ impl HubApp {
 
     const fn short_code_state(&self) -> &ShortCodeState {
         &self.short_codes
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ShortCodeUseError {
-    /// Future code semantics remain unsupported without erasing stored references.
-    #[error("the permanent code requires a newer application")]
-    UnsupportedCodeFamily,
-    #[error("the code is neither a short code nor a permanent code")]
-    Malformed,
-    #[error("no record stands under this code")]
-    NotFound,
-    #[error("the code has expired")]
-    Expired,
-    #[error("the records under this code do not open with it")]
-    Unreadable,
-    #[error("the records under this code were not published by its owner")]
-    Unbound,
-    #[error("the ticket is not a valid link or invite")]
-    TicketMalformed,
-    #[error("the ticket is too large for a short code")]
-    TooLarge,
-    #[error("this device already shares as many Space codes as it may")]
-    TooManyCodes,
-    #[error("the short-code registry is unreachable")]
-    Unreachable,
-    #[error("the kept short codes could not be read or written")]
-    Storage,
-    #[error("entropy is unavailable")]
-    EntropyUnavailable,
-    #[error("a short code's binding could not be computed")]
-    BindingUnavailable,
-}
-
-impl From<ShortCodeError> for ShortCodeUseError {
-    fn from(error: ShortCodeError) -> Self {
-        match error {
-            ShortCodeError::UnsupportedCodeFamily => Self::UnsupportedCodeFamily,
-            ShortCodeError::Malformed => Self::Malformed,
-            ShortCodeError::TooLarge => Self::TooLarge,
-            ShortCodeError::Unreadable => Self::Unreadable,
-            ShortCodeError::Unbound => Self::Unbound,
-            ShortCodeError::Expired => Self::Expired,
-            ShortCodeError::EntropyUnavailable => Self::EntropyUnavailable,
-            ShortCodeError::BindingUnavailable => Self::BindingUnavailable,
-        }
-    }
-}
-
-impl From<ShortCodeRegistryError> for ShortCodeUseError {
-    fn from(error: ShortCodeRegistryError) -> Self {
-        match error {
-            ShortCodeRegistryError::TooLarge => Self::TooLarge,
-            ShortCodeRegistryError::Corrupt => Self::Unreadable,
-            ShortCodeRegistryError::Unreachable => Self::Unreachable,
-            ShortCodeRegistryError::Expired => Self::Expired,
-        }
     }
 }
 

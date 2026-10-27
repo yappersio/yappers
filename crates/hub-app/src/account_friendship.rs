@@ -6,7 +6,6 @@ use hub_core::{
     friend::FriendDisplayName,
     friend_code::FriendCode,
     friend_invite::{FriendInvite, FriendInviteError},
-    hub_card::{HubCard, HubCardUnsigned},
     ids::FriendRequestId,
     request_work::RequestWork,
 };
@@ -69,27 +68,17 @@ impl AccountNetworkRefreshOutcome {
 impl AccountNetworkSupervisor {
     pub async fn prepare_friend_invite(
         &mut self,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
-        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
-        let operation = async {
-            let (prepared, published) =
-                local_card_publishing(&app, identity, &endpoint, &device, &mailbox, now_ms)?;
-            let invite = friend_invite_of_card(prepared.card(), &device)?;
-            if invite.card().unsigned.inline_manifest_proof.is_some() {
-                // The invite carries the whole card: nobody needs the mailbox's copy, so a
-                // mailbox that is gone costs it no more than the bound (Wave R4).
-                published.within(CARD_PUBLISH_WAIT).await;
-            } else {
-                // A friend takes the full card of a cut-down invite from the mailbox, whose
-                // copy names whichever sibling published last: this device's copy is there
-                // before the invite is handed out, so the request comes to this device. The
-                // publish ends within its own bounded attempts, a dead mailbox included.
-                published.finished().await;
-            }
-            Ok(invite)
-        }
-        .await;
+        let app = self.shared_app();
+        let runtime = self.active_runtime()?;
+        let name = app
+            .short_codes()
+            .local_label(runtime.identity().account_id())
+            .unwrap_or_default();
+        let operation = app
+            .current_friend_invite(&runtime.signing_device(), &name)
+            .map_err(AccountFriendControlError::from);
         let (friend_invite, network_refresh) = self.finish_friend_operation(operation).await?;
         Ok(AccountFriendInviteReport {
             friend_invite,
@@ -385,11 +374,6 @@ impl CardPublish {
     async fn within(self, wait: Duration) -> bool {
         matches!(tokio::time::timeout(wait, self.0).await, Ok(Ok(true)))
     }
-
-    /// Whether the publish ended well, once it ended.
-    async fn finished(self) -> bool {
-        matches!(self.0.await, Ok(true))
-    }
 }
 
 /// This device's local HubCard, prepared, and whether publishing it to the mailbox ended
@@ -413,49 +397,11 @@ fn local_card_bounded(
     Ok((prepared, publish.within(CARD_PUBLISH_WAIT)))
 }
 
-pub(crate) fn friend_invite_of_card(
-    card: &HubCard,
-    device: &DeviceKeyBundle,
-) -> Result<FriendInvite, AccountFriendControlError> {
-    match FriendInvite::new(card.clone()) {
-        Ok(invite) => Ok(invite),
-        Err(FriendInviteError::CardTooLarge) => {
-            let proofless = device.sign_hub_card(HubCardUnsigned {
-                route: None,
-                inline_manifest_proof: None,
-                ..card.unsigned.clone()
-            })?;
-            Ok(FriendInvite::new(proofless)?)
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// The friend invite the friend codes stand for (`crate::short_codes`): of
-/// `card` without its device route, signed by `device`. The route lives ten
-/// minutes and is renewed every few while a code lives a day, so in a code
-/// it would soon be stale and, followed, would publish the code again at
-/// every renewal; a request through the code dials the device by its
-/// endpoint id and falls back to the mailbox the card names. Without the
-/// route a one-device account's code takes two records instead of three. A
-/// card still too large goes without its proof too, as
-/// [`friend_invite_of_card`] makes it.
-pub(crate) fn code_invite_of_card(
-    card: &HubCard,
-    device: &DeviceKeyBundle,
-) -> Result<FriendInvite, AccountFriendControlError> {
-    if card.unsigned.route.is_none() {
-        return friend_invite_of_card(card, device);
-    }
-    let routeless = device.sign_hub_card(HubCardUnsigned {
-        route: None,
-        ..card.unsigned.clone()
-    })?;
-    friend_invite_of_card(&routeless, device)
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AccountFriendControlError {
+    /// Current mailbox setup or discovery could not establish shareable public access.
+    #[error(transparent)]
+    Discovery(#[from] crate::mailbox_next::codes::CodeError),
     #[error("friend operation failed ({operation}) and account network refresh failed ({refresh})")]
     OperationAndRefreshFailed {
         operation: Box<AccountFriendControlError>,
@@ -489,7 +435,8 @@ impl AccountFriendControlError {
                 .cleanup_disposition()
                 .combine(refresh.cleanup_disposition()),
             Self::Network(error) => error.cleanup_disposition(),
-            Self::LocalHubCard(_)
+            Self::Discovery(_)
+            | Self::LocalHubCard(_)
             | Self::FriendInvite(_)
             | Self::Crypto(_)
             | Self::Resolution(_)

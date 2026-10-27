@@ -18,6 +18,12 @@ use crate::{
     wire::Ed25519Signature,
 };
 
+#[test]
+fn debug_redacts_discovery_and_invitation_material() {
+    let invite = FriendInvite::new(&discovery()).unwrap();
+    assert_eq!(format!("{invite:?}"), "FriendInvite([REDACTED])");
+}
+
 fn discovery() -> FriendDiscovery {
     let store_id = StoreId::from_bytes([2; 16]);
     let store = StoreIntroduction {
