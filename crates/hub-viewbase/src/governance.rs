@@ -14,11 +14,9 @@ use hub_core::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload,
         GovernanceEnvelope,
     },
-    ids::{AccountId, DeviceId, GovernanceOpId, MailboxInboxId, ManifestId, OperationId},
+    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, OperationId},
     limits::{ACTIVE_DEVICES, GOVERNANCE_HEADS_PARENTS},
-    manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
-    },
+    manifest::{ActiveDeviceEntry, ActiveDevices, DeviceManifest},
     wire::{GovernanceActionKind, SparseMerkleRoot, WireVersion},
 };
 use hub_crypto::verify_governance_operation_crypto;
@@ -45,10 +43,10 @@ mod family;
 mod history;
 #[path = "governance/input.rs"]
 mod input;
-#[path = "governance/legacy.rs"]
-pub(crate) mod legacy;
 #[path = "governance/manifest.rs"]
 mod manifest;
+#[path = "governance/reduce.rs"]
+pub(crate) mod reduce;
 #[path = "governance/types.rs"]
 mod types;
 
@@ -59,10 +57,10 @@ use family::*;
 pub use history::{MAX_DERIVED_MANIFESTS, historical_manifests};
 pub(crate) use input::complete_governance_envelope_digest;
 use input::*;
-use legacy::GovernanceAdmission;
-pub(crate) use legacy::reduce_trusted_governance;
-pub use legacy::{reduce_governance, validate_complete_governance};
 use manifest::*;
+use reduce::GovernanceAdmission;
+pub(crate) use reduce::reduce_trusted_governance;
+pub use reduce::{reduce_governance, validate_complete_governance};
 pub use types::*;
 
 #[cfg(test)]

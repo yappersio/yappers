@@ -20,8 +20,7 @@ use hub_core::{
         derive_operation_id,
     },
     ids::{
-        AccountId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
-        OperationId, ScopeId,
+        AccountId, DocumentId, GovernanceOpId, IrohEndpointId, ManifestId, OperationId, ScopeId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
@@ -378,7 +377,6 @@ fn public_source_api_rejects_manifest_from_an_unaccepted_governance_branch() {
         .authorize_device(
             &peer,
             IrohEndpointId::from_bytes([18; 32]),
-            MailboxInboxId::from_bytes([9; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -554,6 +552,7 @@ impl Fixture {
         let account_id = AccountId::from_bytes([7; 32]);
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -566,7 +565,6 @@ impl Fixture {
                 iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
         let manifest = DeviceManifest {
             version: WireVersion::new(),
@@ -678,7 +676,6 @@ impl TrustedFixture {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([8; 32]),
-                MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -715,7 +712,6 @@ impl TrustedFixture {
             .authorize_device(
                 &peer,
                 IrohEndpointId::from_bytes([18; 32]),
-                MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(vec![self.authorize.unsigned.governance_op_id]).unwrap(),
                 1,
             )

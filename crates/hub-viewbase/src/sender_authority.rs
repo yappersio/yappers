@@ -545,7 +545,7 @@ mod tests {
         bounded::BoundedVec,
         codec::encode_canonical_body,
         governance::{GovernanceEnvelope, GovernanceRefs},
-        ids::{AccountId, DeliveryId, GovernanceOpId, MailboxInboxId, PacketId},
+        ids::{AccountId, DeliveryId, GovernanceOpId, PacketId},
         manifest::{ManifestGovernanceProof, ManifestProofBytes, derive_manifest_id},
         packet::derive_packet_id,
         sender_authority::{
@@ -1011,7 +1011,6 @@ mod tests {
 
     struct Fixture {
         root: RootSigningKey,
-        mailbox: MailboxInboxId,
     }
 
     impl Fixture {
@@ -1021,7 +1020,6 @@ mod tests {
                     .unwrap()
                     .derive_root_signing_key()
                     .unwrap(),
-                mailbox: MailboxInboxId::from_bytes([8; 32]),
             }
         }
 
@@ -1040,7 +1038,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     hub_core::ids::IrohEndpointId::from_bytes(device_id(marker).into_bytes()),
-                    self.mailbox,
                     parents,
                     logical_height,
                 )
@@ -1096,7 +1093,8 @@ mod tests {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: BoundedVec::new(operations.clone()).unwrap(),
             checkpoint: None,
         };

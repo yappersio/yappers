@@ -416,7 +416,7 @@ pub enum AccountViewBuildError {
 mod tests {
     use hub_core::{
         governance::GovernanceRefs,
-        ids::{AccountId, MailboxInboxId},
+        ids::AccountId,
         manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
         wire::WireVersion,
     };
@@ -428,12 +428,12 @@ mod tests {
     fn empty_relationship_aggregate_preserves_trusted_base_fields() {
         let account_id = AccountId::from_bytes([1; 32]);
         let manifest_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
             governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
             active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
         };
         let manifest = DeviceManifest {
             version: WireVersion::new(),

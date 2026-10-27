@@ -61,7 +61,7 @@ mod tests {
         domain::ProfileDisplayName,
         domains::SignatureDomain,
         governance::GovernanceRefs,
-        ids::{AccountId, CiphertextBlobHash, IrohEndpointId, MailboxInboxId, RoomId},
+        ids::{AccountId, CiphertextBlobHash, IrohEndpointId, RoomId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
@@ -92,6 +92,7 @@ mod tests {
 
     fn manifest(devices: &[&DeviceKeyBundle], generation: u32) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: ACCOUNT,
             generation,
@@ -111,7 +112,6 @@ mod tests {
                     .collect(),
             )
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([0x25; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

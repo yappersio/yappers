@@ -93,12 +93,9 @@ fn endpoint() -> IrohEndpointId {
     IrohEndpointId::from_bytes(bytes32(3))
 }
 
-fn proof(
-    account_id: AccountId,
-    device_id: DeviceId,
-    mailbox_inbox_id: MailboxInboxId,
-) -> ManifestGovernanceProof {
+fn proof(account_id: AccountId, device_id: DeviceId) -> ManifestGovernanceProof {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -111,16 +108,18 @@ fn proof(
             iroh_endpoint_id: endpoint(),
         }])
         .unwrap(),
-        mailbox_inbox_id,
     };
     ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: DeviceManifest {
-            version: WireVersion::new(),
-            manifest_id: derive_manifest_id(&id_body).unwrap(),
-            id_body,
-        },
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(DeviceManifest {
+                version: WireVersion::new(),
+                manifest_id: derive_manifest_id(&id_body).unwrap(),
+                id_body,
+            }),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: BoundedVec::new(Vec::new()).unwrap(),
         checkpoint: None,
     }
@@ -130,8 +129,8 @@ fn hub_card() -> HubCard {
     let account_id = AccountId::from_bytes(bytes32(1));
     let device_id = DeviceId::from_bytes(bytes32(2));
     let mailbox_inbox_id = MailboxInboxId::from_bytes(bytes32(7));
-    let proof = proof(account_id, device_id, mailbox_inbox_id);
-    let manifest_id = proof.manifest.manifest_id;
+    let proof = proof(account_id, device_id);
+    let manifest_id = proof.manifest.decode().unwrap().manifest_id;
     let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
 
     HubCard {
@@ -302,7 +301,8 @@ fn hub_card_rejects_endpoint_substitution_from_another_active_device() {
     let proof_bytes = card.unsigned.inline_manifest_proof.clone().unwrap();
     let mut proof =
         decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice()).unwrap();
-    let mut devices = proof.manifest.id_body.active_devices.into_inner();
+    let mut manifest = proof.manifest.decode().unwrap();
+    let mut devices = manifest.id_body.active_devices.into_inner();
     devices.push(ActiveDeviceEntry {
         device_id: DeviceId::from_bytes(bytes32(22)),
         device_generation: 1,
@@ -310,9 +310,10 @@ fn hub_card_rejects_endpoint_substitution_from_another_active_device() {
         encryption_public_key: X25519PublicKey::from_bytes(bytes32(25)),
         iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(23)),
     });
-    proof.manifest.id_body.active_devices = BoundedVec::new(devices).unwrap();
-    proof.manifest.manifest_id = derive_manifest_id(&proof.manifest.id_body).unwrap();
-    card.unsigned.manifest_id = proof.manifest.manifest_id;
+    manifest.id_body.active_devices = BoundedVec::new(devices).unwrap();
+    manifest.manifest_id = derive_manifest_id(&manifest.id_body).unwrap();
+    card.unsigned.manifest_id = manifest.manifest_id;
+    proof.manifest = hub_core::codec::CanonicalBytes::from_value(&manifest).unwrap();
     card.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes(bytes32(23));
     card.unsigned.inline_manifest_proof =
         Some(ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap());

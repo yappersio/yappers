@@ -59,7 +59,12 @@ pub fn verify_hub_card(
         let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         verify_manifest_governance_proof(&proof)?;
-        if proof.manifest != *resolved_manifest {
+        if proof
+            .manifest
+            .decode()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?
+            != *resolved_manifest
+        {
             return Err(CryptoError::SelectorMismatch);
         }
     }
@@ -85,7 +90,6 @@ pub(crate) fn validate_hub_card_manifest_binding<'a>(
     if resolved_manifest.manifest_id != unsigned.manifest_id
         || resolved_manifest.id_body.account_id != unsigned.account_id
         || resolved_manifest.id_body.generation != unsigned.manifest_generation
-        || resolved_manifest.id_body.mailbox_inbox_id != unsigned.mailbox_inbox_id
     {
         return Err(CryptoError::SelectorMismatch);
     }

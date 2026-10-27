@@ -11,7 +11,7 @@ use hub_core::{
     },
     ids::{
         AccountId, DeliveryId, DeviceId, FriendRequestId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
+        ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
@@ -294,6 +294,7 @@ fn receipt_requires_target_manifest_device() {
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
     let endpoint_id = IrohEndpointId::from_bytes(*device.device_id().as_bytes());
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -306,7 +307,6 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
             iroh_endpoint_id: endpoint_id,
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

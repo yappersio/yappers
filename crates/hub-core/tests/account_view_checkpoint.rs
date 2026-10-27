@@ -13,8 +13,8 @@ use hub_core::{
         DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_document_id, derive_scope_id,
     },
     ids::{
-        AccountId, AccountViewCheckpointId, FriendRequestId, GovernanceOpId, MailboxInboxId,
-        ManifestId, RelationshipEventId,
+        AccountId, AccountViewCheckpointId, FriendRequestId, GovernanceOpId, ManifestId,
+        RelationshipEventId,
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     relationship_store::RelationshipQuarantineFrontier,
@@ -24,12 +24,12 @@ use hub_core::{
 
 fn manifest(account_id: AccountId) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
         active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

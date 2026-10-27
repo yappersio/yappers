@@ -105,7 +105,7 @@ impl ValidatedMailboxAuthority {
         if !reduction.rejected.is_empty() {
             return Err(MailboxAuthorityError::Rejected);
         }
-        let manifest = derive_current_manifest(
+        let manifest = derive_manifest(
             account,
             reduction.accepted.len(),
             &reduction.governance_heads,

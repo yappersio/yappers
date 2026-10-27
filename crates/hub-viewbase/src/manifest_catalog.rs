@@ -1026,7 +1026,7 @@ mod tests {
 
     use hub_core::{
         governance::GovernanceRefs,
-        ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+        ids::{AccountId, IrohEndpointId, ManifestId},
         manifest::{ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody},
         manifest_authority_closure::ManifestAuthorityClosureSource,
         wire::WireVersion,
@@ -1153,6 +1153,7 @@ mod tests {
             version: WireVersion::new(),
             manifest_id: ManifestId::from_bytes([3; 32]),
             id_body: ManifestIdBody {
+                ext: Default::default(),
                 version: WireVersion::new(),
                 account_id: AccountId::from_bytes([4; 32]),
                 generation: 1,
@@ -1165,7 +1166,6 @@ mod tests {
                     iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
                 }])
                 .unwrap(),
-                mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
             },
         }
     }

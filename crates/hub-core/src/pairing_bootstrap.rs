@@ -202,7 +202,6 @@ impl PairingBootstrapBundle {
         }
         if self.account_route.as_ref().is_some_and(|route| {
             route.rotation_epoch == 0
-                || route.mailbox_inbox_id != self.manifest.id_body.mailbox_inbox_id
                 || !strictly_sorted_unique(&route.mailbox_service_direct_addresses)
                 || !strictly_sorted_unique(&route.mailbox_service_relay_urls)
         }) {
@@ -327,7 +326,6 @@ impl PairingBootstrapBundle {
             || payload.signing_public_key != target.signing_public_key
             || payload.encryption_public_key != target.encryption_public_key
             || payload.iroh_endpoint_id != target.iroh_endpoint_id
-            || payload.mailbox_inbox_id != self.manifest.id_body.mailbox_inbox_id
         {
             return Err(PairingBootstrapShapeError::TargetDeviceMismatch);
         }

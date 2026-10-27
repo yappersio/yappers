@@ -34,11 +34,9 @@ pub(super) fn reduce_semantic_governance<F: Family>(
     let buffered = collect_buffered(&statuses);
     let rejected = collect_rejected(&statuses);
     let governance_heads = governance_heads::<F>(&accepted_ids, nodes)?;
-    let mailbox_inbox_id = establish_mailbox::<F>(&accepted_ids, nodes);
     let devices = reduce_devices::<F>(
         &accepted_ids,
         nodes,
-        mailbox_inbox_id,
         MAX_ANCESTRY_STEPS,
         &mut ancestry_steps,
         None,
@@ -49,7 +47,6 @@ pub(super) fn reduce_semantic_governance<F: Family>(
         buffered,
         rejected,
         governance_heads,
-        mailbox_inbox_id,
         devices,
     })
 }
@@ -131,11 +128,9 @@ pub(super) fn validate_device_activations<F: Family>(
             pending.extend(node(nodes, &parent)?.body().parents.as_slice());
         }
         let causal_ids: Vec<_> = causal.into_iter().collect();
-        let mailbox = establish_mailbox::<F>(&causal_ids, nodes);
         let devices = reduce_devices::<F>(
             &causal_ids,
             nodes,
-            mailbox,
             max_ancestry_steps,
             steps,
             Some(payload.device_id),
@@ -299,6 +294,5 @@ pub(super) struct SemanticReduction<A> {
     pub(super) buffered: Vec<BufferedGovernanceNode>,
     pub(super) rejected: Vec<RejectedGovernanceNode>,
     pub(super) governance_heads: Vec<GovernanceOpId>,
-    pub(super) mailbox_inbox_id: Option<MailboxInboxId>,
     pub(super) devices: Vec<DeviceGovernanceState<A>>,
 }

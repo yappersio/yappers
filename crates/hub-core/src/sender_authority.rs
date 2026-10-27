@@ -229,7 +229,10 @@ impl ArtifactAuthorityEvidence {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(bytes.as_slice())
                 .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?;
             let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-                &proof.manifest,
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?,
                 proof.governance_operations.as_slice(),
             )?;
             if commitment != self.commitment {
@@ -606,7 +609,10 @@ pub(super) fn inline_closure_for(
     let proof = decode_canonical_body::<ManifestGovernanceProof>(bytes.as_slice())
         .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?;
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-        &proof.manifest,
+        &proof
+            .manifest
+            .decode()
+            .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?,
         proof.governance_operations.as_slice(),
     )?;
     if commitment != evidence.commitment {

@@ -5,7 +5,7 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, ManifestId, OperationId, RelationshipEventId, RoomId, RoomOperationId,
+        ManifestId, OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
     limits::{SPACE_DIRECTORY_ROOMS, SPACE_DIRECTORY_VIEW_BYTES},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
@@ -19,12 +19,12 @@ use hub_core::{
 
 fn empty_manifest(account_id: AccountId) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
         governance_heads: GovernanceRefs::new(Vec::new()).expect("heads"),
         active_devices: ActiveDevices::new(Vec::new()).expect("devices"),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

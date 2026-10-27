@@ -5,7 +5,7 @@ use region_growth::encode_canonical_body;
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteEnvelope,
@@ -467,19 +467,19 @@ impl Fixture {
             .derive_root_signing_key()
             .unwrap();
         let account_id = root.account_id();
-        let mailbox = MailboxInboxId::from_bytes([33; 32]);
+
         let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
         let approver_route = route(account_id, &approver, 1);
         let authorize_approver = root
             .authorize_device(
                 &approver,
                 approver_endpoint_id,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -493,17 +493,19 @@ impl Fixture {
                 iroh_endpoint_id: approver_endpoint_id,
             }])
             .unwrap(),
-            mailbox_inbox_id: mailbox,
         };
         let manifest_id = derive_manifest_id(&id_body).unwrap();
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: DeviceManifest {
-                version: WireVersion::new(),
-                manifest_id,
-                id_body,
-            },
+            manifest: hub_core::codec::CanonicalBytes::from_value(
+                &(DeviceManifest {
+                    version: WireVersion::new(),
+                    manifest_id,
+                    id_body,
+                }),
+            )
+            .expect("canonical manifest fixture"),
             governance_operations: BoundedVec::new(vec![authorize_approver]).unwrap(),
             checkpoint: None,
         };
@@ -556,6 +558,7 @@ impl Fixture {
 
 fn proposal_manifest(proposal: &PairingAuthorizationProposal) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: proposal.requested_account_id,
         generation: 1,
@@ -568,7 +571,6 @@ fn proposal_manifest(proposal: &PairingAuthorizationProposal) -> DeviceManifest 
             iroh_endpoint_id: proposal.stable_device_proof.unsigned.iroh_endpoint_id,
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([0x70; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),
@@ -607,7 +609,7 @@ fn pairing_manifest_authority(
     session_id: PairingSessionId,
 ) -> ManifestAuthorityCarrier {
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-        &proof.manifest,
+        &proof.manifest.decode().unwrap(),
         proof.governance_operations.as_slice(),
     )
     .unwrap();

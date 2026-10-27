@@ -20,7 +20,7 @@ use hub_core::{
         DomainOperationPayload, GovernanceEnvelope, GovernanceRefs, OperationIdBody, SignedOp,
         SignedOpUnsigned, derive_operation_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId, RoomId, RoomOperationId},
+    ids::{AccountId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     wire::{AccountOperationKind, DeviceOperationKind, SpaceDirectoryLeftReason, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -69,7 +69,6 @@ impl World {
                 root.authorize_device(
                     key,
                     IrohEndpointId::from_bytes([20 + height as u8; 32]),
-                    MailboxInboxId::from_bytes([9; 32]),
                     GovernanceRefs::new(parents).unwrap(),
                     height as u64,
                 )

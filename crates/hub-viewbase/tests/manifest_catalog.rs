@@ -1,6 +1,6 @@
 use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
+    ids::{GovernanceOpId, IrohEndpointId},
     manifest::{
         ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned, derive_manifest_id,
     },
@@ -890,7 +890,6 @@ fn manifest(fixture: &Fixture, operations: &[GovernanceEnvelope]) -> DeviceManif
 struct Fixture {
     root: RootSigningKey,
     device_a: DeviceKeyBundle,
-    mailbox: MailboxInboxId,
 }
 
 impl Fixture {
@@ -902,7 +901,6 @@ impl Fixture {
         Self {
             root,
             device_a: device(1, 1),
-            mailbox: MailboxInboxId::from_bytes([8; 32]),
         }
     }
 
@@ -921,7 +919,6 @@ impl Fixture {
             .authorize_device(
                 device,
                 IrohEndpointId::from_bytes([endpoint_byte; 32]),
-                self.mailbox,
                 parents,
                 height,
             )

@@ -28,8 +28,6 @@ pub enum GovernanceBufferReason {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
-    #[error("no mailbox-establishing genesis authorization exists")]
-    MissingMailbox,
     #[error("no active device remains")]
     ZeroActiveDevices,
     #[error("governance head count exceeds manifest limit: {actual} > {limit}")]

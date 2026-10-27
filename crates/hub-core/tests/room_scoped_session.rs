@@ -18,8 +18,8 @@ use hub_core::{
     },
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId,
-        RoomOperationId, RoomScopeId,
+        ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     limits::{
         PRESENCE_STATE_EXTENSION_BYTES, ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES,
@@ -484,7 +484,6 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> Gover
         signing_public_key: Ed25519PublicKey::from_bytes([nonce; 32]),
         encryption_public_key: X25519PublicKey::from_bytes([nonce; 32]),
         iroh_endpoint_id: IrohEndpointId::from_bytes([nonce; 32]),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([nonce; 32]),
     };
     let id_body = GovernanceOpIdBody {
         ext: Default::default(),

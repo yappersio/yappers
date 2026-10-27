@@ -67,12 +67,12 @@ impl Fixture {
             .authorize_device(
                 &responder,
                 endpoint_id,
-                mailbox_inbox_id,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             generation: 1,
@@ -86,7 +86,6 @@ impl Fixture {
                 iroh_endpoint_id: endpoint_id,
             }])
             .unwrap(),
-            mailbox_inbox_id,
         };
         let manifest = DeviceManifest {
             version: WireVersion::new(),

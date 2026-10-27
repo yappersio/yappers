@@ -10,7 +10,7 @@ use hub_core::{
         derive_operation_id,
     },
     ids::{
-        AccountId, DocumentId, FriendRequestId, IrohEndpointId, MailboxInboxId, OperationId,
+        AccountId, DocumentId, FriendRequestId, IrohEndpointId, OperationId,
         PeerGovernanceEvidenceSetHash, RelationshipEventId, ScopeId,
     },
     peer_governance::PeerGovernanceFrontier,
@@ -71,7 +71,6 @@ impl Actor {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([marker; 32]),
-                MailboxInboxId::from_bytes([marker; 32]),
                 GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )

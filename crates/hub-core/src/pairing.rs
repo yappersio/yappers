@@ -282,7 +282,12 @@ impl PairingApproverChallenge {
         if let Some(proof_bytes) = &self.manifest_authority.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
-            self.validate_for_derived_manifest(&proof.manifest)?;
+            self.validate_for_derived_manifest(
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?,
+            )?;
         }
         Ok(())
     }
@@ -387,7 +392,12 @@ impl PairingPreAuthorizationTranscript {
         if let Some(proof_bytes) = &self.challenge.manifest_authority.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
-            self.validate_for_derived_manifest(&proof.manifest)?;
+            self.validate_for_derived_manifest(
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?,
+            )?;
         }
         Ok(())
     }

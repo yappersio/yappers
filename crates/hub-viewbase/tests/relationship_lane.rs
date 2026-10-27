@@ -3,8 +3,8 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     ids::{
-        AccountId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
-        OperationId, RelationshipEventId,
+        AccountId, FriendRequestId, GovernanceOpId, IrohEndpointId, ManifestId, OperationId,
+        RelationshipEventId,
     },
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -482,13 +482,7 @@ impl Fixture {
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let authorize = root
-            .authorize_device(
-                &device,
-                IrohEndpointId::from_bytes([8; 32]),
-                MailboxInboxId::from_bytes([9; 32]),
-                refs([]),
-                0,
-            )
+            .authorize_device(&device, IrohEndpointId::from_bytes([8; 32]), refs([]), 0)
             .unwrap();
         let governance =
             validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize))
@@ -628,7 +622,6 @@ impl Fixture {
             .authorize_device(
                 &alternate,
                 IrohEndpointId::from_bytes([18; 32]),
-                MailboxInboxId::from_bytes([9; 32]),
                 refs([]),
                 0,
             )

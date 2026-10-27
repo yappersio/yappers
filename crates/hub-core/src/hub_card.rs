@@ -65,11 +65,13 @@ impl HubCardUnsigned {
         if let Some(proof_bytes) = &self.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| HubCardShapeError::InvalidManifestProof)?;
-            let manifest = &proof.manifest;
+            let manifest = proof
+                .manifest
+                .decode()
+                .map_err(|_| HubCardShapeError::InvalidManifestProof)?;
             if manifest.manifest_id != self.manifest_id
                 || manifest.id_body.account_id != self.account_id
                 || manifest.id_body.generation != self.manifest_generation
-                || manifest.id_body.mailbox_inbox_id != self.mailbox_inbox_id
             {
                 return Err(HubCardShapeError::ManifestSelectorMismatch);
             }

@@ -147,11 +147,6 @@ macro_rules! assert_registry {
 
 #[test]
 fn closed_u16_registries_accept_only_frozen_codes() {
-    assert_registry!(GovernanceActionKind, [
-        GovernanceActionKind::AUTHORIZE => 1,
-        GovernanceActionKind::REVOKE_WITH_LANES => 3,
-        GovernanceActionKind::DEVICE_ACTIVATED => 4,
-    ], reserved [2]);
     assert_registry!(RelationshipEventKind, [
         RelationshipEventKind::CONTACT_REQUESTED => 1,
         RelationshipEventKind::CONTACT_ACCEPTED => 2,
@@ -283,6 +278,33 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         MailboxBlockAction::UNBLOCK => 2,
     ]);
     assert_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
+}
+
+#[test]
+fn governance_registry_preserves_future_codes_and_rejects_retired_codes() {
+    for (kind, code) in [
+        (GovernanceActionKind::AUTHORIZE, 1_u16),
+        (GovernanceActionKind::REVOKE_WITH_LANES, 3),
+        (GovernanceActionKind::DEVICE_ACTIVATED, 4),
+    ] {
+        assert_eq!(kind.code(), code);
+        assert_eq!(GovernanceActionKind::from_code(code), Some(kind));
+        assert_eq!(postcard::to_allocvec(&kind).unwrap(), vec![code as u8]);
+        assert_eq!(
+            postcard::from_bytes::<GovernanceActionKind>(&[code as u8]).unwrap(),
+            kind
+        );
+    }
+    assert!(GovernanceActionKind::from_code(2).is_none());
+    assert!(postcard::from_bytes::<GovernanceActionKind>(&[2]).is_err());
+    assert_eq!(GovernanceActionKind::RESERVED, &[2]);
+    assert!(GovernanceActionKind::is_reserved(2));
+    for code in [0_u8, 127] {
+        let future = postcard::from_bytes::<GovernanceActionKind>(&[code]).unwrap();
+        assert!(!future.is_known());
+        assert_eq!(future.code(), u16::from(code));
+        assert_eq!(postcard::to_allocvec(&future).unwrap(), vec![code]);
+    }
 }
 
 #[test]

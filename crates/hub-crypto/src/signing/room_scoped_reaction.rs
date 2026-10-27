@@ -55,7 +55,7 @@ mod tests {
         channel_reaction::ChannelReactionEmoji,
         codec::{decode_canonical_body, encode_canonical_body},
         governance::GovernanceRefs,
-        ids::{AccountId, IrohEndpointId, MailboxInboxId, RoomChannelId, RoomId, RoomOperationId},
+        ids::{AccountId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
@@ -89,6 +89,7 @@ mod tests {
 
     fn manifest(devices: &[&DeviceKeyBundle]) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: ACCOUNT,
             generation: 1,
@@ -108,7 +109,6 @@ mod tests {
                     .collect(),
             )
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([0x25; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

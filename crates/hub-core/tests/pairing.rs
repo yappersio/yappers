@@ -12,7 +12,7 @@ use hub_core::{
         DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
         derive_governance_op_id,
     },
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, DeviceId, IrohEndpointId, PairingSessionId},
     limits::{
         DEVICE_SYNC_CONTROL_BODY_BYTES, DIRECT_ADDRESS_STRING_BYTES, ENDPOINT_DIRECT_ADDRESSES,
         MANIFEST_PROOF_BYTES, PAIRING_APPROVER_CHALLENGE_BYTES,
@@ -398,7 +398,7 @@ fn paged_authority_requires_derived_manifest_pairing_checks() {
     // are checked after the caller derives this manifest from every page.
     transcript.validate_shape().unwrap();
     assert_eq!(
-        transcript.validate_for_derived_manifest(&proof.manifest),
+        transcript.validate_for_derived_manifest(&proof.manifest.decode().unwrap()),
         Err(PairingShapeError::TranscriptActiveDeviceReuse)
     );
 }
@@ -753,7 +753,6 @@ fn challenge() -> PairingApproverChallenge {
     let endpoint_id = IrohEndpointId::from_bytes([8; 32]);
     let signing_public_key = Ed25519PublicKey::from_bytes([10; 32]);
     let encryption_public_key = X25519PublicKey::from_bytes([11; 32]);
-    let mailbox_inbox_id = MailboxInboxId::from_bytes([13; 32]);
     let authorization_payload = DeviceAuthorizedPayload {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -762,7 +761,6 @@ fn challenge() -> PairingApproverChallenge {
         signing_public_key,
         encryption_public_key,
         iroh_endpoint_id: endpoint_id,
-        mailbox_inbox_id,
     };
     let governance_id_body = GovernanceOpIdBody {
         ext: Default::default(),
@@ -785,6 +783,7 @@ fn challenge() -> PairingApproverChallenge {
         signature: Ed25519Signature::from_bytes([17; 64]),
     };
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -798,17 +797,19 @@ fn challenge() -> PairingApproverChallenge {
             iroh_endpoint_id: endpoint_id,
         }])
         .unwrap(),
-        mailbox_inbox_id,
     };
     let manifest_id = derive_manifest_id(&id_body).unwrap();
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: DeviceManifest {
-            version: WireVersion::new(),
-            manifest_id,
-            id_body,
-        },
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(DeviceManifest {
+                version: WireVersion::new(),
+                manifest_id,
+                id_body,
+            }),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: BoundedVec::new(vec![authorization_operation]).unwrap(),
         checkpoint: None,
     };
@@ -841,7 +842,6 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
     let device_id = DeviceId::from_bytes([41; 32]);
     let signing_public_key = Ed25519PublicKey::from_bytes([42; 32]);
     let encryption_public_key = X25519PublicKey::from_bytes([43; 32]);
-    let mailbox_inbox_id = MailboxInboxId::from_bytes([44; 32]);
     let payload = DeviceAuthorizedPayload {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -850,7 +850,6 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
         signing_public_key,
         encryption_public_key,
         iroh_endpoint_id: IrohEndpointId::from_bytes([45; 32]),
-        mailbox_inbox_id,
     };
     let id_body = GovernanceOpIdBody {
         ext: Default::default(),
@@ -872,6 +871,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
         signature: Ed25519Signature::from_bytes([47; 64]),
     };
     let manifest_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -884,7 +884,6 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
             iroh_endpoint_id: IrohEndpointId::from_bytes([45; 32]),
         }])
         .unwrap(),
-        mailbox_inbox_id,
     };
     let manifest = DeviceManifest {
         version: WireVersion::new(),

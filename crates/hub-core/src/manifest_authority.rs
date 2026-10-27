@@ -263,7 +263,10 @@ impl ManifestAuthorityCarrier {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
             let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-                &proof.manifest,
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?,
                 proof.governance_operations.as_slice(),
             )?;
             if commitment != self.binding.unsigned.commitment {
@@ -288,7 +291,10 @@ impl ManifestAuthorityCarrier {
         let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
             .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?;
         let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &proof.manifest,
+            &proof
+                .manifest
+                .decode()
+                .map_err(|_| ManifestAuthorityShapeError::InvalidInlineProof)?,
             proof.governance_operations.as_slice(),
         )?;
         Self::inline(
@@ -1064,8 +1070,8 @@ mod tests {
             derive_governance_op_id,
         },
         ids::{
-            AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-            ManifestAuthorityBindingId, PacketId,
+            AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestAuthorityBindingId,
+            PacketId,
         },
         manifest::{
             ActiveDeviceEntry, DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof,
@@ -1095,7 +1101,6 @@ mod tests {
         let device_id = DeviceId::from_bytes([2; 32]);
         let signing_public_key = Ed25519PublicKey::from_bytes([3; 32]);
         let encryption_public_key = X25519PublicKey::from_bytes([4; 32]);
-        let mailbox_inbox_id = MailboxInboxId::from_bytes([5; 32]);
         let payload = DeviceAuthorizedPayload {
             ext: Default::default(),
             version,
@@ -1104,7 +1109,6 @@ mod tests {
             signing_public_key,
             encryption_public_key,
             iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
-            mailbox_inbox_id,
         };
         let id_body = GovernanceOpIdBody {
             ext: Default::default(),
@@ -1126,6 +1130,7 @@ mod tests {
             signature: Ed25519Signature::from_bytes([8; 64]),
         };
         let manifest_body = ManifestIdBody {
+            ext: Default::default(),
             version,
             account_id,
             generation: 1,
@@ -1138,7 +1143,6 @@ mod tests {
                 iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             }])
             .unwrap(),
-            mailbox_inbox_id,
         };
         let manifest = DeviceManifest {
             version,
@@ -1178,7 +1182,8 @@ mod tests {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest,
+            manifest: crate::codec::CanonicalBytes::from_value(&(manifest))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![operation.clone()]).unwrap(),
             checkpoint: None,
         };
@@ -1459,7 +1464,6 @@ mod tests {
             signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
             encryption_public_key: X25519PublicKey::from_bytes([4; 32]),
             iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
         };
         let id_body = GovernanceOpIdBody {
             ext: Default::default(),

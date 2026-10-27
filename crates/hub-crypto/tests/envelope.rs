@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::BoundedVec,
     governance::GovernanceRefs,
-    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, PacketId},
     limits::INLINE_PLAINTEXT_PAYLOAD_BYTES,
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
@@ -539,12 +539,12 @@ fn manifest(
         .collect();
     entries.sort_unstable_by_key(|entry| entry.device_id);
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
         active_devices: ActiveDevices::new(entries).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

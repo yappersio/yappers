@@ -47,17 +47,16 @@ impl Fixture {
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
         let endpoint_id = IrohEndpointId::from_bytes([9; 32]);
-        let mailbox = MailboxInboxId::from_bytes([8; 32]);
         let authorize = root
             .authorize_device(
                 &device,
                 endpoint_id,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
             generation: 1,
@@ -71,7 +70,6 @@ impl Fixture {
                 iroh_endpoint_id: endpoint_id,
             }])
             .unwrap(),
-            mailbox_inbox_id: mailbox,
         };
         let manifest = DeviceManifest {
             version: WireVersion::new(),
@@ -91,7 +89,8 @@ impl Fixture {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
             checkpoint: Some(checkpoint),
         };
@@ -104,7 +103,8 @@ impl Fixture {
     }
 
     fn unsigned(&self, route: DeviceRouteEnvelope) -> HubCardUnsigned {
-        let entry = &self.proof.manifest.id_body.active_devices.as_slice()[0];
+        let manifest = self.proof.manifest.decode().unwrap();
+        let entry = &manifest.id_body.active_devices.as_slice()[0];
         HubCardUnsigned {
             ext: Default::default(),
             version: WireVersion::new(),
@@ -115,15 +115,15 @@ impl Fixture {
             signer_public_key: self.device.signing_key().public_key(),
             iroh_endpoint_id: entry.iroh_endpoint_id,
             route: Some(route),
-            manifest_id: self.proof.manifest.manifest_id,
-            manifest_generation: self.proof.manifest.id_body.generation,
+            manifest_id: manifest.manifest_id,
+            manifest_generation: manifest.id_body.generation,
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap(),
             ),
             mailbox_service_endpoint_id: IrohEndpointId::from_bytes([21; 32]),
             mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
             mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
+            mailbox_inbox_id: MailboxInboxId::from_bytes([8; 32]),
             friend_submission_secret: FriendSubmissionSecret::from_bytes([22; 16]),
         }
     }
@@ -144,10 +144,13 @@ fn signed_hub_card_verifies_against_its_resolved_manifest() {
     let fixture = Fixture::new(1);
     let card = fixture.card();
 
-    let verified = verify_hub_card(&card, &fixture.proof.manifest).unwrap();
+    let verified = verify_hub_card(&card, &fixture.proof.manifest.decode().unwrap()).unwrap();
 
     assert_eq!(verified.card(), &card);
-    assert_eq!(verified.resolved_manifest(), &fixture.proof.manifest);
+    assert_eq!(
+        verified.resolved_manifest(),
+        &fixture.proof.manifest.decode().unwrap()
+    );
     assert!(format!("{verified:?}").contains("rotation_epoch: 3"));
 }
 
@@ -157,14 +160,14 @@ fn hub_card_rejects_signature_and_signed_body_tamper() {
     let mut signature_tamper = fixture.card();
     signature_tamper.device_signature = tampered(signature_tamper.device_signature);
     assert_eq!(
-        verify_hub_card(&signature_tamper, &fixture.proof.manifest).unwrap_err(),
+        verify_hub_card(&signature_tamper, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
         CryptoError::InvalidSignature
     );
 
     let mut body_tamper = fixture.card();
     body_tamper.unsigned.rotation_epoch += 1;
     assert_eq!(
-        verify_hub_card(&body_tamper, &fixture.proof.manifest).unwrap_err(),
+        verify_hub_card(&body_tamper, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
@@ -203,7 +206,7 @@ fn hub_card_rejects_tampered_inline_governance_proof() {
         Some(ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap());
 
     assert_eq!(
-        verify_hub_card(&card, &fixture.proof.manifest).unwrap_err(),
+        verify_hub_card(&card, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
@@ -217,7 +220,7 @@ fn hub_card_accepts_independently_signed_route_generations() {
         .sign_hub_card(fixture.unsigned(fresh.clone()))
         .unwrap();
     assert_eq!(
-        verify_hub_card(&fresh_card, &fixture.proof.manifest)
+        verify_hub_card(&fresh_card, &fixture.proof.manifest.decode().unwrap())
             .unwrap()
             .card()
             .unsigned
@@ -244,20 +247,20 @@ fn proofless_hub_card_allows_route_churn() {
     let mut rollback = fixture.unsigned(route(fixture.root.account_id(), &fixture.device, 1));
     rollback.inline_manifest_proof = None;
     let rollback = fixture.device.sign_hub_card(rollback).unwrap();
-    verify_hub_card(&rollback, &fixture.proof.manifest).unwrap();
+    verify_hub_card(&rollback, &fixture.proof.manifest.decode().unwrap()).unwrap();
 
     let fixture = Fixture::new(1);
     let mut conflict = fixture.unsigned(route(fixture.root.account_id(), &fixture.device, 1));
     conflict.inline_manifest_proof = None;
     let conflict = fixture.device.sign_hub_card(conflict).unwrap();
-    verify_hub_card(&conflict, &fixture.proof.manifest).unwrap();
+    verify_hub_card(&conflict, &fixture.proof.manifest.decode().unwrap()).unwrap();
 
     let mut unsigned = fixture.unsigned(route(fixture.root.account_id(), &fixture.device, 1));
     unsigned.inline_manifest_proof = None;
     let mut signature_tamper = fixture.device.sign_hub_card(unsigned).unwrap();
     signature_tamper.device_signature = tampered(signature_tamper.device_signature);
     assert_eq!(
-        verify_hub_card(&signature_tamper, &fixture.proof.manifest).unwrap_err(),
+        verify_hub_card(&signature_tamper, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
@@ -266,7 +269,7 @@ fn proofless_hub_card_allows_route_churn() {
 fn manifest_duplicate_stable_endpoint_is_rejected_before_hub_card_verification() {
     let fixture = Fixture::new(1);
     let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
-    let mut manifest = fixture.proof.manifest.clone();
+    let mut manifest = fixture.proof.manifest.decode().unwrap().clone();
     let mut entries = manifest.id_body.active_devices.clone().into_inner();
     entries.push(ActiveDeviceEntry {
         device_id: other.device_id(),
@@ -295,7 +298,7 @@ fn proofless_hub_card_rejects_stable_endpoint_substitution() {
     unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([0x63; 32]);
     let card = fixture.device.sign_hub_card(unsigned).unwrap();
     assert_eq!(
-        verify_hub_card(&card, &fixture.proof.manifest).unwrap_err(),
+        verify_hub_card(&card, &fixture.proof.manifest.decode().unwrap()).unwrap_err(),
         CryptoError::SelectorMismatch
     );
 }

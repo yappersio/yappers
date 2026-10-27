@@ -121,7 +121,6 @@ impl FixtureGraph {
             signing_public_key,
             encryption_public_key,
             iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(7)),
-            mailbox_inbox_id,
         };
         let governance_id_body = GovernanceOpIdBody {
             ext: Default::default(),
@@ -150,6 +149,7 @@ impl FixtureGraph {
         };
 
         let manifest_id_body = ManifestIdBody {
+            ext: Default::default(),
             version,
             account_id,
             generation: 1,
@@ -163,7 +163,6 @@ impl FixtureGraph {
                 iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(7)),
             }])
             .expect("fixture active device must fit"),
-            mailbox_inbox_id,
         };
         let manifest = DeviceManifest {
             version,
@@ -187,7 +186,8 @@ impl FixtureGraph {
         let manifest_proof = ManifestGovernanceProof {
             ext: Default::default(),
             version,
-            manifest: manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: BoundedVec::new(vec![root_governance.clone()])
                 .expect("fixture governance proof must fit"),
             checkpoint: Some(checkpoint.clone()),

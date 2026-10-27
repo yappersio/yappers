@@ -15,7 +15,7 @@ type ActionCopy<'a, F> = (
 );
 
 #[derive(Clone)]
-pub(super) struct Node<'a, F: Family = Legacy> {
+pub(super) struct Node<'a, F: Family = Current> {
     pub(super) envelope: &'a F::Envelope,
     pub(super) action: Action<F::Authorization>,
     pub(super) digest: Option<[u8; 32]>,
@@ -156,7 +156,7 @@ pub(super) fn validate_and_dedupe<'a, F: Family>(
 pub(crate) fn complete_governance_envelope_digest(
     operation: &GovernanceEnvelope,
 ) -> Option<[u8; 32]> {
-    envelope_digest::<Legacy>(operation)
+    envelope_digest::<Current>(operation)
 }
 pub(super) fn envelope_digest<F: Family>(operation: &F::Envelope) -> Option<[u8; 32]> {
     let bytes = encode_canonical_body(operation).ok()?;
