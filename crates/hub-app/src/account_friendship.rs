@@ -131,18 +131,19 @@ impl AccountNetworkSupervisor {
         &mut self,
         now_ms: u64,
     ) -> Result<AccountFriendCodeReport, AccountFriendControlError> {
-        let (app, mailbox, identity, endpoint, device) = self.friend_operation_parts()?;
-        let operation = async {
-            let (prepared, published) =
-                local_card(&app, identity, &endpoint, &device, &mailbox, now_ms).await?;
-            published?;
-            Ok::<_, AccountFriendControlError>(prepared.friend_code())
-        }
-        .await;
-        let (friend_code, network_refresh) = self.finish_friend_operation(operation).await?;
+        let invite = self.prepare_friend_invite(now_ms).await?;
+        let client = self
+            .short_code_client()
+            .map_err(|error| AccountFriendControlError::Lookup(Box::new(error)))?;
+        let code = client
+            .permanent_friend_code(&invite.friend_invite, now_ms)
+            .await
+            .map_err(|error| AccountFriendControlError::Lookup(Box::new(error)))?;
+        let friend_code =
+            FriendCode::parse(&code.encode()).map_err(AccountFriendControlError::Code)?;
         Ok(AccountFriendCodeReport {
             friend_code,
-            network_refresh,
+            network_refresh: invite.network_refresh,
         })
     }
 
@@ -279,48 +280,6 @@ impl AccountNetworkSupervisor {
     }
 }
 
-/// The friend invite `card`, the account's current HubCard, makes: the card
-/// itself when it fits one, else the same card without its inline manifest
-/// proof and its device route, signed again by `device`, its signer (test
-/// round 1, T33). A sender of such an invite fetches the full card from the
-/// mailbox the card names, which answers while the owner is offline, else
-/// the governance from the device (`crate::friend_code_resolution`). The
-/// device answers that only for the very card it signs for its bootstrap,
-/// which names no route (`crate::manifest_refresh`'s public bootstrap), so
-/// the invite names none either; the device is then dialed by its endpoint
-/// id. Signing is deterministic, so the same card always makes the same
-/// invite.
-/// This device's local HubCard, prepared, and how publishing it went.
-async fn local_card(
-    app: &crate::HubApp,
-    identity: hub_store::LocalIdentity,
-    endpoint: &hub_net::IrohEndpoint,
-    device: &DeviceKeyBundle,
-    mailbox: &crate::DefaultMailboxRoute,
-    now_ms: u64,
-) -> Result<
-    (
-        crate::PreparedLocalHubCard,
-        Result<crate::PublishedLocalHubCard, LocalHubCardError>,
-    ),
-    LocalHubCardError,
-> {
-    let prepared = app.prepare_local_hub_card_for_active_device(
-        identity,
-        endpoint,
-        device,
-        mailbox,
-        now_ms,
-        &mut OsEntropy,
-    )?;
-    let published = app
-        .publish_local_hub_card_for_active_device(
-            identity, endpoint, device, mailbox, &prepared, now_ms,
-        )
-        .await;
-    Ok((prepared, published))
-}
-
 /// How long a friend operation waits for its card to reach the mailbox. Past it the
 /// publish goes on in the background, within its own bounded attempts
 /// (`crate::friend_code_resolution::retry_mailbox_transport`), and the operation goes on:
@@ -399,6 +358,12 @@ fn local_card_bounded(
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountFriendControlError {
+    /// Current publisher-bound discovery lookup could not be published.
+    #[error(transparent)]
+    Lookup(Box<crate::AccountShortCodeError>),
+    /// The current permanent-code value failed its exact public representation.
+    #[error(transparent)]
+    Code(hub_core::friend_code::FriendCodeError),
     /// Current mailbox setup or discovery could not establish shareable public access.
     #[error(transparent)]
     Discovery(#[from] crate::mailbox_next::codes::CodeError),
@@ -435,7 +400,13 @@ impl AccountFriendControlError {
                 .cleanup_disposition()
                 .combine(refresh.cleanup_disposition()),
             Self::Network(error) => error.cleanup_disposition(),
-            Self::Discovery(_)
+            Self::Lookup(error) => match error.as_ref() {
+                crate::AccountShortCodeError::Network(error) => error.cleanup_disposition(),
+                crate::AccountShortCodeError::Friend(error) => error.cleanup_disposition(),
+                _ => CleanupDisposition::ProvenClean,
+            },
+            Self::Code(_)
+            | Self::Discovery(_)
             | Self::LocalHubCard(_)
             | Self::FriendInvite(_)
             | Self::Crypto(_)

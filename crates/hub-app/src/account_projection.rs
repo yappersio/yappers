@@ -12,7 +12,7 @@ use hub_store::{
     RelationshipStoreError, StoreError,
 };
 
-use crate::{AccountDeviceList, DeviceManagementError, HubApp, LocalHubCardError};
+use crate::{AccountDeviceList, DeviceManagementError, HubApp, ShortCodeUseError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountProjection {
@@ -176,7 +176,7 @@ impl HubApp {
     fn project_account_from_checkpoint(
         &self,
         account_id: AccountId,
-        now_ms: u64,
+        _now_ms: u64,
         checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
     ) -> Result<AccountProjection, AccountProjectionError> {
         let Some(checkpoint) = checkpoint else {
@@ -184,8 +184,9 @@ impl HubApp {
                 manifest_id: None,
                 profile: None,
                 friend_code: self
-                    .prepared_local_hub_card(now_ms)?
-                    .map(|prepared| prepared.friend_code().encode()),
+                    .short_codes()
+                    .current_permanent_friend_code()?
+                    .map(|code| code.encode()),
                 contacts: Vec::new(),
             });
         };
@@ -266,8 +267,9 @@ impl HubApp {
             manifest_id: Some(checkpoint.snapshot.id_body.manifest.manifest_id),
             profile,
             friend_code: self
-                .prepared_local_hub_card(now_ms)?
-                .map(|prepared| prepared.friend_code().encode()),
+                .short_codes()
+                .current_permanent_friend_code()?
+                .map(|code| code.encode()),
             contacts,
         })
     }
@@ -421,7 +423,7 @@ pub enum AccountProjectionError {
     #[error("relationship store is unavailable")]
     Relationship(#[from] RelationshipStoreError),
     #[error("local friend code is unavailable")]
-    FriendCode(#[from] LocalHubCardError),
+    FriendCode(#[from] ShortCodeUseError),
     #[error("device projection is unavailable")]
     Device(Box<DeviceManagementError>),
     #[error("account and device projection source does not match")]
