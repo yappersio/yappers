@@ -124,6 +124,7 @@ fn wrong_root_and_expired_session_fail_before_authorization() {
             expired_ceremony,
             &store,
             Duration::ZERO,
+            |_| None,
         ),
         Err(PairingRootAuthorizationError::Expired)
     ));
@@ -147,7 +148,6 @@ fn authorize_more_devices(
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([marker; 32]),
-                fixture.mailbox_inbox_id,
                 GovernanceRefs::new(vec![head]).unwrap(),
                 height,
             )
@@ -331,7 +331,6 @@ fn durable_frontier_race_rejects_prepared_authorization() {
         .authorize_device(
             &concurrent,
             IrohEndpointId::from_bytes([61; 32]),
-            fixture.mailbox_inbox_id,
             GovernanceRefs::new(frontier.clone()).unwrap(),
             3,
         )
@@ -460,7 +459,6 @@ impl Fixture {
             .authorize_device(
                 &approver,
                 approver_endpoint,
-                mailbox_inbox_id,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -475,7 +473,8 @@ impl Fixture {
         let stale_proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: stale_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(stale_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
                 .unwrap(),
             checkpoint: None,
@@ -487,7 +486,6 @@ impl Fixture {
             .authorize_device(
                 &current_source,
                 IrohEndpointId::from_bytes([21; 32]),
-                mailbox_inbox_id,
                 GovernanceRefs::new(vec![stale_head]).unwrap(),
                 1,
             )
@@ -535,6 +533,8 @@ impl Fixture {
                     hub_core::wire::Ed25519Signature::from_bytes([45; 64]),
                 )
                 .unwrap(),
+
+            ext: Default::default(),
         };
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),

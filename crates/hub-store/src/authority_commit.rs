@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+mod append;
+
 use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceRevokedWithLanesPayload, GovernanceEnvelope},
@@ -61,23 +63,8 @@ impl Store {
         expected_frontier: &[GovernanceOpId],
         manifest: &ValidatedManifest,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
-        let read = self.database().begin_read()?;
-        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
-        let prepared_writer =
-            prepare_governance_writer_manifest_transition_in_read(&read, manifest.manifest())?;
-        drop(read);
-        let write = crate::durable_write(&self.database())?;
-        let checked_writer =
-            check_prepared_writer_manifest_transition_in_write(&write, &prepared_writer)?;
-        let frontier = append_in_write(&write, operation, expected_frontier)?;
-        validate_manifest_frontier(operation, &frontier, manifest)?;
-        let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
-        apply_checked_writer_manifest_transition_in_write(checked_writer)?;
-        write.commit()?;
-        Ok(GovernanceManifestCommit {
-            frontier,
-            manifest: manifest_outcome,
-        })
+        self.begin_governance_manifest(operation, expected_frontier, manifest, true)?
+            .commit()
     }
 
     pub fn merge_governance_with_manifest(

@@ -6,6 +6,7 @@
 mod android_keystore;
 #[cfg(any(test, target_os = "macos", target_os = "ios"))]
 mod macos_keychain;
+mod mailbox;
 mod operations;
 mod password;
 mod payload;

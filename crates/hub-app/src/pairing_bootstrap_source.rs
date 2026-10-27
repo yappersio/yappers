@@ -19,9 +19,8 @@ use hub_core::{
     limits::{PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS, PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS},
     pairing::{PairingPreAuthorizationTranscript, derive_pairing_transcript_digest},
     pairing_bootstrap::{
-        PairingBootstrapAccountRoute, PairingBootstrapBundle, PairingBootstrapCatchUpPlan,
-        PairingBootstrapDocumentHint, PairingBootstrapDocuments, PairingBootstrapHash,
-        derive_pairing_bootstrap_hash,
+        PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocumentHint,
+        PairingBootstrapDocuments, PairingBootstrapHash, derive_pairing_bootstrap_hash,
     },
     pairing_recovery::{PairingRecoveryDeviceSelector, PairingRecoveryRequest},
     wire::WireVersion,
@@ -519,11 +518,28 @@ fn build_bundle(
         .collect::<Result<Vec<_>, PairingBootstrapSourceError>>()?;
     let document_hints = PairingBootstrapDocuments::new(hints)
         .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
-    let account_route = store
-        .hub_cards()
-        .local_route_card(account_id)?
-        .as_ref()
-        .map(account_route);
+    let target = decode_canonical_body::<DeviceAuthorizedPayload>(
+        authorization_operation
+            .unsigned
+            .id_body
+            .action_payload
+            .as_slice(),
+    )
+    .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?;
+    let account_route = match store.mailbox().pairing_bootstrap_fragment(
+        account_id,
+        target.device_id,
+        target.device_generation,
+        authorization_operation.unsigned.governance_op_id,
+    ) {
+        Ok(fragment) => fragment,
+        Err(_) => {
+            tracing::warn!(
+                "pairing mailbox fragment unavailable; device enrollment remains pending"
+            );
+            None
+        }
+    };
 
     Ok(PairingBootstrapBundle {
         ext: Default::default(),
@@ -532,7 +548,8 @@ fn build_bundle(
         transcript_digest,
         authorization_operation_id: authorization_operation.unsigned.governance_op_id,
         authorization_operation,
-        manifest,
+        manifest: hub_core::codec::CanonicalBytes::from_value(&manifest)
+            .map_err(|_| PairingBootstrapSourceError::InvalidBootstrap)?,
         source_device_id,
         source_device_generation,
         source_endpoint_id,
@@ -578,17 +595,6 @@ fn validate_active_source(
         return Err(PairingBootstrapSourceError::SourceMismatch);
     }
     Ok(())
-}
-
-fn account_route(card: &hub_core::hub_card::HubCard) -> PairingBootstrapAccountRoute {
-    PairingBootstrapAccountRoute {
-        rotation_epoch: card.unsigned.rotation_epoch,
-        mailbox_service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
-        mailbox_service_direct_addresses: card.unsigned.mailbox_service_direct_addresses.clone(),
-        mailbox_service_relay_urls: card.unsigned.mailbox_service_relay_urls.clone(),
-        mailbox_inbox_id: card.unsigned.mailbox_inbox_id,
-        friend_submission_secret: card.unsigned.friend_submission_secret.clone(),
-    }
 }
 
 impl PairingGovernanceProvider for PairingBootstrapSource {

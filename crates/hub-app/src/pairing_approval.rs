@@ -118,7 +118,11 @@ impl PairingGovernanceProvider for CurrentPairingGovernanceProvider<'_, '_> {
             return false;
         };
         let bundle = self.source.bundle();
-        if payload.account_id != bundle.manifest.id_body.account_id
+        let Ok(manifest) = bundle.manifest.decode() else {
+            trace_pairing_activation("decode manifest", "unsupported or invalid body");
+            return false;
+        };
+        if payload.account_id != manifest.id_body.account_id
             || payload.authorization_op_id != bundle.authorization_operation_id
             || payload.device_id != self.source.transcript().offer.initiator_device_id
             || payload.device_generation
@@ -224,10 +228,17 @@ impl<'app> PairingApprovalUseCases<'app> {
             prepared.clock.now().monotonic_ms(),
             prepared.root_authorization_deadline_ms,
         )?;
+        let catalog = self.app.mailbox_catalog().ok();
         let outcome = authorize_prepared_pairing_device_with_outcome(
             root,
             prepared.ceremony,
             self.app.store(),
+            |store| {
+                catalog
+                    .as_ref()
+                    .and_then(|catalog| catalog.pin(store))
+                    .map(|pin| pin.service_key())
+            },
         )?;
         admit_initial_route_cache(
             self.app,
