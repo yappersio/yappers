@@ -97,17 +97,18 @@ pub(crate) async fn wipe_and_restart<T>(
     #[cfg(target_os = "ios")]
     let biometric_alias = crate::ios_biometric::alias(state).ok();
     let window = app.get_webview_window(MAIN_WINDOW_LABEL);
+    let was_visible = window
+        .as_ref()
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
     if let Some(window) = &window {
         let _ = window.hide();
     }
     if let Err(error) = state.deadhand_wipe().await {
-        // A wipe that could not begin shows the window again; another wipe
-        // under way keeps it hidden.
-        if !state.deadhand_wiping()
-            && let Some(window) = &window
-        {
-            let _ = window.show();
-        }
+        restore_wipe_window(was_visible, state.deadhand_wiping(), || {
+            if let Some(window) = &window {
+                let _ = window.show();
+            }
+        });
         return Err(error.into());
     }
     if let Some(window) = &window {
@@ -119,6 +120,13 @@ pub(crate) async fn wipe_and_restart<T>(
     }
     app.request_restart();
     std::future::pending().await
+}
+
+// A failed retry must preserve a tray-hidden window, and another wipe owns hiding it.
+fn restore_wipe_window(was_visible: bool, wiping: bool, show: impl FnOnce()) {
+    if was_visible && !wiping {
+        show();
+    }
 }
 
 /// Sends the current status as `deadhand-changed`, for a change made outside
@@ -197,4 +205,27 @@ pub(crate) async fn inactivity_timer_step(
 
 fn emit(app: &AppHandle, status: &DeadhandStatusResponse) {
     let _ = app.emit(DEADHAND_CHANGED_EVENT, status);
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::restore_wipe_window;
+    use std::cell::Cell;
+
+    #[test]
+    fn repeated_failed_wipes_preserve_the_windows_prior_visibility() {
+        let shows = Cell::new(0);
+        for _ in 0..3 {
+            restore_wipe_window(false, false, || shows.set(shows.get() + 1));
+        }
+        assert_eq!(
+            shows.get(),
+            0,
+            "a tray-hidden window must stay hidden on retries"
+        );
+        restore_wipe_window(true, false, || shows.set(shows.get() + 1));
+        assert_eq!(shows.get(), 1, "a previously visible window is restored");
+        restore_wipe_window(true, true, || shows.set(shows.get() + 1));
+        assert_eq!(shows.get(), 1, "another wipe keeps the window hidden");
+    }
 }
