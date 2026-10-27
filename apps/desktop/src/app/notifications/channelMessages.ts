@@ -37,6 +37,11 @@ export interface NewChannelMessagesInput {
 export interface NewChannelMessages {
   /** The messages to tell the reader about, newest first. */
   fresh: ScopedMessage[];
+  /**
+   * An unseen foreign message too old for the live path arrived: history that synced late, which
+   * only the mention catch-up can report, so this look must not count as live.
+   */
+  late: boolean;
   seen: ChannelSeen;
 }
 
@@ -71,6 +76,16 @@ export function detectNewChannelMessages(input: NewChannelMessagesInput): NewCha
         ? [newest]
         : []
       : page.filter((message) => !seen.ids.has(message.messageId) && isNews(message));
+  const late =
+    seen !== undefined &&
+    page.some(
+      (message) =>
+        !seen.ids.has(message.messageId) &&
+        message.content.kind === "available" &&
+        message.authorAccountId !== localAccountId &&
+        !blockedAuthors.has(message.authorAccountId) &&
+        nowMs - message.createdAtMs > RECENT_MESSAGE_MS,
+    );
 
   const ids = new Set(seen?.ids);
   for (let index = page.length - 1; index >= 0; index -= 1) {
@@ -83,5 +98,5 @@ export function detectNewChannelMessages(input: NewChannelMessagesInput): NewCha
     if (oldest.done === true) break;
     ids.delete(oldest.value);
   }
-  return { fresh, seen: { ids } };
+  return { fresh, late, seen: { ids } };
 }
