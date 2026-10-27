@@ -3,10 +3,6 @@
 import type { MessageCatalog } from "../../types";
 
 export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
-  encryption: {
-    short: "E2EE",
-    full: "U\u00e7tan uca \u015fifreli",
-  },
   skyline: {
     create: "Yeni",
     join: "Kat\u0131l",

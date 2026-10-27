@@ -1182,15 +1182,6 @@
   background: var(--hub-text-disabled);
 }
 
-.hub-exp-pixel .hub-scope-space-header.hub-part-e2ee {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  color: var(--pixel-go-ink);
-  font-weight: 600;
-}
-
 /* The screen's own member count stands in the meta line while the header has no facts. */
 .hub-exp-pixel .hub-scope-space-nav.hub-part-count {
   position: absolute;

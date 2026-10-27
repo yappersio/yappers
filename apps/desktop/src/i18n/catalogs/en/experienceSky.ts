@@ -7,8 +7,6 @@ export const experienceSkyMessages = {
   header: {
     refreshing: "Catching up\u2026",
     failed: "Couldn't refresh",
-    /** The strip's calm line: the one fact that is always true. */
-    encrypted: "End-to-end encrypted",
   },
   /** The portal's title card: the destination's facts, only when the backend reported them. */
   portal: {

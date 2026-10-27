@@ -1302,19 +1302,6 @@
     color: var(--hub-danger-ink);
   }
 
-  /* The calm line when all is well (THEME2); the empty live region gives its gap back. */
-  .hub-scope-space-header.hub-part-sync .hub-part-status:empty {
-    margin-inline-end: calc(-1 * var(--hub-space-2));
-  }
-
-  .hub-scope-space-header.hub-part-e2ee {
-    min-width: 0;
-    overflow: hidden;
-    font: 400 12px / 1.35 var(--hub-font-ui);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   /* The link map: flight lines between round windows on a pale sky card. */
   .hub-scope-link-map.hub-part-card {
     fill: var(--hub-field-bg);

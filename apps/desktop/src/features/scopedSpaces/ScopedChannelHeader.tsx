@@ -1,4 +1,4 @@
-import { Hash, Images, Lock, Megaphone, Pin, ShieldCheck, UsersRound } from "lucide-react";
+import { Hash, Images, Lock, Megaphone, Pin, UsersRound } from "lucide-react";
 import type { Ref } from "react";
 import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
 import { MobileChannelIdentity } from "../../mobile/MobileChannelIdentity";
@@ -8,11 +8,9 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { useAppearance } from "../../shared/theme/useAppearance";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
-import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 
 import {
   ScopedChannelSearchField,
@@ -51,14 +49,11 @@ export interface ScopedChannelHeaderProps {
  * shows while the channel has pins (or its list is open): no concept draws
  * it, and an empty list is nothing to open. The shared-content button (test
  * round 1, T23) opens the channel's media, files and links in the context
- * column. The channel's encryption shows as
- * its concept draws it, all true of a Space channel: Sky's "E2EE" chip (a
- * tooltip with the full sentence), Pixel's "Encrypted", Relay's kicker
- * ending "END-TO-END ENCRYPTED"; the abbreviations read out in full.
+ * column.
  *
  * Every part carries an anatomy hook, so each experience's skin draws the
- * header its concept shows: Relay's kicker line (the channel's category, then
- * its encryption) is rendered here and shown only by its skin. The channel's
+ * header its concept shows: Relay's category kicker line is rendered here
+ * and shown only by its skin. The channel's
  * topic sits under its name (test round 1, T29b): one line, and a click opens
  * a long one in full (`ScopedChannelTopic`).
  */
@@ -80,7 +75,6 @@ export function ScopedChannelHeader({
 }: ScopedChannelHeaderProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
-  const { effective } = useAppearance();
   const readOnly = channel.mode === "read_only";
   const Icon = channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
   // The channel's own icon (test round 1, T19), unless the library does not have it.
@@ -94,23 +88,11 @@ export function ScopedChannelHeader({
       data-read-only={readOnly ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
     >
       <div data-scope="channel-header" data-part="heading" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-heading">
-        <p data-scope="channel-header" data-part="kicker" data-type="micro" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker">
-          {categoryName !== null && (
-            <>
-              <span data-user-text="" aria-hidden="true">
-                {categoryName}
-              </span>
-              <span data-scope="channel-header" data-part="kicker-rule" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-rule">
-                {" \u00b7 "}
-              </span>
-            </>
-          )}
-          {/* Relay's kicker ends with the channel's encryption. */}
-          <Lock aria-hidden="true" size={10} data-scope="channel-header" data-part="kicker-icon" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-icon" />
-          <span data-scope="channel-header" data-part="kicker-e2ee" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-e2ee">
-            {text.e2eeStatement}
-          </span>
-        </p>
+        {categoryName !== null && (
+          <p data-scope="channel-header" data-part="kicker" data-type="micro" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker">
+            <span data-user-text="" aria-hidden="true">{categoryName}</span>
+          </p>
+        )}
         <div data-scope="channel-header" data-part="title-row" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title-row">
           {ownIcon === null ? (
             <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-icon" />
@@ -142,22 +124,6 @@ export function ScopedChannelHeader({
         {channel.topic !== null && <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />}
       </div>
       <MobileHeaderActions data-scope="channel-header" data-part="actions" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-actions">
-        {effective.experience === "sky" && (
-          <HubTooltip kind="description" content={text.channelE2eeTooltip}>
-            <span data-scope="channel-header" data-part="e2ee" role="img" tabIndex={0} aria-label={text.e2eeStatement} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-e2ee">
-              <Lock aria-hidden="true" size={12} />
-              <span aria-hidden="true">{text.e2eeAbbreviation}</span>
-            </span>
-          </HubTooltip>
-        )}
-        {effective.experience === "pixel" && (
-          <HubTooltip kind="label" content={text.e2eeStatement}>
-            <span data-scope="channel-header" data-part="e2ee" role="img" tabIndex={0} aria-label={text.e2eeStatement} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-e2ee">
-              <ShieldCheck aria-hidden="true" size={14} />
-              <span aria-hidden="true">{text.e2eeShort}</span>
-            </span>
-          </HubTooltip>
-        )}
         <ScopedChannelSearchField
           ref={searchRef}
           spaceId={spaceId}

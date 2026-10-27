@@ -7,9 +7,8 @@
 
 export const experienceRelayMessages = {
   encryption: {
-    /** The concept's abbreviation, drawn; assistive technology gets `full`. */
+    /** The encryption abbreviation drawn by the portal. */
     short: "E2EE",
-    full: "End-to-end encrypted",
   },
   doors: {
     /** The door column's head: "SPACES 04". */

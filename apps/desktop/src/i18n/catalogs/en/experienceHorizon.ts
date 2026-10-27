@@ -7,8 +7,6 @@
 
 export const experienceHorizonMessages = {
   encryption: {
-    /** The concept's abbreviation, drawn; assistive technology gets `full`. */
-    short: "E2EE",
     full: "End-to-end encrypted",
   },
   header: {

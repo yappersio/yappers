@@ -1,15 +1,8 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Pixel City's place header (design-system 4.5 "Place header"; the mockup's
-// `.place` and `.place-meta`): the Space's place in 136 px -- an artwork as
-// the mockup frames it -- fading into the panel through
-// a dithered edge, with the name on a cream plate (the Space menu when the
-// screen gives one; its chevron shows only then). A sign states the refresh
-// state only while it is true ("REFRESHING", "COULDN'T REFRESH" with Retry).
-// Under it the meta line states what the app can prove: members online
-// ("6 here now"), the member count, a syncing state, and "E2E" with a
-// shield: a Space's channels are end-to-end encrypted.
+// Pixel City's place header: the place art and menu plate, reported member
+// and online facts, and a refresh sign with Retry when needed.
 
-import { ChevronDown, RefreshCw, ShieldCheck } from "lucide-react";
+import { ChevronDown, RefreshCw } from "lucide-react";
 import { useRef } from "react";
 import { useStore } from "zustand";
 
@@ -20,7 +13,6 @@ import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { useCatalogBackground } from "../../../ui/art/useCatalogBackground";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
-import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 
 function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceId: string }) {
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
@@ -31,7 +23,6 @@ function PlaceArt({ place, spaceId }: { place: SpaceHeaderProps["place"]; spaceI
 export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.experiencePixel.place;
-  const encryption = messages.experiencePixel.encryption;
   const format = new Intl.NumberFormat(localeTag);
   const plate = (
     <>
@@ -94,11 +85,6 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
         {online !== null && members !== null && <i data-scope="space-header" data-part="sep" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sep" />}
         {members !== null && <span>{text.members(members, format.format(members))}</span>}
         {syncing !== null && <span>{messages.shell.spaceHeader.syncing[syncing]}</span>}
-        <span data-scope="space-header" data-part="e2ee" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee">
-          <ShieldCheck size={12} aria-hidden="true" />
-          <span aria-hidden="true">{encryption.short}</span>
-          <HubVisuallyHidden>{encryption.full}</HubVisuallyHidden>
-        </span>
       </p>
     </div>
   );

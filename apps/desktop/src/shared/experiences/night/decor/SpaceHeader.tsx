@@ -1,14 +1,7 @@
-// Night Transit station sign (design-system 4.2 "Station sign"; the
-// mockup's `.spacecard`): the Space's place as a banner under a shade, the
-// glass chip "End-to-end encrypted" at its top (true: Space channel messages
-// are end-to-end encrypted) with the Space menu's own glass chevron beside
-// it (from `menu`), the line badge with the Space's two-character code and
-// the name in condensed 28, and under the name the online, member and
-// syncing facts the app can prove, where the mockup's facts line sits. The
-// rail of the channel line starts under the badge. A failed load offers
-// Retry beside the glass chip.
+// Night Transit's station sign: the place banner, Space menu, line badge,
+// name and reported facts. Refresh and Retry sit beside the menu.
 
-import { ChevronDown, RotateCcw, ShieldCheck } from "lucide-react";
+import { ChevronDown, RotateCcw } from "lucide-react";
 import type { CSSProperties } from "react";
 
 import { SCOPED_SPACE_LIST_KEY } from "../../../../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -67,17 +60,6 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
       <div data-scope="space-header" data-part="top"
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-top"
       >
-        <span data-scope="space-header" data-part="e2ee"
-          role="img"
-          aria-label={messages.experienceNight.spaceCard.e2ee}
-          data-compact={retrying && mobile ? "" : undefined}
-          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee"
-        >
-          <ShieldCheck size={13} aria-hidden="true" />
-          {/* Retry needs the row's room: the chip then reads E2EE (a phone's, its shield alone); its
-              name stays whole. */}
-          {retrying && mobile ? null : retrying || mobile ? messages.scopedSpaces.e2eeShort : messages.experienceNight.spaceCard.e2ee}
-        </span>
         <div data-scope="space-header" data-part="acts"
           className="hub-has-scope hub-scope-space-header hub-has-part hub-part-acts"
         >

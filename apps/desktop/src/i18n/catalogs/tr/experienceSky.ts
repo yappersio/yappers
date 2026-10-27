@@ -6,7 +6,6 @@ export const experienceSkyMessages: MessageCatalog["experienceSky"] = {
   header: {
     refreshing: "Eşitleniyor…",
     failed: "Yenilenemedi",
-    encrypted: "Uçtan uca şifreli",
   },
   portal: {
     members: (count: number) => `${count} \u00fcye`,

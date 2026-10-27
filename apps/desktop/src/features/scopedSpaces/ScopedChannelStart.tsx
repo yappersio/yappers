@@ -1,5 +1,3 @@
-import { Lock } from "lucide-react";
-
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
@@ -10,7 +8,7 @@ const NAME_SLOT = "\u0001";
 /**
  * A channel's start (THEME2, compacted at the owner's request): the look's small mark (the
  * pack's `ChannelStart`, decorative), then two short lines in every look -- the welcome, and
- * the start with the encryption note. No poster heading, no line repeating another.
+ * the start. No poster heading, no line repeating another.
  */
 export function ScopedChannelStart({
   channel,
@@ -48,12 +46,6 @@ export function ScopedChannelStart({
           className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-line"
         >
           <span>{text.channelStartLine}</span>
-          <span data-scope="space-channel" data-part="start-e2ee"
-            className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-e2ee"
-          >
-            <Lock aria-hidden="true" size={12} />
-            {text.channelE2eeNote}
-          </span>
         </p>
       </div>
     </div>

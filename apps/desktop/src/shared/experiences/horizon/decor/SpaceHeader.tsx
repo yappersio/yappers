@@ -1,22 +1,13 @@
-// Horizon's Space header (design-system 4.4 "Space header"; the mockup's
-// `.sb-head`): the name in Display 20, a place line in Fira caps with the
-// Space's code and id prefix ("IST" and "7F3A9C21", a middle dot between),
-// whatever its backdrop (a Space whose backdrop is an artwork is not in
-// Istanbul), and the meta line: the online dot and count and the member count
-// when the app knows them, and at its end the shield and "E2EE" (a Space's
-// channels are end-to-end encrypted; assistive technology gets the whole
-// phrase). The refresh state shows in the place line only while it is true.
-// The Space menu ends the name's row; the screen's own actions and member
-// count sit beside the header (the skin places them).
+// Horizon's Space header: the menu title, code and id prefix, and reported
+// member and online facts. The place line shows refresh status when needed.
 
-import { ChevronDown, RefreshCw, ShieldCheck } from "lucide-react";
+import { ChevronDown, RefreshCw } from "lucide-react";
 
 import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIcon";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
-import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 
 /** The id prefix the place line shows (the mockup's coordinates' room). */
 const ID_PREFIX = 8;
@@ -108,13 +99,6 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
             {shellText.retry}
           </HubButton>
         )}
-        <span data-scope="space-header" data-part="e2ee"
-          className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee"
-        >
-          <ShieldCheck size={13} aria-hidden="true" />
-          <span aria-hidden="true">{text.encryption.short}</span>
-          <HubVisuallyHidden>{text.encryption.full}</HubVisuallyHidden>
-        </span>
       </div>
     </div>
   );

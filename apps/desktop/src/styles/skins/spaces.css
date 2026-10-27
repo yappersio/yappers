@@ -85,18 +85,6 @@
     block-size: 18px;
   }
 
-  /* .e2ee: 24 px pill, lock 12, mono 10.5 in green (the tooltip names what it means) */
-  .hub-scope-channel-header.hub-part-e2ee {
-    order: 0;
-    gap: 5px;
-    margin-inline-end: 6px;
-    padding: 0 8px 0 7px;
-    background: var(--sky-e2ee-bg, var(--hub-positive-soft));
-    color: var(--sky-e2ee-ink, var(--hub-positive-ink));
-    font: 500 10.5px/1 var(--hub-font-mono);
-    letter-spacing: 0.02em;
-  }
-
   /* .chead__title h1: 700 17/1.2 */
   .hub-scope-channel-header.hub-part-title {
     padding-block: var(--hub-ink-room);
@@ -735,17 +723,6 @@
       padding: 0 6px;
     }
 
-    /* .typing__e2e: lock 13 in signal green, 11.5 in text-lo, 6 apart */
-    .hub-scope-chat-security.hub-part-root[data-placement="band"] {
-      --chat-security-icon-gap: 6px;
-      color: var(--night-text-lo, var(--hub-text-tertiary));
-      font: 400 11.5px/1 var(--hub-font-ui);
-    }
-
-    .hub-scope-chat-security.hub-part-root[data-placement="band"] .hub-part-icon {
-      color: var(--night-e2ee-ink, var(--hub-positive));
-    }
-
     /* .composer: 52 px, radius 14, padding 7 7 7 8; .send 38 radius 11 */
     .hub-scope-composer.hub-part-root {
       --hub-composer-send-size: 38px;
@@ -1246,16 +1223,6 @@
       block-size: 18px;
     }
 
-    /* .composer__e2e: the lock (13, ink-3) 6 before Send, centred on the 56 px bar over the 16 px footer */
-    &.hub-scope-space-channel.hub-part-root .hub-scope-space-composer.hub-part-root {
-      --chat-security-bar-end: 57px;
-      --chat-security-bar-bottom: calc(16px + (56px - 13px) / 2);
-    }
-
-    .hub-scope-composer.hub-part-control .hub-scope-text-area.hub-part-input {
-      padding-inline-end: 29px;
-    }
-
     .hub-scope-composer.hub-part-control .hub-scope-text-area.hub-part-input {
       --hub-composer-pad-block: 7.5px;
       padding-inline: 10px;
@@ -1734,27 +1701,6 @@
       block-size: 19px;
     }
 
-    /* .enc: shield 12 and "E2EE" in mono 10.5, text-3, 6 before Send, centred on the 54 px bar */
-    &.hub-scope-space-channel.hub-part-root .hub-scope-space-composer.hub-part-root {
-      --chat-security-bar-end: 57px;
-      --chat-security-bar-bottom: calc(16px + (54px - 12px) / 2);
-    }
-
-    .hub-scope-chat-security.hub-part-root[data-placement="bar"] {
-      --chat-security-icon-gap: 5px;
-      font: 500 10.5px/1 var(--hub-font-mono);
-      letter-spacing: 0.02em;
-    }
-
-    .hub-scope-chat-security.hub-part-root[data-placement="bar"] .hub-part-icon {
-      inline-size: 12px;
-      block-size: 12px;
-    }
-
-    .hub-scope-composer.hub-part-control .hub-scope-text-area.hub-part-input {
-      padding-inline-end: 62px;
-    }
-
     /* .send: the atmosphere gradient with its glow */
     .hub-scope-composer.hub-part-send {
       color: var(--hub-action-primary-fg);
@@ -1929,18 +1875,6 @@
   .hub-scope-channel-header.hub-part-tool svg {
     inline-size: 18px;
     block-size: 18px;
-  }
-
-  /* .pill.ok: 24 px, shield 14 and "Encrypted" 600 12 on go-100, framed in its own colour */
-  .hub-scope-channel-header.hub-part-e2ee {
-    --_fc: var(--hub-positive-soft);
-    order: 0;
-    gap: 5px;
-    padding: 0 8px 0 6px;
-    border-radius: 0;
-    box-shadow:
-    var(--hub-shadow-skins-spaces-7);
-    font: 600 12px/1 var(--hub-font-ui);
   }
 
   /* .hbtn.on: a sky-100 plate framed in its own colour (not the pressed layer's ink ring) */
@@ -2478,17 +2412,6 @@
     white-space: pre;
   }
 
-  .hub-scope-channel-header.hub-part-kicker-rule {
-    color: var(--hub-accent);
-  }
-
-  /* .chh-micro .i: the lock (10) before "END-TO-END ENCRYPTED" */
-  .hub-scope-channel-header.hub-part-kicker-icon {
-    flex: none;
-    margin-inline: 3px 7px;
-    color: var(--hub-text-tertiary);
-  }
-
   .hub-scope-channel-header.hub-part-title-row {
     align-items: baseline;
     gap: 5px;
@@ -2889,50 +2812,18 @@
       text-transform: uppercase;
     }
 
-    /* .cmp-foot: the statement at the start, "ENTER TO SEND" at the end */
+    /* .cmp-foot: "ENTER TO SEND" at the end */
     .hub-scope-composer.hub-part-hint {
       display: flex;
       flex: 1;
       align-items: flex-end;
-      justify-content: space-between;
+      justify-content: flex-end;
       gap: 12px;
-    }
-
-    .hub-scope-chat-security.hub-part-root[data-placement="footer"] {
-      --chat-security-icon-gap: 6px;
-    }
-
-    .hub-scope-chat-security.hub-part-root[data-placement="footer"] .hub-part-icon {
-      inline-size: 10px;
-      block-size: 10px;
-    }
-
-    .hub-scope-chat-security.hub-part-separator {
-      color: var(--hub-accent);
     }
 
     .hub-scope-space-composer.hub-part-enter-hint {
       display: inline;
       flex: none;
-    }
-
-    /* A narrow composer (a Canvas panel) ends the statement in an ellipsis rather than letting
-       it run under "ENTER TO SEND" and the counter. */
-    .hub-scope-composer.hub-part-hint
-      > .hub-scope-chat-security.hub-part-root[data-placement="footer"] {
-      display: block;
-      min-inline-size: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      padding-block: var(--hub-ink-room);
-      margin-block: calc(-1 * var(--hub-ink-room));
-    }
-
-    .hub-scope-composer.hub-part-hint
-      > .hub-scope-chat-security.hub-part-root[data-placement="footer"]
-      > .hub-part-icon {
-      display: inline-block;
-      vertical-align: -1px;
     }
   }
 }

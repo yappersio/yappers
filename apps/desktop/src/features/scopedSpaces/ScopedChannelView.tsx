@@ -30,7 +30,6 @@ import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrac
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import { visiblePendingRows } from "../../state/sendQueue";
 
-import type { ChatSecurityWording } from "./ChatSecurityNote";
 import { ScopedChannelStart } from "./ScopedChannelStart";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
@@ -371,16 +370,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
   const degraded =
     entry?.status === "error" && pages.length > 0 && olderStatus !== "error" && newerStatus !== "error";
-  // Space channel messages are end-to-end encrypted with the channel's keys and sync between members' devices.
-  const securityNote = useMemo<ChatSecurityWording>(
-    () => ({
-      statement: text.e2eeStatement,
-      abbreviation: text.e2eeAbbreviation,
-      tooltip: text.composerE2eeTooltip,
-      bandDetail: text.composerE2eeBandDetail,
-    }),
-    [text],
-  );
   const variant = EMPTY_VARIANT[effective.experience] ?? "start";
 
   return (
@@ -476,7 +465,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           onEditLast={editLast}
           onEditEnd={endEdit}
           inputRef={composerRef}
-          securityNote={securityNote}
         />
       ))}
     </div>

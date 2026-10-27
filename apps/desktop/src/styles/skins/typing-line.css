@@ -39,11 +39,6 @@
   .hub-scope-typing-line.hub-part-text b {
     color: var(--hub-text-body);
   }
-
-  /* The statement at the row's end keeps its whole sentence: the names give way first. */
-  .hub-scope-chat-security.hub-part-root[data-placement="band"] {
-    flex: none;
-  }
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -131,4 +126,9 @@
       opacity var(--hub-motion-micro) var(--hub-ease-standard),
       transform var(--hub-motion-micro) var(--hub-ease-standard);
   }
+}
+
+/* Night's former security band takes room only for an actual typing indicator. */
+.hub-exp-night .hub-scope-space-composer.hub-part-typing:has(> .hub-scope-typing-line[data-state="off"]) {
+  display: none;
 }

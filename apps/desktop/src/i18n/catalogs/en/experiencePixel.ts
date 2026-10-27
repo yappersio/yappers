@@ -6,11 +6,6 @@
 // encrypted (owner decision D2, flipped 2026-09-26).
 
 export const experiencePixelMessages = {
-  encryption: {
-    /** The concept's abbreviation, drawn; assistive technology gets `full`. */
-    short: "E2E",
-    full: "End-to-end encrypted",
-  },
   skyline: {
     /** The crane's and the door's signs (their full labels come from the host). */
     create: "New",

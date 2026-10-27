@@ -1,19 +1,9 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Relay's place card (design-system 4.6 "Place card"; the mockup's
-// `section.place` and `.syncbar`): the Space's place in full colour with
-// static scanlines, a bottom and a top gradient, the lime sweep line
-// crossing every 7 s (ambient, only while the card is on screen), the Space
-// menu's own plate chevron in its corner (from `menu`), the huge condensed name and the meta
-// line under it, then the 30 px sync row. Both lines always keep their room,
-// so the channel list starts where the concept's does. The meta line carries
-// the online, member and syncing facts the app can prove; the sync row shows
-// the refresh state only while it is true ("REFRESHING", "REFRESH FAILED",
-// Retry after a failure) and, at its end, "E2EE" with a lock: a Space's
-// channels are end-to-end encrypted. The picture is the place's world bitmap
-// framed as the relay jump frames it and scaled to the card, redrawn once a
-// resize settles, so the card shows exactly what the jump bursts out of.
+// Relay's place card: the place art, menu and title, reported facts, and a
+// sync row only while refreshing or after a failure, with Retry. The bitmap
+// is framed as the relay jump frames it and redrawn when a resize settles.
 
-import { ChevronDown, Lock, RefreshCw } from "lucide-react";
+import { ChevronDown, RefreshCw } from "lucide-react";
 import { createRef, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { useShellDrawer, useShellMetrics } from "../../../../app/shell/RegionSlots";
@@ -26,7 +16,6 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubMenu } from "../../../ui/primitive/HubMenu";
-import { HubVisuallyHidden } from "../../../ui/primitive/HubVisuallyHidden";
 import { SWEEP_KEYS, SWEEP_MS } from "../portal/curves";
 import { drawCover } from "./Texture";
 
@@ -65,7 +54,6 @@ export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeade
 export function SpaceHeader({ space, place, status, facts, onRetry, menu }: SpaceHeaderProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.experienceRelay.place;
-  const encryption = messages.experienceRelay.encryption;
   const shellText = messages.shell.spaceHeader;
   const format = new Intl.NumberFormat(localeTag);
   const online = facts?.online ?? null;
@@ -137,28 +125,21 @@ export function SpaceHeader({ space, place, status, facts, onRetry, menu }: Spac
           </span>
         </div>
       </section>
-      <div data-scope="space-header" data-part="sync" data-state={status} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync">
-        <p data-scope="space-header" data-part="sync-state" role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync-state">
-          {(status === "refreshing" || status === "error") && (
-            <>
-              <RefreshCw size={11} aria-hidden="true" />
-              <span data-scope="space-header" data-part="sync-label" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync-label">
-                {status === "refreshing" ? text.refreshing : text.refreshFailed}
-              </span>
-            </>
-          )}
-          {status === "error" && onRetry !== undefined && (
-            <HubButton variant="quiet" size="xs" onClick={onRetry}>
-              {shellText.retry}
-            </HubButton>
-          )}
-        </p>
-        <span data-scope="space-header" data-part="e2ee" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-e2ee">
-          <Lock size={11} aria-hidden="true" />
-          <span aria-hidden="true">{encryption.short}</span>
-          <HubVisuallyHidden>{encryption.full}</HubVisuallyHidden>
-        </span>
-      </div>
+      {(status === "refreshing" || status === "error") && (
+        <div data-scope="space-header" data-part="sync" data-state={status} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync">
+          <p data-scope="space-header" data-part="sync-state" role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync-state">
+            <RefreshCw size={11} aria-hidden="true" />
+            <span data-scope="space-header" data-part="sync-label" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync-label">
+              {status === "refreshing" ? text.refreshing : text.refreshFailed}
+            </span>
+            {status === "error" && onRetry !== undefined && (
+              <HubButton variant="quiet" size="xs" onClick={onRetry}>
+                {shellText.retry}
+              </HubButton>
+            )}
+          </p>
+        </div>
+      )}
     </>
   );
 }

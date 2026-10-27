@@ -1436,20 +1436,9 @@
     background: var(--hub-presence-online);
   }
 
-  /* .e2e: the shield and "E2EE" at the meta line's end */
+  /* Retry keeps its width in the meta line. */
   .hub-scope-space-header.hub-part-meta > .hub-scope-button.hub-part-root {
     flex: none;
-  }
-
-  .hub-scope-space-header.hub-part-e2ee {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
-    margin-inline: auto 6px;
-    color: var(--hub-text-tertiary);
-    font: 400 11.5px/1.35 var(--hub-font-ui);
   }
 
   /* ---------------------------------------------------------------------------------------- */
