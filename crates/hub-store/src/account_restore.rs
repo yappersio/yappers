@@ -585,7 +585,7 @@ impl Store {
             .as_ref()
             .is_some_and(|expected| *expected != commitment)
         {
-            return Err(StoreError::IdentityInitConflict);
+            return Ok(None);
         }
         let snapshot = hub_core::friend_recovery::RecoveryReadSnapshot {
             version: hub_core::wire::WireVersion::new(),

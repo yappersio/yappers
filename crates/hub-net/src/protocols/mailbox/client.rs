@@ -2,8 +2,9 @@
 
 use super::{
     ClientError, MailboxSession, ReceiveBudget, SessionBinding, binding::ActiveRequests,
-    link::HubLink, session::SessionInner,
+    session::SessionInner,
 };
+use crate::protocols::hub_link::HubLink;
 use crate::{HubDialer, HubProtocol, IrohEndpoint, IrohEndpointAddr, protocols::ConnectionPool};
 use std::{
     fmt,

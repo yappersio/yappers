@@ -4,11 +4,11 @@
 use super::*;
 use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
-    governance::GovernanceRefs, ids::MailboxRequestId, mailbox_recovery::RecoveryReadUnsigned,
+    friend_recovery::RecoveryReadUnsigned, governance::GovernanceRefs, ids::MailboxRequestId,
     wire::WireVersion,
 };
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::{EndpointMode, MailboxClient, RecoveryReadError};
+use hub_net::{EndpointMode, MailboxClient, friend_recovery::RecoveryReadError};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -270,9 +270,9 @@ pub(super) async fn refresh_initialized_history(
     let request = keys
         .root
         .root()
-        .sign_recovery_read(RecoveryReadUnsigned {
+        .sign_friend_recovery_read(RecoveryReadUnsigned {
             version: WireVersion::new(),
-            request_id: MailboxRequestId::from_bytes(id),
+            request_id: id,
             account_id: identity.account_id(),
             service_endpoint_id: IrohEndpointId::from_bytes(*destination.id.as_bytes()),
             claimant_endpoint_id: identity.iroh_endpoint_id(),
@@ -360,7 +360,6 @@ pub(super) async fn refresh_initialized_history(
             .authorize_device(
                 keys.device.device(),
                 identity.iroh_endpoint_id(),
-                history.snapshot().manifest.id_body.mailbox_inbox_id,
                 GovernanceRefs::new(complete.reduction().governance_heads.as_slice().to_vec())
                     .map_err(|_| AccountRestoreReason::InvalidHistory)?,
                 height,

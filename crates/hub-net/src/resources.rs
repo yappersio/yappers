@@ -462,18 +462,26 @@ impl ProtocolLimits {
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
             HubProtocol::DmHistory => Self::dm_history(),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
-            HubProtocol::Mailbox | HubProtocol::FriendRecovery => {
-                Self::authority_transfer_with_hard_max(
-                    16,
-                    4,
-                    4,
-                    10,
-                    60,
-                    15,
-                    15,
-                    ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
-                )
-            }
+            HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
+                16,
+                4,
+                4,
+                10,
+                60,
+                15,
+                15,
+                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            ),
+            HubProtocol::FriendRecovery => Self::authority_transfer_with_hard_max(
+                16,
+                4,
+                4,
+                10,
+                60,
+                15,
+                15,
+                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            ),
             HubProtocol::DeviceCatalog => Self::authority_transfer_with_hard_max(
                 8,
                 2,

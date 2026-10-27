@@ -14,6 +14,49 @@ fn frame(kind: u16, payload: Vec<u8>) -> FriendRecoveryFrame {
         ext: Default::default(),
     }
 }
+
+#[test]
+fn all_assigned_kinds_match_portable_frame_vectors_and_exact_current_header() {
+    let source = include_str!("../../../../testdata/wire-protocol/friend-recovery-vectors.txt");
+    for (name, kind) in [
+        ("read", FriendRecoveryKind::READ),
+        ("snapshot", FriendRecoveryKind::SNAPSHOT),
+        ("page", FriendRecoveryKind::PAGE),
+        ("outcome", FriendRecoveryKind::OUTCOME),
+    ] {
+        let prefix = format!("{name}-frame=");
+        let hex = source
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap();
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect::<Vec<_>>();
+        let read = FriendRecoveryFrame::decode_with_payload_status(&bytes).unwrap();
+        assert_eq!(read.frame.kind, kind);
+        assert!(matches!(read.payload, PayloadStatus::Known));
+        assert_eq!(encode_canonical_body(&read.frame).unwrap(), bytes);
+        if name != "read" {
+            let prefix = format!("{name}-wire=");
+            let hex = source
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap();
+            let wire = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(encode_wire_frame(&read.frame).unwrap(), wire);
+            assert!(matches!(
+                FriendRecoveryFrame::decode_wire_with_payload_status(&wire)
+                    .unwrap()
+                    .payload,
+                PayloadStatus::Known
+            ));
+        }
+    }
+}
 #[test]
 fn exact_maximum_frame_and_each_registered_child_ceiling_are_enforced() {
     assert_eq!(FriendRecoveryFrame::STRUCTURAL_MAX_BYTES, 262_086);

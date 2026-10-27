@@ -12,8 +12,8 @@ use budget::{ConnectionBudget, ResponseBudget};
 
 use super::{
     ClientError, ReceiveBudget, ServiceError, SessionBinding, binding::ActiveRequests, framing,
-    link::HubLink,
 };
+use crate::protocols::hub_link::HubLink;
 use crate::{
     HubConnection, HubProtocolHandler, ScopedControlledRecvStream, ScopedControlledSendStream,
     ScopedLink,

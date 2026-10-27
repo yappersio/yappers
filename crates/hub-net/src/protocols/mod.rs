@@ -2,7 +2,10 @@ mod artifact_authority;
 mod connection_pool;
 mod device_catalog;
 mod friend_packet;
+/// Independent root-authorized history protocol on the retained friend ALPN.
+pub mod friend_recovery;
 mod friend_request;
+pub(crate) mod hub_link;
 /// Current bounded mailbox service/client on the shared Hub transport.
 pub mod mailbox;
 mod manifest_refresh;

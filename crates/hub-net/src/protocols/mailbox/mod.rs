@@ -15,7 +15,6 @@ mod client;
 mod error;
 pub mod framing;
 mod handler;
-mod link;
 mod operations;
 mod policy;
 mod reader;

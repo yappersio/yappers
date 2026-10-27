@@ -97,6 +97,7 @@ pub use peer_protocol::{
     PEER_LACKS_PROTOCOL_MAX_BLOCK, PeerLacksProtocol, connect_alpn, forget_local_endpoint,
     note_peer_refused_protocol, note_peer_speaks_protocol, peer_lacks_protocol,
 };
+pub use protocols::friend_recovery;
 /// Bounded mailbox transport and connection-bound reader sessions.
 pub use protocols::mailbox;
 pub use protocols::{

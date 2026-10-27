@@ -3,11 +3,14 @@ use super::*;
 use hub_core::restore_locator::RESTORE_LOCATOR_LIFETIME_MS;
 use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
-    governance::GovernanceRefs, ids::MailboxRequestId, mailbox_recovery::RecoveryReadUnsigned,
+    friend_recovery::RecoveryReadUnsigned, governance::GovernanceRefs, ids::MailboxRequestId,
     wire::WireVersion,
 };
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::{EndpointMode, IrohEndpoint, MailboxClient, RecoveryReadError};
+use hub_net::{
+    EndpointMode, IrohEndpoint, MailboxClient,
+    friend_recovery::{FriendRecoveryClient, RecoveryReadError},
+};
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
 use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
@@ -543,17 +546,12 @@ async fn run(
 }
 
 /// How fresh a fetched history is, for choosing among friends: its greatest governance height,
-/// then its operation count. `None` for one that is not `account`'s complete governance under
-/// its recovery inbox `inbox`.
+/// then its operation count. `None` unless the history proves `account`'s complete governance.
 fn history_rank(
     account: hub_core::ids::AccountId,
-    inbox: hub_core::ids::MailboxInboxId,
-    fetched: &hub_net::FetchedRecoveryClosure,
+    fetched: &hub_net::friend_recovery::FetchedRecoveryClosure,
 ) -> Option<(u64, usize)> {
     hub_viewbase::validate_complete_governance(account, fetched.governance()).ok()?;
-    if fetched.snapshot().manifest.id_body.mailbox_inbox_id != inbox {
-        return None;
-    }
     let height = fetched
         .governance()
         .iter()
@@ -680,9 +678,9 @@ async fn attempt(
         let request = keys
             .root
             .root()
-            .sign_recovery_read(RecoveryReadUnsigned {
+            .sign_friend_recovery_read(RecoveryReadUnsigned {
                 version: WireVersion::new(),
-                request_id: MailboxRequestId::from_bytes(request_id),
+                request_id: request_id,
                 account_id: status.account_id,
                 service_endpoint_id: IrohEndpointId::from_bytes(*destination.id.as_bytes()),
                 claimant_endpoint_id: status.endpoint_id,
@@ -757,7 +755,10 @@ async fn attempt(
             // The freshest verified friend history so far, and when the friends' grace window
             // after the first one ends: a former friend may serve an older history that still
             // verifies, so the newest one any friend serves in the window wins.
-            let mut best: Option<((u64, usize), hub_net::FetchedRecoveryClosure)> = None;
+            let mut best: Option<(
+                (u64, usize),
+                hub_net::friend_recovery::FetchedRecoveryClosure,
+            )> = None;
             let mut grace_end = None;
             let result = loop {
                 if candidates_closed && active.is_empty() && mailbox_error.is_some() {
@@ -815,7 +816,7 @@ async fn attempt(
                         let signed = keys
                             .root
                             .root()
-                            .sign_recovery_read(body)
+                            .sign_friend_recovery_read(body)
                             .map_err(|_| Reason::InvalidHistory)?;
                         let endpoint = endpoint.clone();
                         let (backup_app, backup_keys, claimant) =
@@ -840,7 +841,7 @@ async fn attempt(
                         active.spawn(async move {
                             tokio::time::timeout(
                                 FRIEND_FETCH_TIMEOUT,
-                                MailboxClient::new_friend_recovery().fetch_recovery_closure(
+                                FriendRecoveryClient::new().fetch_recovery_closure(
                                     &endpoint,
                                     candidate,
                                     &signed,
@@ -853,7 +854,7 @@ async fn attempt(
                     result = active.join_next(), if !active.is_empty() => {
                         match result {
                             Some(Ok(Ok(history))) => {
-                                match history_rank(status.account_id, inbox, &history) {
+                                match history_rank(status.account_id, &history) {
                                     Some(rank) => {
                                         if best.as_ref().is_none_or(|(held, _)| rank > *held) {
                                             best = Some((rank, history));
@@ -933,15 +934,6 @@ async fn attempt(
         let complete =
             hub_viewbase::validate_complete_governance(status.account_id, fetched.governance())
                 .map_err(|_| Reason::InvalidHistory)?;
-        if fetched.snapshot().manifest.id_body.mailbox_inbox_id
-            != keys
-                .root
-                .recovery_material()
-                .map_err(|_| Reason::InvalidHistory)?
-                .mailbox_inbox_id()
-        {
-            return Err(Reason::InvalidHistory);
-        }
         let height = fetched
             .governance()
             .iter()
@@ -958,7 +950,6 @@ async fn attempt(
         let (authorization, activation) = authorize_restored_device(
             keys,
             status.endpoint_id,
-            fetched.snapshot().manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(complete.reduction().governance_heads.as_slice().to_vec())
                 .map_err(|_| Reason::InvalidHistory)?,
             height,

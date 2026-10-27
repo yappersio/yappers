@@ -132,14 +132,34 @@ mod hosted_read_tests {
             })
             .unwrap();
         verify_friend_recovery_read(&request, claimant, service).unwrap();
-        for change in 0..5 {
+        for change in 0..8 {
             let mut altered = request.clone();
             match change {
                 0 => altered.unsigned.nonce[0] ^= 1,
                 1 => altered.unsigned.account_id = hub_core::ids::AccountId::from_bytes([99; 32]),
                 2 => altered.unsigned.service_endpoint_id = claimant,
                 3 => altered.unsigned.claimant_endpoint_id = service,
-                _ => altered.unsigned.limit = 1,
+                4 => altered.unsigned.limit = 1,
+                5 => altered.unsigned.request_id = [6; 16],
+                6 => {
+                    altered.unsigned.expected = Some(
+                        hub_core::manifest_authority::ManifestAuthorityCommitment {
+                            version: WireVersion::new(),
+                            account_id: root.account_id(),
+                            target_manifest_id: hub_core::ids::ManifestId::from_bytes([7; 32]),
+                            target_manifest_generation: 1,
+                            target_governance_heads: hub_core::governance::GovernanceRefs::new(
+                                vec![hub_core::ids::GovernanceOpId::from_bytes([8; 32])],
+                            )
+                            .unwrap(),
+                            evidence_set_hash:
+                                hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([9; 32]),
+                            operation_count: 1,
+                            aggregate_closure_byte_count: 100,
+                        },
+                    )
+                }
+                _ => altered.unsigned.ext = postcard::from_bytes(&[3, 2, 1, 0xaa]).unwrap(),
             }
             assert!(verify_friend_recovery_read(&altered, claimant, service).is_err());
         }

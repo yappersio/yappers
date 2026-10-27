@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+mod generic_authority;
+pub(crate) use generic_authority::{AuthorityFrameIoError, read_authority_frame_generic};
+
 use hub_core::{
     codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
     frame::{FRAME_HEADER_LEN, FrameError, FrameHeader},

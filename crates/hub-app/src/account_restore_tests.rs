@@ -982,7 +982,6 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
                     .public()
                     .as_bytes(),
             ),
-            inbox,
             hub_core::governance::GovernanceRefs::new(loaded.frontier.clone()).unwrap(),
             height,
         )
@@ -1654,9 +1653,9 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
 #[tokio::test]
 async fn joined_friend_restore_handoff_starts_normal_p2p_without_claiming_mailbox_ready() {
     use hub_core::{
-        ids::MailboxRequestId, mailbox_recovery::RecoveryReadUnsigned, wire::WireVersion,
+        friend_recovery::RecoveryReadUnsigned, ids::MailboxRequestId, wire::WireVersion,
     };
-    use hub_net::{EndpointMode, MailboxClient};
+    use hub_net::{EndpointMode, friend_recovery::FriendRecoveryClient};
     use std::sync::Arc;
     use tokio::time::{Duration, timeout};
     timeout(Duration::from_secs(180), async {
@@ -1720,9 +1719,9 @@ async fn joined_friend_restore_handoff_starts_normal_p2p_without_claiming_mailbo
             .derive_root_signing_key()
             .unwrap();
         let request = root
-            .sign_recovery_read(RecoveryReadUnsigned {
+            .sign_friend_recovery_read(RecoveryReadUnsigned {
                 version: WireVersion::new(),
-                request_id: MailboxRequestId::from_bytes([186; 16]),
+                request_id: [186; 16],
                 account_id: identity.account_id(),
                 service_endpoint_id: fixture.holder_identity.iroh_endpoint_id(),
                 claimant_endpoint_id: identity.iroh_endpoint_id(),
@@ -1733,7 +1732,7 @@ async fn joined_friend_restore_handoff_starts_normal_p2p_without_claiming_mailbo
                 ext: Default::default(),
             })
             .unwrap();
-        let history = MailboxClient::new_friend_recovery()
+        let history = FriendRecoveryClient::new()
             .fetch_recovery_closure(network.endpoint(), fixture.holder_addr.clone(), &request)
             .await
             .unwrap();
