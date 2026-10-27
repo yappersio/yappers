@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+pub use crate::device_sync::{DeviceSyncCarrierKind, DeviceSyncRecordKind};
+
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, SeqAccess, Visitor},
@@ -1071,19 +1073,7 @@ closed_u16_registry!(
         REMOVED = 3,
     }
 );
-closed_u16_registry!(
-    /// Device-sync outer-carrier registry.
-    DeviceSyncCarrierKind { OPAQUE_PAYLOAD = 1 }
-);
-closed_u16_registry!(
-    /// Device-sync inner-record registry.
-    DeviceSyncRecordKind {
-        SYNC_OPEN = 1,
-        AUTOMERGE_MESSAGE = 2,
-        SESSION_CLOSE = 3,
-        SESSION_ERROR = 4,
-    }
-);
+
 closed_u16_registry!(
     /// device-catalog request/page registry.
     DeviceCatalogKind {

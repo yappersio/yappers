@@ -186,13 +186,6 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         FriendDecisionKind::WITHDRAWN => 2,
         FriendDecisionKind::REMOVED => 3,
     ]);
-    assert_registry!(DeviceSyncCarrierKind, [DeviceSyncCarrierKind::OPAQUE_PAYLOAD => 1]);
-    assert_registry!(DeviceSyncRecordKind, [
-        DeviceSyncRecordKind::SYNC_OPEN => 1,
-        DeviceSyncRecordKind::AUTOMERGE_MESSAGE => 2,
-        DeviceSyncRecordKind::SESSION_CLOSE => 3,
-        DeviceSyncRecordKind::SESSION_ERROR => 4,
-    ]);
     assert_registry!(DeviceCatalogKind, [
         DeviceCatalogKind::REQUEST => 1,
         DeviceCatalogKind::PAGE => 2,
@@ -304,6 +297,39 @@ fn governance_registry_preserves_future_codes_and_rejects_retired_codes() {
         assert!(!future.is_known());
         assert_eq!(future.code(), u16::from(code));
         assert_eq!(postcard::to_allocvec(&future).unwrap(), vec![code]);
+    }
+}
+
+#[test]
+fn device_sync_registries_keep_existing_codes_and_preserve_future_values() {
+    for (kind, code) in [
+        (DeviceSyncRecordKind::SYNC_OPEN, 1_u8),
+        (DeviceSyncRecordKind::AUTOMERGE_MESSAGE, 2),
+        (DeviceSyncRecordKind::SESSION_CLOSE, 3),
+        (DeviceSyncRecordKind::SESSION_ERROR, 4),
+        (DeviceSyncRecordKind::MAILBOX_STATE, 5),
+        (DeviceSyncRecordKind::SLOT_PROPOSALS, 6),
+    ] {
+        assert_eq!(kind.code(), u16::from(code));
+        assert_eq!(DeviceSyncRecordKind::from_code(u16::from(code)), Some(kind));
+        assert_eq!(postcard::to_allocvec(&kind).unwrap(), vec![code]);
+        assert_eq!(
+            postcard::from_bytes::<DeviceSyncRecordKind>(&[code]).unwrap(),
+            kind
+        );
+    }
+    assert_eq!(DeviceSyncCarrierKind::OPAQUE_PAYLOAD.code(), 1);
+    assert_eq!(
+        postcard::to_allocvec(&DeviceSyncCarrierKind::OPAQUE_PAYLOAD).unwrap(),
+        vec![1]
+    );
+    for code in [0_u8, 127] {
+        let record = postcard::from_bytes::<DeviceSyncRecordKind>(&[code]).unwrap();
+        let carrier = postcard::from_bytes::<DeviceSyncCarrierKind>(&[code]).unwrap();
+        assert!(!record.is_known());
+        assert!(!carrier.is_known());
+        assert_eq!(postcard::to_allocvec(&record).unwrap(), vec![code]);
+        assert_eq!(postcard::to_allocvec(&carrier).unwrap(), vec![code]);
     }
 }
 
