@@ -139,10 +139,12 @@ function parseScopedMarkChannelReadResponse(value: unknown): ScopedMarkChannelRe
 function parseScopedMessageReactorsResponse(value: unknown): ScopedMessageReactorsResponse {
   const response = record(value, "Scoped message reactors response");
   exactKeys(response, ["accountIds"], "Scoped message reactors response");
-  const accountIds = array(response.accountIds, "Scoped message reactors accountIds").map((accountId) => {
-    assertScopedId(accountId, "accountId");
-    return accountId;
-  });
+  const accountIds = array(response.accountIds, "Scoped message reactors accountIds").map(
+    (accountId) => {
+      assertScopedId(accountId, "accountId");
+      return accountId;
+    },
+  );
   return { accountIds };
 }
 
@@ -210,7 +212,8 @@ export async function scopedSendMessage(
   assertOptionalScopedId(replyTo, "replyTo");
   // P-PRESENCE-SCALE D4: the accounts the mention picker picked, each told of the message.
   assertScopedMentions(mentions);
-  if (requestId !== null && !isSendRequestId(requestId)) throw new BridgeValidationError("requestId is invalid");
+  if (requestId !== null && !isSendRequestId(requestId))
+    throw new BridgeValidationError("requestId is invalid");
   return invoke<unknown>("scoped_send_message", {
     spaceId,
     channelId,
@@ -281,9 +284,13 @@ export async function scopedSetReaction(
   assertScopedId(channelId, "channelId");
   assertScopedId(messageId, "messageId");
   assertNonEmptyString(emoji, "emoji");
-  return invoke<unknown>("scoped_set_reaction", { spaceId, channelId, messageId, emoji, present }).then(
-    parseScopedOperationResponse,
-  );
+  return invoke<unknown>("scoped_set_reaction", {
+    spaceId,
+    channelId,
+    messageId,
+    emoji,
+    present,
+  }).then(parseScopedOperationResponse);
 }
 
 export async function scopedMessageReactors(
@@ -297,9 +304,13 @@ export async function scopedMessageReactors(
   assertScopedId(channelId, "channelId");
   assertScopedId(messageId, "messageId");
   assertNonEmptyString(emoji, "emoji");
-  return invoke<unknown>("scoped_message_reactors", { spaceId, channelId, messageId, emoji, limit }).then(
-    parseScopedMessageReactorsResponse,
-  );
+  return invoke<unknown>("scoped_message_reactors", {
+    spaceId,
+    channelId,
+    messageId,
+    emoji,
+    limit,
+  }).then(parseScopedMessageReactorsResponse);
 }
 
 export async function scopedPinMessage(
@@ -339,4 +350,19 @@ export async function scopedPinnedMessages(
   return invoke<unknown>("scoped_pinned_messages", { spaceId, channelId, before }).then(
     parseScopedPinnedMessagesResponse,
   );
+}
+
+/** Existing backend cursor, including local read advances derived from sibling-authored posts. */
+export async function scopedChannelReadMarker(
+  spaceId: string,
+  channelId: string,
+): Promise<string | null> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  const cursor = await invoke<unknown>("scoped_channel_read_marker", { spaceId, channelId });
+  if (cursor === null) return null;
+  if (typeof cursor !== "string" || !/^[a-f0-9]{80}$/.test(cursor)) {
+    throw new Error("invalid_channel_read_marker");
+  }
+  return cursor;
 }

@@ -1,4 +1,4 @@
-import { suppressInboxChange } from "../app/notifications/inboxLocalChanges";
+import { suppressInboxChange } from "../state/inboxLocalChanges";
 import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: kick, ban, unban and leave, and the local
 // account's standing to use them (ADR 0055 plan slice S36a). Mirrors the five
@@ -131,7 +131,11 @@ function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
   assertBoolean(response.canPurge, "Scoped space moderation canPurge");
   assertBoolean(response.canPrune, "Scoped space moderation canPrune");
   assertBoolean(response.canSetNewMemberWait, "Scoped space moderation canSetNewMemberWait");
-  assertSafeCount(response.newMemberWaitMinutes, "Scoped space moderation newMemberWaitMinutes", U16_MAX);
+  assertSafeCount(
+    response.newMemberWaitMinutes,
+    "Scoped space moderation newMemberWaitMinutes",
+    U16_MAX,
+  );
   const bans = array(response.bans, "Scoped space moderation bans").map(parseScopedSpaceBan);
   return {
     canKick: response.canKick,
@@ -159,7 +163,8 @@ function parseScopedPrunePreview(value: unknown): ScopedPrunePreview {
   exactKeys(response, ["messages", "attachments", "oldestAtMs", "capped"], "Scoped prune preview");
   assertSafeCount(response.messages, "Scoped prune preview messages");
   assertSafeCount(response.attachments, "Scoped prune preview attachments");
-  if (response.oldestAtMs !== null) assertSafeCount(response.oldestAtMs, "Scoped prune preview oldestAtMs");
+  if (response.oldestAtMs !== null)
+    assertSafeCount(response.oldestAtMs, "Scoped prune preview oldestAtMs");
   assertBoolean(response.capped, "Scoped prune preview capped");
   return {
     messages: response.messages,
@@ -177,7 +182,11 @@ export function parseScopedSendPacing(value: unknown): ScopedSendPacing {
     "Scoped send pacing",
   );
   assertSafeCount(response.slowModeSeconds, "Scoped send pacing slowModeSeconds", U16_MAX);
-  assertSafeCount(response.newMemberWaitMinutes, "Scoped send pacing newMemberWaitMinutes", U16_MAX);
+  assertSafeCount(
+    response.newMemberWaitMinutes,
+    "Scoped send pacing newMemberWaitMinutes",
+    U16_MAX,
+  );
   assertBoolean(response.exempt, "Scoped send pacing exempt");
   let wait: ScopedSendPacing["wait"] = null;
   if (response.wait !== null) {
@@ -270,9 +279,12 @@ export async function scopedPruneContent(
   assertScopedId(spaceId, "spaceId");
   assertChannelIds(channelIds);
   assertSafeCount(beforeMs, "beforeMs");
-  return invoke<unknown>("scoped_prune_content", { spaceId, channelIds, beforeMs, keepPinned }).then(
-    parseScopedOperationsResponse,
-  );
+  return invoke<unknown>("scoped_prune_content", {
+    spaceId,
+    channelIds,
+    beforeMs,
+    keepPinned,
+  }).then(parseScopedOperationsResponse);
 }
 
 export async function scopedPrunePreview(
@@ -284,9 +296,12 @@ export async function scopedPrunePreview(
   assertScopedId(spaceId, "spaceId");
   assertChannelIds(channelIds);
   assertSafeCount(beforeMs, "beforeMs");
-  return invoke<unknown>("scoped_prune_preview", { spaceId, channelIds, beforeMs, keepPinned }).then(
-    parseScopedPrunePreview,
-  );
+  return invoke<unknown>("scoped_prune_preview", {
+    spaceId,
+    channelIds,
+    beforeMs,
+    keepPinned,
+  }).then(parseScopedPrunePreview);
 }
 
 export async function scopedSetSlowMode(
@@ -313,7 +328,10 @@ export async function scopedSetNewMemberWait(
   );
 }
 
-export async function scopedSendPacing(spaceId: string, channelId: string): Promise<ScopedSendPacing> {
+export async function scopedSendPacing(
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedSendPacing> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   return invoke<unknown>("scoped_send_pacing", { spaceId, channelId }).then(parseScopedSendPacing);
@@ -338,7 +356,5 @@ export async function scopedLeaveSpace(spaceId: string): Promise<ScopedOperation
 
 export async function scopedSpaceModeration(spaceId: string): Promise<ScopedSpaceModeration> {
   assertScopedId(spaceId, "spaceId");
-  return invoke<unknown>("scoped_space_moderation", { spaceId }).then(
-    parseScopedSpaceModeration,
-  );
+  return invoke<unknown>("scoped_space_moderation", { spaceId }).then(parseScopedSpaceModeration);
 }

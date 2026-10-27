@@ -5,9 +5,22 @@ function database(): Promise<IDBDatabase> {
   opening = new Promise((resolve, reject) => {
     const request = indexedDB.open("yappers-device-inbox", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("accounts");
-    request.onsuccess = () => { const db = request.result; db.onversionchange = () => { db.close(); opening = null; }; resolve(db); };
-    request.onerror = () => { opening = null; reject(request.error); };
-    request.onblocked = () => { opening = null; reject(new Error("inbox_storage_blocked")); };
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        opening = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      opening = null;
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      opening = null;
+      reject(new Error("inbox_storage_blocked"));
+    };
   });
   return opening;
 }
@@ -24,6 +37,20 @@ export async function writeDeviceInbox(accountId: string, document: unknown): Pr
   return new Promise((resolve, reject) => {
     const transaction = db.transaction("accounts", "readwrite");
     transaction.objectStore("accounts").put(document, accountId);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error ?? new Error("inbox_storage_aborted"));
+  });
+}
+
+/** Account lifecycle erasure waits for the transaction, not just its request. */
+export async function clearDeviceInbox(accountId?: string): Promise<void> {
+  const db = await database();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction("accounts", "readwrite");
+    const accounts = transaction.objectStore("accounts");
+    if (accountId) accounts.delete(accountId);
+    else accounts.clear();
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error ?? new Error("inbox_storage_aborted"));

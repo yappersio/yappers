@@ -1650,6 +1650,23 @@ impl DesktopState {
         })
     }
 
+    /// Local authority only: includes own-account admitted-message read advances.
+    pub async fn scoped_channel_read_marker(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<Option<String>, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .channel_read_marker(room_id, channel_id)
+            .map(|cursor| cursor.map(|cursor| encode_id(&cursor.encode())))
+            .map_err(map_scoped_read_marker_error)
+    }
+
     /// The local read marker is per-device and unsigned, so this never
     /// unlocks the device (ADR 0055 plan slice S7b1a).
     pub async fn scoped_mark_channel_read(

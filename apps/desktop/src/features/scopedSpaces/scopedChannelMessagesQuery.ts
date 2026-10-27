@@ -1,3 +1,6 @@
+import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
+import type { ScopedChannelMessagesEntry, ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { recordInboxChannelRead } from "../../app/notifications/inboxStore";
 // Fetch actions for one channel's message window (ADR 0055 plan slice S7b2a; audit FE-01 and
 // FE-04, `scopedMessageWindow.ts`): load the newest page (a refresh merges it into the
 // window), load an older page below it, load newer rows above a window that stops short of
@@ -44,7 +47,6 @@ import {
   type ScopedWindowPins,
   type ScopedWindowRead,
 } from "./scopedMessageWindow";
-import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import {
   coalesceLoad,
   isLatestGeneration,
@@ -53,7 +55,6 @@ import {
   scopedChannelMessagesKey,
   scopedChannelsKey,
 } from "./scopedSpaceQueryRuntime";
-import type { ScopedChannelMessagesEntry, ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 const DEFAULT_SCOPED_MESSAGE_PAGE_LIMIT = SCOPED_MESSAGE_PAGE_LIMIT;
 /** Newer rows are read around the window's top row: up to half of this many are newer. */
@@ -139,7 +140,10 @@ export function keepScopedRows(
   setReaderNote(store, key, { ...readerNote(store, key), keep: new Set(messageIds) });
 }
 
-function messagesEntry(store: ScopedSpaceQueryStore, key: string): ScopedChannelMessagesEntry | null {
+function messagesEntry(
+  store: ScopedSpaceQueryStore,
+  key: string,
+): ScopedChannelMessagesEntry | null {
   const entry = store.getState().entries[key];
   return entry?.kind === "messages" ? entry : null;
 }
@@ -442,7 +446,9 @@ export async function loadNewerScopedChannelMessages(
     if (latest === null) return;
     const errorCode = commandErrorCode(error);
     if (errorCode === "scoped_not_found") {
-      store.getState().replace(key, { ...latest, status: "ready", paging: undefined, errorCode: null });
+      store
+        .getState()
+        .replace(key, { ...latest, status: "ready", paging: undefined, errorCode: null });
       await attachScopedChannelNewest(store, spaceId, channelId);
       return;
     }
@@ -499,7 +505,9 @@ export async function attachScopedChannelNewest(
     if (!isLatestGeneration(store, key, generation)) return;
     const latest = messagesEntry(store, key);
     if (latest === null) return;
-    store.getState().replace(key, { ...latest, status: "error", errorCode: commandErrorCode(error) });
+    store
+      .getState()
+      .replace(key, { ...latest, status: "error", errorCode: commandErrorCode(error) });
   }
 }
 
@@ -581,7 +589,12 @@ async function readAround(
   const window = scopedWindowOf(latest);
   const read: ScopedWindowRead = { ...response, reachesNewest: !response.hasNewer, readAt };
   if (!scopedReadConnects(window, read, "around")) return;
-  writeWindow(store, key, latest, trimForReader(store, key, mergeScopedRead(window, read, "around")));
+  writeWindow(
+    store,
+    key,
+    latest,
+    trimForReader(store, key, mergeScopedRead(window, read, "around")),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -615,9 +628,13 @@ export async function markScopedChannelRead(
   const generation = before?.kind === "channels" ? before.requestGeneration : null;
   await scopedMarkChannelRead(spaceId, channelId, operationId);
   const messages = store.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
-  const marked = messages?.kind === "messages" ? messages.messages.find(message => message.createOperationId === operationId) : null;
+  const marked =
+    messages?.kind === "messages"
+      ? messages.messages.find((message) => message.createOperationId === operationId)
+      : null;
   const owner = store.getState().accountId;
-  if (owner && owner === readAccountId && marked) recordInboxChannelRead(owner, spaceId, channelId, marked.createdAtMs);
+  if (owner && owner === readAccountId && marked)
+    recordInboxChannelRead(owner, spaceId, channelId, marked.createdAtMs, operationId);
   if (generation === null) return;
   const latest = store.getState().entries[channelsKey];
   if (latest?.kind !== "channels") return;
@@ -632,4 +649,3 @@ export async function markScopedChannelRead(
   }
   void fetchScopedSpaceChannels(store, spaceId);
 }
-import { recordInboxChannelRead } from "../../app/notifications/inboxStore";

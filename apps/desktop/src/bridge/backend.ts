@@ -1,22 +1,40 @@
-import { suppressInboxChange } from "../app/notifications/inboxLocalChanges";
+import { suppressInboxChange } from "../state/inboxLocalChanges";
 import type { ContactSnapshot } from "./contactsBridge";
-export type { ContactSnapshot, ContactProfileSnapshot, FriendControlResponse } from "./contactsBridge";
+export type {
+  ContactSnapshot,
+  ContactProfileSnapshot,
+  FriendControlResponse,
+} from "./contactsBridge";
 export {
-  prepareFriendInvite, requestFriend, acceptContact, ignoreContact,
-  blockContact, unblockContact, removeFriend,
+  prepareFriendInvite,
+  requestFriend,
+  acceptContact,
+  ignoreContact,
+  blockContact,
+  unblockContact,
+  removeFriend,
 } from "./contactsBridge";
 
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NativeSessionBinding } from "./sessionBinding";
-import { parseContentResourceSettings, validateContentResourceInput } from "./contentResourceBridge";
+import {
+  parseContentResourceSettings,
+  validateContentResourceInput,
+} from "./contentResourceBridge";
 import { assertNativeCounter, parseNativeSessionBinding } from "./sessionBinding";
-import { assertBoolean, assertClosedValue, exactKeys as scopedExactKeys, record as scopedRecord } from "./scopedValidation";
+import {
+  assertBoolean,
+  assertClosedValue,
+  exactKeys as scopedExactKeys,
+  record as scopedRecord,
+} from "./scopedValidation";
 
 /** Subscribe before the initial read so a finishing compaction cannot leave a stale phase. */
 export function observeStartupPhase(onPhase: (optimizing: boolean) => void): () => void {
-  let disposed = false, events = 0;
+  let disposed = false,
+    events = 0;
   let unlisten: (() => void) | undefined;
   const accept = (value: unknown) => {
     if (!disposed && (value === null || value === "optimizing_storage")) {
@@ -24,20 +42,38 @@ export function observeStartupPhase(onPhase: (optimizing: boolean) => void): () 
     }
   };
   void (async () => {
-    const stop = await listen<unknown>("startup-phase", ({ payload }) => { events++; accept(payload); });
-    if (disposed) { stop(); return; }
+    const stop = await listen<unknown>("startup-phase", ({ payload }) => {
+      events++;
+      accept(payload);
+    });
+    if (disposed) {
+      stop();
+      return;
+    }
     unlisten = stop;
     const beforeRead = events;
     const phase = await invoke<unknown>("get_startup_phase");
     if (events === beforeRead) accept(phase);
-  })().catch(() => { /* Keep the ordinary opening screen when IPC is unavailable. */ });
-  return () => { disposed = true; unlisten?.(); };
+  })().catch(() => {
+    /* Keep the ordinary opening screen when IPC is unavailable. */
+  });
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }
 
 /** Local restore progress; credentials and recovered history never cross this DTO. */
 export interface AccountRestoreStatus {
   phase: "pending" | "fetching_history" | "authorizing_device" | "activating" | "incomplete";
-  reason: "mailbox_unavailable" | "history_not_found" | "unsupported" | "invalid_history" | "discovery_unavailable" | "activation_failed" | null;
+  reason:
+    | "mailbox_unavailable"
+    | "history_not_found"
+    | "unsupported"
+    | "invalid_history"
+    | "discovery_unavailable"
+    | "activation_failed"
+    | null;
   /** True only while the native retry owner for this exact attempt is alive. */
   retrying: boolean;
   binding: {
@@ -57,19 +93,53 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
     scopedExactKeys(mailbox, ["retrying"], "Mailbox recovery");
     assertBoolean(mailbox.retrying, "Mailbox recovery retry ownership");
   }
-  if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null) return snapshot;
+  if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null)
+    return snapshot;
   const status = scopedRecord(snapshot.account.restoreStatus, "Account restore status");
   scopedExactKeys(status, ["phase", "reason", "retrying", "binding"], "Account restore status");
-  assertClosedValue(status.phase, ["pending", "fetching_history", "authorizing_device", "activating", "incomplete"] as const, "Restore phase");
-  if (status.reason !== null) assertClosedValue(status.reason, ["mailbox_unavailable", "history_not_found", "unsupported", "invalid_history", "discovery_unavailable", "activation_failed"] as const, "Restore reason");
+  assertClosedValue(
+    status.phase,
+    ["pending", "fetching_history", "authorizing_device", "activating", "incomplete"] as const,
+    "Restore phase",
+  );
+  if (status.reason !== null)
+    assertClosedValue(
+      status.reason,
+      [
+        "mailbox_unavailable",
+        "history_not_found",
+        "unsupported",
+        "invalid_history",
+        "discovery_unavailable",
+        "activation_failed",
+      ] as const,
+      "Restore reason",
+    );
   assertBoolean(status.retrying, "Restore retry ownership");
   const binding = scopedRecord(status.binding, "Restore binding");
-  scopedExactKeys(binding, ["accountId", "localDeviceId", "localDeviceGeneration", "sessionId", "networkGeneration", "attemptGeneration"], "Restore binding");
+  scopedExactKeys(
+    binding,
+    [
+      "accountId",
+      "localDeviceId",
+      "localDeviceGeneration",
+      "sessionId",
+      "networkGeneration",
+      "attemptGeneration",
+    ],
+    "Restore binding",
+  );
   const { attemptGeneration, ...native } = binding;
   const parsed = parseNativeSessionBinding(native);
-  if (parsed.accountId === "0".repeat(64) || parsed.localDeviceId === "0".repeat(64)) throw new BridgeValidationError("Restore identity is zero");
+  if (parsed.accountId === "0".repeat(64) || parsed.localDeviceId === "0".repeat(64))
+    throw new BridgeValidationError("Restore identity is zero");
   assertNativeCounter(attemptGeneration, "Restore attempt generation", true);
-  if (parsed.accountId !== snapshot.account.accountId || parsed.localDeviceId !== snapshot.account.deviceId || parsed.localDeviceGeneration !== snapshot.account.deviceGeneration) throw new BridgeValidationError("Restore account binding changed");
+  if (
+    parsed.accountId !== snapshot.account.accountId ||
+    parsed.localDeviceId !== snapshot.account.deviceId ||
+    parsed.localDeviceGeneration !== snapshot.account.deviceGeneration
+  )
+    throw new BridgeValidationError("Restore account binding changed");
   return snapshot;
 }
 
@@ -171,13 +241,7 @@ export interface AppSnapshot {
     supportedSchemaVersion: number;
     contentStorageDegraded: boolean;
     network: {
-      state:
-        | "unconfigured"
-        | "waiting_for_account"
-        | "starting"
-        | "ready"
-        | "error"
-        | "stopped";
+      state: "unconfigured" | "waiting_for_account" | "starting" | "ready" | "error" | "stopped";
     };
     mailbox: {
       state: "disabled" | "starting" | "ready" | "degraded" | "stopped";
@@ -228,9 +292,19 @@ export interface PacketDeliveryResponse {
   snapshotRefreshFailed: boolean;
 }
 
-export type ActivityDeliveryReason = "queued" | "confirmation_pending" | "confirmation_unverified" |
-  "peer_unreachable" | "peer_needs_update" | "local_failure" | "delivery_stopped" | "local_receipt_missing" |
-  "local_delivery_missing" | "cancelled" | "expired" | "none";
+export type ActivityDeliveryReason =
+  | "queued"
+  | "confirmation_pending"
+  | "confirmation_unverified"
+  | "peer_unreachable"
+  | "peer_needs_update"
+  | "local_failure"
+  | "delivery_stopped"
+  | "local_receipt_missing"
+  | "local_delivery_missing"
+  | "cancelled"
+  | "expired"
+  | "none";
 export interface ActivityDeliveryIssue {
   reason: ActivityDeliveryReason;
   source: "local_state" | "current_attempt" | "unknown";
@@ -244,8 +318,16 @@ export interface DeliveryRetryOutcome {
   attemptedAtMs: number | null;
   completedAtMs: number;
   reason: ActivityDeliveryReason;
-  failureStage: "route_authority" | "peer_lacks_protocol" | "connect" | "stream" | "frame" | "resource" | "timeout" |
-    "receipt_settlement" | null;
+  failureStage:
+    | "route_authority"
+    | "peer_lacks_protocol"
+    | "connect"
+    | "stream"
+    | "frame"
+    | "resource"
+    | "timeout"
+    | "receipt_settlement"
+    | null;
   failureCode: number | null;
 }
 export interface ActivityItemSnapshot {
@@ -309,8 +391,7 @@ export interface ContentProviderActivitySnapshot {
   authorizedPeerAccountId: string | null;
 }
 
-export type ContentConditionPolicy =
-  "require_allowed" | "allow_unknown" | "allow_constrained";
+export type ContentConditionPolicy = "require_allowed" | "allow_unknown" | "allow_constrained";
 
 export interface ContentResourceSettings {
   binding: NativeSessionBinding;
@@ -541,9 +622,7 @@ export function resumeAccountBackup(): Promise<AccountBackupResponse> {
   return invoke<AccountBackupResponse>("resume_account_backup");
 }
 
-export function confirmAccountBackup(
-  verificationWords: string[],
-): Promise<AppSnapshot> {
+export function confirmAccountBackup(verificationWords: string[]): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("confirm_account_backup", { verificationWords });
 }
 
@@ -576,10 +655,11 @@ export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("enable_device_admin", { words });
 }
 
-export function approvePairing(
-  pairingCode: string,
-): Promise<ApprovedPairingResponse> {
-  return invoke<ApprovedPairingResponse>("approve_pairing", { pairingCode }).then(result => { suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`); return result; });
+export function approvePairing(pairingCode: string): Promise<ApprovedPairingResponse> {
+  return invoke<ApprovedPairingResponse>("approve_pairing", { pairingCode }).then((result) => {
+    suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`);
+    return result;
+  });
 }
 
 export function revokeDevice(
@@ -644,7 +724,8 @@ export function restoreDeviceReview(): Promise<OwnDeviceReview[]> {
 export function removeDevices(
   devices: { deviceId: string; deviceGeneration: number }[],
 ): Promise<DevicesRemoveResponse> {
-  for (const device of devices) suppressInboxChange(`deviceRemoved:${device.deviceId}:${device.deviceGeneration}`);
+  for (const device of devices)
+    suppressInboxChange(`deviceRemoved:${device.deviceId}:${device.deviceGeneration}`);
   return invoke<DevicesRemoveResponse>("remove_devices", { devices });
 }
 
@@ -681,18 +762,14 @@ export type ProfileAvatarMediaType = "image/png" | "image/webp" | "image/jpeg";
  * `profile_avatar_dimensions` or `profile_avatar_malformed`.
  */
 export type ProfileAvatarChange =
-  | { kind: "keep" }
-  | { kind: "remove" }
-  | { kind: "set"; bytes: Uint8Array };
+  { kind: "keep" } | { kind: "remove" } | { kind: "set"; bytes: Uint8Array };
 
 /**
  * C25: what `updateProfile` does with the profile banner: `keep` it, `remove` it (the default
  * banner shows), or `set` a built-in backdrop key of 1 to 40 `[a-z0-9-]`.
  */
 export type ProfileBannerChange =
-  | { kind: "keep" }
-  | { kind: "remove" }
-  | { kind: "set"; key: string };
+  { kind: "keep" } | { kind: "remove" } | { kind: "set"; key: string };
 
 /** A profile photo as `readProfileAvatar` returns it: its bytes, ready for a `Blob`, and its type. */
 export interface ProfileAvatarImage {
@@ -890,10 +967,16 @@ export function editDirectMessage(
 
 /** Adds or removes the local account's reaction using the normal encrypted send path. */
 export function setDirectMessageReaction(
-  peerAccountId: string, deliveryId: string, emoji: string, present: boolean,
+  peerAccountId: string,
+  deliveryId: string,
+  emoji: string,
+  present: boolean,
 ): Promise<PacketDeliveryResponse> {
   return invoke<PacketDeliveryResponse>("react_to_direct_message", {
-    peerAccountId, deliveryId, emoji, present,
+    peerAccountId,
+    deliveryId,
+    emoji,
+    present,
   });
 }
 
@@ -928,7 +1011,8 @@ export async function getConversationPlaceholders(
   peerAccountId: string,
 ): Promise<ConversationPlaceholderSnapshot[]> {
   const value = await invoke<unknown>("get_conversation_placeholders", { peerAccountId });
-  if (!Array.isArray(value)) throw new BridgeValidationError("Conversation placeholders are invalid");
+  if (!Array.isArray(value))
+    throw new BridgeValidationError("Conversation placeholders are invalid");
   return value.map((item) => {
     const entry = record(item, "Conversation placeholder");
     const { deliveryId, packetId, contentType, createdAtMs } = entry;
@@ -983,12 +1067,9 @@ export function markConversationRead(
 export function clearConversationHistory(
   peerAccountId: string,
 ): Promise<ClearConversationHistoryResponse> {
-  return invoke<ClearConversationHistoryResponse>(
-    "clear_conversation_history",
-    {
-      peerAccountId,
-    },
-  );
+  return invoke<ClearConversationHistoryResponse>("clear_conversation_history", {
+    peerAccountId,
+  });
 }
 
 const U64_MAX = 18_446_744_073_709_551_615n;
@@ -1017,10 +1098,7 @@ function parseCanonicalBase64UrlBytes(
     throw new BridgeValidationError(`${field} is invalid`);
   }
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  if (
-    bytes.length !== expectedByteLength ||
-    bytes.every((byte) => byte === 0)
-  ) {
+  if (bytes.length !== expectedByteLength || bytes.every((byte) => byte === 0)) {
     throw new BridgeValidationError(`${field} is invalid`);
   }
   const canonical = btoa(String.fromCharCode(...bytes))
@@ -1033,26 +1111,17 @@ function parseCanonicalBase64UrlBytes(
   return bytes;
 }
 
-export function assertSpaceAttachmentSelectionToken(
-  value: unknown,
-): asserts value is string {
-  parseCanonicalBase64UrlBytes(
-    value,
-    32,
-    "Space attachment selection token",
-  );
+export function assertSpaceAttachmentSelectionToken(value: unknown): asserts value is string {
+  parseCanonicalBase64UrlBytes(value, 32, "Space attachment selection token");
 }
 
-function parseSpaceAttachmentSelectionFile(
-  value: unknown,
-): SpaceAttachmentSelectionFile {
+function parseSpaceAttachmentSelectionFile(value: unknown): SpaceAttachmentSelectionFile {
   const file = record(value, "Space attachment selection file");
   exactKeys(file, ["fileName", "sizeBytes"], "Space attachment selection file");
   if (
     typeof file.fileName !== "string" ||
     file.fileName.length === 0 ||
-    new TextEncoder().encode(file.fileName).length >
-      SPACE_ATTACHMENT_FILE_NAME_BYTES
+    new TextEncoder().encode(file.fileName).length > SPACE_ATTACHMENT_FILE_NAME_BYTES
   ) {
     throw new BridgeValidationError("Space attachment selection fileName is invalid");
   }
@@ -1060,9 +1129,7 @@ function parseSpaceAttachmentSelectionFile(
   return { fileName: file.fileName, sizeBytes: file.sizeBytes };
 }
 
-export function parseSpaceAttachmentSelection(
-  value: unknown,
-): SpaceAttachmentSelection {
+export function parseSpaceAttachmentSelection(value: unknown): SpaceAttachmentSelection {
   const selection = record(value, "Space attachment selection");
   exactKeys(
     selection,
@@ -1097,24 +1164,20 @@ export function parseRemoveSpaceAttachmentSelectionFileResponse(
   attachmentIndex: number,
 ): RemoveSpaceAttachmentSelectionFileResponse {
   const response = record(value, "Remove Space attachment selection file response");
-  exactKeys(
-    response,
-    ["selection"],
-    "Remove Space attachment selection file response",
-  );
+  exactKeys(response, ["selection"], "Remove Space attachment selection file response");
   const selection = parseNullableSpaceAttachmentSelection(response.selection);
   if (requestSelection.files.length === 1) {
     if (selection !== null) {
-      throw new BridgeValidationError("Remove Space attachment selection final response is invalid");
+      throw new BridgeValidationError(
+        "Remove Space attachment selection final response is invalid",
+      );
     }
     return { selection: null };
   }
   if (selection === null) {
     throw new BridgeValidationError("Remove Space attachment selection response is invalid");
   }
-  const expectedFiles = requestSelection.files.filter(
-    (_file, index) => index !== attachmentIndex,
-  );
+  const expectedFiles = requestSelection.files.filter((_file, index) => index !== attachmentIndex);
   if (
     selection.selectionToken !== requestSelection.selectionToken ||
     selection.generation !== requestSelection.generation + 1 ||
@@ -1131,24 +1194,13 @@ export function parseRemoveSpaceAttachmentSelectionFileResponse(
   return { selection };
 }
 
-function assertCanonicalU64(
-  value: unknown,
-  field: string,
-): asserts value is string {
-  if (
-    typeof value !== "string" ||
-    !/^(0|[1-9][0-9]*)$/u.test(value) ||
-    BigInt(value) > U64_MAX
-  ) {
+function assertCanonicalU64(value: unknown, field: string): asserts value is string {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value) || BigInt(value) > U64_MAX) {
     throw new BridgeValidationError(`${field} is invalid`);
   }
 }
 
-function assertU32(
-  value: unknown,
-  field: string,
-  positive = false,
-): asserts value is number {
+function assertU32(value: unknown, field: string, positive = false): asserts value is number {
   if (
     typeof value !== "number" ||
     !Number.isInteger(value) ||
@@ -1173,11 +1225,7 @@ function array(value: unknown, context: string): unknown[] {
   return value;
 }
 
-function exactKeys(
-  value: Record<string, unknown>,
-  keys: readonly string[],
-  context: string,
-): void {
+function exactKeys(value: Record<string, unknown>, keys: readonly string[], context: string): void {
   if (
     Object.keys(value).length !== keys.length ||
     keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))
@@ -1220,10 +1268,7 @@ export function removeSpaceAttachmentSelectionFile(
   if (attachmentIndex >= requestSelection.files.length) {
     throw new BridgeValidationError("Space attachment selection attachmentIndex is invalid");
   }
-  if (
-    requestSelection.files.length > 1 &&
-    requestSelection.generation === U32_MAX
-  ) {
+  if (requestSelection.files.length > 1 && requestSelection.generation === U32_MAX) {
     throw new BridgeValidationError("Space attachment selection generation is invalid");
   }
   return invoke<unknown>("remove_space_attachment_selection_file", {
@@ -1233,11 +1278,7 @@ export function removeSpaceAttachmentSelectionFile(
     attachmentIndex,
     expectedSelectionGeneration: requestSelection.generation,
   }).then((response) =>
-    parseRemoveSpaceAttachmentSelectionFileResponse(
-      response,
-      requestSelection,
-      attachmentIndex,
-    ),
+    parseRemoveSpaceAttachmentSelectionFileResponse(response, requestSelection, attachmentIndex),
   );
 }
 

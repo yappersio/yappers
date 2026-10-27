@@ -1,3 +1,4 @@
+import { discardInbox } from "./notifications/inboxStore";
 // The startup states in the pre-product frame (design-system 10.14):
 // loading (the look's stage with the wordmark and a spinner, no card, shown
 // only after 300 ms so a fast start never flashes it), the startup error
@@ -82,7 +83,10 @@ function LoadingState() {
       {shown ? (
         <>
           <Wordmark size="lg" />
-          <span data-scope="startup" data-part="loading-line" data-type="body"
+          <span
+            data-scope="startup"
+            data-part="loading-line"
+            data-type="body"
             style={{ maxWidth: "100%" }}
             className="hub-has-scope hub-scope-startup hub-has-part hub-part-loading-line"
           >
@@ -134,10 +138,21 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   useEffect(() => setRetrying(false), [load]);
   const diagnosticCode = safeDiagnosticCode(code);
   const schema = code === "store_schema_reset_required";
-  const known = ["store_schema_reset_required", "store_unavailable", "store_io_failed", "store_corrupt", "pairing_journal_failed", "store_open_failed", "backend_unavailable"].includes(code);
-  const { title, detail } = known ? startupCopy(code, messages) : {
-    title: messages.app.startupFailureTitle, detail: presentCommandError(locale, code).message,
-  };
+  const known = [
+    "store_schema_reset_required",
+    "store_unavailable",
+    "store_io_failed",
+    "store_corrupt",
+    "pairing_journal_failed",
+    "store_open_failed",
+    "backend_unavailable",
+  ].includes(code);
+  const { title, detail } = known
+    ? startupCopy(code, messages)
+    : {
+        title: messages.app.startupFailureTitle,
+        detail: presentCommandError(locale, code).message,
+      };
   // The logs hold the full open error (`startup_recovery.rs`); the parts of the report that need
   // the open state say they could not be read.
   const saveLogs = useSingleFlight(
@@ -166,6 +181,7 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
       // The app restarts once the folder moved; a refusal shows in the dialog.
       action: async (): Promise<ConfirmActionResult<void>> => {
         try {
+          await discardInbox();
           await moveDataAsideAndRestart();
           return { ok: true };
         } catch (error) {
@@ -179,7 +195,11 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
       title={title}
       lead={<p>{detail}</p>}
       feedback={
-        <p data-scope="onboarding" data-part="code" data-type="micro" data-selectable=""
+        <p
+          data-scope="onboarding"
+          data-part="code"
+          data-type="micro"
+          data-selectable=""
           className="hub-has-scope hub-scope-onboarding hub-has-part hub-part-code"
         >
           {messages.app.diagnosticCode(diagnosticCode)}
@@ -217,7 +237,10 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
         </>
       }
     >
-      <span data-scope="startup" data-part="error-mark" aria-hidden="true"
+      <span
+        data-scope="startup"
+        data-part="error-mark"
+        aria-hidden="true"
         className="hub-has-scope hub-scope-startup hub-has-part hub-part-error-mark"
       >
         <AlertIcon size={28} />

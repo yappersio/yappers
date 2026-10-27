@@ -1,5 +1,4 @@
 import { diffBuddyPicks, parseBuddyObservations } from "./buddyPickDiff";
-import { foreignReactionIncreases } from "./reactionChanges";
 import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { screenShareStore } from "../../features/screenShare/screenShareStore";
 import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
@@ -8,7 +7,6 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { dmCallLogStore } from "../../features/messages/calls/dmCallLogStore";
 import { dmCallStore } from "../../features/messages/calls/dmCallStore";
-import { dmCallEndNotice } from "../../features/messages/calls/dmCallModel";
 import { scopedJoinsStore } from "../../features/scopedSpaces/scopedJoins";
 import { fetchScopedJoinRequests } from "../../features/scopedSpaces/scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
@@ -21,226 +19,591 @@ import { publishInboxEvent } from "./inboxPublisher";
 import { inboxStore, rememberInboxObservation, resolveInbox, setBuddyNudge } from "./inboxStore";
 import type { InboxEvent, InboxFacts } from "./inboxModel";
 import type { InboxKind } from "./inboxRegistry";
-import { inboxChangeSuppressed as suppressed } from "./inboxLocalChanges";
+import { inboxChangeSuppressed as suppressed } from "../../state/inboxLocalChanges";
 
+import * as diff from "./inboxSourceDiffs";
+import { scopedChannelMessages, scopedChannelReadMarker } from "../../bridge/scopedMessagesBridge";
+import { CatchUpQueue } from "../../features/messages/catchUpQueue";
+import { backfillCandidates, backfillMentions } from "./mentionBackfill";
+import {
+  isChannelMuted,
+  isSpaceMuted,
+  notificationPreferencesStore,
+} from "./notificationPreferences";
+import { notificationLevelsStore, spaceNotificationLevel } from "./notificationLevels";
+import { inboxKindEnabled } from "./inboxRegistry";
+import { inboxPreferencesStore } from "./inboxPreferences";
+import { scopedBlockedAuthors } from "../../features/scopedSpaces/scopedTimelineAdapter";
 const quiet = { toast: false, sound: null } as const;
 let requestSourceRefresh = () => {};
-export function refreshInboxSources() { requestSourceRefresh(); }
+export function refreshInboxSources() {
+  requestSourceRefresh();
+}
 
-/** Source snapshots own resolution; this owner never manufactures an unread fact. */
-export function startInboxSources(accountId: string, view?: () => { pathname: string; attended: boolean }): () => void {
-  let alive = true, scheduled = false;
+/** I/O owner only. Source transitions live in tested pure diffs. */
+export function startInboxSources(
+  accountId: string,
+  view?: () => { pathname: string; attended: boolean },
+): () => void {
+  let alive = true;
+  let scheduled: ReturnType<typeof setTimeout> | null = null;
+  const changed = new WeakSet<object>();
   let beforeContacts: readonly ContactSnapshot[] | null = null;
-  let beforeDevices: readonly DeviceSnapshot[] | null = null;
+  const saved = inboxStore.getState().document.ext;
+  let beforeDevices = Array.isArray(saved.observedDevices)
+    ? saved.observedDevices
+        .filter((item): item is DeviceSnapshot => {
+          if (!item || typeof item !== "object") return false;
+          const row = item as Partial<DeviceSnapshot>;
+          return (
+            typeof row.deviceId === "string" &&
+            typeof row.deviceGeneration === "number" &&
+            typeof row.isLocal === "boolean" &&
+            typeof row.status === "string"
+          );
+        })
+        .slice(0, 500)
+    : null;
   let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
-
-  let lastSnapshot: object | null = null;
+  let beforeBuddies = parseBuddyObservations(saved.buddyEpisodes);
+  let staleBefore: boolean | undefined;
   let lastUpdate: string | null = null;
   let degraded = false;
+  let firstSnapshot = true;
+  let names = new Map<string, string>();
+  let friends = new Set<string>();
+  let contactFacts: InboxFacts["contacts"] = {};
+  let backupFacts: InboxFacts = {};
+  const joinsFacts: Record<string, string[]> = {};
+  const directRead: Record<string, { sequence: string | null; createdAt: number | null }> = {};
+  const returnedCalls: Record<string, number> = {};
+  const cursors: Record<string, string | null> = {};
+  const markerFlights = new Map<string, Promise<string | null>>();
   const fetchedJoins = new Map<string, number>();
-  const channelMarks: Record<string, number> = {};
   const watchedCalls = new Set<string>();
   const voiceSeen = new Map<string, Set<string>>();
   const rolesSeen = new Map<string, string>();
+  const ownNames = new Map<string, string>();
   const reactions = new Map<string, readonly ScopedReaction[]>();
   const downloads = new Map<string, string>();
-  function downloadNews(key: string, state: string, bytes: number, name: string, route: string) {
-    const before = downloads.get(key); downloads.set(key, state);
-    while (downloads.size > 1000) downloads.delete(downloads.keys().next().value!);
-    if (bytes < 10 * 1024 * 1024 || !before || !["waiting", "pending", "downloading"].includes(before)) return;
-    if (state === "available") status("downloadComplete", `download:${key}:done`, "", name, route);
-    else if (state === "failed" || state === "invalid") status("downloadFailed", `download:${key}:failed`, "", name, route);
-  }
-  function reactionNews(key: string, after: readonly ScopedReaction[], route: string, context: string) {
-    const increases = foreignReactionIncreases(reactions.get(key), after);
-    reactions.set(key, after);
-    while (reactions.size > 1000) reactions.delete(reactions.keys().next().value!);
-    for (const emoji of increases) status("reaction", `reaction:${key}:${emoji}:${after.find(row => row.emoji === emoji)?.count}`, "", `${context} ${emoji}`.trim(), route);
-  }
   let sharesSeen: Set<string> | null = null;
   const startedAt = Date.now();
-  // A bounded local baseline catches account security changes while this device was closed.
-  const saved = inboxStore.getState().document.ext;
-  let beforeBuddies = parseBuddyObservations(saved.buddyEpisodes);
-  if (Array.isArray(saved.observedDevices)) beforeDevices = saved.observedDevices.slice(0, 500).filter((entry): entry is DeviceSnapshot =>
-    typeof entry === "object" && entry !== null && typeof entry.deviceId === "string" && Number.isSafeInteger(entry.deviceGeneration) && typeof entry.isLocal === "boolean"
-    && (entry.name === null || typeof entry.name === "string") && (entry.platform === null || typeof entry.platform === "string")
-    && ["active", "pending", "revoked", "conflict", "inactive"].includes(entry.status));
-  const oldRequests = Array.isArray(saved.outgoingRequests) ? saved.outgoingRequests.slice(0, 500).filter((entry): entry is { peer: string; requestId: string } => typeof entry === "object" && entry !== null && typeof entry.peer === "string" && typeof entry.requestId === "string") : [];
-  const emit = (event: InboxEvent, initial = false) => { if (alive) publishInboxEvent(accountId, event, initial ? quiet : undefined); };
-  const status = (kind: InboxKind, key: string, actor: string, context: string, route: string, initial = false) =>
-    emit({ id: key, kind, at: Date.now(), actor, context, source: { type: "status", key, route }, ext: {} }, initial);
+  const emit = (event: InboxEvent, initial = false) => {
+    if (alive) publishInboxEvent(accountId, event, initial ? quiet : undefined);
+  };
+  const allowed = (kind: InboxKind) =>
+    inboxKindEnabled(kind, inboxPreferencesStore.getState().preferences);
+  const spaceName = (space: string) => {
+    const list = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
+    return list?.kind === "spaceList"
+      ? (list.spaces.find((row) => row.spaceId === space)?.name ?? "")
+      : "";
+  };
+  function schedule() {
+    if (scheduled === null && alive) scheduled = setTimeout(read, 250);
+  }
+  function marker(space: string, channel: string): Promise<string | null> {
+    const key = `${space}/${channel}`;
+    const held = markerFlights.get(key);
+    if (held) return held;
+    const flight = scopedChannelReadMarker(space, channel)
+      .then((cursor) => {
+        if (alive && inboxStore.getState().accountId === accountId) {
+          cursors[key] = cursor;
+          resolveInbox({ channelCursors: { [key]: cursor } });
+        }
+        return cursor;
+      })
+      .finally(() => markerFlights.delete(key));
+    markerFlights.set(key, flight);
+    return flight;
+  }
+  const backfill = new CatchUpQueue(
+    async (key) => {
+      const [space, channel] = key.split("/");
+      const prefs = notificationPreferencesStore.getState().preferences;
+      if (
+        !alive ||
+        !allowed("mention") ||
+        isSpaceMuted(prefs, space) ||
+        isChannelMuted(prefs, space, channel) ||
+        spaceNotificationLevel(prefs, notificationLevelsStore.getState(), space) === "nothing"
+      )
+        return;
+      const load = canonicalStore.getState().loadState;
+      if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return;
+      const account = load.snapshot.account;
+      const cursor = await marker(space, channel);
+      const page = (await scopedChannelMessages(space, channel, null, 20)).messages;
+      if (!alive) return;
+      const channels = Object.values(scopedSpaceQueryStore.getState().entries).find(
+        (entry) => entry.kind === "channels" && entry.spaceId === space,
+      );
+      const name =
+        channels?.kind === "channels"
+          ? (channels.channels.find((row) => row.channelId === channel)?.name ?? "")
+          : "";
+      const events = backfillMentions({
+        page,
+        cursor,
+        account: accountId,
+        names: [account.profile?.displayName ?? null, ownNames.get(space) ?? null],
+        blocked: scopedBlockedAuthors(account.contacts),
+        space,
+        channel,
+        context: `${name} / ${spaceName(space)}`,
+        now: Date.now(),
+      });
+      for (const event of events) emit(event, true);
+    },
+    () => Date.now(),
+  );
+  backfill.setOpen(true);
+  function reactionNews(key: string, after: readonly ScopedReaction[], route: string) {
+    if (!allowed("reaction")) return;
+    for (const event of diff.diffReactions(reactions.get(key), after, key, route, Date.now()))
+      emit(event);
+    reactions.set(key, after);
+    if (reactions.size > 1000) reactions.delete(reactions.keys().next().value!);
+  }
+  function downloadNews(key: string, state: string, bytes: number, route: string) {
+    if (!allowed("downloadComplete")) return;
+    for (const event of diff.diffDownload(
+      downloads.get(key),
+      state,
+      bytes,
+      key,
+      route,
+      Date.now(),
+    )) {
+      emit(event);
+    }
+    downloads.set(key, state);
+    if (downloads.size > 1000) downloads.delete(downloads.keys().next().value!);
+  }
+  function suppressedEvent(event: InboxEvent): boolean {
+    if (event.kind === "deviceAdded" || event.kind === "deviceRemoved") return suppressed(event.id);
+    const route = event.source.type === "status" ? event.source.route : "";
+    const space = route.split("/")[2] ?? event.id.split(":")[1];
+    return event.kind === "spaceRemoved"
+      ? suppressed(`spaceRemoved:${event.id.split(":")[1]}`)
+      : event.kind === "roleChanged" &&
+          (suppressed(`roleChanged:${space}:${accountId}`) ||
+            suppressed(`permissionsEdited:${space}`) ||
+            suppressed(`ownershipTransferred:${space}`));
+  }
   function read() {
-    scheduled = false;
-    if (!alive || !inboxStore.getState().ready || inboxStore.getState().accountId !== accountId) return;
+    scheduled = null;
+    const inbox = inboxStore.getState();
+    if (!alive || !inbox.ready || inbox.readFailed || inbox.accountId !== accountId) return;
     const load = canonicalStore.getState().loadState;
-    if (load.kind !== "ready" || load.snapshot.account.state !== "ready" || load.snapshot.account.accountId !== accountId) return;
-    const snapshot = load.snapshot, account = snapshot.account;
+    if (
+      load.kind !== "ready" ||
+      load.snapshot.account.state !== "ready" ||
+      load.snapshot.account.accountId !== accountId
+    )
+      return;
+    const snapshot = load.snapshot,
+      account = snapshot.account;
     if (account.state !== "ready") return;
-    const names = new Map(account.contacts.map(contact => [contact.accountId, contact.profile?.displayName ?? contact.accountId.slice(0, 12)]));
-    const facts: InboxFacts = { contacts: Object.fromEntries(account.contacts.map(contact => [contact.accountId, contact])), joins: {}, channelRead: {}, directRead: {}, returnedCalls: {}, resolvedStatuses: new Set() };
+    const now = Date.now();
     if (beforeContacts !== account.contacts) {
-      if (beforeContacts === null) for (const previous of oldRequests) {
-        const contact = account.contacts.find(entry => entry.accountId === previous.peer);
-        if (contact?.state === "accepted") status("friendAccepted", `friend-accepted:${contact.accountId}:${contact.requestId ?? previous.requestId}`, names.get(contact.accountId) ?? "", "", "/people");
+      names = new Map(
+        account.contacts.map((contact) => [contact.accountId, contact.profile?.displayName ?? ""]),
+      );
+      friends = new Set(
+        account.contacts
+          .filter((contact) => contact.state === "accepted")
+          .map((contact) => contact.accountId),
+      );
+      contactFacts = Object.fromEntries(
+        account.contacts.map((contact) => [contact.accountId, contact]),
+      );
+      const outgoing = Array.isArray(saved.outgoingRequests)
+        ? saved.outgoingRequests
+            .filter((item): item is { peer: string; requestId: string } => {
+              if (!item || typeof item !== "object") return false;
+              const row = item as { peer?: unknown; requestId?: unknown };
+              return typeof row.peer === "string" && typeof row.requestId === "string";
+            })
+            .slice(0, 500)
+        : [];
+      for (const event of diff.diffContactRequests(
+        beforeContacts,
+        account.contacts,
+        outgoing,
+        names,
+        now,
+      ))
+        emit(event, beforeContacts === null && event.kind === "friendRequest");
+      if (!inbox.document.firstFriendSeen && friends.size) {
+        setBuddyNudge(
+          beforeContacts === null || beforeContacts.some((c) => c.state === "accepted"),
+        );
       }
-      for (const contact of account.contacts) {
-        if (contact.state !== "pending" || !contact.canAccept || !contact.requestId) continue;
-        emit({ id: `friend:${contact.accountId}:${contact.requestId}`, kind: "friendRequest", at: Date.now(), actor: names.get(contact.accountId)!, context: "",
-          source: { type: "friend", peer: contact.accountId, requestId: contact.requestId }, ext: {} }, beforeContacts === null);
-      }
-      const friends = account.contacts.filter(contact => contact.state === "accepted");
-      const document = inboxStore.getState().document;
-      if (!document.firstFriendSeen && friends.length && beforeContacts !== null && !beforeContacts.some(contact => contact.state === "accepted")) setBuddyNudge(false);
-      else if (!document.firstFriendSeen && friends.length) setBuddyNudge(true);
       beforeContacts = account.contacts;
-      rememberInboxObservation("outgoingRequests", account.contacts.filter(contact => contact.state === "pending" && !contact.canAccept && contact.requestId).slice(0, 500).map(contact => ({ peer: contact.accountId, requestId: contact.requestId, ext: {} })));
+      rememberInboxObservation(
+        "outgoingRequests",
+        account.contacts
+          .filter(
+            (contact) => contact.state === "pending" && !contact.canAccept && contact.requestId,
+          )
+          .slice(0, 500)
+          .map((contact) => ({ peer: contact.accountId, requestId: contact.requestId, ext: {} })),
+      );
     }
     if (beforeDevices !== account.devices.items) {
-      if (beforeDevices) for (const device of account.devices.items) {
-        if (device.isLocal) continue;
-        const before = beforeDevices.find(entry => entry.deviceId === device.deviceId && entry.deviceGeneration === device.deviceGeneration);
-        const key = `${device.deviceId}:${device.deviceGeneration}`;
-        if (!before && device.status === "active" && !suppressed(`deviceAdded:${key}`)) status("deviceAdded", `device-added:${key}`, "", device.name ?? device.platform ?? "", "/devices");
-        if (before && before.status !== "revoked" && device.status === "revoked" && !suppressed(`deviceRemoved:${key}`)) status("deviceRemoved", `device-removed:${key}`, "", device.name ?? device.platform ?? "", "/devices");
-      }
-      if (beforeDevices) for (const previous of beforeDevices) {
-        const key = `${previous.deviceId}:${previous.deviceGeneration}`;
-        if (!previous.isLocal && previous.status === "active" && !account.devices.items.some(device => device.deviceId === previous.deviceId && device.deviceGeneration === previous.deviceGeneration)
-          && !suppressed(`deviceRemoved:${key}`)) status("deviceRemoved", `device-removed:${key}`, "", previous.name ?? previous.platform ?? "", "/devices");
+      for (const event of diff.diffDevices(beforeDevices, account.devices.items, now)) {
+        if (!suppressedEvent(event)) emit(event);
       }
       beforeDevices = account.devices.items;
-      rememberInboxObservation("observedDevices", account.devices.items.slice(0, 500).map(device => ({ ...device, ext: {} })));
+      rememberInboxObservation("observedDevices", account.devices.items.slice(0, 500));
     }
-    if (lastSnapshot !== snapshot) {
-      const nowDegraded = snapshot.backend.mailbox.state === "degraded";
-      if (nowDegraded && !degraded) status("deliveryDegraded", `delivery-degraded:${Math.floor(Date.now() / 86400_000)}`, "", "", "/settings/mailbox", lastSnapshot === null);
-      degraded = nowDegraded; lastSnapshot = snapshot;
+    if (diff.changedSource(changed, snapshot)) {
+      const next = snapshot.backend.mailbox.state === "degraded";
+      for (const event of diff.diffDegraded(degraded, next, now)) emit(event, firstSnapshot);
+      degraded = next;
+      firstSnapshot = false;
     }
-    if (!degraded) facts.resolvedStatuses = new Set(inboxStore.getState().document.items.filter(item => item.kind === "deliveryDegraded" && item.source.type === "status").map(item => item.source.type === "status" ? item.source.key : ""));
     const query = scopedSpaceQueryStore.getState();
+    let joinedSpaces: Set<string> | undefined;
     if (query.accountId === accountId) {
       const list = query.entries[SCOPED_SPACE_LIST_KEY];
       if (list?.kind === "spaceList" && list.status === "ready") {
-        facts.joinedSpaces = new Set(list.spaces.filter(space => space.isMember).map(space => space.spaceId));
+        joinedSpaces = new Set(
+          list.spaces.filter((space) => space.isMember).map((space) => space.spaceId),
+        );
         if (beforeSpaces !== list.spaces) {
-          if (beforeSpaces) for (const previous of beforeSpaces) {
-            const next = list.spaces.find(space => space.spaceId === previous.spaceId);
-            if (!suppressed(`spaceRemoved:${previous.spaceId}`) && previous.isMember && (!next || !next.isMember)) status("spaceRemoved", `space-removed:${previous.spaceId}:${Date.now()}`, "", previous.name, "/spaces");
-            else if (next && !suppressed(`roleChanged:${next.spaceId}:${accountId}`) && !suppressed(`ownershipTransferred:${next.spaceId}`) && !suppressed(`permissionsEdited:${next.spaceId}`) && (previous.isOwner !== next.isOwner || previous.isAdmin !== next.isAdmin || previous.permissions.join() !== next.permissions.join())) status("roleChanged", `role:${next.spaceId}:${next.isOwner}:${next.isAdmin}:${next.permissions.join()}`, "", next.name, `/spaces/${next.spaceId}`);
+          for (const event of diff.diffSpaceAccess(beforeSpaces, list.spaces, now)) {
+            if (!suppressedEvent(event)) emit(event);
           }
           beforeSpaces = list.spaces;
         }
       }
       for (const entry of Object.values(query.entries)) {
-        if (entry.status !== "ready") continue;
-        if (entry.kind === "messages") for (const message of entry.messages) if (message.authorAccountId === accountId) reactionNews(`channel:${entry.spaceId}:${message.createOperationId}`, message.reactions, `/spaces/${entry.spaceId}/channels/${entry.channelId}`, "");
-        if (entry.kind === "messages") for (const message of entry.messages) if (message.authorAccountId !== accountId && message.content.kind === "available") for (const file of message.content.attachments) downloadNews(file.originOperationId, file.state, file.plaintextBytes, file.fileName, `/spaces/${entry.spaceId}/channels/${entry.channelId}`);
-        if (entry.kind === "members") {
-          const own = entry.members.find(member => member.accountId === accountId);
+        if (entry.status !== "ready" || !diff.changedSource(changed, entry)) continue;
+        if (entry.kind === "channels" && diff.changedSource(changed, entry.channels)) {
+          backfill.add(
+            backfillCandidates(entry.channels).map(
+              (channel) => `${entry.spaceId}/${channel.channelId}`,
+            ),
+          );
+          for (const channel of entry.channels) {
+            if (
+              inbox.document.items.some(
+                (item) =>
+                  !item.outcome &&
+                  item.source.type === "channel" &&
+                  item.source.space === entry.spaceId &&
+                  item.source.channel === channel.channelId,
+              )
+            ) {
+              void marker(entry.spaceId, channel.channelId).catch(() => {});
+            }
+          }
+        }
+        if (entry.kind === "messages" && diff.changedSource(changed, entry.messages)) {
+          const route = `/spaces/${entry.spaceId}/channels/${entry.channelId}`;
+          for (const message of entry.messages) {
+            if (message.authorAccountId === accountId) {
+              reactionNews(
+                `channel:${entry.spaceId}:${message.createOperationId}`,
+                message.reactions,
+                route,
+              );
+            } else if (message.content.kind === "available") {
+              for (const file of message.content.attachments) {
+                downloadNews(file.originOperationId, file.state, file.plaintextBytes, route);
+              }
+            }
+          }
+        }
+        if (entry.kind === "members" && diff.changedSource(changed, entry.members)) {
+          const own = entry.members.find((member) => member.accountId === accountId);
           if (own) {
+            if (own.displayName) ownNames.set(entry.spaceId, own.displayName);
             const key = `${own.isOwner}:${own.isAdmin}:${own.roleIds.join()}`;
-            if (rolesSeen.has(entry.spaceId) && rolesSeen.get(entry.spaceId) !== key && !suppressed(`roleChanged:${entry.spaceId}:${accountId}`) && !suppressed(`permissionsEdited:${entry.spaceId}`)) status("roleChanged", `roles:${entry.spaceId}:${key}`, "", list?.kind === "spaceList" ? list.spaces.find(space => space.spaceId === entry.spaceId)?.name ?? "" : "", `/spaces/${entry.spaceId}`);
+            for (const event of diff.diffOwnRole(
+              rolesSeen.get(entry.spaceId),
+              key,
+              entry.spaceId,
+              spaceName(entry.spaceId),
+              now,
+            )) {
+              if (!suppressedEvent(event)) emit(event);
+            }
             rolesSeen.set(entry.spaceId, key);
           }
         }
-        if (entry.kind === "voiceParticipants") {
+        if (
+          entry.kind === "voiceParticipants" &&
+          allowed("voiceActivity") &&
+          diff.changedSource(changed, entry.participants)
+        ) {
           const key = `${entry.spaceId}/${entry.channelId}`;
-          const before = voiceSeen.get(key);
-          const ids = new Set(entry.participants.map(peer => `${peer.accountId}:${peer.deviceId}:${peer.sinceMs}`));
-          for (const peer of entry.participants) {
-            const id = `${peer.accountId}:${peer.deviceId}:${peer.sinceMs}`;
-            if (before && !before.has(id) && peer.accountId !== accountId && !peer.blocked && account.contacts.some(contact => contact.accountId === peer.accountId && contact.state === "accepted")) status("voiceActivity", `voice:${key}:${id}`, names.get(peer.accountId) ?? peer.displayName ?? "", list?.kind === "spaceList" ? list.spaces.find(space => space.spaceId === entry.spaceId)?.name ?? "" : "", `/spaces/${entry.spaceId}/channels/${entry.channelId}`);
-          }
-          voiceSeen.set(key, ids);
+          const peers = entry.participants
+            .filter((peer) => !peer.blocked && peer.accountId !== accountId)
+            .map((peer) => ({
+              id: `${peer.accountId}:${peer.deviceId}:${peer.sinceMs}`,
+              peer: peer.accountId,
+            }));
+          for (const event of diff.diffPresence(
+            voiceSeen.get(key) ?? null,
+            peers,
+            friends,
+            names,
+            "voiceActivity",
+            `/spaces/${entry.spaceId}/channels/${entry.channelId}`,
+            now,
+          ))
+            emit(event);
+          voiceSeen.set(key, new Set(peers.map((peer) => peer.id)));
         }
         if (entry.kind === "joinRequests") {
-          facts.joins = { ...facts.joins, [entry.spaceId]: entry.requests.map(request => `${request.requesterAccountId}:${request.requestedAtMs}`) };
-          for (const request of entry.requests) emit({ id: `join:${entry.spaceId}:${request.requesterAccountId}:${request.requestedAtMs}`, kind: "joinRequest", at: request.requestedAtMs,
-            actor: request.displayName ?? names.get(request.requesterAccountId) ?? request.requesterAccountId.slice(0, 12), context: list?.kind === "spaceList" ? list.spaces.find(space => space.spaceId === entry.spaceId)?.name ?? "" : "",
-            source: { type: "join", space: entry.spaceId, peer: request.requesterAccountId, requestedAt: request.requestedAtMs }, ext: {} }, request.requestedAtMs < startedAt);
+          joinsFacts[entry.spaceId] = entry.requests.map(
+            (row) => `${row.requesterAccountId}:${row.requestedAtMs}`,
+          );
+          for (const event of diff.diffJoinRequests(
+            entry.requests,
+            entry.spaceId,
+            spaceName(entry.spaceId),
+            names,
+            now,
+          )) {
+            emit(event, event.source.type === "join" && event.source.requestedAt < startedAt);
+          }
         }
-
       }
     }
     const joins = scopedJoinsStore.getState();
-    if (joins.accountId === accountId && joins.read) {
-      facts.ownJoins = Object.fromEntries(joins.read.pending.map(join => [join.spaceId, { requestedAt: join.requestedAtMs, status: join.status }]));
-      const queue = joins.read.counts.filter(entry => (fetchedJoins.get(entry.spaceId) ?? -1) !== entry.count);
-      for (const entry of queue) {
+    if (joins.accountId === accountId && joins.read && diff.changedSource(changed, joins.read)) {
+      for (const entry of joins.read.counts) {
+        if (fetchedJoins.get(entry.spaceId) === entry.count) continue;
         fetchedJoins.set(entry.spaceId, entry.count);
-        void fetchScopedJoinRequests(scopedSpaceQueryStore, entry.spaceId).catch(() => { fetchedJoins.delete(entry.spaceId); });
+        void fetchScopedJoinRequests(scopedSpaceQueryStore, entry.spaceId).catch(() =>
+          fetchedJoins.delete(entry.spaceId),
+        );
       }
-      // Zero counts and lost admin authority also resolve stale individual requests.
-      for (const item of inboxStore.getState().document.items) if (item.source.type === "join") {
+      for (const item of inbox.document.items) {
+        if (item.source.type !== "join") continue;
         const space = item.source.space;
-        if (!joins.read.counts.some(entry => entry.spaceId === space && entry.count > 0)) facts.joins = { ...facts.joins, [space]: [] };
+        if (!joins.read.counts.some((entry) => entry.spaceId === space && entry.count > 0)) {
+          joinsFacts[space] = [];
+        }
       }
     }
     const backup = backupBuddyStore.getState();
-    if (backup.accountId === accountId && backup.status) {
-      facts.buddies = Object.fromEntries(backup.status.buddies.map(buddy => [buddy.accountId, buddy]));
-      const stale = backupIsStale(backup.status, Date.now()); facts.verifiedBackup = backup.status.enabled && !stale && backup.status.buddies.some(buddy => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null);
-      if (!backup.status.enabled || !backup.status.buddies.some(buddy => buddy.trusted)) facts.resolvedStatuses = new Set([...(facts.resolvedStatuses ?? []), ...inboxStore.getState().document.items.filter(item => item.kind === "backupStale" && item.source.type === "status").map(item => item.source.type === "status" ? item.source.key : "")]);
-      const picks = diffBuddyPicks(beforeBuddies, backup.status.buddies, names, Date.now());
+    if (
+      backup.accountId === accountId &&
+      backup.status &&
+      diff.changedSource(changed, backup.status)
+    ) {
+      const stale = backupIsStale(backup.status, now);
+      backupFacts = {
+        buddies: Object.fromEntries(backup.status.buddies.map((buddy) => [buddy.accountId, buddy])),
+        verifiedBackup:
+          backup.status.enabled &&
+          !stale &&
+          backup.status.buddies.some(
+            (buddy) => buddy.trusted && buddy.trustsBack && buddy.verifiedAtMs !== null,
+          ),
+      };
+      const picks = diffBuddyPicks(beforeBuddies, backup.status.buddies, names, now);
       beforeBuddies = picks.observed;
       rememberInboxObservation("buddyEpisodes", picks.observed);
       for (const { event, quiet } of picks.events) emit(event, quiet);
-      if (stale) status("backupStale", `backup-stale:${Math.max(0, ...backup.status.buddies.map(buddy => buddy.verifiedAtMs ?? 0))}`, "", "", "/settings/privacy", true);
+      const episode = Math.max(0, ...backup.status.buddies.map((buddy) => buddy.verifiedAtMs ?? 0));
+      for (const result of diff.diffBackupStale(staleBefore, stale, episode, now)) {
+        emit(result.event, result.quiet);
+      }
+      staleBefore = stale;
     }
     const conversations = conversationStore.getState();
-    if (conversations.accountId === accountId) for (const entry of Object.values(conversations.entries)) {
-      const peer = entry.messages[0]?.peerAccountId;
-      if (peer) for (const message of entry.messages) if (message.direction === "outgoing") reactionNews(`direct:${peer}:${message.deliveryId}`, message.reactions ?? [], `/messages/classic/${peer}`, "");
-      if (peer) for (const message of entry.messages) if (message.direction === "incoming") for (const file of message.attachments) downloadNews(file.contentId, file.state, file.plaintextBytes, file.fileName, `/messages/classic/${peer}`);
-      if (peer) facts.directRead = { ...facts.directRead, [peer]: { sequence: entry.readThroughSeq, createdAt: entry.readThroughCreatedAtMs } };
-    }
-    const calls = dmCallLogStore.getState();
-    if (calls.accountId === accountId) for (const [peer, entries] of Object.entries(calls.peers)) for (const call of entries) {
-      if (call.direction === "outgoing") facts.returnedCalls = { ...facts.returnedCalls, [peer]: Math.max(facts.returnedCalls?.[peer] ?? 0, call.startedAtMs) };
-      if (dmCallEndNotice(call) === "missed" && !watchedCalls.has(call.callId)) {
-        watchedCalls.add(call.callId); emit({ id: `missed:${call.callId}`, kind: "missedCall", at: call.endedAtMs, actor: names.get(peer) ?? peer.slice(0, 12), context: "", source: { type: "call", peer, callId: call.callId, endedAt: call.endedAtMs }, ext: {} }, true);
+    if (conversations.accountId === accountId) {
+      for (const [key, entry] of Object.entries(conversations.entries)) {
+        if (!diff.changedSource(changed, entry)) continue;
+        const peer = key.slice(accountId.length + 1);
+        directRead[peer] = {
+          sequence: entry.readThroughSeq,
+          createdAt: entry.readThroughCreatedAtMs,
+        };
+        if (!diff.changedSource(changed, entry.messages)) continue;
+        for (const message of entry.messages) {
+          if (message.direction === "outgoing")
+            reactionNews(
+              `direct:${peer}:${message.deliveryId}`,
+              message.reactions ?? [],
+              `/messages/classic/${peer}`,
+            );
+          else
+            for (const file of message.attachments) {
+              downloadNews(
+                file.contentId,
+                file.state,
+                file.plaintextBytes,
+                `/messages/classic/${peer}`,
+              );
+            }
+        }
       }
     }
+    const calls = dmCallLogStore.getState();
+    if (calls.accountId === accountId)
+      for (const [peer, entries] of Object.entries(calls.peers)) {
+        if (!diff.changedSource(changed, entries)) continue;
+        const result = diff.diffCallHistory(entries, watchedCalls, names.get(peer) ?? "", now);
+        returnedCalls[peer] = Math.max(returnedCalls[peer] ?? 0, result.returnedAt);
+        for (const event of result.events) {
+          watchedCalls.add(event.id.slice(7));
+          emit(event, true);
+        }
+      }
     const call = dmCallStore.getState().state.call;
-    if (dmCallStore.getState().accountId === accountId && call?.direction === "outgoing") facts.returnedCalls = { ...facts.returnedCalls, [call.peerAccountId]: call.startedAtMs };
+    if (dmCallStore.getState().accountId === accountId && call?.direction === "outgoing") {
+      returnedCalls[call.peerAccountId] = call.startedAtMs;
+    }
     const shares = screenShareStore.getState().state.streams;
-    const nextShares = new Set(shares.map(stream => `${stream.sharer.accountId}:${stream.info.generation}`));
-    for (const stream of shares) if (sharesSeen && !sharesSeen.has(`${stream.sharer.accountId}:${stream.info.generation}`) && stream.info.source === "screen" && stream.sharer.accountId !== accountId && account.contacts.some(contact => contact.accountId === stream.sharer.accountId && contact.state === "accepted")) status("screenShare", `share:${stream.sharer.accountId}:${stream.info.generation}`, names.get(stream.sharer.accountId) ?? "", "", `/messages/classic/${stream.sharer.accountId}`);
-    sharesSeen = nextShares;
-    const release = updateStore.getState().release;
-    if (release && lastUpdate !== release.version) { lastUpdate = release.version; status("updateAvailable", `update:${release.version}`, "", release.version, "/settings/about"); }
-    const savedMarks = inboxStore.getState().document.ext.channelReadMarks;
-    if (typeof savedMarks === "object" && savedMarks !== null && !Array.isArray(savedMarks)) for (const [key, value] of Object.entries(savedMarks)) {
-      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) channelMarks[key] = value;
+    if (allowed("screenShare") && diff.changedSource(changed, shares)) {
+      const peers = shares
+        .filter(
+          (stream) => stream.info.source === "screen" && stream.sharer.accountId !== accountId,
+        )
+        .map((stream) => ({
+          id: `${stream.sharer.accountId}:${stream.info.generation}`,
+          peer: stream.sharer.accountId,
+        }));
+      for (const event of diff.diffPresence(
+        sharesSeen,
+        peers,
+        friends,
+        names,
+        "screenShare",
+        "",
+        now,
+      )) {
+        emit(event);
+      }
+      sharesSeen = new Set(peers.map((peer) => peer.id));
     }
-    facts.channelRead = channelMarks;
+    const version = updateStore.getState().release?.version ?? null;
+    for (const event of diff.diffRelease(lastUpdate, version, now)) emit(event);
+    lastUpdate = version;
     const currentView = view?.();
-    if (currentView?.attended) {
-      facts.viewedSpace = /^\/spaces\/([a-f0-9]{64})(?:\/|$)/.exec(currentView.pathname)?.[1] ?? null;
-      facts.viewedSpaceList = currentView.pathname === "/spaces";
-      const viewable = new Set<InboxKind>(["friendAccepted", "joinApproved", "joinDeclined", "deviceAdded", "deviceRemoved", "accountRestored", "downloadComplete", "downloadFailed", "updateAvailable"]);
-      facts.viewedStatuses = new Set(inboxStore.getState().document.items.filter(item => viewable.has(item.kind) && item.source.type === "status"
-        && (currentView.pathname === item.source.route || currentView.pathname.startsWith(`${item.source.route}/`))).map(item => item.source.type === "status" ? item.source.key : ""));
+    const resolvedStatuses = new Set<string>(),
+      viewedStatuses = new Set<string>();
+    for (const item of inbox.document.items) {
+      if (item.source.type !== "status") continue;
+      if (item.kind === "deliveryDegraded" && !degraded) resolvedStatuses.add(item.source.key);
+      if (
+        item.kind === "backupStale" &&
+        backup.status &&
+        (!backup.status.enabled || !backup.status.buddies.some((buddy) => buddy.trusted))
+      )
+        resolvedStatuses.add(item.source.key);
+      if (
+        currentView?.attended &&
+        [
+          "friendAccepted",
+          "deviceAdded",
+          "deviceRemoved",
+          "accountRestored",
+          "downloadComplete",
+          "downloadFailed",
+          "updateAvailable",
+          "backupFound",
+        ].includes(item.kind) &&
+        (currentView.pathname === item.source.route ||
+          currentView.pathname.startsWith(`${item.source.route}/`))
+      )
+        viewedStatuses.add(item.source.key);
     }
-    resolveInbox(facts);
+    resolveInbox({
+      contacts: contactFacts,
+      joins: joinsFacts,
+      directRead,
+      returnedCalls,
+      joinedSpaces,
+      ...backupFacts,
+      channelCursors: cursors,
+      ownJoins: joins.read
+        ? Object.fromEntries(
+            joins.read.pending.map((join) => [
+              join.spaceId,
+              { requestedAt: join.requestedAtMs, status: join.status },
+            ]),
+          )
+        : undefined,
+      viewedSpace: currentView?.attended
+        ? /^\/spaces\/([a-f0-9]{64})(?:\/|$)/.exec(currentView.pathname)?.[1]
+        : undefined,
+      viewedSpaceList: currentView?.attended && currentView.pathname === "/spaces",
+      resolvedStatuses,
+      viewedStatuses,
+    });
   }
-  const schedule = () => { if (!scheduled && alive) { scheduled = true; queueMicrotask(read); } };
-  const subscriptions = [canonicalStore.subscribe(schedule), scopedSpaceQueryStore.subscribe(schedule), scopedJoinsStore.subscribe(schedule), backupBuddyStore.subscribe(schedule), conversationStore.subscribe(schedule), dmCallLogStore.subscribe(schedule), dmCallStore.subscribe(schedule), updateStore.subscribe(schedule), screenShareStore.subscribe(schedule), inboxStore.subscribe(schedule)];
+  const subscriptions = [
+    canonicalStore.subscribe(schedule),
+    scopedSpaceQueryStore.subscribe(schedule),
+    scopedJoinsStore.subscribe(schedule),
+    backupBuddyStore.subscribe(schedule),
+    conversationStore.subscribe(schedule),
+    dmCallLogStore.subscribe(schedule),
+    dmCallStore.subscribe(schedule),
+    updateStore.subscribe(schedule),
+    screenShareStore.subscribe(schedule),
+    inboxStore.subscribe(schedule),
+  ];
   let unlisten: (() => void) | null = null;
-  void listenForInvalidations(event => {
+  void listenForInvalidations((event) => {
     if (!alive || (event.accountId !== null && event.accountId !== accountId)) return;
     if (event.full) fetchedJoins.clear();
-    if (event.full || event.scopes.some(scope => scope.kind === "account")) void refreshBackupBuddies().catch(() => {});
-    for (const scope of event.scopes) if (scope.kind === "space") fetchedJoins.delete(scope.spaceId);
+    if (event.full || event.scopes.some((scope) => scope.kind === "account")) {
+      void refreshBackupBuddies().catch(() => {});
+    }
+    for (const scope of event.scopes)
+      if (scope.kind === "space") fetchedJoins.delete(scope.spaceId);
+    for (const item of inboxStore.getState().document.items) {
+      if (
+        !item.outcome &&
+        item.source.type === "channel" &&
+        (event.full ||
+          event.scopes.some(
+            (scope) =>
+              scope.kind === "account" ||
+              scope.kind === "spaceList" ||
+              ((scope.kind === "space" || scope.kind === "spaceChannel") &&
+                item.source.type === "channel" &&
+                scope.spaceId === item.source.space &&
+                (scope.kind === "space" || scope.channelId === item.source.channel)),
+          ))
+      ) {
+        void marker(item.source.space, item.source.channel).catch(() => {});
+      }
+    }
     schedule();
-  }).then(stop => { if (alive) unlisten = stop; else stop(); }, () => {});
+  }).then(
+    (stop) => {
+      if (alive) unlisten = stop;
+      else stop();
+    },
+    () => {},
+  );
   const refresh = () => {
-    for (const entry of Object.values(scopedSpaceQueryStore.getState().entries)) if (entry.kind === "joinRequests" && entry.status === "error") fetchedJoins.delete(entry.spaceId);
-    void refreshBackupBuddies().catch(() => {}); schedule();
+    void refreshBackupBuddies().catch(() => {});
+    schedule();
   };
   requestSourceRefresh = schedule;
   const timer = window.setInterval(refresh, 60_000);
-  window.addEventListener("focus", refresh); refresh();
-  return () => { alive = false; if (requestSourceRefresh === schedule) requestSourceRefresh = () => {}; unlisten?.(); subscriptions.forEach(stop => stop()); window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+  window.addEventListener("focus", refresh);
+  refresh();
+  return () => {
+    alive = false;
+    if (scheduled !== null) clearTimeout(scheduled);
+    backfill.setOpen(false);
+    if (requestSourceRefresh === schedule) requestSourceRefresh = () => {};
+    unlisten?.();
+    subscriptions.forEach((stop) => stop());
+    window.clearInterval(timer);
+    window.removeEventListener("focus", refresh);
+  };
 }

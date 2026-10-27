@@ -1,3 +1,4 @@
+import { invitePreviewSessions } from "../../features/messageBody/invitePreviewSession";
 import { findSpaceLinkAtoms } from "../../features/messageBody/spaceLinks";
 import { detectSpaceInviteLinkMessage } from "../../features/messages/messagePresentation";
 import { inviteFingerprint } from "./inboxInvites";
@@ -57,19 +58,55 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     if (delivery === null && !deps.emit) return;
     for (const fresh of deps.emit ? [...result.fresh].reverse() : [newest]) {
       const atom = findSpaceLinkAtoms(fresh.text)[0];
-      const invite = atom ? detectSpaceInviteLinkMessage(fresh.text.slice(atom.start, atom.end)) : null;
+      const invite = atom
+        ? detectSpaceInviteLinkMessage(fresh.text.slice(atom.start, atom.end))
+        : null;
       const linkHash = invite && deps.emit ? await inviteFingerprint(invite.link) : null;
+      const session = invitePreviewSessions.getSnapshot();
+      const preview =
+        invite && session?.accountId === context.accountId
+          ? await session.cache.load(invite.link).catch(() => null)
+          : null;
       if (!context.active()) return;
-      context.deliver(delivery, {
-        ...directNotice(deps.environment.copy(), {
-          sender: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
-          text: fresh.text,
-          showContent: context.preferences().showContent,
-        }),
-        target: { kind: "direct", peerAccountId },
-      }, { id: `direct:${peerAccountId}:${fresh.archiveSeq}`, kind: invite ? "spaceInvite" : fresh.replyTo ? "reply" : "directMessage", at: fresh.createdAtMs,
-        actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)), context: "",
-        source: invite ? { type: "invite", peer: peerAccountId, space: null, sequence: fresh.archiveSeq, createdAt: fresh.createdAtMs, delivery: fresh.deliveryId, ...(linkHash ? { linkHash } : {}) } : { type: "direct", peer: peerAccountId, sequence: fresh.archiveSeq, createdAt: fresh.createdAtMs, delivery: fresh.deliveryId }, ext: {} });
+      context.deliver(
+        delivery,
+        {
+          ...directNotice(deps.environment.copy(), {
+            sender: contactDisplayName(
+              contact,
+              knownMemberNames(deps.queryStore.getState().entries),
+            ),
+            text: fresh.text,
+            showContent: context.preferences().showContent,
+          }),
+          target: { kind: "direct", peerAccountId },
+        },
+        {
+          id: `direct:${peerAccountId}:${fresh.archiveSeq}`,
+          kind: invite ? "spaceInvite" : fresh.replyTo ? "reply" : "directMessage",
+          at: fresh.createdAtMs,
+          actor: contactDisplayName(contact, knownMemberNames(deps.queryStore.getState().entries)),
+          context: "",
+          source: invite
+            ? {
+                type: "invite",
+                peer: peerAccountId,
+                space: preview?.spaceId ?? null,
+                sequence: fresh.archiveSeq,
+                createdAt: fresh.createdAtMs,
+                delivery: fresh.deliveryId,
+                ...(linkHash ? { linkHash } : {}),
+              }
+            : {
+                type: "direct",
+                peer: peerAccountId,
+                sequence: fresh.archiveSeq,
+                createdAt: fresh.createdAtMs,
+                delivery: fresh.deliveryId,
+              },
+          ext: {},
+        },
+      );
     }
   }
 
@@ -96,9 +133,11 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
   }
 
   // The conversation with the newest loaded message goes first.
-  const catchUp = new CatchUpQueue(look, (peerAccountId) =>
-    deps.conversations.getState().entries[conversationKey(context.accountId, peerAccountId)]
-      ?.messages[0]?.createdAtMs ?? 0,
+  const catchUp = new CatchUpQueue(
+    look,
+    (peerAccountId) =>
+      deps.conversations.getState().entries[conversationKey(context.accountId, peerAccountId)]
+        ?.messages[0]?.createdAtMs ?? 0,
   );
   const gather = new CoalescingTimer(() => catchUp.add(watched()));
 

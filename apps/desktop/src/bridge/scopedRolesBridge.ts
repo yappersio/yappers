@@ -1,4 +1,4 @@
-import { suppressInboxChange } from "../app/notifications/inboxLocalChanges";
+import { suppressInboxChange } from "../state/inboxLocalChanges";
 import { BridgeValidationError } from "./commandErrors";
 // Scoped-protocol bridge: Space roles and the system Admin class (ADR 0055
 // plan slice S36b, owner decision 30), and the Space's ownership transfer
@@ -134,13 +134,15 @@ function assertOptionalScopedRoleColor(
   value: unknown,
   field: string,
 ): asserts value is number | null {
-  if (value !== null && !isScopedRoleColor(value)) throw new BridgeValidationError(`${field} is invalid`);
+  if (value !== null && !isScopedRoleColor(value))
+    throw new BridgeValidationError(`${field} is invalid`);
 }
 
 /** `look` as the backend takes it, checked the way the protocol checks it. */
 function scopedRoleLookArguments(look: ScopedRoleLook): ScopedRoleLook {
   assertOptionalScopedRoleColor(look.color, "color");
-  if (look.badge !== null && !isScopedIconId(look.badge)) throw new BridgeValidationError("badge is invalid");
+  if (look.badge !== null && !isScopedIconId(look.badge))
+    throw new BridgeValidationError("badge is invalid");
   assertBoolean(look.hoist, "hoist");
   return { color: look.color, badge: look.badge, hoist: look.hoist };
 }

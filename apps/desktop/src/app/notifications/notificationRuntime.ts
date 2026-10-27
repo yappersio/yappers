@@ -17,9 +17,7 @@ import { conversationQueryAdapter } from "../../features/messages/ConversationQu
 import { conversationStore } from "../../features/messages/conversationStore";
 import { fetchScopedSpaceChannels } from "../../features/scopedSpaces/scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
-import {
-  fetchScopedVoiceParticipants,
-} from "../../features/scopedSpaces/scopedVoiceParticipantsQuery";
+import { fetchScopedVoiceParticipants } from "../../features/scopedSpaces/scopedVoiceParticipantsQuery";
 import { scopedVoiceStore } from "../../features/scopedSpaces/scopedVoiceStore";
 import { logoNotification } from "../../shared/ui/brand/logoMotionSignals";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -51,13 +49,19 @@ export function createDesktopNotificationEngine(
     now: () => Date.now(),
   });
   const notifier = isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier();
-  const sounds = { play: (kind: Parameters<typeof localSounds.play>[0]) => {
-    if (playsLocalNotificationSound(kind, {
-      mobile: isMobileRuntime(), android: isAndroidRuntime(),
-      visible: document.visibilityState === "visible",
-      osEnabled: notificationPreferencesStore.getState().preferences.desktop,
-    })) localSounds.play(kind);
-  } };
+  const sounds = {
+    play: (kind: Parameters<typeof localSounds.play>[0]) => {
+      if (
+        playsLocalNotificationSound(kind, {
+          mobile: isMobileRuntime(),
+          android: isAndroidRuntime(),
+          visible: document.visibilityState === "visible",
+          osEnabled: notificationPreferencesStore.getState().preferences.desktop,
+        })
+      )
+        localSounds.play(kind);
+    },
+  };
   let owner: string | null = null;
   const engine = createNotificationEngine({
     environment,
@@ -76,7 +80,9 @@ export function createDesktopNotificationEngine(
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
     visualNotice: logoNotification,
     notifier,
-    emit: (event, delivery, notice) => { if (owner) publishInboxEvent(owner, event, delivery, notice ?? undefined); },
+    emit: (event, delivery, notice) => {
+      if (owner) publishInboxEvent(owner, event, delivery, notice ?? undefined);
+    },
     // OS channels own message/request sounds once; voice presence remains a local cue.
     // On Android's screen the app's own sound plays and its notification stays quiet (#10).
     sounds,
@@ -94,29 +100,63 @@ export function createDesktopNotificationEngine(
   let recent: number[] = [];
   return {
     start(accountId) {
-      uninstall?.(); owner = accountId; recent = [];
+      uninstall?.();
+      owner = accountId;
+      recent = [];
       uninstall = installInboxDelivery((event, delivery, original) => {
         if (owner !== accountId) return;
         const preferences = notificationPreferencesStore.getState().preferences;
         if (preferences.doNotDisturb) return;
         inboxLogoNotice(accountId);
         if (delivery?.sound) sounds.play(delivery.sound);
-        if (!preferences.desktop || delivery?.toast === false || (environment.windowFocused() && !environment.appLocked())) return;
-        const now = environment.now(); recent = recent.filter(at => now - at < 5000);
+        if (
+          !preferences.desktop ||
+          delivery?.toast === false ||
+          (environment.windowFocused() && !environment.appLocked())
+        )
+          return;
+        const now = environment.now();
+        recent = recent.filter((at) => now - at < 5000);
         if (recent.length >= 5) return;
         recent.push(now);
         const locale = document.documentElement.lang;
         const source = event.source;
-        const target = source.type === "channel" ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel }
-          : source.type === "direct" || source.type === "invite" || source.type === "call" ? { kind: "direct" as const, peerAccountId: source.peer }
-          : source.type === "friend" || source.type === "buddy" ? { kind: "person" as const, accountId: source.peer } : undefined;
-        const notice = (preferences.showContent && event.count > 1) || !original ? { title: inboxTitle(event.kind, locale, event.actor, event.count), body: event.context || registeredInboxContext(event.kind, locale), target } : original;
-        notifier.show(deliveredNotice({ windowFocused: environment.windowFocused(),
-          open: environment.openConversation(), locked: environment.appLocked() },
-          notice, environment.copy(), isMobileRuntime()));
+        const target =
+          source.type === "channel"
+            ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel }
+            : source.type === "direct" || source.type === "invite" || source.type === "call"
+              ? { kind: "direct" as const, peerAccountId: source.peer }
+              : source.type === "friend" || source.type === "buddy"
+                ? { kind: "person" as const, accountId: source.peer }
+                : undefined;
+        const notice =
+          (preferences.showContent && event.count > 1) || !original
+            ? {
+                title: inboxTitle(event.kind, locale, event.actor, event.count),
+                body: event.context || registeredInboxContext(event.kind, locale),
+                target,
+              }
+            : original;
+        notifier.show(
+          deliveredNotice(
+            {
+              windowFocused: environment.windowFocused(),
+              open: environment.openConversation(),
+              locked: environment.appLocked(),
+            },
+            notice,
+            environment.copy(),
+            isMobileRuntime(),
+          ),
+        );
       });
       engine.start(accountId);
     },
-    stop() { engine.stop(); owner = null; uninstall?.(); uninstall = null; },
+    stop() {
+      engine.stop();
+      owner = null;
+      uninstall?.();
+      uninstall = null;
+    },
   };
 }
