@@ -1,3 +1,4 @@
+import { openReport, personReport } from "../reporting/reportStore";
 import { openBackupBuddy } from "../backup/backupBuddyStore";
 import { useBackupBuddyCopy } from "../backup/backupBuddyCopy";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
@@ -360,6 +361,7 @@ export function ContactSection({
           };
       }
     });
+    secondaryItems.push({id:"report",label:messages.reporting.report,onSelect:() => openReport(personReport(contact.accountId,displayName))});
     if (contact.state === "accepted") secondaryItems.unshift({ id: "backup-buddy", label: backupText.action, onSelect: () => openBackupBuddy(contact.accountId, displayName) });
     const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
     const content = mobile ? <MobileContactRow contact={contact} name={displayName}

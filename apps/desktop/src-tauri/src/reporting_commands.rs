@@ -1,0 +1,36 @@
+//! Commands for private Space reports; no e-mail is sent by the backend.
+use crate::{
+    commands::CommandError,
+    state::{DesktopState, ReportInput, ReportReceiptResponse, ReportsResponse},
+};
+use tauri::State;
+#[tauri::command]
+pub async fn submit_private_report(
+    input: ReportInput,
+    state: State<'_, DesktopState>,
+) -> Result<ReportReceiptResponse, CommandError> {
+    state.submit_private_report(input).await.map_err(Into::into)
+}
+#[tauri::command]
+pub async fn private_reports(
+    space_id: String,
+    cursor: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ReportsResponse, CommandError> {
+    state
+        .private_reports(space_id, cursor)
+        .await
+        .map_err(Into::into)
+}
+#[tauri::command]
+pub async fn resolve_private_report(
+    space_id: String,
+    report_id: String,
+    terminal: u8,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .resolve_private_report(space_id, report_id, terminal)
+        .await
+        .map_err(Into::into)
+}

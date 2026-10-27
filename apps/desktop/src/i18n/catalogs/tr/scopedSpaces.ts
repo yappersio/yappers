@@ -16,6 +16,7 @@ import type { MessageCatalog } from "../../types";
 
 
 export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
+  memberReport: "?ikayet et",
   relays: {
     title: "Space sunucuları",
     priority: "Kendi bağlantı ayarların önceliklidir.",

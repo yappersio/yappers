@@ -15,6 +15,7 @@ export type InboxOutcome =
   | "gone"
   | "dismissed";
 export type InboxSource =
+  | { type: "report"; space: string; report: string }
   | { type: "friend"; peer: string; requestId: string }
   | { type: "join"; space: string; peer: string; requestedAt: number }
   | { type: "ownJoin"; space: string; requestedAt: number; verdict: "approved" | "declined" }
@@ -54,6 +55,7 @@ export interface InboxItem extends InboxEvent {
   readSources?: Extract<InboxSource, { type: "direct" }>[];
 }
 export interface InboxFacts {
+  reports?: Readonly<Record<string,Readonly<Record<string,number>>>>;
   contacts?: Readonly<
     Record<string, { state: string; requestId: string | null; canAccept: boolean }>
   >;
@@ -85,6 +87,12 @@ export function resolveInboxItem(item: InboxItem, facts: InboxFacts): InboxOutco
       : null;
   const source = item.source;
   switch (source.type) {
+    case "report": {
+      const reports = facts.reports?.[source.space];
+      if (reports === undefined) return null;
+      const state = reports[source.report];
+      return state === 2 ? "handled" : state === 1 ? "dismissed" : state === undefined ? "gone" : null;
+    }
     case "friend": {
       if (!facts.contacts) return null;
       const contact = facts.contacts[source.peer];
@@ -180,6 +188,7 @@ export function trimInbox(items: readonly InboxItem[], now: number): InboxItem[]
 }
 /** Persist metadata only, even if a producer accidentally supplies a content excerpt. */
 export function metadataInboxEvent(event: InboxEvent): InboxEvent {
+  if (event.source.type === "report") return {...event,actor:"",context:"",ext:{}};
   const privateContext =
     event.source.type === "direct" ||
     event.source.type === "invite" ||
@@ -343,7 +352,7 @@ export function parseInboxItem(value: unknown): InboxItem | null {
             ? "call"
             : definition.action === "recheck"
               ? "status"
-              : null;
+              : definition.action === "report" ? "report" : null;
   if (requiredSource && source.type !== requiredSource) return null;
   if (definition.category === "security" && source.type !== "status") return null;
   if (
@@ -364,7 +373,7 @@ export function parseInboxItem(value: unknown): InboxItem | null {
   )
     return null;
   const keys =
-    source.type === "friend"
+    source.type === "report" ? ["space", "report"] : source.type === "friend"
       ? ["peer", "requestId"]
       : source.type === "join"
         ? ["space", "peer"]

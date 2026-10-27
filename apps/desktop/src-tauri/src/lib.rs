@@ -59,6 +59,7 @@ mod projection;
 pub mod push_commands;
 mod received_file_safety;
 mod relay_commands;
+mod reporting_commands;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -597,6 +598,9 @@ pub fn run() {
             scoped_moderation_commands::scoped_leave_space,
             scoped_moderation_commands::scoped_space_moderation,
             scoped_moderation_commands::scoped_moderation_log,
+            reporting_commands::submit_private_report,
+            reporting_commands::private_reports,
+            reporting_commands::resolve_private_report,
             scoped_word_filter_commands::scoped_word_filter,
             scoped_word_filter_commands::scoped_set_word_filter,
             scoped_word_filter_commands::scoped_held_messages,

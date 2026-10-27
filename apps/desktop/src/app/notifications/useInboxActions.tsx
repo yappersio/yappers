@@ -28,6 +28,7 @@ import { dmCallStore } from "../../features/messages/calls/dmCallStore";
 import { acknowledgeInbox, inboxStore, recordInboxOutcome } from "./inboxStore";
 import type { InboxItem } from "./inboxModel";
 import { inboxCopy } from "./inboxCopy";
+import { reportQueueStore } from "../../features/reporting/reportQueueStore";
 
 export function useInboxActions(accountId: string, onNavigate: () => void) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -47,6 +48,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
     const source = item.source;
     let path = "/people";
     if (source.type === "channel") path = buildSpaceChannelRoute(source.space, source.channel);
+    else if (source.type === "report") {path = buildSpaceRoute(source.space);reportQueueStore.getState().open(accountId,source.space);}
     else if (source.type === "direct" || source.type === "invite" || source.type === "call")
       path = buildConversationRoute(source.peer);
     else if (source.type === "join") path = buildSpaceRoute(source.space);
@@ -69,6 +71,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
   async function act(item: InboxItem, negative = false) {
     if (busy) return;
     const source = item.source;
+    if (source.type === "report") {jump(item);return;}
     if (source.type === "buddy") {
       if (negative) recordInboxOutcome(item.id, "dismissed");
       else openBackupBuddy(source.peer, item.actor);

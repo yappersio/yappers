@@ -75,6 +75,7 @@ export const inboxMessages = {
     )[key],
 };
 export const inboxTitles = {
+  reportReceived: "?ikayet al?nd?",
   friendRequest: (a: string) => `${a} arkadaş olmak istiyor`,
   friendAccepted: (a: string) => `${a} artık arkadaşın`,
   messageRequest: (a: string) => `${a} mesaj gönderdi`,

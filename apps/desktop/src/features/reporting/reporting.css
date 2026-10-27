@@ -1,0 +1,11 @@
+.report-form, .report-queue { display: grid; gap: 16px; min-inline-size: 0; }
+.report-form p, .report-review p, .report-row p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.report-form strong, .report-row strong { overflow-wrap: anywhere; }
+.report-form [data-scope="copy-field"] { min-inline-size: 0; max-inline-size: 100%; }
+.report-form [data-scope="copy-field"] [data-part="value"] { white-space: pre-wrap; max-block-size: 160px; overflow: auto; overflow-wrap: anywhere; }
+.report-evidence { max-block-size: 240px; overflow: auto; min-inline-size: 0; }
+.report-evidence blockquote { margin: 0 0 12px; padding-inline-start: 12px; border-inline-start: 2px solid currentColor; }
+.report-evidence time, .report-row small { opacity: .7; font-size: .85em; }
+.report-row { display: grid; gap: 12px; padding-block: 16px; border-block-end: 1px solid color-mix(in srgb, currentColor 15%, transparent); min-inline-size: 0; }
+.report-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.report-review { display: grid; gap: 12px; max-block-size: 45vh; overflow: auto; }

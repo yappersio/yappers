@@ -126,7 +126,7 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
   }
 
   it("offers a regular member Add friend and Block for someone who is no contact, and nothing gated", () => {
-    expect(labels(memberMenuItems(view(), context(false), TEXT))).toEqual(["Add friend", "Block\u2026"]);
+    expect(labels(memberMenuItems(view(), context(false), TEXT))).toEqual(["Add friend", "Block\u2026", "Report"]);
   });
 
   it("follows the contact state: Message and Remove friend for a friend, no Add friend while a request is pending, Unblock once blocked", () => {
@@ -134,18 +134,20 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
       "Message",
       "Remove friend\u2026",
       "Block\u2026",
+      "Report",
     ]);
-    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "pending"), TEXT))).toEqual(["Block\u2026"]);
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "pending"), TEXT))).toEqual(["Block\u2026", "Report"]);
     expect(labels(memberMenuItems(view(), context(false, vi.fn(), "ignored"), TEXT))).toEqual([
       "Add friend",
       "Block\u2026",
+      "Report",
     ]);
-    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "blocked"), TEXT))).toEqual(["Unblock\u2026"]);
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "blocked"), TEXT))).toEqual(["Unblock\u2026", "Report"]);
   });
 
   it("keeps the owner's gated actions after the person actions, apart", () => {
     const owner = labels(memberMenuItems(view(), context(true), TEXT));
-    expect(owner.slice(0, 3)).toEqual(["Add friend", "Block\u2026", "---"]);
+    expect(owner.slice(0, 4)).toEqual(["Add friend", "Block\u2026", "Report", "---"]);
     expect(owner).toContain("Remove from Space");
     expect(owner).toContain("Transfer ownership\u2026");
   });

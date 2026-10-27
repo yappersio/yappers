@@ -95,6 +95,7 @@ export function InboxRow({
   const action = !item.outcome ? definition.action : undefined;
   const secondary = action === "buddy" ? text.later : text.decline;
   const primary =
+    action === "report" ? text.open :
     action === "friend"
       ? text.accept
       : action === "join"

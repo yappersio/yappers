@@ -1769,7 +1769,7 @@ mod tests {
                 "notification:default",
                 {
                     "identifier": "opener:allow-open-url",
-                    "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+                    "allow": [{ "url": "http://*" }, { "url": "https://*" }, { "url": "mailto:abuse@yappers.io?subject=*&body=*" }]
                 }
             ])
         );

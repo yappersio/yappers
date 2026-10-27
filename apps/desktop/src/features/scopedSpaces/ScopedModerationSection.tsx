@@ -15,6 +15,7 @@ import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { ScopedModerationLog } from "./ScopedModerationLog";
 import { ScopedPruneControl } from "./ScopedPruneControl";
+import { ScopedReports } from "../reporting/ScopedReports";
 
 export function ScopedModerationSection({
   spaceId,
@@ -80,6 +81,7 @@ export function ScopedModerationSection({
     >
       {canPrune && <ScopedPruneControl spaceId={spaceId} spaceName={spaceName} />}
       <ScopedModerationLog spaceId={spaceId} names={logNames} />
+      <ScopedReports spaceId={spaceId} />
       {canModerateMessages && <>
         <ScopedReviewQueue
           spaceId={spaceId}

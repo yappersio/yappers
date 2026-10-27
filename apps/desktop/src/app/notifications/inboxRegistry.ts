@@ -15,13 +15,14 @@ type Definition = {
   category: InboxCategory;
   default: boolean;
   os: "on" | "quiet";
-  action?: "friend" | "join" | "buddy" | "call" | "recheck";
+  action?: "friend" | "join" | "buddy" | "call" | "recheck" | "report";
   optIn?: "reactions" | "voice";
   followUp?: string;
   prompt?: boolean;
 };
 /** The catalogue is the sole authority for category, defaults, OS delivery and row actions. */
 export const INBOX_KINDS = {
+  reportReceived: { category: "spaces", default: true, os: "on", action: "report" },
   friendRequest: { category: "friends", default: true, os: "on", action: "friend" },
   friendAccepted: { category: "friends", default: true, os: "on" },
   messageRequest: {

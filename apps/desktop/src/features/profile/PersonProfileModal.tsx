@@ -1,3 +1,4 @@
+import { openReport, profileReport } from "../reporting/reportStore";
 import { MessageCircle } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router";
@@ -73,6 +74,7 @@ export function PersonProfileModal({
       onClick={() => { onClose(); void executeMessagesContactIntent(accountId, peerAccountId, navigate); }}>{text.message}</HubButton>}>
     <MobilePublicProfile key={peerAccountId} accountId={peerAccountId} name={name} presence={friend === null ? null : shown.dot}
       status={friend === null ? null : shown.label} about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} />
+    <HubButton variant="quiet" onClick={() => { onClose(); openReport(profileReport(peerAccountId,name)); }}>{messages.reporting.report}</HubButton>
   </HubDialog>;
 
   return (
@@ -125,6 +127,7 @@ export function PersonProfileModal({
             </div>
           }
         />
+        <HubButton variant="quiet" onClick={() => { onClose(); openReport(profileReport(peerAccountId,name)); }}>{messages.reporting.report}</HubButton>
       </section>
     </HubDialog>
   );

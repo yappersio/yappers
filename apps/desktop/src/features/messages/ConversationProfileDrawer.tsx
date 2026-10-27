@@ -1,3 +1,4 @@
+import { openReport, personReport } from "../reporting/reportStore";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Ban, Eraser, UserMinus } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
@@ -253,6 +254,7 @@ export function ConversationProfileDrawer({
         >
           {messages.people.removeFriend}
         </HubButton>
+        <HubButton variant="quiet" onClick={() => openReport(personReport(current.accountId,name))}>{messages.reporting.report}</HubButton>
         {current.canBlock && (
           <HubButton
             type="button"

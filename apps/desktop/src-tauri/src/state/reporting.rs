@@ -1,0 +1,426 @@
+//! Private report bridge. Validate before unlock; never log report payloads.
+use super::scoped_spaces::{
+    parse_scoped_account_id, parse_scoped_channel_id, parse_scoped_operation_id,
+    parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
+};
+use super::{DesktopState, DesktopStateError, ScopedErrorKind, encode_id, now_ms};
+use hub_core::{
+    bounded::{BoundedString, BoundedVec},
+    ids::{AccountId, DeviceId, RoomOperationId},
+    reporting::*,
+    wire::WireVersion,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportEvidenceInput {
+    pub channel_id: String,
+    pub message_id: String,
+    pub author_id: String,
+    pub created_at_ms: u64,
+    pub text: String,
+    pub truncated: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportInput {
+    pub space_id: String,
+    pub nonce: String,
+    pub created_at_ms: u64,
+    pub target_kind: u8,
+    pub target_account: Option<String>,
+    pub channel_id: Option<String>,
+    pub message_id: Option<String>,
+    pub reason: u8,
+    pub note: String,
+    pub evidence: Vec<ReportEvidenceInput>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportReceiptResponse {
+    report_id: String,
+    received: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportEvidenceDto {
+    #[serde(flatten)]
+    evidence: ReportEvidenceInput,
+    check: &'static str,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportDto {
+    report_id: String,
+    created_at_ms: u64,
+    target_kind: u8,
+    target_account: Option<String>,
+    channel_id: Option<String>,
+    message_id: Option<String>,
+    reason: u8,
+    note: String,
+    evidence: Vec<ReportEvidenceDto>,
+    state: u8,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportsResponse {
+    account_id: String,
+    space_id: String,
+    rows: Vec<ReportDto>,
+    next_cursor: Option<String>,
+}
+fn mapped(error: hub_app::ReportError) -> DesktopStateError {
+    use hub_app::ReportError as E;
+    DesktopStateError::Scoped(match error {
+        E::Denied => ScopedErrorKind::Rejected,
+        E::Store(hub_store::reporting::ReportStoreError::RateLimited) => ScopedErrorKind::SendPaced,
+        E::Store(hub_store::reporting::ReportStoreError::Full) => ScopedErrorKind::SpaceFull,
+        E::Codec(_) | E::Store(hub_store::reporting::ReportStoreError::Invalid) => {
+            ScopedErrorKind::InvalidInput
+        }
+        _ => ScopedErrorKind::Internal,
+    })
+}
+
+/// Pure comparison. The caller obtains the exact message through the normal
+/// scoped/channel read path; this function cannot fetch or grant access.
+fn evidence_verdict(
+    snapshot: &ReportEvidence,
+    canonical: Option<(RoomOperationId, AccountId, u64, &str)>,
+) -> &'static str {
+    let Some((message, author, time, text)) = canonical else {
+        return "notCheckable";
+    };
+    if !snapshot.truncated
+        && snapshot.message_id == message
+        && snapshot.author_id == author
+        && snapshot.created_at_ms == time
+        && snapshot.text.as_str() == text
+    {
+        "matches"
+    } else {
+        "differs"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reporting_evidence_distinguishes_matches_differences_and_unavailable_canonical_content() {
+        let mut snapshot = ReportEvidence {
+            channel_id: hub_core::ids::RoomChannelId::from_bytes([1; 32]),
+            message_id: RoomOperationId::from_bytes([2; 32]),
+            author_id: AccountId::from_bytes([3; 32]),
+            created_at_ms: 1000,
+            text: BoundedString::new("hello".into()).unwrap(),
+            truncated: false,
+        };
+        assert_eq!(evidence_verdict(&snapshot, None), "notCheckable");
+        assert_eq!(
+            evidence_verdict(
+                &snapshot,
+                Some((snapshot.message_id, snapshot.author_id, 1000, "hello"))
+            ),
+            "matches"
+        );
+        assert_eq!(
+            evidence_verdict(
+                &snapshot,
+                Some((snapshot.message_id, snapshot.author_id, 1000, "edited"))
+            ),
+            "differs"
+        );
+        assert_eq!(
+            evidence_verdict(
+                &snapshot,
+                Some((
+                    snapshot.message_id,
+                    AccountId::from_bytes([9; 32]),
+                    1000,
+                    "hello"
+                ))
+            ),
+            "differs"
+        );
+        assert_eq!(
+            evidence_verdict(
+                &snapshot,
+                Some((snapshot.message_id, snapshot.author_id, 1001, "hello"))
+            ),
+            "differs"
+        );
+        snapshot.truncated = true;
+        assert_eq!(
+            evidence_verdict(
+                &snapshot,
+                Some((snapshot.message_id, snapshot.author_id, 1000, "hello"))
+            ),
+            "differs"
+        );
+    }
+    #[test]
+    fn reporting_input_refuses_unknown_fields_and_noncanonical_ids() {
+        assert!(
+            serde_json::from_value::<ReportInput>(
+                serde_json::json!({"spaceId":"invalid","untrusted":"field"})
+            )
+            .is_err()
+        );
+        assert!(
+            evidence(ReportEvidenceInput {
+                channel_id: "bad".into(),
+                message_id: "bad".into(),
+                author_id: "bad".into(),
+                created_at_ms: 1,
+                text: "private".into(),
+                truncated: false
+            })
+            .is_err()
+        );
+    }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn reporting_private_bridge_round_trips_and_resolves_without_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let device = state.app.unlock_local_device_windows().unwrap();
+        let room = state
+            .app
+            .scoped_rooms()
+            .create_space(device.signing_device(), "Reports", now_ms().unwrap())
+            .unwrap()
+            .room_id;
+        device.lock();
+        let space_id = encode_id(room.as_bytes());
+        let input = ReportInput {
+            space_id: space_id.clone(),
+            nonce: "01".repeat(16),
+            created_at_ms: now_ms().unwrap(),
+            target_kind: 3,
+            target_account: None,
+            channel_id: None,
+            message_id: None,
+            reason: 1,
+            note: "private note".into(),
+            evidence: vec![],
+        };
+        let receipt = state.submit_private_report(input).await.unwrap();
+        assert!(!receipt.received);
+        let page = state.private_reports(space_id.clone(), None).await.unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].report_id, receipt.report_id);
+        assert_eq!(page.rows[0].note, "private note");
+        state
+            .resolve_private_report(space_id.clone(), receipt.report_id, 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            state.private_reports(space_id, None).await.unwrap().rows[0].state,
+            2
+        );
+    }
+}
+fn evidence(input: ReportEvidenceInput) -> Result<ReportEvidence, DesktopStateError> {
+    Ok(ReportEvidence {
+        channel_id: parse_scoped_channel_id(&input.channel_id)?,
+        message_id: parse_scoped_operation_id(&input.message_id)?,
+        author_id: parse_scoped_account_id(&input.author_id)?,
+        created_at_ms: input.created_at_ms,
+        text: BoundedString::new(input.text).map_err(|_| scoped_invalid_input())?,
+        truncated: input.truncated,
+    })
+}
+impl DesktopState {
+    async fn with_report_device<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&hub_crypto::DeviceKeyBundle, u64) -> Result<T, DesktopStateError>
+        + Send
+        + 'static,
+    ) -> Result<T, DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.lock().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(scoped_stale_binding());
+        }
+        let now = now_ms();
+        let (result, device) = tokio::task::spawn_blocking(move || {
+            let result = now.and_then(|now| run(device.signing_device(), now));
+            (result, device)
+        })
+        .await
+        .map_err(|_| DesktopStateError::StateUnavailable)?;
+        device.lock();
+        result
+    }
+    pub async fn submit_private_report(
+        &self,
+        input: ReportInput,
+    ) -> Result<ReportReceiptResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&input.space_id)?;
+        let nonce: [u8; 16] = data_encoding::HEXLOWER
+            .decode(input.nonce.as_bytes())
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(scoped_invalid_input)?;
+        let reporter = self
+            .app
+            .devices()
+            .list_readonly()
+            .map_err(|_| DesktopStateError::DeviceProjection)?
+            .account_id;
+        let statement = ReportStatement {
+            version: WireVersion::new(),
+            room_id: room,
+            reporter,
+            device_id: DeviceId::from_bytes([1; 32]),
+            device_generation: 1,
+            nonce,
+            created_at_ms: input.created_at_ms,
+            target_kind: input.target_kind,
+            target_account: input
+                .target_account
+                .as_deref()
+                .map(parse_scoped_account_id)
+                .transpose()?,
+            channel_id: input
+                .channel_id
+                .as_deref()
+                .map(parse_scoped_channel_id)
+                .transpose()?,
+            message_id: input
+                .message_id
+                .as_deref()
+                .map(parse_scoped_operation_id)
+                .transpose()?,
+            reason: input.reason,
+            note: BoundedString::new(input.note).map_err(|_| scoped_invalid_input())?,
+            evidence: BoundedVec::new(
+                input
+                    .evidence
+                    .into_iter()
+                    .map(evidence)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+            .map_err(|_| scoped_invalid_input())?,
+            ext: Default::default(),
+        };
+        statement.check().map_err(|_| scoped_invalid_input())?;
+        let app = self.app.clone();
+        self.with_report_device(move |device, now| {
+            let report_id = app
+                .scoped_rooms()
+                .submit_report(device, statement, now)
+                .map_err(mapped)?;
+            let received = app
+                .store()
+                .private_report(room, report_id)
+                .map_err(|e| mapped(e.into()))?
+                .is_some_and(|r| r.received);
+            Ok(ReportReceiptResponse {
+                report_id: encode_id(report_id.as_bytes()),
+                received,
+            })
+        })
+        .await
+    }
+    pub async fn private_reports(
+        &self,
+        space_id: String,
+        cursor: Option<String>,
+    ) -> Result<ReportsResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&space_id)?;
+        let after = cursor
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
+        let app = self.app.clone();
+        self.with_report_device(move |device, now| {
+            let uc = app.scoped_rooms();
+            let page = uc.reports(room, after, now).map_err(mapped)?;
+            let mut rows = Vec::new();
+            for row in page.rows {
+                let s = row.statement;
+                let mut evidence = Vec::new();
+                for e in s.evidence.into_inner() {
+                    let current = uc
+                        .scoped_message_view(device, room, e.channel_id, e.message_id)
+                        .ok()
+                        .flatten();
+                    let canonical = current.as_ref().and_then(|message| match &message.content {
+                        hub_app::ScopedMessageContent::Available { text, .. } => Some((
+                            message.create_operation_id,
+                            message.author_account_id,
+                            message.created_at_ms,
+                            text.as_deref().unwrap_or(""),
+                        )),
+                        _ => None,
+                    });
+                    let check = evidence_verdict(&e, canonical);
+                    evidence.push(ReportEvidenceDto {
+                        evidence: ReportEvidenceInput {
+                            channel_id: encode_id(e.channel_id.as_bytes()),
+                            message_id: encode_id(e.message_id.as_bytes()),
+                            author_id: encode_id(e.author_id.as_bytes()),
+                            created_at_ms: e.created_at_ms,
+                            text: e.text.into_inner(),
+                            truncated: e.truncated,
+                        },
+                        check,
+                    });
+                }
+                rows.push(ReportDto {
+                    report_id: encode_id(row.report_id.as_bytes()),
+                    created_at_ms: s.created_at_ms,
+                    target_kind: s.target_kind,
+                    target_account: s.target_account.map(|id| encode_id(id.as_bytes())),
+                    channel_id: s.channel_id.map(|id| encode_id(id.as_bytes())),
+                    message_id: s.message_id.map(|id| encode_id(id.as_bytes())),
+                    reason: s.reason,
+                    note: s.note.into_inner(),
+                    evidence,
+                    state: row.state,
+                });
+            }
+            // Recheck after canonical message reads; no stale authority disclosure.
+            uc.reports(room, None, now).map_err(mapped)?;
+            let account = app
+                .devices()
+                .list_readonly()
+                .map_err(|_| DesktopStateError::DeviceProjection)?
+                .account_id;
+            Ok(ReportsResponse {
+                account_id: encode_id(account.as_bytes()),
+                space_id: encode_id(room.as_bytes()),
+                rows,
+                next_cursor: page.next.map(|id| encode_id(id.as_bytes())),
+            })
+        })
+        .await
+    }
+    pub async fn resolve_private_report(
+        &self,
+        space_id: String,
+        report_id: String,
+        state: u8,
+    ) -> Result<(), DesktopStateError> {
+        let room = parse_scoped_room_id(&space_id)?;
+        let id = parse_scoped_operation_id(&report_id)?;
+        if !(1..=2).contains(&state) {
+            return Err(scoped_invalid_input());
+        }
+        let app = self.app.clone();
+        self.with_report_device(move |device, now| {
+            app.scoped_rooms()
+                .resolve_report(device, room, id, state, now)
+                .map_err(mapped)
+        })
+        .await
+    }
+}

@@ -1,3 +1,4 @@
+import { openReport, personReport } from "../reporting/reportStore";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Ban, Check, EyeOff, MessageCircle, Undo2, UserMinus } from "lucide-react";
 import { useNavigate } from "react-router";
@@ -123,6 +124,7 @@ export function PersonCard({
             )}
           </>
         )}
+        <HubButton variant="quiet" onClick={() => openReport(personReport(contact.accountId, name))}>{messages.reporting.report}</HubButton>
         {contact.state === "blocked" && (
           <HubButton
             type="button"
