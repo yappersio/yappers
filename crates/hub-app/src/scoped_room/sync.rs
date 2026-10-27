@@ -4459,7 +4459,7 @@ fn handle_heads(
         repair.seed_round_trip(rtt);
     }
     peer.note_held(heads.iter().copied());
-    peer.note_scope_heads(scope_id, page, heads);
+    peer.note_scope_heads(scope_id, scope.kind, page, heads);
     let delivery_evidence = delivery.counts_lane(&scope);
     let mut held = Vec::new();
     let mut unknown = Vec::new();
@@ -6786,7 +6786,7 @@ pub(super) async fn serve_want_rounds_for_test(
     for (scope, heads) in peer_heads {
         let scope_id = derive_room_scope_id(scope)?;
         peer.note_held(heads.iter().copied());
-        peer.note_scope_heads(scope_id, 0, heads);
+        peer.note_scope_heads(scope_id, scope.kind, 0, heads);
         for head in heads {
             if let Some(operation) = app
                 .store()
@@ -7781,8 +7781,8 @@ struct PeerKnowledge {
     /// `held` by when each was first noted, oldest first.
     held_order: VecDeque<RoomOperationId>,
     /// At most `SCOPED_SYNC_MAX_TRACKED_HEADS` scopes the peer sent heads for,
-    /// with whether the latest round was unprompted and when it began. A new
-    /// scope at capacity evicts the first key, with no scan of scopes or members.
+    /// with whether the latest round was unprompted and when it began. Untracked
+    /// scopes at capacity are nudges, without evicting honest peers' earlier rounds.
     heads_rounds: BTreeMap<RoomScopeId, (bool, tokio::time::Instant)>,
     /// When this side last sent the peer a heads digest of each topic.
     digests_sent: BTreeMap<RoomScopeId, tokio::time::Instant>,
@@ -8012,7 +8012,18 @@ impl PeerKnowledge {
     /// heads round of `scope_id`: the first page starts the round afresh.
     /// At most [`SCOPED_SYNC_MAX_TRACKED_HEADS`] heads a scope, and as many
     /// scopes, are kept.
-    fn note_scope_heads(&mut self, scope_id: RoomScopeId, page: u16, heads: &[RoomOperationId]) {
+    fn note_scope_heads(
+        &mut self,
+        scope_id: RoomScopeId,
+        kind: RoomScopeKind,
+        page: u16,
+        heads: &[RoomOperationId],
+    ) {
+        // Writer lanes use chain positions, not governance heads closures. Do not
+        // let a large channel's lanes fill the slots needed by later governance scopes.
+        if kind == RoomScopeKind::WRITER_LANE {
+            return;
+        }
         if !self.scope_heads.contains_key(&scope_id)
             && self.scope_heads.len() >= SCOPED_SYNC_MAX_TRACKED_HEADS
         {
@@ -8339,6 +8350,9 @@ impl PeerKnowledge {
         page: u16,
     ) -> bool {
         let previous = self.heads_rounds.get(&scope_id).copied();
+        if previous.is_none() && self.heads_rounds.len() >= SCOPED_SYNC_MAX_TRACKED_HEADS {
+            return true;
+        }
         if page > 0
             && let Some((unprompted, _)) = previous
         {
@@ -8352,9 +8366,6 @@ impl PeerKnowledge {
                     && previous.is_none_or(|(_, began)| began < *sent)
             });
         let unprompted = previous.is_some() && !answers_digest;
-        if previous.is_none() && self.heads_rounds.len() >= SCOPED_SYNC_MAX_TRACKED_HEADS {
-            self.heads_rounds.pop_first();
-        }
         self.heads_rounds.insert(scope_id, (unprompted, now));
         unprompted
     }
@@ -10175,7 +10186,7 @@ mod heads_round_tests {
             // The same bookkeeping an empty Heads page runs in handle_heads,
             // before returning without operation lookups or authority checks.
             peer.unprompted_heads(scope_id, topic, 0);
-            peer.note_scope_heads(scope_id, 0, &[]);
+            peer.note_scope_heads(scope_id, RoomScopeKind::CHANNEL_AUTHORITY, 0, &[]);
             assert!(peer.heads_rounds.len() <= SCOPED_SYNC_MAX_TRACKED_HEADS);
             assert!(peer.scope_heads.len() <= SCOPED_SYNC_MAX_TRACKED_HEADS);
             last = Some((scope_id, topic));
@@ -10185,9 +10196,50 @@ mod heads_round_tests {
         for _ in 0..SCOPED_SYNC_MAX_TRACKED_HEADS * 2 {
             assert!(peer.unprompted_heads(scope_id, topic, 0));
             assert!(peer.unprompted_heads(scope_id, topic, 1));
-            peer.note_scope_heads(scope_id, 0, &[]);
+            peer.note_scope_heads(scope_id, RoomScopeKind::CHANNEL_AUTHORITY, 0, &[]);
         }
         assert_eq!(peer.heads_rounds.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
         assert_eq!(peer.scope_heads.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
+    }
+    #[test]
+    fn an_honest_peer_with_many_writer_lanes_keeps_early_rounds_and_limits_later_nudges() {
+        let mut peer = PeerKnowledge::default();
+        let mut tracked = Vec::new();
+        for index in 1..=SCOPED_SYNC_MAX_TRACKED_HEADS + 128 {
+            let mut writer = [0; 32];
+            writer[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            let scope = RoomScopeIdBody {
+                version: hub_core::wire::WireVersion::new(),
+                kind: RoomScopeKind::WRITER_LANE,
+                room_id: RoomId::from_bytes([1; 32]),
+                channel_id: Some(hub_core::ids::RoomChannelId::from_bytes([2; 32])),
+                subject_account_id: Some(AccountId::from_bytes(writer)),
+                authority_grant_id: Some(RoomOperationId::from_bytes(writer)),
+            };
+            scope.validate_shape().unwrap();
+            let id = derive_room_scope_id(&scope).unwrap();
+            let nudge = peer.unprompted_heads(id, None, 0);
+            if index <= SCOPED_SYNC_MAX_TRACKED_HEADS {
+                assert!(!nudge);
+                tracked.push(id);
+            } else {
+                assert!(
+                    nudge,
+                    "untracked overflow must not amplify pulls into fan-out"
+                );
+                assert!(!peer.heads_rounds.contains_key(&id));
+                assert!(peer.unprompted_heads(id, None, 1));
+            }
+            peer.note_scope_heads(id, scope.kind, 0, &[]);
+        }
+        let first_key = *tracked.iter().min().unwrap();
+        assert!(peer.heads_rounds.contains_key(&first_key));
+        assert!(peer.unprompted_heads(first_key, None, 0));
+        assert_eq!(peer.heads_rounds.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
+        assert!(peer.scope_heads.is_empty());
+        let governance = RoomScopeId::from_bytes([8; 32]);
+        let head = RoomOperationId::from_bytes([9; 32]);
+        peer.note_scope_heads(governance, RoomScopeKind::CHANNEL_AUTHORITY, 0, &[head]);
+        assert!(peer.scope_heads[&governance].contains(&head));
     }
 }
