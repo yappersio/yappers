@@ -19,10 +19,15 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
         .unwrap()
         .report;
     let uc = owner.app.scoped_rooms();
+    let mut events = owner.app.subscribe_state_invalidations();
     assert_eq!(
         uc.receive_report(room, member.id, topic(room).unwrap(), bytes.clone(), 1100)
             .unwrap(),
         id
+    );
+    assert_eq!(
+        events.try_recv().unwrap().scopes.as_slice(),
+        &[StateInvalidationScope::SpaceReports { room_id: room }]
     );
     assert_eq!(
         uc.receive_report(room, member.id, topic(room).unwrap(), bytes.clone(), 1100)

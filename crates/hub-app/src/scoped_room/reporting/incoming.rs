@@ -22,14 +22,18 @@ impl Incoming<'_> {
         {
             return Err(ReportError::Denied);
         }
-        let receipts = self.offers(offers)?;
-        let statuses = self.wants(remote, wants)?;
+        let (receipts, mut statuses) = self.offers(offers)?;
+        statuses.extend(self.wants(remote, wants)?);
         send_statuses(self.queue, remote, statuses);
         send_receipts(self.queue, remote, receipts, false, None);
         Ok(())
     }
-    fn offers(&self, offers: Vec<ReportOffer>) -> Result<Vec<ReportId>, ReportError> {
+    fn offers(
+        &self,
+        offers: Vec<ReportOffer>,
+    ) -> Result<(Vec<ReportId>, Vec<ReportStatusBytes>), ReportError> {
         let mut receipts = Vec::new();
+        let mut statuses = Vec::new();
         for o in offers {
             if o.target
                 .is_some_and(|target| target == self.local || target == self.peer)
@@ -49,12 +53,21 @@ impl Incoming<'_> {
                 self.queue.remember_report_receipt(o.id);
                 receipts.push(o.id);
                 let status = self.uc.app.store().private_report_status(self.room, o.id)?;
-                need = o.status.is_some_and(|hash| {
-                    status
-                        .as_ref()
-                        .and_then(|r| r.status.decode().ok())
-                        .is_none_or(|s| report_status_id(s.statement.as_bytes()) != hash)
-                });
+                let hash = status
+                    .as_ref()
+                    .map(|r| {
+                        r.status
+                            .decode()
+                            .map(|s| report_status_id(s.statement.as_bytes()))
+                    })
+                    .transpose()?;
+                need = o.status.is_some_and(|remote| Some(remote) != hash);
+                if is_report_moderator(&self.state, self.peer)
+                    && o.status != hash
+                    && let Some(row) = status
+                {
+                    statuses.push(row.status);
+                }
             }
             if let Some(hash) = o.status {
                 self.queue.remember_report_status(o.id, hash);
@@ -63,7 +76,7 @@ impl Incoming<'_> {
                 self.queue.relay_request(o.id, o.status);
             }
         }
-        Ok(receipts)
+        Ok((receipts, statuses))
     }
     fn wants(
         &self,

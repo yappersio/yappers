@@ -66,7 +66,6 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
   }
   const [rows, setRows] = useState<ReportRow[]>([]);
   const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState(false);
   const [standing, setStanding] = useState<ScopedSpaceModeration | null>(null);
   const [binding, setBinding] = useState("");
   const generation = useRef(0);
@@ -106,13 +105,16 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
             : collected,
         );
         setNext(after);
-        setError(false);
         setBinding(`${account}:${spaceId}`);
       } catch {
         if (token === generation.current) {
           setRows([]);
           setStanding(null);
-          setError(true);
+          toast.show({
+            tone: "warning",
+            title: text.error,
+            dedupeKey: `report-queue-read:${account}:${spaceId}`,
+          });
           setBinding(`${account}:${spaceId}`);
         }
       } finally {
@@ -125,7 +127,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
         }
       }
     },
-    [account, spaceId],
+    [account, spaceId, text.error],
   );
   useEffect(() => {
     generation.current++;
@@ -204,12 +206,10 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
     });
   }
   if (!account || binding !== `${account}:${spaceId}`) return null;
-  if (!standing && !error) return null;
+  if (!standing) return null;
   return (
     <section className="report-queue" aria-label={text.reports} data-reports-queue="">
-      {error ? (
-        <p role="status">{text.error}</p>
-      ) : rows.length === 0 ? (
+      {rows.length === 0 ? (
         <p>{text.empty}</p>
       ) : (
         groupReports(rows).map((group) => (

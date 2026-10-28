@@ -187,3 +187,64 @@ fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
     }
     assert!(frames.try_recv().is_err());
 }
+
+#[test]
+fn reporting_terminal_holder_repairs_a_later_stale_body_on_the_same_session() {
+    let (owner, member, room) = moderators();
+    let at = now().unwrap();
+    let a_store = owner.app.store();
+    let b_store = member.app.store();
+    let id = submit(&owner, room, 1, at);
+    let stale = a_store.private_report(room, id).unwrap().unwrap().report;
+    owner
+        .app
+        .scoped_rooms()
+        .resolve_report(owner.device(), room, id, 2, at + 1)
+        .unwrap();
+    let (a, mut af) = WriterQueue::new_for_test();
+    let (b, mut bf) = WriterQueue::new_for_test();
+    access(&a, &owner, &member, room);
+    access(&b, &member, &owner, room);
+    offer_changes(&owner.app, room, member.id, &a, None).unwrap();
+    assert_eq!(forward(&mut af, &member, &owner, room, &b, at + 2), 1);
+    offer_changes(&member.app, room, owner.id, &b, Some(vec![])).unwrap();
+    assert!(bf.try_recv().is_err());
+    assert!(b_store.private_report_meta(room, id).unwrap().is_none());
+    offer_changes(&owner.app, room, member.id, &a, Some(vec![id])).unwrap();
+    assert!(
+        af.try_recv().is_err(),
+        "the original terminal offer is already cached"
+    );
+
+    member
+        .app
+        .scoped_rooms()
+        .receive_report(room, owner.id, topic(room).unwrap(), stale, at + 3)
+        .unwrap();
+    assert!(b_store.private_report(room, id).unwrap().is_some());
+    offer_changes(&member.app, room, owner.id, &b, Some(vec![id])).unwrap();
+    assert_eq!(forward(&mut bf, &owner, &member, room, &a, at + 3), 1);
+    assert!(forward(&mut af, &member, &owner, room, &b, at + 3) > 0);
+    forward(&mut bf, &owner, &member, room, &a, at + 3);
+    assert_eq!(
+        a_store
+            .private_report_status(room, id)
+            .unwrap()
+            .unwrap()
+            .status,
+        b_store
+            .private_report_status(room, id)
+            .unwrap()
+            .unwrap()
+            .status
+    );
+    assert_eq!(
+        b_store
+            .private_report_meta(room, id)
+            .unwrap()
+            .unwrap()
+            .state,
+        2
+    );
+    assert!(b_store.private_report(room, id).unwrap().is_none());
+}

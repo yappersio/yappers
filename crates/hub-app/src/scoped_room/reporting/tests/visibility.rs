@@ -226,17 +226,3 @@ fn reporting_sibling_acknowledgement_is_not_independent_moderator_delivery() {
         1
     );
 }
-
-#[test]
-fn reporting_changes_publish_only_the_dedicated_scope() {
-    let owner = Account::new();
-    let member = Account::new();
-    let room = joined(&owner, &member);
-    let mut events = owner.app.subscribe_state_invalidations();
-    invalidate_reports(&owner.app, room, None);
-    let event = events.try_recv().unwrap();
-    assert_eq!(
-        event.scopes.as_slice(),
-        &[StateInvalidationScope::SpaceReports { room_id: room }]
-    );
-}
