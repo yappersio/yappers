@@ -11,7 +11,7 @@ use std::{
 use hub_app::{
     AccountContentRuntimeConfig, AccountNetworkRefresh, AccountNetworkRouteReport,
     AccountNetworkRuntimeConfig, AccountNetworkSupervisor, ContentResourceSignals,
-    DefaultMailboxRoute, FriendRequestIngress, HubApp, InitialVaultProtector,
+    FriendRequestIngress, HubApp, InitialVaultProtector,
 };
 use hub_core::{
     codec::decode_canonical_body,
@@ -27,42 +27,11 @@ use hub_net::{
     FilesystemBlobStore, FriendControlBody, FriendRequestHandler, FriendRequestService,
     FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder, PreparedFriendReceipt,
 };
-use hub_store::OutboxState;
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 use tokio::time::timeout;
-
-struct DropFirstFriendRequestReceipt {
-    inner: FriendRequestIngress,
-    drop_next: AtomicBool,
-    post_commit: Arc<AtomicBool>,
-}
-
-impl std::fmt::Debug for DropFirstFriendRequestReceipt {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("DropFirstFriendRequestReceipt")
-            .finish_non_exhaustive()
-    }
-}
-
-impl FriendRequestService for DropFirstFriendRequestReceipt {
-    async fn handle(
-        &self,
-        peer: AuthenticatedTransportPeer,
-        body: FriendControlBody,
-        authority: FinalizedArtifactAuthorityEvidence,
-    ) -> Result<PreparedFriendReceipt, FriendRequestServiceError> {
-        let receipt = self.inner.handle(peer, body, authority).await?;
-        if self.drop_next.swap(false, Ordering::AcqRel) {
-            self.post_commit.store(true, Ordering::Release);
-            return Err(FriendRequestServiceError::Rejected(
-                "simulated lost receipt",
-            ));
-        }
-        Ok(receipt)
-    }
-}
+#[path = "account_protocol_server/request_retry.rs"]
+mod request_retry;
 
 /// R-PAIR-4: pairing a sibling changes the account's manifest; the running
 /// network carries it in place -- same endpoint, same runtime, no restart --
@@ -73,18 +42,9 @@ async fn account_network_supervisor_applies_a_sibling_authority_change_in_place(
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     app.create_account(InitialVaultProtector::WindowsUser)
         .unwrap();
-    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[71; 32]), EndpointMode::LocalOnly)
-        .bind()
+    let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&app), EndpointMode::LocalOnly)
         .await
         .unwrap();
-    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let mut supervisor = AccountNetworkSupervisor::start(
-        Arc::clone(&app),
-        EndpointMode::LocalOnly,
-        mailbox_route.clone(),
-    )
-    .await
-    .unwrap();
     assert_eq!(
         supervisor.identity().unwrap().iroh_endpoint_id().as_bytes(),
         supervisor.endpoint_addr().unwrap().id.as_bytes()
@@ -138,7 +98,13 @@ async fn account_network_supervisor_applies_a_sibling_authority_change_in_place(
         .authorize_device(
             &added_device,
             IrohEndpointId::from_bytes(*added_endpoint.as_bytes()),
-            proof.manifest.id_body.governance_heads.clone(),
+            proof
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .clone(),
             1,
         )
         .unwrap();
@@ -146,18 +112,27 @@ async fn account_network_supervisor_applies_a_sibling_authority_change_in_place(
     // trusted, so the authorization commits together with it as the approver path does.
     let mut operations = proof.governance_operations.as_slice().to_vec();
     operations.push(authorization.clone());
-    let advanced = validate_complete_governance(proof.manifest.id_body.account_id, &operations)
-        .unwrap()
-        .authority_snapshot()
-        .unwrap()
-        .manifest()
-        .clone();
+    let advanced = validate_complete_governance(
+        proof.manifest.decode().unwrap().id_body.account_id,
+        &operations,
+    )
+    .unwrap()
+    .authority_snapshot()
+    .unwrap()
+    .manifest()
+    .clone();
     let mut catalog = ManifestCatalog::new();
     catalog.validate_and_insert(&advanced, &operations).unwrap();
     app.store()
         .append_governance_with_manifest(
             &authorization,
-            proof.manifest.id_body.governance_heads.as_slice(),
+            proof
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .as_slice(),
             &catalog.validated_manifest(advanced.manifest_id).unwrap(),
         )
         .unwrap();
@@ -171,7 +146,10 @@ async fn account_network_supervisor_applies_a_sibling_authority_change_in_place(
     else {
         panic!("a sibling's authority change is carried in place: {refresh:?}");
     };
-    assert_eq!(previous_manifest_id, proof.manifest.manifest_id);
+    assert_eq!(
+        previous_manifest_id,
+        proof.manifest.decode().unwrap().manifest_id
+    );
     assert_ne!(current_manifest_id, previous_manifest_id);
     assert_eq!(
         report.routes.manifest_refresh_routes + report.routes.unresolved_manifest_devices,
@@ -231,185 +209,6 @@ async fn account_network_supervisor_applies_a_sibling_authority_change_in_place(
 
     supervisor.shutdown().await.unwrap();
     client.close().await;
-    mailbox.close().await;
-}
-
-#[tokio::test]
-async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
-    let sender_directory = tempfile::tempdir().unwrap();
-    let receiver_directory = tempfile::tempdir().unwrap();
-    let sender = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
-    let receiver = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
-    sender
-        .create_account(InitialVaultProtector::WindowsUser)
-        .unwrap();
-    receiver
-        .create_account(InitialVaultProtector::WindowsUser)
-        .unwrap();
-    let sender_identity = sender.store().local_identity().unwrap().unwrap();
-    let receiver_identity = receiver.store().local_identity().unwrap().unwrap();
-    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[73; 32]), EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
-    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-
-    let receiver_node = receiver
-        .unlock_local_device_windows()
-        .unwrap()
-        .bind(EndpointMode::LocalOnly)
-        .await
-        .unwrap();
-    let receiver_card = receiver_node
-        .prepare_local_hub_card(&receiver, now_ms())
-        .unwrap();
-    let receiver_proof = receiver
-        .current_manifest_proof(receiver_identity.account_id())
-        .unwrap();
-    let receiver_ingress = FriendRequestIngress::new(
-        Arc::clone(&receiver),
-        receiver_node.shared_signing_device(),
-        receiver_proof,
-    )
-    .unwrap();
-    let post_commit = Arc::new(AtomicBool::new(false));
-    let receiver_ingress = DropFirstFriendRequestReceipt {
-        inner: receiver_ingress,
-        drop_next: AtomicBool::new(true),
-        post_commit: Arc::clone(&post_commit),
-    };
-    let receiver_router = HubRouterBuilder::new(receiver_node.endpoint().clone())
-        .accept_handler(
-            HubProtocol::FriendRequest,
-            FriendRequestHandler::new(receiver_ingress),
-        )
-        .unwrap()
-        .spawn()
-        .unwrap();
-
-    let sender_node = sender
-        .unlock_local_device_windows()
-        .unwrap()
-        .bind(EndpointMode::LocalOnly)
-        .await
-        .unwrap();
-    let sender_card = sender_node
-        .prepare_local_hub_card(&sender, now_ms())
-        .unwrap();
-    let sender_proof = sender
-        .current_manifest_proof(sender_identity.account_id())
-        .unwrap();
-    let sender_device = sender_node.shared_signing_device();
-    sender_node.shutdown().await;
-
-    let mut supervisor = AccountNetworkSupervisor::start(
-        Arc::clone(&sender),
-        EndpointMode::LocalOnly,
-        mailbox_route.clone(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(supervisor.route_report().unwrap().delivery_routes, 0);
-    let authored = sender
-        .friend_authoring()
-        .request(
-            Arc::clone(&sender_device),
-            sender_proof,
-            sender_card.card(),
-            receiver_card.card(),
-            FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            None,
-            now_ms(),
-            &mut OsEntropy,
-        )
-        .unwrap();
-    let delivery_id = authored.delivery.envelope.delivery_id;
-    let AccountNetworkRefresh::Reconciled(reconciled) =
-        supervisor.refresh_after_mutation().await.unwrap()
-    else {
-        panic!("contact mutation must not restart unchanged authority");
-    };
-    assert_eq!(reconciled.routes.delivery_routes, 1);
-    assert_eq!(reconciled.delivery_routes_applied, 1);
-    assert_eq!(reconciled.delivery_routes_removed, 0);
-    timeout(Duration::from_secs(10), async {
-        loop {
-            if post_commit.load(Ordering::Acquire) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        sender
-            .store()
-            .outbox()
-            .status(delivery_id)
-            .unwrap()
-            .unwrap()
-            .state,
-        OutboxState::Pending
-    );
-    supervisor.shutdown().await.unwrap();
-    supervisor = AccountNetworkSupervisor::start(
-        Arc::clone(&sender),
-        EndpointMode::LocalOnly,
-        mailbox_route.clone(),
-    )
-    .await
-    .unwrap();
-    let route_report = supervisor.route_report().unwrap();
-    assert_eq!(route_report.delivery_routes, 1);
-    assert_eq!(route_report.unresolved_delivery_peers, 0);
-    timeout(Duration::from_secs(10), async {
-        loop {
-            let status = sender
-                .store()
-                .outbox()
-                .status(delivery_id)
-                .unwrap()
-                .unwrap();
-            if status.state == OutboxState::Delivered {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let receiver_view = receiver
-        .rebuild_account_view(receiver_identity.account_id())
-        .unwrap();
-    assert!(
-        receiver_view
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .any(
-                |contact| contact.peer_account == sender_identity.account_id()
-                    && contact.state == ContactState::PENDING
-            )
-    );
-    sender
-        .friend_private_decisions()
-        .block(&sender_device, receiver_identity.account_id(), now_ms())
-        .unwrap();
-    let AccountNetworkRefresh::Reconciled(reconciled) =
-        supervisor.refresh_after_mutation().await.unwrap()
-    else {
-        panic!("block mutation must not restart unchanged authority");
-    };
-    assert_eq!(reconciled.routes.delivery_routes, 0);
-    assert_eq!(reconciled.delivery_routes_applied, 0);
-    assert_eq!(reconciled.delivery_routes_removed, 1);
-
-    supervisor.shutdown().await.unwrap();
-    receiver_router.shutdown().await.unwrap();
-    mailbox.close().await;
 }
 
 /// R-NET-4: the account's mailbox route going unreadable stops nothing: the
@@ -422,15 +221,9 @@ async fn an_unreadable_mailbox_route_keeps_the_network_running() {
     app.create_account(InitialVaultProtector::WindowsUser)
         .unwrap();
     let identity = app.store().local_identity().unwrap().unwrap();
-    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[75; 32]), EndpointMode::LocalOnly)
-        .bind()
+    let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&app), EndpointMode::LocalOnly)
         .await
         .unwrap();
-    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let mut supervisor =
-        AccountNetworkSupervisor::start(Arc::clone(&app), EndpointMode::LocalOnly, mailbox_route)
-            .await
-            .unwrap();
     app.store()
         .hub_cards()
         .remove_account(identity.account_id())
@@ -452,7 +245,6 @@ async fn an_unreadable_mailbox_route_keeps_the_network_running() {
     assert_eq!(recovered, AccountNetworkRouteReport::default());
     assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint);
     supervisor.shutdown().await.unwrap();
-    mailbox.close().await;
 }
 
 #[tokio::test]
@@ -472,17 +264,11 @@ async fn content_supervisor_restart_keeps_shared_blob_store_open() {
         .unwrap();
     let (signals, _) = tokio::sync::watch::channel(ContentResourceSignals::unknown());
     let content = AccountContentRuntimeConfig::new(blobs.clone(), signals.subscribe());
-    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[0x92; 32]), EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
-    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
 
     for _ in 0..2 {
         AccountNetworkSupervisor::start_with_content(
             Arc::clone(&app),
             EndpointMode::LocalOnly,
-            mailbox_route.clone(),
             AccountNetworkRuntimeConfig::default(),
             content.clone(),
         )
@@ -500,7 +286,6 @@ async fn content_supervisor_restart_keeps_shared_blob_store_open() {
     }
 
     blobs.shutdown().await.unwrap();
-    mailbox.close().await;
 }
 
 fn now_ms() -> u64 {

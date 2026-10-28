@@ -21,7 +21,6 @@ pub fn authorize_retained_device(
         .authorize_device(
             device,
             IrohEndpointId::from_bytes([171; 32]),
-            current.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(
                 current
                     .manifest()

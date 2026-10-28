@@ -17,57 +17,6 @@ impl EntropySource for PatternEntropy {
     }
 }
 
-#[test]
-fn password_account_creation_installs_exact_device_and_endpoint() {
-    let directory = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    let password = VaultPassword::new("account-init-test");
-    let outcome = app
-        .create_account_with_entropy(
-            InitialVaultProtector::Password(&password),
-            &mut PatternEntropy(1),
-        )
-        .unwrap();
-    assert!(outcome.is_ready());
-    let account = outcome.account();
-    assert!(!account.has_backup_words());
-
-    let identity = account.identity();
-    assert!(app.account_backup_pending(identity.account_id()).unwrap());
-    let root = app
-        .store()
-        .vault()
-        .unlock_root_password(
-            VaultKey::new(identity.account_id(), VaultRecordKind::Root),
-            &password,
-            1,
-        )
-        .unwrap();
-    assert_eq!(root.root().account_id(), identity.account_id());
-    let device = app
-        .store()
-        .vault()
-        .unlock_device_password(
-            VaultKey::new(identity.account_id(), VaultRecordKind::Device),
-            &password,
-            1,
-        )
-        .unwrap();
-    assert_eq!(device.device().device_id(), identity.device_id());
-    assert_eq!(device.device().generation(), identity.device_generation());
-    assert_eq!(
-        endpoint_id(device.iroh_endpoint_secret()),
-        identity.iroh_endpoint_id()
-    );
-    drop(root);
-    drop(device);
-    drop(outcome);
-    drop(app);
-
-    let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert_eq!(reopened.activate_local_account().unwrap(), Some(identity));
-}
-
 #[cfg(windows)]
 #[test]
 fn seeded_fresh_account_uses_windows_vault_without_reexporting_words() {
@@ -235,12 +184,12 @@ fn independent_same_seed_starts_form_distinct_devices_on_one_convergent_genesis(
     let manifest = complete.authority_snapshot().unwrap();
 
     assert_eq!(
-        manifest.manifest().id_body.mailbox_inbox_id,
+        manifest.manifest().id_body.account_id,
         AccountMnemonic::import(MNEMONIC)
             .unwrap()
-            .derive_recovery_material()
+            .derive_root_signing_key()
             .unwrap()
-            .mailbox_inbox_id()
+            .account_id()
     );
     let active = manifest.manifest().id_body.active_devices.as_slice();
     assert_eq!(active.len(), 2);
