@@ -11,7 +11,7 @@ use hub_core::{
     wire::{ContactState, RelationshipEventKind, WireVersion},
 };
 
-use crate::relationship_direction::{AcceptedRelationshipEvent, RelationshipDirectionReduction};
+use crate::relationship_direction::RelationshipDirectionReduction;
 
 pub const MAX_RELATIONSHIP_PAIR_EVENTS: usize = 4_096;
 pub const MAX_RELATIONSHIP_PAIR_CAUSAL_EDGES: usize = 135_168;
@@ -224,7 +224,7 @@ impl PublicBody {
 
 #[derive(Clone)]
 struct IndexedEvent {
-    accepted: AcceptedRelationshipEvent,
+    accepted: AcceptedPairRelationshipEvent,
     body: PublicBody,
     edges: Vec<RelationshipEventId>,
 }
@@ -304,38 +304,7 @@ pub fn reduce_relationship_pair(
     let accepted = statuses
         .iter()
         .filter(|(_, status)| **status == EventStatus::Accepted)
-        .map(|(event_id, _)| AcceptedPairRelationshipEvent {
-            event_id: *event_id,
-            event_account: events[event_id]
-                .accepted
-                .event()
-                .unsigned
-                .id_body
-                .account_id,
-            peer_account: events[event_id]
-                .accepted
-                .event()
-                .unsigned
-                .id_body
-                .peer_account,
-            author_device_id: events[event_id]
-                .accepted
-                .event()
-                .unsigned
-                .id_body
-                .author_device_id,
-            author_device_generation: events[event_id]
-                .accepted
-                .event()
-                .unsigned
-                .id_body
-                .author_device_generation,
-            kind: events[event_id].body.kind(),
-            request_id: events[event_id].body.request_id(),
-            referenced_event_id: events[event_id].body.selected_reference(),
-            causal_parents: events[event_id].edges.clone(),
-            provenance: events[event_id].accepted.provenance().clone(),
-        })
+        .map(|(event_id, _)| events[event_id].accepted.clone())
         .collect();
     let buffered = statuses
         .iter()
@@ -395,7 +364,9 @@ fn collect_events(
         .local_direction
         .accepted()
         .len()
-        .saturating_add(input.peer_direction.accepted().len());
+        .saturating_add(input.peer_direction.accepted().len())
+        .saturating_add(input.local_direction.accepted_requests().len())
+        .saturating_add(input.peer_direction.accepted_requests().len());
     if actual > MAX_RELATIONSHIP_PAIR_EVENTS {
         return Err(RelationshipPairReduceError::EventLimit {
             actual,
@@ -419,7 +390,18 @@ fn collect_events(
         edges.sort_unstable();
         edges.dedup();
         let candidate = IndexedEvent {
-            accepted: accepted.clone(),
+            accepted: AcceptedPairRelationshipEvent {
+                event_id: event.unsigned.event_id,
+                event_account: event.unsigned.id_body.account_id,
+                peer_account: event.unsigned.id_body.peer_account,
+                author_device_id: event.unsigned.id_body.author_device_id,
+                author_device_generation: event.unsigned.id_body.author_device_generation,
+                kind: body.kind(),
+                request_id: body.request_id(),
+                referenced_event_id: body.selected_reference(),
+                causal_parents: edges.clone(),
+                provenance: accepted.provenance().clone(),
+            },
             body,
             edges,
         };
@@ -435,6 +417,30 @@ fn collect_events(
             None => {
                 events.insert(event.unsigned.event_id, candidate);
             }
+        }
+    }
+    for node in input
+        .local_direction
+        .accepted_requests()
+        .iter()
+        .chain(input.peer_direction.accepted_requests())
+    {
+        let candidate = IndexedEvent {
+            accepted: node.clone(),
+            body: PublicBody::Requested {
+                request_id: node.request_id,
+            },
+            edges: Vec::new(),
+        };
+        if let Some(existing) = events.get(&node.event_id) {
+            if existing.accepted != candidate.accepted
+                || existing.body != candidate.body
+                || existing.edges != candidate.edges
+            {
+                return Err(RelationshipPairReduceError::DuplicateEventConflict);
+            }
+        } else {
+            events.insert(node.event_id, candidate);
         }
     }
     Ok(events)
@@ -546,8 +552,8 @@ fn validate_selected_reference(
     reference: RelationshipEventId,
     target: &IndexedEvent,
 ) -> Result<(), RelationshipPairRejectionReason> {
-    let author = event.accepted.event().unsigned.id_body.account_id;
-    let target_author = target.accepted.event().unsigned.id_body.account_id;
+    let author = event.accepted.event_account;
+    let target_author = target.accepted.event_account;
     let wrong_kind = || RelationshipPairRejectionReason::WrongReferencedKind {
         event_id: reference,
     };
@@ -626,7 +632,7 @@ fn project_contact(
         let event = &events[event_id];
         match event.body {
             PublicBody::Requested { request_id } => {
-                let requester = event.accepted.event().unsigned.id_body.account_id;
+                let requester = event.accepted.event_account;
                 requests
                     .entry(RequestKey {
                         request_id,
@@ -641,12 +647,7 @@ fn project_contact(
                 request_id,
                 requested,
             } => {
-                let requester = events[&requested]
-                    .accepted
-                    .event()
-                    .unsigned
-                    .id_body
-                    .account_id;
+                let requester = events[&requested].accepted.event_account;
                 requests
                     .entry(RequestKey {
                         request_id,
@@ -662,12 +663,7 @@ fn project_contact(
                 request_id,
                 requested,
             } => {
-                let requester = events[&requested]
-                    .accepted
-                    .event()
-                    .unsigned
-                    .id_body
-                    .account_id;
+                let requester = events[&requested].accepted.event_account;
                 requests
                     .entry(RequestKey {
                         request_id,
@@ -685,12 +681,7 @@ fn project_contact(
                 let PublicBody::Accepted { requested, .. } = events[&accepted].body else {
                     unreachable!("validated removal references acceptance")
                 };
-                let requester = events[&requested]
-                    .accepted
-                    .event()
-                    .unsigned
-                    .id_body
-                    .account_id;
+                let requester = events[&requested].accepted.event_account;
                 requests
                     .entry(RequestKey {
                         request_id,
@@ -787,7 +778,7 @@ fn request_view(
             peer_account,
             state: ContactState::PENDING,
             request_id: Some(request_id),
-            requested: Some(events[&event_id].accepted.provenance().clone()),
+            requested: Some(events[&event_id].accepted.provenance.clone()),
             accepted: None,
             private_policy_operation_id: None,
         }),
@@ -799,8 +790,8 @@ fn request_view(
             peer_account,
             state: ContactState::ACCEPTED,
             request_id: Some(request_id),
-            requested: Some(events[&requested].accepted.provenance().clone()),
-            accepted: Some(events[&event_id].accepted.provenance().clone()),
+            requested: Some(events[&requested].accepted.provenance.clone()),
+            accepted: Some(events[&event_id].accepted.provenance.clone()),
             private_policy_operation_id: None,
         }),
         RequestEvent::Closed { .. } => None,

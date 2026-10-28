@@ -26,6 +26,8 @@ use hub_viewbase::{
     RelationshipLaneReduceError, RelationshipLaneRejectionReason, RelationshipLaneSelector,
     reduce_relationship_lane,
 };
+#[path = "relationship_lane/request.rs"]
+mod request;
 
 #[test]
 fn active_lane_replay_gap_validation_and_copy_preference() {

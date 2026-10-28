@@ -270,6 +270,7 @@ impl Actor {
         assert!(lane.rejected().is_empty());
         assert!(lane.buffered().is_empty());
         reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: self.account,
             peer_account: peer,
             lanes: &[lane],

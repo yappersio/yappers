@@ -19,6 +19,12 @@ use crate::{
     governance::{CompleteGovernance, DeviceGenerationState, FreezeConstraint},
     manifest_catalog::ManifestCatalog,
 };
+mod authorization;
+mod request;
+pub use request::{
+    RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
+    reduce_relationship_request,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RelationshipLaneSelector {
@@ -606,49 +612,14 @@ fn validate_copy(
             RelationshipLaneRejectionReason::WrongSelector,
         ));
     }
-    if generation.is_none() {
-        return Err(CopyFailure::Buffered(
-            RelationshipLaneBufferReason::GovernanceUnavailable,
-        ));
-    }
-    let manifest = manifests
-        .manifest(body.author_manifest_id)
-        .ok_or(CopyFailure::Buffered(
-            RelationshipLaneBufferReason::MissingManifest {
-                manifest_id: body.author_manifest_id,
-            },
-        ))?;
-    if manifest.id_body.account_id != selector.event_account
-        || manifest
-            .id_body
-            .governance_heads
-            .as_slice()
-            .iter()
-            .any(|head| !accepted_governance.contains(head))
-    {
-        return Err(CopyFailure::Rejected(
-            RelationshipLaneRejectionReason::ManifestOutsideGovernance,
-        ));
-    }
-    let device = manifests
-        .active_device(
-            selector.event_account,
-            body.author_manifest_id,
-            selector.device_id,
-            selector.device_generation,
-        )
-        .ok_or(CopyFailure::Rejected(
-            RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
-        ))?;
-    if generation
-        .and_then(|state| state.authorization.as_ref())
-        .is_some_and(|authorization| authorization.signing_public_key != device.signing_public_key)
-    {
-        return Err(CopyFailure::Rejected(
-            RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
-        ));
-    }
-    verify_relationship_event_signature(device.signing_public_key, event)
+    let signing_key = authorization::authorize_author(
+        selector,
+        body.author_manifest_id,
+        generation,
+        accepted_governance,
+        manifests,
+    )?;
+    verify_relationship_event_signature(signing_key, event)
         .map_err(|_| CopyFailure::Rejected(RelationshipLaneRejectionReason::InvalidSignature))
 }
 

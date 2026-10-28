@@ -18,6 +18,7 @@ const EVENT_KEY_PREFIX: &str = "v1/rel/";
 const FREEZE_KEY_PREFIX: &str = "v1/freeze/";
 const RECORD_ID_HEX_LEN: usize = 64;
 const RECORD_ACTOR_CONTEXT: &str = "hub.relationship-record-actor.v1";
+mod request;
 
 pub const MAX_RELATIONSHIP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RELATIONSHIP_EVENTS: usize = 4_096;
@@ -510,7 +511,9 @@ struct RecordIdentity {
 
 impl RecordIdentity {
     fn from_record(record: &RelationshipDocumentRecord) -> Result<Self, RelationshipDocumentError> {
-        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+        {
             Ok(Self {
                 namespace: 1,
                 id: record
@@ -532,7 +535,9 @@ impl RecordIdentity {
     }
 
     fn sort_key(record: &RelationshipDocumentRecord) -> (u8, [u8; 32]) {
-        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+        {
             (1, record.event_id.map_or([0; 32], |id| id.into_bytes()))
         } else {
             (
@@ -702,6 +707,9 @@ fn record_from_identity(
     };
 
     if identity.namespace == 1 {
+        if let Some(record) = request::record(bytes, identity.id, descriptor) {
+            return record;
+        }
         let event = decode_canonical_body::<SignedRelationshipEvent>(bytes)
             .map_err(|_| RelationshipDocumentError::InvalidChange)?;
         let record = RelationshipDocumentRecord::relationship_event(&event)

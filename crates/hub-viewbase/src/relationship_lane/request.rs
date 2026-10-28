@@ -1,0 +1,223 @@
+//! RequestPlain consent uses the lane authorizer without entering lane sequencing.
+//! Re-reduced against complete authority; no I/O or ticket installation (I15/I21).
+#![deny(missing_docs, warnings)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use super::*;
+use crate::relationship_pair::{AcceptedPairRelationshipEvent, PublicRelationshipEventKind};
+use hub_core::{
+    bounded::BoundedVec,
+    codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
+    ids::FriendRequestId,
+    mailbox_next::request::RequestPlain,
+    relationship_publication::derive_relationship_mailbox_request_id,
+    view::RelationshipEventProvenance,
+    wire::WireVersion,
+};
+use hub_crypto::mailbox_next::{PersistentDomain, verify_certificate, verify_persistent};
+
+/// Complete authority context for one exact signed request in a document pair.
+pub struct RelationshipRequestInput<'a> {
+    /// Either owner of this relationship document.
+    pub owner: AccountId,
+    /// The other document account; must differ from owner.
+    pub peer: AccountId,
+    /// Exact signed consent artifact; its sender determines the author direction.
+    pub request: &'a RequestPlain,
+    /// Sender's complete accepted governance; absent authority buffers.
+    pub governance: Option<&'a CompleteGovernance>,
+    /// Sender's retained, validated manifest anchors.
+    pub manifests: &'a ManifestCatalog,
+    /// Existing denial evidence for this exact author selector.
+    pub quarantine: RelationshipLaneQuarantine,
+}
+
+/// Inert failures remain distinct from missing authority and future semantics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelationshipRequestStatus {
+    /// Signed request can enter pair reduction, subject to direction/private denials.
+    Accepted,
+    /// Existing lane authority is incomplete and may be acquired within its budgets.
+    Buffered(RelationshipLaneBufferReason),
+    /// Proven invalid binding or denied author; no consent or capability effects.
+    Rejected(RelationshipLaneRejectionReason),
+    /// Retain future critical semantics without interpreting them as consent.
+    Unknown(UnknownPart),
+}
+
+/// Unforgeable result of request signature and shared lane authorization checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationshipRequestReduction {
+    status: RelationshipRequestStatus,
+    accepted: Option<AcceptedPairRelationshipEvent>,
+}
+impl RelationshipRequestReduction {
+    /// Classifies acceptance, temporary missing authority, invalid or future input.
+    pub fn status(&self) -> &RelationshipRequestStatus {
+        &self.status
+    }
+    /// Validated requested node, with no lane position or causal parents.
+    /// Direction reduction must still apply its selector and lane denials.
+    pub fn accepted(&self) -> Option<&AcceptedPairRelationshipEvent> {
+        self.accepted.as_ref()
+    }
+}
+
+/// Reduces one request using the same manifest/device gate as signed lane events.
+/// Missing field 1 is inert. Frozen authors cannot establish an out-of-lane node:
+/// unlike signed lane events, requests have no prefix position in a freeze opening.
+pub fn reduce_relationship_request(
+    input: RelationshipRequestInput<'_>,
+) -> RelationshipRequestReduction {
+    let result = validate(&input);
+    match result {
+        Ok(accepted) => RelationshipRequestReduction {
+            status: RelationshipRequestStatus::Accepted,
+            accepted: Some(accepted),
+        },
+        Err(status) => RelationshipRequestReduction {
+            status,
+            accepted: None,
+        },
+    }
+}
+
+fn validate(
+    input: &RelationshipRequestInput<'_>,
+) -> Result<AcceptedPairRelationshipEvent, RelationshipRequestStatus> {
+    let rejected = RelationshipRequestStatus::Rejected;
+    let request = input.request;
+    let raw = encode_canonical_body(request).map_err(canonical_failure)?;
+    decode_canonical_body::<RequestPlain>(&raw).map_err(canonical_failure)?;
+    let anchor = request.ext.author_manifest_id.ok_or(rejected(
+        RelationshipLaneRejectionReason::InvalidCanonicalEvent,
+    ))?;
+    if input.owner == input.peer
+        || request.sender == request.recipient
+        || !((request.sender == input.owner && request.recipient == input.peer)
+            || (request.sender == input.peer && request.recipient == input.owner))
+    {
+        return Err(rejected(RelationshipLaneRejectionReason::WrongSelector));
+    }
+    let certificate = request.certificate.decode().map_err(canonical_failure)?;
+    let verified = verify_certificate(request.sender, &certificate)
+        .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
+    verify_persistent(
+        verified.signing_key(),
+        PersistentDomain::Request,
+        &[request.sender.as_bytes()],
+        &request.unsigned_bytes().map_err(canonical_failure)?,
+        request.signature,
+    )
+    .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
+    let selector = RelationshipLaneSelector {
+        event_account: request.sender,
+        peer_account: request.recipient,
+        device_id: certificate.device_id,
+        device_generation: certificate.device_generation,
+    };
+    if input
+        .quarantine
+        .denies(selector)
+        .map_err(|_| rejected(RelationshipLaneRejectionReason::WrongSelector))?
+    {
+        return Err(rejected(
+            RelationshipLaneRejectionReason::LaneOverflowQuarantine,
+        ));
+    }
+    let governance = input.governance.ok_or(RelationshipRequestStatus::Buffered(
+        RelationshipLaneBufferReason::GovernanceUnavailable,
+    ))?;
+    if governance.reduction().account_id != request.sender {
+        return Err(rejected(RelationshipLaneRejectionReason::WrongSelector));
+    }
+    let generation = find_generation(governance, selector);
+    let accepted_governance = governance
+        .reduction()
+        .accepted
+        .iter()
+        .map(|node| node.governance_op_id)
+        .collect();
+    let key = authorization::authorize_author(
+        selector,
+        ManifestId::from_bytes(anchor),
+        generation,
+        &accepted_governance,
+        input.manifests,
+    )
+    .map_err(author_failure)?;
+    if key != verified.signing_key() {
+        return Err(rejected(
+            RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
+        ));
+    }
+    let generation = generation.ok_or(RelationshipRequestStatus::Buffered(
+        RelationshipLaneBufferReason::GovernanceUnavailable,
+    ))?;
+    if generation.freezes.len() > 3 {
+        return Err(rejected(
+            RelationshipLaneRejectionReason::TooManyFreezeConstraints,
+        ));
+    }
+    if !generation.freezes.is_empty() {
+        return Err(rejected(RelationshipLaneRejectionReason::FreezeExcluded));
+    }
+    if generation.authorization.is_none()
+        || generation.conflicting_authorizations
+        || !generation.conflict_resolved
+    {
+        return Err(RelationshipRequestStatus::Buffered(
+            RelationshipLaneBufferReason::GovernanceUnavailable,
+        ));
+    }
+    if !generation.active {
+        return Err(rejected(
+            RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
+        ));
+    }
+    let event_id = derive_relationship_mailbox_request_id(request).map_err(canonical_failure)?;
+    let provenance = RelationshipEventProvenance {
+        version: WireVersion::new(),
+        event_id,
+        event_account: request.sender,
+        author_manifest_id: ManifestId::from_bytes(anchor),
+        governance_heads: BoundedVec::new(governance.reduction().governance_heads.clone())
+            .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidCanonicalEvent))?,
+        freeze_governance_ids: BoundedVec::new(Vec::new())
+            .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidCanonicalEvent))?,
+    };
+    provenance
+        .validate_shape()
+        .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidCanonicalEvent))?;
+    Ok(AcceptedPairRelationshipEvent {
+        event_id,
+        event_account: request.sender,
+        peer_account: request.recipient,
+        author_device_id: certificate.device_id,
+        author_device_generation: certificate.device_generation,
+        kind: PublicRelationshipEventKind::Requested,
+        request_id: FriendRequestId::from_bytes(request.request_id),
+        referenced_event_id: None,
+        causal_parents: Vec::new(),
+        provenance,
+    })
+}
+fn canonical_failure(error: CanonicalWireError) -> RelationshipRequestStatus {
+    match error {
+        CanonicalWireError::Unknown(part) => RelationshipRequestStatus::Unknown(part),
+        _ => RelationshipRequestStatus::Rejected(
+            RelationshipLaneRejectionReason::InvalidCanonicalEvent,
+        ),
+    }
+}
+fn author_failure(failure: CopyFailure) -> RelationshipRequestStatus {
+    match failure {
+        CopyFailure::Buffered(reason) => RelationshipRequestStatus::Buffered(reason),
+        CopyFailure::Rejected(reason) => RelationshipRequestStatus::Rejected(reason),
+    }
+}
