@@ -8,7 +8,7 @@
 //!
 //! `app-lock-changed` with the whole [`AppLockStatusResponse`] after every
 //! change: a lock, an unlock, a password set, changed or removed, and an
-//! account created or imported. A password set, changed or removed sends
+//! account created or imported. A successful unlock or password set, changed or removed sends
 //! `deadhand-changed` too (`deadhand_commands.rs`).
 //!
 //! The duress password at `app_unlock` never answers: it wipes this device
@@ -78,6 +78,7 @@ pub async fn app_unlock(
             keys_opened,
         } => {
             emit(&app, status);
+            emit_deadhand_status(&app);
             if keys_opened {
                 crate::spawn_network_start(app);
             }

@@ -131,6 +131,7 @@ pub enum AppPasswordError {
     RestorePending,
     #[error("the deadhand triggers could not be turned off")]
     TriggersOff(#[source] std::io::Error),
+    /// Authenticated unlock activity could not be saved durably; the unlock is refused.
     #[error("the inactivity timer activity could not be saved")]
     ActivityNotSaved,
     #[error("the app password worker stopped")]

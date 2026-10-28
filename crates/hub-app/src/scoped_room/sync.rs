@@ -8339,10 +8339,11 @@ impl PeerKnowledge {
     /// session, as its opening round or a newly visible scope sends, and not
     /// the answer to a digest of the topic this side sent within
     /// [`SCOPED_SYNC_DIGEST_ANSWER_WINDOW`] -- the scope's first round since
-    /// that digest went out. A digest is answered once: since the opening
-    /// round sends every topic's digest (ADR 0055 plan slice S46g), a nudge
-    /// soon after it is still a nudge. A later page belongs to its round's
-    /// first.
+    /// that digest went out. Tracked scopes answer a digest once: since the opening
+    /// round sends every topic's digest (ADR 0055 plan slice S46g), their later nudges
+    /// remain nudges. A later page belongs to its round's first. At capacity, an
+    /// untracked scope is prompted throughout the digest answer window; otherwise it
+    /// is a nudge. Overflow scopes are never inserted or used to evict tracked scopes.
     fn unprompted_heads(
         &mut self,
         scope_id: RoomScopeId,

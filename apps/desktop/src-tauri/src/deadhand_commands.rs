@@ -14,7 +14,7 @@
 //! `deadhand-changed` with the whole [`DeadhandStatusResponse`] after every
 //! change: a trigger turned on, changed or off, and the app password set,
 //! changed or removed (which makes the triggers available, or turns them
-//! off).
+//! off), and a successful password or biometric unlock.
 
 use tauri::{AppHandle, Emitter, Manager, State};
 

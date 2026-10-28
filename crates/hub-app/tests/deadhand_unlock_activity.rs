@@ -213,6 +213,8 @@ async fn corrupt_deadhand_settings_cannot_permanently_block_unlock() {
         AppPasswordEntry::Unlocked
     ));
     assert!(!app.deadhand_inactivity_due(T0 + 100 * DAY_MS));
+    assert!(!app.deadhand_inactivity_due(T0 + 101 * DAY_MS));
+    assert!(!directory.path().join("deadhand.armed").exists());
 }
 
 #[tokio::test]
@@ -237,6 +239,7 @@ async fn corrupt_activity_is_repaired_by_unlock_without_reading_it_first() {
         Some(UNLOCK_AT)
     );
     assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+    assert!(!directory.path().join("deadhand.armed").exists());
 }
 
 #[tokio::test]
@@ -261,6 +264,7 @@ async fn unreadable_settings_still_save_activity_and_allow_unlock() {
             .unwrap(),
         hub_app::DeadhandStart::Continue
     );
+    assert!(!directory.path().join("deadhand.armed").exists());
     let app = HubApp::open(Some(directory.path())).unwrap();
     assert_eq!(
         app.deadhand_settings().unwrap().last_unlocked_ms(),

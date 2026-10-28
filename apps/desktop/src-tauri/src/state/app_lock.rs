@@ -193,6 +193,7 @@ pub(crate) enum AppLockErrorKind {
     /// An account restore is still finishing; the device keys stay as they
     /// are until it does.
     RestorePending,
+    /// Authenticated activity could not be saved; the timer must not forget this unlock.
     ActivityNotSaved,
     /// A deadhand command's own refusal (`state/deadhand.rs`).
     Deadhand(DeadhandErrorKind),
@@ -306,7 +307,7 @@ impl DesktopState {
             return Ok(AppUnlock::Duress);
         }
         self.app_lock.set_locked(false);
-        self.deadhand_wake();
+        self.deadhand_moved();
         if keys_sealed {
             // The embedded mailbox waited for the keys with the network,
             // which it configures (see `ensure_embedded_mailbox_for_generation`).
@@ -526,7 +527,7 @@ impl DesktopState {
             .await
             .map_err(map_app_password_error)?;
         self.app_lock.set_locked(false);
-        self.deadhand_wake();
+        self.deadhand_moved();
         if keys_sealed {
             let _ = self.ensure_embedded_mailbox().await;
         }

@@ -208,13 +208,23 @@ pub enum DeadhandError {
 }
 
 impl HubApp {
+    /// The settings view tolerates damaged metadata so panic remains available and
+    /// password-verified changes can reset corrupt settings. Wipe decisions stay strict.
     pub fn deadhand_settings(&self) -> Result<DeadhandSettings, DeadhandError> {
         let mut pending = self
             .app_password
             .deadhand_pending_activity
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        settings_with_activity(self.store().data_dir(), &mut pending).map(|stored| stored.view())
+        let data_dir = self.store().data_dir();
+        let stored = settings_for_edit(data_dir)?;
+        match settings_with_activity(data_dir, &mut pending, stored.clone()) {
+            Ok(stored) => Ok(stored.view()),
+            Err(error) => {
+                tracing::warn!(%error, "deadhand view is using settings without activity");
+                Ok(stored.view())
+            }
+        }
     }
 
     /// Whether the inactivity timer's period has passed since the app was
@@ -229,7 +239,8 @@ impl HubApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let data_dir = self.store().data_dir();
-        settings_with_activity(data_dir, &mut pending)
+        load_settings_file(data_dir)
+            .and_then(|stored| settings_with_activity(data_dir, &mut pending, stored))
             .is_ok_and(|stored| inactivity_wipe_due(data_dir, &stored, now_ms))
     }
 
@@ -255,13 +266,12 @@ impl HubApp {
                 *pending = None;
                 return Ok(());
             }
-            Err(error @ DeadhandError::Io { .. }) => {
-                tracing::warn!(%error, "deadhand settings are unreadable; saving activity separately");
+            Err(error) => {
+                tracing::warn!(%error, "deadhand settings unreadable; saving activity separately");
                 store_activity(data_dir, activity)?;
                 *pending = None;
                 return Ok(());
             }
-            Err(error) => return Err(error),
         };
         if stored.inactivity_days.is_none() {
             *pending = None;
@@ -285,8 +295,12 @@ impl HubApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let data_dir = self.store().data_dir();
-        let mut stored = load_settings(data_dir)?;
-        if let Some(activity) = pending.or(load_activity(data_dir)?) {
+        let mut stored = load_settings_file(data_dir)?;
+        if stored.inactivity_days.is_none() {
+            *pending = None;
+            return Ok(());
+        }
+        if let Some(activity) = pending_activity(data_dir, *pending)? {
             stored.last_unlocked_ms = activity;
             store_activity(data_dir, stored.last_unlocked_ms)?;
             persist_settings(data_dir, &stored)?;
@@ -310,7 +324,7 @@ impl HubApp {
         }
         let _operation = self.app_password.operations.lock().await;
         self.check_deadhand_password(password, now_ms).await?;
-        let mut next = load_settings(self.store().data_dir())?;
+        let mut next = settings_for_edit(self.store().data_dir())?;
         let enabling = next.panic_shortcut.is_none() && shortcut.is_some();
         next.panic_shortcut = shortcut;
         self.store_deadhand_change(next, enabling, proof, now_ms)
@@ -333,7 +347,7 @@ impl HubApp {
             Some(duress) => Some(self.duress_verifier(identity, duress).await?),
             None => None,
         };
-        let mut next = load_settings(self.store().data_dir())?;
+        let mut next = settings_for_edit(self.store().data_dir())?;
         let enabling = next.duress.is_none() && verifier.is_some();
         next.duress = verifier;
         self.store_deadhand_change(next, enabling, proof, now_ms)
@@ -356,7 +370,7 @@ impl HubApp {
         }
         let _operation = self.app_password.operations.lock().await;
         self.check_deadhand_password(password, now_ms).await?;
-        let mut next = load_settings(self.store().data_dir())?;
+        let mut next = settings_for_edit(self.store().data_dir())?;
         let enabling = next.inactivity_days.is_none() && days.is_some();
         next.inactivity_days = days;
         self.store_deadhand_change(next, enabling, proof, now_ms)
@@ -494,7 +508,8 @@ impl HubApp {
         *pending = Some(activity);
         next.last_unlocked_ms = activity;
         let data_dir = self.store().data_dir();
-        if next.inactivity_days.is_some() || load_settings(data_dir)?.inactivity_days.is_some() {
+        if next.inactivity_days.is_some() || settings_for_edit(data_dir)?.inactivity_days.is_some()
+        {
             store_activity(data_dir, activity)?;
             *pending = None;
         }
@@ -778,6 +793,18 @@ fn load_settings_file(data_dir: &Path) -> Result<StoredDeadhand, DeadhandError> 
     }
 }
 
+/// Only views and password-verified changes may treat corrupt settings as off.
+/// I/O errors remain errors, and startup and inactivity decisions never use this fallback.
+fn settings_for_edit(data_dir: &Path) -> Result<StoredDeadhand, DeadhandError> {
+    match load_settings_file(data_dir) {
+        Err(DeadhandError::Corrupt) => {
+            tracing::warn!("deadhand settings are corrupt; showing all triggers off");
+            Ok(StoredDeadhand::default())
+        }
+        result => result,
+    }
+}
+
 fn load_settings(data_dir: &Path) -> Result<StoredDeadhand, DeadhandError> {
     let mut stored = load_settings_file(data_dir)?;
     if stored.inactivity_days.is_some()
@@ -806,32 +833,45 @@ fn load_activity(data_dir: &Path) -> Result<Option<u64>, DeadhandError> {
 }
 
 fn store_activity(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
+    retry_activity_write(|| store_activity_once(data_dir, activity))
+}
+
+fn store_activity_once(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
     let mut bytes = [0; 16];
     bytes[..8].copy_from_slice(ACTIVITY_MAGIC);
     bytes[8..].copy_from_slice(&activity.to_be_bytes());
     let staged = data_dir.join(STAGED_ACTIVITY_FILE);
     let path = data_dir.join(ACTIVITY_FILE);
-    retry_activity_write(|| {
-        match fs::symlink_metadata(&staged) {
-            Ok(metadata) if !metadata.file_type().is_file() => {
-                // Do not follow links or recursively delete unexpected profile contents.
-                let removed = if metadata.is_dir() {
-                    fs::remove_dir(&staged)
-                } else {
-                    fs::remove_file(&staged)
-                };
-                removed.map_err(|error| io_error("clear activity staging path", &staged, error))?;
+    remove_non_file(&staged)
+        .map_err(|error| io_error("clear activity staging path", &staged, error))?;
+    write_staged_synced(&staged, &bytes)
+        .map_err(|error| io_error("stage activity", &staged, error))?;
+    // Keep regular-file targets until the atomic replacement. Never follow links or
+    // recursively delete unexpected profile contents; a non-empty directory refuses unlock.
+    remove_non_file(&path).map_err(|error| io_error("clear activity target", &path, error))?;
+    fs::rename(&staged, &path).map_err(|error| io_error("replace activity", &path, error))?;
+    sync_directory(data_dir).map_err(|error| io_error("sync activity", data_dir, error))
+}
+
+/// Removes empty directories and links, leaving regular files and non-empty directories alone.
+fn remove_non_file(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            let directory = metadata.is_dir();
+            #[cfg(windows)]
+            let directory = {
+                use std::os::windows::fs::FileTypeExt;
+                directory || metadata.file_type().is_symlink_dir()
+            };
+            if directory {
+                fs::remove_dir(path)
+            } else {
+                fs::remove_file(path)
             }
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                return Err(io_error("inspect activity staging path", &staged, error));
-            }
-            _ => {}
         }
-        write_synced(&staged, &bytes)
-            .map_err(|error| io_error("stage activity", &staged, error))?;
-        fs::rename(&staged, &path).map_err(|error| io_error("replace activity", &path, error))?;
-        sync_directory(data_dir).map_err(|error| io_error("sync activity", data_dir, error))
-    })
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 fn retry_activity_write(
@@ -855,18 +895,19 @@ fn remove_activity(data_dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Applies pending activity even when its settings retry fails. The caller holds
-/// `deadhand_pending_activity`; startup also reads the independent durable activity record.
+/// Applies pending or durable activity even when its settings retry fails. Activity read
+/// errors propagate: only the settings view may fall back, never an inactivity decision.
+/// The caller holds `deadhand_pending_activity` and supplies settings read under that lock.
 fn settings_with_activity(
     data_dir: &Path,
     pending: &mut Option<u64>,
+    mut stored: StoredDeadhand,
 ) -> Result<StoredDeadhand, DeadhandError> {
-    let mut stored = load_settings(data_dir)?;
     if stored.inactivity_days.is_none() {
         *pending = None;
         return Ok(stored);
     }
-    let Some(activity) = pending.or(load_activity(data_dir)?) else {
+    let Some(activity) = pending_activity(data_dir, *pending)? else {
         return Ok(stored);
     };
     stored.last_unlocked_ms = activity;
@@ -880,6 +921,14 @@ fn settings_with_activity(
         Err(error) => tracing::warn!(%error, "the deadhand's pending activity write will retry"),
     }
     Ok(stored)
+}
+
+/// Unsaved authenticated activity takes precedence; do not read a possibly broken old record.
+fn pending_activity(data_dir: &Path, pending: Option<u64>) -> Result<Option<u64>, DeadhandError> {
+    match pending {
+        Some(activity) => Ok(Some(activity)),
+        None => load_activity(data_dir),
+    }
 }
 
 /// Replaces the settings file whole: a staged copy is on the disk before it
@@ -898,7 +947,7 @@ fn persist_settings(data_dir: &Path, stored: &StoredDeadhand) -> Result<(), Dead
     let encoded = stored.encode()?;
     let staged = data_dir.join(STAGED_SETTINGS_FILE);
     let path = data_dir.join(SETTINGS_FILE);
-    write_synced(&staged, &encoded)
+    write_staged_synced(&staged, &encoded)
         .map_err(|source| io_error("stage settings", &staged, source))?;
     fs::rename(&staged, &path).map_err(|source| io_error("replace settings", &path, source))?;
     sync_directory(data_dir).map_err(|source| io_error("sync directory", data_dir, source))?;
@@ -1028,6 +1077,18 @@ fn delete_data(data_dir: &Path, keep: &[&str]) -> Result<(), DeadhandError> {
 
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// A stage is disposable. Unlink it first, then refuse any entry planted before open;
+/// `create_new` never follows a symlink. Directories remain errors unless explicitly repaired.
+fn write_staged_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = File::options().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

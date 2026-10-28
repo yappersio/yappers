@@ -69,6 +69,69 @@ fn assert_fresh_install(state: &DesktopState) {
 }
 
 #[tokio::test]
+async fn corrupt_settings_can_be_reset_and_reenabled_from_the_password_checked_screen() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let path = directory.path().join("deadhand.bin");
+    std::fs::write(&path, b"junk settings").unwrap();
+    let view = state.deadhand_status().unwrap();
+    assert!(view.available && view.recovery_words_available);
+    assert!(view.panic_shortcut.is_none() && view.inactivity_days.is_none());
+    let reset = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), None, None)
+        .await
+        .unwrap();
+    assert!(reset.inactivity_days.is_none());
+    assert!(!path.exists());
+    std::fs::write(&path, b"junk settings").unwrap();
+    assert_refused(
+        state
+            .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), None)
+            .await,
+        DeadhandErrorKind::RecoveryProofRequired,
+    );
+    let proof = words_proof(&state).await;
+    let enabled = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    assert_eq!(enabled.inactivity_days, Some(3));
+    assert!(enabled.seq > view.seq);
+}
+
+#[tokio::test]
+async fn panic_status_survives_broken_activity_and_unlock_moves_its_sequence() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_panic(
+            PASSWORD.to_owned(),
+            Some("Control+Alt+KeyP".to_owned()),
+            Some(proof),
+        )
+        .await
+        .unwrap();
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+    std::fs::write(directory.path().join("deadhand.activity"), b"junk activity").unwrap();
+    let before = state.deadhand_status().unwrap();
+    assert_eq!(before.panic_shortcut.as_deref(), Some("Control+Alt+KeyP"));
+    assert!(matches!(
+        state.app_unlock(PASSWORD.to_owned()).await.unwrap(),
+        AppUnlock::Unlocked { .. }
+    ));
+    let after = state.deadhand_status().unwrap();
+    assert!(after.seq > before.seq);
+    assert_eq!(after.panic_shortcut, before.panic_shortcut);
+    assert!(after.last_unlocked_at_ms >= before.last_unlocked_at_ms);
+}
+
+#[tokio::test]
 async fn the_status_follows_the_app_password_and_every_change_moves_it_on() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();

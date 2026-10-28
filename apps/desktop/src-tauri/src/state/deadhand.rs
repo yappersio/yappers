@@ -439,8 +439,8 @@ impl DesktopState {
         }
     }
 
-    /// Moves the deadhand status on: the app password was set or removed,
-    /// which turns the triggers available or off.
+    /// Moves the deadhand status on: triggers changed, the password changed,
+    /// or an authenticated unlock renewed activity.
     pub(super) fn deadhand_moved(&self) {
         self.deadhand.seq.fetch_add(1, Ordering::AcqRel);
         self.deadhand_wake();

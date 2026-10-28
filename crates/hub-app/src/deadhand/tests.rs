@@ -1057,6 +1057,13 @@ async fn panic_and_duress_do_not_read_corrupt_or_unreadable_activity() {
         } else {
             fs::write(&activity, b"corrupt activity").unwrap();
         }
+        let view = app.deadhand_settings().unwrap();
+        assert_eq!(view.panic_shortcut(), Some("Control+Alt+KeyP"));
+        assert_eq!(view.last_unlocked_ms(), Some(T0));
+        // A view fallback must never authorize an inactivity wipe from stale settings.
+        assert!(!app.deadhand_inactivity_due(T0 + 100 * DAY_MS));
+        assert!(!app.deadhand_inactivity_due(T0 + 101 * DAY_MS));
+        assert!(!directory.path().join(ARMED_FILE).exists());
         assert!(duress_matches(directory.path(), &password("duress")));
         assert!(!duress_matches(directory.path(), &password("wrong")));
         app.confirm_deadhand_wipe(password("right"), T0 + 1)
@@ -1070,6 +1077,17 @@ async fn panic_and_duress_do_not_read_corrupt_or_unreadable_activity() {
         ));
         assert!(app.app_password_status().unwrap().keys_sealed());
         assert!(!directory.path().join(WIPE_MARKER_FILE).exists());
+        assert_eq!(
+            app.unlock_app_password(password("right"), T0 + 600_000)
+                .await
+                .unwrap(),
+            AppPasswordEntry::Unlocked
+        );
+        assert!(!activity.is_dir());
+        assert_eq!(
+            app.deadhand_settings().unwrap().last_unlocked_ms(),
+            Some(T0 + 600_000)
+        );
     }
 }
 
@@ -1110,12 +1128,226 @@ fn a_transient_windows_write_lock_is_retried_without_refusing_activity() {
         .share_mode(0)
         .open(staged)
         .unwrap();
+    let (failed, wait_for_failure) = std::sync::mpsc::channel();
+    let (released, wait_for_release) = std::sync::mpsc::channel();
     let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(75));
+        wait_for_failure.recv().unwrap();
         drop(guard);
+        released.send(()).unwrap();
     });
-    let result = store_activity(directory.path(), T0);
+    let mut attempts = 0;
+    let result = retry_activity_write(|| {
+        attempts += 1;
+        let result = store_activity_once(directory.path(), T0);
+        if attempts == 1 {
+            assert!(
+                result.is_err(),
+                "the first write must encounter the real lock"
+            );
+            failed.send(()).unwrap();
+            wait_for_release.recv().unwrap();
+        }
+        result
+    });
     release.join().unwrap();
     result.unwrap();
+    assert_eq!(attempts, 2);
     assert_eq!(load_activity(directory.path()).unwrap(), Some(T0));
+}
+
+#[tokio::test]
+async fn damaged_metadata_unlocks_and_never_arms_from_the_old_deadline_across_restart() {
+    for fault in [
+        "settings corrupt",
+        "activity corrupt",
+        "settings unreadable",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = password_account(directory.path(), "right");
+        store(
+            directory.path(),
+            StoredDeadhand {
+                inactivity_days: Some(3),
+                last_unlocked_ms: T0,
+                ..Default::default()
+            },
+        );
+        let settings = directory.path().join(SETTINGS_FILE);
+        let saved = fs::read(&settings).unwrap();
+        match fault {
+            "settings corrupt" => fs::write(&settings, b"junk settings").unwrap(),
+            "activity corrupt" => {
+                fs::create_dir(directory.path().join(STAGED_SETTINGS_FILE)).unwrap();
+                fs::write(directory.path().join(ACTIVITY_FILE), b"junk activity").unwrap();
+            }
+            _ => {
+                fs::remove_file(&settings).unwrap();
+                fs::create_dir(&settings).unwrap();
+            }
+        }
+        let activity = T0 + 5 * DAY_MS / 2;
+        assert_eq!(
+            app.unlock_app_password(password("right"), activity)
+                .await
+                .unwrap(),
+            AppPasswordEntry::Unlocked
+        );
+        drop(app); // No status read, flush or retry before the crash-style restart.
+        if fault == "settings unreadable" {
+            fs::remove_dir(&settings).unwrap();
+            fs::write(&settings, saved).unwrap();
+        }
+        for now in [T0 + 3 * DAY_MS, T0 + 4 * DAY_MS] {
+            assert_eq!(
+                deadhand_start(directory.path(), now, &[]).await.unwrap(),
+                DeadhandStart::Continue
+            );
+            assert!(!directory.path().join(ARMED_FILE).exists(), "{fault}");
+        }
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        if fault == "settings corrupt" {
+            assert_eq!(
+                app.deadhand_settings().unwrap(),
+                DeadhandSettings::default()
+            );
+        } else {
+            assert_eq!(
+                app.deadhand_settings().unwrap().last_unlocked_ms(),
+                Some(activity)
+            );
+            assert!(!app.deadhand_inactivity_due(activity + 3 * DAY_MS));
+            assert!(app.deadhand_inactivity_due(activity + 4 * DAY_MS));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_nonempty_activity_directory_refuses_unlock_without_deleting_contents() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "right");
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..Default::default()
+        },
+    );
+    let target = directory.path().join(ACTIVITY_FILE);
+    fs::create_dir(&target).unwrap();
+    let keep = target.join("unexpected");
+    fs::write(&keep, b"keep").unwrap();
+    assert!(matches!(
+        app.unlock_app_password(password("right"), T0 + DAY_MS)
+            .await,
+        Err(AppPasswordError::ActivityNotSaved)
+    ));
+    assert!(app.app_password_status().unwrap().keys_sealed());
+    assert_eq!(fs::read(keep).unwrap(), b"keep");
+    assert_eq!(
+        load_settings_file(directory.path())
+            .unwrap()
+            .last_unlocked_ms,
+        T0
+    );
+}
+
+#[test]
+fn pending_activity_repairs_a_corrupt_record_in_the_view_and_final_flush() {
+    for flush in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        store(
+            directory.path(),
+            StoredDeadhand {
+                inactivity_days: Some(3),
+                last_unlocked_ms: T0,
+                ..Default::default()
+            },
+        );
+        let activity = T0 + 5 * DAY_MS / 2;
+        *app.app_password.deadhand_pending_activity.lock().unwrap() = Some(activity);
+        fs::write(directory.path().join(ACTIVITY_FILE), b"junk activity").unwrap();
+        if flush {
+            app.flush_deadhand_activity().unwrap();
+        } else {
+            assert_eq!(
+                app.deadhand_settings().unwrap().last_unlocked_ms(),
+                Some(activity)
+            );
+        }
+        assert_eq!(
+            load_settings_file(directory.path())
+                .unwrap()
+                .last_unlocked_ms,
+            activity
+        );
+        assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+        assert!(!directory.path().join(ARMED_FILE).exists());
+    }
+}
+
+#[tokio::test]
+async fn corrupt_settings_reset_requires_the_password_and_enabling_still_requires_proof() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = password_account(directory.path(), "right");
+    let settings = directory.path().join(SETTINGS_FILE);
+    fs::write(&settings, b"junk settings").unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap(),
+        DeadhandSettings::default()
+    );
+    assert_eq!(fs::read(&settings).unwrap(), b"junk settings");
+    assert!(matches!(
+        app.set_deadhand_panic(password("wrong"), None, None, T0)
+            .await,
+        Err(DeadhandError::Password(AppPasswordError::Wrong { .. }))
+    ));
+    assert_eq!(fs::read(&settings).unwrap(), b"junk settings");
+    assert!(matches!(
+        app.set_deadhand_panic(
+            password("right"),
+            Some("Control+Alt+KeyP".into()),
+            None,
+            T0 + 600_000
+        )
+        .await,
+        Err(DeadhandError::RecoveryProofRequired)
+    ));
+    assert!(matches!(
+        app.set_deadhand_duress(
+            password("right"),
+            Some(password("duress")),
+            None,
+            T0 + 600_000
+        )
+        .await,
+        Err(DeadhandError::RecoveryProofRequired)
+    ));
+    assert!(matches!(
+        app.set_deadhand_inactivity(password("right"), Some(3), None, T0 + 600_000)
+            .await,
+        Err(DeadhandError::RecoveryProofRequired)
+    ));
+    assert_eq!(fs::read(&settings).unwrap(), b"junk settings");
+    for trigger in ["panic", "duress", "inactivity"] {
+        fs::write(&settings, b"junk settings").unwrap();
+        let reset = match trigger {
+            "panic" => {
+                app.set_deadhand_panic(password("right"), None, None, T0 + 600_000)
+                    .await
+            }
+            "duress" => {
+                app.set_deadhand_duress(password("right"), None, None, T0 + 600_000)
+                    .await
+            }
+            _ => {
+                app.set_deadhand_inactivity(password("right"), None, None, T0 + 600_000)
+                    .await
+            }
+        }
+        .unwrap();
+        assert_eq!(reset, DeadhandSettings::default());
+        assert!(!settings.exists());
+    }
 }
