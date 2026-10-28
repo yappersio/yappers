@@ -280,3 +280,11 @@ async fn a_refused_password_input_creates_no_account() {
         AppLockErrorKind::NoAccount,
     );
 }
+
+#[test]
+fn activity_persistence_refusal_has_its_own_code_without_password_backoff() {
+    let error = map_app_password_error(AppPasswordError::ActivityNotSaved);
+    let value = serde_json::to_value(CommandError::from(error)).unwrap();
+    assert_eq!(value["code"], "app_password_activity_not_saved");
+    assert!(value["retryAtMs"].is_null());
+}

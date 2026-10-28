@@ -227,16 +227,13 @@ describe("ScopedVoiceStageView", () => {
     expect(noMedia).not.toContain("Noise suppression");
   });
 
-  it("says what is true about encryption and the codec, abbreviations in full, never a bitrate", () => {
+  it("shows the codec and real link counts without decorative encryption notes", () => {
     const html = render(channelView(roster(), voiceState()));
-    // The title chip reads "E2EE" and says the full phrase.
-    expect(hasPart(html, "voice-stage", "e2ee-chip")).toBe(true);
-    expect(textContent(parseMarkup(html))).toContain("End-to-end encrypted");
-    // The footer's part: "E2EE audio" drawn, the full phrase for assistive technology.
-    expect(hasPart(html, "voice-stage-bar", "status-e2ee")).toBe(true);
-    expect(html).toMatch(/data-part="e2ee-short" aria-hidden="true" class="hub-has-scope hub-scope-voice-stage-bar hub-has-part hub-part-e2ee-short">E2EE audio</);
-    // The links chip: "Encrypted" and the link counts.
-    expect(html).toMatch(/data-part="links-e2ee" class="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-e2ee">Encrypted/);
+    expect(hasPart(html, "voice-stage", "e2ee-chip")).toBe(false);
+    expect(hasPart(html, "voice-stage-bar", "status-e2ee")).toBe(false);
+    expect(hasPart(html, "voice-stage", "links-e2ee")).toBe(false);
+    expect(html).toContain("1 direct");
+    expect(html).toContain("1 direct, 1 relay");
     // Opus at 48 kHz is a protocol constant; the adaptive bitrate is never claimed.
     expect(html).toContain("Opus 48 kHz");
     expect(html).not.toMatch(/kbps|bitrate/i);

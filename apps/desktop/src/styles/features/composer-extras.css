@@ -84,12 +84,6 @@
   color: var(--hub-text-primary);
 }
 
-/* The concepts that write their encryption statement beside Send keep it clear of the emoji button. */
-.hub-scope-space-composer.hub-part-root:has(.hub-scope-composer.hub-part-bar[data-trailing])
-  .hub-scope-chat-security.hub-part-root[data-placement="bar"] {
-  inset-inline-end: calc(var(--chat-security-bar-end, 60px) + var(--hub-composer-send-size, 36px) + 4px);
-}
-
 /* ------------------------------------------------------------------------------------------ */
 /* The reply strip: the edit strip's shape, told apart by its icon and a quiet accent edge      */
 

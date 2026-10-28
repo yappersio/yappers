@@ -205,24 +205,6 @@ objc2-core-audio-types = { version = "=0.3.2", default-features = false, feature
     "std",
     "CoreAudioBaseTypes",
 ] }
-# The YouTube window's UI delegate (`link_video_window.rs`), which refuses
-# the page the microphone and the camera; the versions wry already locks.
-objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
-    "std",
-    "block2",
-    "objc2-app-kit",
-    "WKFrameInfo",
-    "WKNavigation",
-    "WKSecurityOrigin",
-    "WKUIDelegate",
-    "WKWebView",
-] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
-    "std",
-    "NSResponder",
-    "NSView",
-] }
-
 [dev-dependencies]
 redb.workspace = true
 # Tests stand for another writer's route commit during the network start

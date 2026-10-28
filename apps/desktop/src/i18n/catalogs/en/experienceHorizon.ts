@@ -1,16 +1,9 @@
 // Catalog of the Horizon pack (design-system 4.4): the words its decor and
 // portals overlay on art. Experience names stay in appearance. Owned by
 // P2-horizon. Micro-labels are written in sentence case here and set in caps
-// by their style (a name keeps its own language's casing). Encryption is
-// stated only where it is true: Space channels and voice are end-to-end
-// encrypted (owner decision D2, flipped 2026-09-26).
+// by their style (a name keeps its own language's casing).
 
 export const experienceHorizonMessages = {
-  encryption: {
-    /** The concept's abbreviation, drawn; assistive technology gets `full`. */
-    short: "E2EE",
-    full: "End-to-end encrypted",
-  },
   header: {
     refreshing: "Refreshing",
     failed: "Couldn't refresh",

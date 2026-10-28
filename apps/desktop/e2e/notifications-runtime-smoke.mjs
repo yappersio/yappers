@@ -422,9 +422,10 @@ async function resolved(locator, outcome) {
     `row did not resolve as ${outcome}`,
   );
   assert.equal(await locator.getAttribute("data-unread"), null);
+  const metadata = outcome === "read" ? ".inbox-meta time" : ".inbox-outcome";
   assert.ok(
-    (await locator.locator(".inbox-outcome").textContent())?.trim(),
-    "resolved outcome is visibly rendered",
+    (await locator.locator(metadata).textContent())?.trim(),
+    "resolved metadata is visibly rendered",
   );
   assert.equal(await locator.locator('[data-inbox-action="primary"]').count(), 0);
 }

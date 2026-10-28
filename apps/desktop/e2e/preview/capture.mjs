@@ -46,7 +46,7 @@
 // `--no-screenshots` measures without shooting.
 
 import { spawn } from "node:child_process";
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -77,7 +77,6 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
-const edgePath = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const DEFAULT_PORT = 1430;
 /** `--mobile`: an Android WebView user agent, so the preview renders the phone shell. */
 const MOBILE_USER_AGENT =
@@ -429,12 +428,9 @@ async function stopServer(server) {
 
 async function launchBrowser(choice) {
   if (choice === "webkit") return webkit.launch({ headless: true });
-  const edgeInstalled = await access(edgePath).then(
-    () => true,
-    () => false,
-  );
-  if (choice === "edge" || (choice === null && edgeInstalled)) {
-    return chromium.launch({ executablePath: edgePath, headless: true });
+  if (choice === "edge" || choice === null) {
+    try { return await chromium.launch({ channel: "msedge", headless: true }); }
+    catch (error) { if (choice === "edge") throw error; }
   }
   return (await launchBundledChromium()).browser;
 }
@@ -700,6 +696,41 @@ async function auditTextOverflow(page) {
   });
 }
 
+/** Inbox assertions run at each captured viewport, including after a resize. */
+async function auditInbox(page, step, mobile) {
+  return page.evaluate(({ names, readElsewhere, mobile }) => {
+    const errors = [];
+    const maxLines = mobile && innerWidth <= 360 ? 3 : 2;
+    for (const row of document.querySelectorAll('[data-inbox-item]')) {
+      const title = row.querySelector('.inbox-title');
+      const style = getComputedStyle(title);
+      const actor = title.querySelector('strong')?.textContent;
+      const expected = names[row.dataset.inboxKind];
+      const label = `${innerWidth}px ${row.dataset.inboxKind}`;
+      if (expected && actor !== expected) errors.push(`${label}: full actor name lost`);
+      if (Number(style.webkitLineClamp) !== maxLines || title.dataset.tooltip !== 'truncation')
+        errors.push(`${label}: wrong title clamp/tooltip`);
+      const lineHeight = parseFloat(style.lineHeight);
+      if (title.clientHeight > Math.ceil(maxLines * lineHeight) + 1)
+        errors.push(`${label}: title exceeds its line limit`);
+      if (mobile && innerWidth <= 360 && title.scrollHeight > Math.ceil(3 * lineHeight) + 1)
+        errors.push(`${label}: action words still clipped`);
+      for (const button of row.querySelectorAll('.inbox-row-actions button')) {
+        const box = button.getBoundingClientRect();
+        const visual = getComputedStyle(button, '::before');
+        if (mobile && (box.width < 48 || box.height < 48 || parseFloat(visual.width) !== 28))
+          errors.push(`${label}: wrong touch target/visual size`);
+      }
+    }
+    if (readElsewhere) {
+      const row = document.querySelector('[data-inbox-item="fixture:read-mention"]');
+      if (!row || row.dataset.inboxOutcome !== 'read' || !row.querySelector('.inbox-meta time')
+          || row.querySelector('.inbox-outcome')) errors.push('Elsewhere-read mention lost its time');
+    }
+    return errors;
+  }, { ...step, mobile });
+}
+
 /** The cases that share one loaded page: with `--resize-viewports`, every viewport of a URL. */
 function caseGroups(cases, options) {
   if (!options.resizeViewports) return cases.map((testCase) => [testCase]);
@@ -788,7 +819,20 @@ async function capture(browser, group, options, defects, notes) {
       } else if (step.kind === "click-named") {
         const scope = step.scope ? page.locator(`[data-scope="${step.scope}"]`) : page;
         await scope.getByRole(step.role, { name: step.name, exact: true }).first().click();
-      } else if (step.kind === "hover-target") await page.locator(step.selector).first().hover();
+      } else if (step.kind === "context-menu") {
+        const target = page.locator(step.selector).first();
+        await target.scrollIntoViewIfNeeded();
+        if (options.mobile) {
+          const touch = { pointerId: 7, pointerType: "touch", isPrimary: true };
+          await target.dispatchEvent("pointerdown", { ...touch, buttons: 1 });
+          await page.waitForTimeout(500);
+          await target.dispatchEvent("pointerup", touch);
+        } else if (step.keyboard) {
+          await target.focus();
+          await page.keyboard.press("Shift+F10");
+        } else await target.click({ button: "right" });
+      } else if (step.kind === "assert-inbox") continue;
+      else if (step.kind === "hover-target") await page.locator(step.selector).first().hover();
       else if (step.kind === "click-target") await page.locator(step.selector).first().click();
       else if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
       else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
@@ -891,6 +935,9 @@ async function capture(browser, group, options, defects, notes) {
           return box.width === 0 || getComputedStyle(node).visibility !== "visible" ||
             (box.left >= -1 && box.right <= innerWidth + 1);
         }), undefined, { timeout: READY_TIMEOUT_MS });
+      }
+      for (const step of scenarioSteps) {
+        if (step.kind === "assert-inbox") errors.push(...await auditInbox(page, step, options.mobile));
       }
       if (options.screenshots) {
         const regions = await page.evaluate(() => {

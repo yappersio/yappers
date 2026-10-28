@@ -2,16 +2,7 @@ import { ChatList } from "../groups/ChatList";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileMessages.css";
-import { anatomyProps } from "../../shared/ui/anatomy";
-import {
-  ChevronDown,
-  ChevronUp,
-  LayoutGrid,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Trash2,
-} from "lucide-react";
+import { LayoutGrid } from "lucide-react";
 import { useMemo, useState, type MouseEvent } from "react";
 import { Link, useNavigate } from "react-router";
 
@@ -24,16 +15,12 @@ import { NavSlot } from "../../app/shell/RegionSlots";
 import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
 export { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
 export type { DirectMessageEntry } from "./messagesNavModel";
-import { MobileDmList } from "../../mobile/MobileDmList";
-import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { HubContextMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
-import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
 import type { UiLayoutDocument } from "../../state/layout/schema";
 import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 
@@ -182,8 +169,6 @@ export function MessagesNav({
             </ul>
           )}
         </section>
-
-        {!mobile && <Link to={productRoutePaths.workspaces} state={productLocationState(accountId)} className="messages-workspace-link"><LayoutGrid size={17} aria-hidden="true" />{messages.shell.routes.workspaces}</Link>}
       <ChatList accountId={accountId} contacts={contacts} groupsOnly />
         </div>}
     </NavSlot>

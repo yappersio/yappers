@@ -46,6 +46,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["device_generation_unknown device_generation_not_active", "That device is no longer available in this view. Refresh Devices before trying again.", "Bu cihaz artık burada yok. Cihazlar'ı yenileyip tekrar dene."],
   ["cannot_revoke_local_device", "You cannot revoke the device you are using. Use another admin device.", "Kullandığın cihazı kaldıramazsın. Başka bir cihazından kaldır."],
   ["pairing_response_target_mismatch device_admin_response_target_mismatch device_response_target_mismatch", "The result belongs to another device. Refresh Devices and try again.", "Sonuç başka bir cihaza ait. Cihazlar'ı yenileyip tekrar dene."],
+  ["app_password_activity_not_saved", "Couldn't save to this device. Free up space and try again.", "Bu cihaza kaydedilemedi. Yer açıp tekrar dene."],
   ["app_password_not_set", "No app password is set. Set one in Settings first.", "Uygulama parolası yok. Önce Ayarlar'dan bir parola belirle."],
   ["app_password_current_required", "The current password is required. Enter it to continue.", "Şu anki parolan gerekiyor. Devam etmek için gir."],
   ["app_password_empty", "The password is empty. Enter a password.", "Parola boş. Bir parola gir."],

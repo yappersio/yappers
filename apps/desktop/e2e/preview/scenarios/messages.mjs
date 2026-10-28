@@ -4,7 +4,43 @@ import { accountId } from "../ids.mjs";
 
 const aiko = `/messages/classic/${accountId("aiko")}`;
 
+const inboxNames = {
+  friendRequest: "Aiko Tanaka", buddyPicked: "Aiko Tanaka",
+  spaceInvite: "\u015eule \u0130rem Y\u0131lmaz \u00d6zt\u00fcrk ve Tasar\u0131m Toplulu\u011fu",
+};
+const inboxOpen = [
+  { kind: "seed-inbox", variant: "layout" },
+  { kind: "click-target", selector: "[data-inbox-bell]" },
+];
+const inboxMenu = [
+  { kind: "context-menu", selector: '[data-inbox-kind="buddyPicked"]' },
+  { kind: "wait-for", selector: '[role="menu"]' },
+  { kind: "click", role: "menuitem", nameKey: "inbox.read" },
+  { kind: "wait", ms: 250 },
+  { kind: "context-menu", selector: '[data-inbox-kind="buddyPicked"]', keyboard: true },
+  { kind: "wait-for", selector: '[role="menu"]' },
+  { kind: "click", role: "menuitem", nameKey: "inbox.markUnread" },
+  { kind: "wait", ms: 250 },
+];
+
 export const MESSAGES_SCENARIOS = [
+  { id: "notifications-layout", world: "default", route: "/spaces", steps: [
+    ...inboxOpen, ...inboxMenu,
+    { kind: "hover-target", selector: "[data-inbox-item]" },
+    { kind: "assert-inbox", names: inboxNames },
+  ] },
+  { id: "notifications-layout-lower", world: "default", route: "/spaces", steps: [
+    ...inboxOpen,
+    { kind: "scroll-inbox", fraction: 1 },
+    { kind: "hover-target", selector: '[data-inbox-kind="spaceInvite"]' },
+    { kind: "assert-inbox", names: inboxNames },
+  ] },
+  { id: "notifications-layout-read", world: "default", route: "/spaces", steps: [
+    ...inboxOpen,
+    { kind: "scroll-inbox", fraction: 1 },
+    { kind: "hover-target", selector: '[data-inbox-item="fixture:read-mention"]' },
+    { kind: "assert-inbox", names: inboxNames, readElsewhere: true },
+  ] },
   { id: "notifications-ios-invites", world: "default", route: "/settings/notifications", steps: [{ kind: "seed-inbox", variant: "ios-invites" }] },
   { id: "backup-buddy-trusted", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-trusted" }] },
   { id: "backup-buddy-mutual", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-mutual" }] },

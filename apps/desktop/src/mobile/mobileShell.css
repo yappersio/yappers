@@ -128,7 +128,6 @@
   .mobile-context-tools { flex: none; padding: var(--hub-space-2); border-bottom: 1px solid var(--hub-line-default); }
   .mobile-context-tools :is(.hub-scope-channel-header.hub-part-actions, .hub-scope-messages-header.hub-part-actions) { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); inline-size: 100%; min-inline-size: 0; }
   .mobile-context-tools .hub-scope-channel-search.hub-part-root { max-inline-size: 100%; }
-  .mobile-context-tools .hub-scope-channel-header.hub-part-e2ee { display: none; }
   .mobile-header-title .hub-scope-channel-header.hub-part-root { min-inline-size: 0; padding: 0; border: 0; background: transparent; }
   .mobile-nav-footer { flex: none; }
   .mobile-nav-footer { margin-block-start: auto; }

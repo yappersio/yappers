@@ -165,9 +165,11 @@ pub(crate) fn shutdown_on_worker(
     let app = app.clone();
     block_on_worker(async move {
         let state = app.try_state::<state::DesktopState>()?;
-        tokio::time::timeout(timeout, state.shutdown_network())
+        let outcome = tokio::time::timeout(timeout, state.shutdown_network())
             .await
-            .ok()
+            .ok();
+        state.flush_deadhand_activity();
+        outcome
     })
     .flatten()
 }
@@ -720,11 +722,7 @@ pub fn run() {
             link_preview_commands::cancel_link_image,
             link_preview_commands::fetch_link_metadata,
             link_preview_commands::fetch_link_media,
-            link_video_window::link_video_window_supported,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_open,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_close
+            link_video_window::link_video_browser_required
         ]);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder

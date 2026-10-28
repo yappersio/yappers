@@ -23,7 +23,6 @@ export function MobileChannelIdentity({ channel }: { channel: ScopedChannelSumma
     <HubDialog open={open} onClose={() => setOpen(false)} title={title} closeLabel={text.close} size="sm">
       {labels && <p>{labels}</p>}
       {channel.topic && <p className="mobile-channel-topic" data-user-text="" dir="auto">{channel.topic}</p>}
-      <p>{text.e2eeStatement}</p>
     </HubDialog>
   </>;
 }

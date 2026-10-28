@@ -119,20 +119,10 @@ export const voiceMessages = {
   joinedAt: (time: string) => `Joined ${time}`,
   relayNoticeTitle: "Through a relay",
 
-  // Encryption statements (owner decision 2026-09-26, D2 flipped: shown as the concepts draw them,
-  // only where true). Voice media frames are end-to-end encrypted; relays forward sealed packets.
   // A protocol constant: every live session encodes Opus, mono, 48 kHz (hub-audio
   // src/live_codec.rs). The bitrate adapts and is not reported, so it is never shown.
   codec: "Opus 48 kHz",
   codecCode: "opus \u00b7 48 kHz",
-  e2eeShort: "E2EE",
-  e2eeLong: "End-to-end encrypted",
-  e2eeAudioShort: "E2EE audio",
-  e2eeAudio: "End-to-end encrypted audio",
-  e2eeTopic: "end-to-end encrypted",
-  e2eeWord: "Encrypted",
-  e2eeVoiceHint: "Voice is end-to-end encrypted",
-  sealedRelays: "Relays can't hear your audio",
   relayNodeHint: "Relay \u00b7 can't hear your audio",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"

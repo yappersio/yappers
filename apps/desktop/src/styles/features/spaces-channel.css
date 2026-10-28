@@ -321,21 +321,6 @@
   display: none;
 }
 
-/* The channel's encryption chip (Sky, Pixel); neutral until a skin draws it. */
-.hub-scope-channel-header.hub-part-e2ee {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--hub-space-1);
-  block-size: 24px;
-  padding: 0 var(--hub-space-2);
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-positive-soft);
-  color: var(--hub-positive-ink);
-  font: var(--hub-type-meta);
-  white-space: nowrap;
-}
-
 .hub-scope-channel-header.hub-part-skeleton {
   display: flex;
   align-items: center;
@@ -628,12 +613,6 @@
   color: var(--hub-text-tertiary);
 }
 
-.hub-scope-space-channel.hub-part-start-e2ee {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1);
-}
-
 /* Where the messages will sit: the skins give the avatar's inset and size and the text's gap. */
 .hub-scope-space-channel.hub-part-skeleton {
   display: grid;
@@ -695,42 +674,6 @@
   display: none;
   align-items: center;
   justify-content: flex-end;
-}
-
-/*
- * The composer's encryption statement (`ChatSecurityNote`), in any chat
- * surface: a neutral line; the bar form sits over the composer bar, before
- * Send, where the skins place it (--chat-security-bar-end, -bottom) and keep
- * the text area clear of it.
- */
-.hub-scope-chat-security.hub-part-root {
-  --chat-security-icon-gap: var(--hub-space-1-5);
-  display: inline-flex;
-  align-items: center;
-  color: var(--hub-text-tertiary);
-  white-space: nowrap;
-}
-
-.hub-scope-chat-security.hub-part-icon {
-  flex: none;
-  inline-size: 13px;
-  block-size: 13px;
-  margin-inline-end: var(--chat-security-icon-gap);
-}
-
-.hub-scope-chat-security.hub-part-root[data-form="lock"] .hub-part-icon {
-  margin-inline-end: 0;
-}
-
-.hub-scope-chat-security.hub-part-separator {
-  white-space: pre;
-}
-
-.hub-scope-chat-security.hub-part-root[data-placement="bar"] {
-  position: absolute;
-  inset-inline-end: var(--chat-security-bar-end, 60px);
-  inset-block-end: var(--chat-security-bar-bottom, 30px);
-  z-index: var(--hub-layer-local-raised);
 }
 
 /* Closed strips take no room: the concepts' composers sit flush under the history. */

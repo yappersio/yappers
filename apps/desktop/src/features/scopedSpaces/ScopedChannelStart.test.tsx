@@ -46,11 +46,11 @@ describe("ScopedChannelStart (THEME2's compact channel start)", () => {
     expect(name?.attrs["data-user-text"]).toBe("");
   });
 
-  it("says, on one line, that this is the start and that history is end-to-end encrypted on members' devices", () => {
+  it("says that this is the start of the channel", () => {
     const root = render(<ScopedChannelStart {...props} />);
     const line = findAll(root, { "data-scope": "space-channel", "data-part": "start-line" })[0];
     expect(textContent(line)).toBe(
-      "This is the start of the channel.End-to-end encrypted.",
+      "This is the start of the channel.",
     );
     expect(textContent(line)).not.toMatch(/server/i);
   });

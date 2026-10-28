@@ -519,10 +519,6 @@
   font: 400 12px/16px var(--hub-font-ui);
 }
 
-.hub-scope-space-members.hub-part-foot-row[data-row="e2ee"] > svg {
-  color: var(--hub-positive-ink);
-}
-
 .hub-scope-space-members.hub-part-foot-mono {
   margin-inline-start: auto;
   color: var(--hub-text-secondary);

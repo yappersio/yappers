@@ -3,10 +3,6 @@
 // P2-night.
 
 export const experienceNightMessages = {
-  /** The station sign's glass chip (the mockup's `.spacecard__top .chip-glass`): Space channels are end-to-end encrypted. */
-  spaceCard: {
-    e2ee: "End-to-end encrypted",
-  },
   peek: {
     /** The hint on a station's peek (the mockup's "Click to travel"). */
     travel: "Click to travel",

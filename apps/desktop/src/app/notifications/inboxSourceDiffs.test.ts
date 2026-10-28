@@ -6,15 +6,15 @@ it("contact transitions recover pending and closed-app accepted requests", () =>
   const pending = [{ accountId: "a", state: "pending" as const, canAccept: true, requestId: "r" }];
   expect(diff.diffContactRequests(null, pending, [], names, 1)[0].kind).toBe("friendRequest");
   expect(diff.diffContactRequests(pending, [], [], names, 2)).toEqual([]);
-  expect(
-    diff.diffContactRequests(
-      null,
-      [{ ...pending[0], state: "accepted" }],
-      [{ peer: "a", requestId: "r" }],
-      names,
-      3,
-    )[0].kind,
-  ).toBe("friendAccepted");
+  const [accepted] = diff.diffContactRequests(
+    null,
+    [{ ...pending[0], state: "accepted" }],
+    [{ peer: "a", requestId: "r" }],
+    names,
+    3,
+  );
+  expect(accepted.kind).toBe("friendAccepted");
+  expect(accepted.ext.actorId).toBe("a");
 });
 it("devices baseline quietly and detect add, revocation and removal", () => {
   type Devices = Parameters<typeof diff.diffDevices>[1];
