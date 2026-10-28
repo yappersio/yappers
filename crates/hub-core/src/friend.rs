@@ -13,10 +13,9 @@ use crate::{
     hub_card::HubCard,
     ids::{AccountId, FriendRequestId},
     limits::{
-        DISPLAY_NAME_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES,
-        FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
-        PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
-        SMALL_EXTENSION_BYTES,
+        DISPLAY_NAME_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_SMALL_AVATAR_BYTES,
+        INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES, PACKET_BODY_BYTES,
+        RECEIPT_CARRIER_BODY_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES, SMALL_EXTENSION_BYTES,
     },
     manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
@@ -50,13 +49,8 @@ pub const RETIRED_FRIEND_CONTENT_TYPES: [&str; 6] = [
     "application/vnd.hub.room-join-granted.v1",
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FriendRequestBody {
-    pub version: WireVersion,
-    pub authority: ArtifactAuthorityCarrier,
-    pub packet: PacketEnvelope,
-    pub ext: crate::codec::OpaqueExtensions,
-}
+mod request;
+pub use request::{FriendRequestBody, FriendRequestBodyExtensions};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendDecisionBody {
@@ -133,23 +127,6 @@ pub struct FriendDecisionPayload {
     pub proof: RelationshipLaneProofCarrier,
     pub return_hub_card: HubCard,
     pub ext: FriendDecisionPayloadExt,
-}
-
-impl FriendRequestBody {
-    pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
-        validate_sender_packet(
-            self.version,
-            &self.packet,
-            PacketKind::FRIEND_REQUEST,
-            Some(FRIEND_REQUEST_CONTENT_TYPE),
-            PayloadClass::INLINE,
-        )
-    }
-
-    pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
-        self.validate_immutable_shape()?;
-        validate_sender_authority(&self.authority, &self.packet)
-    }
 }
 
 impl FriendDecisionBody {
@@ -451,19 +428,6 @@ pub enum FriendPayloadError {
     AccountMismatch,
 }
 
-canonical_body!(
-    FriendRequestBody,
-    "friend-request-body-v1",
-    FRIEND_REQUEST_BODY_BYTES,
-    FriendRequestBody::validate_shape;
-    ext = crate::limits::SMALL_EXTENSION_BYTES;
-    nested = |value: &FriendRequestBody| {
-crate::codec::validate_nested_body(&value.authority)?;
-crate::codec::validate_nested_body(&value.packet)?;
-Ok(())
-};
-    wire = MessageType::FriendRequest
-);
 canonical_body!(
     FriendDecisionBody,
     "friend-decision-body-v1",

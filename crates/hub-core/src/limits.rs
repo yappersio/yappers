@@ -18,7 +18,7 @@ pub const PROFILE_EXTENSION_BYTES: usize = 512;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
-pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_657;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
 pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 /// One DM history page's encoded bound: a whole frame body.
@@ -86,7 +86,7 @@ pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
 /// bytes of Opus payload) plus the 16-byte XChaCha20-Poly1305 tag.
 pub const ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES: usize = 1_064;
 // Friend request and decision bodies have identical outer constituents.
-pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
+pub const FRIEND_DECISION_BODY_BYTES: usize = 524_288;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
 pub const DEVICE_SYNC_CONTROL_BODY_BYTES: usize = 262_144 + 3 * FRAME_EXTENSION_BYTES;
 pub const DEVICE_ROUTE_UNSIGNED_BODY_BYTES: usize = 8_192;

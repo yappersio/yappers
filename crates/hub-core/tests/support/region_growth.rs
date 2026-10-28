@@ -53,12 +53,15 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
             .unwrap()
             .is_empty()
     );
+    // Live request field 2 is the known 16-byte work nonce; future-data coverage
+    // must use an unassigned even field rather than malformed known-field bytes.
+    let future_field = if name == "FriendRequestBody" { 4 } else { 2 };
     for size in [1, T::MAX_EXTENSION_BYTES] {
         let tail = if size == 1 {
-            region(2, 1)
+            region(future_field, 1)
         } else {
             (0..=size)
-                .map(|n| region(2, n))
+                .map(|n| region(future_field, n))
                 .find(|tail| tail.len() == size)
                 .unwrap()
         };
@@ -77,7 +80,7 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
     ));
     let too_large = [
         bytes.as_slice(),
-        region(2, T::MAX_EXTENSION_BYTES).as_slice(),
+        region(future_field, T::MAX_EXTENSION_BYTES).as_slice(),
     ]
     .concat();
     assert!(matches!(

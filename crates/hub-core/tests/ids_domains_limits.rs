@@ -603,6 +603,10 @@ fn identifier_domain_registry_is_exact() {
             "hub.relationship-event-id.v1",
         ),
         (
+            IdentifierDomain::RelationshipMailboxRequest,
+            "hub.relationship-mailbox-request-id.v1",
+        ),
+        (
             IdentifierDomain::RelationshipLaneMapKey,
             "hub.relationship-lane-map-key.v1",
         ),
@@ -745,7 +749,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
         262_000
     );
 
-    assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
+    assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 3_657);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);
     assert_eq!(
         limits::max_body_bytes(MessageType::DeviceRoute),
@@ -880,6 +884,7 @@ fn reserved_domains_are_never_reused() {
         IdentifierDomain::StreamSessionTranscript,
         IdentifierDomain::AudioSessionTranscript,
         IdentifierDomain::RelationshipEvent,
+        IdentifierDomain::RelationshipMailboxRequest,
         IdentifierDomain::RelationshipFreezeEvidence,
         IdentifierDomain::RelationshipLaneMapKey,
         IdentifierDomain::RelationshipLaneMapValue,
@@ -950,8 +955,8 @@ fn root_record_domains_pin_their_framed_carriers() {
         ),
         (
             SignatureDomain::FriendRecoveryRead,
-            0x000c_u16,
-            b"hub.mailbox-recovery-read-signature.v1".as_slice(),
+            0x002c_u16,
+            b"hub.friend-recovery-read-signature.v1".as_slice(),
         ),
         (
             SignatureDomain::BackupTrust,

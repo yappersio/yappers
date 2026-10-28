@@ -25,6 +25,8 @@ use crate::{
 
 const PROOF_HASH_CONTEXT: &str = "hub.relationship-proof-hash.v1";
 const STAGING_HASH_CONTEXT: &str = "hub.relationship-staging-hash.v1";
+mod mailbox_request;
+pub use mailbox_request::derive_relationship_mailbox_request_id;
 
 pub type RelationshipGovernanceEvidence =
     BoundedVec<GovernanceEnvelope, RELATIONSHIP_STAGING_GOVERNANCE>;
@@ -112,6 +114,7 @@ closed_u16!(RelationshipPublicationState, UnknownRelationshipPublicationState, {
 closed_u16!(RelationshipDocumentRecordKind, UnknownRelationshipDocumentRecordKind, {
     1 => RELATIONSHIP_EVENT,
     2 => FREEZE_OPENING,
+    3 => MAILBOX_REQUEST,
 });
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +274,8 @@ impl RelationshipDocumentRecord {
             ) {
                 return Err(RelationshipPublicationError::RecordSelectorMismatch);
             }
+        } else if self.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            self.validate_mailbox_request_for_descriptor(descriptor)?;
         } else {
             let evidence_id = self
                 .freeze_evidence_id
@@ -298,7 +303,9 @@ impl RelationshipDocumentRecord {
     }
 
     fn sort_key(&self) -> (u8, [u8; 32]) {
-        if self.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        if self.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || self.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+        {
             (1, self.event_id.map_or([0; 32], |id| id.into_bytes()))
         } else {
             (
@@ -502,6 +509,9 @@ fn pair_matches(a: AccountId, b: AccountId, x: AccountId, y: AccountId) -> bool 
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelationshipPublicationBuildError {
+    /// Missing provenance is retained data, not an admissible requested node.
+    #[error("mailbox request has no author manifest anchor")]
+    MissingMailboxRequestAnchor,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

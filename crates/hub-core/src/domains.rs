@@ -380,6 +380,8 @@ pub enum IdentifierDomain {
     StreamSessionTranscript,
     AudioSessionTranscript,
     RelationshipEvent,
+    /// Exact unsigned RequestPlain identity in the relationship document event key space.
+    RelationshipMailboxRequest,
     RelationshipFreezeEvidence,
     RelationshipLaneMapKey,
     RelationshipLaneMapValue,
@@ -441,6 +443,7 @@ impl IdentifierDomain {
             Self::StreamSessionTranscript => "hub.byte-stream-session-transcript-id.v1",
             Self::AudioSessionTranscript => "hub.live-audio-session-transcript-id.v1",
             Self::RelationshipEvent => "hub.relationship-event-id.v1",
+            Self::RelationshipMailboxRequest => "hub.relationship-mailbox-request-id.v1",
             Self::RelationshipFreezeEvidence => "hub.relationship-freeze-evidence-id.v1",
             Self::RelationshipLaneMapKey => "hub.relationship-lane-map-key.v1",
             Self::RelationshipLaneMapValue => "hub.relationship-lane-map-value.v1",

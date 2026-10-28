@@ -318,20 +318,6 @@ impl FixtureGraph {
             device_signature: signature_bytes(19),
         };
 
-        let friend_request_packet = build_packet(
-            PacketKind::FRIEND_REQUEST,
-            FRIEND_REQUEST_CONTENT_TYPE,
-            17,
-            &PacketRoute {
-                from_account: account_id,
-                from_device: device_id,
-                sender_manifest_id: manifest.manifest_id,
-                to_account: recipient_account_id,
-                recipient_manifest_id,
-            },
-            &recipient_slot,
-        );
-
         let request_id = FriendRequestId::from_bytes([20; 16]);
         let requested_body = RelationshipContactRequested {
             ext: Default::default(),
@@ -373,21 +359,12 @@ impl FixtureGraph {
         };
         let friend_request = FriendRequestBody {
             ext: Default::default(),
-            version,
-            authority: hub_core::sender_authority::prepare_packet_authority(
-                &friend_request_packet,
-                hub_core::sender_authority::ArtifactAuthorityEvidenceSource::new(
-                    manifest.clone(),
-                    std::sync::Arc::from(vec![root_governance.clone()]),
-                    Some(proof_bytes),
-                )
-                .expect("fixture friend authority source must build"),
-                None,
-            )
-            .expect("fixture friend authority carrier must build")
-            .into_parts()
-            .0,
-            packet: friend_request_packet,
+            request: hub_core::codec::CanonicalBytes::from_value(&super::mailbox_request::request(
+                account_id,
+                recipient_account_id,
+                manifest.manifest_id,
+            ))
+            .unwrap(),
         };
         let friend_request_payload = FriendRequestPayload {
             version,

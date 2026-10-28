@@ -1,3 +1,5 @@
+#[path = "support/mailbox_request.rs"]
+mod mailbox_request;
 #[path = "support/region_growth.rs"]
 mod region_growth;
 use region_growth::encode_canonical_body;
@@ -330,12 +332,14 @@ fn hub_card_rejects_endpoint_substitution_from_another_active_device() {
 #[test]
 fn friend_request_and_generic_packet_round_trip() {
     let card = hub_card();
-    let request_packet = friend_packet(&card, PacketKind::FRIEND_REQUEST);
     let request = FriendRequestBody {
         ext: Default::default(),
-        version: WireVersion::new(),
-        authority: authority(&request_packet),
-        packet: request_packet,
+        request: hub_core::codec::CanonicalBytes::from_value(&mailbox_request::request(
+            card.unsigned.account_id,
+            AccountId::from_bytes([22; 32]),
+            card.unsigned.manifest_id,
+        ))
+        .unwrap(),
     };
     let generic_packet = friend_packet(&card, PacketKind::GENERIC);
     let generic = FriendPacketBody {
@@ -360,8 +364,8 @@ fn friend_request_and_generic_packet_round_trip() {
 #[test]
 fn friend_body_rejects_historical_authority_tuple_mismatch() {
     let card = hub_card();
-    let packet = friend_packet(&card, PacketKind::FRIEND_REQUEST);
-    let mut body = FriendRequestBody {
+    let packet = friend_packet(&card, PacketKind::FRIEND_DECISION);
+    let mut body = FriendDecisionBody {
         ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&packet),
@@ -377,7 +381,7 @@ fn friend_body_rejects_historical_authority_tuple_mismatch() {
 }
 
 #[test]
-fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
+fn friend_decision_keeps_independent_outer_limit_and_frame_mapping() {
     let card = hub_card();
     let packet = friend_packet(&card, PacketKind::FRIEND_DECISION);
     let decision = FriendDecisionBody {
@@ -388,7 +392,8 @@ fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
     };
     encode_canonical_body(&decision).unwrap();
 
-    assert_eq!(FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES);
+    assert_eq!(FRIEND_DECISION_BODY_BYTES, 524_288);
+    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 3657);
     assert_eq!(
         FriendDecisionBody::MAX_BODY_BYTES,
         FRIEND_DECISION_BODY_BYTES
@@ -432,10 +437,10 @@ fn audio_control_friend_packet_requires_session_control_class() {
 }
 
 #[test]
-fn friend_request_rejects_wrong_packet_role() {
+fn friend_decision_rejects_wrong_packet_role() {
     let card = hub_card();
     let packet = packet(&card, PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, 2);
-    let request = FriendRequestBody {
+    let request = FriendDecisionBody {
         ext: Default::default(),
         version: WireVersion::new(),
         authority: authority(&packet),
