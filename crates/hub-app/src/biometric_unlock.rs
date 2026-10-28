@@ -317,9 +317,9 @@ impl HubApp {
             .map_err(AppPasswordError::Vault)?;
         drop(dek);
         let device = local_device::validate_unlocked(identity, vault)?;
+        self.record_deadhand_unlock(now_ms)?;
         self.replace_app_password_open(Some(device));
         self.replace_app_password_open_root(None);
-        self.record_deadhand_unlock(now_ms);
         Ok(())
     }
 

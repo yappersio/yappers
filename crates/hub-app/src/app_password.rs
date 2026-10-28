@@ -92,9 +92,9 @@ pub(crate) struct AppPasswordState {
     open: Mutex<Option<UnlockedLocalDevice>>,
     open_root: Mutex<Option<RootVaultSession>>,
     pub(crate) operations: tokio::sync::Mutex<()>,
-    /// Serializes the rewrites of the deadhand settings file: a presence
-    /// record can race a settings change, which holds `operations`.
-    pub(crate) deadhand_file: Mutex<()>,
+    /// Serializes deadhand settings/activity writes and holds the latest authenticated
+    /// activity until its independent durable record commits, including after relock.
+    pub(crate) deadhand_pending_activity: Mutex<Option<u64>>,
 }
 
 /// A correct entry: the app password's open vault, or the duress password.
@@ -131,6 +131,9 @@ pub enum AppPasswordError {
     RestorePending,
     #[error("the deadhand triggers could not be turned off")]
     TriggersOff(#[source] std::io::Error),
+    /// Authenticated unlock activity could not be saved durably; the unlock is refused.
+    #[error("the inactivity timer activity could not be saved")]
+    ActivityNotSaved,
     #[error("the app password worker stopped")]
     WorkerStopped,
     #[error(transparent)]
@@ -224,9 +227,9 @@ impl HubApp {
         let identity = self.app_password_identity()?;
         match self.check_app_password(identity, password, now_ms).await? {
             PasswordCheck::App { device } => {
+                self.record_deadhand_unlock(now_ms)?;
                 self.replace_app_password_open(Some(device));
                 self.replace_app_password_open_root(None);
-                self.record_deadhand_unlock(now_ms);
                 self.biometric_password_entered();
                 Ok(AppPasswordEntry::Unlocked)
             }
@@ -289,6 +292,8 @@ impl HubApp {
         .await?;
         let record = record?;
         reseal_fault(account_id, ResealStage::Sealed)?;
+        // Refuse an unsaved renewal before changing which password opens the vault.
+        self.record_deadhand_unlock(now_ms)?;
         // The open vault goes in before the swap: a device unlock racing it
         // gets the open copy rather than a refusal from the new sealing.
         let previous = self.replace_app_password_open(Some(unlocked));
@@ -321,7 +326,6 @@ impl HubApp {
         }
         // A new sealing: a biometric wrap of the old data key opens nothing any more.
         self.disable_biometric_unlock();
-        self.record_deadhand_unlock(now_ms);
         Ok(())
     }
 

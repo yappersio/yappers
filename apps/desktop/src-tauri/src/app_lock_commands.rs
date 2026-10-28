@@ -8,7 +8,7 @@
 //!
 //! `app-lock-changed` with the whole [`AppLockStatusResponse`] after every
 //! change: a lock, an unlock, a password set, changed or removed, and an
-//! account created or imported. A password set, changed or removed sends
+//! account created or imported. A successful unlock or password set, changed or removed sends
 //! `deadhand-changed` too (`deadhand_commands.rs`).
 //!
 //! The duress password at `app_unlock` never answers: it wipes this device
@@ -78,6 +78,7 @@ pub async fn app_unlock(
             keys_opened,
         } => {
             emit(&app, status);
+            emit_deadhand_status(&app);
             if keys_opened {
                 crate::spawn_network_start(app);
             }
@@ -88,8 +89,7 @@ pub async fn app_unlock(
 }
 
 /// Locks the UI. A locked app keeps neither broadcasting its screen nor
-/// showing a stream: the screen share and the watch stop first (T13), and on
-/// macOS a YouTube link's own window closes (`link_video_window.rs`).
+/// showing a stream: the screen share and the watch stop first (T13).
 #[tauri::command]
 pub async fn app_lock(
     app: AppHandle,
@@ -97,8 +97,6 @@ pub async fn app_lock(
 ) -> Result<AppLockStatusResponse, CommandError> {
     let status = state.app_lock()?;
     state.screen_share_lock_stop().await;
-    #[cfg(target_os = "macos")]
-    crate::link_video_window::close_link_video_windows(&app);
     emit(&app, status);
     Ok(status)
 }

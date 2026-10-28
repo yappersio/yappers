@@ -7,7 +7,7 @@
 //! - While the app runs, `deadhand_commands.rs` ticks every minute
 //!   ([`DesktopState::deadhand_tick_now`]): locked (the startup prompt or the
 //!   lock screen) past the period, it wipes; unlocked, it records the
-//!   presence the timer counts from, at most hourly. A lock records it too.
+//!   presence the timer counts from hourly, or after a clock correction. A lock records it too.
 //! - A wipe ([`DesktopState::deadhand_wipe`]) locks the UI, destroys the keys,
 //!   then ends calls, voice, transfers and the network (bounded). The command
 //!   that asked for it has hidden the window; it then clears the webview's own
@@ -387,7 +387,7 @@ impl DesktopState {
 
     /// The running inactivity timer: locked past the period it answers
     /// [`DeadhandTick::Wipe`]; unlocked it records the presence the timer
-    /// counts from, at most every [`PRESENCE_INTERVAL_MS`].
+    /// counts from every [`PRESENCE_INTERVAL_MS`], or after a backward clock correction.
     pub(crate) fn deadhand_tick_now(&self) -> DeadhandTick {
         now_ms().map_or(DeadhandTick::Idle, |now| self.deadhand_tick(now))
     }
@@ -399,9 +399,10 @@ impl DesktopState {
         match self.app_locked() {
             Some(true) if self.app.deadhand_inactivity_due(now_ms) => DeadhandTick::Wipe,
             Some(false)
-                if now_ms
-                    .saturating_sub(self.deadhand.last_presence_ms.load(Ordering::Acquire))
-                    >= PRESENCE_INTERVAL_MS =>
+                if now_ms < self.deadhand.last_presence_ms.load(Ordering::Acquire)
+                    || now_ms
+                        .saturating_sub(self.deadhand.last_presence_ms.load(Ordering::Acquire))
+                        >= PRESENCE_INTERVAL_MS =>
             {
                 self.record_deadhand_presence(now_ms);
                 DeadhandTick::Idle
@@ -422,17 +423,24 @@ impl DesktopState {
     }
 
     /// Records that the app is unlocked at `now_ms`, for the inactivity timer.
-    /// A failure only leaves the timer counting from an earlier presence.
+    /// The core retains failed writes as pending activity and retries them even locked.
     pub(super) fn record_deadhand_presence(&self, now_ms: u64) {
-        if self.app.record_deadhand_presence(now_ms).is_ok() {
-            self.deadhand
-                .last_presence_ms
-                .store(now_ms, Ordering::Release);
+        if let Err(error) = self.app.record_deadhand_presence(now_ms) {
+            tracing::warn!(%error, "the deadhand presence write is pending");
+        }
+        self.deadhand
+            .last_presence_ms
+            .store(now_ms, Ordering::Release);
+    }
+
+    pub(crate) fn flush_deadhand_activity(&self) {
+        if let Err(error) = self.app.flush_deadhand_activity() {
+            tracing::warn!(%error, "the final deadhand activity write did not finish");
         }
     }
 
-    /// Moves the deadhand status on: the app password was set or removed,
-    /// which turns the triggers available or off.
+    /// Moves the deadhand status on: triggers changed, the password changed,
+    /// or an authenticated unlock renewed activity.
     pub(super) fn deadhand_moved(&self) {
         self.deadhand.seq.fetch_add(1, Ordering::AcqRel);
         self.deadhand_wake();
