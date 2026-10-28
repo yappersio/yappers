@@ -292,6 +292,10 @@ pub(crate) const MAILBOX_RECEIPT_OBLIGATION_DUE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mailbox_receipt_obligation_due");
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_events");
+/// Exact RequestPlain event records, keyed by local account, peer and node ID.
+/// They share event quotas but never enter the lane index or lane reductions.
+pub(crate) const RELATIONSHIP_REQUEST_NODES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_request_nodes");
 pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_lane_index");
 pub(crate) const RELATIONSHIP_LANE_REDUCTION: TableDefinition<&[u8], &[u8]> =
@@ -467,7 +471,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
@@ -481,6 +485,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     DOCUMENT_ACCOUNT_STATE,
     DOCUMENT_ORIGIN_DESCRIPTORS,
     RELATIONSHIP_EVENTS,
+    RELATIONSHIP_REQUEST_NODES,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
     RELATIONSHIP_LANE_QUARANTINE,

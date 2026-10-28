@@ -44,8 +44,9 @@ use super::{
     RelationshipRepository, RelationshipStoreError, keys, quarantine,
     repository::{
         MAX_ACCOUNT_DOCUMENTS_WITH_RELATIONSHIPS, append_verified_lane_in_write, apply_usage_delta,
-        document_usage, persist_usage, read_account_usage, read_directory_usage,
+        persist_usage, read_account_usage, read_directory_usage,
     },
+    request_nodes::document_usage,
     reservation::{self, RelationshipPeerReservation},
 };
 
@@ -737,6 +738,7 @@ impl RelationshipRepository<'_> {
             let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
             let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
             document_usage(
+                &write,
                 candidate.marker.local_account,
                 descriptor.id_body.peer_account,
                 &index,
@@ -775,6 +777,7 @@ impl RelationshipRepository<'_> {
             let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
             let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
             document_usage(
+                &write,
                 candidate.marker.local_account,
                 descriptor.id_body.peer_account,
                 &index,
@@ -1662,6 +1665,7 @@ pub(crate) fn publish_authored_relationship_in_write(
         let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
         let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
         document_usage(
+            write,
             local_account,
             descriptor.id_body.peer_account,
             &index,
@@ -1683,6 +1687,7 @@ pub(crate) fn publish_authored_relationship_in_write(
         let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
         let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
         document_usage(
+            write,
             local_account,
             descriptor.id_body.peer_account,
             &index,

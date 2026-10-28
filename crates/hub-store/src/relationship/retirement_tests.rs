@@ -211,6 +211,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         })
         .unwrap();
         let local = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: fixture.peer,
             peer_account: fixture.account(),
             lanes: &[],
@@ -218,6 +219,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         })
         .unwrap();
         let peer = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: fixture.account(),
             peer_account: fixture.peer,
             lanes: std::slice::from_ref(peer_lane),

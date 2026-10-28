@@ -167,12 +167,16 @@ pub(super) fn audit_error(error: RelationshipStoreError) -> StoreError {
 fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> {
     let read = database.begin_read()?;
     let events_table = read.open_table(schema::RELATIONSHIP_EVENTS)?;
+    let request_table = read.open_table(schema::RELATIONSHIP_REQUEST_NODES)?;
     let index_table = read.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
     let reduction_table = read.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
     let reservation_table = read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
     let usage_table = read.open_table(schema::RELATIONSHIP_USAGE)?;
 
-    if events_table.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
+    if events_table
+        .len()?
+        .checked_add(request_table.len()?)
+        .is_none_or(|count| count > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY)
         || index_table.len()? > MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY
         || reservation_table.len()?
             > MAX_RELATIONSHIP_PEERS_PER_DIRECTORY
@@ -434,6 +438,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     }
     let documents = read.open_table(schema::DOCUMENTS)?;
     let relationship_documents = relationship_document_inventory(&read)?;
+    let mut request_count = 0_u64;
     for ((local_account, document_id), document) in &relationship_documents {
         let reservation = reservations.get(&(*local_account, *document_id)).ok_or(
             RelationshipStoreError::Corrupt("relationship document has no peer reservation"),
@@ -498,10 +503,43 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                 "relationship document events mismatch durable event rows",
             ));
         }
-        let expected_events = document_usage
+        let expected_lane_events = document_usage
             .get(&(*local_account, *document_id))
             .copied()
             .unwrap_or_default();
+        let nodes = super::request_nodes::usage(validated.records())?;
+        if nodes.count != 0 {
+            event_documents.insert((*local_account, *document_id));
+        }
+        let expected_requests = validated
+            .records()
+            .iter()
+            .filter(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+            .cloned()
+            .collect::<Vec<_>>();
+        if super::request_nodes::rows::records(
+            *local_account,
+            document.descriptor.id_body.peer_account,
+            &request_table,
+        )? != expected_requests
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship document request rows mismatch",
+            ));
+        }
+        request_count = request_count
+            .checked_add(nodes.count)
+            .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
+        let expected_events = (
+            expected_lane_events
+                .0
+                .checked_add(nodes.count)
+                .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?,
+            expected_lane_events
+                .1
+                .checked_add(nodes.bytes)
+                .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?,
+        );
         if (
             u64::try_from(metrics.event_count)
                 .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
@@ -516,6 +554,24 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         let usage = account_usage
             .entry(*local_account)
             .or_insert_with(|| repository_usage::RelationshipUsage::zero(*local_account));
+        usage.event_count = usage
+            .event_count
+            .checked_add(nodes.count)
+            .filter(|count| *count <= MAX_RELATIONSHIP_EVENTS_PER_ACCOUNT)
+            .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
+        usage.event_bytes = usage
+            .event_bytes
+            .checked_add(nodes.bytes)
+            .filter(|bytes| *bytes <= MAX_RELATIONSHIP_EVENT_BYTES_PER_ACCOUNT)
+            .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?;
+        directory_event_count = directory_event_count
+            .checked_add(nodes.count)
+            .filter(|count| *count <= MAX_RELATIONSHIP_EVENTS_PER_DIRECTORY)
+            .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
+        directory_event_bytes = directory_event_bytes
+            .checked_add(nodes.bytes)
+            .filter(|bytes| *bytes <= MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY)
+            .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?;
         usage.materialized_document_count = usage
             .materialized_document_count
             .checked_add(1)
@@ -534,6 +590,11 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                     .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?,
             )
             .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
+    }
+    if request_count != request_table.len()? {
+        return Err(RelationshipStoreError::Corrupt(
+            "orphan relationship request row",
+        ));
     }
     for (key, reservation) in &reservations {
         if reservation.is_materialized() != relationship_documents.contains_key(key) {

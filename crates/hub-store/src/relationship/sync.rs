@@ -204,12 +204,17 @@ impl RelationshipRepository<'_> {
         ),
         RelationshipStoreError,
     > {
-        if candidate.descriptor() != &descriptor.id_body || reductions.is_empty() {
+        if candidate.descriptor() != &descriptor.id_body {
             return Err(RelationshipStoreError::SyncedDocumentRejected(
                 "descriptor or reductions missing",
             ));
         }
         let records = candidate.records()?;
+        if records.is_empty() {
+            return Err(RelationshipStoreError::SyncedDocumentRejected(
+                "empty relationship document",
+            ));
+        }
         validate_reduction_coverage(&descriptor.id_body, &records, reductions)?;
         let candidate_metrics = candidate.metrics();
         let candidate_snapshot = candidate.save()?;
@@ -256,10 +261,13 @@ impl RelationshipRepository<'_> {
             }
             .into());
         }
+        let mut previous_nodes = super::request_nodes::Usage::default();
         let previous_change_count = if let Some(snapshot) = baseline.as_ref() {
             let mut previous =
                 RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
-            if !records_are_subset(&previous.records()?, &records)? {
+            let previous_records = previous.records()?;
+            previous_nodes = super::request_nodes::usage(&previous_records)?;
+            if !records_are_subset(&previous_records, &records)? {
                 return Err(RelationshipStoreError::SyncedDocumentRejected(
                     "records drop baseline records",
                 ));
@@ -352,6 +360,18 @@ impl RelationshipRepository<'_> {
                 checked_admission.as_ref(),
             )?;
         }
+        super::request_nodes::apply_delta(
+            &write,
+            descriptor.account_id(),
+            previous_nodes,
+            super::request_nodes::usage(&records)?,
+        )?;
+        super::request_nodes::rows::put(
+            &write,
+            descriptor.account_id(),
+            descriptor.id_body.peer_account,
+            &records,
+        )?;
         let document = replace_relationship_document_in_transaction(
             &write,
             descriptor,
@@ -421,7 +441,12 @@ fn validate_reduction_coverage(
     records: &[RelationshipDocumentRecord],
     reductions: &[RelationshipLaneReduction],
 ) -> Result<(), RelationshipStoreError> {
-    let actual = index_records(records)?;
+    let lane_records = records
+        .iter()
+        .filter(|record| record.record_kind != RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+        .cloned()
+        .collect::<Vec<_>>();
+    let actual = index_records(&lane_records)?;
     let mut expected_records = Vec::new();
     let mut previous_selector = None;
     for reduction in reductions {
@@ -474,7 +499,9 @@ fn index_records(
     let mut events = BTreeMap::new();
     let mut freezes = BTreeMap::new();
     for record in records {
-        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+        {
             let id = record
                 .event_id
                 .ok_or(RelationshipStoreError::SyncedDocumentRejected(

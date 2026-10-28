@@ -129,6 +129,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "relationship_peer_reservations",
     "relationship_publication",
     "relationship_quarantine_frontier",
+    "relationship_request_nodes",
     "relationship_retirement_usage",
     "relationship_retirements",
     "relationship_selector_quarantine",

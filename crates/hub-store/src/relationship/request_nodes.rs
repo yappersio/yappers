@@ -1,0 +1,159 @@
+//! Request-node documents share existing event quotas without creating lane rows.
+//! Only verified current request preparation calls the transactional writer (I15).
+#![deny(missing_docs, warnings)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use super::*;
+use crate::RelationshipDocumentDescriptor;
+use hub_core::{
+    document::RelationshipDocumentIdBody,
+    ids::AccountId,
+    relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
+    wire::WireVersion,
+};
+use hub_viewbase::RelationshipDocument;
+use redb::WriteTransaction;
+mod publish;
+pub(crate) mod rows;
+pub(crate) use publish::publish_in_write;
+
+/// Local derived counters; not stored or sent as a second consent representation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Usage {
+    /// Nodes in the existing document event budget.
+    pub(crate) count: u64,
+    /// Exact signed RequestPlain bytes, excluding Automerge framing.
+    pub(crate) bytes: u64,
+}
+
+/// Counts request records after the document's canonical identity/pair checks.
+pub(crate) fn usage(
+    records: &[RelationshipDocumentRecord],
+) -> Result<Usage, RelationshipStoreError> {
+    let mut result = Usage::default();
+    for record in records
+        .iter()
+        .filter(|record| record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+    {
+        result.count = result
+            .count
+            .checked_add(1)
+            .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
+        result.bytes = result
+            .bytes
+            .checked_add(
+                u64::try_from(record.value.as_slice().len())
+                    .map_err(|_| RelationshipStoreError::EventByteQuotaExceeded)?,
+            )
+            .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?;
+    }
+    Ok(result)
+}
+
+/// Canonical descriptor for either side's local relationship document.
+pub(crate) fn descriptor(
+    local: AccountId,
+    peer: AccountId,
+) -> Result<RelationshipDocumentDescriptor, RelationshipStoreError> {
+    RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local,
+        peer_account: peer,
+        generation: 1,
+    })
+    .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)
+}
+
+/// Includes out-of-lane request nodes in the document quota used by lane writes.
+pub(crate) fn include_in_write(
+    write: &WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    lanes: (u64, u64),
+) -> Result<(u64, u64), RelationshipStoreError> {
+    let nodes = usage(&rows::records(
+        local,
+        peer,
+        &write.open_table(crate::schema::RELATIONSHIP_REQUEST_NODES)?,
+    )?)?;
+    Ok((
+        lanes
+            .0
+            .checked_add(nodes.count)
+            .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?,
+        lanes
+            .1
+            .checked_add(nodes.bytes)
+            .ok_or(RelationshipStoreError::EventByteQuotaExceeded)?,
+    ))
+}
+
+/// Adds only newly stored node bytes/counts to the same account/directory quotas.
+pub(crate) fn apply_delta(
+    write: &WriteTransaction,
+    local: AccountId,
+    previous: Usage,
+    next: Usage,
+) -> Result<(), RelationshipStoreError> {
+    let count = next
+        .count
+        .checked_sub(previous.count)
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    let bytes = next
+        .bytes
+        .checked_sub(previous.bytes)
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    if count == 0 && bytes == 0 {
+        return Ok(());
+    }
+    let mut account = repository::read_account_usage(write, local)?;
+    let mut directory = repository::read_directory_usage(write)?;
+    repository::apply_usage_delta(write, &mut account, &mut directory, count, bytes, false)?;
+    repository::persist_usage(write, &account, &directory)
+}
+
+/// Counts current lane rows plus request document values under one writer snapshot.
+pub(super) fn document_usage<I, E>(
+    write: &WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    index: &I,
+    events: &E,
+) -> Result<(u64, u64), RelationshipStoreError>
+where
+    I: redb::ReadableTable<&'static [u8], &'static [u8]>,
+    E: redb::ReadableTable<&'static [u8], &'static [u8]>,
+{
+    include_in_write(
+        write,
+        local,
+        peer,
+        repository::document_usage(local, peer, index, events)?,
+    )
+}
+
+/// Checks the intent's exact signed node without repairing partial/old state.
+pub(crate) fn contains_in_write(
+    write: &WriteTransaction,
+    local: AccountId,
+    request: &hub_core::mailbox_next::request::RequestPlain,
+) -> Result<bool, RelationshipStoreError> {
+    let peer = if request.sender == local {
+        request.recipient
+    } else {
+        request.sender
+    };
+    let descriptor = descriptor(local, peer)?;
+    let Some(snapshot) = crate::documents::load_relationship_document_in_write(write, &descriptor)?
+    else {
+        return Ok(false);
+    };
+    let mut document = RelationshipDocument::load(descriptor.id_body, &snapshot.bytes)?;
+    let expected = RelationshipDocumentRecord::mailbox_request(request)
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    Ok(document.records()?.iter().any(|record| record == &expected))
+}

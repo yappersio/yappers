@@ -888,6 +888,7 @@ impl Fixture {
         .unwrap();
 
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: candidate.account_id(),
             peer_account: self.account(),
             lanes: &[],
@@ -895,6 +896,7 @@ impl Fixture {
         })
         .unwrap();
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: self.account(),
             peer_account: candidate.account_id(),
             lanes: std::slice::from_ref(peer_lane),
