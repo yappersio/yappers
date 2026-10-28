@@ -7,6 +7,8 @@
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    // SAFETY: this is the first startup action, before Tauri or any worker threads.
+    unsafe { hub_desktop_lib::clear_webview_runtime_overrides() };
     #[cfg(feature = "mimalloc")]
     hub_desktop_lib::tune_mimalloc();
     // Threads the app and its libraries spawn get 8 MiB of stack unless the caller chose a size

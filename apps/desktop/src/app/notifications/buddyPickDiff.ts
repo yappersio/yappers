@@ -27,12 +27,13 @@ export function parseBuddyObservations(value: unknown): BuddyObservations {
   );
 }
 
-/** A trust episode has one identity, including across restart and unrelated store updates. */
+/** A trust episode keeps its identity across restart; the caller owns the snapshot's phase. */
 export function diffBuddyPicks(
   before: BuddyObservations,
   buddies: readonly BuddyPickSource[],
   names: ReadonlyMap<string, string>,
   now: number,
+  phase: "baseline" | "live",
 ): { observed: BuddyObservations; events: { event: InboxEvent; quiet: boolean }[] } {
   const observed: BuddyObservations = {};
   const events: { event: InboxEvent; quiet: boolean }[] = [];
@@ -46,7 +47,7 @@ export function diffBuddyPicks(
     observed[buddy.accountId] = { trustsBack: buddy.trustsBack, episode };
     if (!picked || buddy.trusted) continue;
     events.push({
-      quiet: previous === undefined,
+      quiet: phase === "baseline",
       event: {
         id: `buddy:${buddy.accountId}:${episode}`,
         kind: "buddyPicked",

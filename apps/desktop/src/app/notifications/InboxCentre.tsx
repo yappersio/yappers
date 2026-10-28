@@ -49,6 +49,7 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
   const text = inboxCopy(locale);
   const document = useStore(inboxStore, (s) => s.document);
   const open = useStore(inboxStore, (s) => s.open);
+  const ready = useStore(inboxStore, (s) => s.ready);
   const preferences = useStore(inboxPreferencesStore, (s) => s.preferences);
   const count = document.items.filter(
     (item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences),
@@ -63,6 +64,8 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
       aria-haspopup="dialog"
       aria-expanded={open}
       data-inbox-bell=""
+      data-inbox-count={count}
+      data-inbox-ready={ready ? "true" : "false"}
       onClick={(event) => {
         if (open) inboxStore.setState({ open: false });
         else openInbox(event.currentTarget);

@@ -1,6 +1,10 @@
 // With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
+#[cfg(feature = "runtime-e2e")]
+mod runtime_e2e;
+mod webview_environment;
+pub use webview_environment::clear_webview_runtime_overrides;
 mod account_backup_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
@@ -292,7 +296,7 @@ pub fn run() {
             .open_js_links_on_click(false)
             .build(),
     );
-    #[cfg(all(feature = "webdriver", target_os = "linux"))]
+    #[cfg(all(feature = "runtime-e2e", feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
             .expect("webdriver builds require TAURI_WEBDRIVER_PORT")

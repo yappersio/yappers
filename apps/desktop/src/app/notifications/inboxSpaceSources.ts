@@ -9,6 +9,7 @@ import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQu
 import { scopedBlockedAuthors } from "../../features/scopedSpaces/scopedTimelineAdapter";
 import { scopedChannelMessages, scopedChannelReadMarker } from "../../bridge/scopedMessagesBridge";
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
+import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { inboxStore, resolveInbox } from "./inboxStore";
 import { MentionBackfillPlan, type BackfillChannel } from "./mentionBackfillPlan";
@@ -27,6 +28,7 @@ import {
   type InboxSourceContext,
   type InboxSourceContacts,
 } from "./inboxSourceContext";
+const READ_MARKER_BATCH = 10;
 /** Bounded Space catch-up and changed-entry Space projections. */
 export function createInboxSpaceSources(
   context: InboxSourceContext,
@@ -44,6 +46,7 @@ export function createInboxSpaceSources(
     rolesSeen = new Map<string, string>();
   const voiceSeen = new Map<string, Set<string>>();
   const markerFlights = new Map<string, Promise<string | null>>();
+  const pendingMarkers = new Set<string>();
   const cursors: Record<string, string | null> = {};
   const backfillPlan = new MentionBackfillPlan(channelLookVersion());
   function marker(space: string, channel: string): Promise<string | null> {
@@ -58,9 +61,48 @@ export function createInboxSpaceSources(
         }
         return cursor;
       })
-      .finally(() => markerFlights.delete(key));
+      .finally(() => {
+        markerFlights.delete(key);
+        if (active() && pendingMarkers.size) schedule();
+      });
     markerFlights.set(key, flight);
     return flight;
+  }
+  function invalidateReadMarkers(event: AppInvalidatedEvent) {
+    // Manual reads and admitted own posts publish SpaceList when they advance
+    // the local marker. That does not refresh cached channel unread counts.
+    // Channel-only arrivals must keep their existing live-look/backfill path
+    // without adding a marker IPC for every ordinary incoming message.
+    if (
+      !(event.full && event.fullCause !== "command") &&
+      !event.scopes.some((scope) => scope.kind === "spaceList")
+    )
+      return;
+    for (const item of inboxStore.getState().document.items) {
+      if (item.outcome || item.source.type !== "channel") continue;
+      const { space, channel } = item.source;
+      pendingMarkers.add(`${space}/${channel}`);
+    }
+  }
+  function refreshReadMarkers(unresolved: ReadonlySet<string>) {
+    if (pendingMarkers.size === 0) return;
+    let admitted = 0;
+    for (const key of pendingMarkers) {
+      if (!unresolved.has(key)) {
+        pendingMarkers.delete(key);
+        continue;
+      }
+      // Retain a dirty key until the older read settles: sharing that older
+      // flight alone could miss the advance that invalidated it.
+      if (markerFlights.has(key)) continue;
+      if (admitted === READ_MARKER_BATCH || markerFlights.size >= READ_MARKER_BATCH) {
+        break;
+      }
+      pendingMarkers.delete(key);
+      admitted++;
+      const [space, channel] = key.split("/");
+      void marker(space, channel).catch(() => {});
+    }
   }
   const backfill = new CatchUpQueue(
     async (key) => {
@@ -183,20 +225,15 @@ export function createInboxSpaceSources(
     }
   }
 
-  function queueMentionBackfill() {
-    const inbox = inboxStore.getState();
+  function queueMentionBackfill(
+    unresolved: ReadonlySet<string>,
+    canReadSpace: (space: string) => boolean,
+  ) {
     const query = scopedSpaceQueryStore.getState();
-    if (query.accountId !== accountId) return;
-    const unresolved = new Set(
-      inbox.document.items.flatMap((item) =>
-        !item.outcome && item.source.type === "channel"
-          ? [`${item.source.space}/${item.source.channel}`]
-          : [],
-      ),
-    );
     const channelsForPass: BackfillChannel[] = [];
     for (const entry of Object.values(query.entries)) {
       if (entry.kind !== "channels" || entry.status !== "ready") continue;
+      if (!canReadSpace(entry.spaceId)) continue;
       for (const channel of entry.channels) {
         if (channel.channelType !== "text") continue;
         const key = `${entry.spaceId}/${channel.channelId}`;
@@ -254,12 +291,34 @@ export function createInboxSpaceSources(
         }
       }
     }
-    queueMentionBackfill();
+    if (query.accountId !== accountId) return joinedSpaces;
+    const list = query.entries[SCOPED_SPACE_LIST_KEY];
+    const known = list?.kind === "spaceList" ? list : undefined;
+    const summaries = new Map(known?.spaces.map((space) => [space.spaceId, space]));
+    const canReadSpace = (space: string) => {
+      const summary = summaries.get(space);
+      return summary ? summary.isMember && !summary.archived : known?.status !== "ready";
+    };
+    const unresolved = new Set(
+      inboxStore
+        .getState()
+        .document.items.flatMap((item) =>
+          !item.outcome && item.source.type === "channel" && canReadSpace(item.source.space)
+            ? [`${item.source.space}/${item.source.channel}`]
+            : [],
+        ),
+    );
+    queueMentionBackfill(unresolved, canReadSpace);
+    refreshReadMarkers(unresolved);
     return joinedSpaces;
   }
   return {
     read: (now: number) => ({ joinedSpaces: readSpaceSources(now), channelCursors: cursors }),
     reset: () => backfillPlan.reset(),
-    stop: () => backfill.setOpen(false),
+    invalidateReadMarkers,
+    stop: () => {
+      pendingMarkers.clear();
+      backfill.setOpen(false);
+    },
   };
 }
