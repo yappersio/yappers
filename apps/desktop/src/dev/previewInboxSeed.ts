@@ -93,6 +93,16 @@ export async function seedInboxPreview(variant: string): Promise<void> {
     inboxStore.setState({ document: { ...inboxStore.getState().document, items: layout } });
     persistInbox(); return;
   }
+  if (variant === "dm-video") {
+    const event: InboxEvent = {
+      id: "fixture:missed-video", kind: "missedCall", at: now - 120_000,
+      actor: name, context: "",
+      source: { type: "call", peer: peer?.accountId ?? previewIds.account("aiko"),
+        callId: "ab".repeat(16), endedAt: now - 120_000, video: true }, ext: {},
+    };
+    inboxStore.setState({ document: { ...inboxStore.getState().document, items: [make(event, false)] } });
+    persistInbox(); return;
+  }
   const history = variant === "long" ? Array.from({ length: 220 }, (_, i) => make({ ...events[2], id: `fixture:history:${i}`, at: now - (i + 1) * 120_000, context: `Device ${i + 1}` }, i % 2 === 0)) : [];
   inboxStore.setState({ document: { ...inboxStore.getState().document, items: [...old, ...events.map((event, i) => make(event, i >= 3)), ...history] } }); persistInbox();
 }

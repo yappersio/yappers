@@ -102,6 +102,7 @@ export function dmCallBackend(context) {
     const entry = {
       callId: call.callId,
       peerAccountId: call.peerAccountId,
+      video: call.video === true,
       direction: call.direction,
       outcome,
       startedAtMs: call.startedAtMs,
@@ -151,6 +152,7 @@ export function dmCallBackend(context) {
     state.call = {
       callId: callId(`${script?.script ?? "call"}:${started}`),
       peerAccountId,
+      video: script?.video === true,
       direction,
       phase,
       startedAtMs: Date.now(),
@@ -183,6 +185,7 @@ export function dmCallBackend(context) {
       callId: call.callId,
       peerAccountId,
       ringingSinceMs: call.startedAtMs,
+      video: call.video,
     });
     changed();
     during(call.callId, RING_TIMEOUT_MS + CALLEE_GRACE_MS, () => end("missed"));
@@ -217,6 +220,7 @@ export function dmCallBackend(context) {
         refuse("dm_call_not_a_contact");
       }
       const call = startCall("outgoing", args.peerAccountId, "ringing");
+      call.video = args.video === true;
       state.mediaActive = true;
       friendAnswers(call);
       changed();

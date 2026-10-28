@@ -56,6 +56,9 @@ export function aikoCallLog() {
  */
 export function dmCallWorldFor(scenario) {
   const scripts = {
+    "dm-video-header": null,
+    "dm-video-incoming": "incoming",
+    "dm-video-missed": null,
     "dm-call-incoming": "incoming",
     "dm-call-incoming-in-voice": "incoming",
     "dm-call-ringing-out": "ringing-out",
@@ -64,5 +67,8 @@ export function dmCallWorldFor(scenario) {
     "dm-call-log": null,
   };
   if (!Object.hasOwn(scripts, scenario)) return null;
-  return { script: scripts[scenario], peerKey: "aiko", log: aikoCallLog() };
+  const video = scenario.startsWith("dm-video-");
+  const log = video ? [{ ...entry("aiko-video-missed", "aiko", "incoming", "missed", 2), video: true }]
+    : aikoCallLog();
+  return { script: scripts[scenario], peerKey: "aiko", log, video, camera: video };
 }
