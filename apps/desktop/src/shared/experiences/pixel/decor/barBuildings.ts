@@ -13,7 +13,7 @@ import { buildingChoicesStore, useBuildingChoices } from "../buildingChoices";
 
 export const BarBuildingsContext = createContext<ReadonlyMap<string, BarBuilding> | null>(null);
 
-/** The buildings of `spaces` (bar order) for `accountId`, with its choices. */
+/** Allocate full account membership; drawing applies manual choices separately. */
 export function useBarBuildings(
   accountId: string, spaces: readonly { spaceId: string }[],
 ): ReadonlyMap<string, BarBuilding> {
