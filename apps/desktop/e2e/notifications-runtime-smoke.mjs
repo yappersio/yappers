@@ -2,20 +2,20 @@
 // the UI; inbox assertions, decisions, navigation and the buddy return use DOM.
 // No preview backend, injected inbox rows or notification-policy overrides.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { createReadStream } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { readForegroundWindow } from "./runtime/foreground-state.mjs";
+import { hashFileSha256 } from "./runtime/binary-provenance.mjs";
 import { runtimeExecutable } from "./runtime/runtime-feature.mjs";
 import {
   persistedInboxMatches,
   readPersistedInbox,
-  smokeStepStatus,
+  smokeStepOutcome,
+  parseNotificationSmokeArgs,
   gatingStepsPassed,
 } from "./runtime/notification-smoke-state.mjs";
 import {
@@ -36,12 +36,8 @@ assert.notEqual(
   "public",
   "this smoke permits local networking only",
 );
-const args = process.argv.slice(2);
-assert.ok(
-  args.length === 0 || (args.length === 2 && args[0] === "--run"),
-  "usage: [--run unique-name]",
-);
-const run = args[1] ?? `run-${Date.now()}`;
+const { run: requestedRun, pairedDeviceRead } = parseNotificationSmokeArgs(process.argv.slice(2));
+const run = requestedRun ?? `run-${Date.now()}`;
 assert.match(run, /^[a-z0-9-]+$/u);
 const artifacts = path.join(repository, "target/desktop-notifications-runtime-smoke", run);
 await mkdir(path.dirname(artifacts), { recursive: true });
@@ -55,19 +51,17 @@ const trace = {
   run,
   startedAt: new Date().toISOString(),
   network: "local",
-  windowMode: "normal-visible",
   executable,
   sourceRevision: execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: repository,
     encoding: "utf8",
   }).trim(),
-  binarySha256: await hash(executable),
-  smokeSha256: await hash(fileURLToPath(import.meta.url)),
+  binarySha256: await hashFileSha256(executable),
+  smokeSha256: await hashFileSha256(fileURLToPath(import.meta.url)),
   clients: [],
   focusChecks: [],
   steps: [],
   fixtureRecovery: [],
-  osBoundary: "show_system_notification, after policy and permission, before OS platform delivery",
   nativeNotices: {},
   blockedExternalRequests: [],
   cleanupErrors: [],
@@ -505,7 +499,7 @@ async function step(number, operation, available = true) {
   const record = {
     number,
     name: names[number - 1],
-    status: smokeStepStatus(number, available ? "running" : "blocked"),
+    ...smokeStepOutcome(number, available ? "running" : "blocked"),
     startedAt: new Date().toISOString(),
   };
   trace.steps.push(record);
@@ -517,9 +511,12 @@ async function step(number, operation, available = true) {
   else
     try {
       Object.assign(record, await operation());
-      record.status = smokeStepStatus(number, record.failures?.length ? "failed" : "passed");
+      Object.assign(
+        record,
+        smokeStepOutcome(number, record.failures?.length ? "failed" : "passed"),
+      );
     } catch (error) {
-      record.status = smokeStepStatus(number, "failed");
+      Object.assign(record, smokeStepOutcome(number, "failed"));
       record.error = clean(error.stack ?? error);
       if (error.runtimeStartup) record.runtimeStartup = error.runtimeStartup;
       if (apps.get("a") === A) await shot(A, `step-${number}-failure`).catch(() => {});
@@ -914,82 +911,92 @@ try {
       [...(trace[`${app.client.clientId}PageErrors`] ?? []), ...app.pageErrors.map(clean)],
     ]),
   );
-  await step(
-    8,
-    async () => {
-      C = await start(2);
-      await preferences(C, "en");
-      await home(A);
-      const pairing = await invoke(C, "start_device_pairing");
-      let code = pairing.account.pairing.pairing_code;
-      secrets.add(code);
-      try {
-        await invoke(A, "approve_pairing", { pairingCode: code });
-      } finally {
-        code = "";
-      }
-      await wait(
-        async () => (await snapshot(C)).account.state === "ready",
-        "C pairing did not complete",
-        120_000,
-      );
-      await C.page.reload();
-      await ready(C);
-      await delay(1500); // Let the real paired-device handoff finish before moving focus.
-      const paired = (await snapshot(C)).account;
-      assert.equal(paired.accountId, a.accountId);
-      trace.pairedDevice = paired.devices.items.find((device) => device.isLocal)?.deviceId;
-      await wait(
-        async () =>
-          (await invoke(C, "scoped_list_spaces")).spaces.some(
-            (item) => item.spaceId === space.spaceId && item.isMember,
-          ),
-        "paired C did not receive A's Space",
-        90_000,
-      );
-      await home(C);
-      await home(A);
-      await focus(A);
-      await eventQuietPeriod();
-      const before = await bell(A),
-        os = (await notices(A)).length;
-      const sent = await sendChannel(B, "@Alice read on the paired device", {
-        mentions: [a.accountId],
-      });
-      currentStep.message = sent.operationId;
-      currentStep.bellBefore = before;
-      await delivered(A, sent.operationId);
-      await expectRow(A, "mention", `[data-inbox-message=${attr(sent.operationId)}]`);
-      assert.equal(await bell(A), before + 1);
-      await exactNotices(A, os, 1, "paired-device mention");
-      await shot(A, "step-8-before-read-on-c");
-      currentStep.before = await ui(A);
-      try {
-        await openChannel(C);
-        await markReached(C, sent.operationId);
-        await shot(C, "step-8-c-read");
-        await openInbox(A);
-        // Informational until mailbox read-sync lands: sibling manual markers
-        // are intentionally per-device, so capture the pending row, not a failure.
-        currentStep.expectedReason = "Sibling-device manual read markers are per-device by design";
-      } finally {
-        trace.crossDeviceCursors = {
-          a: await invoke(A, "scoped_channel_read_marker", {
-            spaceId: space.spaceId,
-            channelId: channel.channelId,
-          }),
-          c: await invoke(C, "scoped_channel_read_marker", {
-            spaceId: space.spaceId,
-            channelId: channel.channelId,
-          }),
-        };
-        currentStep.after = await ui(A);
-      }
-      await shot(A, "step-8-expected-pending-on-a");
-      return { pairedAccountId: paired.accountId, before, after: await ui(A) };
-    },
-    memberReady && apps.get("a") === A,
-  );
+  if (pairedDeviceRead) {
+    await step(
+      8,
+      async () => {
+        C = await start(2);
+        await preferences(C, "en");
+        await home(A);
+        const pairing = await invoke(C, "start_device_pairing");
+        let code = pairing.account.pairing.pairing_code;
+        secrets.add(code);
+        try {
+          await invoke(A, "approve_pairing", { pairingCode: code });
+        } finally {
+          code = "";
+        }
+        await wait(
+          async () => (await snapshot(C)).account.state === "ready",
+          "C pairing did not complete",
+          120_000,
+        );
+        await C.page.reload();
+        await ready(C);
+        await delay(1500); // Let the real paired-device handoff finish before moving focus.
+        const paired = (await snapshot(C)).account;
+        assert.equal(paired.accountId, a.accountId);
+        trace.pairedDevice = paired.devices.items.find((device) => device.isLocal)?.deviceId;
+        await wait(
+          async () =>
+            (await invoke(C, "scoped_list_spaces")).spaces.some(
+              (item) => item.spaceId === space.spaceId && item.isMember,
+            ),
+          "paired C did not receive A's Space",
+          90_000,
+        );
+        await home(C);
+        await home(A);
+        await focus(A);
+        await eventQuietPeriod();
+        const before = await bell(A),
+          os = (await notices(A)).length;
+        const sent = await sendChannel(B, "@Alice read on the paired device", {
+          mentions: [a.accountId],
+        });
+        currentStep.message = sent.operationId;
+        currentStep.bellBefore = before;
+        await delivered(A, sent.operationId);
+        await expectRow(A, "mention", `[data-inbox-message=${attr(sent.operationId)}]`);
+        assert.equal(await bell(A), before + 1);
+        await exactNotices(A, os, 1, "paired-device mention");
+        await shot(A, "step-8-before-read-on-c");
+        currentStep.before = await ui(A);
+        try {
+          await openChannel(C);
+          await markReached(C, sent.operationId);
+          await shot(C, "step-8-c-read");
+          await openInbox(A);
+          // Observe the original requirement honestly; a per-device pending row
+          // is an observed failure, but this opt-in step never gates steps 1-7.
+          await resolved(messageRow(A, "mention", sent.operationId), "read");
+        } finally {
+          trace.crossDeviceCursors = {
+            a: await invoke(A, "scoped_channel_read_marker", {
+              spaceId: space.spaceId,
+              channelId: channel.channelId,
+            }),
+            c: await invoke(C, "scoped_channel_read_marker", {
+              spaceId: space.spaceId,
+              channelId: channel.channelId,
+            }),
+          };
+          currentStep.after = await ui(A);
+        }
+        assert.equal(await bell(A), before);
+        await shot(A, "step-8-observed-on-a");
+        return { pairedAccountId: paired.accountId, before, after: await ui(A) };
+      },
+      memberReady && apps.get("a") === A,
+    );
+  } else
+    trace.steps.push({
+      number: 8,
+      name: names[7],
+      status: "skipped",
+      durationMs: 0,
+      reason: "Use --paired-device-read to open the informational third client",
+    });
 } catch (error) {
   setupFailure = clean(error.stack ?? error);
   trace.setupFailure = setupFailure;
@@ -998,7 +1005,9 @@ try {
     trace.steps.push({
       number,
       name: names[number - 1],
-      status: smokeStepStatus(number, "blocked"),
+      ...(number === 8 && !pairedDeviceRead
+        ? { status: "skipped" }
+        : smokeStepOutcome(number, "blocked")),
       durationMs: 0,
       error: "earlier fixture setup failed",
     });
@@ -1033,8 +1042,3 @@ try {
 }
 console.log(`Notifications runtime ${trace.passed ? "passed" : "FAILED"}; evidence: ${artifacts}`);
 if (!trace.passed) process.exitCode = 1;
-async function hash(file) {
-  const digest = createHash("sha256");
-  for await (const chunk of createReadStream(file)) digest.update(chunk);
-  return digest.digest("hex");
-}

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {
   persistedInboxMatches,
-  smokeStepStatus,
+  smokeStepOutcome,
+  parseNotificationSmokeArgs,
   gatingStepsPassed,
 } from "./notification-smoke-state.mjs";
 
@@ -28,9 +29,15 @@ assert.equal(
   false,
 );
 const gating = Array.from({ length: 7 }, (_, i) => ({ number: i + 1, status: "passed" }));
-assert.equal(smokeStepStatus(8, "failed"), "expected-pending");
-assert.equal(smokeStepStatus(8, "blocked"), "expected-pending");
-assert.equal(smokeStepStatus(1, "failed"), "failed");
+assert.deepEqual(smokeStepOutcome(8, "failed"), { status: "expected-pending", observed: "fail" });
+assert.deepEqual(smokeStepOutcome(8, "passed"), { status: "expected-pending", observed: "pass" });
+assert.deepEqual(smokeStepOutcome(1, "failed"), { status: "failed" });
+assert.equal(parseNotificationSmokeArgs([]).pairedDeviceRead, false);
+assert.deepEqual(parseNotificationSmokeArgs(["--run", "test", "--paired-device-read"]), {
+  run: "test",
+  pairedDeviceRead: true,
+});
+assert.throws(() => parseNotificationSmokeArgs(["--run"]), /usage/);
 assert.equal(gatingStepsPassed([...gating, { number: 8, status: "expected-pending" }]), true);
 assert.equal(gatingStepsPassed(gating.slice(0, 6)), false);
 assert.equal(gatingStepsPassed([...gating.slice(0, 6), { number: 7, status: "failed" }]), false);

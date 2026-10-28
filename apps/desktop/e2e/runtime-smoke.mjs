@@ -6,12 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
+import { runtimeExecutable, assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const executable =
-  process.env.HUB_DESKTOP_EXE ?? path.join(repoRoot, "target", "release", "yappers.exe");
+  process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repoRoot);
 const artifacts = path.join(repoRoot, "target", "desktop-runtime-smoke");
 const startupTimeoutMs = 30_000;
 const explicitTempRoot = process.env.HUB_RUNTIME_SMOKE_ROOT;
@@ -19,7 +20,7 @@ const keepTempRoot = process.env.HUB_RUNTIME_SMOKE_KEEP === "1";
 const verifyExisting = process.env.HUB_RUNTIME_SMOKE_VERIFY_EXISTING === "1";
 const useDefaultDataDir = process.env.HUB_RUNTIME_SMOKE_USE_DEFAULT_DATA_DIR === "1";
 
-await access(executable);
+await assertRuntimeE2eExecutable(executable);
 await mkdir(artifacts, { recursive: true });
 const tempRoot = explicitTempRoot
   ? path.resolve(explicitTempRoot)

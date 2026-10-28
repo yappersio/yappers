@@ -6,13 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
+import { runtimeExecutable, assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const desktopExecutable =
-  process.env.HUB_DESKTOP_EXE ??
-  path.join(repoRoot, "target", "release", "yappers.exe");
+  process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repoRoot);
 const mailboxExecutable =
   process.env.HUB_MAILBOX_EXE ??
   path.join(repoRoot, "target", "release", "hub-mailbox.exe");
@@ -32,7 +32,7 @@ const trace = {
 let mailbox = null;
 let failure = null;
 
-await access(desktopExecutable);
+await assertRuntimeE2eExecutable(desktopExecutable);
 await access(mailboxExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });

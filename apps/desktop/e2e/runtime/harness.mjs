@@ -183,21 +183,18 @@ export async function launchDesktopClient({
   const expectedExe = path.resolve(executable);
   const mailboxPath =
     mailboxConfig !== null && mailboxConfig !== undefined ? path.resolve(mailboxConfig) : null;
-  await access(expectedExe);
-  await assertRuntimeE2eExecutable(expectedExe);
+  const env = { ...process.env, ...extraEnv };
+  if (env.HUB_E2E_NOTIFICATION_LOG === undefined) await assertRuntimeE2eExecutable(expectedExe);
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
   try {
     reservation = await reserveLoopbackPort();
     const port = reservation.port;
-    const env = { ...process.env, ...extraEnv };
     delete env.HUB_NETWORK_DISABLED;
     delete env.HUB_DEFAULT_MAILBOX_CONFIG;
     delete env.HUB_NETWORK_LOCAL_ONLY;
-    Object.assign(env, {
-      HUB_DATA_DIR: client.dataDir,
-    });
+    env.HUB_DATA_DIR = client.dataDir;
     if (NETWORK_MODE === "local") env.HUB_NETWORK_LOCAL_ONLY = "1";
     if (IS_LINUX) {
       Object.assign(env, {
@@ -225,7 +222,6 @@ export async function launchDesktopClient({
     await reservation.release();
     ownedProcess = await launchOwnedProcess({
       executable: expectedExe,
-      argv: [],
       env,
       startupTimeoutMs,
     });
@@ -318,11 +314,9 @@ export async function launchDesktopClient({
       }, startupTimeoutMs, `${label} did not expose the Tauri invoke bridge`);
       page.on("pageerror", (error) => pageErrors.push(String(error)));
     }
-    const app = {
+    return {
       ...ownedProcess,
       browser,
-      appPid,
-      child,
       client,
       endpoint,
       expectedExe,
@@ -331,7 +325,6 @@ export async function launchDesktopClient({
       pageErrors,
       port,
     };
-    return app;
   } catch (error) {
     error.runtimeStartup = {
       client: client.clientId,
@@ -410,7 +403,6 @@ export async function launchOwnedProcess({
 }) {
   const expectedExe = path.resolve(executable);
   await access(expectedExe);
-  env = { ...env };
   await assertNoticeSinkSupported(expectedExe, env);
   assert.ok(Array.isArray(argv) && argv.every((value) => typeof value === "string"));
   if (IS_LINUX) {

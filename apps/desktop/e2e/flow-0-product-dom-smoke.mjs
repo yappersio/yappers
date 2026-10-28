@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
+import { runtimeExecutable, assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
 
 import {
   installBackupConfirmationObserver,
@@ -45,7 +46,7 @@ const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const targetRoot = path.join(repoRoot, "target");
 const executable =
-  process.env.HUB_DESKTOP_EXE ?? path.join(targetRoot, "debug", "yappers.exe");
+  process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repoRoot);
 const provenanceFile = resolveBinaryProvenanceFile(
   executable,
   process.env.HUB_DESKTOP_PROVENANCE,
@@ -91,14 +92,14 @@ class SecretRegistry {
   }
 }
 
-await access(executable);
+await assertRuntimeE2eExecutable(executable);
 const sourceState = await readCleanGitSourceState(repoRoot);
 const executionHead = sourceState.sourceSha;
 const provenance = await loadBinaryProvenance({
   executable,
   manifestFile: provenanceFile,
   expectedSourceSha: executionHead,
-  expectedProfile: "debug",
+  expectedProfile: "release",
 });
 const binarySha256 = provenance.binarySha256;
 await mkdir(path.dirname(evidenceFile), { recursive: true });
@@ -109,7 +110,7 @@ const apps = new Map();
 const launchedApps = [];
 const secrets = new SecretRegistry();
 const tokenKey = randomBytes(32);
-let runtimeExecutable = null;
+let stagedExecutable = null;
 const evidence = {
   complete: false,
   execution: {
@@ -158,7 +159,7 @@ try {
     runtimeRoot: runtimeOwner.path,
     expectedBinarySha256: provenance.binarySha256,
   });
-  runtimeExecutable = staged.executable;
+  stagedExecutable = staged.executable;
   const clients = await prepareRuntimeClients(runtimeOwner, ["a1", "a2", "b", "c"]);
   for (const client of clients) clientById.set(client.clientId, client);
 
@@ -435,10 +436,10 @@ process.stdout.write(`Stage 4 Flow 0 Product-DOM passed; evidence: ${evidenceFil
 
 async function launch(clientId) {
   assert.equal(apps.has(clientId), false, `${clientId} is already running`);
-  assert.notEqual(runtimeExecutable, null, "runtime desktop executable was not staged");
+  assert.notEqual(stagedExecutable, null, "runtime desktop executable was not staged");
   const current = await launchDesktopClient({
     client: client(clientId),
-    executable: runtimeExecutable,
+    executable: stagedExecutable,
     chromium,
     startupTimeoutMs,
   });

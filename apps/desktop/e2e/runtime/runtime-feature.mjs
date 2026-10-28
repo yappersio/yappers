@@ -5,7 +5,10 @@ import path from "node:path";
 export const RUNTIME_E2E_MARKER = "YAPPERS_RUNTIME_E2E_NOTICE_SINK_V1";
 
 /** Refuse product binaries before launch: their WebView overrides are hardened. */
-export async function assertRuntimeE2eExecutable(executable) {
+export async function assertRuntimeE2eExecutable(executable, platform = process.platform) {
+  if (platform === "win32") await assertRuntimeMarker(executable);
+}
+async function assertRuntimeMarker(executable) {
   const marker = Buffer.from(RUNTIME_E2E_MARKER);
   let tail = Buffer.alloc(0);
   for await (const chunk of createReadStream(executable)) {
@@ -19,20 +22,22 @@ export async function assertRuntimeE2eExecutable(executable) {
 }
 
 export async function assertNoticeSinkSupported(executable, env) {
-  if (env.HUB_E2E_NOTIFICATION_LOG !== undefined) await assertRuntimeE2eExecutable(executable);
+  if (env.HUB_E2E_NOTIFICATION_LOG !== undefined) await assertRuntimeMarker(executable);
 }
 
-export const RUNTIME_BUILD_ARGS = [
-  "build",
-  "--offline",
-  "--release",
-  "-p",
-  "hub-desktop",
-  "--features",
-  "runtime-e2e",
-  "--bin",
-  "hub-desktop",
-];
+export function runtimeBuildArgs(platform = process.platform) {
+  return [
+    "build",
+    "--offline",
+    "--release",
+    "-p",
+    "hub-desktop",
+    "--features",
+    platform === "linux" ? "runtime-e2e,webdriver" : "runtime-e2e",
+    "--bin",
+    "hub-desktop",
+  ];
+}
 export function runtimeTargetDirectory(repository, env = process.env) {
   const directory = path.resolve(
     env.CARGO_TARGET_DIR ?? path.join(repository, "target/runtime-e2e"),

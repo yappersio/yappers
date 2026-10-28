@@ -54,8 +54,28 @@ export async function readPersistedInbox(page, accountId) {
   );
 }
 
-export function smokeStepStatus(number, status) {
-  return number === 8 ? "expected-pending" : status;
+export function smokeStepOutcome(number, status) {
+  if (number !== 8) return { status };
+  return {
+    status: "expected-pending",
+    ...(status === "running"
+      ? {}
+      : {
+          observed: status === "passed" ? "pass" : "fail",
+        }),
+  };
+}
+
+export function parseNotificationSmokeArgs(args) {
+  let run,
+    pairedDeviceRead = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--run" && !run && args[i + 1] && !args[i + 1].startsWith("--"))
+      run = args[++i];
+    else if (args[i] === "--paired-device-read" && !pairedDeviceRead) pairedDeviceRead = true;
+    else throw new Error("usage: [--run unique-name] [--paired-device-read]");
+  }
+  return { run, pairedDeviceRead };
 }
 
 export function gatingStepsPassed(steps) {

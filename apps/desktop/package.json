@@ -28,7 +28,7 @@
     "test:settings-shell": "node e2e/plan-007-settings-smoke.mjs",
     "test:runtime": "node e2e/runtime-smoke.mjs",
     "test:runtime-harness": "node e2e/runtime/harness.test.mjs",
-    "test:runtime-utils": "node e2e/runtime/runtime-feature.test.mjs && node e2e/runtime/notification-smoke-state.test.mjs",
+    "test:runtime-utils": "node e2e/runtime/runtime-feature.test.mjs && node e2e/runtime/notification-smoke-state.test.mjs && node e2e/runtime/runtime-entrypoints.test.mjs",
     "test:onboarding-runtime": "node e2e/onboarding-runtime-smoke.mjs",
     "test:governance-runtime": "node e2e/governance-runtime-smoke.mjs",
     "test:people-runtime": "node e2e/people-runtime-smoke.mjs",
