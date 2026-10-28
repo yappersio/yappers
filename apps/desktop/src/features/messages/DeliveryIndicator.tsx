@@ -36,22 +36,20 @@ export function DeliveryIndicator({ tick }: { tick: DirectTick }) {
 
 /** What a finished Cancel request did, as the backend reports it. */
 export type CancelOutcome =
-  /** Local retries stopped and no mailbox copy is left behind. */
+  /** Local retries stopped. */
   | "cancelled"
-  /** Local retries stopped, but the mailbox copy could not be withdrawn. */
-  | "cancelled-mailbox-kept"
   /** Nothing was cancelled (the delivery had already finished). */
   | "nothing";
 
 export function cancelOutcome(response: DeliveryActionResponse): CancelOutcome {
   if (response.state !== "cancelled") return "nothing";
-  return response.mailboxDelete === "failed" ? "cancelled-mailbox-kept" : "cancelled";
+  return "cancelled";
 }
 
 export interface DeliveryActions {
   /** Asks the backend to try again now; the outcome arrives through the projection. */
   retry(): void;
-  /** Asks first, then stops local retries and withdraws a mailbox copy. */
+  /** Asks first, then stops local retries. */
   cancel(): void;
   busy: boolean;
 }
@@ -60,7 +58,7 @@ export interface DeliveryActions {
  * Retry and Cancel of one own message's delivery (the existing actions the
  * Activity screen also runs), for a row whose delivery can still be acted
  * on. A late answer for an older request never changes this row's state,
- * but its outcome is still reported: failures and partial cancels are
+ * but its outcome is still reported: failures and completed actions are
  * toasts even when the row has gone. The confirmation closes by itself when
  * the delivery stops being actionable while it is open: `isActionable`
  * reads the live projection, not the value this row rendered with.
@@ -102,11 +100,10 @@ export function useDeliveryActions(
           if (outcome === "cancelled") {
             announceMessage(text.cancelRequested);
           } else {
-            const nothing = outcome === "nothing";
             toast.show({
-              tone: nothing ? "info" : "warning",
-              title: nothing ? text.cancelNothingTitle : text.cancelMailboxKeptTitle,
-              description: nothing ? text.cancelNothingDetail : text.cancelMailboxKeptDetail,
+              tone: "info",
+              title: text.cancelNothingTitle,
+              description: text.cancelNothingDetail,
               dedupeKey: `dm-delivery:${message.deliveryId}`,
             });
           }

@@ -2,7 +2,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
     ActivityQueryCursor, DeliveryCancelReport, DeliveryRetryRuntimeReport, FriendPacketDelivery,
-    MailboxDeleteResult, NetworkActivityItem, NetworkActivityReason, NetworkActivityState,
+    NetworkActivityItem, NetworkActivityReason, NetworkActivityState,
     enqueue_friend_packet_completing_send, enqueue_friend_packet_for_retry,
 };
 use hub_core::{
@@ -101,7 +101,6 @@ pub struct DeliveryActionResponse {
     delivered: u32,
     deferred: u32,
     state: Option<DeliveryActionState>,
-    mailbox_delete: Option<MailboxDeleteSnapshot>,
     retry: Option<DeliveryRetryOutcomeSnapshot>,
 }
 
@@ -138,14 +137,6 @@ impl DeliveryActionResponse {
 #[serde(rename_all = "snake_case")]
 enum DeliveryActionState {
     Cancelled,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum MailboxDeleteSnapshot {
-    NotQueued,
-    Deleted,
-    Failed,
 }
 
 #[derive(Debug, Serialize)]
@@ -517,6 +508,7 @@ impl DesktopState {
         ))
     }
 
+    /// Stops local send work under the captured account lifetime; no network is prepared.
     pub async fn cancel_delivery(
         &self,
         peer_account_id: String,
@@ -530,38 +522,13 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::PacketNetworkUnavailable)
             .await?;
-        // Captured once, before transport, and reused for the local fallback below.
         let now_ms = now_ms()?;
-        // SW-17: before any lock (see `open_network_content`).
-        self.open_network_content().await;
-        let (network_cancel, configured, running, failure) = {
-            let _network_owner = self.network_owner_transition.lock().await;
-            if !self.network_operation_is_current(context) {
-                return Err(DesktopStateError::PacketNetworkUnavailable);
-            }
-            #[cfg(test)]
-            enter_network_operation_gate(&self.delivery_action_gates, |gates| {
-                gates.before_network.clone()
-            })
-            .await;
-            let mut network = self.network.lock().await;
-            if !self.network_operation_is_current(context)
-                || network
-                    .running_identity()
-                    .is_some_and(|identity| identity != context.identity)
-            {
-                return Err(DesktopStateError::PacketNetworkUnavailable);
-            }
-            let configured = network.is_configured();
-            let network_cancel = network
-                .cancel_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms)
-                .await;
-            let failure = packet_network_failure(network_cancel.as_ref().err());
-            if network_cancel.is_ok() && network.running_identity() != Some(context.identity) {
-                return Err(DesktopStateError::PacketNetworkUnavailable);
-            }
-            (network_cancel, configured, network.is_running(), failure)
-        };
+        // Shared action test gates still exercise capture/commit lifetime races.
+        #[cfg(test)]
+        enter_network_operation_gate(&self.delivery_action_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
         #[cfg(test)]
         enter_network_operation_gate(&self.delivery_action_gates, |gates| {
             gates.before_commit.clone()
@@ -571,31 +538,17 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
-        self.set_runtime_network_status_for_generation(
-            context.network_generation,
-            configured,
-            running,
-            failure,
-        );
-        // The local fallback is local-store-only (see
-        // `hub_app::delivery_retry::DeliveryRetry::cancel_local`, which delegates to
-        // `cancel_local_capture` and never touches the network), so running it here,
-        // under the freshly reacquired and revalidated `operations` lock, is safe.
-        let report = match network_cancel {
-            Ok(report) => Ok(report),
-            Err(_) => self
-                .app
-                .delivery_retry()
-                .cancel_local(
-                    context.identity.account_id(),
-                    peer_account,
-                    delivery_id,
-                    now_ms,
-                )
-                .await
-                .map_err(|_| DesktopStateError::DeliveryAction),
-        };
-        let report = report?;
+        let report = self
+            .app
+            .delivery_retry()
+            .cancel_local(
+                context.identity.account_id(),
+                peer_account,
+                delivery_id,
+                now_ms,
+            )
+            .await
+            .map_err(|_| DesktopStateError::DeliveryAction)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(DeliveryActionResponse::from_cancel((revision, report)))
     }
@@ -660,7 +613,6 @@ impl DeliveryActionResponse {
             delivered: report.delivered,
             deferred: report.deferred,
             state: None,
-            mailbox_delete: None,
             retry: Some(retry_outcome_snapshot(
                 report,
                 attempted_at_ms,
@@ -675,12 +627,8 @@ impl DeliveryActionResponse {
             attempted: 0,
             delivered: 0,
             deferred: 0,
-            state: Some(DeliveryActionState::Cancelled),
-            mailbox_delete: Some(match report.mailbox_delete {
-                MailboxDeleteResult::NotQueued => MailboxDeleteSnapshot::NotQueued,
-                MailboxDeleteResult::Deleted => MailboxDeleteSnapshot::Deleted,
-                MailboxDeleteResult::Failed => MailboxDeleteSnapshot::Failed,
-            }),
+            state: (report.status.state == hub_store::OutboxState::Cancelled)
+                .then_some(DeliveryActionState::Cancelled),
             retry: None,
         }
     }

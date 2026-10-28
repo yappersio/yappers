@@ -113,25 +113,8 @@ export const activityMessages = {
     }
     return "Retried. Waiting for confirmation.";
   },
-  cancelResult: (
-    state: DeliveryActionResponse["state"],
-    mailboxDelete: DeliveryActionResponse["mailboxDelete"],
-  ) => {
-    const local =
-      state === "cancelled"
-        ? "Retries cancelled."
-        : "Cancel requested; not confirmed yet.";
-    switch (mailboxDelete) {
-      case "not_queued":
-        return `${local} No mailbox copy was queued.`;
-      case "deleted":
-        return `${local} Queued mailbox copy deleted.`;
-      case "failed":
-        return `${local} The mailbox copy couldn't be deleted; they may still get it.`;
-      case null:
-        return local;
-    }
-  },
+  cancelResult: (state: DeliveryActionResponse["state"]) =>
+    state === "cancelled" ? "Sending canceled." : "Cancellation not confirmed.",
   actionError: (code: string) => commandErrorMessage("en", code, "activity.actionError"),
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],

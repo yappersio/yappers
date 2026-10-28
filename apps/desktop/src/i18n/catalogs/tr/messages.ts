@@ -239,10 +239,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   cancelDeliveryDetail: (name: string) =>
     `${name} kişisine göndermeyi bırakır. Mesaj bu cihazda kalır.`,
   keepDelivery: "Denemeye devam et",
-  cancelRequested: "Teslim iptal edildi.",
-  cancelMailboxKeptTitle: "Posta kutusunda kopya kaldı",
-  cancelMailboxKeptDetail:
-    "Gönderme durdu ama karşı taraf posta kutusundaki kopyayı alabilir.",
+  cancelRequested: "Gönderim iptal edildi.",
   cancelNothingTitle: "İptal edilecek bir şey yok",
   cancelNothingDetail: "Mesaj zaten teslim edilmişti.",
   cancelNoLongerNeeded: "Mesaj zaten teslim edildi; iptal edilecek bir şey yok.",

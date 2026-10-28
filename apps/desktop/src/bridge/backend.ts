@@ -374,7 +374,6 @@ export interface DeliveryActionResponse {
   delivered: number;
   deferred: number;
   state: "cancelled" | null;
-  mailboxDelete: "not_queued" | "deleted" | "failed" | null;
 }
 
 /**

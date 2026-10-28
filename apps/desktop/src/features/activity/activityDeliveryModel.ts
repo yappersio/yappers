@@ -46,7 +46,7 @@ export function groupWaitingActivity(items: readonly ActivityItemSnapshot[]): Ac
 
 export type ActivityActionResult =
   | { kind: "retry"; outcome: DeliveryRetryOutcome | null; completedAtMs: number }
-  | { kind: "cancel"; state: DeliveryActionResponse["state"]; mailboxDelete: DeliveryActionResponse["mailboxDelete"]; completedAtMs: number }
+  | { kind: "cancel"; state: DeliveryActionResponse["state"]; completedAtMs: number }
   | { kind: "error"; code: string; completedAtMs: number };
 
 /** A command owns its account lifetime even when A changes to B and back before its promise answers. */

@@ -245,10 +245,7 @@ export const messagesMessages = {
   cancelDeliveryDetail: (name: string) =>
     `Stops trying to reach ${name}. The message stays here.`,
   keepDelivery: "Keep trying",
-  cancelRequested: "Delivery cancelled.",
-  cancelMailboxKeptTitle: "Mailbox copy kept",
-  cancelMailboxKeptDetail:
-    "Delivery stopped, but they may still get the mailbox copy.",
+  cancelRequested: "Sending canceled.",
   cancelNothingTitle: "Nothing to cancel",
   cancelNothingDetail: "This delivery had already finished.",
   cancelNoLongerNeeded: "This delivery already finished; nothing to cancel.",

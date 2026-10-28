@@ -113,25 +113,8 @@ export const activityMessages: MessageCatalog["activity"] = {
     }
     return "Tekrar denendi. Onay bekleniyor.";
   },
-  cancelResult: (
-    state: DeliveryActionResponse["state"],
-    mailboxDelete: DeliveryActionResponse["mailboxDelete"],
-  ) => {
-    const local =
-      state === "cancelled"
-        ? "Denemeler iptal edildi."
-        : "İptal istendi; henüz onaylanmadı.";
-    switch (mailboxDelete) {
-      case "not_queued":
-        return `${local} Posta kutusunda kopya yoktu.`;
-      case "deleted":
-        return `${local} Posta kutusundaki kopya silindi.`;
-      case "failed":
-        return `${local} Posta kutusundaki kopya silinemedi; karşı taraf yine de alabilir.`;
-      case null:
-        return local;
-    }
-  },
+  cancelResult: (state: DeliveryActionResponse["state"]) =>
+    state === "cancelled" ? "Gönderim iptal edildi." : "İptal henüz onaylanmadı.",
   actionError: (code: string) => commandErrorMessage("tr", code, "activity.actionError"),
   networkState: (
     state: AppSnapshot["backend"]["network"]["state"],

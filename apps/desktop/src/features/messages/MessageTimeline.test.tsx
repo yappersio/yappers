@@ -342,19 +342,14 @@ describe("cancelOutcome", () => {
   const base = { revision: 1, attempted: 0, delivered: 0, deferred: 0, retry: null };
 
   it("reports a clean cancel", () => {
-    expect(cancelOutcome({ ...base, state: "cancelled", mailboxDelete: "deleted" })).toBe("cancelled");
-    expect(cancelOutcome({ ...base, state: "cancelled", mailboxDelete: "not_queued" })).toBe(
-      "cancelled",
-    );
+    expect(cancelOutcome({ ...base, state: "cancelled" })).toBe("cancelled");
   });
 
-  it("reports a mailbox copy that could not be withdrawn", () => {
-    expect(cancelOutcome({ ...base, state: "cancelled", mailboxDelete: "failed" })).toBe(
-      "cancelled-mailbox-kept",
-    );
+  it("does not report cancellation when a delivery already finished", () => {
+    expect(cancelOutcome({ ...base, state: null, delivered: 1 })).toBe("nothing");
   });
 
   it("reports that nothing was cancelled", () => {
-    expect(cancelOutcome({ ...base, state: null, mailboxDelete: null })).toBe("nothing");
+    expect(cancelOutcome({ ...base, state: null })).toBe("nothing");
   });
 });

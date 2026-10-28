@@ -691,9 +691,6 @@ export function installTauriMock(initial) {
             state:
               outcome.state ??
               (command === "cancel_delivery" ? "cancelled" : null),
-            mailboxDelete:
-              outcome.mailboxDelete ??
-              (command === "cancel_delivery" ? "not_queued" : null),
             retry: command === "cancel_delivery" ? null : outcome.retry ?? {
               outcome: delivered > 0 ? "delivered" : attempted > 0 ? "still_waiting" : "not_attempted",
               attemptedAtMs: attempted > 0 ? clock : null, completedAtMs: clock,

@@ -8,7 +8,7 @@ use hub_app::{
     AccountFriendInviteReport, AccountMailboxAdoption, AccountNetworkRefresh,
     AccountNetworkRuntimeConfig, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
-    AccountSyncRuntimeSnapshot, CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport,
+    AccountSyncRuntimeSnapshot, CleanupDisposition, DefaultMailboxRoute,
     DeliveryRetryRuntimeReport, HubApp, MailboxPollRuntimeConfig, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError,
@@ -1174,23 +1174,6 @@ impl DesktopNetwork {
         self.full_supervisor()
             .ok_or(DesktopPacketNetworkError::Unconfigured)?
             .retry_delivery(peer_account, delivery_id, now_ms)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub async fn cancel_delivery(
-        &mut self,
-        app: Arc<HubApp>,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-    ) -> Result<DeliveryCancelReport, DesktopPacketNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopPacketNetworkError::Unconfigured);
-        }
-        self.full_supervisor()
-            .ok_or(DesktopPacketNetworkError::Unconfigured)?
-            .cancel_delivery(peer_account, delivery_id, now_ms)
             .await
             .map_err(Into::into)
     }
