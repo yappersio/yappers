@@ -300,26 +300,6 @@ impl FriendPacketRoute {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn prepare_for_active_device(
-        app: &std::sync::Arc<HubApp>,
-        identity: LocalIdentity,
-        endpoint: &IrohEndpoint,
-        device: &std::sync::Arc<DeviceKeyBundle>,
-
-        peer_account: AccountId,
-        now_ms: u64,
-    ) -> Result<Self, FriendPacketOutboundError> {
-        app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
-        Self::from_current_authority(
-            app,
-            identity.account_id(),
-            peer_account,
-            std::sync::Arc::clone(device),
-            Some(std::sync::Arc::clone(app)),
-        )
-    }
-
     fn from_current_authority(
         app: &HubApp,
         local_account: AccountId,

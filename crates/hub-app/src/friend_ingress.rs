@@ -11,7 +11,7 @@ use std::{
 use hub_core::{
     codec::decode_canonical_body,
     document::RelationshipDocumentIdBody,
-    friend::{FriendDecisionPayload, FriendRequestPayload, FriendSmallAvatar, ReceiptBody},
+    friend::{FriendDecisionPayload, FriendSmallAvatar, ReceiptBody},
     manifest::{DeviceManifest, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
         ManifestAuthorityCarrier, ManifestAuthorityPage, assemble_manifest_authority_pages,
@@ -970,19 +970,7 @@ fn decode_payload(
     receiver: hub_core::ids::AccountId,
 ) -> Result<DecodedPayload, FriendIngressError> {
     let (proof, target_event, return_hub_card, work, preview, history) = match kind {
-        PayloadKind::Request => {
-            let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)?;
-            payload.validate_for_accounts(sender, receiver)?;
-            let target_event = payload.target_event()?.unsigned.event_id;
-            (
-                payload.proof,
-                target_event,
-                payload.return_hub_card,
-                payload.ext.work,
-                payload.small_avatar,
-                None,
-            )
-        }
+        PayloadKind::Request => return Err(FriendIngressError::WrongCarrier),
         PayloadKind::Decision => {
             let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)?;
             payload.validate_for_accounts(sender, receiver)?;

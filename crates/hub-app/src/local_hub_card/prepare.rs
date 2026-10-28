@@ -148,24 +148,6 @@ impl LocalDeviceNode {
             now_ms,
         )
     }
-
-    /// Refreshes an existing local card without creating mailbox placement state.
-    pub(crate) fn refresh_local_hub_card_route(
-        &self,
-        app: &HubApp,
-        now_ms: u64,
-    ) -> Result<Option<PreparedLocalHubCard>, LocalHubCardError> {
-        if app
-            .store()
-            .hub_cards()
-            .local_route_for_authority_refresh(self.identity().account_id())?
-            .is_none()
-        {
-            self.refresh_device_route(app, now_ms)?;
-            return Ok(None);
-        }
-        self.prepare_local_hub_card(app, now_ms).map(Some)
-    }
 }
 
 pub(super) fn current_local_card(
