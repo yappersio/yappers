@@ -12,8 +12,9 @@ const AIKO_ROUTE = `/messages/classic/${accountId("aiko")}`;
 export const DM_CALLS_SCENARIOS = [
   { id: "dm-video-header", world: "dm-video-header", route: AIKO_ROUTE },
   { id: "dm-video-profile", world: "dm-video-header", route: AIKO_ROUTE, steps: [
-    { kind: "click-target", selector: ".mobile-message-person" },
-    { kind: "wait-for", selector: "[data-conversation-action=clear]" },
+    { kind: "click-target", selector: "[data-focus-origin=conversation-profile-trigger]:visible" },
+    { kind: "wait-for", selector: "[data-profile-account-id] [data-kind=friend]" },
+    { kind: "wait-for", selector: "[data-profile-account-id] [data-part=hints] [data-user-text]" },
   ] },
   { id: "dm-video-space-header", world: "dm-video-header", route: TOKYO_GENERAL_ROUTE },
   { id: "dm-video-group-header", world: "default", route: "/messages",

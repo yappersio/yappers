@@ -520,6 +520,10 @@
   list-style: none;
 }
 
+.hub-scope-account-identity.hub-part-hints[data-profile-badges] {
+  align-items: center;
+}
+
 .hub-scope-account-identity.hub-part-hint {
   display: inline-flex;
   align-items: center;

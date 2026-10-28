@@ -19,7 +19,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { ProfileSummary } from "../profile/ProfileSummary";
-import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
+import { PersonProfileBadges } from "../people/PersonProfileBadges";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "../people/removeFriend";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { endPersonCallsAfter, personCallLinesNow } from "../calls/callImpact";
@@ -29,16 +29,7 @@ import {
   projectConversationProfile,
 } from "./messageControlsModel";
 
-/**
- * The conversation profile (design-system 10.9): the Messages route's
- * context column content for a direct conversation, and the Utility
- * Layer's profile inspector elsewhere. The person as their profile says
- * (never presence), their account id to copy, the relationship, and this
- * device's local controls: clear this device's copy (type-to-confirm) and
- * block (confirmation, D8). A contact that is no longer accepted shows the
- * unavailable state. Remove friend asks first (`removeFriend.ts`) and, like block, leaves for
- * People once confirmed.
- */
+/** The conversation's profile, shared-Space badges and local actions with their confirmations. */
 export function ConversationProfileDrawer({
   accountId,
   contact,
@@ -187,22 +178,11 @@ export function ConversationProfileDrawer({
         aboutLabel={text.profileAbout}
         banner={current.profile?.banner}
         fields={
-          <>
-            <div data-scope="messages-profile" data-part="field"
-              className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-            >
-              <dt data-type="section-label">{text.profileRelationship}</dt>
-              <dd data-type="body">{messages.people.contactState(profile.relationship)}</dd>
-            </div>
-            <div data-scope="messages-profile" data-part="field" data-field="account"
-              className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field"
-            >
-              <dt data-type="section-label">{messages.people.identity.fieldLabel}</dt>
-              <dd>
-                <AccountIdentity accountId={profile.accountId} />
-              </dd>
-            </div>
-          </>
+          <div data-scope="messages-profile" data-part="field" data-field="account"
+            className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field">
+            <dt className="hub-visually-hidden">{messages.people.identity.hintsLabel}</dt>
+            <dd><PersonProfileBadges key={profile.accountId} accountId={profile.accountId} /></dd>
+          </div>
         }
       />
       <ProfileAdvanced key={profile.accountId}>
