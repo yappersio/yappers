@@ -12,6 +12,17 @@ const UNLOCK_AT: u64 = T0 + 5 * DAY_MS / 2;
 const RELOCK_AT: u64 = UNLOCK_AT + 60_000;
 const PASSWORD: &str = "disposable deadhand password";
 
+fn block_activity_staging(directory: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(directory.join("deadhand.activity.tmp"))
+        .unwrap()
+}
+
 async fn configured_account() -> (tempfile::TempDir, HubApp) {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
@@ -149,7 +160,7 @@ async fn an_acknowledged_unlock_survives_crash_without_a_status_read_or_retry() 
 async fn unlock_is_not_acknowledged_when_neither_activity_path_can_be_written() {
     let (directory, app) = configured_account().await;
     std::fs::create_dir(directory.path().join("deadhand.bin.tmp")).unwrap();
-    std::fs::create_dir(directory.path().join("deadhand.activity.tmp")).unwrap();
+    let _activity_guard = block_activity_staging(directory.path());
     assert!(matches!(
         app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
             .await,
@@ -164,7 +175,7 @@ async fn a_failed_activity_save_does_not_commit_a_new_password() {
     let settings_stage = directory.path().join("deadhand.bin.tmp");
     let activity_stage = directory.path().join("deadhand.activity.tmp");
     std::fs::create_dir(&settings_stage).unwrap();
-    std::fs::create_dir(&activity_stage).unwrap();
+    let activity_guard = block_activity_staging(directory.path());
     assert!(matches!(
         app.set_app_password(
             Some(VaultPassword::new(PASSWORD)),
@@ -176,7 +187,8 @@ async fn a_failed_activity_save_does_not_commit_a_new_password() {
     ));
     drop(app);
     std::fs::remove_dir(settings_stage).unwrap();
-    std::fs::remove_dir(activity_stage).unwrap();
+    drop(activity_guard);
+    std::fs::remove_file(activity_stage).unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     assert!(matches!(
         app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT + 1_000)

@@ -83,6 +83,8 @@ const STAGED_SETTINGS_FILE: &str = "deadhand.bin.tmp";
 const ACTIVITY_FILE: &str = "deadhand.activity";
 const STAGED_ACTIVITY_FILE: &str = "deadhand.activity.tmp";
 const ACTIVITY_MAGIC: &[u8; 8] = b"HUBDHA1\0";
+const ACTIVITY_WRITE_ATTEMPTS: u8 = 5;
+const ACTIVITY_RETRY_DELAY: Duration = Duration::from_millis(50);
 const WIPE_MARKER_FILE: &str = "deadhand.wipe";
 /// When the inactivity wipe was armed (see the module doc), big-endian ms.
 const ARMED_FILE: &str = "deadhand.armed";
@@ -808,10 +810,42 @@ fn store_activity(data_dir: &Path, activity: u64) -> Result<(), DeadhandError> {
     bytes[..8].copy_from_slice(ACTIVITY_MAGIC);
     bytes[8..].copy_from_slice(&activity.to_be_bytes());
     let staged = data_dir.join(STAGED_ACTIVITY_FILE);
-    write_synced(&staged, &bytes).map_err(|error| io_error("stage activity", &staged, error))?;
     let path = data_dir.join(ACTIVITY_FILE);
-    fs::rename(&staged, &path).map_err(|error| io_error("replace activity", &path, error))?;
-    sync_directory(data_dir).map_err(|error| io_error("sync activity", data_dir, error))
+    retry_activity_write(|| {
+        match fs::symlink_metadata(&staged) {
+            Ok(metadata) if !metadata.file_type().is_file() => {
+                // Do not follow links or recursively delete unexpected profile contents.
+                let removed = if metadata.is_dir() {
+                    fs::remove_dir(&staged)
+                } else {
+                    fs::remove_file(&staged)
+                };
+                removed.map_err(|error| io_error("clear activity staging path", &staged, error))?;
+            }
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(io_error("inspect activity staging path", &staged, error));
+            }
+            _ => {}
+        }
+        write_synced(&staged, &bytes)
+            .map_err(|error| io_error("stage activity", &staged, error))?;
+        fs::rename(&staged, &path).map_err(|error| io_error("replace activity", &path, error))?;
+        sync_directory(data_dir).map_err(|error| io_error("sync activity", data_dir, error))
+    })
+}
+
+fn retry_activity_write(
+    mut write: impl FnMut() -> Result<(), DeadhandError>,
+) -> Result<(), DeadhandError> {
+    let mut remaining = ACTIVITY_WRITE_ATTEMPTS;
+    loop {
+        let result = write();
+        remaining -= 1;
+        if result.is_ok() || remaining == 0 {
+            return result;
+        }
+        std::thread::sleep(ACTIVITY_RETRY_DELAY);
+    }
 }
 
 fn remove_activity(data_dir: &Path) -> std::io::Result<()> {

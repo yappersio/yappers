@@ -980,6 +980,8 @@ fn only_unsaved_pending_activity_is_kept_above_an_older_concurrent_presence() {
     );
     let staging = directory.path().join(STAGED_ACTIVITY_FILE);
     fs::create_dir(&staging).unwrap();
+    let unexpected = staging.join("unexpected-content");
+    fs::write(&unexpected, b"do not recursively delete profile contents").unwrap();
     let activity = T0 + DAY_MS;
     assert!(app.record_deadhand_presence(activity).is_err());
     assert!(app.record_deadhand_presence(activity - 1).is_err());
@@ -987,6 +989,8 @@ fn only_unsaved_pending_activity_is_kept_above_an_older_concurrent_presence() {
         app.deadhand_settings().unwrap().last_unlocked_ms(),
         Some(activity)
     );
+    assert!(unexpected.exists());
+    fs::remove_file(unexpected).unwrap();
     fs::remove_dir(staging).unwrap();
     app.flush_deadhand_activity().unwrap();
     assert_eq!(
@@ -1067,4 +1071,51 @@ async fn panic_and_duress_do_not_read_corrupt_or_unreadable_activity() {
         assert!(app.app_password_status().unwrap().keys_sealed());
         assert!(!directory.path().join(WIPE_MARKER_FILE).exists());
     }
+}
+
+#[test]
+fn an_empty_activity_staging_directory_is_repaired_before_writing() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir(directory.path().join(STAGED_ACTIVITY_FILE)).unwrap();
+    store_activity(directory.path(), T0).unwrap();
+    assert_eq!(load_activity(directory.path()).unwrap(), Some(T0));
+}
+
+#[test]
+fn activity_write_retries_are_bounded_and_preserve_the_last_error() {
+    let mut attempts = 0;
+    let result = retry_activity_write(|| {
+        attempts += 1;
+        Err(io_error(
+            "injected activity write",
+            Path::new("activity"),
+            std::io::Error::new(ErrorKind::PermissionDenied, attempts.to_string()),
+        ))
+    });
+    assert_eq!(attempts, ACTIVITY_WRITE_ATTEMPTS);
+    assert!(matches!(result, Err(DeadhandError::Io { source, .. })
+        if source.to_string() == ACTIVITY_WRITE_ATTEMPTS.to_string()));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_transient_windows_write_lock_is_retried_without_refusing_activity() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let staged = directory.path().join(STAGED_ACTIVITY_FILE);
+    let guard = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(staged)
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(75));
+        drop(guard);
+    });
+    let result = store_activity(directory.path(), T0);
+    release.join().unwrap();
+    result.unwrap();
+    assert_eq!(load_activity(directory.path()).unwrap(), Some(T0));
 }
