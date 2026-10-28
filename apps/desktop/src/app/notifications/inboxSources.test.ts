@@ -42,10 +42,14 @@ import {
   channelSummary,
   scopedMessage,
   contact,
+  spaceSummary,
 } from "./notificationFixtures";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
-import { scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import {
+  scopedChannelsKey,
+  SCOPED_SPACE_LIST_KEY,
+} from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { activateInbox, addInboxEvent, inboxStore } from "./inboxStore";
 import { channelMessageCursor, inboxUnread } from "./inboxModel";
 import { installInboxDelivery } from "./inboxPublisher";
@@ -126,14 +130,19 @@ it.each([true, false])(
   },
 );
 
-function invalidate(scopes: AppInvalidatedEvent["scopes"], full = false, accountId = ME) {
+function invalidate(
+  scopes: AppInvalidatedEvent["scopes"],
+  full = false,
+  accountId = ME,
+  fullCause: AppInvalidatedEvent["fullCause"] = full ? "lag" : null,
+) {
   for (const listener of io.listeners)
     listener({
       revision: 2,
       accountId,
       sessionId: 1,
       full,
-      fullCause: full ? "command" : null,
+      fullCause,
       scopes,
     });
 }
@@ -162,7 +171,7 @@ it.each([
     scopes: [{ kind: "spaceList" }] as AppInvalidatedEvent["scopes"],
     full: false,
   },
-  { name: "an own-post command invalidation", scopes: [], full: true },
+  { name: "a lagged full invalidation", scopes: [], full: true },
 ])(
   "resolves a pending mention live after $name without a changed channel count",
   async ({ scopes, full }) => {
@@ -267,6 +276,59 @@ it("ordinary channel invalidations add no marker or page reads even with a pendi
     inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome,
   ).toBeNull();
 });
+it("ignores unrelated command-wide invalidations but honors an explicit Space-list scope", async () => {
+  const event = await pendingMention();
+  stop = startInboxSources(ME);
+  await vi.advanceTimersByTimeAsync(300);
+  for (let i = 0; i < 10; i++) {
+    invalidate([], true, ME, "command");
+    await vi.advanceTimersByTimeAsync(300);
+  }
+  expect(io.marker).not.toHaveBeenCalled();
+  expect(io.pages).not.toHaveBeenCalled();
+  io.marker.mockResolvedValue(channelMessageCursor(event.source));
+  invalidate([{ kind: "spaceList" }], true, ME, "command");
+  await vi.advanceTimersByTimeAsync(500);
+  expect(io.marker).toHaveBeenCalledExactlyOnceWith(SPACE, GENERAL);
+  expect(inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome).toBe(
+    "read",
+  );
+});
+it.each(["left", "archived", "absent"] as const)(
+  "skips marker and page reads for a %s Space",
+  async (kind) => {
+    const event = await pendingMention();
+    scopedSpaceQueryStore.getState().replace(SCOPED_SPACE_LIST_KEY, {
+      kind: "spaceList",
+      status: "ready",
+      requestGeneration: 1,
+      errorCode: null,
+      syncing: [],
+      spaces:
+        kind === "absent"
+          ? []
+          : [spaceSummary({ isMember: kind !== "left", archived: kind === "archived" })],
+    });
+    scopedSpaceQueryStore.getState().replace(scopedChannelsKey(SPACE), {
+      kind: "channels",
+      spaceId: SPACE,
+      status: "ready",
+      requestGeneration: 1,
+      categories: [],
+      errorCode: null,
+      channels: [channelSummary({ channelId: GENERAL, unreadCount: 1 })],
+    });
+    stop = startInboxSources(ME);
+    await vi.advanceTimersByTimeAsync(500);
+    invalidate([{ kind: "spaceList" }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(io.marker).not.toHaveBeenCalled();
+    expect(io.pages).not.toHaveBeenCalled();
+    expect(
+      inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome,
+    ).toBeNull();
+  },
+);
 function channels(unread: number, count = 10) {
   scopedSpaceQueryStore.getState().replace(scopedChannelsKey(SPACE), {
     kind: "channels",

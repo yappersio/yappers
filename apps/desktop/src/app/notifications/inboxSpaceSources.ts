@@ -73,23 +73,19 @@ export function createInboxSpaceSources(
     // the local marker. That does not refresh cached channel unread counts.
     // Channel-only arrivals must keep their existing live-look/backfill path
     // without adding a marker IPC for every ordinary incoming message.
-    if (!event.full && !event.scopes.some((scope) => scope.kind === "spaceList")) return;
+    if (
+      !(event.full && event.fullCause !== "command") &&
+      !event.scopes.some((scope) => scope.kind === "spaceList")
+    )
+      return;
     for (const item of inboxStore.getState().document.items) {
       if (item.outcome || item.source.type !== "channel") continue;
       const { space, channel } = item.source;
       pendingMarkers.add(`${space}/${channel}`);
     }
   }
-  function refreshReadMarkers() {
-    const unresolved = new Set(
-      inboxStore
-        .getState()
-        .document.items.flatMap((item) =>
-          !item.outcome && item.source.type === "channel"
-            ? [`${item.source.space}/${item.source.channel}`]
-            : [],
-        ),
-    );
+  function refreshReadMarkers(unresolved: ReadonlySet<string>) {
+    if (pendingMarkers.size === 0) return;
     let admitted = 0;
     for (const key of pendingMarkers) {
       if (!unresolved.has(key)) {
@@ -232,20 +228,16 @@ export function createInboxSpaceSources(
     }
   }
 
-  function queueMentionBackfill() {
-    const inbox = inboxStore.getState();
+  function queueMentionBackfill(
+    unresolved: ReadonlySet<string>,
+    canReadSpace: (space: string) => boolean,
+  ) {
     const query = scopedSpaceQueryStore.getState();
     if (query.accountId !== accountId) return;
-    const unresolved = new Set(
-      inbox.document.items.flatMap((item) =>
-        !item.outcome && item.source.type === "channel"
-          ? [`${item.source.space}/${item.source.channel}`]
-          : [],
-      ),
-    );
     const channelsForPass: BackfillChannel[] = [];
     for (const entry of Object.values(query.entries)) {
       if (entry.kind !== "channels" || entry.status !== "ready") continue;
+      if (!canReadSpace(entry.spaceId)) continue;
       for (const channel of entry.channels) {
         if (channel.channelType !== "text") continue;
         const key = `${entry.spaceId}/${channel.channelId}`;
@@ -303,8 +295,25 @@ export function createInboxSpaceSources(
         }
       }
     }
-    queueMentionBackfill();
-    refreshReadMarkers();
+    if (query.accountId !== accountId) return joinedSpaces;
+    const list = query.entries[SCOPED_SPACE_LIST_KEY];
+    const known = list?.kind === "spaceList" ? list : undefined;
+    const summaries = new Map(known?.spaces.map((space) => [space.spaceId, space]));
+    const canReadSpace = (space: string) => {
+      const summary = summaries.get(space);
+      return summary ? summary.isMember && !summary.archived : known?.status !== "ready";
+    };
+    const unresolved = new Set(
+      inboxStore
+        .getState()
+        .document.items.flatMap((item) =>
+          !item.outcome && item.source.type === "channel" && canReadSpace(item.source.space)
+            ? [`${item.source.space}/${item.source.channel}`]
+            : [],
+        ),
+    );
+    queueMentionBackfill(unresolved, canReadSpace);
+    refreshReadMarkers(unresolved);
     return joinedSpaces;
   }
   return {
