@@ -26,8 +26,8 @@ const ICONS: Record<DmCallButtonState, ReactNode> = {
  * call. A call with someone else or a voice channel is not in the way: starting asks first
  * (`callArbiter.ts`).
  */
-export function DmCallButton({ peerAccountId, name, video = false }: {
-  peerAccountId: string; name: string; video?: boolean;
+export function DmCallButton({ peerAccountId, name, video }: {
+  peerAccountId: string; name: string; video: boolean;
 }) {
   const call = useDmCallStore((state) => dmCallWith(state.state, peerAccountId));
   const pending = useDmCallStore((state) => state.pending !== null);
@@ -41,7 +41,7 @@ export function DmCallButton({ peerAccountId, name, video = false }: {
       state={dmCallButtonState({ call, pending, networkReady, peerAccountId })}
       name={name}
       video={video}
-      onStart={() => void startDmCall(dmCallStore, peerAccountId, undefined, video)}
+      onStart={() => void startDmCall(dmCallStore, peerAccountId, video)}
     />
   );
 }
@@ -50,10 +50,10 @@ export function DmCallButton({ peerAccountId, name, video = false }: {
 export function DmCallButtonView({
   state,
   name,
-  video = false,
+  video,
   onStart,
 }: {
-  video?: boolean;
+  video: boolean;
   state: DmCallButtonState;
   name: string;
   onStart(): void;
@@ -67,7 +67,7 @@ export function DmCallButtonView({
         : state === "incoming"
           ? text.theyAreCalling(name)
           : state === "in_call"
-            ? text.inCallWith(name)
+            ? video ? text.startVideoCall(name) : text.inCallWith(name)
             : video ? text.startVideoCall(name) : text.startCall(name);
   return (
     <HubIconButton

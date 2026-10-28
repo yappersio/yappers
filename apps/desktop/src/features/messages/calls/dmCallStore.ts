@@ -18,7 +18,7 @@ export type DmCallCommand = "start" | "accept" | "decline" | "hangUp" | "flags";
 
 export interface DmCallSessionState {
   videoIntent: DmVideoIntent | null;
-  takeVideoIntent(available: boolean | null, cancelled: boolean): boolean;
+  takeVideoIntent(available: boolean | null): boolean;
   restoreVideoIntent(intent: DmVideoIntent | null): void;
   accountId: string | null;
   activation: number;
@@ -68,9 +68,10 @@ export function createDmCallStore(): DmCallStore {
   return createStore<DmCallSessionState>()((set, get) => ({
     videoIntent: null,
     restoreVideoIntent: (videoIntent) => set({ videoIntent }),
-    takeVideoIntent: (available, cancelled) => {
+    takeVideoIntent: (available) => {
       const session = get();
-      const next = dmVideoIntentStep(session.videoIntent, session.state.call, available, cancelled);
+      const next = dmVideoIntentStep(session.videoIntent, session.state.call, available,
+        session.state.cameraOnAccept);
       set({ videoIntent: next.intent });
       return next.start;
     },
@@ -106,12 +107,14 @@ export function createDmCallStore(): DmCallStore {
           state,
           appliedGeneration: generation,
           videoIntent: dmVideoIntentStep(current.videoIntent, state.call, null,
+            state.cameraOnAccept,
             current.outgoing?.cancelled === true || current.pending === "hangUp").intent,
         } : current,
       ),
     begin: (pending) => set((session) => ({
       pending, pendingOwner: null, initiated: null,
       videoIntent: dmVideoIntentStep(session.videoIntent, session.state.call, null,
+        session.state.cameraOnAccept,
         pending === "hangUp" || pending === "decline").intent,
     })),
     setPendingOwner: (pendingOwner) => set({ pendingOwner }),
@@ -119,7 +122,8 @@ export function createDmCallStore(): DmCallStore {
     beginOutgoing: (peerAccountId) => set({ outgoing: { peerAccountId, cancelled: false } }),
     cancelOutgoing: () => set((current) => current.outgoing === null ? current : {
       outgoing: { ...current.outgoing, cancelled: true },
-      videoIntent: dmVideoIntentStep(current.videoIntent, current.state.call, null, true).intent,
+      videoIntent: dmVideoIntentStep(current.videoIntent, current.state.call, null,
+        current.state.cameraOnAccept, true).intent,
     }),
     endOutgoing: () => set({ outgoing: null }),
     finish: () => set({ pending: null, pendingOwner: null }),

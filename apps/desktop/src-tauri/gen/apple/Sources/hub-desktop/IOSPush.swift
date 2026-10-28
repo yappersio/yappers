@@ -56,8 +56,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   private var replies: [UInt64: ([String: Any]) -> Void] = [:]
   private var calls: [UUID: String] = [:]
   private var waiting: [UUID: CXAnswerCallAction] = [:]
+  private var videoCalls = Set<UUID>()
   private var authentication: [UUID: LAContext] = [:]
-  private var activating: [UUID: Bool] = [:]
+  private var activating: [UUID: (authorized: Bool, video: Bool)] = [:]
   private var answered = Set<UUID>()
   private var pendingEnds = Set<UUID>()
 
@@ -78,7 +79,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     let configuration = CXProviderConfiguration()
     configuration.maximumCallGroups = 1
     configuration.maximumCallsPerCallGroup = 1
-    configuration.supportsVideo = false
+    configuration.supportsVideo = true
     configuration.includesCallsInRecents = false
     configuration.supportedHandleTypes = [.generic]
     provider = CXProvider(configuration: configuration)
@@ -201,7 +202,8 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       if self.pendingEnds.contains(uuid) {
         self.callAction("end", uuid: uuid) { _, _ in }; self.remove(uuid); return
       }
-      if let action = self.waiting.removeValue(forKey: uuid) { self.answer(action) }
+      // Accept on the generic PushKit placeholder did not disclose video.
+      if let action = self.waiting.removeValue(forKey: uuid) { self.answer(action, video: false) }
     }
   }
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -243,19 +245,23 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
       callAction("end", uuid: uuid) { _, _ in }; remove(uuid); return
     }
     provider?.reportCall(with: uuid, updated: callUpdate(state))
-    if let action = waiting.removeValue(forKey: uuid) { answer(action) }
+    if state["video"] as? Bool == true { videoCalls.insert(uuid) }
+    else { videoCalls.remove(uuid) }
+    if let action = waiting.removeValue(forKey: uuid) { answer(action, video: false) }
     if state["ringing"] as? Bool == false && !answered.contains(uuid) {
       end(uuid, reason: .answeredElsewhere)
     }
   }
   private func callUpdate(_ state: [String: Any]) -> CXCallUpdate {
     let update = CXCallUpdate()
+    update.hasVideo = state["video"] as? Bool == true
     update.localizedCallerName = state["caller"] as? String ?? "Yappers"
     update.remoteHandle = CXHandle(type: .generic, value: "Yappers")
     update.supportsHolding = false; update.supportsGrouping = false; update.supportsUngrouping = false
     return update
   }
   private func remove(_ uuid: UUID) {
+    videoCalls.remove(uuid)
     calls.removeValue(forKey: uuid)
     waiting.removeValue(forKey: uuid)?.fail()
     authentication.removeValue(forKey: uuid)?.invalidate()
@@ -271,6 +277,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   private func callAction(_ action: String, uuid: UUID, extra: [String: Any] = [:], reply: @escaping (Bool, [String: Any]) -> Void) {
     guard let id = calls[uuid], !id.isEmpty else { reply(false, [:]); return }
     var payload = extra
+    if payload["video"] == nil { payload["video"] = videoCalls.contains(uuid) }
     payload["kind"] = "call"; payload["action"] = action; payload["callId"] = id
     send(payload, seconds: 10) { value in reply(value["ok"] as? Bool == true, value) }
   }
@@ -281,9 +288,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
     guard let id = calls[action.callUUID] else { action.fail(); return }
     if id.isEmpty { waiting[action.callUUID] = action; return }
-    answer(action)
+    answer(action, video: videoCalls.contains(action.callUUID))
   }
-  private func answer(_ action: CXAnswerCallAction) {
+  private func answer(_ action: CXAnswerCallAction, video: Bool) {
     let uuid = action.callUUID
     callAction("prepare", uuid: uuid) { [weak self] ok, result in
       guard let self, !action.isComplete, self.calls[uuid] != nil else { return }
@@ -293,7 +300,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
         do {
           try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
           self.answered.insert(uuid)
-          self.activating[uuid] = authorized
+          self.activating[uuid] = (authorized, video)
           action.fulfill()
           // CallKit owns session activation. Rust's device open starts only in didActivate.
           DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
@@ -320,8 +327,9 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     callkitAudioActive(true)
     let pending = activating
     activating.removeAll()
-    for (uuid, authorized) in pending {
-      callAction("accept", uuid: uuid, extra: ["authorized": authorized]) { [weak self] ok, _ in
+    for (uuid, consent) in pending {
+      callAction("accept", uuid: uuid, extra: ["authorized": consent.authorized,
+        "video": consent.video]) { [weak self] ok, _ in
         if !ok { self?.end(uuid, reason: .failed) }
       }
     }

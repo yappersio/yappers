@@ -581,7 +581,7 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
     caller
         .app
         .dm_calls()
-        .start(peer.root.account_id(), io, false)
+        .start(peer.root.account_id(), io)
         .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {

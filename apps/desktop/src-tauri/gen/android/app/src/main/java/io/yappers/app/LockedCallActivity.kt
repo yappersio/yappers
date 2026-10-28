@@ -30,6 +30,7 @@ class LockedCallActivity : ComponentActivity() {
   companion object {
     const val TOKEN = "lockedCallReceipt"
     const val CALL = "lockedCallId"
+    const val VIDEO = "lockedCallVideo"
     const val TITLE = "lockedCallTitle"
     const val BODY = "lockedCallBody"
     /** The caller's name, for the answered call's title; absent when names are hidden. */
@@ -73,6 +74,7 @@ class LockedCallActivity : ComponentActivity() {
   /** No answer from Rust to Accept: the ring screen comes back rather than wait forever. */
   private val answerTimeout = Runnable { if (answering) answerFailed() }
   private var callId = ""
+  private var video = false
   private var token = ""
   private var shownOverLock = false
   private var unlocking = false
@@ -87,7 +89,7 @@ class LockedCallActivity : ComponentActivity() {
   private var speaker = false
 
   private external fun nativeDecline(callId: String)
-  private external fun nativeAccept(callId: String)
+  private external fun nativeAccept(callId: String, video: Boolean)
   private external fun nativeHangUp(callId: String)
   private external fun nativeMute(callId: String, muted: Boolean)
 
@@ -96,6 +98,7 @@ class LockedCallActivity : ComponentActivity() {
     token = intent.getStringExtra(TOKEN) ?: ""
     callId = intent.getStringExtra(CALL) ?: ""
     cold = intent.getBooleanExtra(ColdPushNotifications.COLD, false)
+    video = !cold && intent.getBooleanExtra(VIDEO, false)
     // Validate first: an invalid, stale or forged start changes no flag and shows nothing.
     if (!(if (cold) ColdPushNotifications.ringing(this, token) else AndroidNotificationEngine.ringStillValid(this, token, callId))) { finish(); return }
     current = WeakReference(this)
@@ -175,7 +178,7 @@ class LockedCallActivity : ComponentActivity() {
       startActivity(Intent(this, MainActivity::class.java).apply {
         action = AndroidNotificationEngine.TAP_ACTION
         putExtra(AndroidNotificationEngine.TOKEN_EXTRA, token)
-        if (answer) putExtra(ANSWER, callId)
+        if (answer) { putExtra(ANSWER, callId); putExtra(VIDEO, video) }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
       })
     }
@@ -194,7 +197,14 @@ class LockedCallActivity : ComponentActivity() {
     answering = true
     ringButtons.forEach { it.isEnabled = false }
     expiryHandler.postDelayed(answerTimeout, 10_000)
-    try { nativeAccept(callId) } catch (_: Throwable) { expiryHandler.removeCallbacks(answerTimeout); answering = false; answered = false; close(); return }
+    try {
+      nativeAccept(callId, video)
+    } catch (_: Throwable) {
+      expiryHandler.removeCallbacks(answerTimeout)
+      answering = false
+      answered = false
+      close()
+    }
   }
 
   /** The accept failed: the ring screen stays, says so, and can be answered again or declined. */

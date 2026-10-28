@@ -1,5 +1,6 @@
 import { Phone, PhoneOff, Video } from "lucide-react";
 import { useEffect } from "react";
+import "../../../mobile/MobileCalls.css";
 
 import type { DmCall } from "../../../bridge/dmCallsBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -55,7 +56,7 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
       video={ring.video}
       leaves={voiceChannel === null ? null : { channelName, stopsStream: sharing }}
       pending={pending}
-      onAccept={() => void acceptDmCall(dmCallStore, ring.callId)}
+      onAccept={() => void acceptDmCall(dmCallStore, ring.callId, ring.video)}
       onDecline={() => void declineDmCall(dmCallStore, ring.callId)}
     />
   );
@@ -70,7 +71,7 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
 export function DmCallIncomingCard({
   peerAccountId,
   name,
-  video = false,
+  video,
   leaves,
   pending,
   onAccept,
@@ -78,7 +79,7 @@ export function DmCallIncomingCard({
 }: {
   peerAccountId: string;
   name: string;
-  video?: boolean;
+  video: boolean;
   /**
    * The voice channel accepting leaves: `null` in none, else its name if this device knows it, and
    * whether a screen share in it stops with it.
@@ -92,7 +93,8 @@ export function DmCallIncomingCard({
   const text = messages.calls;
   const busy = pending !== null;
   return (
-    <section data-scope="dm-call-card" data-part="root" aria-label={video ? text.incomingVideoCall : text.incomingLabel}
+    <section data-scope="dm-call-card" data-part="root"
+      aria-label={video ? text.incomingVideoCall : text.incomingLabel}
       className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-root"
     >
       <span data-scope="dm-call-card" data-part="avatar"

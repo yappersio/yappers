@@ -257,6 +257,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   localControlsDetail:
     "Her cihazın kendi geçmişini tutar.",
   clearThisDeviceEllipsis: "Bu cihazdan temizle…",
+  clearOnThisDeviceEllipsis: "Bu cihazda temizle…",
   clearThisDeviceTitle: "Bu cihazdan temizlensin mi?",
   clearThisDeviceDetail: (name: string) =>
     `${name} ile sohbetin bu cihazdan silinir. Geri alınamaz.`,

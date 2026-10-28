@@ -153,6 +153,7 @@ struct CallMedia {
     call_id: DmCallId,
     owner: DmCallOwner,
     handle: Arc<LiveAudioMediaHandle>,
+    camera_on_accept: bool,
     /// `None` only before its devices were opened.
     devices: Option<KeptDevices>,
 }
@@ -369,6 +370,7 @@ impl CallLog {
 pub struct DmCallStateResponse {
     owner: Option<DmCallOwnerDto>,
     call: Option<DmCallDto>,
+    camera_on_accept: bool,
     media_active: bool,
     media_error: Option<&'static str>,
     device_state: Option<&'static str>,
@@ -442,7 +444,6 @@ enum DmCallOutcomeDto {
 pub struct DmCallLogEntry {
     call_id: String,
     peer_account_id: String,
-    #[serde(default)]
     video: bool,
     direction: DmCallDirectionDto,
     outcome: DmCallOutcomeDto,
@@ -727,7 +728,7 @@ impl DesktopState {
                 .start_for_owner(owner, peer_account_id, io, video)
                 .map_err(map_dm_call_target_error)?
         };
-        self.dm_call_open_media(&mut media, view, Arc::new(handle), &devices)
+        self.dm_call_open_media(&mut media, view, Arc::new(handle), &devices, false)
             .await;
         self.dm_call_complete_start(&mut media, view, context).await
     }
@@ -738,14 +739,17 @@ impl DesktopState {
         &self,
         call_id: String,
         owner: DmCallOwnerDto,
+        video: bool,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
-        self.dm_call_accept_guarded(call_id, owner, || Ok(())).await
+        self.dm_call_accept_guarded(call_id, owner, video, || Ok(()))
+            .await
     }
 
     async fn dm_call_accept_guarded(
         &self,
         call_id: String,
         owner: DmCallOwnerDto,
+        video: bool,
         allowed: impl Fn() -> Result<(), DesktopStateError>,
     ) -> Result<DmCallStateResponse, DesktopStateError> {
         allowed()?;
@@ -767,8 +771,14 @@ impl DesktopState {
                 .accept_for_owner(owner, call_id, io)
                 .map_err(map_dm_call_target_error)?
         };
-        self.dm_call_open_media(&mut media, view, Arc::new(handle), &devices)
-            .await;
+        self.dm_call_open_media(
+            &mut media,
+            view,
+            Arc::new(handle),
+            &devices,
+            video && view.video,
+        )
+        .await;
         self.dm_call_complete_owned(&mut media, view, context).await
     }
 
@@ -796,7 +806,7 @@ impl DesktopState {
         }) else {
             return Ok(());
         };
-        self.dm_call_accept_guarded(call_id.to_owned(), owner_dto(view.owner), allowed)
+        self.dm_call_accept_guarded(call_id.to_owned(), owner_dto(view.owner), false, allowed)
             .await
             .map(|_| ())
     }
@@ -850,6 +860,7 @@ impl DesktopState {
     pub(crate) async fn dm_call_accept_ringing(
         &self,
         call_id: &str,
+        video: bool,
     ) -> Result<(), DesktopStateError> {
         let ringing = || {
             let view = *self.subscribe_dm_call().borrow();
@@ -868,7 +879,7 @@ impl DesktopState {
             self.scoped_voice_leave().await?;
             view = ringing()?;
         }
-        self.dm_call_accept(call_id.to_owned(), owner_dto(view.owner))
+        self.dm_call_accept(call_id.to_owned(), owner_dto(view.owner), video)
             .await
             .map(|_| ())
     }
@@ -1162,6 +1173,7 @@ impl DesktopState {
         view: DmCallView,
         handle: Arc<LiveAudioMediaHandle>,
         devices: &VoiceDeviceSelection,
+        camera_on_accept: bool,
     ) {
         if let Some(previous) = media.take() {
             previous.handle.stop();
@@ -1182,6 +1194,7 @@ impl DesktopState {
             call_id: view.call_id,
             owner: view.owner,
             handle: Arc::clone(&handle),
+            camera_on_accept,
             devices: Some(devices),
         });
         let calls = Arc::clone(&self.dm_calls);
@@ -1217,7 +1230,9 @@ impl DesktopState {
 
     fn dm_call_state_response(&self, media: Option<&CallMedia>) -> DmCallStateResponse {
         let view = self.app.dm_calls().current();
-        let media = media.filter(|media| view.is_some_and(|view| view.call_id == media.call_id));
+        let media = media.filter(|media| {
+            view.is_some_and(|view| view.call_id == media.call_id && view.owner == media.owner)
+        });
         let devices = media
             .and_then(|media| media.devices.as_ref())
             .map(KeptDevices::state);
@@ -1227,6 +1242,7 @@ impl DesktopState {
                 .or_else(|| self.app.dm_calls().owner())
                 .map(owner_dto),
             call: view.map(dm_call_dto),
+            camera_on_accept: media.is_some_and(|media| media.camera_on_accept),
             media_active: devices.is_some_and(|state| !matches!(state, DeviceState::Lost(_))),
             media_error: match devices {
                 Some(DeviceState::Lost(error)) => Some(error.code()),
@@ -1263,7 +1279,7 @@ impl DesktopState {
         };
         let devices = self.voice.selected_devices().await;
         let mut media = self.dm_calls.media.lock().await;
-        self.dm_call_open_media(&mut media, view, handle, &devices)
+        self.dm_call_open_media(&mut media, view, handle, &devices, false)
             .await;
     }
 }
@@ -1698,7 +1714,7 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         assert!(matches!(
-            state.dm_call_accept_ringing(&"0a".repeat(16)).await,
+            state.dm_call_accept_ringing(&"0a".repeat(16), false).await,
             Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
         ));
         assert!(state.subscribe_dm_call().borrow().is_none());
@@ -1718,7 +1734,9 @@ mod tests {
             Err(DesktopStateError::InvalidAccountId)
         ));
         assert!(matches!(
-            state.dm_call_accept("0".repeat(31), owner.clone()).await,
+            state
+                .dm_call_accept("0".repeat(31), owner.clone(), false)
+                .await,
             Err(DesktopStateError::DmCall(DmCallErrorKind::InvalidCallId))
         ));
         assert!(matches!(
@@ -1726,7 +1744,9 @@ mod tests {
             Err(DesktopStateError::DmCall(DmCallErrorKind::InvalidCallId))
         ));
         assert!(matches!(
-            state.dm_call_accept("0a".repeat(16), owner.clone()).await,
+            state
+                .dm_call_accept("0a".repeat(16), owner.clone(), false)
+                .await,
             Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
         ));
         assert!(matches!(
@@ -1753,6 +1773,7 @@ mod tests {
             serde_json::json!({
                 "owner":null,
                 "call": null,
+                "cameraOnAccept": false,
                 "mediaActive": false,
                 "mediaError": null,
                 "deviceState": null,
@@ -1846,6 +1867,7 @@ mod tests {
             call_id: view.call_id,
             owner,
             handle: Arc::clone(&handle),
+            camera_on_accept: false,
             devices: None,
         });
         let operation = state.operations.lock().await;
@@ -1874,6 +1896,7 @@ mod tests {
                 ..owner
             },
             handle: Arc::clone(&replacement),
+            camera_on_accept: false,
             devices: None,
         });
         assert!(

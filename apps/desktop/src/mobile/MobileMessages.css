@@ -1,7 +1,11 @@
 /* A conversation's person in the app bar and the timeline's touch states (hub.mobile). */
 @layer hub.mobile {
+  :root[data-mobile-runtime] .mobile-shell[data-dm] .mobile-header {
+    padding-inline-end: var(--hub-space-4);
+  }
   :root[data-mobile-runtime] .mobile-dm-call-tools {
-    display: flex; align-items: center; gap: var(--hub-space-1); flex: none;
+    display: flex; align-items: center; gap: 0; flex: none;
+    margin-inline-end: calc((var(--hub-space-7) - var(--hub-space-12)) / 2);
   }
   :root[data-mobile-runtime] .mobile-message-person {
     display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%;

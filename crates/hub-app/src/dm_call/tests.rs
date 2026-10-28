@@ -29,7 +29,12 @@ async fn video_start_ring_accept_and_record_keep_the_hint() {
     let started = alice
         .app
         .dm_calls()
-        .start(account(2), alice_io, true)
+        .start_for_owner(
+            alice.app.dm_calls().owner().unwrap(),
+            account(2),
+            alice_io,
+            true,
+        )
         .unwrap();
     assert!(started.video);
     let ring = view_until(&bob, ringing).await.unwrap();
@@ -184,11 +189,7 @@ async fn every_callee_device_rings_the_first_accept_wins_and_a_hang_up_ends_both
     let bob_phone = device(&network, 2, 22);
 
     let (alice_media, alice_io) = live_audio_media_channel();
-    let started = alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
     assert_eq!(started.direction, DmCallDirection::Outgoing);
     assert_eq!(started.phase, DmCallPhase::Ringing);
     assert!(!started.video);
@@ -256,11 +257,7 @@ async fn a_callee_device_dialed_late_hears_the_call_was_answered_elsewhere() {
     let phone_dial = network.hold_dials(device_id(22));
 
     let (_alice_media, alice_io) = live_audio_media_channel();
-    let started = alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
     view_until(&bob_desk, ringing).await;
     view_until(&bob_phone, ringing).await;
     let (_bob_media, bob_io) = live_audio_media_channel();
@@ -291,7 +288,7 @@ async fn exact_owner_mutations_cannot_hang_up_or_accept_a_replacement_call() {
     let alice = device(&network, 1, 11);
     let bob = device(&network, 2, 21);
     let (_first_media, io) = live_audio_media_channel();
-    let first = alice.app.dm_calls().start(account(2), io, false).unwrap();
+    let first = alice.app.dm_calls().start(account(2), io).unwrap();
     view_until(&bob, ringing).await;
     alice
         .app
@@ -357,11 +354,7 @@ async fn a_decline_ends_the_call_for_the_caller_and_the_callees_other_devices() 
     let bob_phone = device(&network, 2, 22);
 
     let (alice_media, alice_io) = live_audio_media_channel();
-    let started = alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
     view_until(&bob_desk, ringing).await;
     view_until(&bob_phone, ringing).await;
     bob_phone.app.dm_calls().decline(started.call_id).unwrap();
@@ -392,11 +385,7 @@ async fn hanging_up_while_ringing_cancels_every_ring_as_a_missed_call() {
     let bob_phone = device(&network, 2, 22);
 
     let (_alice_media, alice_io) = live_audio_media_channel();
-    alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
     view_until(&bob_desk, ringing).await;
     view_until(&bob_phone, ringing).await;
     alice.app.dm_calls().hang_up();
@@ -420,11 +409,7 @@ async fn an_unanswered_ring_times_out_after_30_seconds_as_a_missed_call() {
     let bob = device(&network, 2, 21);
 
     let (_alice_media, alice_io) = live_audio_media_channel();
-    alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
     view_until(&bob, ringing).await;
     view_until(&alice, |view| view.is_some_and(|view| view.peer_ringing)).await;
 
@@ -455,11 +440,7 @@ async fn an_offline_callee_keeps_the_call_calling_until_the_ring_ends() {
     network.go_offline(device_id(21));
 
     let (alice_media, alice_io) = live_audio_media_channel();
-    alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
     // The call's task starts its ring.
     tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(DM_CALL_RING_TIMEOUT - Duration::from_secs(1)).await;
@@ -477,7 +458,7 @@ async fn an_offline_callee_keeps_the_call_calling_until_the_ring_ends() {
     assert!(bob.records.borrow().is_empty());
 
     let (_media, io) = live_audio_media_channel();
-    alice.app.dm_calls().start(account(3), io, false).unwrap();
+    alice.app.dm_calls().start(account(3), io).unwrap();
     assert_eq!(
         records_until(&alice, 2).await[1].outcome,
         DmCallOutcome::Unavailable
@@ -494,11 +475,7 @@ async fn a_callee_back_online_during_the_ring_rings() {
     network.go_offline(device_id(21));
 
     let (_alice_media, alice_io) = live_audio_media_channel();
-    alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
     tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(Duration::from_secs(5)).await;
     assert!(bob.app.dm_calls().current().is_none());
@@ -525,11 +502,7 @@ async fn a_callee_without_the_call_protocol_is_unavailable_and_needs_to_update()
     network.go_offline(device_id(22));
 
     let (alice_media, alice_io) = live_audio_media_channel();
-    alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
     let record = records_until(&alice, 1).await[0];
     assert_eq!(record.outcome, DmCallOutcome::Unavailable);
     assert_eq!(record.end_reason, Some(DmCallEndReason::PeerNeedsUpdate));
@@ -541,7 +514,7 @@ async fn a_callee_without_the_call_protocol_is_unavailable_and_needs_to_update()
     let carol = device(&network, 3, 31);
     network.go_offline(device_id(31));
     let (_media, io) = live_audio_media_channel();
-    alice.app.dm_calls().start(account(3), io, false).unwrap();
+    alice.app.dm_calls().start(account(3), io).unwrap();
     tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(DM_CALL_RING_TIMEOUT).await;
     let record = records_until(&alice, 2).await[1];
@@ -558,11 +531,7 @@ async fn a_callee_in_a_call_answers_a_new_ring_busy_and_stays_in_its_call() {
     let carol = device(&network, 3, 31);
 
     let (_carol_media, carol_io) = live_audio_media_channel();
-    let carols = carol
-        .app
-        .dm_calls()
-        .start(account(2), carol_io, false)
-        .unwrap();
+    let carols = carol.app.dm_calls().start(account(2), carol_io).unwrap();
     view_until(&bob, ringing).await;
     let (_bob_media, bob_io) = live_audio_media_channel();
     bob.app.dm_calls().accept(carols.call_id, bob_io).unwrap();
@@ -570,11 +539,7 @@ async fn a_callee_in_a_call_answers_a_new_ring_busy_and_stays_in_its_call() {
     view_until(&carol, in_call).await;
 
     let (_alice_media, alice_io) = live_audio_media_channel();
-    alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
     assert_eq!(
         records_until(&alice, 1).await[0].outcome,
         DmCallOutcome::Busy
@@ -599,11 +564,7 @@ async fn the_one_call_slot_holds_a_space_voice_channel_or_a_dm_call() {
     assert_eq!(alice.app.dm_calls().join_space_voice(|| 7), Ok(7));
 
     let (_alice_media, alice_io) = live_audio_media_channel();
-    let started = alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
     view_until(&bob, ringing).await;
     assert_eq!(
         alice.app.dm_calls().join_space_voice(|| 7),
@@ -614,7 +575,7 @@ async fn the_one_call_slot_holds_a_space_voice_channel_or_a_dm_call() {
         alice
             .app
             .dm_calls()
-            .start(account(2), live_audio_media_channel().1, false),
+            .start(account(2), live_audio_media_channel().1),
         Err(DmCallError::AlreadyInCall)
     );
     assert_eq!(
@@ -625,7 +586,7 @@ async fn the_one_call_slot_holds_a_space_voice_channel_or_a_dm_call() {
     assert_eq!(
         bob.app
             .dm_calls()
-            .start(account(1), live_audio_media_channel().1, false),
+            .start(account(1), live_audio_media_channel().1),
         Err(DmCallError::AlreadyInCall),
         "a device takes one DM call at a time"
     );
@@ -653,16 +614,8 @@ async fn crossed_calls_keep_lower_account_and_loser_finishing_cannot_clear_winni
     let (_lower_media, lower_io) = live_audio_media_channel();
     let (_higher_media, higher_io) = live_audio_media_channel();
     // Both outgoing slots are occupied before either dial task can run.
-    let winner = lower
-        .app
-        .dm_calls()
-        .start(account(2), lower_io, false)
-        .unwrap();
-    let loser = higher
-        .app
-        .dm_calls()
-        .start(account(1), higher_io, false)
-        .unwrap();
+    let winner = lower.app.dm_calls().start(account(2), lower_io).unwrap();
+    let loser = higher.app.dm_calls().start(account(1), higher_io).unwrap();
     assert_ne!(winner.call_id, loser.call_id);
     let incoming = view_until(&higher, |view| {
         view.is_some_and(|view| {
@@ -728,11 +681,7 @@ async fn a_ring_reaches_a_device_in_a_space_voice_channel_and_is_accepted_after_
     let bob = device_in_voice_channel(&network, 2, 21);
 
     let (_alice_media, alice_io) = live_audio_media_channel();
-    let started = alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
 
     let ring = view_until(&bob, ringing).await.unwrap();
     assert_eq!(ring.call_id, started.call_id);
@@ -775,11 +724,7 @@ async fn detaching_the_network_ends_a_ringing_call_and_refuses_new_ones() {
     let bob = device(&network, 2, 21);
 
     let (alice_media, alice_io) = live_audio_media_channel();
-    alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
     view_until(&bob, ringing).await;
     alice.app.dm_calls.detach(alice.attachment);
 
@@ -798,7 +743,7 @@ async fn detaching_the_network_ends_a_ringing_call_and_refuses_new_ones() {
         alice
             .app
             .dm_calls()
-            .start(account(2), live_audio_media_channel().1, false),
+            .start(account(2), live_audio_media_channel().1),
         Err(DmCallError::NetworkUnavailable),
         "no network, no call"
     );
@@ -811,11 +756,7 @@ async fn detaching_the_network_ends_a_call_in_progress_on_both_sides() {
     let bob = device(&network, 2, 21);
 
     let (alice_media, alice_io) = live_audio_media_channel();
-    let started = alice
-        .app
-        .dm_calls()
-        .start(account(2), alice_io, false)
-        .unwrap();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
     view_until(&bob, ringing).await;
     let (bob_media, bob_io) = live_audio_media_channel();
     bob.app.dm_calls().accept(started.call_id, bob_io).unwrap();
@@ -881,7 +822,7 @@ async fn a_detached_dm_call_network_frees_its_endpoint_port_for_the_next_bind() 
     assert_eq!(rebound.bound_sockets()[0].port(), port.get());
     assert_eq!(
         app.dm_calls()
-            .start(account(2), live_audio_media_channel().1, false),
+            .start(account(2), live_audio_media_channel().1),
         Err(DmCallError::NetworkUnavailable),
         "the detached network is gone"
     );

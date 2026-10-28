@@ -19,7 +19,6 @@ export const callsMessages = {
   // The call button in the conversation header.
   startCall: (name: string) => `Start a voice call with ${name}`,
   startVideoCall: (name: string) => `Video call ${name}`,
-  videoCall: "Video call",
   incomingVideoCall: "Incoming video call",
   noticeMissedVideo: (name: string) => `Missed video call from ${name}`,
   missedVideoCall: "Missed video call",

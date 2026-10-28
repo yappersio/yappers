@@ -54,10 +54,11 @@ pub async fn dm_call_start(
 pub async fn dm_call_accept(
     call_id: String,
     owner: DmCallOwnerDto,
+    video: bool,
     state: State<'_, DesktopState>,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
-        .dm_call_accept(call_id, owner)
+        .dm_call_accept(call_id, owner, video)
         .await
         .map_err(Into::into)
 }

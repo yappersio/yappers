@@ -57,6 +57,8 @@ function backgroundCopy(
     mentionBody: toast.mentionBody("{sender}", "{text}"),
     callTitle: calls.notificationTitle("{name}"),
     callTitleHidden: calls.notificationTitleHidden,
+    callVideoTitle: calls.notificationVideoTitle("{name}"),
+    callVideoTitleHidden: calls.incomingVideoCall,
     callBody: calls.notificationBody,
     lockedTitle: toast.lockedTitle,
     lockedBody: toast.lockedBody,

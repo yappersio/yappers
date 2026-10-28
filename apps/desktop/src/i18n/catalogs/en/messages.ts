@@ -261,6 +261,7 @@ export const messagesMessages = {
   localControlsDetail:
     "Each of your devices keeps its own history.",
   clearThisDeviceEllipsis: "Clear this device's copy…",
+  clearOnThisDeviceEllipsis: "Clear on this device…",
   clearThisDeviceTitle: "Clear this device's copy?",
   clearThisDeviceDetail: (name: string) =>
     `Your chat with ${name} is removed from this device. This can't be undone.`,

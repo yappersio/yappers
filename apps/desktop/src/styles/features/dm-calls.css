@@ -73,7 +73,7 @@
 }
 
 .hub-scope-dm-call-card.hub-part-actions > * {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   justify-content: center;
 }
 

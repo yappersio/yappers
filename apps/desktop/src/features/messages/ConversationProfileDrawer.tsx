@@ -226,7 +226,7 @@ export function ConversationProfileDrawer({
         >
           {text.localControlsDetail}
         </p>
-        <HubButton
+        {!isMobileRuntime() && <HubButton
           type="button"
           variant="secondary"
           size="sm"
@@ -242,7 +242,7 @@ export function ConversationProfileDrawer({
           }}
         >
           {text.clearThisDeviceEllipsis}
-        </HubButton>
+        </HubButton>}
         <HubButton
           type="button"
           variant="quiet"

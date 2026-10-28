@@ -8,21 +8,18 @@ import { dmCallStore, useDmCallStore } from "./dmCallStore";
 export function useDmVideoIntent(): void {
   const capabilities = useScreenShareCapabilities();
   const call = useDmCallStore((session) => session.state.call);
-  const cancelled = useDmCallStore((session) =>
-    session.outgoing?.cancelled === true || session.pending === "hangUp" ||
-    session.pending === "decline",
-  );
+  const cameraOnAccept = useDmCallStore((session) => session.state.cameraOnAccept);
   useEffect(() => {
     const session = dmCallStore.getState();
     if (!session.current()) return;
     const available = capabilities === null ? null : capabilities.cameraPreset !== null;
-    if (!session.takeVideoIntent(available, cancelled)) return;
+    if (!session.takeVideoIntent(available)) return;
     const current = () => {
       const now = dmCallStore.getState();
       return now.current() && now.activation === session.activation &&
         now.state.call?.callId === call?.callId && now.state.call?.phase === "in_call" &&
         now.pending !== "hangUp";
     };
-    void startCamera(undefined, current);
-  }, [call, capabilities, cancelled]);
+    void startCamera(current);
+  }, [call, capabilities, cameraOnAccept]);
 }

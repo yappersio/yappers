@@ -344,7 +344,7 @@ impl LiveTransport {
         entry: ActiveDeviceEntry,
         video: bool,
     ) -> Result<RingSession, RingDialFailure> {
-        let mut prepared = match prepare_ring(
+        let prepared = match prepare_ring(
             app,
             &self.endpoint,
             self.account_id,
@@ -352,6 +352,7 @@ impl LiveTransport {
             call_id,
             peer_account_id,
             &entry,
+            video,
         )
         .await
         {
@@ -361,7 +362,6 @@ impl LiveTransport {
                 return Err(RingDialFailure::Unreachable);
             }
         };
-        prepared.hello.ext.video = video.then_some(true);
         let destination =
             (self.addresses)(entry.iroh_endpoint_id).ok_or(RingDialFailure::Unreachable)?;
         let client =
@@ -623,10 +623,9 @@ impl DmCallUseCases {
         &self,
         peer_account_id: AccountId,
         media: LiveAudioMediaIo,
-        video: bool,
     ) -> Result<DmCallView, DmCallError> {
         let owner = self.owner().ok_or(DmCallError::NetworkUnavailable)?;
-        self.start_for_owner(owner, peer_account_id, media, video)
+        self.start_for_owner(owner, peer_account_id, media, false)
     }
 
     pub fn start_for_owner(
