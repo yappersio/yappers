@@ -175,28 +175,37 @@ export function acknowledgeInbox(id?: string) {
 /** Marking attention never reverses an accepted/declined source action. */
 export function markInboxUnread(id: string) {
   const { document } = inboxStore.getState();
-  inboxStore.setState({ document: {
-    ...document,
-    items: document.items.map((item) => item.id === id
-      ? { ...item, acknowledgedAt: null, manuallyUnread: true } : item),
-  } });
+  inboxStore.setState({
+    document: {
+      ...document,
+      items: document.items.map((item) => item.id === id
+        ? { ...item, acknowledgedAt: null, manuallyUnread: true } : item),
+    },
+  });
   persist();
 }
 function removedReceipts(document: InboxDocument): string[] {
   const saved = document.ext.removedReceipts;
-  return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string" && id.length <= 1000).slice(-INBOX_LIMIT) : [];
+  if (!Array.isArray(saved)) return [];
+  return saved
+    .filter((id): id is string => typeof id === "string" && id.length <= 1000)
+    .slice(-INBOX_LIMIT);
 }
 /** Keep bounded receipts so source recovery cannot resurrect a removed row. */
 export function removeInboxItem(id: string) {
   const { document } = inboxStore.getState();
   const item = document.items.find((item) => item.id === id);
   if (!item) return;
-  const removed = [...new Set([...removedReceipts(document), ...item.receipts, item.id])].slice(-INBOX_LIMIT);
-  inboxStore.setState({ document: {
-    ...document,
-    items: document.items.filter((item) => item.id !== id),
-    ext: { ...document.ext, removedReceipts: removed },
-  } });
+  const removed = [...new Set([
+    ...removedReceipts(document), ...item.receipts, item.id,
+  ])].slice(-INBOX_LIMIT);
+  inboxStore.setState({
+    document: {
+      ...document,
+      items: document.items.filter((item) => item.id !== id),
+      ext: { ...document.ext, removedReceipts: removed },
+    },
+  });
   persist();
 }
 /** Only call after the source command confirms its outcome. */
@@ -205,7 +214,8 @@ export function recordInboxOutcome(id: string, outcome: InboxOutcome) {
   inboxStore.setState({
     document: {
       ...document,
-      items: document.items.map((item) => (item.id === id ? { ...item, outcome, manuallyUnread: undefined } : item)),
+      items: document.items.map((item) => item.id === id
+        ? { ...item, outcome, manuallyUnread: undefined } : item),
     },
   });
   persist();

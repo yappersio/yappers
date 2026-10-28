@@ -15,10 +15,9 @@ type Definition = {
   category: InboxCategory;
   default: boolean;
   os: "on" | "quiet";
-  action?: "friend" | "join" | "buddy" | "call" | "recheck";
+  action?: "friend" | "join" | "buddy" | "call" | "recheck" | "invite";
   optIn?: "reactions" | "voice";
   followUp?: string;
-  prompt?: boolean;
 };
 /** The catalogue is the sole authority for category, defaults, OS delivery and row actions. */
 export const INBOX_KINDS = {
@@ -33,7 +32,7 @@ export const INBOX_KINDS = {
   joinRequest: { category: "spaces", default: true, os: "on", action: "join" },
   joinApproved: { category: "spaces", default: true, os: "on" },
   joinDeclined: { category: "spaces", default: true, os: "on" },
-  spaceInvite: { category: "spaces", default: true, os: "on" },
+  spaceInvite: { category: "spaces", default: true, os: "on", action: "invite" },
   roleChanged: { category: "spaces", default: true, os: "on" },
   spaceRemoved: { category: "spaces", default: true, os: "on" },
   mention: { category: "messages", default: true, os: "on" },
@@ -53,7 +52,7 @@ export const INBOX_KINDS = {
     os: "on",
     followUp: "Device snapshots do not expose restore-versus-pair provenance",
   },
-  buddyPicked: { category: "backup", default: true, os: "on", action: "buddy", prompt: true },
+  buddyPicked: { category: "backup", default: true, os: "on", action: "buddy" },
   backupStale: { category: "backup", default: true, os: "on", action: "recheck" },
   backupFound: { category: "backup", default: true, os: "on" },
   downloadComplete: { category: "files", default: true, os: "on" },
@@ -72,9 +71,27 @@ export function registeredInboxTitle(
   const title = (locale === "tr" ? trTitles : enTitles)[kind];
   return typeof title === "function" ? title(actor, count) : title;
 }
-export function registeredInboxContext(_kind: InboxKind, _locale: string): string {
-  return "";
+export interface InboxTitleParts {
+  before: string;
+  actor: string;
+  after: string;
+  text: string;
 }
+
+/** Split the catalogue interpolation marker, never a substring of a person's name. */
+export function inboxTitleParts(
+  kind: InboxKind,
+  locale: string,
+  actor: string,
+  count = 1,
+): InboxTitleParts {
+  const marker = "\uFFFC";
+  const template = registeredInboxTitle(kind, locale, marker, count);
+  const [before, after] = template.split(marker);
+  if (after === undefined) return { before: template, actor: "", after: "", text: template };
+  return { before, actor, after, text: `${before}${actor}${after}` };
+}
+
 export interface InboxPreferences {
   categories: Record<InboxCategory, boolean>;
   reactions: boolean;

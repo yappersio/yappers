@@ -53,12 +53,11 @@
   .inbox-row {
     position: relative;
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) auto;
+    grid-template-columns: var(--hub-space-8) minmax(0, 1fr) auto;
     align-items: center;
-    gap: 8px;
-    min-block-size: 56px;
-    box-sizing: border-box;
-    padding: 6px 8px;
+    gap: var(--hub-space-2);
+    min-block-size: var(--hub-space-14);
+    padding: var(--hub-space-1-5) var(--hub-space-2);
     margin-inline: var(--hub-space-2);
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
     background: transparent;
@@ -66,7 +65,7 @@
     cursor: pointer;
   }
   .inbox-row:not(:has(.inbox-row-actions)) {
-    grid-template-columns: 32px minmax(0, 1fr);
+    grid-template-columns: var(--hub-space-8) minmax(0, 1fr);
   }
   .inbox-row:is(:hover, :focus-within) {
     background: color-mix(in srgb, var(--hub-surface-reading) 94%, var(--hub-text-primary));
@@ -81,8 +80,8 @@
   .inbox-row-avatar {
     display: grid;
     place-items: center;
-    inline-size: 32px;
-    block-size: 32px;
+    inline-size: var(--hub-space-8);
+    block-size: var(--hub-space-8);
     border-radius: 50%;
     background: color-mix(in srgb, var(--hub-accent) 10%, var(--hub-surface-reading));
     color: var(--hub-text-secondary);
@@ -91,7 +90,7 @@
   .inbox-row-copy {
     min-inline-size: 0;
     display: grid;
-    gap: 2px;
+    gap: var(--hub-space-0-5);
     font: var(--hub-type-body);
     text-align: start;
   }
@@ -113,7 +112,7 @@
   .inbox-meta {
     display: flex;
     align-items: baseline;
-    gap: 4px;
+    gap: var(--hub-space-1);
     min-inline-size: 0;
     color: var(--hub-text-tertiary);
     font: var(--hub-type-caption);
@@ -131,37 +130,20 @@
     inset-inline-start: 0;
     inset-block-start: 50%;
     transform: translateY(-50%);
-    inline-size: 4px;
-    block-size: 4px;
+    inline-size: var(--hub-space-1);
+    block-size: var(--hub-space-1);
     border-radius: 50%;
   }
   .inbox-row[data-unread] .inbox-unread-dot { background: var(--hub-accent); }
   .inbox-row-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--hub-space-1);
   }
-  .inbox-row-actions > .hub-scope-icon-button.hub-part-root {
-    inline-size: 28px;
-    block-size: 28px;
-    min-block-size: 28px;
-    min-inline-size: 28px;
-    padding: 0;
-    border-radius: 50%;
-    color: var(--hub-text-secondary);
-  }
-  .inbox-row-actions > .hub-scope-icon-button.hub-part-root::before {
-    border-radius: 50%;
-    clip-path: none;
-    background: transparent;
-    box-shadow: none;
-  }
-  .inbox-row-actions > .hub-scope-icon-button.hub-part-root:is(:hover, :focus-visible)::before {
-    background: var(--hub-action-ghost-bg-hover);
-  }
-  .inbox-row-actions > .hub-scope-icon-button.inbox-action-primary {
+  .inbox-row-actions > .inbox-action-primary:not([aria-disabled="true"]) .hub-part-icon {
     color: var(--hub-accent);
   }
+  .inbox-outcome { flex: none; }
   .inbox-empty {
     margin: auto;
     padding: var(--hub-space-8) var(--hub-space-4);
@@ -189,7 +171,10 @@
     letter-spacing: 0.08em;
     border-block-end: var(--hub-line-width) solid var(--hub-line-default);
   }
-  /* Lens: measured film frames, circular lens mounts and restrained monochrome. */
+  /* Lens: measured film dividers and circular lens mounts. */
+  .hub-exp-lens .inbox-row {
+    border-block-end-width: calc(2 * var(--hub-line-width));
+  }
   .hub-exp-lens .inbox-row-avatar {
     border-radius: 50%;
     outline: var(--hub-line-width) solid var(--hub-line-default);
@@ -217,7 +202,17 @@
     border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
     letter-spacing: 0.05em;
   }
-  /* Pixel City: square framed rows, dithered dividers and stepped signal markers. */
+  /* Pixel City: dithered list dividers and stepped signal markers. */
+  .hub-exp-pixel .inbox-row {
+    border-block-end-color: transparent;
+    background-image: repeating-linear-gradient(
+      90deg, var(--hub-line-subtle) 0 var(--hub-space-0-5),
+      transparent var(--hub-space-0-5) var(--hub-space-1)
+    );
+    background-size: 100% var(--hub-line-width);
+    background-position: bottom;
+    background-repeat: no-repeat;
+  }
   .hub-exp-pixel .inbox-group {
     font-family: var(--hub-font-display);
     border-block-end: var(--hub-line-width) solid var(--hub-line-default);
@@ -227,7 +222,11 @@
   .hub-exp-pixel .inbox-unread-dot {
     border-radius: 0;
   }
-  /* Relay: stencil labels, indexed strips and interrupted technical borders. */
+  /* Relay: stencil labels and interrupted technical list separators. */
+  .hub-exp-relay .inbox-row {
+    border-block-end-style: dashed;
+    border-block-end-color: var(--hub-line-default);
+  }
   .hub-exp-relay .inbox-group {
     text-transform: uppercase;
     font-family: var(--hub-font-display);
@@ -258,18 +257,20 @@
     --hub-motion-morph: 130ms;
     --hub-motion-morph-out: 110ms;
   }
-  :root:has(.mobile-shell) .inbox-row {
-    padding: 6px 8px;
-    gap: 8px;
+  :root:has(.mobile-shell) .inbox-scroll { scrollbar-gutter: auto; }
+  :root:has(.mobile-shell) .inbox-row { margin-inline: 0; }
+  @media (forced-colors: active) {
+    .inbox-row[data-unread] .inbox-unread-dot {
+      background: Highlight;
+      outline: var(--hub-line-width) solid CanvasText;
+      forced-color-adjust: none;
+    }
   }
 }
 
-/* Owner's compact-inbox exception: the row itself remains the large touch surface. */
-@layer hub.a11y {
-  :root[data-mobile-runtime] .inbox-row-actions > .hub-scope-icon-button.hub-part-root {
-    inline-size: 28px;
-    block-size: 28px;
-    min-inline-size: 28px;
-    min-block-size: 28px;
+@layer hub.mobile {
+  /* Keep the house 48px hit area, with a compact look-specific quiet visual inside it. */
+  :root[data-mobile-runtime] .inbox-row-actions > .hub-scope-icon-button::before {
+    inset: calc((100% - var(--hub-space-7)) / 2);
   }
 }

@@ -12,10 +12,28 @@ import { actionableInbox, inboxTimeGroup, inboxUnread } from "./inboxModel";
 import { inboxKindEnabled } from "./inboxRegistry";
 import { inboxPreferencesStore } from "./inboxPreferences";
 import { inboxCopy } from "./inboxCopy";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import type { ContactSnapshot } from "../../bridge/backend";
+import { knownMemberNames } from "../../features/people/personName";
+import {
+  scopedSpaceQueryStore,
+  type ScopedQueryEntry,
+} from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import {
+  conversationStore,
+  type ConversationEntry,
+} from "../../features/messages/conversationStore";
+import { notificationPreferencesStore } from "./notificationPreferences";
+import { resolveInboxActor } from "./inboxActor";
+import { inboxContexts } from "./inboxContext";
 import { nextInboxOrder } from "./inboxOrder";
 import { InboxRow } from "./InboxRow";
 import { useInboxActions } from "./useInboxActions";
 import "./inboxCentre.css";
+
+const noContacts: readonly ContactSnapshot[] = [];
+const noQueries: Record<string, ScopedQueryEntry> = {};
+const noConversations: Record<string, ConversationEntry> = {};
 
 let opener: HTMLElement | null = null;
 export function openInbox(origin: HTMLElement | null = null) {
@@ -102,6 +120,30 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   const preferences = useStore(inboxPreferencesStore, (s) => s.preferences);
   const { locale, localeTag } = useI18n();
   const text = inboxCopy(locale);
+  const contacts = useStore(canonicalStore, (state) => {
+    const account = state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
+    return account?.state === "ready" && account.accountId === accountId
+      ? account.contacts : noContacts;
+  });
+  const entries = useStore(scopedSpaceQueryStore, (state) =>
+    state.accountId === accountId ? state.entries : noQueries,
+  );
+  const showContent = useStore(notificationPreferencesStore, (s) => s.preferences.showContent);
+  const conversations = useStore(conversationStore, (state) =>
+    state.accountId === accountId && showContent ? state.entries : noConversations,
+  );
+  const contactsById = useMemo(
+    () => new Map(contacts.map((contact) => [contact.accountId, contact])), [contacts],
+  );
+  const members = useMemo(() => knownMemberNames(entries), [entries]);
+  const actors = useMemo(() => new Map(items.map((item) => {
+    const actor = resolveInboxActor(item, contactsById, members);
+    return [item.id, { ...actor, name: actor.name || text.unknownActor }];
+  })), [items, contactsById, members, text.unknownActor]);
+  const contexts = useMemo(
+    () => inboxContexts(items, entries, conversations, accountId, showContent),
+    [items, entries, conversations, accountId, showContent],
+  );
   const [recent, setRecent] = useState(false);
   const [now, setNow] = useState(Date.now);
   const { busy, jump, act, passwordPrompt } = useInboxActions(accountId, onNavigate);
@@ -139,6 +181,13 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
         : [];
     });
   }, [items, preferences, recent, now, locale]);
+  const positions = useMemo(() => {
+    const byId = new Map<string, number>();
+    for (const entry of ordered) {
+      if (entry.type === "item") byId.set(entry.id, byId.size + 1);
+    }
+    return { byId, total: byId.size };
+  }, [ordered]);
   const virtual = useVirtualizer({
     count: ordered.length,
     getScrollElement: () => scroll.current,
@@ -261,17 +310,16 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
                     <InboxRow
                       item={entry.item}
                       index={row.index}
-                      position={
-                        ordered.slice(0, row.index).filter((entry) => entry.type === "item")
-                          .length + 1
-                      }
-                      total={ordered.filter((entry) => entry.type === "item").length}
+                      actor={actors.get(entry.id)!}
+                      context={contexts.get(entry.id) ?? ""}
+                      position={positions.byId.get(entry.id)!}
+                      total={positions.total}
                       now={now}
                       localeTag={localeTag}
                       busy={busy === entry.item.id}
                       disabled={busy !== null}
                       onOpen={() => jump(entry.item)}
-                      onAction={(negative) => void act(entry.item, negative)}
+                      onAction={(actor, negative) => void act(entry.item, actor, negative)}
                     />
                   )}
                 </div>

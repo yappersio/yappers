@@ -27,7 +27,8 @@ afterEach(async () => {
 
 const menuEvent = (id: string): InboxEvent => ({
   id, kind: "mention", at: Date.now(), actor: "Aiko", context: "Tokyo Crew",
-  source: { type: "channel", space: "s", channel: "c", message: id, createdAt: Date.now() }, ext: {},
+  source: { type: "channel", space: "s", channel: "c", message: id, createdAt: Date.now() },
+  ext: {},
 });
 
 it("the context menu marks resolved news unread without reversing its source outcome", async () => {
@@ -47,7 +48,7 @@ it("the context menu marks resolved news unread without reversing its source out
   expect(inboxUnread(inboxStore.getState().document.items[0])).toBe(false);
 });
 
-it("removing a coalesced row persists bounded receipts, preventing recovery from restoring it", async () => {
+it("removed coalesced rows stay removed after recovery", async () => {
   db.read.mockResolvedValueOnce(undefined);
   await activateInbox("menu-owner");
   await addInboxEvent("menu-owner", menuEvent("first"));
