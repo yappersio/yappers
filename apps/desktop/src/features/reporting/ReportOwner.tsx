@@ -1,8 +1,8 @@
-import { listenForInvalidations } from "../../bridge/stateEvents";
+import { watchReportDelivery } from "./watchReportDelivery";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore, canonicalStore } from "../../state/canonical/canonicalStore";
-import { composeReportEmail, reportDelivery, submitReport } from "../../bridge/reportingBridge";
+import { composeReportEmail, submitReport } from "../../bridge/reportingBridge";
 import { HubSheet, SheetPanel } from "../../shared/ui/overlay/HubSheet";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -330,47 +330,4 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
       </SheetPanel>
     </HubSheet>
   );
-}
-
-function watchReportDelivery(account: string, spaceId: string, id: string, sent: string) {
-  let finished = false;
-  let stop: (() => void) | undefined;
-  const currentAccount = () => {
-    const load = canonicalStore.getState().loadState;
-    return load.kind === "ready" && load.snapshot.account.state === "ready"
-      ? load.snapshot.account.accountId
-      : null;
-  };
-  const check = async () => {
-    if (finished || currentAccount() !== account) return;
-    try {
-      if (
-        (await reportDelivery(spaceId, id)).received &&
-        !finished &&
-        currentAccount() === account
-      ) {
-        finished = true;
-        stop?.();
-        clearTimeout(expiry);
-        toast.show({ tone: "positive", title: sent, dedupeKey: `report-delivery:${id}` });
-      }
-    } catch {
-      /* A later source invalidation can retry without reopening the sheet. */
-    }
-  };
-  const expiry = setTimeout(() => {
-    finished = true;
-    stop?.();
-  }, 60_000);
-  void listenForInvalidations((event) => {
-    if (
-      (event.accountId === null || event.accountId === account) &&
-      (event.full || event.scopes.some((s) => s.kind === "space" && s.spaceId === spaceId))
-    )
-      void check();
-  }).then((unlisten) => {
-    if (finished) unlisten();
-    else stop = unlisten;
-  });
-  void check();
 }

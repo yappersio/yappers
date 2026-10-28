@@ -1,0 +1,74 @@
+//! Moderator-only report delivery over authenticated Space sessions, never gossip.
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance, sync::WriterQueue};
+use crate::{HubApp, StateInvalidationScope};
+use hub_core::{
+    bounded::BoundedVec,
+    ids::{AccountId, DeviceId, ManifestId, RoomId, RoomScopeId},
+    reporting::*,
+    room_permissions::RoomPermissions,
+    room_scope::derive_room_scope_id,
+    room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind},
+    wire::{Ed25519PublicKey, WireVersion},
+};
+use hub_crypto::DeviceKeyBundle;
+use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, GovernanceView};
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+mod admission;
+mod authority;
+mod incoming;
+mod lifecycle;
+mod queries;
+mod session;
+mod use_cases;
+
+use super::privileged_relay;
+pub use authority::is_report_moderator;
+use authority::{key_at, moderator_at, recipient, required, verified};
+use incoming::Incoming;
+use lifecycle::invalidate_reports;
+pub(super) use lifecycle::{ReportRuntime, permissions_changed};
+pub(super) use session::{received, session_changed};
+use session::{send_receipts, send_report, send_statuses};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReportError {
+    #[error(transparent)]
+    Room(#[from] ScopedRoomError),
+    #[error(transparent)]
+    Store(#[from] hub_store::reporting::ReportStoreError),
+    #[error(transparent)]
+    Codec(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error("report access denied")]
+    Denied,
+}
+pub struct ScopedReport {
+    pub report_id: ReportId,
+    pub meta: ReportMeta,
+    pub statement: Option<ReportStatement>,
+}
+pub struct ScopedReportsPage {
+    pub rows: Vec<ScopedReport>,
+    pub next: Option<ReportId>,
+}
+
+fn room_context(
+    uc: &ScopedRoomUseCases,
+    room: RoomId,
+) -> Result<(AccountId, Arc<GovernanceState>), ReportError> {
+    Ok((uc.local_account_id()?, governance::state(&uc.app, room)?))
+}
+fn topic(room: RoomId) -> Result<RoomScopeId, ReportError> {
+    Ok(derive_room_scope_id(&authoring::space_scope(room))?)
+}
+fn now() -> Result<u64, ReportError> {
+    super::voice_presence::presence_now_ms().ok_or(ReportError::Denied)
+}
+#[cfg(test)]
+mod tests;

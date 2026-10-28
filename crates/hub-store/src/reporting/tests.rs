@@ -1,0 +1,223 @@
+use super::*;
+use hub_core::{
+    bounded::BoundedString,
+    codec::CanonicalBytes,
+    ids::DeviceId,
+    wire::{Ed25519Signature, WireVersion},
+};
+fn signed(nonce: u8, reporter: AccountId, time: u64) -> SignedReport {
+    let s = ReportStatement {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        reporter,
+        device_id: DeviceId::from_bytes([3; 32]),
+        device_generation: 1,
+        author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
+        nonce: [nonce; 16],
+        created_at_ms: time,
+        target_kind: 3,
+        target_account: None,
+        channel_id: None,
+        message_id: None,
+        reason: 1,
+        note: BoundedString::new(String::new()).unwrap(),
+        evidence: BoundedVec::new(vec![]).unwrap(),
+        ext: Default::default(),
+    };
+    let statement = CanonicalBytes::from_value(&s).unwrap();
+    SignedReport {
+        report_id: report_id(statement.as_bytes()),
+        statement,
+        signature: Ed25519Signature::from_bytes([1; 64]),
+        ext: Default::default(),
+    }
+}
+#[test]
+fn reporting_receipt_is_durable_and_retry_does_not_charge_rate_again() {
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let dir = tempfile::tempdir().unwrap();
+    let reporter = AccountId::from_bytes([2; 32]);
+    let r = signed(1, reporter, epoch);
+    let room = r.statement.decode().unwrap().room_id;
+    {
+        let store = Store::open(Some(dir.path())).unwrap();
+        assert!(store.admit_private_report_from(&r, epoch, true).unwrap());
+        for _ in 0..15 {
+            assert!(!store.admit_private_report_from(&r, epoch, true).unwrap());
+        }
+        for n in 2..=10 {
+            store
+                .admit_private_report_from(&signed(n, reporter, epoch), epoch, true)
+                .unwrap();
+        }
+        assert!(matches!(
+            store.admit_private_report_from(&signed(11, reporter, epoch), epoch, true),
+            Err(ReportStoreError::RateLimited)
+        ));
+        assert!(
+            !store
+                .receipt_private_report_by(
+                    room,
+                    r.report_id,
+                    AccountId::from_bytes([9; 32]),
+                    AccountId::from_bytes([8; 32])
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .receipt_private_report_by(
+                    room,
+                    r.report_id,
+                    reporter,
+                    AccountId::from_bytes([8; 32])
+                )
+                .unwrap()
+        );
+    }
+    let store = Store::open(Some(dir.path())).unwrap();
+    assert!(
+        !store
+            .private_report_meta(room, r.report_id)
+            .unwrap()
+            .unwrap()
+            .receipts
+            .is_empty()
+    );
+    assert!(
+        store
+            .private_report_metadata_page(
+                room,
+                None,
+                epoch + REPORT_TTL_MS + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1,
+                MAX_ROOM_ENTRIES
+            )
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn reporting_terminal_wins_converges_and_unknown_report_has_no_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let reporter = AccountId::from_bytes([2; 32]);
+    let r = signed(1, reporter, 1000);
+    let room = r.statement.decode().unwrap().room_id;
+    let status = |state, id| SignedReportStatus {
+        statement: CanonicalBytes::from_value(&ReportStatusStatement {
+            version: WireVersion::new(),
+            room_id: room,
+            report_id: id,
+            moderator: reporter,
+            device_id: DeviceId::from_bytes([3; 32]),
+            device_generation: 1,
+            author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
+            state,
+            created_at_ms: 1001,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        signature: Ed25519Signature::from_bytes([1; 64]),
+        ext: Default::default(),
+    };
+    assert!(
+        store
+            .merge_private_report_status(&status(1, r.report_id), 1001)
+            .is_err()
+    );
+    store.admit_private_report_from(&r, 1000, true).unwrap();
+    assert!(
+        store
+            .merge_private_report_status(&status(1, r.report_id), 1001)
+            .unwrap()
+    );
+    assert!(
+        store
+            .merge_private_report_status(&status(2, r.report_id), 1001)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .merge_private_report_status(&status(1, r.report_id), 1001)
+            .unwrap()
+    );
+    assert!(!store.admit_private_report_from(&r, 1001, true).unwrap());
+    assert_eq!(
+        store
+            .private_report_status(room, r.report_id)
+            .unwrap()
+            .unwrap()
+            .status
+            .decode()
+            .unwrap()
+            .statement
+            .decode()
+            .unwrap()
+            .state,
+        2
+    );
+    store
+        .maintain_private_reports(Some(room), 1001, &[], Some(AccountId::from_bytes([9; 32])))
+        .unwrap();
+    assert!(
+        store
+            .private_report_metadata_page(room, None, 1001, MAX_ROOM_ENTRIES)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn reporting_receipts_count_distinct_accounts_and_empty_purge_is_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let reporter = AccountId::from_bytes([2; 32]);
+    let report = signed(1, reporter, 1000);
+    let room = report.statement.decode().unwrap().room_id;
+    store
+        .admit_private_report_from(&report, 1000, true)
+        .unwrap();
+    let a = AccountId::from_bytes([8; 32]);
+    let b = AccountId::from_bytes([9; 32]);
+    store
+        .receipt_private_report_by(room, report.report_id, reporter, a)
+        .unwrap();
+    store
+        .receipt_private_report_by(room, report.report_id, reporter, a)
+        .unwrap();
+    assert_eq!(
+        store
+            .private_report_meta(room, report.report_id)
+            .unwrap()
+            .unwrap()
+            .receipts
+            .len(),
+        1
+    );
+    store
+        .receipt_private_report_by(room, report.report_id, reporter, b)
+        .unwrap();
+    assert_eq!(
+        store
+            .private_report_meta(room, report.report_id)
+            .unwrap()
+            .unwrap()
+            .receipts
+            .len(),
+        2
+    );
+    store
+        .maintain_private_reports(Some(room), 1001, &[], Some(b))
+        .unwrap();
+    let before = store.persisted_rows_fingerprint().unwrap();
+    store
+        .maintain_private_reports(Some(room), 1001, &[], Some(b))
+        .unwrap();
+    assert_eq!(before, store.persisted_rows_fingerprint().unwrap());
+}
+
+mod capacity;

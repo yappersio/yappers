@@ -698,7 +698,7 @@ pub struct HubApp {
     /// content maintenance pass runs `repair_scoped_attachment_pins`. Set at
     /// start and by a pin failure after an attachment send committed.
     scoped_pin_repair_requested: std::sync::atomic::AtomicBool,
-    state_invalidations: state_invalidation::StateInvalidationPublisher,
+    state_invalidations: Arc<state_invalidation::StateInvalidationPublisher>,
     scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
     device_connection_observations:
         Arc<device_connection_observations::DeviceConnectionObservations>,
@@ -885,7 +885,7 @@ impl HubApp {
             dm_pin_awaited_deliveries: Mutex::new(BTreeSet::new()),
             dm_fetch_rotations: dm_attachments::FetchRotations::default(),
             scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
-            state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
+            state_invalidations: Arc::new(state_invalidation::StateInvalidationPublisher::new()),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
             device_connection_observations: Arc::new(
                 device_connection_observations::DeviceConnectionObservations::default(),

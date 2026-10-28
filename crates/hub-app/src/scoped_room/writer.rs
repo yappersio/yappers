@@ -429,27 +429,6 @@ impl QueueState {
         {
             return false;
         }
-        if let Some(access) = self.report_access {
-            let ids: Vec<_> = match &queued.frame.kind {
-                RoomScopedFrameKind::ReportStatusRelay { entries, .. } => entries
-                    .as_slice()
-                    .iter()
-                    .filter_map(|e| e.decode().ok())
-                    .filter_map(|s| s.statement.decode().ok())
-                    .map(|s| s.report_id)
-                    .collect(),
-                RoomScopedFrameKind::ReportReceipt { reports, .. } => reports.as_slice().to_vec(),
-                _ => vec![],
-            };
-            if ids.iter().any(|id| {
-                self.relay
-                    .targets
-                    .get(id)
-                    .is_none_or(|target| *target == Some(access.peer))
-            }) {
-                return false;
-            }
-        }
         if !report_frame_allowed(&queued.frame, self.report_access) {
             return false;
         }
@@ -1193,10 +1172,6 @@ impl WriterQueue {
                 }
         })
     }
-    pub(super) fn relay_target(&self, id: ReportId, target: Option<AccountId>) {
-        let mut s = self.shared().state();
-        s.relay.targets.insert(id, target);
-    }
     pub(super) fn relay_offer(&self, id: ReportId, status: Option<ReportId>) -> bool {
         let mut s = self.shared().state();
         if s.relay.offered.get(&id) == Some(&status) {
@@ -1269,7 +1244,11 @@ impl WriterQueue {
             self.shared().state().relay.in_flight.remove(&id);
             return false;
         }
-        if self.enqueue_bulk(frame.clone()).unwrap_or(false) {
+        let accepted = match frame.kind {
+            RoomScopedFrameKind::ReportReceipt { .. } => self.enqueue_required(frame.clone()),
+            _ => self.enqueue_bulk(frame.clone()),
+        };
+        if accepted.unwrap_or(false) {
             let mut s = self.shared().state();
             s.relay.outbound += bytes.len();
             if join {
@@ -1313,7 +1292,7 @@ impl WriterQueue {
         local_member: bool,
         local_moderator: bool,
         peer_moderator: bool,
-    ) {
+    ) -> bool {
         let access = ReportAccess {
             local,
             peer,
@@ -1323,7 +1302,7 @@ impl WriterQueue {
         };
         let mut state = self.shared().state();
         if state.report_access == Some(access) {
-            return;
+            return false;
         }
         state.report_access = Some(access);
         state.report_sent = Default::default();
@@ -1345,6 +1324,7 @@ impl WriterQueue {
         }
         drop(state);
         self.shared().capacity.notify_one();
+        true
     }
     pub(super) fn report_known(&self, id: ReportId) -> bool {
         self.shared().state().report_sent.contains(&id)
@@ -1454,6 +1434,19 @@ impl WriterQueue {
         });
         let handle = Arc::new(QueueHandle { shared });
         (Self { handle }, receiver)
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_queued_for_test(&self) -> Vec<RoomScopedFrame> {
+        let mut state = self.shared().state();
+        let mut frames = Vec::new();
+        while let Some(frame) = state.take(Instant::now(), u64::MAX) {
+            state.written(frame.class, frame.encoded_len);
+            frames.push(frame.frame);
+        }
+        drop(state);
+        self.shared().capacity.notify_one();
+        frames
     }
 
     pub(super) async fn capacity_changed(&self) {
@@ -2120,13 +2113,10 @@ mod reporting_exchange_gate_tests {
             ReportId::from_bytes(b)
         };
         for n in 0..9000 {
-            queue.relay_target(id(n), Some(AccountId::from_bytes([2; 32])));
             assert!(queue.relay_offer(id(n), None));
             assert!(queue.relay_request(id(n), None));
         }
         let state = queue.shared().state();
-        assert!(state.relay.targets.get(&id(0)).is_none());
-        assert!(state.relay.targets.get(&id(8999)).is_some());
         assert!(state.relay.offered.get(&id(0)).is_none());
         assert!(state.relay.offered.get(&id(8999)).is_some());
         assert!(state.relay.requested.get(&id(0)).is_none());
