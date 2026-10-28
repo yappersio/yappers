@@ -167,6 +167,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(EnqueueEffects {
+                acceptance: None,
                 mailbox: None,
                 archive: Some(MessageArchiveHook {
                     own_history: None,
@@ -487,6 +488,12 @@ impl<'store> OutboxRepository<'store> {
             })
             .transpose()?;
         let write = crate::durable_write(&self.store.database())?;
+        if let Some((plan, event)) = effects.and_then(|effects| effects.acceptance) {
+            crate::mailbox_next::tickets::check_request_acceptance_in_write(
+                self.store, &write, plan, event,
+            )
+            .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+        }
         crate::pairing_bootstrap::enforce_writer_selector_in_write(
             &write,
             crate::pairing_bootstrap::PairingWriterSelector {
@@ -644,6 +651,10 @@ impl<'store> OutboxRepository<'store> {
                 records,
                 admission,
             )?;
+        }
+        if let Some((plan, _)) = effects.and_then(|effects| effects.acceptance) {
+            crate::mailbox_next::tickets::apply_request_acceptance_in_write(&write, plan)
+                .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
         }
         // A control this device authors carries its own clock reading as its creation time; the
         // session stores judge their rows' retention horizons against it.

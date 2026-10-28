@@ -174,6 +174,10 @@ struct MessageArchiveHook<'message> {
 struct EnqueueEffects<'message> {
     archive: Option<MessageArchiveHook<'message>>,
     mailbox: Option<crate::mailbox_next::send_intent::PacketSendOptions>,
+    acceptance: Option<(
+        &'message crate::mailbox_next::tickets::PreparedRequestAcceptance,
+        &'message hub_core::relationship::SignedRelationshipEvent,
+    )>,
 }
 
 pub struct OutboxRepository<'store> {
