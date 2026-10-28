@@ -8,6 +8,9 @@ use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+/// One attended owner never retains root credentials through an unbounded outage.
+const MAX_AUTOMATIC_ROOT_ATTEMPTS: u32 = 12;
+
 pub(super) async fn start(
     app: Arc<crate::HubApp>,
     mode: EndpointMode,
@@ -160,7 +163,8 @@ async fn start_inner(
                 break;
             }
             if let Err(reason) = outcome
-                && super::permanent_reason(reason)
+                && (super::permanent_reason(reason)
+                    || failures.saturating_add(1) >= MAX_AUTOMATIC_ROOT_ATTEMPTS)
             {
                 status.phase = AccountRestorePhase::Incomplete;
                 status.reason = Some(reason);
@@ -186,6 +190,7 @@ async fn start_inner(
             endpoint.close().await;
         }
         status.retrying = false;
+        let incomplete = status.phase != AccountRestorePhase::Ready;
         sender.send_replace(status);
         let mut slot = app
             .account_restore
@@ -193,6 +198,9 @@ async fn start_inner(
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if app.account_restore.owner.load(Ordering::Acquire) == owner {
+            if incomplete {
+                token.cancel();
+            }
             slot.take();
             app.account_restore
                 .transient
