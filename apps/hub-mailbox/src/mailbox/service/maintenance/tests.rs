@@ -16,6 +16,7 @@ fn shared(f: &Fixture, clock: crate::mailbox::ClockSource) -> Arc<Shared> {
     Arc::new(Shared {
         store: Arc::clone(&original.store),
         config: ServiceConfig {
+            process_ownership: original.config.process_ownership.clone(),
             service_key: Arc::clone(&original.config.service_key),
             endpoint_key: Arc::clone(&original.config.endpoint_key),
             clock,
