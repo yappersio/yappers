@@ -62,6 +62,7 @@ import {
   SCENARIO_CATALOGUE,
 } from "./index.mjs";
 import { waitForMotionLockFree } from "./motion.mjs";
+import { auditNightLines } from "./night-lines.mjs";
 import {
   classifyCandidates,
   collectLayoutCandidates,
@@ -938,6 +939,9 @@ async function capture(browser, group, options, defects, notes) {
       }
       for (const step of scenarioSteps) {
         if (step.kind === "assert-inbox") errors.push(...await auditInbox(page, step, options.mobile));
+      }
+      if (await page.locator('.hub-exp-night .hub-scope-channel-list.hub-part-root').isVisible()) {
+        await auditNightLines(page);
       }
       if (options.screenshots) {
         const regions = await page.evaluate(() => {

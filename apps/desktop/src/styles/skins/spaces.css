@@ -341,6 +341,8 @@
 .hub-exp-night {
   /* .lines: channels are stations on the Space's line */
   .hub-scope-channel-list.hub-part-root {
+    --night-channel-h: 30px;
+    :root[data-mobile-runtime] & { --night-channel-h: 48px; }
     padding: 0 8px 8px;
   }
 
@@ -349,9 +351,8 @@
     margin-block-start: 0;
   }
 
-  /* .row::before: the line runs through every row at x 14 */
-  .hub-scope-channel-row.hub-part-root::before,
-  .hub-scope-channel-list.hub-part-category > .hub-scope-disclosure > .hub-part-trigger::before {
+  /* One track per category also spans voice rosters and folded headers. */
+  .hub-scope-channel-list.hub-part-category::before {
     content: "";
     position: absolute;
     inset-block: 0;
@@ -360,6 +361,33 @@
     background: var(--space-accent, var(--hub-accent));
     box-shadow: var(--night-rail-glow, none);
     opacity: 0.5;
+    pointer-events: none;
+  }
+
+  .hub-scope-channel-list.hub-part-category:has(.hub-scope-voice-channel)::before {
+    inset-inline-start: 12px;
+    inline-size: 8px;
+    box-sizing: border-box;
+    border-inline: 2px solid var(--space-accent, var(--hub-accent));
+    border-block: 2px solid var(--space-accent, var(--hub-accent));
+    background: none;
+    box-shadow: none;
+  }
+
+  .hub-scope-channel-list.hub-part-category:last-of-type::before {
+    inset-block-end: calc(var(--night-channel-h) / 2);
+  }
+
+  .hub-scope-channel-list.hub-part-category:last-of-type::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: 9px;
+    inset-block-end: calc(var(--night-channel-h) / 2 - 2px);
+    inline-size: 14px;
+    block-size: 4px;
+    border-radius: 2px;
+    background: var(--space-accent, var(--hub-accent));
+    opacity: 0.7;
     pointer-events: none;
   }
 
@@ -426,6 +454,7 @@
 
   /* .row: 30 px, the name at 36, no glyph; a private channel's lock sits at the end */
   .hub-scope-channel-row.hub-part-link {
+    block-size: var(--night-channel-h);
     gap: 0;
     margin-block: 0;
     padding: 0 8px 0 36px;
@@ -472,8 +501,9 @@
     margin-inline-start: 0;
   }
 
-  /* .stop: the station on the line */
-  .hub-scope-channel-row.hub-part-link::before {
+  /* Every station keeps the same centre, size and stroke in every state. */
+  .hub-scope-channel-row.hub-part-link::before,
+  .hub-scope-voice-channel.hub-part-row::after {
     content: "";
     position: absolute;
     inset-block-start: 50%;
@@ -483,7 +513,7 @@
     block-size: 12px;
     margin-block-start: -6px;
     box-sizing: border-box;
-    border: 2.5px solid color-mix(in srgb, var(--space-accent, var(--hub-accent)) 80%, transparent);
+    border: 2px solid color-mix(in srgb, var(--space-accent, var(--hub-accent)) 80%, transparent);
     border-radius: var(--hub-radius-avatar);
     background: var(--hub-surface-reading-solid);
   }
@@ -493,7 +523,10 @@
     font-weight: 600;
   }
 
-  .hub-scope-channel-row[data-unread] > .hub-part-link::before {
+  .hub-scope-channel-row[data-unread] > .hub-part-link::before,
+  .hub-scope-channel-row.hub-part-link:hover::before,
+  .hub-scope-voice-channel.hub-part-row:hover::after,
+  .hub-scope-voice-channel.hub-part-row[data-connected="true"]::after {
     border-color: var(--space-accent, var(--hub-accent));
     background: var(--space-accent, var(--hub-accent));
     box-shadow: var(--night-stop-unread-glow, none);
@@ -506,12 +539,9 @@
     color: var(--hub-text-primary);
   }
 
-  .hub-scope-channel-row.hub-part-link[aria-current="page"]::before {
-    inset-inline-start: 8px;
-    inline-size: 16px;
-    block-size: 16px;
-    margin-block-start: -8px;
-    border: 3.5px solid var(--space-accent, var(--hub-accent));
+  .hub-scope-channel-row.hub-part-link[aria-current="page"]::before,
+  .hub-scope-voice-channel.hub-part-row[data-active]::after {
+    border-color: var(--space-accent, var(--hub-accent));
     background: var(--night-white, var(--hub-text-primary));
     box-shadow: var(--night-stop-active-ring, none);
   }
