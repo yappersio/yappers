@@ -1,9 +1,6 @@
 use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{
-        AccountId, IrohEndpointId, MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId,
-        RoomId,
-    },
+    ids::{AccountId, IrohEndpointId, ManifestAuthorityEvidenceSetHash, ManifestId, RoomId},
     manifest::{ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody},
     manifest_authority::ManifestAuthorityCommitment,
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
@@ -241,7 +238,6 @@ fn authorize(
     root.authorize_device(
         device,
         IrohEndpointId::from_bytes([marker; 32]),
-        MailboxInboxId::from_bytes([42; 32]),
         parents,
         logical_height,
     )
@@ -267,6 +263,7 @@ fn unvalidated_manifest(account_id: AccountId) -> DeviceManifest {
         version: WireVersion::new(),
         manifest_id: ManifestId::from_bytes([7; 32]),
         id_body: ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -279,7 +276,6 @@ fn unvalidated_manifest(account_id: AccountId) -> DeviceManifest {
                 iroh_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([10; 32]),
         },
     }
 }

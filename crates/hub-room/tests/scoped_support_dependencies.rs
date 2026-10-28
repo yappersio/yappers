@@ -79,7 +79,6 @@ impl Fixture {
             .authorize_device(
                 &first,
                 IrohEndpointId::from_bytes([1; 32]),
-                MailboxInboxId::from_bytes([42; 32]),
                 GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )
@@ -95,7 +94,6 @@ impl Fixture {
             .authorize_device(
                 &sibling,
                 IrohEndpointId::from_bytes([2; 32]),
-                MailboxInboxId::from_bytes([42; 32]),
                 GovernanceRefs::new(vec![authorize_first.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -121,7 +119,6 @@ impl Fixture {
             .authorize_device(
                 &first_next_generation,
                 IrohEndpointId::from_bytes([3; 32]),
-                MailboxInboxId::from_bytes([42; 32]),
                 GovernanceRefs::new(vec![revoke_first.unsigned.governance_op_id]).unwrap(),
                 3,
             )

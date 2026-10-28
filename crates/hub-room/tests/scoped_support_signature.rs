@@ -59,7 +59,6 @@ impl Fixture {
             .authorize_device(
                 &first,
                 IrohEndpointId::from_bytes([1; 32]),
-                MailboxInboxId::from_bytes([42; 32]),
                 GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )
@@ -74,7 +73,6 @@ impl Fixture {
             .authorize_device(
                 &second,
                 IrohEndpointId::from_bytes([2; 32]),
-                MailboxInboxId::from_bytes([42; 32]),
                 GovernanceRefs::new(vec![a.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -384,7 +382,6 @@ fn device_loss_provenance_needs_a_manifest_descending_from_the_revocation() {
         .authorize_device(
             &third,
             IrohEndpointId::from_bytes([3; 32]),
-            MailboxInboxId::from_bytes([42; 32]),
             GovernanceRefs::new(vec![first_id]).unwrap(),
             1,
         )
@@ -394,7 +391,6 @@ fn device_loss_provenance_needs_a_manifest_descending_from_the_revocation() {
         .authorize_device(
             &fourth,
             IrohEndpointId::from_bytes([4; 32]),
-            MailboxInboxId::from_bytes([42; 32]),
             GovernanceRefs::new(vec![paired.unsigned.governance_op_id]).unwrap(),
             2,
         )
