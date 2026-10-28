@@ -688,7 +688,6 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
     let legacy_runtime = AccountRestoreRuntime::start_root_reconcile_with_password(
         Arc::clone(&legacy),
         EndpointMode::LocalOnly,
-        &route,
         legacy_password,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

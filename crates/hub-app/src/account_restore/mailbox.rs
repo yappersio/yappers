@@ -1,0 +1,158 @@
+//! Explicit restore owners gather bounded encrypted records from configured
+//! services. Partial/unreachable sources remain observations, never authority.
+#![deny(missing_docs, warnings)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use super::*;
+use crate::mailbox_next::restore::{
+    RecoveryCandidate, RecoveryDownload, RecoveryDownloadError, download_recovery,
+};
+use hub_core::mailbox_next::ids::StoreId;
+
+/// Complete candidates and scoped uncertainty from one finite restore pass.
+pub(super) struct GatheredMailboxRecovery {
+    /// Fully opened records; publisher checks still need the gathered union.
+    pub(super) candidates: Vec<RecoveryCandidate>,
+    /// Every partial or unreachable selected source in this finite pass.
+    pub(super) issues: Vec<RecoverySourceIssue>,
+}
+
+/// A source can remain incomplete independently of every other configured source.
+pub(super) enum RecoverySourceIssue {
+    /// The original candidate still needs another finite download opportunity.
+    Pending(StoreId),
+    /// This source failed independently; other sources were still attempted.
+    Unavailable(StoreId, RecoveryDownloadError),
+}
+impl GatheredMailboxRecovery {
+    /// Initialized reconciliation keeps its existing retry/status owner while a
+    /// selected source is pending, instead of asserting complete freshness.
+    pub(super) fn uncertainty(&self) -> Option<AccountRestoreReason> {
+        self.issues.first().map(|issue| {
+            match issue {
+                RecoverySourceIssue::Pending(store) => {
+                    tracing::debug!(?store, "recovery record is partial")
+                }
+                RecoverySourceIssue::Unavailable(store, error) => {
+                    tracing::debug!(?store, ?error, "recovery source is unavailable")
+                }
+            }
+            match issue {
+                RecoverySourceIssue::Unavailable(_, RecoveryDownloadError::Record(error))
+                    if error.is_unknown() =>
+                {
+                    AccountRestoreReason::Unsupported
+                }
+                RecoverySourceIssue::Unavailable(_, RecoveryDownloadError::Acquisition(error))
+                    if matches!(
+                        error.as_ref(),
+                        crate::mailbox_next::acquisition::AcquisitionError::Unsupported
+                            | crate::mailbox_next::acquisition::AcquisitionError::Canonical(
+                                hub_core::codec::CanonicalWireError::Unknown(_)
+                            )
+                    ) =>
+                {
+                    AccountRestoreReason::Unsupported
+                }
+                _ => AccountRestoreReason::MailboxUnavailable,
+            }
+        })
+    }
+}
+
+/// Uses already owned/retained stores, or the explicitly configured small source
+/// set on a words-only device. A larger configuration needs explicit selection;
+/// it cannot silently fan out root recovery to every catalog entry.
+pub(super) async fn source_ids(
+    app: &Arc<crate::HubApp>,
+    account: AccountId,
+) -> Result<Vec<StoreId>, AccountRestoreReason> {
+    let resources = app
+        .mailbox_resources
+        .get(account)
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    let permit = Arc::clone(&resources.setup)
+        .try_acquire_owned()
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    let store = app.shared_store();
+    let owned = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        store.mailbox().owned_store_headers(account)
+    })
+    .await
+    .map_err(|_| AccountRestoreReason::InvalidHistory)?
+    .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+    if !owned.stores.is_empty() {
+        return Ok(owned.stores);
+    }
+    let catalog = app
+        .mailbox_catalog()
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    let stores = catalog
+        .stores()
+        .take(4)
+        .map(|source| source.pin().store_id())
+        .collect::<Vec<_>>();
+    if stores.len() > 3 {
+        return Err(AccountRestoreReason::Unsupported);
+    }
+    Ok(stores)
+}
+
+/// Each selected source gets one existing finite download opportunity. It never
+/// drains a partial record with an inner retry loop; durable acquisition bindings
+/// rediscover the same staging on the owner's next capped/backoff attempt.
+pub(super) async fn gather(
+    app: &Arc<crate::HubApp>,
+    keys: &Arc<RestoreCredentials>,
+    endpoint: &hub_net::IrohEndpoint,
+    stores: &[StoreId],
+) -> Result<GatheredMailboxRecovery, AccountRestoreReason> {
+    if stores.is_empty()
+        || stores.len() > 3
+        || stores
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != stores.len()
+    {
+        return Err(AccountRestoreReason::MailboxUnavailable);
+    }
+    let digest = blake3::hash(&keys.nonce);
+    let attempt = digest
+        .as_bytes()
+        .get(..16)
+        .ok_or(AccountRestoreReason::InvalidHistory)?
+        .try_into()
+        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+    let mut result = GatheredMailboxRecovery {
+        candidates: Vec::new(),
+        issues: Vec::new(),
+    };
+    for source in stores {
+        let input = RecoveryDownload {
+            root: &keys.root,
+            attempt,
+            resume: None,
+            store: *source,
+            now_ms: app
+                .message_clock()
+                .now_ms(hub_core::time::unix_now_ms_saturating()),
+        };
+        match download_recovery(app, endpoint, input).await {
+            Ok(turn) => match turn.candidate {
+                Some(candidate) => result.candidates.push(candidate),
+                None => result.issues.push(RecoverySourceIssue::Pending(*source)),
+            },
+            Err(error) => result
+                .issues
+                .push(RecoverySourceIssue::Unavailable(*source, error)),
+        }
+    }
+    Ok(result)
+}

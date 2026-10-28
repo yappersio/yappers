@@ -86,15 +86,13 @@ impl AccountRestoreRuntime {
     pub async fn start_root_reconcile(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
-        mailbox: &crate::DefaultMailboxRoute,
     ) -> Result<Self, AccountRestoreError> {
-        super::root_reconcile::start(app, mode, mailbox).await
+        super::root_reconcile::start(app, mode).await
     }
     /// Opens both password-protected credentials through their real repositories.
     pub async fn start_root_reconcile_with_password(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
-        mailbox: &crate::DefaultMailboxRoute,
         password: VaultPassword,
         now_ms: u64,
     ) -> Result<Self, AccountRestoreError> {
@@ -113,18 +111,16 @@ impl AccountRestoreRuntime {
             }
             app.replace_app_password_open(Some(unlocked));
         }
-        Self::start_root_reconcile_with_root_password(app, mode, mailbox, password, now_ms).await
+        Self::start_root_reconcile_with_root_password(app, mode, password, now_ms).await
     }
     /// The device must already be unlocked; the root credential may use a different password.
     pub async fn start_root_reconcile_with_root_password(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
-        mailbox: &crate::DefaultMailboxRoute,
         root_password: VaultPassword,
         now_ms: u64,
     ) -> Result<Self, AccountRestoreError> {
-        super::root_reconcile::start_with_root_password(app, mode, mailbox, root_password, now_ms)
-            .await
+        super::root_reconcile::start_with_root_password(app, mode, root_password, now_ms).await
     }
 
     pub(super) fn from_root_reconcile(
@@ -1018,7 +1014,6 @@ async fn attempt(
                     keys,
                     identity,
                     node.endpoint(),
-                    mailbox,
                     owner,
                     cancel,
                 )

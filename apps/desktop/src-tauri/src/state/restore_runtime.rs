@@ -787,7 +787,7 @@ impl DesktopState {
             .is_ok_and(|status| status.is_none())
             && self.app.root_reconcile_restore_requested();
         let started = if root_reconcile {
-            AccountRestoreRuntime::start_root_reconcile(Arc::clone(&self.app), mode, &mailbox).await
+            AccountRestoreRuntime::start_root_reconcile(Arc::clone(&self.app), mode).await
         } else {
             AccountRestoreRuntime::start(Arc::clone(&self.app), mode, &mailbox).await
         };

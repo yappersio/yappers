@@ -1,39 +1,32 @@
-//! Root reconciliation: an initialized Root device whose mailbox resolver refused its
-//! card (`ResolverRollback`, say a sibling restored from the words while it was offline)
-//! restores the account's union history over its own and publishes the newer card.
+//! Initialized root reconciliation gathers encrypted recovery and local governance
+//! under one cancellable owner before authorizing and publishing current state.
 use super::*;
 use hub_core::time::unix_now_ms_saturating;
-use hub_core::{
-    friend_recovery::RecoveryReadUnsigned, governance::GovernanceRefs, wire::WireVersion,
-};
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::{EndpointMode, MailboxClient, friend_recovery::RecoveryReadError};
-use std::{collections::BTreeMap, time::Duration};
+use hub_net::EndpointMode;
+use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn start(
     app: Arc<crate::HubApp>,
     mode: EndpointMode,
-    mailbox: &crate::DefaultMailboxRoute,
 ) -> Result<super::runtime::AccountRestoreRuntime, super::runtime::AccountRestoreError> {
-    start_inner(app, mode, mailbox, None).await
+    start_inner(app, mode, None).await
 }
 
 pub(super) async fn start_with_root_password(
     app: Arc<crate::HubApp>,
     mode: EndpointMode,
-    mailbox: &crate::DefaultMailboxRoute,
     password: VaultPassword,
     now_ms: u64,
 ) -> Result<super::runtime::AccountRestoreRuntime, super::runtime::AccountRestoreError> {
-    start_inner(app, mode, mailbox, Some((password, now_ms))).await
+    start_inner(app, mode, Some((password, now_ms))).await
 }
 
 async fn start_inner(
     app: Arc<crate::HubApp>,
     mode: EndpointMode,
-    mailbox: &crate::DefaultMailboxRoute,
     root_password: Option<(VaultPassword, u64)>,
 ) -> Result<super::runtime::AccountRestoreRuntime, super::runtime::AccountRestoreError> {
     let identity = app
@@ -129,11 +122,10 @@ async fn start_inner(
         drop(slot);
     }
     let (sender, receiver) = watch::channel(status.clone());
-    let mailbox = mailbox.clone();
     let token = cancel.clone();
     let task: JoinHandle<()> = tokio::spawn(async move {
         let mut status = status;
-        let mut failures = 0;
+        let mut failures = 0_u32;
         let mut repaired = false;
         let transport = Arc::new(Mutex::new(None::<hub_net::IrohEndpoint>));
         while active(&app, owner, &token) {
@@ -146,7 +138,7 @@ async fn start_inner(
             status.retry_at_ms = None;
             status.retrying = true;
             publish(&app, owner, &sender, &status);
-            let outcome = tokio::select! {biased;_=token.cancelled()=>break,result=repair(&app,&keys,identity,mode,&mailbox,owner,&token,&mut status,&sender,&transport,&mut repaired)=>result};
+            let outcome = tokio::select! {biased;_=token.cancelled()=>break,result=repair(&app,&keys,identity,mode,owner,&token,&mut status,&sender,&transport,&mut repaired)=>result};
             let endpoint = transport
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -177,7 +169,7 @@ async fn start_inner(
                 publish(&app, owner, &sender, &status);
                 break;
             }
-            failures += 1;
+            failures = failures.saturating_add(1);
             let delay = Duration::from_secs(2_u64.saturating_mul(1 << failures.min(7)).min(300));
             status.attempt_generation = status.attempt_generation.saturating_add(1);
             status.phase = AccountRestorePhase::Incomplete;
@@ -250,171 +242,14 @@ fn publish(
     true
 }
 
-/// Refreshes an installed identity against the mailbox's exact current history.
-/// Concurrent restores may publish another child between fetch and activation.
-pub(super) async fn refresh_initialized_history(
-    app: &Arc<crate::HubApp>,
-    keys: &Arc<RestoreCredentials>,
-    identity: hub_store::LocalIdentity,
-    endpoint: &hub_net::IrohEndpoint,
-    mailbox: &crate::DefaultMailboxRoute,
-    owner: u64,
-    cancel: &CancellationToken,
-) -> Result<(), AccountRestoreReason> {
-    let mut id = [0; 16];
-    OsEntropy
-        .fill(&mut id)
-        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let destination = mailbox.destination();
-    let request = keys
-        .root
-        .root()
-        .sign_friend_recovery_read(RecoveryReadUnsigned {
-            version: WireVersion::new(),
-            request_id: id,
-            account_id: identity.account_id(),
-            service_endpoint_id: IrohEndpointId::from_bytes(*destination.id.as_bytes()),
-            claimant_endpoint_id: identity.iroh_endpoint_id(),
-            nonce: keys.nonce,
-            expected: None,
-            after: None,
-            limit: 512,
-            ext: Default::default(),
-        })
-        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let history = MailboxClient::new()
-        .fetch_recovery_closure(endpoint, destination, &request)
-        .await
-        .map_err(|error| match error {
-            RecoveryReadError::Unavailable | RecoveryReadError::SnapshotChanged => {
-                AccountRestoreReason::MailboxUnavailable
-            }
-            RecoveryReadError::HistoryNotFound => AccountRestoreReason::HistoryNotFound,
-            RecoveryReadError::Incomplete => AccountRestoreReason::Unsupported,
-            _ => AccountRestoreReason::InvalidHistory,
-        })?;
-    if !active(app, owner, cancel) {
-        return Err(AccountRestoreReason::ActivationFailed);
-    }
-    let proof = app
-        .store()
-        .prepare_account_restore_history(history.snapshot(), history.governance())
-        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let local =
-        crate::pairing_authorization::load_current_governance(app.store(), identity.account_id())
-            .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let current = local
-        .complete()
-        .authority_snapshot()
-        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let remote = &history.snapshot().manifest;
-    let needs_descendant = history.governance().iter().any(|remote_op| {
-        !local
-            .operations()
-            .iter()
-            .any(|local_op| local_op == remote_op)
-    }) || (current.manifest().id_body.generation
-        == remote.id_body.generation
-        && current.manifest().manifest_id != remote.manifest_id);
-    if needs_descendant {
-        let mut union = local
-            .operations()
-            .iter()
-            .chain(history.governance())
-            .map(|op| (op.unsigned.governance_op_id, op.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let operations = std::mem::take(&mut union).into_values().collect::<Vec<_>>();
-        let complete =
-            hub_viewbase::validate_complete_governance(identity.account_id(), &operations)
-                .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-        let union_authority = complete
-            .authority_snapshot()
-            .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-        if !union_authority
-            .manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .any(|entry| {
-                entry.device_id == identity.device_id()
-                    && entry.device_generation == identity.device_generation()
-                    && entry.signing_public_key == keys.device.device().signing_key().public_key()
-                    && entry.encryption_public_key
-                        == keys.device.device().encryption_key().public_key()
-                    && entry.iroh_endpoint_id == identity.iroh_endpoint_id()
-            })
-        {
-            return Err(AccountRestoreReason::InvalidHistory);
-        }
-        let height = operations
-            .iter()
-            .map(|op| op.unsigned.id_body.logical_height)
-            .max()
-            .and_then(|height| height.checked_add(1))
-            .ok_or(AccountRestoreReason::InvalidHistory)?;
-        let descendant = keys
-            .root
-            .root()
-            .authorize_device(
-                keys.device.device(),
-                identity.iroh_endpoint_id(),
-                GovernanceRefs::new(complete.reduction().governance_heads.as_slice().to_vec())
-                    .map_err(|_| AccountRestoreReason::InvalidHistory)?,
-                height,
-            )
-            .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-        {
-            let _slot = app
-                .account_restore
-                .cancel
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !active(app, owner, cancel) {
-                return Err(AccountRestoreReason::ActivationFailed);
-            }
-            app.store()
-                .repair_initialized_account_recovery(
-                    &proof,
-                    &descendant,
-                    keys.device
-                        .opened_binding()
-                        .ok_or(AccountRestoreReason::InvalidHistory)?,
-                    unix_now_ms_saturating(),
-                )
-                .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-        }
-    } else {
-        let _slot = app
-            .account_restore
-            .cancel
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if !active(app, owner, cancel) {
-            return Err(AccountRestoreReason::ActivationFailed);
-        }
-        app.store()
-            .refresh_initialized_account_recovery_route(
-                &proof,
-                keys.device
-                    .opened_binding()
-                    .ok_or(AccountRestoreReason::InvalidHistory)?,
-            )
-            .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-    }
-    app.rebuild_current_account_authority(identity.account_id())
-        .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-    app.rebuild_account_view(identity.account_id())
-        .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-    Ok(())
-}
+mod history;
+pub(super) use history::refresh_initialized_history;
 
 async fn repair(
     app: &Arc<crate::HubApp>,
     keys: &Arc<RestoreCredentials>,
     identity: hub_store::LocalIdentity,
     mode: EndpointMode,
-    mailbox: &crate::DefaultMailboxRoute,
     owner: u64,
     cancel: &CancellationToken,
     status: &mut AccountRestoreStatus,
@@ -436,16 +271,8 @@ async fn repair(
     *transport.lock().unwrap_or_else(PoisonError::into_inner) = Some(node.endpoint().clone());
     let outcome = async {
         if !*repaired {
-            refresh_initialized_history(
-                app,
-                keys,
-                identity,
-                node.endpoint(),
-                mailbox,
-                owner,
-                cancel,
-            )
-            .await?;
+            refresh_initialized_history(app, keys, identity, node.endpoint(), owner, cancel)
+                .await?;
             *repaired = true;
         }
         status.attempt_generation = status.attempt_generation.saturating_add(1);

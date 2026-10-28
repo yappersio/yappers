@@ -95,7 +95,6 @@ impl AccountRestoreServiceRuntime {
             endpoint,
             identity,
             device,
-            mailbox.clone(),
             keys,
             owner,
             cancel.clone(),
@@ -206,7 +205,6 @@ async fn run(
     endpoint: IrohEndpoint,
     identity: hub_store::LocalIdentity,
     device: Arc<DeviceKeyBundle>,
-    mailbox: crate::DefaultMailboxRoute,
     keys: Arc<RestoreCredentials>,
     owner: u64,
     cancel: CancellationToken,
@@ -219,7 +217,7 @@ async fn run(
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
-            result = attempt(&app, &endpoint, identity, &device, &mailbox, &keys,
+            result = attempt(&app, &endpoint, identity, &device, &keys,
                 owner, &cancel, &mut status) => result,
         };
         match result {
@@ -307,7 +305,6 @@ async fn attempt(
     endpoint: &IrohEndpoint,
     identity: hub_store::LocalIdentity,
     device: &Arc<DeviceKeyBundle>,
-    mailbox: &crate::DefaultMailboxRoute,
     keys: &Arc<RestoreCredentials>,
     owner: u64,
     cancel: &CancellationToken,
@@ -355,7 +352,7 @@ async fn attempt(
     {
         if error.authority_refresh_required() {
             super::root_reconcile::refresh_initialized_history(
-                app, keys, identity, endpoint, mailbox, owner, cancel,
+                app, keys, identity, endpoint, owner, cancel,
             )
             .await?;
         }

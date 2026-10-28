@@ -8,6 +8,7 @@ use hub_crypto::{
 use hub_store::VaultKey;
 pub(crate) mod backup_search;
 pub(crate) mod friends;
+mod mailbox;
 mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
