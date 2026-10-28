@@ -146,4 +146,3 @@ describe("stored building choices", () => {
     expect(store.getState().choices).toEqual({});
   });
 });
-
