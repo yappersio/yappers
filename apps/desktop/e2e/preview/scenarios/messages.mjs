@@ -61,8 +61,8 @@ export const MESSAGES_SCENARIOS = [
   { id: "notifications-delivery", world: "default", route: "/settings/diagnostics/delivery" },
   { id: "mobile-group-invite-controls", world: "default", route: "/messages", steps: [
     { kind: "seed-group-controls" },
-    { kind: "click-target", selector: '.group-chat-inline-header .group-header-identity:not([disabled])' },
-    { kind: "click-target", selector: '.group-info-tabs button:nth-child(2)' },
+    { kind: "click-target", selector: '[data-chat-identity]' },
+    { kind: "click-target", selector: '[data-conversation-action=invite]' },
     { kind: "wait-for", selector: '[role="spinbutton"]' },
     { kind: "scroll-target", selector: '[role="spinbutton"]' },
   ] },

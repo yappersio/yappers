@@ -215,7 +215,9 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <ScenePlacementContext.Provider value={placement}>
     <MobileVoiceContext.Provider value={voiceOwner}>
     <MobileTabContext.Provider value={tab}>
-      <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"} data-group={path.startsWith("/messages/groups/") ? "" : undefined}
+      <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
+        data-channel={channelOpen ? "open" : "none"}
+        data-group={path.startsWith("/messages/groups/") ? "" : undefined}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}
         data-drawer={drawer.side ?? "closed"} data-backdrop={backdrop ? "" : undefined} data-scope="shell" data-part="root"
@@ -236,9 +238,12 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             </div>}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
-            {!headerSearch?.open && <InboxBell mobile />}
+            {!dmOpen && !headerSearch?.open && <InboxBell mobile />}
             {/* A tab root has no details drawer of its own (People: a tap on a person opens their sheet). */}
-            {!headerSearch?.open && !tabRoot && (!page && contextLabel !== null && !suspended ? <HubIconButton label={path.startsWith(`${productRoutePaths.spaces}/`) ? copy.members : dmOpen ? copy.more : contextLabel}
+            {!dmOpen && !headerSearch?.open && !tabRoot && (
+              !page && contextLabel !== null && !suspended ? <HubIconButton
+                label={path.startsWith(`${productRoutePaths.spaces}/`)
+                  ? copy.members : contextLabel}
               icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}

@@ -20,6 +20,35 @@ use crate::{HubApp, InitialVaultProtector, live_audio_media_channel};
 /// How long a test waits for a call to get somewhere.
 const WAIT: Duration = Duration::from_secs(10);
 
+#[tokio::test]
+async fn video_start_ring_accept_and_record_keep_the_hint() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob = device(&network, 2, 21);
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    let started = alice
+        .app
+        .dm_calls()
+        .start_for_owner(
+            alice.app.dm_calls().owner().unwrap(),
+            account(2),
+            alice_io,
+            true,
+        )
+        .unwrap();
+    assert!(started.video);
+    let ring = view_until(&bob, ringing).await.unwrap();
+    assert!(ring.video);
+    let (_bob_media, bob_io) = live_audio_media_channel();
+    let accepted = bob.app.dm_calls().accept(ring.call_id, bob_io).unwrap();
+    assert!(accepted.video);
+    assert!(view_until(&alice, in_call).await.unwrap().video);
+    assert!(view_until(&bob, in_call).await.unwrap().video);
+    alice.app.dm_calls().hang_up();
+    assert!(records_until(&alice, 1).await[0].video);
+    assert!(records_until(&bob, 1).await[0].video);
+}
+
 /// One device of the in-memory network, with every record its calls left.
 struct Device {
     _directory: tempfile::TempDir,
@@ -163,6 +192,7 @@ async fn every_callee_device_rings_the_first_accept_wins_and_a_hang_up_ends_both
     let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
     assert_eq!(started.direction, DmCallDirection::Outgoing);
     assert_eq!(started.phase, DmCallPhase::Ringing);
+    assert!(!started.video);
     assert_eq!(started.peer_account_id, account(2));
     assert!(!started.peer_ringing);
 
@@ -272,7 +302,7 @@ async fn exact_owner_mutations_cannot_hang_up_or_accept_a_replacement_call() {
     let next = alice
         .app
         .dm_calls()
-        .start_for_owner(first.owner, account(2), io)
+        .start_for_owner(first.owner, account(2), io, false)
         .unwrap();
     let incoming = view_until(&bob, ringing).await.unwrap();
     assert_eq!(

@@ -19,6 +19,7 @@ function call(
   return {
     callId: id.repeat(32).slice(0, 32),
     peerAccountId: PEER,
+    video: false,
     direction: "incoming",
     outcome,
     startedAtMs: endedAtMs - 5_000,

@@ -13,7 +13,7 @@ import { dmCallHasControls, dmCallRing } from "../messages/calls/dmCallModel";
 
 export interface LockedCalls {
   /** A ring nobody answered here: only that it rings shows. */
-  ring: { callId: string } | null;
+  ring: { callId: string; video: boolean } | null;
   /** The call this device is in, a voice channel or a DM call, with nothing that names it. */
   held: { kind: "voice" | "dm"; muted: boolean } | null;
 }
@@ -31,7 +31,7 @@ export function lockedCalls(voice: ScopedVoiceState | null, dm: DmCallState): Lo
       : dmCallHasControls(dm)
         ? { kind: "dm", muted: dm.muted }
         : null;
-  return { ring: ring === null ? null : { callId: ring.callId }, held };
+  return { ring: ring === null ? null : { callId: ring.callId, video: ring.video }, held };
 }
 
 /** The ring the person pressed Accept on while locked, answered once the password unlocks the app. */
@@ -39,7 +39,8 @@ export interface AnswerAfterUnlock {
   /** The call to answer after the unlock; `null` when none was asked for. */
   current(): string | null;
   /** Accept was pressed on this ring. */
-  request(callId: string): void;
+  request(callId: string, video: boolean): void;
+  video(): boolean;
   /** Drops the request (the ring ended, another rang, or the lock screen was left). */
   cancel(): void;
   subscribe(listener: () => void): () => void;
@@ -47,6 +48,7 @@ export interface AnswerAfterUnlock {
 
 export function createAnswerAfterUnlock(): AnswerAfterUnlock {
   let callId: string | null = null;
+  let video = false;
   const listeners = new Set<() => void>();
   function set(next: string | null) {
     if (next === callId) return;
@@ -55,8 +57,9 @@ export function createAnswerAfterUnlock(): AnswerAfterUnlock {
   }
   return {
     current: () => callId,
-    request: (id) => set(id),
-    cancel: () => set(null),
+    request: (id, shown) => { video = shown; set(id); },
+    video: () => video,
+    cancel: () => { video = false; set(null); },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -91,11 +94,12 @@ export function keepAnswerRequest(
  */
 export function runAnswerAfterUnlock(
   answer: AnswerAfterUnlock,
-  accept: (callId: string) => void,
+  accept: (callId: string, video: boolean) => void,
 ): boolean {
   const asked = answer.current();
   if (asked === null) return false;
+  const video = answer.video();
   answer.cancel();
-  accept(asked);
+  accept(asked, video);
   return true;
 }

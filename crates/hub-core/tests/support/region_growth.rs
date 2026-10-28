@@ -6,6 +6,8 @@ use std::{
 
 use hub_core::codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body};
 
+const UNKNOWN_OPTIONAL_FIELD: usize = 60_000;
+
 fn varint(mut value: usize, out: &mut Vec<u8>) {
     while value >= 128 {
         out.push((value as u8 & 127) | 128);
@@ -55,10 +57,10 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
     );
     for size in [1, T::MAX_EXTENSION_BYTES] {
         let tail = if size == 1 {
-            region(2, 1)
+            region(UNKNOWN_OPTIONAL_FIELD, 1)
         } else {
             (0..=size)
-                .map(|n| region(2, n))
+                .map(|n| region(UNKNOWN_OPTIONAL_FIELD, n))
                 .find(|tail| tail.len() == size)
                 .unwrap()
         };
@@ -77,7 +79,7 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
     ));
     let too_large = [
         bytes.as_slice(),
-        region(2, T::MAX_EXTENSION_BYTES).as_slice(),
+        region(UNKNOWN_OPTIONAL_FIELD, T::MAX_EXTENSION_BYTES).as_slice(),
     ]
     .concat();
     assert!(matches!(
@@ -113,7 +115,10 @@ fn inspect_envelope(name: &str, raw: &[u8]) {
                 encode_canonical_body(&envelope.unsigned).unwrap();
                 if !envelope.unsigned.extensions().unwrap().is_empty() { return; }
                 let cap = capacity(&envelope.unsigned);
-                let full = (0..cap).map(|n| region(2, n)).find(|bytes| bytes.len() == cap).unwrap();
+                let full = (0..cap)
+                    .map(|n| region(UNKNOWN_OPTIONAL_FIELD, n))
+                    .find(|bytes| bytes.len() == cap)
+                    .unwrap();
                 envelope.unsigned.ext = postcard::from_bytes(&full).unwrap();
                 envelope.validate_nested_regions().unwrap();
                 assert!(postcard::to_allocvec(&envelope).unwrap().len() <= <$ty>::MAX_BODY_BYTES);

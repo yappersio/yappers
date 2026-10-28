@@ -4,8 +4,9 @@
 // unlocked). A call already running keeps running behind the lock, shown as a small "In a call"
 // chip with Mute and Hang up. Neither names the friend, the channel or the Space.
 
-import { Mic, MicOff, Phone, PhoneOff } from "lucide-react";
+import { Mic, MicOff, Phone, PhoneOff, Video } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import "../../mobile/MobileCalls.css";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -42,19 +43,20 @@ export function LockCallsView({
   const { messages } = useI18n();
   const text = messages.lock;
   const { ring, held } = calls;
+  const incoming = ring?.video ? messages.calls.incomingVideoCall : text.incomingCall;
   if (ring === null && held === null && !ended) return null;
   return (
     <div data-scope="lock" data-part="calls"
       className="hub-has-scope hub-scope-lock hub-has-part hub-part-calls"
     >
       {ring !== null && (
-        <section data-scope="lock" data-part="ring" aria-label={text.incomingCall}
+        <section data-scope="lock" data-part="ring" aria-label={incoming}
           className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring"
         >
           <span data-scope="lock" data-part="ring-icon" aria-hidden="true"
             className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-icon"
           >
-            <Phone size={20} />
+            {ring.video ? <Video size={20} /> : <Phone size={20} />}
           </span>
           <div data-scope="lock" data-part="ring-copy"
             className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-copy"
@@ -62,7 +64,7 @@ export function LockCallsView({
             <p data-scope="lock" data-part="ring-title" data-type="author" role="alert"
               className="hub-has-scope hub-scope-lock hub-has-part hub-part-ring-title"
             >
-              {text.incomingCall}
+              {incoming}
             </p>
             {answering && (
               <p data-scope="lock" data-part="ring-note" data-type="caption"
@@ -86,7 +88,8 @@ export function LockCallsView({
             <HubButton
               variant="primary"
               size="sm"
-              icon={<Phone aria-hidden="true" size={16} />}
+              icon={ring.video
+                ? <Video aria-hidden="true" size={16} /> : <Phone aria-hidden="true" size={16} />}
               pressed={answering}
               onClick={() => onAccept(ring.callId)}
             >
@@ -168,7 +171,7 @@ export function LockCalls({ onAnswerRequested }: { onAnswerRequested(): void }) 
       ended={ended}
       onAccept={(callId) => {
         setEnded(false);
-        answerAfterUnlock.request(callId);
+        answerAfterUnlock.request(callId, calls.ring?.video === true);
         onAnswerRequested();
       }}
       onDecline={(callId) => {

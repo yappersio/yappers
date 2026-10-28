@@ -10,7 +10,9 @@ import { encodeScopedSpaceAvatar } from "../scopedSpaces/scopedAvatarActions";
 import { currentSessions } from "../../state/session/currentSession";
 import { refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
-export function GroupPhoto({info,size="xl"}:{info:GroupInfo;size?:"xl"|"2xl"|"lg"}) {
+export function GroupPhoto({ info, size = "xl" }: {
+  info: GroupInfo; size?: "md" | "xl" | "2xl" | "lg";
+}) {
   const [url,setUrl]=useState<string|null>(null);
   useEffect(()=> {
     let live=true, owned:string|null=null; setUrl(null);
