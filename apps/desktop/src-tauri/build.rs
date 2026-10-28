@@ -8,9 +8,12 @@ use std::{
 };
 
 const FRONTEND_DIST_HASH_DOMAIN: &[u8] = b"hub.desktop-frontend-dist.v1\0";
+#[path = "src/runtime_e2e_policy.rs"]
+mod runtime_e2e_policy;
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    guard_runtime_e2e(&manifest_dir);
     let repo_root = manifest_dir
         .join("../../..")
         .canonicalize()
@@ -93,6 +96,41 @@ fn main() {
     {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
+}
+
+fn guard_runtime_e2e(manifest_dir: &Path) {
+    for key in [
+        "CARGO_FEATURE_RUNTIME_E2E",
+        "HUB_RUNTIME_E2E_BUILD",
+        "TAURI_CONFIG",
+    ]
+    .into_iter()
+    .chain(runtime_e2e_policy::SIGNING_ENV.iter().copied())
+    {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let feature = env::var_os("CARGO_FEATURE_RUNTIME_E2E").is_some();
+    let mut signing = runtime_e2e_policy::SIGNING_ENV
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
+    if feature {
+        let base: serde_json::Value = serde_json::from_slice(
+            &fs::read(manifest_dir.join("tauri.conf.json")).expect("desktop config"),
+        )
+        .expect("desktop config JSON");
+        signing |= runtime_e2e_policy::config_signs(&base);
+        if let Some(config) = env::var_os("TAURI_CONFIG") {
+            let config: serde_json::Value =
+                serde_json::from_str(&config.to_string_lossy()).expect("TAURI_CONFIG JSON");
+            signing |= runtime_e2e_policy::config_signs(&config);
+        }
+    }
+    runtime_e2e_policy::allow_build(
+        feature,
+        env::var("HUB_RUNTIME_E2E_BUILD").as_deref() == Ok("1"),
+        signing,
+    )
+    .expect("desktop runtime-e2e release guard");
 }
 
 fn frontend_dist_sha256(root: &Path) -> String {

@@ -26,7 +26,7 @@
 /// Whether a YouTube embed plays in a window of its own on this platform.
 #[tauri::command]
 pub fn link_video_window_supported() -> bool {
-    cfg!(target_os = "macos") && !crate::runtime_background::enabled()
+    cfg!(target_os = "macos")
 }
 
 #[cfg(target_os = "macos")]
@@ -289,9 +289,6 @@ pub(crate) mod macos {
         app: AppHandle,
         state: State<'_, DesktopState>,
     ) -> Result<(), LinkVideoError> {
-        if crate::runtime_background::enabled() {
-            return Err(unavailable());
-        }
         if state.require_app_unlocked().is_err() {
             return Err(LinkVideoError { code: "app_locked" });
         }

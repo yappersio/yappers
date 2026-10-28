@@ -1,6 +1,12 @@
 // With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
+#[cfg(feature = "runtime-e2e")]
+mod runtime_e2e;
+#[cfg(test)]
+mod runtime_e2e_policy;
+mod webview_environment;
+pub use webview_environment::clear_webview_runtime_overrides;
 mod account_backup_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
@@ -59,7 +65,6 @@ mod projection;
 pub mod push_commands;
 mod received_file_safety;
 mod relay_commands;
-mod runtime_background;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -235,10 +240,6 @@ pub fn run() {
         .as_ref()
         .map(|guard| guard.data_dir().to_path_buf())
         .or_else(single_instance::default_store_path);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    for window in &mut context.config_mut().app.windows {
-        runtime_background::configure(window);
-    }
     #[cfg(windows)]
     let splash_script = installer_splash::pending_script(startup_data_dir.as_deref());
     #[cfg(windows)]
@@ -355,7 +356,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            runtime_background::e2e_background_status,
             push_commands::push_settings_get,
             push_commands::push_settings_set,
             push_commands::push_token_updated,

@@ -14,6 +14,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 webdriver = ["dep:tauri-plugin-wdio-webdriver"]
+# Unsigned local runtime harnesses only; build.rs refuses product/signing builds.
+runtime-e2e = []
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
@@ -23,6 +25,7 @@ swarm-hooks = ["hub-app/swarm-hooks"]
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 
 [build-dependencies]
+serde_json.workspace = true
 cc = "=1.2.66"
 sha2.workspace = true
 tauri-build = { version = "=2.6.3", features = [] }

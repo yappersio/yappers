@@ -183,9 +183,6 @@ struct WindowBounds {
 /// then on.
 pub(crate) fn install(app: &App) {
     app.manage(WindowBounds::default());
-    if crate::runtime_background::enabled() {
-        return;
-    }
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };
@@ -208,18 +205,12 @@ pub(crate) fn install(app: &App) {
 
 /// Brings a restored window (from the tray, a second launch, a notification) within its screen.
 pub(crate) fn fit_restored(window: &WebviewWindow) {
-    if crate::runtime_background::enabled() {
-        return;
-    }
     fit_to_screen(window, false);
 }
 
 /// Sets the minimum for the window's screen, makes the window no larger than its work area and,
 /// where positions are known, moves it inside (or, with `center`, to the middle of) the area.
 fn fit_to_screen(window: &WebviewWindow, center: bool) {
-    if crate::runtime_background::enabled() {
-        return;
-    }
     let Some(screen) = screen_of(window) else {
         return;
     };
@@ -272,9 +263,6 @@ fn queue_follow(window: &WebviewWindow) {
 /// minimum and makes a normal window no larger than its work area. The position stays: the
 /// person may be dragging the window.
 fn follow_screen(window: &WebviewWindow) {
-    if crate::runtime_background::enabled() {
-        return;
-    }
     // A minimised window sits nowhere (Windows parks it at -32000, -32000).
     if window.is_minimized().unwrap_or(true) {
         return;

@@ -104,7 +104,6 @@ pub(crate) async fn wipe_and_restart<T>(
         // A wipe that could not begin shows the window again; another wipe
         // under way keeps it hidden.
         if !state.deadhand_wiping()
-            && !crate::runtime_background::enabled()
             && let Some(window) = &window
         {
             let _ = window.show();
