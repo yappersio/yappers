@@ -2467,7 +2467,6 @@
 
   .hub-scope-channel-header.hub-part-kicker {
     display: flex;
-    min-inline-size: 0;
     align-items: center;
     gap: 0;
     color: var(--hub-text-tertiary);
@@ -2477,14 +2476,6 @@
     letter-spacing: 0.12em;
     text-transform: uppercase;
     white-space: pre;
-  }
-
-  .hub-scope-channel-header.hub-part-kicker-e2ee {
-    min-inline-size: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding-block: var(--hub-ink-room);
-    margin-block: calc(-1 * var(--hub-ink-room));
   }
 
   .hub-scope-channel-header.hub-part-kicker-rule {

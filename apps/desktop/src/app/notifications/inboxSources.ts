@@ -107,6 +107,7 @@ export function startInboxSources(
       void refreshBackupBuddies().catch(() => {});
     }
     relationships.invalidateJoins(event);
+    reports.invalidate(event);
     schedule();
   }).then(
     (stop) => {
@@ -121,7 +122,6 @@ export function startInboxSources(
   };
   requestSourceRefresh = schedule;
   const timer = window.setInterval(refresh, 60_000);
-  const reportTimer = window.setInterval(schedule, 5_000);
   window.addEventListener("focus", refresh);
   refresh();
   return () => {
@@ -132,7 +132,6 @@ export function startInboxSources(
     unlisten?.();
     subscriptions.forEach((stop) => stop());
     window.clearInterval(timer);
-    window.clearInterval(reportTimer);
     window.removeEventListener("focus", refresh);
   };
 }

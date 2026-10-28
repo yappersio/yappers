@@ -107,9 +107,9 @@ export function ScopedChannelHeader({
           )}
           {/* Relay's kicker ends with the channel's encryption. */}
           <Lock aria-hidden="true" size={10} data-scope="channel-header" data-part="kicker-icon" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-icon" />
-          <HubTooltip content={text.e2eeStatement}><span tabIndex={0} data-truncate="" data-scope="channel-header" data-part="kicker-e2ee" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-e2ee">
+          <span data-scope="channel-header" data-part="kicker-e2ee" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-kicker-e2ee">
             {text.e2eeStatement}
-          </span></HubTooltip>
+          </span>
         </p>
         <div data-scope="channel-header" data-part="title-row" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title-row">
           {ownIcon === null ? (

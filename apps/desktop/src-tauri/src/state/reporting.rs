@@ -41,6 +41,7 @@ pub struct ReportInput {
 pub struct ReportReceiptResponse {
     report_id: String,
     received: bool,
+    has_recipients: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +54,8 @@ pub struct ReportEvidenceDto {
 #[serde(rename_all = "camelCase")]
 pub struct ReportDto {
     report_id: String,
+    reporter: String,
+    can_open_message: bool,
     created_at_ms: u64,
     target_kind: u8,
     target_account: Option<String>,
@@ -108,11 +111,14 @@ fn evidence_verdict(
     let Some((message, author, time, text)) = canonical else {
         return "notCheckable";
     };
-    if !snapshot.truncated
-        && snapshot.message_id == message
+    if snapshot.message_id == message
         && snapshot.author_id == author
         && snapshot.created_at_ms == time
-        && snapshot.text.as_str() == text
+        && (if snapshot.truncated {
+            text.starts_with(snapshot.text.as_str())
+        } else {
+            snapshot.text.as_str() == text
+        })
     {
         "matches"
     } else {
@@ -173,7 +179,7 @@ mod tests {
                 &snapshot,
                 Some((snapshot.message_id, snapshot.author_id, 1000, "hello"))
             ),
-            "differs"
+            "matches"
         );
     }
     #[test]
@@ -232,9 +238,12 @@ mod tests {
             .await
             .unwrap();
         drop(network);
-        assert_eq!(facts.rows.len(), 1);
+        assert!(
+            facts.rows.is_empty(),
+            "a moderator is not notified of their own report"
+        );
         let facts_json = serde_json::to_value(&facts).unwrap();
-        assert_eq!(facts_json["rows"][0].as_object().unwrap().len(), 3);
+
         assert!(!facts_json.to_string().contains("private note"));
         assert!(!facts_json.to_string().contains("evidence"));
         assert_eq!(
@@ -281,29 +290,75 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
             .await?;
-        let _operation = self.operations.lock().await;
-        self.readonly_device_binding(context)?;
-        let page = self
-            .app
-            .scoped_rooms()
-            .reports(room, after, now_ms()?)
-            .map_err(mapped)?;
-        self.readonly_device_binding(context)?;
+        let app = self.app.clone();
+        let at = now_ms()?;
+        let mut rows = tokio::task::spawn_blocking(move || {
+            report_reader(&app, context)?;
+            let result = app
+                .scoped_rooms()
+                .report_facts(room, after, at)
+                .map_err(mapped)?;
+            report_reader(&app, context)?;
+            Ok::<_, DesktopStateError>(result)
+        })
+        .await
+        .map_err(|_| DesktopStateError::StateUnavailable)??;
+        if !self.network_operation_is_current(context) {
+            return Err(scoped_stale_binding());
+        }
+        rows.retain(|(_, m)| m.reporter != context.identity.account_id());
+        let next_cursor = if rows.len() > 50 {
+            rows.pop();
+            rows.last().map(|(id, _)| encode_id(id.as_bytes()))
+        } else {
+            None
+        };
         Ok(ReportFactsResponse {
             account_id: encode_id(context.identity.account_id().as_bytes()),
             space_id: encode_id(room.as_bytes()),
-            rows: page
-                .rows
+            rows: rows
                 .into_iter()
-                .map(|row| ReportFactDto {
-                    report_id: encode_id(row.report_id.as_bytes()),
-                    created_at_ms: row.statement.created_at_ms,
-                    state: row.state,
+                .map(|(id, m)| ReportFactDto {
+                    report_id: encode_id(id.as_bytes()),
+                    created_at_ms: m.created_at_ms,
+                    state: m.state,
                 })
                 .collect(),
-            next_cursor: page.next.map(|id| encode_id(id.as_bytes())),
+            next_cursor,
         })
     }
+    pub async fn report_delivery_status(
+        &self,
+        space_id: String,
+        report_id: String,
+    ) -> Result<ReportReceiptResponse, DesktopStateError> {
+        let room = parse_scoped_room_id(&space_id)?;
+        let id = parse_scoped_operation_id(&report_id)?;
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let app = self.app.clone();
+        let (received, has_recipients) = tokio::task::spawn_blocking(move || {
+            report_reader(&app, context)?;
+            let result = app
+                .scoped_rooms()
+                .report_delivery(room, id)
+                .map_err(mapped)?;
+            report_reader(&app, context)?;
+            Ok::<_, DesktopStateError>(result)
+        })
+        .await
+        .map_err(|_| DesktopStateError::StateUnavailable)??;
+        if !self.network_operation_is_current(context) {
+            return Err(scoped_stale_binding());
+        }
+        Ok(ReportReceiptResponse {
+            report_id,
+            received,
+            has_recipients,
+        })
+    }
+
     async fn with_report_device<T: Send + 'static>(
         &self,
         run: impl FnOnce(&hub_crypto::DeviceKeyBundle, u64) -> Result<T, DesktopStateError>
@@ -313,7 +368,6 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operation = self.operations.lock().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -325,7 +379,11 @@ impl DesktopState {
         })
         .await
         .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let current = self.device_binding_is_current(&binding, &device);
         device.lock();
+        if !current {
+            return Err(scoped_stale_binding());
+        }
         result
     }
     pub async fn submit_private_report(
@@ -339,11 +397,10 @@ impl DesktopState {
             .and_then(|b| b.try_into().ok())
             .ok_or_else(scoped_invalid_input)?;
         let reporter = self
-            .app
-            .devices()
-            .list_readonly()
-            .map_err(|_| DesktopStateError::DeviceProjection)?
-            .account_id;
+            .capture_network_operation_context(DesktopStateError::DeviceProjection)
+            .await?
+            .identity
+            .account_id();
         let statement = ReportStatement {
             version: WireVersion::new(),
             room_id: room,
@@ -387,14 +444,14 @@ impl DesktopState {
                 .scoped_rooms()
                 .submit_report(device, statement, now)
                 .map_err(mapped)?;
-            let received = app
-                .store()
-                .private_report(room, report_id)
-                .map_err(|e| mapped(e.into()))?
-                .is_some_and(|r| r.received);
+            let (received, has_recipients) = app
+                .scoped_rooms()
+                .report_delivery(room, report_id)
+                .map_err(mapped)?;
             Ok(ReportReceiptResponse {
                 report_id: encode_id(report_id.as_bytes()),
                 received,
+                has_recipients,
             })
         })
         .await
@@ -416,6 +473,14 @@ impl DesktopState {
             let mut rows = Vec::new();
             for row in page.rows {
                 let s = row.statement;
+                let can_open_message = match (s.channel_id, s.message_id) {
+                    (Some(channel), Some(message)) => uc
+                        .scoped_message_view(device, room, channel, message)
+                        .ok()
+                        .flatten()
+                        .is_some(),
+                    _ => false,
+                };
                 let mut evidence = Vec::new();
                 for e in s.evidence.into_inner() {
                     let current = uc
@@ -446,6 +511,8 @@ impl DesktopState {
                 }
                 rows.push(ReportDto {
                     report_id: encode_id(row.report_id.as_bytes()),
+                    reporter: encode_id(s.reporter.as_bytes()),
+                    can_open_message,
                     created_at_ms: s.created_at_ms,
                     target_kind: s.target_kind,
                     target_account: s.target_account.map(|id| encode_id(id.as_bytes())),
@@ -458,7 +525,12 @@ impl DesktopState {
                 });
             }
             // Recheck after canonical message reads; no stale authority disclosure.
-            uc.reports(room, None, now).map_err(mapped)?;
+            let permissions = uc
+                .space_moderation(room)
+                .map_err(super::scoped_spaces::map_scoped_projection_error)?;
+            if !permissions.can_kick && !permissions.can_ban && !permissions.can_purge {
+                return Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected));
+            }
             let account = app
                 .devices()
                 .list_readonly()
@@ -492,4 +564,25 @@ impl DesktopState {
         })
         .await
     }
+}
+
+fn report_reader(
+    app: &hub_app::HubApp,
+    context: super::NetworkOperationContext,
+) -> Result<(), DesktopStateError> {
+    let devices = app
+        .devices()
+        .list_readonly()
+        .map_err(|_| DesktopStateError::DeviceProjection)?;
+    if devices.account_id != context.identity.account_id()
+        || !devices.devices.iter().any(|d| {
+            d.is_local
+                && d.status == hub_app::DeviceAuthorityStatus::Active
+                && d.device_id == context.identity.device_id()
+                && d.device_generation == context.identity.device_generation()
+        })
+    {
+        return Err(scoped_stale_binding());
+    }
+    Ok(())
 }

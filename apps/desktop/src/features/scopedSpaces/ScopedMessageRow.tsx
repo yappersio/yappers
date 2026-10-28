@@ -335,7 +335,21 @@ export function ScopedMessageRow({
   }
 
   const menuItems: HubMenuEntry[] = [];
-  if (!own && live && pendingId === null) menuItems.push({id:"report",label:messages.reporting.report,tone:"danger",onSelect:() => openReport(scopedMessageReport(spaceId,channelId,message.createOperationId,message.authorAccountId,channelName,message.createdAtMs))});
+  if (!own && live && pendingId === null) {
+    menuItems.push({
+      id: "report",
+      label: messages.reporting.report,
+      tone: "danger",
+      onSelect: () => openReport(scopedMessageReport(
+        spaceId,
+        channelId,
+        message.createOperationId,
+        message.authorAccountId,
+        messages.reporting.unknownPerson,
+        message.createdAtMs,
+      )),
+    });
+  }
   if (reactable) {
     menuItems.push({
       id: "react",
