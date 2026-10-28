@@ -370,7 +370,7 @@ impl HubApp {
         now_ms: u64,
     ) -> Result<(), DeadhandError> {
         let _operation = self.app_password.operations.lock().await;
-        let settings = load_settings(self.store().data_dir())?;
+        let settings = load_settings_file(self.store().data_dir())?;
         if settings.panic_shortcut.is_none() {
             return Err(DeadhandError::PanicOff);
         }
@@ -569,7 +569,7 @@ pub async fn deadhand_start(
 /// Whether `password` is the duress password set in `data_dir`: derives the
 /// verifier when one is set, and nothing without one.
 pub(crate) fn duress_matches(data_dir: &Path, password: &VaultPassword) -> bool {
-    load_settings(data_dir)
+    load_settings_file(data_dir)
         .ok()
         .and_then(|stored| stored.duress)
         .is_some_and(|verifier| verifier.matches(password).unwrap_or(false))

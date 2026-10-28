@@ -1032,3 +1032,39 @@ async fn a_failed_partial_or_complete_marker_write_is_removed_before_returning()
         assert_eq!(fs::read(keep).unwrap(), b"must survive a refused wipe");
     }
 }
+
+#[tokio::test]
+async fn panic_and_duress_do_not_read_corrupt_or_unreadable_activity() {
+    for unreadable in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = password_account(directory.path(), "right");
+        store(
+            directory.path(),
+            StoredDeadhand {
+                panic_shortcut: Some("Control+Alt+KeyP".to_owned()),
+                duress: Some(verifier("duress")),
+                inactivity_days: Some(3),
+                last_unlocked_ms: T0,
+            },
+        );
+        let activity = directory.path().join(ACTIVITY_FILE);
+        if unreadable {
+            fs::create_dir(&activity).unwrap();
+        } else {
+            fs::write(&activity, b"corrupt activity").unwrap();
+        }
+        assert!(duress_matches(directory.path(), &password("duress")));
+        assert!(!duress_matches(directory.path(), &password("wrong")));
+        app.confirm_deadhand_wipe(password("right"), T0 + 1)
+            .await
+            .unwrap();
+        assert!(matches!(
+            app.unlock_app_password(password("duress"), T0 + 2)
+                .await
+                .unwrap(),
+            AppPasswordEntry::Duress
+        ));
+        assert!(app.app_password_status().unwrap().keys_sealed());
+        assert!(!directory.path().join(WIPE_MARKER_FILE).exists());
+    }
+}
