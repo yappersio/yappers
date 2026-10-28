@@ -306,7 +306,7 @@ fn befriend(requester: &Device, accepters: &[&Device]) {
     .unwrap()
     .receive_with_finalized_authority(
         hub_net::AuthenticatedTransportPeer::from_endpoint_id(accepter_endpoint),
-        hub_net::FriendControlBody::Decision(accepted.decision.clone()),
+        hub_net::FriendControlBody::decision(accepted.decision.clone()),
         &finalize(&accepted.decision.authority, &accepted.authority_plan),
     )
     .unwrap();

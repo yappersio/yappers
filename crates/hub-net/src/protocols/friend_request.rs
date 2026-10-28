@@ -7,7 +7,7 @@ use hub_core::{
     governance::GovernanceEnvelope,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
     limits::{
-        ARTIFACT_AUTHORITY_SESSION_BYTES, FRIEND_REQUEST_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
+        ARTIFACT_AUTHORITY_SESSION_BYTES, FRIEND_DECISION_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
     },
     manifest_authority::{
         MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier, ManifestAuthorityPage,
@@ -34,11 +34,13 @@ use crate::{
 };
 
 use super::artifact_authority::{InboundArtifactAuthority, OutboundArtifactAuthority};
+mod request;
+use request::ResponseGuard;
 
 use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES: usize = 128 * 1024 * 1024;
 const MAX_FRIEND_CONTROL_FRAME_BYTES: u64 =
-    FRAME_HEADER_LEN as u64 + FRIEND_REQUEST_BODY_BYTES as u64;
+    FRAME_HEADER_LEN as u64 + FRIEND_DECISION_BODY_BYTES as u64;
 const MAX_RECEIPT_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + RECEIPT_CARRIER_BODY_BYTES as u64;
 const MAX_FRIEND_REQUEST_REQUEST_BYTES: u64 =
     MAX_FRIEND_CONTROL_FRAME_BYTES + ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
@@ -54,15 +56,20 @@ const fn friend_request_exchange_timeout(_: ProtocolLimits) -> std::time::Durati
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FriendControlBody {
     Request(FriendRequestBody),
-    Decision(FriendDecisionBody),
+    Decision(Box<FriendDecisionBody>),
 }
 
 impl FriendControlBody {
+    /// Holds the larger receipt-bearing decision without inflating every R carrier.
+    pub fn decision(body: FriendDecisionBody) -> Self {
+        Self::Decision(Box::new(body))
+    }
     #[must_use]
-    pub const fn authority(&self) -> &ArtifactAuthorityCarrier {
+    /// Only decisions carry packet artifact authority. A request is the signed R itself.
+    pub const fn authority(&self) -> Option<&ArtifactAuthorityCarrier> {
         match self {
-            Self::Request(body) => &body.authority,
-            Self::Decision(body) => &body.authority,
+            Self::Request(_) => None,
+            Self::Decision(body) => Some(&body.authority),
         }
     }
 }
@@ -118,7 +125,10 @@ impl FriendRequestClient {
         body: &FriendControlBody,
         authority_plan: &ArtifactAuthorityPagePlan,
     ) -> Result<FriendReceipt, FriendRequestClientError> {
-        let outbound = OutboundArtifactAuthority::new(body.authority(), authority_plan)?;
+        let carrier = body
+            .authority()
+            .ok_or(FriendRequestClientError::WrongCarrier)?;
+        let outbound = OutboundArtifactAuthority::new(carrier, authority_plan)?;
         let request_wire_bytes =
             encoded_friend_control_request_bytes(body, outbound.exact_framed_bytes())?;
         let (connection, stream) = timeout(self.dialer.limits().post_alpn_accept_timeout, async {
@@ -225,6 +235,9 @@ async fn exchange_friend_control(
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendRequestClientError {
+    /// Packet-free first contact uses send_request, whose completion has no receipt.
+    #[error("this friend control path requires a decision carrier")]
+    WrongCarrier,
     #[error(transparent)]
     Connect(#[from] HubConnectError),
     #[error(transparent)]
@@ -236,6 +249,13 @@ pub enum FriendRequestClientError {
 }
 
 pub trait FriendRequestService: Send + Sync + std::fmt::Debug + 'static {
+    /// Durably stages/deduplicates the exact signed request before clean response EOF.
+    /// This grants no contact consent, capability or outward receipt.
+    fn stage_request(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendRequestBody,
+    ) -> impl Future<Output = Result<(), FriendRequestServiceError>> + Send;
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -285,7 +305,7 @@ impl<S> FriendRequestHandler<S> {
 impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = match tokio::time::timeout(
+        let stream = match tokio::time::timeout(
             self.limits.frame_read_timeout,
             connection.accept_bi(),
         )
@@ -308,6 +328,9 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
+        // Dropping a QUIC send stream may otherwise implicitly finish it. A failed
+        // or cancelled stage must reset, never look like approved empty completion.
+        let mut stream = ResponseGuard::new(stream);
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
         let first_request_deadline = deadline
@@ -350,7 +373,7 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                 }
             },
             MessageType::FriendDecision => match frame.decode() {
-                Ok(body) => FriendControlBody::Decision(body),
+                Ok(body) => FriendControlBody::decision(body),
                 Err(error) => {
                     self.emit(HubTransportDiagnosticEvent::frame_error(
                         HubProtocol::FriendRequest,
@@ -371,8 +394,24 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
                 ));
             }
         };
+        if let FriendControlBody::Request(body) = body {
+            request::receive(
+                self,
+                peer,
+                &mut stream,
+                body,
+                deadline,
+                request_budget.used_bytes(),
+            )
+            .await?;
+            stream.complete();
+            return Ok(());
+        }
+        let carrier = body
+            .authority()
+            .ok_or_else(|| AcceptError::from_err(FriendRequestServiceError::WrongMessage))?;
         let request_authority_allowance =
-            committed_authority_wire_allowance(body.authority()).map_err(AcceptError::from_err)?;
+            committed_authority_wire_allowance(carrier).map_err(AcceptError::from_err)?;
         let request_wire_allowance = checked_add_wire_bytes(
             u64::try_from(request_budget.used_bytes()).map_err(AcceptError::from_err)?,
             request_authority_allowance,
@@ -386,7 +425,7 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
             request_deadline,
             read_request_artifact_authority_pages(
                 &mut stream,
-                body.authority(),
+                carrier,
                 deadline,
                 request_deadline,
                 &mut request_budget,
@@ -446,7 +485,9 @@ impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
         timeout_at(response_deadline, stream.finish_response(finish_timeout))
             .await
             .map_err(|_| AcceptError::from_err(FrameIoError::WriteTimeout))?
-            .map_err(AcceptError::from_err)
+            .map_err(AcceptError::from_err)?;
+        stream.complete();
+        Ok(())
     }
 }
 
@@ -521,7 +562,7 @@ fn encoded_friend_control_request_bytes(
     validate_outbound_authority_bytes(authority_bytes)?;
     let body_bytes = match body {
         FriendControlBody::Request(body) => encoded_wire_frame_bytes(body)?,
-        FriendControlBody::Decision(body) => encoded_wire_frame_bytes(body)?,
+        FriendControlBody::Decision(body) => encoded_wire_frame_bytes(body.as_ref())?,
     };
     let total = checked_add_wire_bytes(body_bytes, authority_bytes)?;
     if total > MAX_FRIEND_REQUEST_REQUEST_BYTES {
@@ -602,7 +643,7 @@ async fn write_friend_control_until(
             write_wire_value_until(stream, body, deadline, phase_deadline).await
         }
         FriendControlBody::Decision(body) => {
-            write_wire_value_until(stream, body, deadline, phase_deadline).await
+            write_wire_value_until(stream, body.as_ref(), deadline, phase_deadline).await
         }
     }
 }

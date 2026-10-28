@@ -132,7 +132,7 @@ async fn accepted_pair() -> AcceptedPair {
     .unwrap()
     .receive_test(
         receiver_live.peer(),
-        FriendControlBody::Decision(accepted.decision),
+        FriendControlBody::decision(accepted.decision),
     )
     .unwrap();
     receiver_app

@@ -1638,7 +1638,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     let decision_receipt = sender_request_ingress
         .receive_test(
             receiver_live.peer(),
-            FriendControlBody::Decision(accepted.decision),
+            FriendControlBody::decision(accepted.decision),
         )
         .unwrap();
     let decision_invalidation = sender_relationship_invalidations.try_recv().unwrap();
@@ -2008,7 +2008,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     let decision_receipt = sender_ingress
         .receive_test(
             receiver_live.peer(),
-            FriendControlBody::Decision(accepted.decision),
+            FriendControlBody::decision(accepted.decision),
         )
         .unwrap();
     receiver_app
@@ -3295,7 +3295,7 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
     let decision_receipt = sender_ingress
         .receive_test(
             receiver_live.peer(),
-            FriendControlBody::Decision(accepted.decision),
+            FriendControlBody::decision(accepted.decision),
         )
         .unwrap();
     receiver_app
@@ -3433,7 +3433,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
     let decision_receipt = sender_ingress
         .receive_test(
             receiver_live.peer(),
-            FriendControlBody::Decision(accepted.decision),
+            FriendControlBody::decision(accepted.decision),
         )
         .unwrap();
     receiver_app
@@ -3678,7 +3678,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         .send(
             receiver_router.endpoint(),
             sender_router.endpoint().addr(),
-            &FriendControlBody::Decision(accepted.decision),
+            &FriendControlBody::decision(accepted.decision),
             &accepted.authority_plan,
         )
         .await

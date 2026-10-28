@@ -193,7 +193,7 @@ pub(crate) async fn send_friend_accept_on_endpoint(
         endpoint,
         peer_card,
         &envelope,
-        &FriendControlBody::Decision(authored.decision),
+        &FriendControlBody::decision(authored.decision),
         &authored.authority_plan,
         routes,
         now_ms,

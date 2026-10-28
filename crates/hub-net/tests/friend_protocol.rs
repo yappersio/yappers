@@ -5,7 +5,7 @@ use std::sync::{
 
 use hub_core::{
     codec::encode_canonical_body,
-    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendPacketBody, FriendRequestBody},
+    friend::{FriendPacketBody, FriendRequestBody},
     governance::GovernanceRefs,
     ids::{DeliveryId, IrohEndpointId},
     manifest::{
@@ -29,8 +29,8 @@ use hub_net::{
 };
 use iroh::SecretKey;
 
-const MNEMONIC: &str =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+#[path = "friend_protocol/request.rs"]
+mod current_request;
 
 struct PatternEntropy(u8);
 
@@ -43,13 +43,14 @@ impl EntropySource for PatternEntropy {
 }
 
 struct AccountFixture {
+    root: hub_crypto::RootSigningKey,
     device: DeviceKeyBundle,
     proof: ManifestGovernanceProof,
 }
 
 impl AccountFixture {
     fn new(marker: u8) -> Self {
-        let root = AccountMnemonic::import(MNEMONIC)
+        let root = AccountMnemonic::generate(&mut PatternEntropy(marker))
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
@@ -78,6 +79,7 @@ impl AccountFixture {
             id_body,
         };
         Self {
+            root,
             device,
             proof: ManifestGovernanceProof {
                 ext: Default::default(),
@@ -115,20 +117,11 @@ fn device_entry(device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId) -> A
 }
 
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
-    let packet = packet(sender, receiver, PacketKind::FRIEND_REQUEST, 31);
-    let (authority, _) = prepare_packet_authority(&packet, sender.authority_source(), None)
-        .unwrap()
-        .into_parts();
-    FriendRequestBody {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        authority,
-        packet,
-    }
+    current_request::body(sender, receiver)
 }
 
 fn friend_packet_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPacketBody {
-    let packet = packet(sender, receiver, PacketKind::GENERIC, 41);
+    let packet = packet(sender, receiver, 41);
     let (authority, _) = prepare_packet_authority(&packet, sender.authority_source(), None)
         .unwrap()
         .into_parts();
@@ -143,14 +136,8 @@ fn friend_packet_body(sender: &AccountFixture, receiver: &AccountFixture) -> Fri
 fn packet(
     sender: &AccountFixture,
     receiver: &AccountFixture,
-    kind: PacketKind,
     marker: u8,
 ) -> hub_core::packet::PacketEnvelope {
-    let content_type = match kind {
-        PacketKind::FRIEND_REQUEST => FRIEND_REQUEST_CONTENT_TYPE,
-        PacketKind::GENERIC => "application/octet-stream",
-        _ => unreachable!(),
-    };
     encrypt_packet(
         &sender.device,
         &sender.proof.manifest.decode().unwrap(),
@@ -161,8 +148,8 @@ fn packet(
             packet_seq: 1,
             created_at_ms: 1_000,
             expires_at_ms: None,
-            kind,
-            content_type: ContentType::new(content_type.to_owned()).unwrap(),
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
@@ -176,6 +163,14 @@ fn packet(
 struct RequestMustNotRun(Arc<AtomicBool>);
 
 impl FriendRequestService for RequestMustNotRun {
+    async fn stage_request(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _body: FriendRequestBody,
+    ) -> Result<(), FriendRequestServiceError> {
+        self.0.store(true, Ordering::SeqCst);
+        Err(FriendRequestServiceError::Rejected("unexpected live stage"))
+    }
     async fn handle(
         &self,
         _peer: AuthenticatedTransportPeer,

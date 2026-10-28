@@ -19,7 +19,7 @@ use hub_core::{
     view::RelationshipEventProvenance,
     wire::WireVersion,
 };
-use hub_crypto::mailbox_next::{PersistentDomain, verify_certificate, verify_persistent};
+use hub_crypto::mailbox_next::verify_request_author;
 
 /// Complete authority context for one exact signed request in a document pair.
 pub struct RelationshipRequestInput<'a> {
@@ -105,16 +105,8 @@ fn validate(
         return Err(rejected(RelationshipLaneRejectionReason::WrongSelector));
     }
     let certificate = request.certificate.decode().map_err(canonical_failure)?;
-    let verified = verify_certificate(request.sender, &certificate)
+    let verified = verify_request_author(request, request.recipient, &certificate)
         .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
-    verify_persistent(
-        verified.signing_key(),
-        PersistentDomain::Request,
-        &[request.sender.as_bytes()],
-        &request.unsigned_bytes().map_err(canonical_failure)?,
-        request.signature,
-    )
-    .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
     let selector = RelationshipLaneSelector {
         event_account: request.sender,
         peer_account: request.recipient,

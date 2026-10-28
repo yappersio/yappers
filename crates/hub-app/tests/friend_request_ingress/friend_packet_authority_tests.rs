@@ -334,7 +334,7 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
     .unwrap()
     .receive_test(
         receiver_live.peer(),
-        FriendControlBody::Decision(accepted.decision),
+        FriendControlBody::decision(accepted.decision),
     )
     .unwrap_err();
     assert!(
@@ -1101,7 +1101,7 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
         .send(
             receiver_router.endpoint(),
             sender_router.endpoint().addr(),
-            &FriendControlBody::Decision(accepted.decision),
+            &FriendControlBody::decision(accepted.decision),
             &accepted.authority_plan,
         )
         .await

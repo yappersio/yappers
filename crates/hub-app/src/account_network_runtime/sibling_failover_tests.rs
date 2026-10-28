@@ -237,7 +237,7 @@ pub(crate) fn accept_pair(caller: &Identity, peer: &Identity, peer_low_card: &Hu
     .unwrap()
     .receive_with_finalized_authority(
         AuthenticatedTransportPeer::from_endpoint_id(peer.endpoint()),
-        FriendControlBody::Decision(accepted.decision),
+        FriendControlBody::decision(accepted.decision),
         &evidence,
     )
     .unwrap();

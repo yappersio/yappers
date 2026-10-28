@@ -23,6 +23,24 @@ fn key(local: AccountId, peer: AccountId, node: &[u8; 32]) -> Vec<u8> {
     .concat()
 }
 
+/// Point-checks exact already admitted evidence; this grants no new authority.
+pub(crate) fn contains_exact(
+    write: &WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    node: hub_core::ids::RelationshipEventId,
+    value: &[u8],
+) -> Result<bool, RelationshipStoreError> {
+    let key = key(local, peer, node.as_bytes());
+    let table = write.open_table(schema::RELATIONSHIP_REQUEST_NODES)?;
+    let old = table.get(key.as_slice())?;
+    match old {
+        Some(old) if old.value() == value => Ok(true),
+        Some(_) => Err(RelationshipStoreError::PublicationConflict),
+        None => Ok(false),
+    }
+}
+
 /// Reads one bounded document's exact request records and verifies every key/value binding.
 /// Future critical fields are retained without being interpreted as consent.
 pub(crate) fn records<T: ReadableTable<&'static [u8], &'static [u8]>>(

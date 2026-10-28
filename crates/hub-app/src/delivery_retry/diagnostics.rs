@@ -112,6 +112,7 @@ pub(super) fn classify_friend_control_error(
     error: &FriendRequestClientError,
 ) -> (ExactDeliveryFailureStage, u16) {
     match error {
+        FriendRequestClientError::WrongCarrier => (ExactDeliveryFailureStage::RouteAuthority, 43),
         FriendRequestClientError::Connect(error) => classify_connect_error(error),
         FriendRequestClientError::Stream(error) => classify_stream_error(error),
         FriendRequestClientError::Frame(error) => classify_frame_error(error),

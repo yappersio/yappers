@@ -465,7 +465,7 @@ async fn friends() -> Friends {
         .unwrap();
     bob.app.rebuild_account_view(bob.account_id).unwrap();
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
-    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision = FriendControlBody::decision(accepted.decision);
     let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
     FriendRequestIngress::new_with_authority(
         Arc::clone(&alice.app),

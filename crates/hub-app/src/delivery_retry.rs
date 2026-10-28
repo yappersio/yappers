@@ -1684,7 +1684,7 @@ impl<'app> DeliveryRetry<'app> {
                 .send(
                     endpoint,
                     destination,
-                    &FriendControlBody::Decision(FriendDecisionBody {
+                    &FriendControlBody::decision(FriendDecisionBody {
                         ext: Default::default(),
                         version: WireVersion::new(),
                         authority: authority.carrier,

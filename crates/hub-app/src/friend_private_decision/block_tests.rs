@@ -119,7 +119,7 @@ fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
     bob.app.rebuild_account_view(bob.account_id).unwrap();
 
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
-    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision = FriendControlBody::decision(accepted.decision);
     let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
     receive_decision(alice, decision, &decision_authority);
 
@@ -134,7 +134,7 @@ fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
 /// Hands `ended`'s removal to `to`'s friend ingress as its mailbox copy
 /// arrives.
 fn deliver_removal(to: &LocalAccount, ended: EndedFriendship) {
-    let decision = FriendControlBody::Decision(ended.decision);
+    let decision = FriendControlBody::decision(ended.decision);
     let authority = finalized_authority(decision.authority(), &ended.authority_plan);
     receive_decision(to, decision, &authority);
 }
@@ -825,7 +825,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             .is_some()
     );
     let mut notices = alice.app.subscribe_state_invalidations();
-    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision = FriendControlBody::decision(accepted.decision);
     let packet = match &decision {
         FriendControlBody::Decision(body) => body.packet.packet_id,
         _ => unreachable!(),
@@ -898,7 +898,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     assert_eq!(ended.len(), 1);
     let ended = ended.remove(0);
     let packet = ended.decision.packet.packet_id;
-    let decision = FriendControlBody::Decision(ended.decision);
+    let decision = FriendControlBody::decision(ended.decision);
     let authority = finalized_authority(decision.authority(), &ended.authority_plan);
     let mut notices = alice.app.subscribe_state_invalidations();
     crate::friend_test_hooks::fail_next_live_publication(packet);
@@ -1045,7 +1045,7 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
     alice.app.rebuild_account_view(alice.account_id).unwrap();
 
-    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision = FriendControlBody::decision(accepted.decision);
     let packet = match &decision {
         FriendControlBody::Decision(body) => body.packet.packet_id,
         _ => unreachable!(),
@@ -1309,7 +1309,7 @@ fn pending_request_while_an_acceptance_is_in_flight(
         .unwrap();
     bob.app.rebuild_account_view(bob.account_id).unwrap();
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
-    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision = FriendControlBody::decision(accepted.decision);
     let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
     let packet = receive_held(alice, decision, &decision_authority);
     (carols.request_id, finish_while_waiting(alice, packet))
@@ -1392,7 +1392,7 @@ fn friend_while_a_removal_is_in_flight(
         .remove_friend(&bob.device, alice.account_id, 3_000)
         .unwrap();
     let removal = ended.remove(0);
-    let decision = FriendControlBody::Decision(removal.decision);
+    let decision = FriendControlBody::decision(removal.decision);
     let authority = finalized_authority(decision.authority(), &removal.authority_plan);
     let packet = receive_held(alice, decision, &authority);
     finish_while_waiting(alice, packet)
@@ -1487,7 +1487,7 @@ async fn accepting_waits_for_a_publication_staged_after_its_reservation() {
     bob.app.rebuild_account_view(bob.account_id).unwrap();
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
     alice.app.rebuild_account_view(alice.account_id).unwrap();
-    let decision = FriendControlBody::Decision(accepted.decision);
+    let decision = FriendControlBody::decision(accepted.decision);
     let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
     let finisher = held_between_reads(&alice, decision, decision_authority);
 
@@ -1531,7 +1531,7 @@ async fn removing_a_friend_waits_for_a_publication_staged_after_its_check() {
         .remove_friend(&bob.device, alice.account_id, 3_000)
         .unwrap()
         .remove(0);
-    let decision = FriendControlBody::Decision(removal.decision);
+    let decision = FriendControlBody::decision(removal.decision);
     let authority = finalized_authority(decision.authority(), &removal.authority_plan);
     let finisher = held_between_reads(&alice, decision, authority);
 
@@ -1631,7 +1631,7 @@ async fn a_published_friend_stands_through_other_peers_evidence_until_removed() 
         .remove_friend(&bob.device, alice.account_id, 3_000)
         .unwrap()
         .remove(0);
-    let decision = FriendControlBody::Decision(removal.decision);
+    let decision = FriendControlBody::decision(removal.decision);
     let authority = finalized_authority(decision.authority(), &removal.authority_plan);
     receive_held(&alice, decision, &authority);
     assert!(!published(bob.account_id), "Bob's removal ended it");
@@ -1780,7 +1780,7 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
         .remove_friend(&bob.device, alice.account_id, 5_000)
         .unwrap()
         .remove(0);
-    let decision = FriendControlBody::Decision(removal.decision);
+    let decision = FriendControlBody::decision(removal.decision);
     let authority = finalized_authority(decision.authority(), &removal.authority_plan);
     let packet = receive_held(&alice, decision, &authority);
     let queued = alice

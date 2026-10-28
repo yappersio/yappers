@@ -371,7 +371,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         .send(
             node_b_router.endpoint(),
             node_a_router.endpoint().addr(),
-            &FriendControlBody::Decision(accepted.decision),
+            &FriendControlBody::decision(accepted.decision),
             &accepted.authority_plan,
         )
         .await?;
