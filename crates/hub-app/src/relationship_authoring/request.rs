@@ -175,6 +175,7 @@ impl FriendRequestAuthoring<'_> {
             });
         }
         self.app.notify_account_state_changed(account);
+        self.app.signal_delivery_retry_for_new_work(account, peer);
         let _ = self
             .app
             .publish_state_invalidation(account, [crate::StateInvalidationScope::Activity]);

@@ -1,25 +1,38 @@
+//! The actual device-owned retry actor ticks and closes without peer routes or packets.
 use std::{sync::Arc, time::Duration};
 
 use hub_app::{
     DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
-    DeliveryRetryTrigger, HubApp, RetryPolicy,
+    DeliveryRetryTrigger, RetryPolicy,
 };
 use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
+#[path = "support/current_account.rs"]
+#[allow(
+    dead_code,
+    reason = "shared real-account fixture also serves consent and discovery tests"
+)]
+mod current_account;
 
 #[tokio::test]
 async fn retry_runtime_ticks_and_shuts_down_cleanly() {
-    let temp = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
-    let endpoint = EndpointConfig::new(
-        IrohSecretKey::from_bytes(&[211; 32]),
-        EndpointMode::LocalOnly,
-    )
-    .bind()
-    .await
-    .unwrap();
+    let account = current_account::Account::new(
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        111,
+    );
+    let node = account
+        .app
+        .unlock_local_device_password(
+            &hub_crypto::VaultPassword::new("current-first-contact-fixture"),
+            1000,
+        )
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let mut runtime = DeliveryRetryRuntime::spawn(
-        app,
-        endpoint.clone(),
+        Arc::clone(&account.app),
+        node.endpoint().clone(),
+        node.shared_signing_device(),
         Vec::new(),
         DeliveryRetryRuntimeConfig::new(
             Duration::from_millis(10),
@@ -51,5 +64,58 @@ async fn retry_runtime_ticks_and_shuts_down_cleanly() {
     .unwrap();
 
     runtime.shutdown().await.unwrap();
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn retry_owner_refuses_another_device_or_endpoint_before_starting_work() {
+    let account = current_account::Account::new(
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        121,
+    );
+    let other = current_account::Account::new(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        131,
+    );
+    let node = account
+        .app
+        .unlock_local_device_password(
+            &hub_crypto::VaultPassword::new("current-first-contact-fixture"),
+            1000,
+        )
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let wrong_device = DeliveryRetryRuntime::spawn(
+        Arc::clone(&account.app),
+        node.endpoint().clone(),
+        Arc::clone(&other.device),
+        Vec::new(),
+        DeliveryRetryRuntimeConfig::default(),
+    );
+    assert!(matches!(
+        wrong_device,
+        Err(DeliveryRetryRuntimeError::InvalidRoute)
+    ));
+    let endpoint = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&[212; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let wrong_endpoint = DeliveryRetryRuntime::spawn(
+        Arc::clone(&account.app),
+        endpoint.clone(),
+        node.shared_signing_device(),
+        Vec::new(),
+        DeliveryRetryRuntimeConfig::default(),
+    );
+    assert!(matches!(
+        wrong_endpoint,
+        Err(DeliveryRetryRuntimeError::InvalidRoute)
+    ));
     endpoint.close().await;
+    node.shutdown().await;
 }

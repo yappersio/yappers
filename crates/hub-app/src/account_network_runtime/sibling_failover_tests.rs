@@ -531,6 +531,7 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
     let mut delivery_runtime = crate::DeliveryRetryRuntime::spawn(
         Arc::clone(&caller.app),
         caller_endpoint.clone(),
+        Arc::clone(&caller.device),
         routes.delivery,
         crate::DeliveryRetryRuntimeConfig::default(),
     )

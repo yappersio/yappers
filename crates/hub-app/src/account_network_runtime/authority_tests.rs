@@ -708,6 +708,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
     let mut delivery = DeliveryRetryRuntime::spawn(
         Arc::clone(&a.app),
         a_node.endpoint().clone(),
+        a_node.shared_signing_device(),
         vec![route],
         DeliveryRetryRuntimeConfig::default(),
     )

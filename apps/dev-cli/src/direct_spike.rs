@@ -404,6 +404,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let mut retry = DeliveryRetryRuntime::spawn(
         Arc::clone(&node_a_app),
         node_a_router.endpoint().clone(),
+        Arc::clone(&node_a_device),
         vec![retry_route],
         DeliveryRetryRuntimeConfig::new(Duration::from_secs(3_600), 10, RetryPolicy::new(1, 1)?)?,
     )?;

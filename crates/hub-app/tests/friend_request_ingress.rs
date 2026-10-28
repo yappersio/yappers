@@ -2251,6 +2251,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     let mut retry_runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&reopened),
         client.clone(),
+        Arc::clone(&sender_device),
         Vec::new(),
         DeliveryRetryRuntimeConfig::new(
             Duration::from_secs(3_600),
@@ -3706,6 +3707,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     let runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
+        Arc::clone(&sender_device),
         Vec::new(),
         DeliveryRetryRuntimeConfig::new(
             Duration::from_secs(3_600),
@@ -3903,6 +3905,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     let mut restarted_runtime = DeliveryRetryRuntime::spawn(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
+        Arc::clone(&sender_device),
         vec![
             DeliveryRetryRoute::new(
                 &sender_app,

@@ -680,6 +680,7 @@ impl AccountNetworkRuntime {
         let delivery_retry = DeliveryRetryRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
+            Arc::clone(&device),
             routes.delivery,
             config.delivery_retry,
         )?;

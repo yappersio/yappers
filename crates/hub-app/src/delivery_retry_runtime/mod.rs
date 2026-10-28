@@ -13,6 +13,7 @@ use crate::{
 };
 
 use crate::runtime_actor::{ActorError, ActorHandle};
+mod requests;
 mod scheduler;
 
 /// One route per relationship peer: friends and pending requests (removal-only peers past it are
@@ -635,15 +636,26 @@ pub struct DeliveryRetryRuntime {
 }
 
 impl DeliveryRetryRuntime {
-    /// Starts delivery retry for the given routes. Routes prove transport
-    /// eligibility only.
+    /// Starts the current device's retry owner, including frozen requests when no peer route exists.
+    /// Routes prove transport eligibility only; the actual endpoint/device owns account work.
     pub fn spawn(
         app: Arc<HubApp>,
         endpoint: IrohEndpoint,
+        local_device: Arc<hub_crypto::DeviceKeyBundle>,
         initial_routes: Vec<DeliveryRetryRoute>,
         config: DeliveryRetryRuntimeConfig,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         DeliveryRetryRuntimeConfig::new(config.interval, config.batch_limit, config.policy)?;
+        let identity = app
+            .store()
+            .local_identity()?
+            .ok_or(DeliveryRetryRuntimeError::InvalidRoute)?;
+        if identity.device_id() != local_device.device_id()
+            || identity.device_generation() != local_device.generation()
+            || identity.iroh_endpoint_id().as_bytes() != endpoint.id().as_bytes()
+        {
+            return Err(DeliveryRetryRuntimeError::InvalidRoute);
+        }
         let wakes = app
             .delivery_retry_wakes
             .subscribe(initial_routes.iter().map(DeliveryRetryRoute::key));
@@ -653,6 +665,10 @@ impl DeliveryRetryRuntime {
         let join = scheduler::spawn_runtime(
             app,
             endpoint,
+            requests::RequestRetryOwner {
+                account: identity.account_id(),
+                device: local_device,
+            },
             initial_routes,
             config,
             wakes,
@@ -779,6 +795,9 @@ enum RuntimeCommand {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryRetryRuntimeError {
+    /// The current durable endpoint/device identity could not be loaded.
+    #[error(transparent)]
+    LocalIdentity(#[from] hub_store::StoreError),
     #[error("delivery retry runtime configuration is invalid")]
     InvalidConfig,
     #[error("delivery retry route is invalid")]

@@ -201,6 +201,7 @@ impl PendingRouteSelector {
 pub(super) fn spawn_runtime(
     app: Arc<HubApp>,
     endpoint: IrohEndpoint,
+    request_owner: super::requests::RequestRetryOwner,
     initial_routes: Vec<DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
     wakes: Arc<WakeInbox>,
@@ -213,6 +214,7 @@ pub(super) fn spawn_runtime(
         app,
         endpoint,
         RuntimeInputs {
+            request_owner,
             routes,
             config,
             wakes,
@@ -432,6 +434,7 @@ struct ExplicitRetryRequest {
 }
 
 struct RuntimeInputs {
+    request_owner: super::requests::RequestRetryOwner,
     routes: BTreeMap<(AccountId, AccountId), DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
     wakes: Arc<WakeInbox>,
@@ -442,6 +445,7 @@ struct RuntimeInputs {
 
 async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeInputs) {
     let RuntimeInputs {
+        request_owner,
         mut routes,
         config,
         wakes,
@@ -472,6 +476,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let mut explicit_retries = BTreeMap::<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>::new();
     let mut observed_addr = endpoint.addr();
     let mut sweeps = SweepClock::new(config.interval);
+    let mut request_cursor = Some(super::requests::RequestRetryCursor::default());
+    let mut request_jobs = tokio::task::JoinSet::new();
+    let mut request_pending = true;
     // Every turn hands the free peer owners their flushes with the same state.
     macro_rules! spawn_owners {
         () => {
@@ -496,8 +503,36 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     spawn_owners!();
     loop {
         tokio::select! {
+            () = tokio::task::yield_now(), if request_pending && request_cursor.is_some() && request_jobs.is_empty() => {
+                if let Some(cursor) = request_cursor.take() {
+                    request_pending = false;
+                    request_jobs.spawn(cursor.resume(
+                        Arc::clone(&app), endpoint.clone(), request_owner.account,
+                        Arc::clone(&request_owner.device),
+                    ));
+                }
+            },
+            Some(completed) = request_jobs.join_next(), if !request_jobs.is_empty() => {
+                match completed {
+                    Ok((cursor, report)) => {
+                        request_cursor = Some(cursor);
+                        request_pending |= report.more;
+                        if let Some(delay) = report.retry_in {
+                            sweeps.at = sweeps.at.min(tokio::time::Instant::now() + delay.max(config.interval));
+                        }
+                        if let Some(error) = report.issue {
+                            tracing::debug!(?error, "request continuation remains pending");
+                        }
+                    }
+                    Err(error) => {
+                        request_cursor = Some(super::requests::RequestRetryCursor::default());
+                        tracing::warn!(?error, "request continuation worker ended");
+                    }
+                }
+            },
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::Upsert { route, reply }) => {
+                    request_pending = true;
                     let result = if !routes.contains_key(&route.key())
                         && routes.len() >= MAX_DELIVERY_RETRY_ROUTES
                     {
@@ -607,6 +642,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 None => return,
             },
             () = wakes.notified() => {
+                request_pending = true;
                 for (key, peer_seen) in wakes.take() {
                     if !routes.contains_key(&key) {
                         continue;
@@ -623,6 +659,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
                 observed_addr = changed;
+                request_pending = true;
                 // This device's own network changed: every peer may be
                 // reachable again.
                 peer_backoff.clear();
@@ -643,6 +680,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 spawn_owners!();
             },
             () = tokio::time::sleep_until(sweeps.at) => {
+                request_pending = true;
                 let selected = match selector.due(&app, unix_now_ms_saturating()) {
                     Ok(keys) => keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>(),
                     Err(error) => {

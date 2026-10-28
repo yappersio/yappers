@@ -33,6 +33,11 @@ pub(crate) struct Account {
     pub(crate) id: AccountId,
 }
 impl Account {
+    /// Releases application/key handles while keeping this real database alive for restart tests.
+    #[allow(dead_code, reason = "used by restart-only integration targets")]
+    pub(crate) fn into_directory(self) -> tempfile::TempDir {
+        self._directory
+    }
     /// Installs actual password vaults, governance, current controls and the compact card.
     pub(crate) fn new(words: &str, marker: u8) -> Self {
         let directory = tempfile::tempdir().unwrap();
