@@ -305,7 +305,7 @@ pub use mirror_bookkeeping::{
     MirrorProgressCursor, MirrorProgressPage, MirrorRoomProgress, MirrorSourceTarget,
 };
 pub use outbox::{
-    AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
+    AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery,
     OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState,
     OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage, SenderSelector,
 };

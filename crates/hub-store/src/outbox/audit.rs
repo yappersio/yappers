@@ -19,7 +19,13 @@ pub(crate) fn audit_packet_allocators(database: &redb::Database) -> Result<(), O
     }
     for entry in outbox.iter()? {
         let (key, value) = entry?;
-        let meta = decode_meta(value.value())?;
+        let meta = match decode_meta(value.value()) {
+            Ok(meta) => meta,
+            // Future metadata cannot authorize allocation or transport. Keep its
+            // existing usage charge and exact bytes; it is not startup corruption.
+            Err(OutboxStoreError::Canonical(CanonicalWireError::Unknown(_))) => continue,
+            Err(error) => return Err(error),
+        };
         if meta.state != OutboxState::Pending {
             continue;
         }
@@ -139,8 +145,8 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
                 }
             }
         }
-        audit_delivery_attempts(&attempts, delivery_id, meta)?;
-        audit_delivery_receipts(&receipts, delivery_id, meta)?;
+        audit_delivery_attempts(&attempts, delivery_id, &meta)?;
+        audit_delivery_receipts(&receipts, delivery_id, &meta)?;
     }
 
     let persisted_usage = usage
@@ -172,7 +178,7 @@ fn retained_attempt_range(attempt_count: u32) -> std::ops::RangeInclusive<u32> {
 fn audit_delivery_attempts(
     attempts: &impl ReadableTable<&'static [u8], &'static [u8]>,
     delivery_id: DeliveryId,
-    meta: DeliveryMeta,
+    meta: &DeliveryMeta,
 ) -> Result<(), OutboxStoreError> {
     for attempt_number in retained_attempt_range(meta.attempt_count) {
         let attempt = attempts
@@ -195,7 +201,7 @@ fn audit_delivery_attempts(
 fn audit_delivery_receipts(
     receipts: &impl ReadableTable<&'static [u8], &'static [u8]>,
     delivery_id: DeliveryId,
-    meta: DeliveryMeta,
+    meta: &DeliveryMeta,
 ) -> Result<(), OutboxStoreError> {
     let mut start = [0_u8; 52];
     start[..16].copy_from_slice(delivery_id.as_bytes());
@@ -224,7 +230,7 @@ fn validate_archived_receipt(
     key: &[u8],
     value: &[u8],
     delivery_id: DeliveryId,
-    meta: DeliveryMeta,
+    meta: &DeliveryMeta,
 ) -> Result<(), OutboxStoreError> {
     if key.len() != 52 {
         return Err(OutboxStoreError::Corrupt("receipt archive key is invalid"));
@@ -343,7 +349,7 @@ fn audit_receipt_rows(
         if meta.state != OutboxState::Delivered {
             return Err(OutboxStoreError::Corrupt("orphan receipt archive"));
         }
-        validate_archived_receipt(key, value.value(), delivery_id, meta)?;
+        validate_archived_receipt(key, value.value(), delivery_id, &meta)?;
     }
     Ok(())
 }

@@ -1,9 +1,6 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{
-        AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, PacketId, RelationshipEventId,
-    },
+    ids::{AccountId, DeliveryId, DeviceId, GovernanceOpId, PacketId, RelationshipEventId},
     packet::PacketEnvelope,
     receipt::Receipt,
     relationship_publication::RelationshipDocumentRecord,
@@ -21,8 +18,6 @@ use crate::{Store, StoreError, schema};
 const VALUE_VERSION: u16 = 1;
 const ALLOCATOR_BYTES: usize = 2 + 8;
 const USAGE_BYTES: usize = 2 + 8 + 8;
-const META_BYTES: usize =
-    2 + 1 + 32 + 32 + 4 + 32 + 4 + 8 + 4 + 8 + 8 + 1 + 8 + 1 + 8 + 1 + 4 + 32 + 32 + 32 + 8 + 8;
 const ATTEMPT_BYTES: usize = 2 + 8 + 8;
 const MAX_PENDING_DELIVERIES: u64 = 10_000;
 const MAX_PENDING_BYTES: u64 = 512 * 1024 * 1024;
@@ -128,20 +123,9 @@ pub struct OutboxDelivery {
     pub envelope: PacketEnvelope,
     pub attempt_count: u32,
     pub next_retry_at_ms: u64,
-    pub mailbox_copy: Option<OutboxMailboxCopyState>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OutboxMailboxCopyState {
-    pub delivery_revision: u32,
-    pub mailbox_endpoint_id: IrohEndpointId,
-    pub mailbox_inbox_id: MailboxInboxId,
-    pub submission_capability_id: CapabilityId,
-    pub acknowledged_at_ms: u64,
-    pub requested_copy_expires_at_ms: u64,
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct DeliveryMeta {
     state: OutboxState,
     sender: SenderSelector,
@@ -153,7 +137,7 @@ struct DeliveryMeta {
     envelope_bytes: u64,
     last_attempt_at_ms: Option<u64>,
     terminal_at_ms: Option<u64>,
-    mailbox_copy: Option<OutboxMailboxCopyState>,
+    ext: hub_core::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -188,6 +172,7 @@ pub struct OutboxRepository<'store> {
 mod audit;
 mod codec;
 mod mailbox_next;
+mod metadata;
 mod pending_index;
 mod repository;
 mod support;
@@ -197,6 +182,7 @@ mod terminal;
 pub(crate) use audit::audit_delivery_history;
 pub(crate) use audit::audit_packet_allocators;
 use codec::*;
+use metadata::{decode_meta, encode_meta};
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
     audit_pending_index, rebuild_pending_index, retirement_blocked_in_write,
@@ -250,12 +236,6 @@ pub enum OutboxStoreError {
     NotExpired,
     #[error("outbox retry schedule is invalid")]
     InvalidRetrySchedule,
-    #[error("outbox mailbox copy acknowledgement is invalid")]
-    InvalidMailboxCopy,
-    #[error("outbox mailbox copy does not match the active delivery revision")]
-    MailboxCopyMismatch,
-    #[error("outbox mailbox copy must be retired before refreshing the delivery revision")]
-    MailboxCopyRetirementRequired,
     #[error("outbox attempt count is exhausted")]
     AttemptCountExhausted,
     #[error("outbox query limit is outside 1..=100")]
@@ -314,7 +294,7 @@ mod tests {
         device_sync::SyncHeads,
         document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
         governance::GovernanceRefs,
-        ids::{FriendRequestId, ManifestId, RelationshipEventId},
+        ids::{FriendRequestId, IrohEndpointId, ManifestId, RelationshipEventId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
@@ -451,7 +431,10 @@ mod tests {
             drop(value);
             meta.next_retry_at_ms = 5000;
             table
-                .insert(target.as_bytes().as_slice(), encode_meta(meta).as_slice())
+                .insert(
+                    target.as_bytes().as_slice(),
+                    encode_meta(&meta).unwrap().as_slice(),
+                )
                 .unwrap();
             reindex_pending_in_write(&write, target, &meta).unwrap();
         }
@@ -520,7 +503,7 @@ mod tests {
             envelope_bytes: 0,
             last_attempt_at_ms: None,
             terminal_at_ms: Some(terminal_at_ms),
-            mailbox_copy: None,
+            ext: Default::default(),
         }
     }
 
@@ -551,7 +534,7 @@ mod tests {
                     state,
                     sequence as u64,
                 );
-                let encoded = encode_meta(meta);
+                let encoded = encode_meta(&meta).unwrap();
                 outbox
                     .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                     .unwrap();
@@ -662,7 +645,7 @@ mod tests {
                 outbox
                     .insert(
                         delivery_id.as_bytes().as_slice(),
-                        encode_meta(meta).as_slice(),
+                        encode_meta(&meta).unwrap().as_slice(),
                     )
                     .unwrap();
                 insert_terminal_index(&mut terminal_index, row, delivery_id).unwrap();
@@ -1118,7 +1101,7 @@ mod tests {
                 outbox
                     .insert(
                         delivery_id.as_bytes().as_slice(),
-                        encode_meta(meta).as_slice(),
+                        encode_meta(&meta).unwrap().as_slice(),
                     )
                     .unwrap();
                 reindex_pending_in_write(&write, delivery_id, &meta).unwrap();
@@ -1151,7 +1134,7 @@ mod tests {
                 outbox
                     .insert(
                         u128::from(id).to_be_bytes().as_slice(),
-                        encode_meta(meta).as_slice(),
+                        encode_meta(&meta).unwrap().as_slice(),
                     )
                     .unwrap();
             }
