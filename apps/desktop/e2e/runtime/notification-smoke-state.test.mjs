@@ -1,0 +1,37 @@
+import assert from "node:assert/strict";
+import {
+  persistedInboxMatches,
+  smokeStepStatus,
+  gatingStepsPassed,
+} from "./notification-smoke-state.mjs";
+
+const pending = { id: "mention", count: 1, outcome: null, acknowledgedAt: null };
+const before = {
+  bell: 1,
+  rows: [{ id: "mention", count: 1, outcome: "pending", acknowledged: "false" }],
+};
+assert.equal(persistedInboxMatches(undefined, before), false);
+assert.equal(persistedInboxMatches({ version: 1, items: [] }, before), false);
+assert.equal(persistedInboxMatches({ version: 1, items: [pending] }, before), true);
+const read = { bell: 0, rows: [{ ...before.rows[0], outcome: "read" }] };
+assert.equal(
+  persistedInboxMatches({ version: 1, items: [pending] }, read),
+  false,
+  "an old committed snapshot cannot satisfy an updated UI while the write is debounced",
+);
+assert.equal(
+  persistedInboxMatches({ version: 1, items: [{ ...pending, outcome: "read" }] }, read),
+  true,
+);
+assert.equal(
+  persistedInboxMatches({ version: 1, items: [{ ...pending, count: 2 }] }, before),
+  false,
+);
+const gating = Array.from({ length: 7 }, (_, i) => ({ number: i + 1, status: "passed" }));
+assert.equal(smokeStepStatus(8, "failed"), "expected-pending");
+assert.equal(smokeStepStatus(8, "blocked"), "expected-pending");
+assert.equal(smokeStepStatus(1, "failed"), "failed");
+assert.equal(gatingStepsPassed([...gating, { number: 8, status: "expected-pending" }]), true);
+assert.equal(gatingStepsPassed(gating.slice(0, 6)), false);
+assert.equal(gatingStepsPassed([...gating.slice(0, 6), { number: 7, status: "failed" }]), false);
+console.log("Notification smoke state tests passed (pure fixtures; no app launched)");

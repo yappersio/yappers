@@ -19,13 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import {
-  assertBackgroundCapableExecutable,
-  readForegroundWindow,
-  enforceForegroundGuard,
-  applyBackgroundEnvironment,
-  backgroundModeEnabled,
-} from "./background-guard.mjs";
+import { assertRuntimeE2eExecutable, assertNoticeSinkSupported } from "./runtime-feature.mjs";
 
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
@@ -37,7 +31,6 @@ const RUNTIME_MARKER = ".hub-runtime-owner";
 const JOB_SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), "job-supervisor.ps1");
 const reservedCdpPorts = new Set();
 const runtimeOwners = new WeakMap();
-const activeDesktopClients = new Set();
 const IS_LINUX = process.platform === "linux";
 const NETWORK_MODE = process.env.HUB_E2E_NETWORK_MODE ?? "local";
 
@@ -191,13 +184,10 @@ export async function launchDesktopClient({
   const mailboxPath =
     mailboxConfig !== null && mailboxConfig !== undefined ? path.resolve(mailboxConfig) : null;
   await access(expectedExe);
-  const background = backgroundModeEnabled({ ...process.env, ...extraEnv });
-  if (background) await assertBackgroundCapableExecutable(expectedExe);
-  const foregroundBefore = background ? readForegroundWindow() : null;
+  await assertRuntimeE2eExecutable(expectedExe);
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
-  let trackedClient;
   try {
     reservation = await reserveLoopbackPort();
     const port = reservation.port;
@@ -208,7 +198,6 @@ export async function launchDesktopClient({
     Object.assign(env, {
       HUB_DATA_DIR: client.dataDir,
     });
-    if (background) applyBackgroundEnvironment(env, client, extraEnv.HUB_E2E_NOTIFICATION_LOG);
     if (NETWORK_MODE === "local") env.HUB_NETWORK_LOCAL_ONLY = "1";
     if (IS_LINUX) {
       Object.assign(env, {
@@ -226,8 +215,9 @@ export async function launchDesktopClient({
         env.__NV_DISABLE_EXPLICIT_SYNC = "1";
       }
     } else {
+      const browserArguments = [`--remote-debugging-port=${port}`, "--lang=en-US"];
       Object.assign(env, {
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion`,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: browserArguments.join(" "),
         WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,
       });
     }
@@ -240,12 +230,7 @@ export async function launchDesktopClient({
       startupTimeoutMs,
     });
     ownerState.activeProcesses.add(ownedProcess.child);
-    trackedClient = { ...ownedProcess, client, browser: null, expectedExe,
-      label: `${client.clientId} launch ${client.launches + 1}`, port,
-      endpoint: `http://127.0.0.1:${port}` };
-    // Include not-yet-ready clients too: a foreground violation stops the
-    // entire owned batch, even while another client is still starting.
-    activeDesktopClients.add(trackedClient);
+
   } catch (error) {
     const cleanupErrors = [];
     try {
@@ -333,7 +318,8 @@ export async function launchDesktopClient({
       }, startupTimeoutMs, `${label} did not expose the Tauri invoke bridge`);
       page.on("pageerror", (error) => pageErrors.push(String(error)));
     }
-    const app = Object.assign(trackedClient, {
+    const app = {
+      ...ownedProcess,
       browser,
       appPid,
       child,
@@ -344,14 +330,7 @@ export async function launchDesktopClient({
       page,
       pageErrors,
       port,
-    });
-    const foregroundAfter = background ? readForegroundWindow() : null;
-    if (background) {
-      await enforceForegroundGuard(
-        foregroundBefore, foregroundAfter, [...activeDesktopClients], stopDesktopClient,
-      );
-    }
-    app.foregroundCheck = { before: foregroundBefore, after: foregroundAfter };
+    };
     return app;
   } catch (error) {
     error.runtimeStartup = {
@@ -374,7 +353,6 @@ export async function launchDesktopClient({
     }
     if (child.exitCode !== null || child.signalCode !== null) {
       ownerState.activeProcesses.delete(child);
-      activeDesktopClients.delete(trackedClient);
     }
     if (cleanupErrors.length > 0) {
       throw new AggregateError([error, ...cleanupErrors], `${label} startup and cleanup failed`);
@@ -391,41 +369,13 @@ export async function stopDesktopClient(app) {
     failures.push(error);
   }
   try {
+    // Windows waits on the original process/job handles in the supervisor;
+    // Linux waits for the owned process group. No PID-reuse/EPERM probe.
     await terminateOwnedProcess(app.child, app.label);
-    // On Windows the supervisor can exit before the kernel has finished
-    // terminating the GUI process. A restart must not race its instance lock.
-    await pollUntil(
-      () => {
-        try {
-          process.kill(app.appPid, 0);
-          return false;
-        } catch (error) {
-          if (error?.code === "ESRCH") return true;
-          throw error;
-        }
-      },
-      {
-        timeoutMs: 10_000,
-        intervalMs: 50,
-        shouldRetryError: () => false,
-        message: `${app.label} native process did not exit after its supervisor`,
-      },
-    );
-    if (!IS_LINUX && app.endpoint) {
-      assert.equal(new URL(app.endpoint).hostname, "127.0.0.1");
-      await pollUntil(async () => {
-        try {
-          await fetch(`${app.endpoint}/json/version`, { signal: AbortSignal.timeout(300) });
-          return false;
-        } catch { return true; }
-      }, { timeoutMs: 10_000, intervalMs: 50,
-        message: `${app.label} WebView CDP endpoint remained after job shutdown` });
-    }
   } catch (error) {
     failures.push(error);
   }
   if (app.child.exitCode !== null || app.child.signalCode !== null) {
-    activeDesktopClients.delete(app);
     getOwnerState(app.client.owner).activeProcesses.delete(app.child);
   }
   if (failures.length > 0) {
@@ -461,11 +411,7 @@ export async function launchOwnedProcess({
   const expectedExe = path.resolve(executable);
   await access(expectedExe);
   env = { ...env };
-  if (
-    backgroundModeEnabled(env) &&
-    /^(yappers|hub-desktop)(\.exe)?$/iu.test(path.basename(expectedExe))
-  )
-    await assertBackgroundCapableExecutable(expectedExe);
+  await assertNoticeSinkSupported(expectedExe, env);
   assert.ok(Array.isArray(argv) && argv.every((value) => typeof value === "string"));
   if (IS_LINUX) {
     const child = spawn(expectedExe, argv, {
@@ -494,8 +440,9 @@ export async function launchOwnedProcess({
       "-JobName",
       jobName,
     ],
-    { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
   );
+  child.stdin.on("error", () => {}); // Exit/timeout below owns broken-pipe reporting.
   try {
     const ready = await readSupervisorReady(child, startupTimeoutMs);
     assert.ok(Number.isInteger(ready.pid) && ready.pid > 0, "job supervisor returned invalid pid");
@@ -525,8 +472,18 @@ export async function terminateOwnedProcess(child, label) {
   }
   if (child.exitCode !== null || child.signalCode !== null) return;
   assert.ok(Number.isInteger(child.pid) && child.pid > 0, `${label} process has no pid`);
-  assert.equal(child.kill(), true, `${label} supervisor handle could not be terminated`);
-  await waitForExit(child, 5_000, `${label} job supervisor did not exit`);
+  try {
+    assert.ok(child.stdin?.writable, `${label} supervisor control pipe is closed`);
+    child.stdin.end("stop\n");
+    await waitForExit(child, 15_000, `${label} job supervisor did not confirm native exit`);
+    assert.equal(child.exitCode, 0, `${label} owned job cleanup failed`);
+  } catch (error) {
+    // Kill-on-job-close is the fail-safe, but never claim handle-confirmed
+    // cleanup after the supervisor failed its explicit shutdown protocol.
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await waitForExit(child, 5_000, `${label} supervisor fail-safe did not exit`);
+    throw error;
+  }
 }
 
 export function assertLoopbackPortOwnedByJob(port, jobName) {

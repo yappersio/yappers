@@ -33,7 +33,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
-import { assertBackgroundCapableExecutable } from "./runtime/background-guard.mjs";
+import { assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -85,8 +85,7 @@ let failure = null;
 
 assert.notEqual(path.resolve(aliceDataDir), path.resolve(bobDataDir));
 await access(desktopExecutable);
-if (process.env.HUB_E2E_BACKGROUND === "1")
-  await assertBackgroundCapableExecutable(desktopExecutable);
+await assertRuntimeE2eExecutable(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
 
