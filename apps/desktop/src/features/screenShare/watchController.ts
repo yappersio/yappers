@@ -112,6 +112,8 @@ export interface WatchController {
   watch(sharer: StreamPeer): Promise<WatchResult>;
   /** Stops watching, or takes back a watch that is under way. */
   stop(): Promise<void>;
+  /** Waits for cancelled bridge opens to release their late handles. */
+  drained(): Promise<void>;
   /** A stage shows: the video runs until the returned release runs and no other stage shows. */
   holdStage(): () => void;
   /** Whether a stage shows now, which tells a watch's ending itself. */
@@ -219,6 +221,16 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   let current: Session | null = null;
   /** Grows with every `watch`, `stop` and automatic watch: an older attempt gives up at it. */
   let attempts = 0;
+  const opens = new Set<Promise<Opened>>();
+  const waits = new Map<number, () => void>();
+  const waitFor = (ms: number) => new Promise<void>(resolve => {
+    const timer = dependencies.setTimeout(() => { waits.delete(timer); resolve(); }, ms);
+    waits.set(timer, resolve);
+  });
+  const cancelWaits = () => {
+    for (const [timer, resolve] of waits) { dependencies.clearTimeout(timer); resolve(); }
+    waits.clear();
+  };
   let sessions = 0;
   let endedSeq = 0;
   let holds = 0;
@@ -280,6 +292,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       if (current === null || dependencies.callKey() === current.call) return;
       const session = current;
       attempts += 1;
+      cancelWaits();
       endRestartWait();
       void endCurrent();
       finish(session.sharer, "call_left");
@@ -452,7 +465,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   });
 
   /** Asks the sharer to send once; a session comes of it or a refusal. */
-  const open = async (sharer: StreamPeer, attempt: number, auto: boolean, restartOld:readonly string[]|null, call: string | null): Promise<Opened> => {
+  const openOnce = async (sharer: StreamPeer, attempt: number, auto: boolean, restartOld:readonly string[]|null, call: string | null): Promise<Opened> => {
     let decoders: readonly ScreenShareCodec[];
     try {
       decoders = await dependencies.decoders();
@@ -509,12 +522,25 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     }
     // Same turn as the promise: the bridge's first handler call comes after it.
     session.handle = handle;
-    session.decoder = dependencies.createDecoder(hooksOf(session));
-    session.decoder.attachCanvas(dependencies.createCanvas());
-    watchWindow();
-    if (restartOld === null) update({ phase: "watching" });
-    syncVideo();
-    return { ok: true };
+    try {
+      session.decoder = dependencies.createDecoder(hooksOf(session));
+      session.decoder.attachCanvas(dependencies.createCanvas());
+      watchWindow();
+      if (restartOld === null) update({ phase: "watching" });
+      syncVideo();
+      return { ok: true };
+    } catch (error) {
+      closeSession(session);
+      await handle.stop().catch(() => undefined);
+      return { ok: false, code: dependencies.errorCode(error) };
+    }
+  };
+
+  const open = (...args: Parameters<typeof openOnce>): Promise<Opened> => {
+    const pending = openOnce(...args);
+    opens.add(pending);
+    void pending.finally(() => opens.delete(pending)).catch(() => undefined);
+    return pending;
   };
 
   /** `open`, asking again while the sharer has no link to this device yet. */
@@ -532,9 +558,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       if (opened === "cancelled" || attempt !== attempts) return CANCELLED;
       if (opened.ok) return { ok: true };
       if (opened.code === UNREACHABLE && dependencies.now() - startedAt < UNREACHABLE_GIVE_UP_MS) {
-        await new Promise<void>((resolve) =>
-          dependencies.setTimeout(resolve, UNREACHABLE_RETRY_MS),
-        );
+        await waitFor(UNREACHABLE_RETRY_MS);
         if (attempt !== attempts) return CANCELLED;
         continue;
       }
@@ -550,12 +574,13 @@ export function createWatchController(dependencies: WatchControllerDependencies)
    */
   const rewatch = async (sharer: StreamPeer, restartOld:readonly string[]|null=null): Promise<void> => {
     attempts += 1;
+      cancelWaits();
     const attempt = attempts;
     const call=dependencies.callKey();
     if (restartOld === null) update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });
     const wait = Math.floor(dependencies.random() * REWATCH_JITTER_MS);
     if (wait > 0) {
-      await new Promise<void>((resolve) => dependencies.setTimeout(resolve, wait));
+      await waitFor(wait);
       if (attempt !== attempts) return;
       if (dependencies.callKey()!==call){finish(sharer,"call_left");return;}
     }
@@ -580,6 +605,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
         return { ok: true };
       }
       attempts += 1;
+      cancelWaits();
       const attempt = attempts;
       const call = dependencies.callKey();
       clearEndedTimer();
@@ -593,8 +619,10 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       }
       return run(sharer, attempt, false);
     },
+    async drained() { await Promise.all([...opens]); },
     async stop() {
       attempts += 1;
+      cancelWaits();
       const attempt = attempts;
       clearEndedTimer();
       endRestartWait();
@@ -654,10 +682,10 @@ function currentCallKey(): string | null {
 }
 
 /** The controller's view of the real webview and bridge. */
-function browserDependencies(): WatchControllerDependencies {
+function browserDependencies(camera = false): WatchControllerDependencies {
   return {
     decoders: async () => (await screenShareCapabilities.load()).decoders,
-    watch: watchScreenShare,
+    watch: (peer, decoders, handlers) => watchScreenShare(peer, decoders, handlers, camera),
     createDecoder: (hooks) => createStreamDecoder(hooks),
     createCanvas: () => document.createElement("canvas"),
     isSharerLive: isPeerLive,
@@ -685,3 +713,8 @@ function browserDependencies(): WatchControllerDependencies {
 
 /** The app's one watch controller. */
 export const watchController: WatchController = createWatchController(browserDependencies());
+
+/** Uses the same decoder/retry lifecycle with an independent camera handle. */
+export function createCameraWatchController(): WatchController {
+  return createWatchController(browserDependencies(true));
+}

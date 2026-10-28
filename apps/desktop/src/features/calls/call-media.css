@@ -1,0 +1,27 @@
+@layer hub.features {
+  .call-media-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    gap: var(--space-3);
+  }
+  .call-media-tile {
+    position: relative;
+    overflow: hidden;
+    min-width: 0;
+    aspect-ratio: 16 / 9;
+  }
+  .call-media-name {
+    position: absolute;
+    inset-inline: var(--space-2);
+    bottom: var(--space-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .call-media-pager {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-3);
+  }
+}

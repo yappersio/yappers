@@ -178,6 +178,7 @@ pub async fn screen_share_stop(state: State<'_, DesktopState>) -> Result<(), Com
 pub async fn screen_share_watch(
     sharer: StreamPeerDto,
     decoders: Vec<CodecDto>,
+    camera: Option<bool>,
     frames: Channel<InvokeResponseBody>,
     state: State<'_, DesktopState>,
 ) -> Result<(), CommandError> {
@@ -194,7 +195,7 @@ pub async fn screen_share_watch(
         frames.send(body).is_ok()
     });
     state
-        .screen_share_watch(sharer, &decoders, channel, sink)
+        .screen_share_watch(sharer, &decoders, channel, sink, camera.unwrap_or(false))
         .await
         .map_err(Into::into)
 }
@@ -202,28 +203,34 @@ pub async fn screen_share_watch(
 #[tauri::command]
 pub async fn screen_share_watch_video(
     video: bool,
+    channel: Option<u32>,
     state: State<'_, DesktopState>,
 ) -> Result<(), CommandError> {
     state
-        .screen_share_watch_video(video)
+        .screen_share_watch_video_for(channel, video)
         .await
         .map_err(Into::into)
 }
 
 #[tauri::command]
 pub async fn screen_share_request_keyframe(
+    channel: Option<u32>,
     state: State<'_, DesktopState>,
 ) -> Result<(), CommandError> {
     state
-        .screen_share_request_keyframe()
+        .screen_share_request_keyframe_for(channel)
         .await
         .map_err(Into::into)
 }
 
 /// Answers at once on the main thread.
 #[tauri::command]
-pub fn screen_share_report_decoder(frames: u16, state: State<'_, DesktopState>) {
-    state.screen_share_report_decoder(frames);
+pub fn screen_share_report_decoder(
+    frames: u16,
+    channel: Option<u32>,
+    state: State<'_, DesktopState>,
+) {
+    state.screen_share_report_decoder_for(channel, frames);
 }
 
 /// The webview received `received` frames of the watch on `channel` in all:
@@ -234,8 +241,14 @@ pub fn screen_share_ack_frames(channel: u32, received: u64, state: State<'_, Des
 }
 
 #[tauri::command]
-pub async fn screen_share_unwatch(state: State<'_, DesktopState>) -> Result<(), CommandError> {
-    state.screen_share_unwatch().await.map_err(Into::into)
+pub async fn screen_share_unwatch(
+    channel: Option<u32>,
+    state: State<'_, DesktopState>,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_unwatch_for(channel)
+        .await
+        .map_err(Into::into)
 }
 
 /// Starts the task that turns screen share changes into the desktop's

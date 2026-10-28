@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { startCallCameraCapture } from "../../calls/callMediaRuntime";
 
 import { startCamera, stopCamera } from "../../screenShare/cameraActions";
 import { useScreenShareCapabilities } from "../../screenShare/useScreenShare";
@@ -13,22 +14,12 @@ export function startDmVideoCapture(
 ): (() => void) | undefined {
   const session = store.getState(), callId = session.state.call?.callId;
   if (!session.current() || !session.takeVideoIntent(available)) return;
-  let active = true;
-  const current = () => {
+  return startCallCameraCapture(store.subscribe, () => {
     const now = store.getState();
-    return active && now.current() && now.activation === session.activation &&
+    return now.current() && now.activation === session.activation &&
       now.state.call?.callId === callId && now.state.call?.phase === "in_call" &&
       now.pending !== "hangUp";
-  };
-  function release(cancel = false) {
-    if (!active) return;
-    active = false;
-    unsubscribe();
-    if (cancel) void stop();
-  }
-  const unsubscribe = store.subscribe(() => { if (!current()) release(true); });
-  void start(current).finally(release);
-  return () => release(true);
+  }, start, stop);
 }
 
 /** Shared by phone and desktop; consume before capture can await or an effect can run again. */

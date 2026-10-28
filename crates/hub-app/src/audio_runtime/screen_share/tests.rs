@@ -16,6 +16,7 @@
 //! every 20 ms, and a viewer's mix that takes the stream's sound every 20 ms
 //! as a voice session does.
 
+mod cameras;
 mod upload_capacity;
 
 use std::{
@@ -657,6 +658,7 @@ fn keeping_up(mut watch: WatchSession) -> WatchSession {
         }
     });
     WatchSession {
+        id: watch.id,
         sharer: watch.sharer,
         events,
     }

@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use hub_app::{SharerEvent, ViewerEvent};
+use hub_app::{SharerEvent, ViewerEvent, WatchEnd};
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::{
@@ -149,7 +149,13 @@ pub(super) async fn forward_viewer_events(
                 };
                 tokio::select! {
                     () = cancel.notified() => return ForwardEnd::Cancelled,
-                    () = room_for_a_frame(&mut acked, sent) => {}
+                    room = tokio::time::timeout(std::time::Duration::from_secs(5),
+                        room_for_a_frame(&mut acked, sent)) => {
+                        if room.is_err() {
+                            sink(ViewerMessage::Event(ViewerEventDto::ended(WatchEnd::LinkLost)));
+                            return ForwardEnd::SinkClosed;
+                        }
+                    }
                 }
                 sent += 1;
                 ViewerMessage::Frame(
@@ -491,5 +497,29 @@ mod tests {
         assert_eq!(*view.borrow(), 10);
         acks.ack(11);
         assert_eq!(*view.borrow(), 11);
+    }
+    #[tokio::test]
+    async fn a_watch_with_no_acks_exits_instead_of_retaining_its_receiver() {
+        let (events, receiver) = mpsc::channel(64);
+        let (_acks, acked) = FrameAcks::new();
+        let cancel = Arc::new(Notify::new());
+        let (sink, seen) = recording_sink(100);
+        events.send(ViewerEvent::Info(info(7))).await.unwrap();
+        for sequence in 0..=MAX_FRAMES_IN_FLIGHT {
+            events.send(frame(sequence, sequence == 0)).await.unwrap();
+        }
+        let task =
+            tokio::spawn(
+                async move { forward_viewer_events(receiver, &sink, acked, &cancel).await },
+            );
+        assert_eq!(task.await.unwrap(), ForwardEnd::SinkClosed);
+        assert_eq!(frames_seen(&seen), MAX_FRAMES_IN_FLIGHT as usize);
+        assert_eq!(
+            seen.lock().unwrap().last(),
+            Some(&ViewerMessage::Event(ViewerEventDto::ended(
+                WatchEnd::LinkLost
+            ),))
+        );
+        assert!(events.is_closed());
     }
 }

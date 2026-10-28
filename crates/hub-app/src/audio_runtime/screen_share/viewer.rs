@@ -56,6 +56,9 @@ const LINK_WAIT: Duration = Duration::from_secs(5);
 
 /// The stream this device watches.
 pub(super) struct Viewer {
+    pub(super) id: u64,
+    pub(super) camera: bool,
+    pub(super) decoder_queue: u16,
     pub(super) sharer: StreamPeer,
     decoders: VideoDecoders,
     video: bool,
@@ -107,6 +110,9 @@ pub(super) struct Viewer {
 impl Viewer {
     fn new(sharer: StreamPeer, decoders: VideoDecoders, events: mpsc::Sender<ViewerEvent>) -> Self {
         Self {
+            id: 0,
+            camera: false,
+            decoder_queue: 0,
             sharer,
             decoders,
             video: true,
@@ -623,9 +629,16 @@ impl ShareHub {
             }
             return;
         }
+        if viewer.camera && (!info.source().is_camera() || info.audio) {
+            let _ = self.stop_watch(WatchEnd::Unavailable);
+            return;
+        }
         if !viewer.decoders.decodes(info.codec) {
             let _ = self.stop_watch(WatchEnd::UnsupportedCodec);
             return;
+        }
+        if info.source().is_camera() {
+            viewer.reorder.set_limit(2 * 1024 * 1024);
         }
         viewer.info = Some(info.clone());
         viewer.emit(ViewerEvent::Info(info));
@@ -686,6 +699,15 @@ impl ShareHub {
         if viewer.sharer != from || viewer.generation() != Some(parent.generation) {
             return;
         }
+        if viewer
+            .info
+            .as_ref()
+            .is_some_and(|info| info.source().is_camera())
+            && (parent.parent.is_some() || parent.depth != 1)
+        {
+            let _ = self.stop_watch(WatchEnd::Unavailable);
+            return;
+        }
         if let Some(relay) = parent.parent {
             if self.is_blocked(relay) {
                 self.ask_reparent(relay, ReparentReason::REFUSED);
@@ -725,6 +747,14 @@ impl ShareHub {
             return;
         };
         if viewer.sharer != from || viewer.generation() != Some(child.generation) {
+            return;
+        }
+        if viewer
+            .info
+            .as_ref()
+            .is_some_and(|info| info.source().is_camera())
+        {
+            self.refuse_child(child.child);
             return;
         }
         let peer = child.child;
@@ -887,6 +917,14 @@ impl ShareHub {
     /// report and a changed capacity go to the sharer, and a stalled parent
     /// is replaced.
     pub(super) fn viewer_tick(&mut self) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.camera && v.events.is_closed())
+        {
+            let _ = self.stop_watch(WatchEnd::Stopped);
+            return;
+        }
         self.expire_link_waits();
         let now = Instant::now();
         let relay = self.relay;
@@ -896,7 +934,6 @@ impl ShareHub {
             .saturating_add(self.voice_upload_bps());
         let voice_relay = self.voice_relay_bps();
         let relay_tree = self.scope.relay_tree;
-        let decoder_queue = self.decoder_queue;
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
@@ -926,7 +963,7 @@ impl ShareHub {
             received_frames: viewer.received_frames,
             skipped_frames: viewer.skipped_frames,
             late_frames: viewer.late_frames.min(viewer.received_frames),
-            decoder_queue,
+            decoder_queue: viewer.decoder_queue,
             received_bytes: viewer.received_bytes,
         };
         viewer.received_frames = 0;
@@ -938,7 +975,14 @@ impl ShareHub {
         // with relaying turned off, or in privacy mode.
         let capacity = match viewer.measured_bps() {
             Some(bitrate)
-                if bitrate > 0 && relay.help_relay && !relay.privacy_mode && relay_tree =>
+                if bitrate > 0
+                    && relay.help_relay
+                    && !relay.privacy_mode
+                    && relay_tree
+                    && !viewer
+                        .info
+                        .as_ref()
+                        .is_some_and(|info| info.source().is_camera()) =>
             {
                 let children = budget.children(bitrate.max(1), own_reserved, true);
                 Capacity {

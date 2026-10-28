@@ -72,23 +72,33 @@ pub(super) enum HubCommand {
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     Watch {
+        id: u64,
+        camera: bool,
         sharer: StreamPeer,
         decoders: VideoDecoders,
         events: mpsc::Sender<ViewerEvent>,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     WatchVideo {
+        id: Option<u64>,
         video: bool,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     RequestKeyframe {
+        id: Option<u64>,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     Unwatch {
+        id: Option<u64>,
+        end: WatchEnd,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    StopWatches {
         end: WatchEnd,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     WatchStatus {
+        id: Option<u64>,
         reply: oneshot::Sender<Result<WatchStatus, ScreenShareError>>,
     },
 }
@@ -107,7 +117,7 @@ pub(super) enum HubInput {
     MayShare(bool),
     StreamPermissions(BTreeSet<StreamPeer>),
     Relay(RelaySettings, Arc<()>),
-    DecoderQueue(u16),
+    DecoderQueue(Option<u64>, u16),
     /// The call is over for this device.
     End {
         share: ShareEnd,
@@ -273,7 +283,7 @@ impl Publisher {
 /// One link of the call (see the module doc): its carrier, its control
 /// writer and frame reader, its video keys each way, and, while this device
 /// sends it frames of its own share or of one it relays, that sender. A peer
-/// watches one stream at a time, so at most one of them runs. Dropping it
+/// receives one root camera or the screen tree on a link. Dropping it
 /// stops its reader; its writer finishes what it queued, bounded by the
 /// link's own write timeout, since a control cut in half would break the
 /// link's shared control stream.
@@ -323,10 +333,10 @@ pub(super) struct ShareHub {
     pub(super) may_share: bool,
     pub(super) sharer: Option<Sharer>,
     pub(super) viewer: Option<Viewer>,
+    pub(super) cameras: BTreeMap<StreamPeer, Viewer>,
     /// The peers that announced they are live.
     pub(super) announced: BTreeMap<StreamPeer, StreamInfo>,
     stream_permissions: BTreeSet<StreamPeer>,
-    pub(super) decoder_queue: u16,
     pub(super) inbound: mpsc::Sender<InboundFrame>,
     publisher: Publisher,
     /// Where the sound of the stream this device watches plays.
@@ -352,9 +362,9 @@ impl ShareHub {
             blocked: BTreeSet::new(),
             sharer: None,
             viewer: None,
+            cameras: BTreeMap::new(),
             announced: BTreeMap::new(),
             stream_permissions: BTreeSet::new(),
-            decoder_queue: 0,
             inbound,
             publisher,
             stream_audio,
@@ -383,9 +393,11 @@ impl ShareHub {
                 .and_then(|sharer| sharer.keyframes.due());
             let gap_due = self
                 .viewer
-                .as_ref()
-                .and_then(|viewer| viewer.reorder.gap_deadline());
-            let active = self.sharer.is_some() || self.viewer.is_some();
+                .iter()
+                .chain(self.cameras.values())
+                .filter_map(|viewer| viewer.reorder.gap_deadline())
+                .min();
+            let active = self.sharer.is_some() || self.viewer.is_some() || !self.cameras.is_empty();
             tokio::select! {
                 biased;
                 input = inputs.recv() => match input {
@@ -402,9 +414,9 @@ impl ShareHub {
                 Some((serial, control)) = controls.recv() => self.handle_control(serial, control),
                 Some(frame) = pushes.recv() => self.push_local(frame),
                 Some(frame) = audio_pushes.recv() => self.push_local_audio(&frame),
-                Some(frame) = inbound.recv() => self.handle_inbound(frame),
+                Some(frame) = inbound.recv() => self.receive_frame(frame),
                 () = until(keyframe_due) => self.fire_keyframe(),
-                () = until(gap_due) => self.expire_gap(),
+                () = until(gap_due) => { self.expire_gap(); self.each_camera(Self::expire_gap); },
                 _ = tick.tick(), if active => self.tick(),
             }
             self.publish();
@@ -446,6 +458,15 @@ impl ShareHub {
                 {
                     let _ = self.stop_watch(WatchEnd::Unavailable);
                 }
+                self.each_camera(|hub| {
+                    if hub
+                        .viewer
+                        .as_ref()
+                        .is_some_and(|v| !hub.stream_allowed(v.sharer))
+                    {
+                        let _ = hub.stop_watch(WatchEnd::Unavailable);
+                    }
+                });
             }
             HubInput::Relay(relay, token) => {
                 self.relay = relay;
@@ -458,7 +479,15 @@ impl ShareHub {
                     self.prime_upload_sender(peer, true);
                 }
             }
-            HubInput::DecoderQueue(frames) => self.decoder_queue = frames,
+            HubInput::DecoderQueue(id, frames) => {
+                let _ = self.with_watch(id, |hub| {
+                    hub.viewer
+                        .as_mut()
+                        .ok_or(ScreenShareError::NotWatching)?
+                        .decoder_queue = frames;
+                    Ok(())
+                });
+            }
             HubInput::End { share, watch } => self.end(share, watch),
         }
     }
@@ -479,24 +508,35 @@ impl ShareHub {
                 let _ = reply.send(self.stop_share(end));
             }
             HubCommand::Watch {
+                id,
+                camera,
                 sharer,
                 decoders,
                 events,
                 reply,
             } => {
-                let _ = reply.send(self.start_watch(sharer, decoders, events));
+                if reply.is_closed() {
+                    return;
+                }
+                let result = self.open_watch(id, camera, sharer, decoders, events);
+                if reply.send(result).is_err() {
+                    let _ = self.with_watch(Some(id), |hub| hub.stop_watch(WatchEnd::Stopped));
+                }
             }
-            HubCommand::WatchVideo { video, reply } => {
-                let _ = reply.send(self.set_watch_video(video));
+            HubCommand::WatchVideo { id, video, reply } => {
+                let _ = reply.send(self.with_watch(id, |hub| hub.set_watch_video(video)));
             }
-            HubCommand::RequestKeyframe { reply } => {
-                let _ = reply.send(self.viewer_wants_keyframe());
+            HubCommand::RequestKeyframe { id, reply } => {
+                let _ = reply.send(self.with_watch(id, Self::viewer_wants_keyframe));
             }
-            HubCommand::Unwatch { end, reply } => {
-                let _ = reply.send(self.stop_watch(end));
+            HubCommand::Unwatch { id, end, reply } => {
+                let _ = reply.send(self.with_watch(id, |hub| hub.stop_watch(end)));
             }
-            HubCommand::WatchStatus { reply } => {
-                let _ = reply.send(self.watch_status());
+            HubCommand::StopWatches { end, reply } => {
+                let _ = reply.send(self.stop_watches(end));
+            }
+            HubCommand::WatchStatus { id, reply } => {
+                let _ = reply.send(self.with_watch(id, |hub| hub.watch_status()));
             }
         }
     }
@@ -562,6 +602,7 @@ impl ShareHub {
         self.announced.remove(&peer);
         self.sharer_peer_gone(peer);
         self.viewer_peer_gone(peer);
+        self.each_camera(|hub| hub.viewer_peer_gone(peer));
     }
 
     fn set_blocked(&mut self, blocked: BTreeSet<AccountId>) {
@@ -572,6 +613,7 @@ impl ShareHub {
         }
         self.sharer_blocked(&newly);
         self.viewer_blocked(&newly);
+        self.each_camera(|hub| hub.viewer_blocked(&newly));
     }
 
     /// The link to `peer` now, if any.
@@ -818,6 +860,7 @@ impl ShareHub {
         self.upload_tick();
         self.sharer_tick();
         self.viewer_tick();
+        self.each_camera(Self::viewer_tick);
     }
 
     fn handle_control(&mut self, serial: u64, control: StreamControl) {
@@ -832,11 +875,19 @@ impl ShareHub {
                     return;
                 }
                 self.announced.insert(from, info.clone());
-                self.viewer_info(from, info);
+                self.viewer_info(from, info.clone());
+                self.camera_from(from, |hub| hub.viewer_info(from, info));
             }
             StreamControl::Ended { generation } => {
-                self.announced.remove(&from);
+                if self
+                    .announced
+                    .get(&from)
+                    .is_some_and(|info| info.generation == generation)
+                {
+                    self.announced.remove(&from);
+                }
                 self.viewer_ended(from, generation);
+                self.camera_from(from, |hub| hub.viewer_ended(from, generation));
             }
             StreamControl::Watch(watch) => self.sharer_watch(from, watch),
             StreamControl::Stop => self.sharer_stop(from),
@@ -863,10 +914,22 @@ impl ShareHub {
                     self.viewer_child(from, child);
                 }
             }
-            StreamControl::Refused(reason) => self.viewer_refused(from, reason),
-            StreamControl::Parent(parent) => self.viewer_parent(from, parent),
-            StreamControl::CatchingUp { generation } => self.viewer_catching_up(generation),
-            StreamControl::Progress(progress) => self.viewer_progress(from, progress),
+            StreamControl::Refused(reason) => {
+                self.viewer_refused(from, reason);
+                self.camera_from(from, |hub| hub.viewer_refused(from, reason));
+            }
+            StreamControl::Parent(parent) => {
+                self.viewer_parent(from, parent);
+                self.camera_from(from, |hub| hub.viewer_parent(from, parent));
+            }
+            StreamControl::CatchingUp { generation } => {
+                self.viewer_catching_up(generation);
+                self.camera_from(from, |hub| hub.viewer_catching_up(generation));
+            }
+            StreamControl::Progress(progress) => {
+                self.viewer_progress(from, progress);
+                self.camera_from(from, |hub| hub.viewer_progress(from, progress));
+            }
         }
     }
 
@@ -899,7 +962,7 @@ impl ShareHub {
     /// The call is over for this device: its share and watch end.
     fn end(&mut self, share: ShareEnd, watch: WatchEnd) {
         let _ = self.stop_share(share);
-        let _ = self.stop_watch(watch);
+        let _ = self.stop_watches(watch);
         self.links.clear();
         self.peers.clear();
         self.announced.clear();

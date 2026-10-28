@@ -172,6 +172,7 @@ function setup(options: { live?: boolean; random?: () => number; decoders?: Watc
     await flush();
   };
   return {
+    dependencies,
     controller,
     decoders,
     watches,
@@ -945,4 +946,43 @@ describe("a stream that starts again", () => {
     expect(world.watches).toHaveLength(1);
     expect(world.controller.getState().phase).toBe("idle");
   });
+});
+
+it("stopping a pending retry releases its timer without waiting for the deadline", async () => {
+  const world = setup();
+  world.setScript(() => { throw { code: "screen_share_sharer_unreachable" }; });
+  const starting = world.controller.watch(AIKO);
+  await flush();
+  expect(world.pendingTimers()).toBe(1);
+  await world.controller.stop();
+  expect(world.pendingTimers()).toBe(0);
+  await expect(starting).resolves.toEqual({ ok: false, reason: "cancelled" });
+});
+
+it("drains a cancelled automatic open before another media mode can claim its peer", async () => {
+  const world = await started();
+  let release = () => {};
+  world.setScript(() => new Promise<void>(resolve => { release = resolve; }));
+  world.watches[0]!.handlers.onEnded("link_lost");
+  await flush();
+  await world.controller.stop();
+  let done = false;
+  const drained = world.controller.drained().then(() => { done = true; });
+  await flush();
+  expect(done).toBe(false);
+  release();
+  await drained;
+  expect(world.watches[1]!.handle.stop).toHaveBeenCalledOnce();
+  expect(world.decoders).toHaveLength(1);
+});
+
+it("stops the native watch when allocating its decoder fails", async () => {
+  const world = setup();
+  world.dependencies.createDecoder = () => { throw { code: "worker_failed" }; };
+  await expect(world.controller.watch(AIKO)).resolves.toEqual({
+    ok: false, reason: "backend", code: "worker_failed",
+  });
+  expect(world.watches[0]!.handle.stop).toHaveBeenCalledOnce();
+  expect(world.pendingTimers()).toBe(0);
+  expect(world.visibilityWatchers()).toBe(0);
 });

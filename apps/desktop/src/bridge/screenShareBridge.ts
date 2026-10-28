@@ -970,6 +970,7 @@ export async function watchScreenShare(
   sharer: StreamPeer,
   decoders: readonly ScreenShareCodec[],
   handlers: WatchHandlers,
+  camera = false,
 ): Promise<WatchHandle> {
   const peer = parsePeer({ ...sharer }, "sharer");
   for (const codec of decoders) assertClosedValue(codec, SCREEN_SHARE_CODECS, "decoder");
@@ -1019,6 +1020,7 @@ export async function watchScreenShare(
       sharer: peer,
       decoders: [...decoders],
       frames,
+      camera,
     });
   } catch (error) {
     gate.discard();
@@ -1031,20 +1033,22 @@ export async function watchScreenShare(
     sharer: peer,
     async setVideo(video) {
       assertBoolean(video, "video");
-      await invoke<unknown>("screen_share_watch_video", { video }).catch(ifOver);
+      await invoke<unknown>("screen_share_watch_video", { video, channel: frames.id }).catch(ifOver);
     },
     async requestKeyframe() {
-      await invoke<unknown>("screen_share_request_keyframe").catch(ifOver);
+      await invoke<unknown>("screen_share_request_keyframe", { channel: frames.id }).catch(ifOver);
     },
     reportDecoderQueue(queued) {
       const count = Math.min(Math.max(Math.trunc(queued), 0), 65_535);
-      void invoke<unknown>("screen_share_report_decoder", { frames: count }).catch(
+      void invoke<unknown>("screen_share_report_decoder", { frames: count, channel: frames.id }).catch(
         () => undefined,
       );
     },
     async stop() {
       over = true;
-      await invoke<unknown>("screen_share_unwatch").catch(ifOver);
+      gate.discard();
+      frames.onmessage = () => undefined;
+      await invoke<unknown>("screen_share_unwatch", { channel: frames.id }).catch(ifOver);
     },
   };
 }
