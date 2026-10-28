@@ -13,10 +13,7 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, GovernanceView};
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 mod admission;
 mod authority;

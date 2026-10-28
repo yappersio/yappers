@@ -3,14 +3,12 @@ import { privateReportFacts } from "../../bridge/reportingBridge";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
-import { inboxStore } from "./inboxStore";
-import { ingestInbox, reconcileInbox, resolveInboxItem } from "./inboxModel";
+import { ingestInbox, resolveInboxItem } from "./inboxModel";
 import { createReportSources } from "./reportSources";
 import type { InboxSourceContext } from "./inboxSourceContext";
 vi.mock("../../bridge/reportingBridge", () => ({ privateReportFacts: vi.fn() }));
 vi.mock("../../features/groups/groupData", () => ({ groupDataSnapshot: () => ({ groups: [] }) }));
 const original = scopedSpaceQueryStore.getState();
-const originalInbox = inboxStore.getState();
 beforeEach(() => {
   vi.mocked(privateReportFacts).mockImplementation(async (accountId, spaceId) => ({
     accountId,
@@ -18,25 +16,10 @@ beforeEach(() => {
     rows: [],
     nextCursor: null,
   }));
-  scopedSpaceQueryStore.setState({
-    accountId: "account",
-    entries: {
-      [SCOPED_SPACE_LIST_KEY]: {
-        kind: "spaceList",
-        status: "ready",
-        spaces: ["a", "b"].map((spaceId) => ({
-          spaceId,
-          isMember: true,
-          archived: false,
-          permissions: ["ban"],
-        })),
-      },
-    },
-  } as never);
+  show(["a", "b"].map((spaceId) => ({ spaceId })));
 });
 afterEach(() => {
   scopedSpaceQueryStore.setState(original);
-  inboxStore.setState(originalInbox);
   vi.clearAllMocks();
 });
 function source(overrides: Partial<InboxSourceContext> = {}) {
@@ -53,6 +36,22 @@ function source(overrides: Partial<InboxSourceContext> = {}) {
   };
   return createReportSources(context);
 }
+function show(spaces: {
+  spaceId: string; isMember?: boolean; archived?: boolean; permissions?: string[];
+}[]) {
+  scopedSpaceQueryStore.setState({
+    accountId: "account",
+    entries: {
+      [SCOPED_SPACE_LIST_KEY]: {
+        kind: "spaceList", status: "ready",
+        spaces: spaces.map((space) => ({
+          isMember: true, archived: false, permissions: ["ban"], ...space,
+        })),
+      },
+    },
+  } as never);
+}
+
 const event = (kind: "space" | "spaceReports" | "spaceChannel", spaceId: string): AppInvalidatedEvent => ({
   revision: 1,
   sessionId: 1,
@@ -66,18 +65,15 @@ it("refreshes only the dirty Space and ignores message-channel invalidations", a
   reports.read(0);
   await vi.waitFor(() => expect(privateReportFacts).toHaveBeenCalledTimes(2));
   vi.mocked(privateReportFacts).mockClear();
-  reports.invalidate(event("spaceChannel", "a"));
-  reports.read(1000);
-  await Promise.resolve();
-  expect(privateReportFacts).not.toHaveBeenCalled();
-  reports.invalidate({ ...event("space", "a"), scopes: [{ kind: "spaceList" }] });
-  reports.read(1500);
-  await Promise.resolve();
-  expect(privateReportFacts).not.toHaveBeenCalled();
-  reports.invalidate(event("space", "a"));
-  reports.read(1800);
-  await Promise.resolve();
-  expect(privateReportFacts).not.toHaveBeenCalled();
+  for (const invalidation of [
+    event("spaceChannel", "a"), event("space", "a"),
+    { ...event("space", "a"), scopes: [{ kind: "spaceList" as const }] },
+  ]) {
+    reports.invalidate(invalidation);
+    reports.read(1000);
+    await Promise.resolve();
+    expect(privateReportFacts).not.toHaveBeenCalled();
+  }
   reports.invalidate(event("spaceReports", "a"));
   reports.read(2000);
   await vi.waitFor(() => expect(privateReportFacts).toHaveBeenCalledTimes(1));
@@ -87,26 +83,7 @@ it("refreshes only the dirty Space and ignores message-channel invalidations", a
   expect(privateReportFacts).toHaveBeenLastCalledWith("account", "b", null);
 });
 
-it("prunes Space bookkeeping and releases the account lifetime", async () => {
-  const show = (
-    spaces: {
-      spaceId: string;
-      isMember?: boolean;
-      archived?: boolean;
-      permissions?: string[];
-    }[],
-  ) => scopedSpaceQueryStore.setState({
-    accountId: "account",
-    entries: {
-      [SCOPED_SPACE_LIST_KEY]: {
-        kind: "spaceList",
-        status: "ready",
-        spaces: spaces.map((space) => ({
-          isMember: true, archived: false, permissions: ["ban"], ...space,
-        })),
-      },
-    },
-  } as never);
+it("prunes departed Space bookkeeping and fetches rejoined Spaces afresh", async () => {
   const ids = ["a", "b", "c", "d"];
   const all = ids.map((spaceId) => ({ spaceId }));
   show(all);
@@ -121,9 +98,6 @@ it("prunes Space bookkeeping and releases the account lifetime", async () => {
     source: { type: "report", space, report: "r" },
   }, 0)[0];
   const b = pending("b");
-  inboxStore.setState({
-    accountId: "account", document: { ...originalInbox.document, items: [b] },
-  });
   reports.read(0);
   await vi.waitFor(() => expect(Object.keys(reports.read(0).reports)).toEqual(ids));
   show([
@@ -132,9 +106,6 @@ it("prunes Space bookkeeping and releases the account lifetime", async () => {
   ]);
   const departed = reports.read(1);
   expect(resolveInboxItem(b, departed)).toBe("gone");
-  inboxStore.setState({ document: {
-    ...originalInbox.document, items: reconcileInbox([b], departed),
-  } });
   expect(Object.keys(reports.read(1).reports)).toEqual(["a"]);
 
   show(all);
@@ -142,7 +113,6 @@ it("prunes Space bookkeeping and releases the account lifetime", async () => {
   await vi.waitFor(() => expect(privateReportFacts).toHaveBeenCalledTimes(7));
   expect(emit.mock.calls.slice(4).map(([, quiet]) => quiet)).toEqual([true, true, true]);
   const a = pending("a");
-  inboxStore.setState({ document: { ...originalInbox.document, items: [a] } });
   scopedSpaceQueryStore.getState().remove(SCOPED_SPACE_LIST_KEY);
   const unknown = reports.read(3);
   expect(unknown.reports).toEqual({});
@@ -150,9 +120,6 @@ it("prunes Space bookkeeping and releases the account lifetime", async () => {
   show([]);
   const absent = reports.read(4);
   expect(resolveInboxItem(a, absent)).toBe("gone");
-  inboxStore.setState({ document: {
-    ...originalInbox.document, items: reconcileInbox([a], absent),
-  } });
   expect(reports.read(4).reports).toEqual({});
   show([{ spaceId: "a" }]);
   reports.read(5);
@@ -160,15 +127,20 @@ it("prunes Space bookkeeping and releases the account lifetime", async () => {
   expect(privateReportFacts).toHaveBeenCalledTimes(8);
   expect(emit.mock.lastCall?.[1]).toBe(true);
 
+  reports.stop();
+});
+
+it("drops account state and ignores a late response after stop", async () => {
+  const reports = source();
   let finish = () => {};
   const gate = new Promise<void>((resolve) => { finish = resolve; });
   vi.mocked(privateReportFacts).mockImplementationOnce(async (accountId, spaceId) => {
     await gate;
     return { accountId, spaceId, nextCursor: null, rows: [] };
   });
-  reports.invalidate(event("spaceReports", "a"));
+  show([{ spaceId: "a" }]);
   reports.read(6);
-  await vi.waitFor(() => expect(privateReportFacts).toHaveBeenCalledTimes(9));
+  await vi.waitFor(() => expect(privateReportFacts).toHaveBeenCalledTimes(1));
   scopedSpaceQueryStore.getState().activateAccount("other");
   expect(reports.read(7).reports).toEqual({});
   reports.stop();
@@ -176,5 +148,5 @@ it("prunes Space bookkeeping and releases the account lifetime", async () => {
   finish();
   await Promise.resolve();
   expect(reports.read(8).reports).toEqual({});
-  expect(privateReportFacts).toHaveBeenCalledTimes(9);
+  expect(privateReportFacts).toHaveBeenCalledTimes(1);
 });

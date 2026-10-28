@@ -55,6 +55,7 @@ export interface InboxItem extends InboxEvent {
   readSources?: Extract<InboxSource, { type: "direct" }>[];
 }
 export interface InboxFacts {
+  reportSpaces?: ReadonlySet<string>;
   reports?: Readonly<Record<string,Readonly<Record<string,number>>>>;
   contacts?: Readonly<
     Record<string, { state: string; requestId: string | null; canAccept: boolean }>
@@ -88,6 +89,7 @@ export function resolveInboxItem(item: InboxItem, facts: InboxFacts): InboxOutco
   const source = item.source;
   switch (source.type) {
     case "report": {
+      if (facts.reportSpaces && !facts.reportSpaces.has(source.space)) return "gone";
       const reports = facts.reports?.[source.space];
       if (reports === undefined) return null;
       const state = reports[source.report];

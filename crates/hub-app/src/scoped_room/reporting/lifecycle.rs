@@ -13,22 +13,10 @@ pub(super) struct ReportMemo {
 pub(in crate::scoped_room) struct ReportRuntime {
     pub(super) states: Mutex<privileged_relay::BoundedSet<RoomId, ReportMemo, HISTORY_LIMIT>>,
     pub(super) maintenance: OnceLock<Maintenance>,
-    pub(super) work: Arc<Mutex<()>>,
 }
 impl ReportRuntime {
     pub(in crate::scoped_room) fn forget_history(&self) {
         *self.states.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
-    }
-}
-impl Drop for ReportRuntime {
-    fn drop(&mut self) {
-        if let Some(maintenance) = self.maintenance.get() {
-            maintenance
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-        }
     }
 }
 pub(super) fn invalidate_reports(app: &HubApp, room: RoomId, changed: Option<ReportId>) {
@@ -88,24 +76,13 @@ pub(in crate::scoped_room) fn permissions_changed(
     {
         let request = Request {
             local,
-            purge: was && !is,
+            purge: !is,
             invalidate: previous.is_none() || was != is,
         };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            runtime
-                .maintenance
-                .get_or_init(|| Maintenance::new(app))
-                .request(room, request);
-        } else {
-            let _guard = runtime.work.lock().unwrap_or_else(PoisonError::into_inner);
-            super::maintenance::clean(
-                app.store(),
-                &app.state_invalidations,
-                room,
-                request,
-                app.scoped_room_runtime.governances().current_state(room),
-            );
-        }
+        runtime
+            .maintenance
+            .get_or_init(|| Maintenance::new(app))
+            .request(room, request);
     } else if was != is {
         invalidate_reports(app, room, None);
     }

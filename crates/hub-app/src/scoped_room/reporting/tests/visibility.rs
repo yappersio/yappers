@@ -1,75 +1,52 @@
 use super::*;
 
+fn await_report_invalidation(
+    events: &mut tokio::sync::broadcast::Receiver<crate::StateInvalidation>,
+    room: RoomId,
+) {
+    eventually(|| {
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+            event
+                .scopes
+                .as_slice()
+                .contains(&StateInvalidationScope::SpaceReports { room_id: room })
+        })
+    });
+}
+
 #[test]
 fn reporting_moderator_demotion_denies_reads_and_purges_other_reporters() {
     let (owner, member, room) = moderators();
     let at = now().unwrap();
+    let owner_rooms = owner.app.scoped_rooms();
+    let member_rooms = member.app.scoped_rooms();
+    let member_store = member.app.store();
+    let owner_store = owner.app.store();
     let id = submit(&owner, room, 1, at);
-    let report = owner
-        .app
-        .store()
+    let report = owner_store
         .private_report(room, id)
         .unwrap()
         .unwrap()
         .report;
-    member
-        .app
-        .scoped_rooms()
+    member_rooms
         .receive_report(room, owner.id, topic(room).unwrap(), report, at)
         .unwrap();
-    assert_eq!(
-        member
-            .app
-            .scoped_rooms()
-            .reports(room, None, at)
-            .unwrap()
-            .rows
-            .len(),
-        1
-    );
+    assert_eq!(member_rooms.reports(room, None, at).unwrap().rows.len(), 1);
     let mut events = member.app.subscribe_state_invalidations();
-    owner
-        .app
-        .scoped_rooms()
+    owner_rooms
         .remove_admin(owner.device(), room, member.id, at + 1)
         .unwrap();
     exchange(&owner, &member, room);
-    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-        event
-            .scopes
-            .as_slice()
-            .contains(&StateInvalidationScope::SpaceReports { room_id: room })
-    }));
+    await_report_invalidation(&mut events, room);
+    assert!(member_rooms.reports(room, None, at + 2).is_err());
+    assert!(member_rooms.report_facts(room, None, at + 2).is_err());
     assert!(
-        member
-            .app
-            .scoped_rooms()
-            .reports(room, None, at + 2)
-            .is_err()
-    );
-    assert!(
-        member
-            .app
-            .scoped_rooms()
-            .report_facts(room, None, at + 2)
-            .is_err()
-    );
-    assert!(
-        member
-            .app
-            .store()
+        member_store
             .private_report_meta(room, id)
             .unwrap()
             .is_none()
     );
-    assert!(
-        member
-            .app
-            .store()
-            .private_report(room, id)
-            .unwrap()
-            .is_none()
-    );
+    assert!(member_store.private_report(room, id).unwrap().is_none());
 }
 
 #[test]
@@ -78,10 +55,10 @@ fn reporting_ban_invalidates_after_compacting_reporter_evidence_and_facts() {
     let member = Account::new();
     let room = joined(&owner, &member);
     let at = now().unwrap();
+    let owner_rooms = owner.app.scoped_rooms();
+    let owner_store = owner.app.store();
     let report = signed_report(&member, room, 1, at);
-    owner
-        .app
-        .scoped_rooms()
+    owner_rooms
         .receive_report(
             room,
             member.id,
@@ -91,48 +68,25 @@ fn reporting_ban_invalidates_after_compacting_reporter_evidence_and_facts() {
         )
         .unwrap();
     assert_eq!(
-        owner
-            .app
-            .scoped_rooms()
-            .report_facts(room, None, at)
-            .unwrap()[0]
-            .1
-            .state,
+        owner_rooms.report_facts(room, None, at).unwrap()[0].1.state,
         0
     );
     let mut events = owner.app.subscribe_state_invalidations();
-    owner
-        .app
-        .scoped_rooms()
+    owner_rooms
         .ban_member(owner.device(), room, member.id, None, at + 1)
         .unwrap();
-    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-        event
-            .scopes
-            .as_slice()
-            .contains(&StateInvalidationScope::SpaceReports { room_id: room })
-    }));
-    let page = owner
-        .app
-        .scoped_rooms()
-        .reports(room, None, at + 2)
-        .unwrap();
+    await_report_invalidation(&mut events, room);
+    let page = owner_rooms.reports(room, None, at + 2).unwrap();
     assert_eq!(page.rows[0].meta.state, 1);
     assert!(page.rows[0].statement.is_none());
     assert!(
-        owner
-            .app
-            .store()
+        owner_store
             .private_report(room, report.report_id)
             .unwrap()
             .is_none()
     );
     assert_eq!(
-        owner
-            .app
-            .scoped_rooms()
-            .report_facts(room, None, at + 2)
-            .unwrap()[0]
+        owner_rooms.report_facts(room, None, at + 2).unwrap()[0]
             .1
             .state,
         1

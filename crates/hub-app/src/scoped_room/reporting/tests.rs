@@ -31,6 +31,16 @@ impl Account {
         self.device.signing_device()
     }
 }
+fn eventually(mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "reporting work stalled"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
 fn exchange(from: &Account, to: &Account, room: RoomId) {
     let operations =
         authoring::fetch_scope_operations(from.app.store(), authoring::space_scope(room)).unwrap();

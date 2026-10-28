@@ -1126,7 +1126,8 @@ impl WriterQueue {
                     let permit = tokio::select! {
                         biased;
                         _ = stop.cancelled() => break,
-                        permit = REPORT_BLOCKING_JOBS.acquire() => permit.expect("report limiter stays open"),
+                        permit = REPORT_BLOCKING_JOBS.acquire() =>
+                            permit.expect("report limiter stays open"),
                     };
                     // A pool-queued task must not retain its captures after session cancellation.
                     let work = Arc::new(Mutex::new(Some(run)));
@@ -1135,7 +1136,11 @@ impl WriterQueue {
                     let mut task = tokio::task::spawn_blocking(move || {
                         let _permit = permit;
                         let run = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-                        if let Some(run) = run && !cancelled.is_cancelled() { run(); }
+                        if let Some(run) = run
+                            && !cancelled.is_cancelled()
+                        {
+                            run();
+                        }
                     });
                     tokio::select! {
                         biased;
@@ -1709,6 +1714,7 @@ async fn write_queued(
     shared: Arc<QueueShared>,
     failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
 ) {
+    let _reporting = shared.report_stop.clone().drop_guard();
     while let Some(queued) = shared.next().await {
         #[cfg(feature = "swarm-hooks")]
         let trace = shared.trace_context.get().and_then(|context| {
@@ -2145,6 +2151,16 @@ mod reporting_exchange_gate_tests {
         }
         assert_eq!(queue.take_report_changes().unwrap().len(), 300);
         assert!(other.take_report_changes().unwrap().is_empty());
+        assert!(queue.begin_report_refresh(false));
+        for n in 0u64..10_000 {
+            let mut id = [3; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            queue.report_admitted(Some(ReportId::from_bytes(id)));
+            assert!(!queue.begin_report_refresh(false));
+        }
+        assert!(
+            queue.shared().state().report_dirty.len() <= hub_store::reporting::MAX_ROOM_ENTRIES
+        );
         queue.report_admitted(None);
         assert!(queue.take_report_changes().is_none());
     }
@@ -2193,66 +2209,84 @@ mod reporting_exchange_gate_tests {
             .enable_all()
             .build()
             .unwrap();
-        runtime.block_on(async {
-            let queue = WriterQueue::new();
-            let observer = queue.downgrade().upgrade().unwrap();
-            let (started, start) = tokio::sync::oneshot::channel();
-            let (release, gate) = std::sync::mpsc::channel();
-            let blocker = tokio::task::spawn_blocking(move || {
-                let _ = started.send(());
-                gate.recv().unwrap();
-            });
-            start.await.unwrap();
-            let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let mut captures = Vec::new();
-            for n in 0..=REPORT_WORK_BACKLOG {
-                queue.set_report_access(
-                    AccountId::from_bytes([1; 32]),
-                    AccountId::from_bytes([2; 32]),
-                    true,
-                    n % 2 == 0,
-                    true,
-                );
-                let payload = Arc::new(());
-                captures.push(Arc::downgrade(&payload));
-                let ran = ran.clone();
-                queue
-                    .report_work(move || {
-                        ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        drop(payload);
-                    })
-                    .await;
-            }
-            let mut waiting = Box::pin(queue.report_work(|| {}));
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(20), &mut waiting)
-                    .await
-                    .is_err()
-            );
-            drop(waiting);
-            assert!(queue.begin_report_refresh(false));
-            for n in 0u64..10_000 {
-                let mut id = [3; 32];
-                id[..8].copy_from_slice(&n.to_be_bytes());
-                queue.report_admitted(Some(ReportId::from_bytes(id)));
-                assert!(!queue.begin_report_refresh(false));
-            }
-            assert!(
-                queue.shared().state().report_dirty.len() <= hub_store::reporting::MAX_ROOM_ENTRIES
-            );
-            drop(queue);
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while captures.iter().any(|p| p.upgrade().is_some()) {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
-            release.send(()).unwrap();
-            blocker.await.unwrap();
-            drop(observer);
+        for writer_error in [false, true] {
+            runtime.block_on(reporting_worker_teardown(writer_error));
+        }
+    }
+    async fn reporting_worker_teardown(writer_error: bool) {
+        let queue = WriterQueue::new();
+        let observer = queue.downgrade().upgrade().unwrap();
+        let (started, start) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            gate.recv().unwrap();
         });
+        start.await.unwrap();
+        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut captures = Vec::new();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([2; 32]);
+        for n in 0..=REPORT_WORK_BACKLOG {
+            queue.set_report_access(local, peer, true, n % 2 == 0, true);
+            let payload = Arc::new(());
+            captures.push(Arc::downgrade(&payload));
+            let ran = ran.clone();
+            queue
+                .report_work(move || {
+                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    drop(payload);
+                })
+                .await;
+        }
+        let mut waiting = Box::pin(queue.report_work(|| {}));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut waiting)
+                .await
+                .is_err()
+        );
+        drop(waiting);
+        if writer_error {
+            fail_reporting_writer(&queue).await;
+        }
+        drop(queue);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while captures.iter().any(|p| p.upgrade().is_some()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        drop(observer);
+    }
+
+    async fn fail_reporting_writer(queue: &WriterQueue) {
+        let (send, peer) = tokio::io::duplex(1);
+        let (failed, mut failure) = mpsc::unbounded_channel();
+        drop(peer); // Only the stream fails; no session/link cancellation is delivered.
+        queue
+            .enqueue_required(RoomScopedFrame {
+                version: hub_core::wire::WireVersion::new(),
+                kind: RoomScopedFrameKind::HeadsDigest {
+                    topic: RoomScopeId::from_bytes([1; 32]),
+                    digest: hub_core::room_scoped_session::RoomScopedHeadsDigest::from_bytes(
+                        [1; 32],
+                    ),
+                    request: false,
+                },
+            })
+            .unwrap();
+        let writer = queue.start(Box::pin(send), failed);
+        assert!(
+            !tokio::time::timeout(std::time::Duration::from_secs(5), queue.report_work(|| {}))
+                .await
+                .unwrap()
+        );
+        assert!(failure.recv().await.is_some());
+        writer.await.unwrap();
     }
 
     #[test]
