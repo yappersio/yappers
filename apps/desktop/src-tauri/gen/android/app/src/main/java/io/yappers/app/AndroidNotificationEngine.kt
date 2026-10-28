@@ -188,7 +188,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
   private fun show(args: JSONObject): JSONObject {
     if (args.optString("sessionId") != context.optString("sessionId")) return JSONObject().put("shown", false)
     return JSONObject().put("shown", post(args.optString("accountId"), args.optString("title"), args.optString("body"),
-      args.optString("target", ""), args.optBoolean("quiet", false), null))
+      args.optString("target", ""), args.optBoolean("quiet", false), null, false, ""))
   }
 
   /** Rust's notification while the webview is paused (#3). */
@@ -197,16 +197,21 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     // The authenticated message observer, not fetched control-item counts, decides what is new.
     // Warm, locally decrypted notices follow the device's content and Lock settings.
     // ColdPushNotifications remains generic and never starts the core.
-    return post(accountId, title, body, target ?: "", false, null)
+    return post(accountId, title, body, target ?: "", false, null, false, "")
   }
 
   /** An incoming call while the webview is paused: full screen where allowed, else heads-up. */
-  fun ring(accountId: String, callId: String, title: String, body: String, target: String?, caller: String? = null): Boolean =
-    !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body, target ?: "", false, callId, caller)
+  fun ring(accountId: String, callId: String, title: String, body: String, target: String?,
+    video: Boolean, videoTitleHidden: String, caller: String? = null): Boolean =
+    !closed && callId.matches(Regex("[0-9A-Za-z_.:-]{1,128}")) && post(accountId, title, body,
+      target ?: "", false, callId, video, videoTitleHidden, caller)
 
   fun cancelRing(callId: String) { manager.cancel("ring:$callId", RING_ID); LockedCallActivity.endFor(callId) }
 
-  private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String, quiet: Boolean, call: String?, caller: String? = null, forceGeneric: Boolean = false): Boolean {
+  private fun post(accountId: String, rawTitle: String, rawBody: String, targetText: String,
+    quiet: Boolean, call: String?, video: Boolean, videoTitleHidden: String,
+    caller: String? = null,
+    forceGeneric: Boolean = false): Boolean {
     if (accountId != context.optString("accountId") || context.optString("accountId").isEmpty() || !context.optBoolean("enabled", false) ||
       context.optBoolean("doNotDisturb", false) || !status().optBoolean("enabled")) return false
     val locked = context.optBoolean("locked", true)
@@ -214,7 +219,15 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     if (call == null && !status().optBoolean(if (silent) "silentChannelEnabled" else "audibleChannelEnabled")) return false
     val genericTitle = bounded(context.optString("genericTitle", activity.getString(R.string.app_name)), 120)
     val genericBody = if (forceGeneric) rawBody else bounded(context.optString("genericBody", ""), 240)
-    val title = if (forceGeneric) activity.getString(R.string.app_name) else if (locked) genericTitle else bounded(rawTitle.ifEmpty { genericTitle }, 120)
+    // Preserve the kind, while redacting again if the app locked after Rust made the notice.
+    val displayedVideo = video && !forceGeneric &&
+      (if (locked) videoTitleHidden.isNotBlank() else rawTitle.isNotBlank())
+    val title = when {
+      forceGeneric -> activity.getString(R.string.app_name)
+      locked && call != null && displayedVideo -> bounded(videoTitleHidden, 120)
+      locked -> genericTitle
+      else -> bounded(rawTitle.ifEmpty { genericTitle }, 120)
+    }
     val body = if (forceGeneric) genericBody else if (locked && call == null) genericBody else if (!context.optBoolean("showContent", false) && call == null) bounded(context.optString("hiddenBody", genericBody), 240) else bounded(rawBody, 240)
     val token = UUID.randomUUID().toString()
     // IDs remain in the private owned receipt while visible title/body are masked.
@@ -232,6 +245,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       data = Uri.parse("hub-notification://ring/$token")
       putExtra(LockedCallActivity.TOKEN, token); putExtra(LockedCallActivity.CALL, call)
       putExtra(LockedCallActivity.TITLE, title); putExtra(LockedCallActivity.BODY, body)
+      putExtra(LockedCallActivity.VIDEO, displayedVideo)
       if (!locked && !caller.isNullOrBlank()) putExtra(LockedCallActivity.NAME, bounded(caller, 80))
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
     } else Intent(activity, activity.javaClass).apply {

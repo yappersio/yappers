@@ -47,7 +47,8 @@ export function InboxRow({
 }) {
   const { locale } = useI18n();
   const text = inboxCopy(locale);
-  const parts = inboxTitleParts(item.kind, locale, actor.name, item.count);
+  const parts = inboxTitleParts(item.kind, locale, actor.name, item.count,
+    item.source.type === "call" && item.source.video === true);
   const unread = inboxUnread(item);
   const [negativeBusy, setNegativeBusy] = useState(false);
   const rowRef = useRef<HTMLElement>(null);

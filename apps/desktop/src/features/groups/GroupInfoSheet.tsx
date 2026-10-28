@@ -4,13 +4,18 @@ import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { MoreHorizontal, UserPlus, Users } from "lucide-react";
+import {
+  MoreHorizontal, UserPlus, Users, Images, Paintbrush, LogOut, Trash2, Settings,
+} from "lucide-react";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { groupAction, groupApprovals, groupLinks, groupLinkText, createGroupLink, inviteToGroup, approveGroupRequest, denyGroupRequest, approveGroupJoin, denyGroupJoin, revokeGroupLink, setGroupSettings, updateGroupInfo, type GroupInfo, type GroupApproval } from "../../bridge/groupsBridge";
 import type { ScopedJoinLinkSummary } from "../../bridge/scopedJoinBridge";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { ContextSlot } from "../../app/shell/RegionSlots";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileConversationActions } from "../../mobile/MobileConversationActions";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
@@ -60,11 +65,42 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
   const nameOf=(member:ScopedSpaceMember)=>member.isLocal ? localName ?? copy.member : contacts.find(c=>c.accountId===member.accountId)?.profile?.displayName ?? member.displayName ?? copy.member;
   const key=`group:${info.groupId}` as const, muted=prefs.muted.includes(key);
   const flag=(id:keyof typeof flags,value:boolean)=>{dirty.current.add(id);setFlags(f=>({...f,[id]:value}));};
-  return <HubDialog open onClose={onClose} title={copy.info} closeLabel={copy.close} size="lg" dismissLocked={busy} feedback={error ? <p role="alert">{error}</p> : null}>
+  const mobile = isMobileRuntime();
+  const exit = () => destructive(info.isOwner ? copy.deleteAsk : copy.leaveAsk,
+    info.isOwner ? copy.delete : copy.leave, async () => {
+      await groupAction(info.groupId, info.isOwner ? "delete" : "leave");
+      onClose();
+      void navigate("/messages/classic", { state: productLocationState(accountId) });
+    });
+  const content = <>
+    {mobile && <MobileConversationActions actions={[
+      { id: "members", label: copy.members, icon: <Users size={20} />,
+        run: () => setTab("members") },
+      { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
+        run: onShared },
+      { id: "appearance", label: messages.messages.appearanceTitle, icon: <Paintbrush size={20} />,
+        run: () => { onClose(); void navigate("/settings/appearance",
+          { state: productLocationState(accountId) }); } },
+      ...(info.canInvite && mutable ? [{ id: "invite", label: copy.invite,
+        icon: <UserPlus size={20} />, run: () => setTab("invite") }] : []),
+      ...((info.canEditInfo || admin) && mutable ? [{ id: "settings", label: copy.settings,
+        icon: <Settings size={20} />, run: () => setTab("settings") }] : []),
+      { id: "leave", label: info.isOwner ? copy.delete : copy.leave,
+        icon: info.isOwner ? <Trash2 size={20} /> : <LogOut size={20} />,
+        danger: true, disabled: busy, run: () => { void exit(); } },
+    ]} />}
     <div className="group-info-identity"><GroupPhoto info={info} size="2xl"/><div><h2 dir="auto">{info.name}</h2><p>{info.memberCount}/50 · {copy.members}</p></div></div>
     {info.description&&<p className="group-info-description" dir="auto">{info.description}</p>}
-    <div className="group-info-tabs"><HubButton onClick={()=>setTab("members")} aria-pressed={tab==="members"}>{copy.members}</HubButton>{info.canInvite&&mutable&&<HubButton icon={<UserPlus size={16}/>} onClick={()=>setTab("invite")} aria-pressed={tab==="invite"}>{copy.invite}</HubButton>}
-      {(info.canEditInfo||admin)&&mutable&&<HubButton onClick={()=>setTab("settings")} aria-pressed={tab==="settings"}>{copy.settings}</HubButton>}<HubButton onClick={onShared}>{copy.media}</HubButton></div>
+    {!mobile && <div className="group-info-tabs">
+      <HubButton onClick={() => setTab("members")} aria-pressed={tab === "members"}>
+        {copy.members}
+      </HubButton>
+      {info.canInvite && mutable && <HubButton icon={<UserPlus size={16} />}
+        onClick={() => setTab("invite")} aria-pressed={tab === "invite"}>{copy.invite}</HubButton>}
+      {(info.canEditInfo || admin) && mutable && <HubButton onClick={() => setTab("settings")}
+        aria-pressed={tab === "settings"}>{copy.settings}</HubButton>}
+      <HubButton onClick={onShared}>{copy.media}</HubButton>
+    </div>}
     {tab==="members" ? <><HubSwitch checked={muted} label={copy.mute} onCheckedChange={()=>{toggleChatFlag(accountId,"muted",key);notificationPreferencesStore.getState().setSpaceMuted(info.groupId,readChatPreferences(accountId).muted.includes(key));}}/>
       <ul className="group-member-list">{members.map(member=> {
         const items:HubMenuEntry[]=[];
@@ -112,7 +148,18 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
         {requests.length===0 ? <p className="group-section-empty">{copy.noRequests}</p> : requests.map(request=><div key={`${request.kind}:${request.operationId}`} className="group-invite-result"><div className="group-approval-who"><span>{contacts.find(c=>c.accountId===request.target)?.profile?.displayName ?? copy.member}</span>{request.target!==null&&<AccountIdentity accountId={request.target} spaceId={info.groupId}/>}</div><HubButton disabled={busy} onClick={()=>void run(async()=>{if(request.kind==="join"&&request.target)await approveGroupJoin(info.groupId,request.target);else {const result=await approveGroupRequest(info.groupId,request.operationId,request.kind==="invite"?"invite":"link");if(current())setText(result.linkText);}})}>{copy.approve}</HubButton><HubButton disabled={busy} onClick={()=>void run(()=>request.kind==="join"&&request.target ? denyGroupJoin(info.groupId,request.target) : denyGroupRequest(info.groupId,request.operationId))}>{copy.deny}</HubButton></div>)}
       </section>}
     </div>}
-    <div className="group-danger-actions">{info.isOwner ? <><p className="group-caption">{copy.ownerLeave}</p><HubButton variant="danger" onClick={()=>void destructive(copy.deleteAsk,copy.delete,async()=>{await groupAction(info.groupId,"delete");onClose();void navigate("/messages/classic",{state:productLocationState(accountId)});})}>{copy.delete}</HubButton></>
-      : <HubButton variant="danger" onClick={()=>void destructive(copy.leaveAsk,copy.leave,async()=>{await groupAction(info.groupId,"leave");onClose();void navigate("/messages/classic",{state:productLocationState(accountId)});})}>{copy.leave}</HubButton>}</div>
+    {!mobile && <div className="group-danger-actions">
+      {info.isOwner && <p className="group-caption">{copy.ownerLeave}</p>}
+      <HubButton variant="danger" onClick={() => void exit()}>
+        {info.isOwner ? copy.delete : copy.leave}
+      </HubButton>
+    </div>}
+  </>;
+  if (mobile) return <ContextSlot title={copy.info} titleName={info.name}>
+    <div className="group-info-drawer">{error && <p role="alert">{error}</p>}{content}</div>
+  </ContextSlot>;
+  return <HubDialog open onClose={onClose} title={copy.info} closeLabel={copy.close}
+    size="lg" dismissLocked={busy} feedback={error ? <p role="alert">{error}</p> : null}>
+    {content}
   </HubDialog>;
 }

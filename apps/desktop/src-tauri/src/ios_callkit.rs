@@ -10,6 +10,7 @@ pub(crate) async fn action(
     id: &str,
     muted: bool,
     authorized: bool,
+    video: bool,
 ) -> Value {
     let view = *state.subscribe_dm_call().borrow();
     let Some(view) = view.filter(|v| encode_id(v.call_id.as_bytes()) == id) else {
@@ -21,7 +22,7 @@ pub(crate) async fn action(
             return json!({"ok": true, "requiresUnlock": state.lock_calls_require_unlock()});
         }
         "accept" if ringing && (!state.lock_calls_require_unlock() || authorized) => {
-            state.dm_call_accept_ringing(id).await.is_ok()
+            state.dm_call_accept_ringing(id, video).await.is_ok()
         }
         "end" if ringing => state.dm_call_decline_ringing(id).await.is_ok(),
         "end" => state.dm_call_hang_up_own(id).await.is_ok(),
@@ -45,6 +46,7 @@ fn changed(app: &AppHandle) {
             "callId": encode_id(view.call_id.as_bytes()),
             "ringing": view.direction == DmCallDirection::Incoming && view.phase == DmCallPhase::Ringing,
             "caller": crate::background_notify::ios_caller(&peer, locked),
+            "video": view.video,
         })
     });
     crate::ios_push::deliver(0, event);

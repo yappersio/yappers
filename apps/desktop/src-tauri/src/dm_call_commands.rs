@@ -41,10 +41,11 @@ pub(crate) const DM_CALL_SPEAKING_EVENT: &str = "dm-call-speaking";
 pub async fn dm_call_start(
     peer_account_id: String,
     owner: DmCallOwnerDto,
+    video: bool,
     state: State<'_, DesktopState>,
 ) -> Result<DmCallStartResponse, CommandError> {
     state
-        .dm_call_start(peer_account_id, owner)
+        .dm_call_start(peer_account_id, owner, video)
         .await
         .map_err(Into::into)
 }
@@ -53,10 +54,11 @@ pub async fn dm_call_start(
 pub async fn dm_call_accept(
     call_id: String,
     owner: DmCallOwnerDto,
+    video: bool,
     state: State<'_, DesktopState>,
 ) -> Result<DmCallStateResponse, CommandError> {
     state
-        .dm_call_accept(call_id, owner)
+        .dm_call_accept(call_id, owner, video)
         .await
         .map_err(Into::into)
 }

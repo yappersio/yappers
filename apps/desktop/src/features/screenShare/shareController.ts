@@ -129,6 +129,8 @@ export interface StartRequest {
   surface: ShareSource;
   quality: ShareQuality;
   capabilities: ScreenShareCapabilities;
+  /** Lifetime of the call that requested automatic camera capture. */
+  current?: () => boolean;
   /** Whether the host can capture the system's sound (`ScreenShareSettings.streamAudio`). */
   soundAvailable?: boolean;
   /** Include the sound the system plays; only where `soundAvailable`. */
@@ -496,7 +498,8 @@ export function createShareController(
       idle();
       return { ok: false, ...captured.failure };
     }
-    if (current.cancelRequested) {
+    update({ phase: "starting" });
+    if (current.cancelRequested || request.current?.() === false) {
       stopStream(captured.stream);
       idle();
       return { ok: false, reason: "cancelled" };
@@ -528,7 +531,6 @@ export function createShareController(
       removeTrackListener: null,
     };
     session = candidate;
-    update({ phase: "starting" });
     listenForEnd(candidate, candidate.track);
 
     let handle: ShareHandle;

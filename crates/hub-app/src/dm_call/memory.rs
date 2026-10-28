@@ -166,6 +166,7 @@ impl MemoryTransport {
         &self,
         call_id: AudioSessionId,
         device_id: DeviceId,
+        video: bool,
     ) -> Result<RingSession, RingDialFailure> {
         let (app, held_dial) = {
             let devices = self.network.devices();
@@ -180,7 +181,13 @@ impl MemoryTransport {
             (app, device.held_dial.clone())
         };
         let (caller, callee) = MemoryRing::pair();
-        super::incoming_ring(&app, RingSession::Memory(callee), self.account_id, call_id);
+        super::incoming_ring(
+            &app,
+            RingSession::Memory(callee),
+            self.account_id,
+            call_id,
+            video,
+        );
         if let Some(held_dial) = held_dial {
             held_dial.notified().await;
         }

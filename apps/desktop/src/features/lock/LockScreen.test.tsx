@@ -176,7 +176,7 @@ describe("the calls a locked app shows", () => {
   });
 
   it("rings as Incoming call, with Decline and Accept, and never says who", () => {
-    const html = calls({ calls: { ring: { callId: "call-1" }, held: null } });
+    const html = calls({ calls: { ring: { callId: "call-1", video: false }, held: null } });
     expect(byRole(html, "region", "Incoming call")).not.toBeNull();
     expect(byRole(html, "button", "Accept")).not.toBeNull();
     expect(byRole(html, "button", "Decline")).not.toBeNull();
@@ -188,7 +188,8 @@ describe("the calls a locked app shows", () => {
   });
 
   it("asks for the password once Accept was pressed", () => {
-    const html = calls({ calls: { ring: { callId: "call-1" }, held: null }, answering: true });
+    const html = calls({ calls: { ring: { callId: "call-1", video: false }, held: null },
+      answering: true });
     expect(html).toContain("Enter your password to answer.");
     expect(isPressed(html, "Accept")).toBe(true);
   });
@@ -211,13 +212,15 @@ describe("the calls a locked app shows", () => {
   });
 
   it("shows a ring beside a call in progress", () => {
-    const html = calls({ calls: { ring: { callId: "call-2" }, held: { kind: "voice", muted: false } } });
+    const html = calls({ calls: { ring: { callId: "call-2", video: false }, held: { kind: "voice",
+      muted: false } } });
     expect(byRole(html, "region", "Incoming call")).not.toBeNull();
     expect(byRole(html, "group", "In a call")).not.toBeNull();
   });
 
   it("speaks Turkish", () => {
-    const html = calls({ calls: { ring: { callId: "call-1" }, held: { kind: "voice", muted: false } } }, "tr");
+    const html = calls({ calls: { ring: { callId: "call-1", video: false }, held: { kind: "voice",
+      muted: false } } }, "tr");
     expect(html).toContain("Gelen arama");
     expect(html).toContain("Kabul et");
     expect(html).toContain("Aramada");

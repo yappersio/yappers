@@ -112,6 +112,7 @@ enum Event {
     },
     Call {
         action: String,
+        video: bool,
         #[serde(rename = "callId")]
         call_id: String,
         #[serde(default)]
@@ -176,8 +177,10 @@ pub unsafe extern "C" fn hub_ios_push_event(payload: *const c_char, id: u64) {
                     call_id,
                     muted,
                     authorized,
+                    video,
                 } => Some(
-                    crate::ios_callkit::action(&state, &action, &call_id, muted, authorized).await,
+                    crate::ios_callkit::action(&state, &action, &call_id, muted, authorized, video)
+                        .await,
                 ),
                 _ => None,
             }
