@@ -453,7 +453,6 @@ impl AccountNetworkRuntime {
         let backgrounds = match Self::start_backgrounds(
             Arc::clone(&app),
             &server,
-            mailbox,
             mode,
             &config,
             &mut degradations,
@@ -647,7 +646,6 @@ impl AccountNetworkRuntime {
     async fn start_backgrounds(
         app: Arc<HubApp>,
         server: &AccountProtocolServer,
-        mailbox: &DefaultMailboxRoute,
         mode: EndpointMode,
         config: &AccountNetworkRuntimeConfig,
         degradations: &mut Degradations,
@@ -747,7 +745,6 @@ impl AccountNetworkRuntime {
             endpoint.clone(),
             identity,
             Arc::clone(&device),
-            mailbox.clone(),
         ) {
             Ok(service) => service,
             Err(error) => return Err(backgrounds.fail(error.into()).await),

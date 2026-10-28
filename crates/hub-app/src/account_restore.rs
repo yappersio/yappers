@@ -28,7 +28,6 @@ pub(crate) struct RestoreCredentials {
 fn authorize_restored_device(
     keys: &RestoreCredentials,
     endpoint_id: IrohEndpointId,
-    inbox: hub_core::ids::MailboxInboxId,
     parents: hub_core::governance::GovernanceRefs,
     height: u64,
     history: &hub_core::manifest_authority::ManifestAuthorityCommitment,
@@ -50,7 +49,6 @@ fn authorize_restored_device(
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
             iroh_endpoint_id: endpoint_id,
-            mailbox_inbox_id: inbox,
         },
         parents,
         height,
@@ -462,7 +460,6 @@ impl From<hub_store::AccountRestoreJournalStatus> for AccountRestoreStatus {
 }
 
 impl crate::HubApp {
-    /// Resolver rejection is a repair trigger, never evidence of recovered authority.
     /// Exact registration epoch, including after its owned task has joined.
     pub fn account_restore_owner_is_current(&self, owner: u64) -> bool {
         self.account_restore.owner.load(Ordering::Acquire) == owner
@@ -472,6 +469,8 @@ impl crate::HubApp {
             .root_reconcile_requested
             .load(Ordering::Acquire)
     }
+    /// Requests existing root recovery after an authenticated control fence.
+    /// The hint grants no authority; the recovery owner verifies gathered evidence independently.
     pub(crate) fn request_root_reconcile_restore(&self, identity: hub_store::LocalIdentity) {
         if identity.kind() == hub_store::LocalIdentityKind::Root {
             if !self

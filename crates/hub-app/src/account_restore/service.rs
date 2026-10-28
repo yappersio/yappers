@@ -11,7 +11,6 @@ pub(crate) struct AccountRestoreServiceRuntime {
     cancel: CancellationToken,
     task: Option<JoinHandle<()>>,
     status: watch::Receiver<AccountRestoreStatus>,
-    mailbox: crate::DefaultMailboxRoute,
 }
 
 impl AccountRestoreServiceRuntime {
@@ -20,7 +19,6 @@ impl AccountRestoreServiceRuntime {
         endpoint: IrohEndpoint,
         identity: hub_store::LocalIdentity,
         device: Arc<DeviceKeyBundle>,
-        mailbox: crate::DefaultMailboxRoute,
     ) -> Result<Option<Self>, AccountRestoreError> {
         let slot = app
             .account_restore
@@ -105,16 +103,11 @@ impl AccountRestoreServiceRuntime {
             cancel,
             task: Some(task),
             status,
-            mailbox,
         }))
     }
 
     pub(crate) fn is_ready(&self) -> bool {
         self.status.borrow().phase == AccountRestorePhase::Ready
-    }
-
-    pub(crate) fn mailbox(&self) -> &crate::DefaultMailboxRoute {
-        &self.mailbox
     }
 
     pub(crate) async fn join_ready(&mut self) -> Result<(), AccountRestoreError> {
