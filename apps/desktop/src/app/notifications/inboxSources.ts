@@ -128,6 +128,7 @@ export function startInboxSources(
     alive = false;
     if (scheduled !== null) clearTimeout(scheduled);
     spaces.stop();
+    reports.stop();
     if (requestSourceRefresh === schedule) requestSourceRefresh = () => {};
     unlisten?.();
     subscriptions.forEach((stop) => stop());
