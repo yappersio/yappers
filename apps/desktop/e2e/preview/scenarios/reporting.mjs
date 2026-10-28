@@ -20,4 +20,13 @@ export const REPORTING_SCENARIOS = [
       { kind: "wait", ms: 900 },
     ],
   },
+  ...["review", "fallback"].map((view) => ({
+    id: `reporting-${view}`,
+    world: "default",
+    route: "/home",
+    steps: [
+      { kind: "seed-reporting", view },
+      { kind: "wait", ms: 900 },
+    ],
+  })),
 ];

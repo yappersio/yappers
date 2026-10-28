@@ -10,17 +10,14 @@ import type { InboxSourceContext } from "./inboxSourceContext";
 export function createReportSources(context: InboxSourceContext) {
   const facts: Record<string, Record<string, number>> = {};
   let flight = false,
-    checked = 0,
-    position = 0,
-    dirty = true;
+    allDirty = true;
+  const checked = new Map<string, number>();
+  const dirty = new Set<string>();
   const seenSpaces = new Set<string>();
   async function update(now: number) {
-    if (flight || (!dirty && now - checked < 60_000) || !context.active()) return;
+    if (flight || !context.active()) return;
     const list = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
     if (list?.kind !== "spaceList" || list.status !== "ready") return;
-    checked = now;
-    dirty = false;
-    flight = true;
     const groupIds = new Set(groupDataSnapshot().groups.map((group) => group.groupId));
     const joinedSpaces = list.spaces.filter(
       (space) => space.isMember && !space.archived && !groupIds.has(space.spaceId),
@@ -28,9 +25,20 @@ export function createReportSources(context: InboxSourceContext) {
     const spaces = joinedSpaces.filter((space) => mayReadReports(space.permissions));
     const joined = new Set(spaces.map((s) => s.spaceId));
     for (const space of Object.keys(facts)) if (!joined.has(space)) facts[space] = {};
+    if (allDirty) {
+      for (const space of spaces) dirty.add(space.spaceId);
+      allDirty = false;
+    }
+    for (const id of dirty) if (!joined.has(id)) dirty.delete(id);
+    const due = spaces
+      .filter((s) => dirty.has(s.spaceId) || now - (checked.get(s.spaceId) ?? -Infinity) >= 60_000)
+      .slice(0, 8);
+    if (!due.length) return;
+    flight = true;
     try {
-      for (let n = 0; n < Math.min(8, spaces.length); n++) {
-        const space = spaces[(position + n) % spaces.length];
+      for (const space of due) {
+        dirty.delete(space.spaceId);
+        checked.set(space.spaceId, now);
         try {
           const rows = [];
           let cursor: string | null = null;
@@ -66,7 +74,6 @@ export function createReportSources(context: InboxSourceContext) {
             facts[space.spaceId] = {};
         }
       }
-      position = spaces.length ? (position + 8) % spaces.length : 0;
     } finally {
       flight = false;
       if (context.active()) context.schedule();
@@ -74,8 +81,8 @@ export function createReportSources(context: InboxSourceContext) {
   }
   return {
     invalidate(event: AppInvalidatedEvent) {
-      if (event.full || event.scopes.some((s) => s.kind === "space" || s.kind === "spaceList"))
-        dirty = true;
+      if (event.full) allDirty = true;
+      for (const scope of event.scopes) if (scope.kind === "space") dirty.add(scope.spaceId);
     },
     read(now: number) {
       void update(now);

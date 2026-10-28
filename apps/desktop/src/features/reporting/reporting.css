@@ -82,10 +82,3 @@
   justify-content: flex-end;
   padding: 16px 24px;
 }
-.report-form .hub-scope-checkbox.hub-part-control {
-  border-radius: var(--hub-radius-checkbox, 3px);
-}
-.hub-exp-pixel .report-form .hub-scope-checkbox.hub-part-control,
-.hub-exp-relay .report-form .hub-scope-checkbox.hub-part-control {
-  border-radius: 0;
-}

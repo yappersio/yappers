@@ -86,8 +86,7 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
     email: false,
   }));
   const [busy, setBusy] = useState(false),
-    [finished, setFinished] = useState(false),
-    [mailFailed, setMailFailed] = useState(false);
+    [finished, setFinished] = useState(false);
   const [copyFallback, setCopyFallback] = useState(false);
   const progress = useRef({ saved: false, blocked: false });
   const load = useCanonicalStore((s) => s.loadState);
@@ -101,15 +100,19 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
     if (!busy) reportStore.getState().close();
   };
   const email = reportEmail(draft, text.reasons[draft.reason - 1] ?? "");
+  function composeFailure() {
+    setCopyFallback(true);
+    toast.show({ tone: "warning", title: text.composeFailed });
+  }
   async function compose() {
     if (!email.uri) {
-      setMailFailed(true);
+      composeFailure();
       return;
     }
     try {
       await composeReportEmail(email.uri);
     } catch {
-      setMailFailed(true);
+      composeFailure();
     }
   }
   async function submit() {
@@ -118,6 +121,11 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
       target: { ...target, evidence: target.evidence.map((e) => ({ ...e })) },
     };
     const notices: string[] = [];
+    let mailFailed = false;
+    const failedCompose = () => {
+      mailFailed = true;
+      setCopyFallback(true);
+    };
     const result = await confirm({
       title: text.report,
       description: withCallLines(
@@ -191,9 +199,9 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
               try {
                 await composeReportEmail(mail.uri);
               } catch {
-                setMailFailed(true);
+                failedCompose();
               }
-            } else setMailFailed(true);
+            } else failedCompose();
           }
           setFinished(true);
           return { ok: true } as const;
@@ -206,7 +214,11 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
       },
     });
     if (result.status === "confirmed" && !frozen.email) reportStore.getState().close();
-    for (const title of notices) toast.show({ tone: "positive", title });
+    if (mailFailed) {
+      toast.show({ tone: "warning", title: text.composeFailed, description: notices.join(" · ") });
+    } else {
+      for (const title of notices) toast.show({ tone: "positive", title });
+    }
   }
   return (
     <HubSheet
@@ -300,17 +312,15 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
           )}
           {(finished || copyFallback) && (
             <>
-              <p>{text.ownMail}</p>
               {finished && draft.email && (
                 <HubButton variant="secondary" onClick={() => void compose()}>
                   {text.draft}
                 </HubButton>
               )}
-              {mailFailed && <p role="status">{text.composeFailed}</p>}
               <HubCopyField
                 value={email.body}
-                label={text.copy}
-                copyLabel={text.copy}
+                label={text.reportBody}
+                copyLabel={messages.common.textEditing.copy}
                 copiedLabel={text.copied}
                 failedLabel={text.copyFailed}
               />

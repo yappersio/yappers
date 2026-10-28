@@ -136,12 +136,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
     let alive = true;
     void listenForInvalidations((event) => {
       if (event.accountId !== null && event.accountId !== account) return;
-      if (
-        event.full ||
-        event.scopes.some(
-          (s) => (s.kind === "space" || s.kind === "spaceChannel") && s.spaceId === spaceId,
-        )
-      ) {
+      if (event.full || event.scopes.some((s) => s.kind === "space" && s.spaceId === spaceId)) {
         void refresh();
       }
     }).then((unlisten) => {
@@ -161,7 +156,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
   function terminal(row: ReportRow, state: 1 | 2) {
     void confirm({
       title: state === 1 ? text.dismiss : text.resolve,
-      description: text.id + ": " + row.reportId.slice(0, 8),
+      description: personName(row.targetAccount),
       confirmLabel: state === 1 ? text.dismiss : text.resolve,
       tone: "neutral",
       action: async () => {
@@ -247,10 +242,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
                     {row.state === 2 ? text.resolved : row.state === 1 ? text.dismissed : text.open}
                   </small>
                 </div>
-                <small>
-                  {new Date(row.createdAtMs).toLocaleString(localeTag)} · {text.id}:{" "}
-                  {row.reportId.slice(0, 8)}
-                </small>
+                <small>{new Date(row.createdAtMs).toLocaleString(localeTag)}</small>
                 {row.canOpenMessage && (
                   <HubButton variant="link" size="sm" onClick={() => goToMessage(row)}>
                     {text.goToMessage}
@@ -294,7 +286,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
                             () =>
                               toast.show({
                                 tone: "info",
-                                title: text.resolve,
+                                title: text.memberKicked,
                                 action: { label: text.resolve, onAction: () => terminal(row, 2) },
                               }),
                           )
@@ -314,7 +306,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
                             () =>
                               toast.show({
                                 tone: "info",
-                                title: text.resolve,
+                                title: text.memberBanned,
                                 action: { label: text.resolve, onAction: () => terminal(row, 2) },
                               }),
                           )

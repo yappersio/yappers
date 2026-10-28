@@ -152,13 +152,8 @@ export function scopedModerationErrorMessage(
   text: MessageCatalog["scopedSpaces"],
 ): string {
   const aboutMember =
-    target.kind === "kick" ||
-    target.kind === "appointAdmin" ||
-    target.kind === "removeAdmin" ||
-    target.kind === "cutUse";
-  return aboutMember && code === "scoped_not_member"
-    ? text.transferNotMember(name)
-    : text.errorMessage(code);
+    target.kind === "kick" || target.kind === "appointAdmin" || target.kind === "removeAdmin" || target.kind === "cutUse";
+  return aboutMember && code === "scoped_not_member" ? text.transferNotMember(name) : text.errorMessage(code);
 }
 
 /**
@@ -169,9 +164,9 @@ export function scopedModerationErrorMessage(
  * may purge offers to delete the member's messages too, none by default; a
  * purge asks which (P-MODERATION-SCALE), each with how many this device holds.
  */
-export function useScopedModeration(
-  spaceId: string,
-): (target: ScopedModerationTarget, name: string, onSuccess?: () => void) => void {
+export function useScopedModeration(spaceId: string): (
+  target: ScopedModerationTarget, name: string, onSuccess?: () => void,
+) => void {
   const { messages } = useI18n();
   const confirm = useConfirm();
   const text = messages.scopedSpaces;
@@ -184,12 +179,8 @@ export function useScopedModeration(
         current: target.kind === "purge" ? "hour" : "none",
       };
       const purge = purgeDetails(spaceId, target, text, chosen);
-      const details =
-        "accountId" in target
-          ? accountIdentityDetails(target.accountId, { spaceId }, purge)
-          : purge;
-      const purgeWindow = (): ScopedPurgeWindow | null =>
-        chosen.current === "none" ? null : chosen.current;
+      const details = "accountId" in target ? accountIdentityDetails(target.accountId, { spaceId }, purge) : purge;
+      const purgeWindow = (): ScopedPurgeWindow | null => (chosen.current === "none" ? null : chosen.current);
       void confirm(
         scopedModerationRequest(
           target,
@@ -197,17 +188,9 @@ export function useScopedModeration(
           text,
           admin,
           async () => {
-            const result = await runScopedModerationAction(
-              scopedSpaceQueryStore,
-              spaceId,
-              target,
-              purgeWindow(),
-            );
+            const result = await runScopedModerationAction(scopedSpaceQueryStore, spaceId, target, purgeWindow());
             if (result.ok) return { ok: true };
-            return {
-              ok: false,
-              message: scopedModerationErrorMessage(target, result.errorCode, name, text),
-            };
+            return { ok: false, message: scopedModerationErrorMessage(target, result.errorCode, name, text) };
           },
           {
             callLines: call === null ? [] : [spaceCallLine(calls, call)],

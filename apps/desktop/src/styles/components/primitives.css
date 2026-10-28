@@ -621,7 +621,7 @@
   margin-block-start: calc((1lh - var(--hub-space-4)) / 2);
   display: grid;
   place-items: center;
-  border-radius: var(--hub-radius-xs);
+  border-radius: min(var(--hub-radius-xs), 3px);
   box-shadow: var(--hub-shadow-components-primitives-6);
   color: var(--hub-check-on-fg);
   transition: background var(--hub-motion-control) var(--hub-ease-standard);
