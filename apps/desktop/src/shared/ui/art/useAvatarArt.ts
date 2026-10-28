@@ -55,7 +55,7 @@ export function useAvatarArt({ seed, name, size }: AvatarArtInput): string | nul
   useEffect(() => {
     if (look.startsWith("lens-") && seed !== ""
       && expandedArtChoices.getState().accountId === account) {
-      expandedArtChoices.getState().reconcile("lens", [seed], true);
+      expandedArtChoices.getState().reconcile([seed], true);
     }
   }, [account, look, seed]);
   if (kit === null || seed === "") return null;

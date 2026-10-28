@@ -3,7 +3,6 @@
 // picture in one set. Each look defaults to the image that matches its website art.
 import { LOOKS, type ExperienceId, type LookId, type Scheme } from "../../theme/experiences";
 import { fnv1a32 } from "./seed";
-import { expandedArtChoices } from "./expandedArtChoices";
 
 export const CATALOG_REVISION = "2c6e1b0a9d47";
 export const CATALOG_SIZE = { w:2944,h:1648 } as const;
@@ -11,8 +10,7 @@ export const CATALOG_IDS = [
   "sky-cologne", "sky-copenhagen", "sky-istanbul", "sky-london", "sky-miami", "sky-new-york",
   "sky-paris", "sky-rio-de-janeiro", "sky-rome", "sky-sydney", "sky-vienna", "sky-abstract-01",
   "sky-abstract-02", "sky-abstract-03", "sky-abstract-04", "sky-abstract-05", "sky-abstract-06",
-  "sky-abstract-07", "sky-abstract-08", "sky-abstract-09", "sky-abstract-10",
-  "sky-abstract-11", "sky-abstract-12", "sky-abstract-13", "sky-abstract-14",
+  "sky-abstract-07",
   "night-cologne", "night-copenhagen", "night-istanbul", "night-london",
   "night-miami", "night-new-york", "night-paris", "night-rio-de-janeiro", "night-rome",
   "night-sydney", "night-vienna", "night-abstract-01", "night-abstract-02", "night-abstract-03",
@@ -77,10 +75,6 @@ export const LOOK_DEFAULT_IMAGE: Readonly<Record<LookId,CatalogImageId>> = {
 // Focal points, chosen by eye: a phone's portrait crop keeps about a quarter of the width.
 const FOCUS:Partial<Record<CatalogImageId,CatalogFocus>> = {
   "sky-abstract-01":{x:.55,y:.5}, "sky-abstract-02":{x:.72,y:.5}, "sky-abstract-03":{x:.68,y:.45},
-  "sky-abstract-08":{x:.30,y:.46}, "sky-abstract-09":{x:.73,y:.46},
-  "sky-abstract-10":{x:.48,y:.46}, "sky-abstract-11":{x:.22,y:.46},
-  "sky-abstract-12":{x:.80,y:.46}, "sky-abstract-13":{x:.54,y:.46},
-  "sky-abstract-14":{x:.48,y:.46},
   "sky-abstract-06":{x:.45,y:.5}, "sky-copenhagen":{x:.55,y:.5}, "sky-istanbul":{x:.62,y:.5},
   "sky-london":{x:.4,y:.5}, "sky-miami":{x:.6,y:.5}, "sky-new-york":{x:.48,y:.5}, "sky-paris":{x:.3,y:.5},
   "sky-rio-de-janeiro":{x:.44,y:.5}, "sky-rome":{x:.6,y:.5}, "sky-sydney":{x:.44,y:.55}, "sky-vienna":{x:.15,y:.5},
@@ -154,10 +148,5 @@ export function lookSet(look:LookId):CatalogSet {
  */
 export function seededCatalogImage(seed:string,look:LookId,kind?:CatalogKind):CatalogImageId {
   const options=catalogSet(lookSet(look)).filter((image)=>kind===undefined||image.kind===kind);
-  const sky = lookSet(look) === "sky";
-  const assigned = sky && kind === "abstract" ? expandedArtChoices.getState().sky?.[seed] : undefined;
-  if (assigned !== undefined) return options[assigned].id;
-  const original = sky ? options.filter((image) => image.kind !== "abstract" || image.ordinal! <= 7)
-    : options;
-  return original[fnv1a32(seed)%original.length].id;
+  return options[fnv1a32(seed)%options.length].id;
 }
