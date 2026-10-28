@@ -932,6 +932,8 @@ struct PeerContext {
     manifests: ManifestCatalog,
 }
 mod request_nodes;
+mod request_parents;
+pub(crate) use request_parents::requested_parents;
 
 fn build_peer_contexts(
     peers: &[AccountViewPeerGovernanceEvidence],
@@ -1367,14 +1369,15 @@ fn build_evidence_frontier(
     let documents = evidence
         .documents()
         .iter()
-        .map(|document| AccountDocumentFrontier {
-            document_id: document.document_id,
-            descriptor: document.descriptor.clone(),
-            revision: document.revision,
-            heads: BoundedVec::new(document.heads.clone())
-                .expect("store document head bound fits sync head bound"),
+        .map(|document| {
+            Ok::<_, hub_core::bounded::LimitError>(AccountDocumentFrontier {
+                document_id: document.document_id,
+                descriptor: document.descriptor.clone(),
+                revision: document.revision,
+                heads: BoundedVec::new(document.heads.clone())?,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
     let peer_governance = evidence
         .peer_governance()
         .iter()

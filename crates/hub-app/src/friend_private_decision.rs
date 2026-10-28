@@ -1,25 +1,18 @@
-use std::collections::BTreeMap;
-
 use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     limits::RELATIONSHIP_CAUSAL_PARENTS,
-    relationship::SignedRelationshipEvent,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
         RequestIgnored,
     },
-    wire::{
-        ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, RelationshipEventKind,
-        WireVersion,
-    },
+    wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, OsEntropy};
 use hub_store::{RelationshipStoreError, SourceHead, SourceSelector, SourceStoreError, StoreError};
-use hub_viewbase::RelationshipLaneSelector;
 
 use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
@@ -843,15 +836,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     }
 }
 
-/// Plan slice S40b: the request events a block of `peer_account` names as
-/// its relationship parents, so the contact reducer closes each of them:
-/// `winner`, the contact's current request if any, and every `CONTACT_REQUESTED`
-/// event on a lane of the pair in either direction, walked from each lane's
-/// trusted head back through its predecessors -- crossing requests, and one
-/// the peer accepted concurrently, included. Every one is an event this
-/// device holds on an accepted chain -- the view's trusted head and its
-/// stored predecessors -- so a sibling device can fetch it too. Chosen by
-/// [`block_request_parents`].
+/// A block names the winning requested node and authorized requests from both directions.
+/// Nodes share the account-view authorizer and are grouped newest-first by their author.
 fn pair_request_events(
     app: &HubApp,
     local_account: AccountId,
@@ -859,62 +845,31 @@ fn pair_request_events(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     winner: Option<RelationshipEventId>,
 ) -> Result<Vec<RelationshipEventId>, FriendPrivateDecisionError> {
-    let mut lanes: Vec<Vec<RelationshipEventId>> = Vec::new();
-    for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
-        let direction = (head.event_account, head.peer_account);
-        if direction != (local_account, peer_account) && direction != (peer_account, local_account)
-        {
-            continue;
-        }
-        let selector = RelationshipLaneSelector {
-            event_account: head.event_account,
-            peer_account: head.peer_account,
-            device_id: head.device_id,
-            device_generation: head.device_generation,
-        };
-        let Some(lane) = app
-            .store()
-            .relationships()
-            .load_lane(local_account, selector)?
-        else {
-            continue;
-        };
-        let events: BTreeMap<RelationshipEventId, &SignedRelationshipEvent> = lane
-            .events
-            .iter()
-            .map(|event| (event.unsigned.event_id, event))
-            .collect();
-        let mut requests = Vec::new();
-        let mut cursor = Some(head.event_id);
-        for _ in 0..events.len() {
-            let Some(event) = cursor.and_then(|event_id| events.get(&event_id)) else {
-                break;
-            };
-            if event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_REQUESTED {
-                requests.push(event.unsigned.event_id);
-            }
-            cursor = event.unsigned.id_body.previous_event_id;
-        }
-        lanes.push(requests);
-    }
-    Ok(block_request_parents(winner, &lanes))
+    let authors = crate::account_view_publication::requested_parents(
+        app.store(),
+        local_account,
+        peer_account,
+        checkpoint,
+    )
+    .map_err(crate::RebuildAccountViewError::from)?;
+    Ok(block_request_parents(winner, &authors))
 }
 
 /// The relationship parents of a block (plan slice S40b), from `winner` and
-/// `lanes`, each lane's requests latest first, in the view's head order:
+/// `authors`, each author's requests newest first, in deterministic author order:
 /// `winner` first, if any, then round by round the next latest request of
-/// every lane, up to [`RELATIONSHIP_CAUSAL_PARENTS`] -- so however many
-/// requests one lane holds, every lane keeps its latest ones, the crossing
-/// request on the other lane included. Sorted, as a policy's parents are;
+/// every author, up to [`RELATIONSHIP_CAUSAL_PARENTS`], so one author's requests
+/// cannot crowd out the latest crossing request of another author.
+/// The result is sorted, as a policy's parents are;
 /// empty for a pair that never held a request (plan slice S40c).
 fn block_request_parents(
     winner: Option<RelationshipEventId>,
-    lanes: &[Vec<RelationshipEventId>],
+    authors: &[Vec<RelationshipEventId>],
 ) -> Vec<RelationshipEventId> {
     let mut named: Vec<RelationshipEventId> = winner.into_iter().collect();
-    let deepest = lanes.iter().map(Vec::len).max().unwrap_or(0);
+    let deepest = authors.iter().map(Vec::len).max().unwrap_or(0);
     'rounds: for round in 0..deepest {
-        for request in lanes.iter().filter_map(|lane| lane.get(round)) {
+        for request in authors.iter().filter_map(|author| author.get(round)) {
             if named.len() == RELATIONSHIP_CAUSAL_PARENTS {
                 break 'rounds;
             }
