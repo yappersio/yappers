@@ -1695,7 +1695,7 @@ impl<'app> DeliveryRetry<'app> {
                 .await
                 .map(Some)
                 .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
-            PacketKind::GENERIC => self
+            PacketKind::GENERIC => match self
                 .friend_packet
                 .send(
                     endpoint,
@@ -1709,8 +1709,11 @@ impl<'app> DeliveryRetry<'app> {
                     &authority.page_plan,
                 )
                 .await
-                .map(Some)
-                .map_err(|error| DirectSendFailure::FriendPacket(Box::new(error))),
+            {
+                Ok(receipt) => Ok(Some(receipt)),
+                Err(FriendPacketClientError::NoReceipt) => Ok(None),
+                Err(error) => Err(DirectSendFailure::FriendPacket(Box::new(error))),
+            },
             _ => Err(DirectSendFailure::Unsupported),
         };
         if crate::message_history::is_direct_message_packet(envelope) {

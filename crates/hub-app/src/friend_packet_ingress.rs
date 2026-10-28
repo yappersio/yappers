@@ -570,6 +570,17 @@ impl FriendPacketIngress {
 }
 
 impl FriendPacketService for FriendPacketIngress {
+    fn allow_positive_receipt(&self) -> bool {
+        crate::run_store_work(|| {
+            matches!(
+                crate::mailbox_next::receipts::receipt_emission_enabled(
+                    self.app.store(),
+                    self.recipient_manifest.id_body.account_id,
+                ),
+                Ok(true)
+            )
+        })
+    }
     async fn handle_typing(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -620,8 +631,23 @@ impl FriendPacketService for FriendPacketIngress {
             .await
             .ok_or(FriendPacketServiceError::Rejected("responder is closing"))?;
         // Store, crypto and fsync work leaves the async worker's other tasks to the pool.
-        crate::run_store_work(|| self.receive_with_finalized_authority(peer, body, &authority))
-            .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))
+        crate::run_store_work(|| {
+            let receipt = self
+                .receive_with_finalized_authority(peer, body, &authority)
+                .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))?;
+            if receipt.body.receipt.unsigned.status == ReceiptStatus::RECEIVED
+                && !matches!(
+                    crate::mailbox_next::receipts::receipt_emission_enabled(
+                        self.app.store(),
+                        self.recipient_manifest.id_body.account_id,
+                    ),
+                    Ok(true)
+                )
+            {
+                return Err(FriendPacketServiceError::ReceiptSuppressed);
+            }
+            Ok(receipt)
+        })
     }
 }
 

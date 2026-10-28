@@ -123,6 +123,7 @@ pub(super) fn classify_friend_packet_error(
     error: &FriendPacketClientError,
 ) -> (ExactDeliveryFailureStage, u16) {
     match error {
+        FriendPacketClientError::NoReceipt => (ExactDeliveryFailureStage::ReceiptSettlement, 42),
         FriendPacketClientError::Connect(error) => classify_connect_error(error),
         FriendPacketClientError::Stream(error) => classify_stream_error(error),
         FriendPacketClientError::Frame(error) => classify_frame_error(error),
