@@ -15,6 +15,8 @@ mod admission;
 #[path = "support/current_account.rs"]
 mod current_account;
 use current_account::Account;
+#[path = "mailbox_request_contract/ownership.rs"]
+mod ownership;
 #[path = "mailbox_request_contract/receipt_policy.rs"]
 mod receipt_policy;
 
@@ -203,57 +205,6 @@ fn current_discovery_uses_verified_advanced_components_without_replacing_the_liv
             .local_route_for_authority_refresh(alice.id)
             .unwrap(),
         Some(alice.card)
-    );
-}
-
-#[test]
-fn creator_retry_keeps_the_original_signed_node_and_delivery_deadline() {
-    let alice = Account::new(ALICE, 51);
-    let bob = Account::new(BOB, 61);
-    alice.knows(&bob);
-    let first = alice
-        .app
-        .friend_authoring()
-        .request(
-            alice.device.as_ref(),
-            alice.app.current_manifest_authority(alice.id).unwrap(),
-            &alice.card,
-            &bob.card,
-            FriendDisplayName::new("Alice".into()).unwrap(),
-            1000,
-            &mut Entropy(81),
-        )
-        .unwrap();
-    let retry = alice
-        .app
-        .friend_authoring()
-        .request(
-            alice.device.as_ref(),
-            alice.app.current_manifest_authority(alice.id).unwrap(),
-            &alice.card,
-            &bob.card,
-            FriendDisplayName::new("Later display name".into()).unwrap(),
-            2000,
-            &mut Entropy(91),
-        )
-        .unwrap();
-    assert_eq!(first.node, retry.node);
-    assert_eq!(first.request_id, retry.request_id);
-    assert_eq!(
-        first.request.request.as_bytes(),
-        retry.request.request.as_bytes()
-    );
-    assert_eq!(first.intent.seed, retry.intent.seed);
-    assert_eq!(first.intent.not_after, retry.intent.not_after);
-    assert_eq!(alice.state(bob.id), Some(ContactState::PENDING));
-    assert!(
-        alice
-            .app
-            .store()
-            .mailbox()
-            .load_ticket(alice.id, bob.id)
-            .unwrap()
-            .is_none()
     );
 }
 

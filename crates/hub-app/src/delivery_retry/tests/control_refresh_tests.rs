@@ -392,6 +392,4 @@ async fn queued_friend_removal_refreshes_without_an_accepted_contact() {
     );
 }
 
-mod pending_request_tests;
-
 mod owned_removal_tests;

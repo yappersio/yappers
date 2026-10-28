@@ -8,9 +8,6 @@ use hub_net::{
 };
 use std::sync::Arc;
 
-mod transport_retry;
-pub(crate) use transport_retry::retry_mailbox_transport;
-
 /// Complete verified live card imported from the account's current authority record.
 #[derive(Clone, Debug)]
 pub struct ResolvedFriendCode {
