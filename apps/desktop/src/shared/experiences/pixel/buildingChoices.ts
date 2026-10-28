@@ -14,6 +14,7 @@ export const PIXEL_AUTOMATIC_STORAGE_PREFIX = "hub.pixel-buildings.automatic.v1:
 const MAX_SPACE_ID_LENGTH = 200;
 /** More choices than this is not a document this app wrote. */
 const MAX_CHOICES = 1_000;
+const MAX_DOCUMENT_LENGTH = 256 * 1024;
 
 type Choices = Readonly<Record<string, PixelBuildingId>>;
 type ChoiceStorage = Pick<Storage, "getItem" | "setItem">;
@@ -21,7 +22,7 @@ type ChoiceStorage = Pick<Storage, "getItem" | "setItem">;
 /** The choices in a stored value: every valid entry, nothing else. */
 export function parseBuildingChoices(serialized: string | null): Choices {
   const choices: Record<string, PixelBuildingId> = Object.create(null);
-  if (serialized === null || serialized.length > 256 * 1024) return choices;
+  if (serialized === null || serialized.length > MAX_DOCUMENT_LENGTH) return choices;
   let input: unknown;
   try {
     input = JSON.parse(serialized);
@@ -67,14 +68,21 @@ export function createBuildingChoicesStore(storage: () => ChoiceStorage | null) 
     remember(accountId, buildings) {
       const current = get();
       if (current.accountId !== accountId) return;
-      const next = { ...current.automatic };
-      let changed = false;
-      for (const [spaceId, building] of buildings) {
-        if (next[spaceId] !== undefined || current.choices[spaceId] !== undefined) continue;
-        next[spaceId] = building.id;
-        changed = true;
+      if ([...buildings].every(([id, building]) => current.automatic[id] === building.id)) return;
+      const next: Record<string, PixelBuildingId> = Object.create(null);
+      let length = 2;
+      let count = 0;
+      // Current membership (including closed folders) wins over departed history.
+      const entries = [...buildings].map(([id, building]) => [id, building.id] as const);
+      entries.push(...Object.entries(current.automatic).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+      for (const [id, building] of entries) {
+        if (next[id] !== undefined || id.length === 0 || id.length > MAX_SPACE_ID_LENGTH) continue;
+        const cost = JSON.stringify({ [id]: building }).length - 2 + (count > 0 ? 1 : 0);
+        if (count === MAX_CHOICES || length + cost > MAX_DOCUMENT_LENGTH) continue;
+        next[id] = building;
+        length += cost;
+        count += 1;
       }
-      if (!changed) return;
       try {
         storage()?.setItem(`${PIXEL_AUTOMATIC_STORAGE_PREFIX}${accountId}`, JSON.stringify(next));
       } catch {
@@ -88,10 +96,12 @@ export function createBuildingChoicesStore(storage: () => ChoiceStorage | null) 
       const next: Record<string, PixelBuildingId> = Object.assign(Object.create(null), current.choices);
       if (building === null) delete next[spaceId];
       else next[spaceId] = building;
+      const serialized = JSON.stringify(next);
+      if (Object.keys(next).length > MAX_CHOICES || serialized.length > MAX_DOCUMENT_LENGTH) return false;
       try {
         const target = storage();
         if (target === null) return false;
-        target.setItem(`${PIXEL_BUILDING_STORAGE_PREFIX}${accountId}`, JSON.stringify(next));
+        target.setItem(`${PIXEL_BUILDING_STORAGE_PREFIX}${accountId}`, serialized);
       } catch {
         return false;
       }
