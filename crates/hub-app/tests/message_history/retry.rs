@@ -4,15 +4,16 @@ use super::*;
 #[tokio::test]
 async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_restart() {
     let Fixture {
-        _directory: directory,
+        _directory: _owner_directory,
         app,
         local,
         peer,
     } = Fixture::new().await;
     let account_id = local.root.account_id();
     let peer_account_id = peer.root.account_id();
-    let device_d2 = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(181)).unwrap());
-    let authority = device_authorization::authorize_retained_device(&app, &local.root, &device_d2);
+    let owner = app;
+    let (directory, app, device_d2) = paired::join(&owner).await;
+    let authority = app.current_manifest_authority(account_id).unwrap();
     app.rebuild_account(account_id, &[]).unwrap();
     app.rebuild_account_view(account_id).unwrap();
     let sender_manifest = authority.manifest().clone();
@@ -92,13 +93,13 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
     assert_eq!(queued_message.text.as_bytes(), text);
     assert_eq!(queued_message.direction, LocalMessageDirection::Outgoing);
 
-    let prepared = app
+    let prepared = owner
         .devices()
         .prepare_revoke(device_d2.device_id(), device_d2.generation())
         .unwrap();
     assert_eq!(prepared.frozen_seq(), 0);
     assert_eq!(prepared.frozen_head(), None);
-    let root = app
+    let root = owner
         .store()
         .vault()
         .unlock_root_password(
@@ -107,7 +108,26 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
             0,
         )
         .unwrap();
-    app.devices().commit_revoke(root, prepared).unwrap();
+    let revoked = owner.devices().commit_revoke(root, prepared).unwrap();
+    let current = owner.current_manifest_authority(account_id).unwrap();
+    let mut catalog = hub_viewbase::ManifestCatalog::new();
+    catalog
+        .validate_and_insert(current.manifest(), current.operations())
+        .unwrap();
+    app.store()
+        .append_governance_with_manifest(
+            current
+                .operations()
+                .iter()
+                .find(|operation| operation.unsigned.governance_op_id == revoked.governance_op_id)
+                .unwrap(),
+            authority.manifest().id_body.governance_heads.as_slice(),
+            &catalog
+                .validated_manifest(current.manifest().manifest_id)
+                .unwrap(),
+        )
+        .unwrap();
+    app.rebuild_current_account_authority(account_id).unwrap();
     let current = app.current_manifest_authority(account_id).unwrap();
     assert!(
         current

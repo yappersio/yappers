@@ -3,8 +3,8 @@ use std::{collections::BTreeSet, sync::Arc};
 
 #[path = "support/content_friend.rs"]
 mod content_friend;
-#[path = "support/device_authorization.rs"]
-mod device_authorization;
+#[path = "message_history/paired.rs"]
+mod paired;
 mod support;
 
 use hub_app::{
