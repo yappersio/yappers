@@ -1,6 +1,6 @@
 import {
   ArrowRight, Bell, Boxes, Check, Download, Mail, MailOpen,
-  MessageCircle, Phone, ShieldCheck, Trash2, Users, X,
+  MessageCircle, Phone, ShieldCheck, Trash2, UserRound, Users, X,
 } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -52,7 +52,8 @@ export function InboxRow({
   const [negativeBusy, setNegativeBusy] = useState(false);
   const rowRef = useRef<HTMLElement>(null);
   const source = item.source;
-  const Icon = categoryIcons[inboxDefinition(item.kind).category];
+  const showAvatar = actor.peer !== undefined && !actor.unknown;
+  const Icon = actor.unknown ? UserRound : categoryIcons[inboxDefinition(item.kind).category];
   const actions = inboxRowActions(item.kind, item.outcome, locale);
   const time = inboxRelativeTime(item.at, now, locale, localeTag);
   const meta = inboxMetaLine(context, item.outcome, time, locale);
@@ -155,8 +156,8 @@ export function InboxRow({
           }}
         >
           <span className="inbox-unread-dot" aria-hidden="true" />
-          <span className="inbox-row-avatar" data-actor={actor.peer ? "" : undefined}>
-            {actor.peer ? (
+          <span className="inbox-row-avatar" data-actor={showAvatar ? "" : undefined}>
+            {showAvatar ? (
               <HubAvatar seed={actor.peer} name={actor.name} size="lg" standalone={false} />
             ) : <Icon size={18} aria-hidden="true" />}
           </span>

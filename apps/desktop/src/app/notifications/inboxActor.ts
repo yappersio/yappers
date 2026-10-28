@@ -5,6 +5,8 @@ import type { InboxEvent } from "./inboxModel";
 export interface ResolvedInboxActor {
   peer: string | undefined;
   name: string;
+  /** No contact or member name is known; the row shows a neutral person glyph. */
+  unknown?: boolean;
 }
 
 export function inboxActorPeer(item: InboxEvent): string | undefined {

@@ -145,7 +145,8 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   const unknownActor = messages.notifications.toast.unknownActor;
   const actors = useMemo(() => new Map(items.map((item) => {
     const actor = resolveInboxActor(item, contactsById, members);
-    return [item.id, { ...actor, name: actor.name || unknownActor }];
+    return [item.id, actor.name ? actor
+      : { ...actor, name: unknownActor, unknown: actor.peer !== undefined }];
   })), [items, contactsById, members, unknownActor]);
   const contexts = useMemo(
     () => inboxContexts(items, entries, conversations, accountId, showContent),
