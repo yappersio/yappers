@@ -284,6 +284,12 @@ impl RoomGovernances {
         rooms.get(&room_id).map(Arc::clone)
     }
 
+    pub(super) fn current_state(&self, room: RoomId) -> Option<Arc<GovernanceState>> {
+        let slot = self.existing_slot(room)?;
+        let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.as_mut().map(RoomGovernance::read)
+    }
+
     /// How many more of `origin`'s governance records `room_id`'s evaluator
     /// may reject in the window running at `now`.
     fn remaining(&self, room_id: RoomId, origin: AccountId, now: Instant) -> u32 {

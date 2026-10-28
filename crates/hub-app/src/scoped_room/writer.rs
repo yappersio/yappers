@@ -147,9 +147,10 @@ use hub_core::{
 use hub_net::{GenericFrameIoError, ScopedSendStream};
 use tokio::{
     io::AsyncWriteExt,
-    sync::{Notify, mpsc},
+    sync::{Notify, Semaphore, mpsc},
     time::Instant,
 };
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::{relayed_flush::DurabilityGate, sync::ScopedSyncError};
 
@@ -380,6 +381,7 @@ struct QueueState {
     report_unsupported: bool,
     report_dirty: BTreeSet<ReportId>,
     report_full: bool,
+    report_refresh_scheduled: bool,
     report_access: Option<ReportAccess>,
     report_sent: BoundedSet<ReportId>,
     report_status_sent: BoundedSet<(ReportId, ReportId), (), 8192>,
@@ -922,6 +924,10 @@ fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
     })
 }
 
+const REPORT_WORK_BACKLOG: usize = 7;
+// Bound submissions to the blocking pool across sessions, including cancelled jobs.
+static REPORT_BLOCKING_JOBS: Semaphore = Semaphore::const_new(REPORT_WORK_BACKLOG + 1);
+
 /// A queue's state, its writer task's wake-up, and -- in a test's stand-in
 /// queue ([`WriterQueue::new_for_test`]) -- where its frames go instead of a
 /// stream.
@@ -931,7 +937,8 @@ struct QueueShared {
     state: Mutex<QueueState>,
     ready: Notify,
     report_changes: Notify,
-    report_worker: OnceLock<mpsc::UnboundedSender<Box<dyn FnOnce() + Send>>>,
+    report_worker: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>>,
+    report_stop: CancellationToken,
     capacity: Notify,
     /// SP-4: set once a session of another account starts its writer
     /// ([`WriterQueue::gate_evidence`]).
@@ -1026,6 +1033,7 @@ impl QueueShared {
 
     /// Every handle on the queue is gone.
     fn release(&self) {
+        self.report_stop.cancel();
         self.state().released = true;
         self.ready.notify_one();
     }
@@ -1033,6 +1041,7 @@ impl QueueShared {
     /// Cuts the queue for the peer's lost authority, its `DONE` close next
     /// (see [`QueueState::cut`]), and wakes the writer.
     fn cut(&self) {
+        self.report_stop.cancel();
         {
             let mut state = self.state();
             state.cut(close_frame(RoomScopedCloseCode::DONE));
@@ -1093,35 +1102,77 @@ impl Drop for QueueHandle {
 /// session's handle only as a [`WriterCut`].
 pub(super) struct WriterQueue {
     handle: Arc<QueueHandle>,
+    _reporting: Option<DropGuard>,
 }
 
 impl WriterQueue {
-    pub(super) fn report_work(&self, run: impl FnOnce() + Send + 'static) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            run();
-            return;
-        };
-        let sender = self.shared().report_worker.get_or_init(|| {
-            let (sender, mut receiver) = mpsc::unbounded_channel::<Box<dyn FnOnce() + Send>>();
-            runtime.spawn(async move {
-                while let Some(run) = receiver.recv().await {
-                    let Ok(next) = tokio::task::spawn_blocking(move || {
-                        run();
-                        while let Ok(run) = receiver.try_recv() {
-                            run();
-                        }
-                        receiver
-                    })
-                    .await
-                    else {
-                        break;
+    /// Seven queued jobs plus one running job; frame size is already wire-bounded.
+    pub(super) async fn report_work(&self, run: impl FnOnce() + Send + 'static) -> bool {
+        let shared = self.shared();
+        if shared.report_stop.is_cancelled() {
+            return false;
+        }
+        let sender = shared.report_worker.get_or_init(|| {
+            let (sender, mut receiver) =
+                mpsc::channel::<Box<dyn FnOnce() + Send>>(REPORT_WORK_BACKLOG);
+            let stop = shared.report_stop.clone();
+            tokio::spawn(async move {
+                loop {
+                    let run = tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        run = receiver.recv() => match run { Some(run) => run, None => break },
                     };
-                    receiver = next;
+                    let permit = tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        permit = REPORT_BLOCKING_JOBS.acquire() => permit.expect("report limiter stays open"),
+                    };
+                    // A pool-queued task must not retain its captures after session cancellation.
+                    let work = Arc::new(Mutex::new(Some(run)));
+                    let slot = work.clone();
+                    let cancelled = stop.clone();
+                    let mut task = tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        let run = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+                        if let Some(run) = run && !cancelled.is_cancelled() { run(); }
+                    });
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => {
+                            drop(work.lock().unwrap_or_else(PoisonError::into_inner).take());
+                            task.abort();
+                            break;
+                        }
+                        result = &mut task => if result.is_err() { break; },
+                    }
                 }
             });
             sender
         });
-        let _ = sender.send(Box::new(run));
+        tokio::select! {
+            biased;
+            _ = shared.report_stop.cancelled() => false,
+            result = sender.send(Box::new(run)) => result.is_ok(),
+        }
+    }
+    pub(super) fn begin_report_refresh(&self, snapshot: bool) -> bool {
+        let mut state = self.shared().state();
+        if snapshot {
+            state.report_full = true;
+            state.report_dirty.clear();
+        }
+        !std::mem::replace(&mut state.report_refresh_scheduled, true)
+    }
+    pub(super) fn finish_report_refresh(&self) {
+        let mut state = self.shared().state();
+        state.report_refresh_scheduled = false;
+        if !state.report_unsupported
+            && !self.shared().report_stop.is_cancelled()
+            && (state.report_full || !state.report_dirty.is_empty())
+        {
+            self.shared().report_changes.notify_one();
+        }
     }
     pub(super) fn relay_retries(&self, now: u64) -> Vec<ReportId> {
         self.shared().state().relay.retry.take_if(|at| *at <= now)
@@ -1135,10 +1186,18 @@ impl WriterQueue {
             return;
         }
         match id {
-            Some(id) => {
+            Some(id) if !state.report_full => {
                 state.report_dirty.insert(id);
+                if state.report_dirty.len() >= hub_store::reporting::MAX_ROOM_ENTRIES {
+                    state.report_full = true;
+                    state.report_dirty.clear();
+                }
             }
-            None => state.report_full = true,
+            Some(_) => {}
+            None => {
+                state.report_full = true;
+                state.report_dirty.clear();
+            }
         }
         drop(state);
         self.shared().report_changes.notify_one();
@@ -1359,7 +1418,12 @@ impl WriterQueue {
 
     /// A queue with no writer task yet: [`Self::start`] starts it, once the
     /// session's stream is there. What is queued before waits for it.
+    #[cfg(test)]
     pub(super) fn new() -> Self {
+        Self::with_cancellation(CancellationToken::new())
+    }
+
+    pub(super) fn with_cancellation(report_stop: CancellationToken) -> Self {
         let shared = Arc::new(QueueShared {
             #[cfg(feature = "swarm-hooks")]
             trace_context: OnceLock::new(),
@@ -1367,13 +1431,16 @@ impl WriterQueue {
             ready: Notify::new(),
             report_changes: Notify::new(),
             report_worker: OnceLock::new(),
+            report_stop,
             capacity: Notify::new(),
             gate: OnceLock::new(),
             #[cfg(test)]
             test_sink: None,
         });
+        let reporting = shared.report_stop.clone().drop_guard();
         Self {
             handle: Arc::new(QueueHandle { shared }),
+            _reporting: Some(reporting),
         }
     }
 
@@ -1428,12 +1495,20 @@ impl WriterQueue {
             ready: Notify::new(),
             report_changes: Notify::new(),
             report_worker: OnceLock::new(),
+            report_stop: CancellationToken::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             test_sink: Some(sink),
         });
+        let reporting = shared.report_stop.clone().drop_guard();
         let handle = Arc::new(QueueHandle { shared });
-        (Self { handle }, receiver)
+        (
+            Self {
+                handle,
+                _reporting: Some(reporting),
+            },
+            receiver,
+        )
     }
 
     #[cfg(test)]
@@ -1531,6 +1606,7 @@ impl WriterQueue {
     /// Queues the session's close frame, carrying `code`, its last (module
     /// doc "Closing").
     pub(super) fn enqueue_close(&self, code: RoomScopedCloseCode) {
+        self.shared().report_stop.cancel();
         {
             let mut state = self.shared().state();
             state.close(close_frame(code));
@@ -1600,6 +1676,7 @@ impl WeakWriterQueue {
     pub(super) fn upgrade(&self) -> Option<WriterQueue> {
         Some(WriterQueue {
             handle: self.handle.upgrade()?,
+            _reporting: None,
         })
     }
 }
@@ -2092,11 +2169,15 @@ mod reporting_exchange_gate_tests {
         let (finish, done) = tokio::sync::oneshot::channel();
         for n in 0..32 {
             let seen = seen.clone();
-            queue.report_work(move || seen.lock().unwrap().push(n));
+            queue
+                .report_work(move || seen.lock().unwrap().push(n))
+                .await;
         }
-        queue.report_work(move || {
-            let _ = finish.send(());
-        });
+        queue
+            .report_work(move || {
+                let _ = finish.send(());
+            })
+            .await;
         tokio::time::timeout(std::time::Duration::from_secs(5), done)
             .await
             .unwrap()
@@ -2104,6 +2185,76 @@ mod reporting_exchange_gate_tests {
         let seen = seen.lock().unwrap();
         assert_eq!(*seen, (0..32).collect::<Vec<_>>());
     }
+    #[test]
+    fn reporting_worker_backpressures_and_drops_queued_captures_on_session_end() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let queue = WriterQueue::new();
+            let observer = queue.downgrade().upgrade().unwrap();
+            let (started, start) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                let _ = started.send(());
+                gate.recv().unwrap();
+            });
+            start.await.unwrap();
+            let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut captures = Vec::new();
+            for n in 0..=REPORT_WORK_BACKLOG {
+                queue.set_report_access(
+                    AccountId::from_bytes([1; 32]),
+                    AccountId::from_bytes([2; 32]),
+                    true,
+                    n % 2 == 0,
+                    true,
+                );
+                let payload = Arc::new(());
+                captures.push(Arc::downgrade(&payload));
+                let ran = ran.clone();
+                queue
+                    .report_work(move || {
+                        ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        drop(payload);
+                    })
+                    .await;
+            }
+            let mut waiting = Box::pin(queue.report_work(|| {}));
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), &mut waiting)
+                    .await
+                    .is_err()
+            );
+            drop(waiting);
+            assert!(queue.begin_report_refresh(false));
+            for n in 0u64..10_000 {
+                let mut id = [3; 32];
+                id[..8].copy_from_slice(&n.to_be_bytes());
+                queue.report_admitted(Some(ReportId::from_bytes(id)));
+                assert!(!queue.begin_report_refresh(false));
+            }
+            assert!(
+                queue.shared().state().report_dirty.len() <= hub_store::reporting::MAX_ROOM_ENTRIES
+            );
+            drop(queue);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while captures.iter().any(|p| p.upgrade().is_some()) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            drop(observer);
+        });
+    }
+
     #[test]
     fn reporting_bounded_version_caches_keep_new_ids_after_capacity() {
         let queue = WriterQueue::new();
@@ -2134,9 +2285,11 @@ mod reporting_exchange_gate_tests {
             let queues: Vec<_> = (0..8).map(|_| WriterQueue::new()).collect();
             for queue in &queues {
                 let (sent, received) = tokio::sync::oneshot::channel();
-                queue.report_work(move || {
-                    let _ = sent.send(());
-                });
+                queue
+                    .report_work(move || {
+                        let _ = sent.send(());
+                    })
+                    .await;
                 tokio::time::timeout(std::time::Duration::from_secs(5), received)
                     .await
                     .unwrap()

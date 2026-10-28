@@ -96,21 +96,32 @@ pub(super) fn exchange(
         });
     super::privileged_relay::pages(queue, frames);
 }
-pub(in crate::scoped_room) fn session_changed(
+pub(in crate::scoped_room) async fn session_changed(
     app: &Arc<HubApp>,
     room: RoomId,
     peer: AccountId,
     queue: &WriterQueue,
-    ids: Option<Vec<ReportId>>,
+    snapshot: bool,
 ) {
+    if !queue.begin_report_refresh(snapshot) {
+        return;
+    }
     let app = app.clone();
     let weak = queue.downgrade();
-    queue.report_work(move || {
-        if let Some(queue) = weak.upgrade() {
-            let _ = offer_changes(&app, room, peer, &queue, ids);
-        }
-    });
+    if !queue
+        .report_work(move || {
+            if let Some(queue) = weak.upgrade() {
+                let ids = queue.take_report_changes();
+                let _ = offer_changes(&app, room, peer, &queue, ids);
+                queue.finish_report_refresh();
+            }
+        })
+        .await
+    {
+        queue.finish_report_refresh();
+    }
 }
+
 pub(super) fn offer_changes(
     app: &Arc<HubApp>,
     room: RoomId,
@@ -189,7 +200,7 @@ pub(super) fn offer_changes(
     exchange(queue, topic(room)?, offers, queue.take_report_wants());
     Ok(())
 }
-pub(in crate::scoped_room) fn received(
+pub(in crate::scoped_room) async fn received(
     app: &Arc<HubApp>,
     room: RoomId,
     peer: AccountId,
@@ -211,11 +222,14 @@ pub(in crate::scoped_room) fn received(
     }
     let app = app.clone();
     let weak = queue.downgrade();
-    queue.report_work(move || {
-        if let Some(queue) = weak.upgrade() {
-            let _ = now().and_then(|at| receive_stored(&app, room, peer, &queue, frame.kind, at));
-        }
-    });
+    queue
+        .report_work(move || {
+            if let Some(queue) = weak.upgrade() {
+                let _ =
+                    now().and_then(|at| receive_stored(&app, room, peer, &queue, frame.kind, at));
+            }
+        })
+        .await;
 }
 pub(super) fn receive_stored(
     app: &Arc<HubApp>,

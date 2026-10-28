@@ -1,8 +1,35 @@
 use super::*;
 
+use super::maintenance::{Maintenance, Request};
+use std::sync::{OnceLock, Weak};
+
+pub(super) const HISTORY_LIMIT: usize = 128;
+pub(super) struct ReportMemo {
+    state: Weak<GovernanceState>,
+    moderator: bool,
+    banned: usize,
+}
 #[derive(Default)]
 pub(in crate::scoped_room) struct ReportRuntime {
-    states: Mutex<BTreeMap<RoomId, Arc<GovernanceState>>>,
+    pub(super) states: Mutex<privileged_relay::BoundedSet<RoomId, ReportMemo, HISTORY_LIMIT>>,
+    pub(super) maintenance: OnceLock<Maintenance>,
+    pub(super) work: Arc<Mutex<()>>,
+}
+impl ReportRuntime {
+    pub(in crate::scoped_room) fn forget_history(&self) {
+        *self.states.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
+    }
+}
+impl Drop for ReportRuntime {
+    fn drop(&mut self) {
+        if let Some(maintenance) = self.maintenance.get() {
+            maintenance
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+        }
+    }
 }
 pub(super) fn invalidate_reports(app: &HubApp, room: RoomId, changed: Option<ReportId>) {
     if let Some(id) = changed {
@@ -23,49 +50,61 @@ pub(in crate::scoped_room) fn permissions_changed(
     room: RoomId,
     state: &Arc<GovernanceState>,
 ) {
-    let previous = {
-        let mut states = app
-            .scoped_room_runtime
-            .reporting
-            .states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if states.get(&room).is_some_and(|old| Arc::ptr_eq(old, state)) {
-            return;
-        }
-        states.insert(room, state.clone())
-    };
     let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) else {
         return;
     };
-    let was = previous
-        .as_ref()
-        .is_some_and(|s| is_report_moderator(s, local));
     let is = is_report_moderator(state, local);
+    let runtime = &app.scoped_room_runtime.reporting;
+    let previous = {
+        let mut states = runtime
+            .states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if states
+            .get(&room)
+            .is_some_and(|old| old.state.ptr_eq(&Arc::downgrade(state)))
+        {
+            return;
+        }
+        let previous = states.remove(&room);
+        if state.is_member(local) {
+            states.insert(
+                room,
+                ReportMemo {
+                    state: Arc::downgrade(state),
+                    moderator: is,
+                    banned: state.banned_account_count(),
+                },
+            );
+        }
+        previous
+    };
+    let was = previous.as_ref().is_some_and(|s| s.moderator);
     update_sessions(app, room, local, state);
     if (was && !is)
         || previous
             .as_ref()
-            .is_none_or(|s| s.banned_account_count() != state.banned_account_count())
+            .is_none_or(|s| s.banned != state.banned_account_count())
     {
-        let banned: Vec<_> = state.banned_accounts().collect();
-        let store = app.store.clone();
-        let time = now().unwrap_or(0);
-        let publisher = app.state_invalidations.clone();
-        let cleanup = move || {
-            let changed =
-                store.maintain_private_reports(Some(room), time, &banned, (!is).then_some(local));
-            if changed.is_ok_and(|changed| changed || was != is) {
-                let _ = publisher.publish(
-                    local,
-                    [StateInvalidationScope::SpaceReports { room_id: room }],
-                );
-            }
+        let request = Request {
+            local,
+            purge: was && !is,
+            invalidate: previous.is_none() || was != is,
         };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(cleanup);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            runtime
+                .maintenance
+                .get_or_init(|| Maintenance::new(app))
+                .request(room, request);
         } else {
-            cleanup();
+            let _guard = runtime.work.lock().unwrap_or_else(PoisonError::into_inner);
+            super::maintenance::clean(
+                app.store(),
+                &app.state_invalidations,
+                room,
+                request,
+                app.scoped_room_runtime.governances().current_state(room),
+            );
         }
     } else if was != is {
         invalidate_reports(app, room, None);

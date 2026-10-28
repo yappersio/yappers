@@ -22,6 +22,7 @@ mod admission;
 mod authority;
 mod incoming;
 mod lifecycle;
+mod maintenance;
 mod queries;
 mod session;
 mod use_cases;

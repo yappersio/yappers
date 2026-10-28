@@ -591,7 +591,7 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S46m: each room's subject-model governance, its
     /// evaluator loaded on first use from the store; see
     /// [`Self::governances`].
-    governances: super::governance::RoomGovernances,
+    governances: Arc<super::governance::RoomGovernances>,
     /// ADR 0055 plan slice M11c: each room's gossip driver, started by the
     /// room's first session; see [`Self::gossip_room`].
     gossip_rooms: Mutex<BTreeMap<RoomId, gossip::ScopedGossipRoom>>,
@@ -1509,6 +1509,7 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.reporting.forget_history();
         self.epoch_key_failures.forget_what_the_store_lost();
         self.authority_cache.forget_what_the_store_lost();
         self.member_profiles.forget_what_the_store_lost();
@@ -2051,7 +2052,7 @@ impl ScopedRoomRuntime {
 
     /// ADR 0055 plan slice S46m: every room's governance
     /// (`super::governance`).
-    pub(super) const fn governances(&self) -> &super::governance::RoomGovernances {
+    pub(super) fn governances(&self) -> &Arc<super::governance::RoomGovernances> {
         &self.governances
     }
 

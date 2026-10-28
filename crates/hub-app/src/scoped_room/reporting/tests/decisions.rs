@@ -53,7 +53,7 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
     let hash = report_status_id(status.decode().unwrap().statement.as_bytes());
     send_statuses(&first, topic(room).unwrap(), vec![status.clone()]);
     assert_eq!(first.pending_report_status(hash), None);
-    received(
+    receive_stored(
         &owner.app,
         room,
         member.id,
@@ -63,11 +63,13 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
             reports: BoundedVec::new(vec![id]).unwrap(),
             ext: Default::default(),
         },
-    );
+        now().unwrap(),
+    )
+    .unwrap();
     assert!(first.report_known(id));
     assert!(!sibling.report_known(id));
     assert_eq!(first.pending_report_status(hash), None);
-    received(
+    receive_stored(
         &owner.app,
         room,
         member.id,
@@ -78,7 +80,9 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
             want: BoundedVec::new(vec![id]).unwrap(),
             ext: Default::default(),
         },
-    );
+        now().unwrap(),
+    )
+    .unwrap();
     assert_eq!(first.pending_report_status(hash), Some(id));
     assert!(!first.report_status_known(id, hash));
     member
@@ -88,7 +92,7 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         .unwrap();
     let mut ext = ReportReceiptExt::default();
     ext.status_receipt = Some(true);
-    received(
+    receive_stored(
         &owner.app,
         room,
         member.id,
@@ -98,7 +102,9 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
             reports: BoundedVec::new(vec![hash]).unwrap(),
             ext,
         },
-    );
+        now().unwrap(),
+    )
+    .unwrap();
     assert!(first.report_status_known(id, hash));
     assert!(!sibling.report_status_known(id, hash));
     first.mark_report_unsupported();
