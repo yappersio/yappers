@@ -2,11 +2,11 @@ import { describe,expect,it } from "vitest";
 import { LOOK_IDS,LOOKS } from "../../theme/experiences";
 import { CATALOG,CATALOG_IDS,LOOK_DEFAULT_IMAGE,SET_SOFTENED,catalogImage,catalogSet,isCatalogImageId,seededCatalogImage } from "./catalogModel";
 describe("look-independent built-in catalog",()=>{
-  it("holds exactly the 142 images, each once, with its own asset and thumbnail",()=>{
-    expect(CATALOG).toHaveLength(142);expect(new Set(CATALOG_IDS).size).toBe(142);
-    expect(new Set(CATALOG.map((image)=>image.asset)).size).toBe(142);
+  it("holds exactly the 149 images, each once, with its own asset and thumbnail",()=>{
+    expect(CATALOG).toHaveLength(149);expect(new Set(CATALOG_IDS).size).toBe(149);
+    expect(new Set(CATALOG.map((image)=>image.asset)).size).toBe(149);
     expect(Object.fromEntries((["sky","night","lens","horizon","pixel","relay","shared"] as const).map((set)=>[set,catalogSet(set).length])))
-      .toEqual({sky:18,night:22,lens:13,horizon:18,pixel:23,relay:28,shared:20});
+      .toEqual({sky:25,night:22,lens:13,horizon:18,pixel:23,relay:28,shared:20});
     expect(catalogImage("sky-istanbul")).toMatchObject({set:"sky",kind:"city",name:"istanbul",asset:"sky/istanbul.avif",thumbnail:"thumbs/sky/istanbul.avif"});
     expect(catalogImage("horizon-region-anatolia")).toMatchObject({set:"horizon",kind:"region",name:"anatolia",asset:"horizon/region-anatolia.avif"});
     expect(catalogImage("relay-abstract-17")).toMatchObject({set:"relay",kind:"abstract",ordinal:17,asset:"relay/abstract-17.avif"});

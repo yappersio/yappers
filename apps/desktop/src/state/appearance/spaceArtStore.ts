@@ -7,6 +7,7 @@ import { useMemo } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
+import { expandedArtChoices } from "../../shared/ui/art/expandedArtChoices";
 import { type LookId } from "../../shared/theme/experiences";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { LOOK_DEFAULT_IMAGE, isCatalogImageId, lookSet, seededCatalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
@@ -123,7 +124,8 @@ export const spaceArtStore = createSpaceArtStore(() =>
 export function useSpaceArt(spaceId: string): PlaceRef {
   const override = useStore(spaceArtStore, (state) => state.entries[spaceId]);
   const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
-  return useMemo(() => placeForLook(override??null,spaceId,look), [override, spaceId,look]);
+  const assigned = useStore(expandedArtChoices, (state) => state.sky?.[spaceId]);
+  return useMemo(() => placeForLook(override??null,spaceId,look), [override, spaceId, look, assigned]);
 }
 
 /** Stores (or with `null` clears) the device-local place of a Space. */
