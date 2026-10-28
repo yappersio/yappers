@@ -83,6 +83,13 @@ fn statement(author: &Account, room: RoomId, target: AccountId) -> ReportStateme
         reporter: author.id,
         device_id: author.device().device_id(),
         device_generation: author.device().generation(),
+        author_manifest_id: author
+            .app
+            .scoped_rooms()
+            .resolve_authority(room, author.id)
+            .unwrap()
+            .current_manifest()
+            .manifest_id,
         nonce: [1; 16],
         created_at_ms: 1100,
         target_kind: 2,
@@ -136,11 +143,10 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
     assert!(
         !member
             .app
-            .store()
-            .private_report(room, id)
+            .scoped_rooms()
+            .report_delivery(room, id)
             .unwrap()
-            .unwrap()
-            .received
+            .0
     );
     member
         .app
@@ -159,22 +165,21 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
         1
     );
     assert!(
-        !member
+        member
             .app
-            .store()
-            .private_report(room, id)
+            .scoped_rooms()
+            .report_delivery(room, id)
             .unwrap()
-            .unwrap()
-            .received
+            .0
     );
     uc.resolve_report(owner.device(), room, id, 1, 1101)
         .unwrap();
     uc.receive_report(room, member.id, topic(room).unwrap(), bytes, 1102)
         .unwrap();
-    assert_eq!(uc.reports(room, None, 1102).unwrap().rows[0].state, 1);
+    assert_eq!(uc.reports(room, None, 1102).unwrap().rows[0].meta.state, 1);
     uc.resolve_report(owner.device(), room, id, 2, 1103)
         .unwrap();
-    assert_eq!(uc.reports(room, None, 1103).unwrap().rows[0].state, 2);
+    assert_eq!(uc.reports(room, None, 1103).unwrap().rows[0].meta.state, 2);
 }
 #[test]
 fn reporting_target_moderator_forgery_cross_topic_and_unverifiable_device_refused() {
@@ -292,7 +297,7 @@ fn reporting_moderator_demotion_denies_reads_and_purges_other_reporters() {
         member
             .app
             .store()
-            .private_reports(room, 1201)
+            .private_report_metadata(room, 1201)
             .unwrap()
             .is_empty()
     );
@@ -499,6 +504,13 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
             moderator: member.id,
             device_id: member.device().device_id(),
             device_generation: member.device().generation(),
+            author_manifest_id: member
+                .app
+                .scoped_rooms()
+                .resolve_authority(room, member.id)
+                .unwrap()
+                .current_manifest()
+                .manifest_id,
             state: 2,
             created_at_ms: 1100,
             ext: Default::default(),
@@ -578,6 +590,7 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
             .reports(room, None, 1300)
             .unwrap()
             .rows[0]
+            .meta
             .state,
         2
     );
@@ -672,14 +685,70 @@ fn reporting_sibling_acknowledgement_is_not_independent_moderator_delivery() {
     uc.receive_report_receipt(room, member.id, topic(room).unwrap(), id)
         .unwrap();
     assert_eq!(uc.report_delivery(room, id).unwrap(), (true, true));
-    assert!(
-        !owner
+    assert_eq!(
+        owner
             .app
             .store()
-            .private_report(room, id)
+            .private_report_meta(room, id)
             .unwrap()
             .unwrap()
-            .received,
-        "one independent account does not stop the outbox"
+            .receipts
+            .len(),
+        1
     );
+}
+
+#[test]
+fn reporting_full_book_batches_offers_and_wants_and_deduplicates_session_changes() {
+    let (queue, mut frames) = WriterQueue::new_for_test();
+    queue.set_report_access(
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+        true,
+        true,
+        true,
+    );
+    let id = |n: u64| {
+        let mut bytes = [3; 32];
+        bytes[..8].copy_from_slice(&n.to_be_bytes());
+        ReportId::from_bytes(bytes)
+    };
+    let offers: Vec<_> = (0..4096)
+        .filter_map(|n| {
+            let id = id(n);
+            queue.relay_offer(id, None).then_some(ReportOffer {
+                id,
+                reporter: AccountId::from_bytes([1; 32]),
+                target: None,
+                status: None,
+            })
+        })
+        .collect();
+    let topic = RoomScopeId::from_bytes([8; 32]);
+    super::exchange(&queue, topic, offers, vec![]);
+    let mut count = 0;
+    while let Ok(frame) = frames.try_recv() {
+        if let RoomScopedFrameKind::ReportExchange { offers, .. } = frame.frame.kind {
+            assert_eq!(offers.len(), 4);
+            count += offers.len();
+            assert!(queue.relay_inbound(REPORT_EXCHANGE_BYTES));
+        }
+    }
+    assert_eq!(count, 4096);
+    assert!(!queue.relay_offer(id(0), None));
+    assert!(queue.relay_offer(id(0), Some(id(5000))));
+    let wants: Vec<_> = (0..32)
+        .filter_map(|n| queue.relay_request(id(n), None).then_some(id(n)))
+        .collect();
+    assert_eq!(queue.take_report_wants(), wants);
+    super::exchange(&queue, topic, vec![], wants);
+    let mut pages = 0;
+    while let Ok(frame) = frames.try_recv() {
+        if let RoomScopedFrameKind::ReportExchange { want, .. } = frame.frame.kind {
+            assert_eq!(want.len(), 16);
+            pages += 1;
+        }
+    }
+    assert_eq!(pages, 2);
+    assert!(!queue.relay_request(id(0), None));
 }

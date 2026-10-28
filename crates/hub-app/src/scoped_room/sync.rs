@@ -2127,7 +2127,6 @@ async fn run_scoped_sync_loop_body(
     // which the voice and presence parts catch up on what they send as the
     // session starts -- a device joining a Space starts this session before
     // it holds the Space's state, so its peer reads nothing there yet.
-    let mut report_wake = app.scoped_room_runtime.reporting.wake(room_id);
     let mut peer_topics = gossip.watch_peer_topics();
     // SR-A1: the claims the room gives back, at which the heads this session
     // parked behind another session's pull go ahead -- a pull cut short by
@@ -2258,7 +2257,7 @@ async fn run_scoped_sync_loop_body(
                     ScopedSyncError::Protocol("writer task ended without reporting an error"),
                 )),
                 work = async { tokio::select! {
-                _ = report_wake.changed() => LoopStep::ReportChanged,
+                _ = queue.report_changes() => LoopStep::ReportChanged,
                 _ = queue.capacity_changed(), if queue.relay_pending() => LoopStep::RelayCapacity,
                 _ = interval.tick() => LoopStep::Tick,
                 _ = app.sibling_wake.catchup.notified() => LoopStep::Tick,
@@ -2341,7 +2340,13 @@ async fn run_scoped_sync_loop_body(
                 )?;
             }
             LoopStep::ReportChanged => {
-                super::reporting::session_started(app, room_id, peer_account_id, queue);
+                super::reporting::session_changed(
+                    app,
+                    room_id,
+                    peer_account_id,
+                    queue,
+                    queue.take_report_changes(),
+                );
             }
             LoopStep::RelayCapacity => {
                 queue.relay_resume();

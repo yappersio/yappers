@@ -12,6 +12,7 @@ fn statement() -> ReportStatement {
         reporter: AccountId::from_bytes([2; 32]),
         device_id: DeviceId::from_bytes([3; 32]),
         device_generation: u32::MAX,
+        author_manifest_id: crate::ids::ManifestId::from_bytes([8; 32]),
         nonce: [4; 16],
         created_at_ms: u64::MAX,
         target_kind: 1,
@@ -96,6 +97,7 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
         moderator: s.reporter,
         device_id: s.device_id,
         device_generation: u32::MAX,
+        author_manifest_id: crate::ids::ManifestId::from_bytes([8; 32]),
         state: 2,
         created_at_ms: u64::MAX,
         ext: region(256, 2),
@@ -151,7 +153,6 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
         version: 1,
         report: ReportBytes::from_value(&report).unwrap(),
         expires_at_ms: u64::MAX,
-        received: false,
         ext: region(256, 2),
     };
     assert_eq!(encode_canonical_body(&row).unwrap().len(), REPORT_ROW_BYTES);
@@ -272,8 +273,17 @@ fn reporting_exchange_and_metadata_caps_are_exact() {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::ReportExchange {
             topic: RoomScopeId::from_bytes([1; 32]),
-            offers: BoundedVec::new(vec![offer; 4]).unwrap(),
-            want: BoundedVec::new(vec![ReportId::from_bytes([5; 32]); 16]).unwrap(),
+            offers: BoundedVec::new(
+                (1..=4)
+                    .map(|n| ReportOffer {
+                        id: ReportId::from_bytes([n; 32]),
+                        ..offer.clone()
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+            want: BoundedVec::new((5..21).map(|n| ReportId::from_bytes([n; 32])).collect())
+                .unwrap(),
             ext,
         },
     };
@@ -287,8 +297,6 @@ fn reporting_exchange_and_metadata_caps_are_exact() {
     let m = ReportMeta {
         version: 1,
         reporter: s.reporter,
-        device_id: s.device_id,
-        device_generation: u32::MAX,
         target_kind: s.target_kind,
         target_account: s.target_account,
         channel_id: s.channel_id,
@@ -300,7 +308,7 @@ fn reporting_exchange_and_metadata_caps_are_exact() {
         receipts: BoundedVec::new(vec![s.reporter; 8]).unwrap(),
         ext: region(256, 2),
     };
-    assert_eq!(encode_canonical_body(&m).unwrap().len(), 705);
+    assert_eq!(encode_canonical_body(&m).unwrap().len(), REPORT_META_BYTES);
 }
 #[test]
 fn unknown_inner_report_reason_preserves_known_session_frame() {
@@ -359,4 +367,37 @@ fn negative_receipts_cannot_be_mistaken_for_admission_by_older_readers() {
     let encoded = postcard::to_allocvec(&ext).unwrap();
     let old: OlderReportReceiptExt = postcard::from_bytes(&encoded).unwrap();
     assert_eq!(old.unknown_critical(), Some(3));
+}
+
+#[test]
+fn reporting_peek_id_pins_the_layout_and_rejects_short_bodies() {
+    let s = statement();
+    let cb = CanonicalBytes::from_value(&s).unwrap();
+    let signed = SignedReport {
+        report_id: report_id(cb.as_bytes()),
+        statement: cb,
+        signature: Ed25519Signature::from_bytes([1; 64]),
+        ext: Default::default(),
+    };
+    let bytes = ReportBytes::from_value(&signed).unwrap();
+    assert_eq!(bytes.peek_id().unwrap(), signed.report_id);
+    assert_eq!(&bytes.as_bytes()[..32], signed.report_id.as_bytes());
+    let short: ReportBytes = postcard::from_bytes(&[1, 1]).unwrap();
+    assert!(short.peek_id().is_err());
+}
+#[test]
+fn reporting_exchange_rejects_duplicate_and_zero_ids() {
+    let id = ReportId::from_bytes([1; 32]);
+    for ids in [vec![id, id], vec![ReportId::from_bytes([0; 32])]] {
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::ReportExchange {
+                topic: RoomScopeId::from_bytes([2; 32]),
+                offers: BoundedVec::new(vec![]).unwrap(),
+                want: BoundedVec::new(ids).unwrap(),
+                ext: Default::default(),
+            },
+        };
+        assert!(encode_canonical_body(&frame).is_err());
+    }
 }

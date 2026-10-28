@@ -3601,6 +3601,13 @@ async fn reporting_two_account_session_dispatches_live_report_and_receipt() {
                 reporter: member.account_id(),
                 device_id: member.device.device_id(),
                 device_generation: member.device.generation(),
+                author_manifest_id: member
+                    .app
+                    .scoped_rooms()
+                    .resolve_authority(room, member.account_id())
+                    .unwrap()
+                    .current_manifest()
+                    .manifest_id,
                 nonce: [1; 16],
                 created_at_ms: at,
                 target_kind: 2,
@@ -3657,7 +3664,7 @@ async fn reporting_tick_does_not_reoffer_and_older_peer_unsupported_stops_admiss
         .scoped_rooms()
         .appoint_admin(&owner.device, room, member.account_id(), 1200)
         .unwrap();
-    assert!(super::reporting::moderator(
+    assert!(super::reporting::is_report_moderator(
         &governance::state(&owner.app, room).unwrap(),
         member.account_id(),
     ));
@@ -3681,6 +3688,13 @@ async fn reporting_tick_does_not_reoffer_and_older_peer_unsupported_stops_admiss
                     reporter: owner.account_id(),
                     device_id: owner.device.device_id(),
                     device_generation: owner.device.generation(),
+                    author_manifest_id: owner
+                        .app
+                        .scoped_rooms()
+                        .resolve_authority(room, owner.account_id())
+                        .unwrap()
+                        .current_manifest()
+                        .manifest_id,
                     nonce: [nonce; 16],
                     created_at_ms: at,
                     target_kind: 2,
@@ -3708,16 +3722,20 @@ async fn reporting_tick_does_not_reoffer_and_older_peer_unsupported_stops_admiss
     .await
     .expect("local admission offers its id");
     assert!(!peer.owner_session.is_finished());
-    assert!(
-        peer.next_frame(Duration::from_secs(32), |kind| matches!(
-            kind,
-            RoomScopedFrameKind::ReportExchange { .. } | RoomScopedFrameKind::ReportRelay { .. }
-        )
-        .then_some(()))
-            .await
-            .is_none(),
-        "the ordinary repair tick must not repeat the report book"
-    );
+    while peer.frames.try_recv().is_ok() {}
+    tokio::time::pause();
+    tokio::time::advance(sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL).await;
+    settle().await;
+    tokio::time::resume();
+    peer.next_frame(LIVE_BOUND, |kind| match kind {
+        RoomScopedFrameKind::ReportExchange { .. } | RoomScopedFrameKind::ReportRelay { .. } => {
+            panic!("repair tick repeated reports")
+        }
+        RoomScopedFrameKind::HeadsDigest { .. } => Some(()),
+        _ => None,
+    })
+    .await
+    .expect("the ordinary repair tick ran");
     assert!(
         !peer.owner_session.is_finished(),
         "idle assertion requires a live session"

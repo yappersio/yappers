@@ -360,9 +360,10 @@ fn report_frame_allowed(frame: &RoomScopedFrame, access: Option<ReportAccess>) -
                 && a.local_moderator
                 && (!ext.status_receipt.unwrap_or(false) || a.peer_moderator)
         }),
-        RoomScopedFrameKind::ReportExchange { offers, .. } => access.is_some_and(|a| {
+        RoomScopedFrameKind::ReportExchange { offers, want, .. } => access.is_some_and(|a| {
             a.local_member
-                && (a.local_moderator || a.peer_moderator)
+                && (offers.is_empty() || a.peer_moderator)
+                && (want.is_empty() || a.local_moderator)
                 && offers.as_slice().iter().all(|o| {
                     o.target != Some(a.peer) && (a.local_moderator || o.reporter == a.local)
                 })
@@ -375,10 +376,12 @@ fn report_frame_allowed(frame: &RoomScopedFrame, access: Option<ReportAccess>) -
 struct QueueState {
     relay: super::privileged_relay::Flow,
     report_unsupported: bool,
+    report_dirty: BTreeSet<hub_core::reporting::ReportId>,
+    report_full: bool,
     report_access: Option<ReportAccess>,
-    report_sent: BTreeSet<hub_core::reporting::ReportId>,
-    report_status_sent: BTreeMap<hub_core::reporting::ReportId, hub_core::reporting::ReportId>,
-    report_status_pending: BTreeMap<hub_core::reporting::ReportId, hub_core::reporting::ReportId>,
+    report_sent: VecDeque<hub_core::reporting::ReportId>,
+    report_status_sent: VecDeque<(hub_core::reporting::ReportId, hub_core::reporting::ReportId)>,
+    report_status_pending: VecDeque<(hub_core::reporting::ReportId, hub_core::reporting::ReportId)>,
     /// Waiting frames, per class, oldest first.
     queues: [VecDeque<QueuedFrame>; CLASSES],
     /// Bytes queued and not yet written, per class: a frame the writer took
@@ -946,6 +949,7 @@ struct QueueShared {
     trace_context: OnceLock<super::sync_trace::Context>,
     state: Mutex<QueueState>,
     ready: Notify,
+    report_changes: Notify,
     capacity: Notify,
     /// SP-4: set once a session of another account starts its writer
     /// ([`WriterQueue::gate_evidence`]).
@@ -1110,6 +1114,33 @@ pub(super) struct WriterQueue {
 }
 
 impl WriterQueue {
+    pub(super) fn report_admitted(&self, id: Option<hub_core::reporting::ReportId>) {
+        let mut state = self.shared().state();
+        if !state
+            .report_access
+            .is_some_and(|a| a.local_member && a.peer_moderator)
+        {
+            return;
+        }
+        match id {
+            Some(id) => {
+                state.report_dirty.insert(id);
+            }
+            None => state.report_full = true,
+        }
+        drop(state);
+        self.shared().report_changes.notify_one();
+    }
+    pub(super) async fn report_changes(&self) {
+        self.shared().report_changes.notified().await;
+    }
+    pub(super) fn take_report_changes(&self) -> Option<Vec<hub_core::reporting::ReportId>> {
+        let mut state = self.shared().state();
+        let ids = std::mem::take(&mut state.report_dirty)
+            .into_iter()
+            .collect();
+        (!std::mem::take(&mut state.report_full)).then_some(ids)
+    }
     /// Fast cached policy before offloading any store work. During initial
     /// setup the bounded worker repeats the complete current-authority check.
     pub(super) fn report_ingress_allowed(&self, frame: &RoomScopedFrameKind) -> bool {
@@ -1132,36 +1163,66 @@ impl WriterQueue {
             s.relay.targets.insert(id, target);
         }
     }
-    pub(super) fn relay_offer(&self, id: hub_core::reporting::ReportId) -> bool {
+    pub(super) fn relay_offer(
+        &self,
+        id: hub_core::reporting::ReportId,
+        status: Option<hub_core::reporting::ReportId>,
+    ) -> bool {
         let mut s = self.shared().state();
-        s.relay.offered.len() < 8192 && s.relay.offered.insert(id)
+        if s.relay.offered.get(&id) == Some(&status)
+            || (s.relay.offered.len() >= hub_store::reporting::MAX_ROOM_ENTRIES
+                && !s.relay.offered.contains_key(&id))
+        {
+            return false;
+        }
+        s.relay.offered.insert(id, status);
+        true
+    }
+    pub(super) fn relay_request(
+        &self,
+        id: hub_core::reporting::ReportId,
+        status: Option<hub_core::reporting::ReportId>,
+    ) -> bool {
+        let mut s = self.shared().state();
+        if s.relay.requested.get(&id) == Some(&status) {
+            return false;
+        }
+        if s.relay.requested.len() >= hub_store::reporting::MAX_ROOM_ENTRIES
+            && !s.relay.requested.contains_key(&id)
+        {
+            return false;
+        }
+        s.relay.requested.insert(id, status);
+        s.relay.wants.insert(id);
+        drop(s);
+        self.shared().report_changes.notify_one();
+        true
+    }
+    pub(super) fn take_report_wants(&self) -> Vec<hub_core::reporting::ReportId> {
+        std::mem::take(&mut self.shared().state().relay.wants)
+            .into_iter()
+            .collect()
+    }
+    pub(super) fn relay_ready(&self, id: hub_core::reporting::ReportId, at: u64) -> bool {
+        self.shared().state().relay.begin(id, at)
     }
     pub(super) fn relay_inbound(&self, bytes: usize) -> bool {
         let mut s = self.shared().state();
         s.relay.inbound_frames += 1;
         s.relay.inbound = s.relay.inbound.saturating_add(bytes);
-        s.relay.inbound_frames <= 2048 && s.relay.inbound <= super::privileged_relay::SESSION_BYTES
+        s.relay.inbound_frames
+            <= if s.report_access.is_some_and(|a| !a.peer_moderator) {
+                super::privileged_relay::REPORTER_FRAMES
+            } else {
+                super::privileged_relay::SESSION_FRAMES
+            }
+            && s.relay.inbound <= super::privileged_relay::SESSION_BYTES
     }
     pub(super) fn relay_reject(&self, id: hub_core::reporting::ReportId, until: u64) {
         self.shared().state().relay.reject(id, until);
     }
     pub(super) fn relay_pending(&self) -> bool {
         !self.shared().state().relay.pending.is_empty()
-    }
-    pub(super) fn relay_remote_offer(&self, offer: hub_core::reporting::ReportOffer) {
-        let mut s = self.shared().state();
-        if s.relay.remote.len() < 256 {
-            s.relay.remote.insert(offer.id, offer);
-        }
-    }
-    pub(super) fn relay_remote(&self) -> Vec<hub_core::reporting::ReportOffer> {
-        self.shared()
-            .state()
-            .relay
-            .remote
-            .values()
-            .cloned()
-            .collect()
     }
     pub(super) fn relay_page(
         &self,
@@ -1200,9 +1261,9 @@ impl WriterQueue {
             s.relay.outbound += bytes.len();
             if join {
                 if s.relay.pages.len() == 512 {
-                    s.relay.pages.pop_first();
+                    s.relay.pages.pop_front();
                 }
-                s.relay.pages.insert(id);
+                s.relay.pages.push_back(id);
             }
             true
         } else {
@@ -1211,7 +1272,9 @@ impl WriterQueue {
             if !report_frame_allowed(&frame, s.report_access) {
                 return false;
             }
-            if s.relay.pending.len() < 512 && !s.relay.pending.iter().any(|(key, _)| *key == id) {
+            if s.relay.pending.len() < super::privileged_relay::SESSION_FRAMES
+                && !s.relay.pending.iter().any(|(key, _)| *key == id)
+            {
                 s.relay.pending.push_back((id, frame));
             }
             false
@@ -1282,18 +1345,23 @@ impl WriterQueue {
     }
     pub(super) fn remember_report_receipt(&self, id: hub_core::reporting::ReportId) {
         let mut state = self.shared().state();
-        if state.report_sent.len() >= 512 {
-            state.report_sent.pop_first();
-        }
         state.relay.finish(id);
-        state.report_sent.insert(id);
+        if !state.report_sent.contains(&id) {
+            if state.report_sent.len() >= hub_store::reporting::MAX_ROOM_ENTRIES {
+                state.report_sent.pop_front();
+            }
+            state.report_sent.push_back(id);
+        }
     }
     pub(super) fn report_status_known(
         &self,
         id: hub_core::reporting::ReportId,
         hash: hub_core::reporting::ReportId,
     ) -> bool {
-        self.shared().state().report_status_sent.get(&id) == Some(&hash)
+        self.shared()
+            .state()
+            .report_status_sent
+            .contains(&(id, hash))
     }
     pub(super) fn remember_report_status(
         &self,
@@ -1301,12 +1369,16 @@ impl WriterQueue {
         hash: hub_core::reporting::ReportId,
     ) {
         let mut state = self.shared().state();
-        if state.report_status_sent.len() >= 512 {
-            state.report_status_sent.pop_first();
-        }
         state.relay.finish(hash);
-        state.report_status_sent.insert(id, hash);
-        state.report_status_pending.remove(&hash);
+        if !state.report_status_sent.contains(&(id, hash)) {
+            if state.report_status_sent.len() >= 2 * hub_store::reporting::MAX_ROOM_ENTRIES {
+                state.report_status_sent.pop_front();
+            }
+            state.report_status_sent.push_back((id, hash));
+        }
+        state
+            .report_status_pending
+            .retain(|(known, _)| *known != hash);
     }
     pub(super) fn pending_report_status(
         &self,
@@ -1315,8 +1387,9 @@ impl WriterQueue {
         self.shared()
             .state()
             .report_status_pending
-            .get(&hash)
-            .copied()
+            .iter()
+            .find(|(known, _)| *known == hash)
+            .map(|(_, id)| *id)
     }
     pub(super) fn remember_pending_report_status(
         &self,
@@ -1324,10 +1397,12 @@ impl WriterQueue {
         hash: hub_core::reporting::ReportId,
     ) {
         let mut state = self.shared().state();
-        if state.report_status_pending.len() >= 512 {
-            state.report_status_pending.pop_first();
+        if state.report_status_pending.len() >= hub_store::reporting::MAX_ROOM_ENTRIES {
+            state.report_status_pending.pop_front();
         }
-        state.report_status_pending.insert(hash, id);
+        if !state.report_status_pending.contains(&(hash, id)) {
+            state.report_status_pending.push_back((hash, id));
+        }
     }
     /// A queue with no writer task yet: [`Self::start`] starts it, once the
     /// session's stream is there. What is queued before waits for it.
@@ -1337,6 +1412,7 @@ impl WriterQueue {
             trace_context: OnceLock::new(),
             state: Mutex::default(),
             ready: Notify::new(),
+            report_changes: Notify::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             #[cfg(test)]
@@ -1396,6 +1472,7 @@ impl WriterQueue {
             trace_context: OnceLock::new(),
             state: Mutex::default(),
             ready: Notify::new(),
+            report_changes: Notify::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             test_sink: Some(sink),
@@ -1895,6 +1972,7 @@ mod reporting_tests {
             reporter,
             device_id: DeviceId::from_bytes([8; 32]),
             device_generation: 1,
+            author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
             nonce: [1; 16],
             created_at_ms: 1000,
             target_kind: 2,
@@ -1943,5 +2021,100 @@ mod reporting_tests {
         assert!(queue.enqueue_required(frame(local)).unwrap());
         queue.withhold_topics(&[RoomScopeId::from_bytes([7; 32])]);
         assert!(queue.shared().state().queues[FrameClass::Repair.index()].is_empty());
+    }
+}
+
+#[cfg(test)]
+mod reporting_exchange_gate_tests {
+    use super::*;
+    use hub_core::{
+        bounded::BoundedVec,
+        reporting::{ReportId, ReportOffer},
+    };
+    #[test]
+    fn reporting_metadata_and_wants_require_the_receiving_and_requesting_moderator() {
+        let queue = WriterQueue::new();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([2; 32]);
+        let frame = |offers, want| RoomScopedFrame {
+            version: hub_core::wire::WireVersion::new(),
+            kind: RoomScopedFrameKind::ReportExchange {
+                topic: RoomScopeId::from_bytes([3; 32]),
+                offers: BoundedVec::new(offers).unwrap(),
+                want: BoundedVec::new(want).unwrap(),
+                ext: Default::default(),
+            },
+        };
+        let offer = ReportOffer {
+            id: ReportId::from_bytes([4; 32]),
+            reporter: local,
+            target: None,
+            status: None,
+        };
+        queue.set_report_access(local, peer, true, true, false);
+        assert!(
+            !queue
+                .enqueue_required(frame(vec![offer.clone()], vec![]))
+                .unwrap()
+        );
+        assert!(
+            queue
+                .enqueue_required(frame(vec![], vec![offer.id]))
+                .unwrap()
+        );
+        queue.set_report_access(local, peer, true, false, true);
+        assert!(
+            queue
+                .enqueue_required(frame(vec![offer.clone()], vec![]))
+                .unwrap()
+        );
+        assert!(
+            !queue
+                .enqueue_required(frame(vec![], vec![offer.id]))
+                .unwrap()
+        );
+    }
+    #[test]
+    fn reporting_receipt_cache_evicts_the_oldest_arrival_not_the_smallest_id() {
+        let queue = WriterQueue::new();
+        let old = hub_core::reporting::ReportId::from_bytes([255; 32]);
+        queue.remember_report_receipt(old);
+        for n in 0u64..hub_store::reporting::MAX_ROOM_ENTRIES as u64 {
+            let mut id = [0; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            queue.remember_report_receipt(hub_core::reporting::ReportId::from_bytes(id));
+        }
+        assert!(!queue.report_known(old));
+    }
+    #[test]
+    fn reporting_changes_are_session_local_and_coalesce_without_room_broadcast_loss() {
+        let (queue, other) = (WriterQueue::new(), WriterQueue::new());
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([2; 32]);
+        queue.set_report_access(local, peer, true, true, true);
+        for n in 0u64..300 {
+            let mut id = [3; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            queue.report_admitted(Some(hub_core::reporting::ReportId::from_bytes(id)));
+            queue.report_admitted(Some(hub_core::reporting::ReportId::from_bytes(id)));
+        }
+        assert_eq!(queue.take_report_changes().unwrap().len(), 300);
+        assert!(other.take_report_changes().unwrap().is_empty());
+        queue.report_admitted(None);
+        assert!(queue.take_report_changes().is_none());
+    }
+    #[test]
+    fn reporting_full_request_cache_accepts_a_new_version_of_an_existing_id() {
+        let queue = WriterQueue::new();
+        let id = |n: u64| {
+            let mut bytes = [5; 32];
+            bytes[..8].copy_from_slice(&n.to_be_bytes());
+            hub_core::reporting::ReportId::from_bytes(bytes)
+        };
+        for n in 0..hub_store::reporting::MAX_ROOM_ENTRIES as u64 {
+            assert!(queue.relay_request(id(n), None));
+        }
+        assert!(queue.relay_request(id(0), Some(id(5000))));
+        assert!(!queue.relay_request(id(0), Some(id(5000))));
     }
 }

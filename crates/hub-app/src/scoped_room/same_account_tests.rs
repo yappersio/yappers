@@ -4598,3 +4598,109 @@ async fn a_key_arriving_after_the_own_device_sweep_reaches_the_sibling() {
     import_room(&a1, &a2, room_id, channel_id);
     assert!(shows_text(&a2, room_id, channel_id, "before the rotation"));
 }
+
+#[tokio::test]
+async fn reporting_second_devices_are_admitted_more_than_five_minutes_after_filing() {
+    use hub_core::{
+        bounded::{BoundedString, BoundedVec},
+        reporting::{ReportStatement, ReportStatusBytes},
+    };
+    let owner_seed = fresh_seed();
+    let reporter_seed = fresh_seed();
+    let owner = Device::import("report-owner-a", &owner_seed).await;
+    let moderator = Device::import("report-owner-b", &owner_seed).await;
+    let reporter = Device::import("report-author-a", &reporter_seed).await;
+    let phone = Device::import("report-author-b", &reporter_seed).await;
+    pair(&owner, &moderator);
+    pair(&reporter, &phone);
+    let base = test_now_ms() - 1_000_000;
+    let (room, channel, _) = room_with_members(&owner, &[&reporter], base);
+    register(&phone, &owner, room);
+    register(&moderator, &reporter, room);
+    sync_account_core(&reporter, &phone);
+    sync_account_core(&owner, &moderator);
+    import_room(&owner, &phone, room, channel);
+    import_room(&owner, &moderator, room, channel);
+    let filed = base + 10_000;
+    let id = phone
+        .app
+        .scoped_rooms()
+        .submit_report(
+            &phone.device,
+            ReportStatement {
+                version: hub_core::wire::WireVersion::new(),
+                room_id: room,
+                reporter: phone.account_id(),
+                device_id: phone.device_id(),
+                device_generation: phone.device.generation(),
+                author_manifest_id: phone
+                    .app
+                    .scoped_rooms()
+                    .resolve_authority(room, phone.account_id())
+                    .unwrap()
+                    .current_manifest()
+                    .manifest_id,
+                nonce: [1; 16],
+                created_at_ms: filed,
+                target_kind: 2,
+                target_account: Some(AccountId::from_bytes([99; 32])),
+                channel_id: None,
+                message_id: None,
+                reason: 1,
+                note: BoundedString::new(String::new()).unwrap(),
+                evidence: BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            },
+            filed,
+        )
+        .unwrap();
+    let report = phone
+        .app
+        .store()
+        .private_report(room, id)
+        .unwrap()
+        .unwrap()
+        .report;
+    let topic = derive_room_scope_id(&authoring::space_scope(room)).unwrap();
+    for receiver in [&moderator, &owner] {
+        receiver
+            .app
+            .scoped_rooms()
+            .receive_report(
+                room,
+                phone.account_id(),
+                topic,
+                report.clone(),
+                filed + 600_001,
+            )
+            .unwrap();
+    }
+    moderator
+        .app
+        .scoped_rooms()
+        .resolve_report(&moderator.device, room, id, 2, filed + 1)
+        .unwrap();
+    let status: ReportStatusBytes = moderator
+        .app
+        .store()
+        .private_report_status(room, id)
+        .unwrap()
+        .unwrap()
+        .status;
+    owner
+        .app
+        .scoped_rooms()
+        .receive_report_status(room, moderator.account_id(), topic, status, filed + 600_001)
+        .unwrap();
+    assert_eq!(
+        owner
+            .app
+            .scoped_rooms()
+            .reports(room, None, filed + 600_001)
+            .unwrap()
+            .rows[0]
+            .meta
+            .state,
+        2
+    );
+}

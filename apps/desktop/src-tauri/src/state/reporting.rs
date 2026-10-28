@@ -306,7 +306,6 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(scoped_stale_binding());
         }
-        rows.retain(|(_, m)| m.reporter != context.identity.account_id());
         let next_cursor = if rows.len() > 50 {
             rows.pop();
             rows.last().map(|(id, _)| encode_id(id.as_bytes()))
@@ -361,6 +360,7 @@ impl DesktopState {
 
     async fn with_report_device<T: Send + 'static>(
         &self,
+        mutation: bool,
         run: impl FnOnce(&hub_crypto::DeviceKeyBundle, u64) -> Result<T, DesktopStateError>
         + Send
         + 'static,
@@ -368,6 +368,11 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
+        let _operations = if mutation {
+            Some(self.operations.lock().await)
+        } else {
+            None
+        };
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
@@ -407,6 +412,7 @@ impl DesktopState {
             reporter,
             device_id: DeviceId::from_bytes([1; 32]),
             device_generation: 1,
+            author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
             nonce,
             created_at_ms: input.created_at_ms,
             target_kind: input.target_kind,
@@ -439,7 +445,7 @@ impl DesktopState {
         };
         statement.check().map_err(|_| scoped_invalid_input())?;
         let app = self.app.clone();
-        self.with_report_device(move |device, now| {
+        self.with_report_device(true, move |device, now| {
             let report_id = app
                 .scoped_rooms()
                 .submit_report(device, statement, now)
@@ -467,12 +473,12 @@ impl DesktopState {
             .map(parse_scoped_operation_id)
             .transpose()?;
         let app = self.app.clone();
-        self.with_report_device(move |device, now| {
+        self.with_report_device(false, move |device, now| {
             let uc = app.scoped_rooms();
             let page = uc.reports(room, after, now).map_err(mapped)?;
             let mut rows = Vec::new();
             for row in page.rows {
-                let s = row.statement;
+                let s = row.meta;
                 let can_open_message = match (s.channel_id, s.message_id) {
                     (Some(channel), Some(message)) => uc
                         .scoped_message_view(device, room, channel, message)
@@ -482,7 +488,11 @@ impl DesktopState {
                     _ => false,
                 };
                 let mut evidence = Vec::new();
-                for e in s.evidence.into_inner() {
+                for e in row
+                    .statement
+                    .as_ref()
+                    .map_or(&[][..], |s| s.evidence.as_slice())
+                {
                     let current = uc
                         .scoped_message_view(device, room, e.channel_id, e.message_id)
                         .ok()
@@ -503,7 +513,7 @@ impl DesktopState {
                             message_id: encode_id(e.message_id.as_bytes()),
                             author_id: encode_id(e.author_id.as_bytes()),
                             created_at_ms: e.created_at_ms,
-                            text: e.text.into_inner(),
+                            text: e.text.as_str().to_owned(),
                             truncated: e.truncated,
                         },
                         check,
@@ -519,16 +529,16 @@ impl DesktopState {
                     channel_id: s.channel_id.map(|id| encode_id(id.as_bytes())),
                     message_id: s.message_id.map(|id| encode_id(id.as_bytes())),
                     reason: s.reason,
-                    note: s.note.into_inner(),
+                    note: row
+                        .statement
+                        .map(|s| s.note.into_inner())
+                        .unwrap_or_default(),
                     evidence,
-                    state: row.state,
+                    state: s.state,
                 });
             }
             // Recheck after canonical message reads; no stale authority disclosure.
-            let permissions = uc
-                .space_moderation(room)
-                .map_err(super::scoped_spaces::map_scoped_projection_error)?;
-            if !permissions.can_kick && !permissions.can_ban && !permissions.can_purge {
+            if !uc.is_report_moderator(room).map_err(mapped)? {
                 return Err(DesktopStateError::Scoped(ScopedErrorKind::Rejected));
             }
             let account = app
@@ -557,7 +567,7 @@ impl DesktopState {
             return Err(scoped_invalid_input());
         }
         let app = self.app.clone();
-        self.with_report_device(move |device, now| {
+        self.with_report_device(true, move |device, now| {
             app.scoped_rooms()
                 .resolve_report(device, room, id, state, now)
                 .map_err(mapped)

@@ -1138,7 +1138,24 @@ impl RoomScopedFrameKind {
                 ext,
             } => {
                 validate_gossip_topic(topic)?;
-                if (offers.is_empty() && want.is_empty()) || ext.encoded_len() > 1024 {
+                let ids: Vec<_> = offers
+                    .as_slice()
+                    .iter()
+                    .map(|o| o.id)
+                    .chain(want.as_slice().iter().copied())
+                    .collect();
+                if ids
+                    .iter()
+                    .enumerate()
+                    .any(|(i, id)| id.as_bytes() == &[0; 32] || ids[..i].contains(id))
+                    || offers.as_slice().iter().any(|o| {
+                        o.reporter.as_bytes() == &[0; 32]
+                            || o.target.is_some_and(|id| id.as_bytes() == &[0; 32])
+                            || o.status.is_some_and(|id| id.as_bytes() == &[0; 32])
+                    })
+                    || (offers.is_empty() && want.is_empty())
+                    || ext.encoded_len() > 1024
+                {
                     return Err(RoomScopedSessionShapeError::InvalidSelector);
                 }
                 Ok(())

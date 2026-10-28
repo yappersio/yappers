@@ -5,22 +5,22 @@ use crate::{
         CanonicalBody, CanonicalBytes, CanonicalShapeError, CanonicalWireError, ExtensionRegion,
         OpaqueExtensions, private,
     },
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
+    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     wire::{Ed25519Signature, WireVersion},
 };
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_TEXT_BYTES: usize = 16_000;
 pub const REPORT_EVIDENCE_BYTES: usize = 16_109;
-pub const REPORT_STATEMENT_BYTES: usize = 99_142;
-pub const SIGNED_REPORT_BYTES: usize = 99_497;
-pub const REPORT_STATUS_STATEMENT_BYTES: usize = 401;
-pub const SIGNED_REPORT_STATUS_BYTES: usize = 723;
-pub const REPORT_RELAY_BYTES: usize = 100_559;
-pub const REPORT_STATUS_RELAY_BYTES: usize = 12_659;
+pub const REPORT_STATEMENT_BYTES: usize = 99_174;
+pub const SIGNED_REPORT_BYTES: usize = 99_529;
+pub const REPORT_STATUS_STATEMENT_BYTES: usize = 433;
+pub const SIGNED_REPORT_STATUS_BYTES: usize = 755;
+pub const REPORT_RELAY_BYTES: usize = 100_591;
+pub const REPORT_STATUS_RELAY_BYTES: usize = 13_171;
 pub const REPORT_RECEIPT_BYTES: usize = 1_571;
-pub const REPORT_ROW_BYTES: usize = 99_768;
-pub const REPORT_STATUS_ROW_BYTES: usize = 992;
+pub const REPORT_ROW_BYTES: usize = 99_799;
+pub const REPORT_STATUS_ROW_BYTES: usize = 1024;
 pub const REPORT_RATE_ROW_BYTES: usize = 358;
 pub const REPORT_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 pub const REPORT_RATE_WINDOW_MS: u64 = 60 * 60 * 1000;
@@ -52,8 +52,6 @@ impl std::fmt::Debug for ReportOffer {
 pub struct ReportMeta {
     pub version: u8,
     pub reporter: AccountId,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
     pub target_kind: u8,
     pub target_account: Option<AccountId>,
     pub channel_id: Option<RoomChannelId>,
@@ -65,6 +63,9 @@ pub struct ReportMeta {
     pub receipts: BoundedVec<AccountId, 8>,
     pub ext: OpaqueExtensions,
 }
+pub const REPORT_META_BYTES: usize = 668;
+pub const REPORT_OFFERS: usize = 4;
+pub const REPORT_WANTS: usize = 16;
 pub const REPORT_EXCHANGE_BYTES: usize = 2 + 32 + 1 + 4 * 130 + 1 + 16 * 32 + 1024;
 const _: () = assert!(REPORT_EXCHANGE_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
 impl std::fmt::Debug for ReportBytes {
@@ -99,6 +100,7 @@ pub struct ReportStatement {
     pub reporter: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
+    pub author_manifest_id: ManifestId,
     pub nonce: [u8; 16],
     pub created_at_ms: u64,
     /// 1 message, 2 person, 3 Space. Unknown codes confer no meaning.
@@ -133,6 +135,7 @@ pub struct ReportStatusStatement {
     pub moderator: AccountId,
     pub device_id: DeviceId,
     pub device_generation: u32,
+    pub author_manifest_id: ManifestId,
     pub state: u8,
     pub created_at_ms: u64,
     pub ext: OpaqueExtensions,
@@ -153,7 +156,6 @@ pub struct ReportRow {
     pub version: u8,
     pub report: ReportBytes,
     pub expires_at_ms: u64,
-    pub received: bool,
     pub ext: OpaqueExtensions,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +172,16 @@ pub struct ReportRateRow {
     pub ext: OpaqueExtensions,
 }
 
+impl ReportBytes {
+    /// The signed report id is the fixed-width first field of this opaque body.
+    pub fn peek_id(&self) -> Result<ReportId, CanonicalWireError> {
+        self.as_bytes()
+            .get(..32)
+            .and_then(|b| b.try_into().ok())
+            .map(ReportId::from_bytes)
+            .ok_or(CanonicalWireError::NonCanonical)
+    }
+}
 pub fn report_id(statement: &[u8]) -> ReportId {
     let mut hash = blake3::Hasher::new_derive_key("hub.space-report-id.v1");
     hash.update(statement);
@@ -217,6 +229,7 @@ impl ReportStatement {
             || self.room_id.as_bytes() == &[0; 32]
             || self.reporter.as_bytes() == &[0; 32]
             || self.device_id.as_bytes() == &[0; 32]
+            || self.author_manifest_id.as_bytes() == &[0; 32]
             || self.device_generation == 0
             || self.nonce == [0; 16]
             || self.created_at_ms == 0
@@ -280,6 +293,7 @@ impl ReportStatusStatement {
             || self.report_id.as_bytes() == &[0; 32]
             || self.moderator.as_bytes() == &[0; 32]
             || self.device_id.as_bytes() == &[0; 32]
+            || self.author_manifest_id.as_bytes() == &[0; 32]
             || self.device_generation == 0
             || self.created_at_ms == 0
         {
@@ -389,7 +403,7 @@ mod tests;
 body!(
     ReportMeta,
     "space-report-metadata-v1",
-    705,
+    REPORT_META_BYTES,
     |s: &ReportMeta| if s.version == 1 {
         Ok(())
     } else {
