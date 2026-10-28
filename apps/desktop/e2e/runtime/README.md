@@ -22,6 +22,9 @@ third window. It records `expected-pending` plus `observed: pass/fail`. Cleanup
 and external-request failures always fail.
 
 Deep-links builds an unsigned runtime-e2e NSIS fixture before installation.
+Both Windows install/staging wrappers require `-InstallerPath` from
+`npm --prefix apps/desktop run build:runtime-e2e -- --nsis`; installed payloads
+must match that isolated runtime binary before CDP can start.
 The signed Windows updater verifier has no CDP driving: manually install/start
 its signed fixture and trigger the update, then it checks installed version/hash.
 Traces and captures stay under ignored `target/desktop-notifications-runtime-smoke/`.

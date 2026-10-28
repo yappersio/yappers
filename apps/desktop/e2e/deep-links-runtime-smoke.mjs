@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
-import { runtimeExecutable, assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
+import {
+  runtimeExecutable, assertRuntimeE2eExecutable, assertRuntimeE2ePayload,
+} from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -50,8 +51,7 @@ let failure = null;
 try {
   install();
   await access(installedExe);
-  await assertRuntimeE2eExecutable(installedExe);
-  assert.equal(fileHash(installedExe), fileHash(executable), "NSIS payload is not the runtime-e2e build");
+  await assertRuntimeE2ePayload(installedExe, executable);
   await access(uninstaller);
   const registry = assertExactProtocolRegistration();
 

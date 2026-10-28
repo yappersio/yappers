@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
-import { runtimeExecutable, assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
+import {
+  runtimeExecutable, assertRuntimeE2eExecutable, assertRuntimeE2ePayload,
+} from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -20,7 +22,8 @@ const keepTempRoot = process.env.HUB_RUNTIME_SMOKE_KEEP === "1";
 const verifyExisting = process.env.HUB_RUNTIME_SMOKE_VERIFY_EXISTING === "1";
 const useDefaultDataDir = process.env.HUB_RUNTIME_SMOKE_USE_DEFAULT_DATA_DIR === "1";
 
-await assertRuntimeE2eExecutable(executable);
+if (useDefaultDataDir) await assertRuntimeE2ePayload(executable, runtimeExecutable(repoRoot));
+else await assertRuntimeE2eExecutable(executable);
 await mkdir(artifacts, { recursive: true });
 const tempRoot = explicitTempRoot
   ? path.resolve(explicitTempRoot)

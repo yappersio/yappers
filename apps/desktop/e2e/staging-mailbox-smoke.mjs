@@ -7,7 +7,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
-import { runtimeExecutable, assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
+import {
+  runtimeExecutable, assertRuntimeE2eExecutable, assertRuntimeE2ePayload,
+} from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -23,7 +25,9 @@ const operationTimeoutMs = 90_000;
 const deliveryTimeoutMs = 150_000;
 
 if (process.platform !== "win32") throw new Error("staging mailbox smoke requires Windows");
-await assertRuntimeE2eExecutable(executable);
+if (process.env.HUB_STAGING_INSTALLER_SHA256) {
+  await assertRuntimeE2ePayload(executable, runtimeExecutable(repoRoot));
+} else await assertRuntimeE2eExecutable(executable);
 await access(mailboxConfigPath);
 
 const mailboxConfigBytes = await readFile(mailboxConfigPath);

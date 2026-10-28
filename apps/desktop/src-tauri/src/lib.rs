@@ -294,7 +294,7 @@ pub fn run() {
             .open_js_links_on_click(false)
             .build(),
     );
-    #[cfg(all(feature = "webdriver", target_os = "linux"))]
+    #[cfg(all(feature = "runtime-e2e", feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
             .expect("webdriver builds require TAURI_WEBDRIVER_PORT")

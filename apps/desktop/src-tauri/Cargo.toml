@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
+webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
 # Unsigned local runtime harnesses only; build.rs refuses product/signing builds.
 runtime-e2e = []
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,

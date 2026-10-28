@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { createReadStream } from "node:fs";
 import path from "node:path";
+import { hashFileSha256 } from "./binary-provenance.mjs";
 
 export const RUNTIME_E2E_MARKER = "YAPPERS_RUNTIME_E2E_NOTICE_SINK_V1";
 
 /** Refuse product binaries before launch: their WebView overrides are hardened. */
 export async function assertRuntimeE2eExecutable(executable, platform = process.platform) {
   if (platform === "win32") await assertRuntimeMarker(executable);
+}
+export async function assertRuntimeE2ePayload(installed, source, platform = process.platform) {
+  await assertRuntimeE2eExecutable(installed, platform);
+  await assertRuntimeE2eExecutable(source, platform);
+  assert.equal(
+    await hashFileSha256(installed), await hashFileSha256(source),
+    "Installed payload is not the runtime-e2e build",
+  );
 }
 async function assertRuntimeMarker(executable) {
   const marker = Buffer.from(RUNTIME_E2E_MARKER);
