@@ -3,10 +3,9 @@
 #[cfg(test)]
 extern crate self as hub_app;
 
+mod account_attachment_fetcher;
 #[cfg(test)]
 pub(crate) mod friend_test_support;
-
-mod account_attachment_fetcher;
 mod account_backup;
 mod account_state_export;
 pub use account_state_export::{
@@ -626,6 +625,7 @@ pub struct HubApp {
     mailbox_catalog: Mutex<Arc<hub_net::mailbox_catalog::MailboxCatalog>>,
     mailbox_resources: mailbox_next::resources::AccountResourceRegistry,
     mailbox_acquisition: mailbox_next::acquisition::AcquisitionCoordinator,
+    mailbox_request_sender: mailbox_next::requests::RequestSendCoordinator,
     account_authority: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>>,
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     local_device_route_operations: Mutex<()>,
@@ -907,6 +907,7 @@ impl HubApp {
             )),
             mailbox_resources: mailbox_next::resources::AccountResourceRegistry::default(),
             mailbox_acquisition: mailbox_next::acquisition::AcquisitionCoordinator::new(),
+            mailbox_request_sender: mailbox_next::requests::RequestSendCoordinator::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             store_audits: store_audits::DeferredStoreAudits::default(),

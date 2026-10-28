@@ -15,6 +15,8 @@ mod admission;
 #[path = "support/current_account.rs"]
 mod current_account;
 use current_account::Account;
+#[path = "mailbox_request_contract/receipt_policy.rs"]
+mod receipt_policy;
 
 const ALICE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -250,6 +252,63 @@ fn creator_retry_keeps_the_original_signed_node_and_delivery_deadline() {
             .store()
             .mailbox()
             .load_ticket(alice.id, bob.id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn unavailable_local_transports_leave_a_durable_request_without_packet_or_receipt_ids() {
+    let alice = Account::new(ALICE, 91);
+    let bob = Account::new(BOB, 101);
+    alice.knows(&bob);
+    let node = alice
+        .app
+        .unlock_local_device_password(
+            &hub_crypto::VaultPassword::new("current-first-contact-fixture"),
+            1000,
+        )
+        .unwrap()
+        .bind(hub_net::EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let delivered = hub_app::send_friend_request(
+        &alice.app,
+        &node,
+        &bob.card,
+        FriendDisplayName::new("Alice".to_owned()).unwrap(),
+        None,
+        1000,
+    )
+    .await
+    .unwrap();
+    node.shutdown().await;
+    assert_eq!(delivered.delivery_id, None);
+    assert_eq!(delivered.packet_id, None);
+    assert_eq!(delivered.path, hub_app::FriendDeliveryPath::Deferred);
+    assert_eq!(alice.state(bob.id), Some(ContactState::PENDING));
+    let intent = alice
+        .app
+        .store()
+        .mailbox()
+        .request_intent(alice.id, *delivered.request_id.as_bytes())
+        .unwrap()
+        .unwrap();
+    assert_eq!(intent.request.decode().unwrap().recipient, bob.id);
+    assert!(
+        alice
+            .app
+            .store()
+            .mailbox()
+            .load_ticket(alice.id, bob.id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        bob.app
+            .store()
+            .mailbox()
+            .load_ticket(bob.id, alice.id)
             .unwrap()
             .is_none()
     );
