@@ -1,15 +1,15 @@
+//! Current compact cards retain signed authority, explicit local routes and durable conflicts.
 use hub_app::{HubApp, ImportHubCardError};
 use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{IrohEndpointId, MailboxInboxId},
+    ids::IrohEndpointId,
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses,
-        GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
-        RelayUrls, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
+        ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls, derive_manifest_id,
     },
-    wire::{Ed25519Signature, FriendSubmissionSecret, WireVersion},
+    wire::{Ed25519Signature, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{HubCardPutOutcome, HubCardStoreError};
@@ -33,7 +33,6 @@ struct Fixture {
     device: DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
     authorize: hub_core::governance::GovernanceEnvelope,
-    mailbox: MailboxInboxId,
 }
 
 impl Fixture {
@@ -44,12 +43,10 @@ impl Fixture {
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(70)).unwrap();
         let endpoint_id = IrohEndpointId::from_bytes([7; 32]);
-        let mailbox = MailboxInboxId::from_bytes([8; 32]);
         let authorize = root
             .authorize_device(
                 &device,
                 endpoint_id,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -59,12 +56,12 @@ impl Fixture {
             device,
             endpoint_id,
             authorize,
-            mailbox,
         }
     }
 
-    fn proof(&self, mailbox: MailboxInboxId) -> ManifestGovernanceProof {
+    fn proof(&self) -> ManifestGovernanceProof {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: self.root.account_id(),
             generation: 1,
@@ -78,16 +75,18 @@ impl Fixture {
                 iroh_endpoint_id: self.endpoint_id,
             }])
             .unwrap(),
-            mailbox_inbox_id: mailbox,
         };
         ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: DeviceManifest {
-                version: WireVersion::new(),
-                manifest_id: derive_manifest_id(&id_body).unwrap(),
-                id_body,
-            },
+            manifest: hub_core::codec::CanonicalBytes::from_value(
+                &(DeviceManifest {
+                    version: WireVersion::new(),
+                    manifest_id: derive_manifest_id(&id_body).unwrap(),
+                    id_body,
+                }),
+            )
+            .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![self.authorize.clone()])
                 .unwrap(),
             checkpoint: None,
@@ -115,24 +114,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn card(
-        &self,
-        proof: &ManifestGovernanceProof,
-        inline: bool,
-        rotation_epoch: u32,
-        secret_marker: u8,
-    ) -> HubCard {
-        self.card_at_endpoint(proof, inline, rotation_epoch, secret_marker, 9)
-    }
-
-    fn card_at_endpoint(
-        &self,
-        proof: &ManifestGovernanceProof,
-        inline: bool,
-        rotation_epoch: u32,
-        secret_marker: u8,
-        endpoint_marker: u8,
-    ) -> HubCard {
+    fn card(&self, proof: &ManifestGovernanceProof, inline: bool, rotation_epoch: u32) -> HubCard {
         self.device
             .sign_hub_card(HubCardUnsigned {
                 ext: Default::default(),
@@ -144,125 +126,26 @@ impl Fixture {
                 signer_public_key: self.device.signing_key().public_key(),
                 iroh_endpoint_id: self.endpoint_id,
                 route: None,
-                manifest_id: proof.manifest.manifest_id,
-                manifest_generation: proof.manifest.id_body.generation,
+                manifest_id: proof.manifest.decode().unwrap().manifest_id,
+                manifest_generation: proof.manifest.decode().unwrap().id_body.generation,
                 inline_manifest_proof: inline.then(|| {
                     ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap()
                 }),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: proof.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([secret_marker; 16]),
             })
             .unwrap()
     }
 }
 
-#[test]
-fn local_route_install_resolves_current_and_grace_across_restart_and_expiry() {
-    const NOW_MS: u64 = 20_000;
-
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let proof = fixture.proof(fixture.mailbox);
-    let first = fixture.card_at_endpoint(&proof, true, 1, 10, 9);
-    let second = fixture.card_at_endpoint(&proof, true, 2, 10, 11);
-    {
-        let app = HubApp::open(Some(temp.path())).unwrap();
-        assert!(matches!(
-            app.install_local_hub_card(&first, NOW_MS),
-            Err(ImportHubCardError::LocalAuthorityMismatch)
-        ));
-        fixture.install_governance(&app);
-        app.install_local_hub_card(&first, NOW_MS).unwrap();
-        assert!(matches!(
-            app.import_hub_card(&second),
-            Err(ImportHubCardError::LocalRouteRequiresExplicitInstall)
-        ));
-        app.install_local_hub_card(&second, NOW_MS + 1).unwrap();
-        let destinations = app
-            .mailbox_poll_destinations(fixture.root.account_id(), NOW_MS + 2)
-            .unwrap();
-        assert_eq!(destinations.as_slice().len(), 2);
-        assert_eq!(
-            destinations.as_slice()[0].id.as_bytes(),
-            second.unsigned.mailbox_service_endpoint_id.as_bytes()
-        );
-        assert_eq!(
-            destinations.as_slice()[1].id.as_bytes(),
-            first.unsigned.mailbox_service_endpoint_id.as_bytes()
-        );
-    }
-
-    let reopened = HubApp::open(Some(temp.path())).unwrap();
-    let destinations = reopened
-        .mailbox_poll_destinations(fixture.root.account_id(), NOW_MS + 2)
-        .unwrap();
-    assert_eq!(destinations.as_slice().len(), 2);
-    assert_eq!(
-        destinations.as_slice()[0].id.as_bytes(),
-        second.unsigned.mailbox_service_endpoint_id.as_bytes()
-    );
-    assert_eq!(
-        destinations.as_slice()[1].id.as_bytes(),
-        first.unsigned.mailbox_service_endpoint_id.as_bytes()
-    );
-    let expired = reopened
-        .mailbox_poll_destinations(
-            fixture.root.account_id(),
-            NOW_MS + 1 + hub_store::MAILBOX_ROUTE_GRACE_MS,
-        )
-        .unwrap();
-    assert_eq!(expired.as_slice().len(), 1);
-    assert_eq!(
-        expired.as_slice()[0].id.as_bytes(),
-        second.unsigned.mailbox_service_endpoint_id.as_bytes()
-    );
-}
-
-#[test]
-fn proofless_local_route_uses_trusted_governance_and_survives_restart() {
-    const NOW_MS: u64 = 25_000;
-
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let proof = fixture.proof(fixture.mailbox);
-    let proofless = fixture.card(&proof, false, 1, 10);
-    {
-        let app = HubApp::open(Some(temp.path())).unwrap();
-        assert!(app.install_local_hub_card(&proofless, NOW_MS).is_err());
-        fixture.install_governance(&app);
-        let installed = app.install_local_hub_card(&proofless, NOW_MS).unwrap();
-        assert_eq!(installed.put_outcome(), HubCardPutOutcome::Inserted);
-        let routes = app
-            .store()
-            .hub_cards()
-            .mailbox_poll_routes(fixture.root.account_id(), NOW_MS)
-            .unwrap()
-            .unwrap();
-        assert_eq!(routes.current(), &proofless);
-        assert!(routes.current().unsigned.inline_manifest_proof.is_none());
-    }
-
-    let reopened = HubApp::open(Some(temp.path())).unwrap();
-    let routes = reopened
-        .store()
-        .hub_cards()
-        .mailbox_poll_routes(fixture.root.account_id(), NOW_MS + 1)
-        .unwrap()
-        .unwrap();
-    assert_eq!(routes.current(), &proofless);
-    assert!(routes.current().unsigned.inline_manifest_proof.is_none());
-}
+#[path = "hub_card_import/local_routes.rs"]
+mod local_routes;
 
 #[test]
 fn stale_own_account_card_cannot_fall_through_peer_import_path() {
     let temp = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(temp.path())).unwrap();
     let fixture = Fixture::new();
-    let proof = fixture.proof(fixture.mailbox);
-    let stale = fixture.card(&proof, true, 1, 10);
+    let proof = fixture.proof();
+    let stale = fixture.card(&proof, true, 1);
     app.store()
         .governance()
         .append(&fixture.authorize, &[])
@@ -292,13 +175,13 @@ fn stale_own_account_card_cannot_fall_through_peer_import_path() {
 fn imports_semantic_card_into_durable_route_cache() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
-    let proof = fixture.proof(fixture.mailbox);
-    let card = fixture.card(&proof, true, 1, 10);
+    let proof = fixture.proof();
+    let card = fixture.card(&proof, true, 1);
     {
         let app = HubApp::open(Some(temp.path())).unwrap();
         let imported = app.import_hub_card(&card).unwrap();
         assert_eq!(imported.card(), &card);
-        assert_eq!(imported.manifest(), &proof.manifest);
+        assert_eq!(imported.manifest(), &proof.manifest.decode().unwrap());
         assert_eq!(imported.put_outcome(), HubCardPutOutcome::Inserted);
     }
 
@@ -317,8 +200,17 @@ fn rejects_crypto_valid_semantic_forgery_before_persistence() {
     let temp = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(temp.path())).unwrap();
     let fixture = Fixture::new();
-    let proof = fixture.proof(MailboxInboxId::from_bytes([99; 32]));
-    let card = fixture.card(&proof, true, 1, 10);
+    let mut proof = fixture.proof();
+    let mut forged = proof.manifest.decode().unwrap();
+    let mut devices = forged.id_body.active_devices.as_slice().to_vec();
+    devices[0].encryption_public_key = DeviceKeyBundle::generate(1, &mut PatternEntropy(99))
+        .unwrap()
+        .encryption_key()
+        .public_key();
+    forged.id_body.active_devices = ActiveDevices::new(devices).unwrap();
+    forged.manifest_id = derive_manifest_id(&forged.id_body).unwrap();
+    proof.manifest = hub_core::codec::CanonicalBytes::from_value(&forged).unwrap();
+    let card = fixture.card(&proof, true, 1);
 
     assert!(matches!(
         app.import_hub_card(&card),
@@ -335,151 +227,67 @@ fn rejects_crypto_valid_semantic_forgery_before_persistence() {
     );
 }
 
-#[test]
-fn initialized_account_imports_new_card_and_peer_governance_together() {
-    check_initialized_card_import(false);
-}
+#[path = "hub_card_import/initialized.rs"]
+mod initialized;
 
 #[test]
-fn initialized_card_import_finishes_interrupted_peer_refresh() {
-    check_initialized_card_import(true);
-}
-
-fn check_initialized_card_import(interrupted_refresh: bool) {
+fn import_exposes_durable_signed_route_conflict_instead_of_last_writer() {
     let temp = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(temp.path())).unwrap();
-    let password = hub_crypto::VaultPassword::new("card-authority-import");
-    app.create_account(hub_app::InitialVaultProtector::Password(&password))
-        .unwrap();
-    let local = app.store().local_identity().unwrap().unwrap().account_id();
     let fixture = Fixture::new();
-    let initial = fixture.card(&fixture.proof(fixture.mailbox), true, 1, 10);
-    app.import_hub_card(&initial).unwrap();
-
-    let paired = DeviceKeyBundle::generate(1, &mut PatternEntropy(100)).unwrap();
-    let authorization = fixture
-        .root
-        .authorize_device(
-            &paired,
-            IrohEndpointId::from_bytes([101; 32]),
-            fixture.mailbox,
-            GovernanceRefs::new(vec![fixture.authorize.unsigned.governance_op_id]).unwrap(),
-            1,
-        )
-        .unwrap();
-    let governance = vec![fixture.authorize.clone(), authorization];
-    let manifest = validate_complete_governance(fixture.root.account_id(), &governance)
-        .unwrap()
-        .authority_snapshot()
-        .unwrap()
-        .manifest()
-        .clone();
-    let proof = ManifestGovernanceProof {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        manifest: manifest.clone(),
-        governance_operations: GovernanceProofOperations::new(governance.clone()).unwrap(),
-        checkpoint: None,
+    let proof = fixture.proof();
+    let now = hub_core::time::unix_now_ms_saturating();
+    let signed = |relay: &str| {
+        let route = fixture
+            .device
+            .sign_device_route(hub_core::manifest::DeviceRouteUnsigned {
+                version: WireVersion::new(),
+                account_id: fixture.root.account_id(),
+                device_id: fixture.device.device_id(),
+                device_generation: fixture.device.generation(),
+                route_generation: 1,
+                issued_at_ms: now,
+                expires_at_ms: now + 60_000,
+                hint_mode: hub_core::manifest::DeviceRouteHintMode::RELAY_ONLY,
+                direct_addresses: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(vec![
+                    hub_core::bounded::BoundedString::new(relay.to_owned()).unwrap(),
+                ])
+                .unwrap(),
+                ext: Default::default(),
+            })
+            .unwrap();
+        let base = fixture.card(&proof, true, 1);
+        fixture
+            .device
+            .sign_hub_card(HubCardUnsigned {
+                route: Some(route),
+                ..base.unsigned
+            })
+            .unwrap()
     };
-    let newer = fixture.card(&proof, true, 2, 10);
-    if interrupted_refresh {
-        let unlocked = app.unlock_local_device_password(&password, 100).unwrap();
-        let local_manifest = app.current_manifest_authority(local).unwrap();
-        let request = unlocked
-            .signing_device()
-            .sign_peer_governance_request(
-                hub_core::peer_governance_exchange::PeerGovernanceRequestUnsigned {
-                    ext: Default::default(),
-                    version: WireVersion::new(),
-                    local_account: local,
-                    peer_account: fixture.root.account_id(),
-                    target_manifest_id: manifest.manifest_id,
-                    target_governance_op_ids: hub_core::bounded::BoundedVec::new(
-                        manifest.id_body.governance_heads.as_slice().to_vec(),
-                    )
-                    .unwrap(),
-                    requester_device_id: unlocked.identity().device_id(),
-                    requester_device_generation: unlocked.identity().device_generation(),
-                    requester_manifest_id: local_manifest.manifest().manifest_id,
-                    initiator_endpoint_id: unlocked.identity().iroh_endpoint_id(),
-                    responder_endpoint_id: IrohEndpointId::from_bytes([102; 32]),
-                    request_nonce: hub_core::wire::PeerGovernanceRequestNonce::from_bytes(
-                        [103; 32],
-                    ),
-                    limit: 512,
-                },
-            )
-            .unwrap();
-        app.store()
-            .peer_governance_refresh()
-            .begin(request)
-            .unwrap();
-        assert!(
-            app.store()
-                .peer_governance()
-                .snapshot(local, fixture.root.account_id())
-                .unwrap()
-                .unwrap()
-                .frontier
-                .refresh_required
-        );
-        unlocked.lock();
-    }
-    app.import_hub_card(&newer).unwrap();
-
-    let snapshot = app
-        .store()
-        .peer_governance()
-        .snapshot(local, fixture.root.account_id())
-        .unwrap()
-        .unwrap();
-    assert_eq!(snapshot.operations.len(), governance.len());
-    assert!(!snapshot.frontier.refresh_required);
-    assert!(
-        app.store()
-            .peer_governance_refresh()
-            .marker(local, fixture.root.account_id())
-            .unwrap()
-            .is_none()
-    );
-    let destination = app
-        .store()
-        .peer_destinations()
-        .prepare_current(local, fixture.root.account_id(), Some(&newer))
-        .unwrap();
-    assert_eq!(destination.manifest(), &manifest);
-    drop(app);
-    let reopened = HubApp::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        reopened
-            .store()
-            .peer_destinations()
-            .prepare_current(local, fixture.root.account_id(), Some(&newer))
-            .unwrap()
-            .manifest(),
-        &manifest
-    );
-}
-
-#[test]
-fn import_exposes_durable_rotation_conflict_instead_of_last_writer() {
-    let temp = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(temp.path())).unwrap();
-    let fixture = Fixture::new();
-    let proof = fixture.proof(fixture.mailbox);
-    let first = fixture.card(&proof, true, 1, 10);
-    let conflict = fixture.card(&proof, true, 1, 11);
+    let first = signed("https://relay-a.invalid/");
+    let conflict = signed("https://relay-b.invalid/");
     app.import_hub_card(&first).unwrap();
 
     assert!(matches!(
         app.import_hub_card(&conflict),
         Err(ImportHubCardError::Store(
-            HubCardStoreError::RotationEpochConflicted { epoch: 1 }
+            HubCardStoreError::RouteGenerationConflicted { generation: 1 }
         ))
     ));
     assert!(matches!(
         app.store().hub_cards().current(fixture.root.account_id()),
-        Err(HubCardStoreError::RotationEpochConflicted { epoch: 1 })
+        Err(HubCardStoreError::RouteGenerationConflicted { generation: 1 })
+    ));
+    drop(app);
+    let reopened = HubApp::open(Some(temp.path())).unwrap();
+    assert!(matches!(
+        reopened
+            .store()
+            .hub_cards()
+            .current(fixture.root.account_id()),
+        Err(HubCardStoreError::RouteGenerationConflicted { generation: 1 })
     ));
 }
 
@@ -488,8 +296,8 @@ fn signature_tamper_and_unresolved_card_never_enter_cache() {
     let temp = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(temp.path())).unwrap();
     let fixture = Fixture::new();
-    let proof = fixture.proof(fixture.mailbox);
-    let mut tampered = fixture.card(&proof, true, 1, 10);
+    let proof = fixture.proof();
+    let mut tampered = fixture.card(&proof, true, 1);
     tampered.device_signature = flip(tampered.device_signature);
     assert!(matches!(
         app.import_hub_card(&tampered),
@@ -498,7 +306,7 @@ fn signature_tamper_and_unresolved_card_never_enter_cache() {
         ))
     ));
 
-    let unresolved = fixture.card(&proof, false, 1, 10);
+    let unresolved = fixture.card(&proof, false, 1);
     assert!(matches!(
         app.import_hub_card(&unresolved),
         Err(ImportHubCardError::ManifestResolutionRequired)
