@@ -1079,7 +1079,7 @@ async fn dm_call_rings_over_live_audio_carries_audio_both_ways_and_hangs_up_on_b
     let started = caller
         .app
         .dm_calls()
-        .start(pair.callee_account, caller_io)
+        .start(pair.callee_account, caller_io, false)
         .unwrap();
     let ring = dm_call_until(callee, |view| view.is_some()).await.unwrap();
     assert_eq!(ring.call_id, started.call_id);
@@ -1158,7 +1158,7 @@ async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offl
     let started = caller
         .app
         .dm_calls()
-        .start(pair.callee_account, caller_io)
+        .start(pair.callee_account, caller_io, false)
         .unwrap();
     dm_call_until(callee, |view| view.is_some()).await;
     callee.app.dm_calls().decline(started.call_id).unwrap();
@@ -1175,10 +1175,11 @@ async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offl
     assert!(caller_media.is_stopped());
 
     assert_eq!(
-        caller
-            .app
-            .dm_calls()
-            .start(AccountId::from_bytes([9; 32]), live_audio_media_channel().1),
+        caller.app.dm_calls().start(
+            AccountId::from_bytes([9; 32]),
+            live_audio_media_channel().1,
+            false
+        ),
         Err(DmCallError::NotAContact),
         "only an accepted contact can be called"
     );
@@ -1196,7 +1197,7 @@ async fn dm_call_declined_over_live_audio_ends_both_sides_and_strangers_and_offl
     caller
         .app
         .dm_calls()
-        .start(pair.callee_account, io)
+        .start(pair.callee_account, io, false)
         .unwrap();
     assert_eq!(
         dm_call_records_within(caller, 2, Duration::from_secs(45)).await[1].outcome,

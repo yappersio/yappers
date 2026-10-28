@@ -77,7 +77,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
     if (source.type === "call") {
       setBusy(item.id);
       try {
-        await startDmCall(dmCallStore, source.peer);
+        await startDmCall(dmCallStore, source.peer, undefined, source.video === true);
       } catch {
         toast.show({ tone: "danger", title: text.failed });
       } finally {

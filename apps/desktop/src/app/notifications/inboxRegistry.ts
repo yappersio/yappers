@@ -1,3 +1,5 @@
+import { callsMessages as enCalls } from "../../i18n/catalogs/en/calls";
+import { callsMessages as trCalls } from "../../i18n/catalogs/tr/calls";
 import { inboxTitles as enTitles } from "../../i18n/catalogs/en/inbox";
 import { inboxTitles as trTitles } from "../../i18n/catalogs/tr/inbox";
 export const INBOX_CATEGORIES = [
@@ -67,7 +69,11 @@ export function registeredInboxTitle(
   locale: string,
   actor: string,
   count = 1,
+  video = false,
 ): string {
+  if (kind === "missedCall" && video) {
+    return (locale === "tr" ? trCalls : enCalls).noticeMissedVideo(actor);
+  }
   const title = (locale === "tr" ? trTitles : enTitles)[kind];
   return typeof title === "function" ? title(actor, count) : title;
 }
@@ -84,9 +90,10 @@ export function inboxTitleParts(
   locale: string,
   actor: string,
   count = 1,
+  video = false,
 ): InboxTitleParts {
   const marker = "\uFFFC";
-  const template = registeredInboxTitle(kind, locale, marker, count);
+  const template = registeredInboxTitle(kind, locale, marker, count, video);
   const [before, after] = template.split(marker);
   if (after === undefined) return { before: template, actor: "", after: "", text: template };
   return { before, actor, after, text: `${before}${actor}${after}` };

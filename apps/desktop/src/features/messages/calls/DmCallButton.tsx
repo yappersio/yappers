@@ -1,4 +1,4 @@
-import { Phone, PhoneCall, PhoneIncoming, PhoneOutgoing } from "lucide-react";
+import { Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Video } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -20,13 +20,15 @@ const ICONS: Record<DmCallButtonState, ReactNode> = {
 
 /**
  * The call button of a direct conversation's header (sized and dressed as its neighbours,
- * `channel-header` / `tool`): starts a voice call with the friend. It reads what the device is
+ * `channel-header` / `tool`): starts a voice or video call. It reads what the device is
  * doing: with this friend it says so (calling them, them calling, in a call) and waits; a command
  * running anywhere, or a network that is not ready, disables it too, so a double click starts one
  * call. A call with someone else or a voice channel is not in the way: starting asks first
  * (`callArbiter.ts`).
  */
-export function DmCallButton({ peerAccountId, name }: { peerAccountId: string; name: string }) {
+export function DmCallButton({ peerAccountId, name, video = false }: {
+  peerAccountId: string; name: string; video?: boolean;
+}) {
   const call = useDmCallStore((state) => dmCallWith(state.state, peerAccountId));
   const pending = useDmCallStore((state) => state.pending !== null);
   const networkReady = useCanonicalStore(
@@ -38,7 +40,8 @@ export function DmCallButton({ peerAccountId, name }: { peerAccountId: string; n
     <DmCallButtonView
       state={dmCallButtonState({ call, pending, networkReady, peerAccountId })}
       name={name}
-      onStart={() => void startDmCall(dmCallStore, peerAccountId)}
+      video={video}
+      onStart={() => void startDmCall(dmCallStore, peerAccountId, undefined, video)}
     />
   );
 }
@@ -47,8 +50,10 @@ export function DmCallButton({ peerAccountId, name }: { peerAccountId: string; n
 export function DmCallButtonView({
   state,
   name,
+  video = false,
   onStart,
 }: {
+  video?: boolean;
   state: DmCallButtonState;
   name: string;
   onStart(): void;
@@ -63,13 +68,14 @@ export function DmCallButtonView({
           ? text.theyAreCalling(name)
           : state === "in_call"
             ? text.inCallWith(name)
-            : text.startCall(name);
+            : video ? text.startVideoCall(name) : text.startCall(name);
   return (
     <HubIconButton
       size="md"
       label={label}
-      icon={ICONS[state]}
+      icon={video ? <Video aria-hidden="true" /> : ICONS[state]}
       disabled={state !== "ready"}
+      data-call-kind={video ? "video" : "voice"}
       data-call-state={state}
       onClick={onStart}
     />

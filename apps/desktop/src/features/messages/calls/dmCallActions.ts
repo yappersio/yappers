@@ -95,6 +95,7 @@ export async function startDmCall(
   store: DmCallStore,
   peerAccountId: string,
   deps: DmCallActionDeps = productionDeps,
+  video = false,
 ): Promise<void> {
   let initiated: string | null = null;
   let cancelled = false;
@@ -107,7 +108,7 @@ export async function startDmCall(
         // The arbiter has said yes (a voice channel or another call is out of the way): from here
         // the conversation shows "Calling…" with Cancel until the answer lands (#8).
         store.getState().beginOutgoing(peerAccountId);
-        const response = await dmCallStart(peerAccountId, owner);
+        const response = await dmCallStart(peerAccountId, owner, video);
         if (!current()) return null;
         initiated = response.initiation.callId;
         store.getState().noteInitiated(response.initiation);

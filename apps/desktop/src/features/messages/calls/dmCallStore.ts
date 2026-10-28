@@ -10,11 +10,16 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { DmCallState, DmCallOwner, DmCallInitiation } from "../../../bridge/dmCallsBridge";
 
+import { dmVideoIntentStep, type DmVideoIntent } from "./dmVideoIntent";
+
 import { IDLE_DM_CALL_STATE } from "./dmCallModel";
 
 export type DmCallCommand = "start" | "accept" | "decline" | "hangUp" | "flags";
 
 export interface DmCallSessionState {
+  videoIntent: DmVideoIntent | null;
+  takeVideoIntent(available: boolean | null, cancelled: boolean): boolean;
+  restoreVideoIntent(intent: DmVideoIntent | null): void;
   accountId: string | null;
   activation: number;
   current(): boolean;
@@ -60,7 +65,15 @@ export function nextDmCallGeneration(): number {
 
 export function createDmCallStore(): DmCallStore {
   let activation = 0;
-  return createStore<DmCallSessionState>()((set) => ({
+  return createStore<DmCallSessionState>()((set, get) => ({
+    videoIntent: null,
+    restoreVideoIntent: (videoIntent) => set({ videoIntent }),
+    takeVideoIntent: (available, cancelled) => {
+      const session = get();
+      const next = dmVideoIntentStep(session.videoIntent, session.state.call, available, cancelled);
+      set({ videoIntent: next.intent });
+      return next.start;
+    },
     accountId: null,
     activation: 0,
     current: () => false,
@@ -79,6 +92,7 @@ export function createDmCallStore(): DmCallStore {
         current,
         acceptsOwner,
         state: IDLE_DM_CALL_STATE,
+        videoIntent: null,
         appliedGeneration: 0,
         pending: null,
         pendingOwner: null,
@@ -88,13 +102,25 @@ export function createDmCallStore(): DmCallStore {
       }),
     applyState: (generation, state) =>
       set((current) =>
-        generation > current.appliedGeneration ? { state, appliedGeneration: generation } : current,
+        generation > current.appliedGeneration ? {
+          state,
+          appliedGeneration: generation,
+          videoIntent: dmVideoIntentStep(current.videoIntent, state.call, null,
+            current.outgoing?.cancelled === true || current.pending === "hangUp").intent,
+        } : current,
       ),
-    begin: (pending) => set({ pending, pendingOwner: null, initiated: null }),
+    begin: (pending) => set((session) => ({
+      pending, pendingOwner: null, initiated: null,
+      videoIntent: dmVideoIntentStep(session.videoIntent, session.state.call, null,
+        pending === "hangUp" || pending === "decline").intent,
+    })),
     setPendingOwner: (pendingOwner) => set({ pendingOwner }),
     noteInitiated: (initiated) => set({ initiated }),
     beginOutgoing: (peerAccountId) => set({ outgoing: { peerAccountId, cancelled: false } }),
-    cancelOutgoing: () => set((current) => current.outgoing === null ? current : { outgoing: { ...current.outgoing, cancelled: true } }),
+    cancelOutgoing: () => set((current) => current.outgoing === null ? current : {
+      outgoing: { ...current.outgoing, cancelled: true },
+      videoIntent: dmVideoIntentStep(current.videoIntent, current.state.call, null, true).intent,
+    }),
     endOutgoing: () => set({ outgoing: null }),
     finish: () => set({ pending: null, pendingOwner: null }),
     setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),

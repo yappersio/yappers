@@ -397,6 +397,7 @@ struct DmCallInitiationDto {
 struct DmCallDto {
     call_id: String,
     peer_account_id: String,
+    video: bool,
     direction: DmCallDirectionDto,
     phase: DmCallPhaseDto,
     started_at_ms: u64,
@@ -441,6 +442,8 @@ enum DmCallOutcomeDto {
 pub struct DmCallLogEntry {
     call_id: String,
     peer_account_id: String,
+    #[serde(default)]
+    video: bool,
     direction: DmCallDirectionDto,
     outcome: DmCallOutcomeDto,
     started_at_ms: u64,
@@ -571,6 +574,7 @@ pub struct DmCallIncomingDto {
     owner: DmCallOwnerDto,
     call_id: String,
     peer_account_id: String,
+    video: bool,
     ringing_since_ms: u64,
 }
 
@@ -585,6 +589,7 @@ fn dm_call_dto(view: DmCallView) -> DmCallDto {
     DmCallDto {
         call_id: encode_id(view.call_id.as_bytes()),
         peer_account_id: encode_id(view.peer_account_id.as_bytes()),
+        video: view.video,
         direction: direction_dto(view.direction),
         phase: match view.phase {
             DmCallPhase::Ringing => DmCallPhaseDto::Ringing,
@@ -606,6 +611,7 @@ pub(crate) fn incoming_ring(view: Option<DmCallView>) -> Option<DmCallIncomingDt
         owner: owner_dto(view.owner),
         call_id: encode_id(view.call_id.as_bytes()),
         peer_account_id: encode_id(view.peer_account_id.as_bytes()),
+        video: view.video,
         ringing_since_ms: view.started_at_ms,
     })
 }
@@ -614,6 +620,7 @@ fn log_entry(record: DmCallRecord) -> DmCallLogEntry {
     DmCallLogEntry {
         call_id: encode_id(record.call_id.as_bytes()),
         peer_account_id: encode_id(record.peer_account_id.as_bytes()),
+        video: record.video,
         direction: direction_dto(record.direction),
         outcome: match record.outcome {
             DmCallOutcome::Completed => DmCallOutcomeDto::Completed,
@@ -703,6 +710,7 @@ impl DesktopState {
         &self,
         peer_account_id: String,
         owner: DmCallOwnerDto,
+        video: bool,
     ) -> Result<DmCallStartResponse, DesktopStateError> {
         let peer_account_id = parse_account_id(&peer_account_id)?;
         let (owner, context) = self.dm_call_context(&owner).await?;
@@ -716,7 +724,7 @@ impl DesktopState {
             self.dm_call_context_current(context, owner)?;
             self.app
                 .dm_calls()
-                .start_for_owner(owner, peer_account_id, io)
+                .start_for_owner(owner, peer_account_id, io, video)
                 .map_err(map_dm_call_target_error)?
         };
         self.dm_call_open_media(&mut media, view, Arc::new(handle), &devices)
@@ -1246,6 +1254,7 @@ impl DesktopState {
             },
             call_id: AudioSessionId::from_bytes([0x61; 16]),
             peer_account_id: hub_core::ids::AccountId::from_bytes([0x62; 32]),
+            video: false,
             direction: DmCallDirection::Outgoing,
             phase: DmCallPhase::Ringing,
             started_at_ms: 1,
@@ -1273,6 +1282,7 @@ mod tests {
             end_reason: None,
             call_id: AudioSessionId::from_bytes(call_id),
             peer_account_id: AccountId::from_bytes([peer; 32]),
+            video: false,
             direction: DmCallDirection::Incoming,
             outcome,
             started_at_ms: ended_at_ms - 10,
@@ -1398,6 +1408,7 @@ mod tests {
     #[test]
     fn a_log_entry_crosses_the_bridge_with_exactly_its_keys() {
         let entry = serde_json::to_value(log_entry(DmCallRecord {
+            video: true,
             direction: DmCallDirection::Outgoing,
             connected_at_ms: Some(1_500),
             duration_ms: 61_000,
@@ -1410,6 +1421,7 @@ mod tests {
         assert_eq!(entry["outcome"], "completed");
         assert_eq!(entry["connectedAtMs"], 1_500);
         assert_eq!(entry["durationMs"], 61_000);
+        assert_eq!(entry["video"], true);
         let mut keys: Vec<&String> = entry.as_object().unwrap().keys().collect();
         keys.sort_unstable();
         assert_eq!(
@@ -1423,6 +1435,7 @@ mod tests {
                 "outcome",
                 "peerAccountId",
                 "startedAtMs",
+                "video",
             ]
         );
         for (outcome, code) in [
@@ -1496,6 +1509,7 @@ mod tests {
             owner: test_owner(),
             call_id: AudioSessionId::from_bytes([10; 16]),
             peer_account_id: AccountId::from_bytes([11; 32]),
+            video: true,
             direction: DmCallDirection::Incoming,
             phase: DmCallPhase::Ringing,
             started_at_ms: 1_234,
@@ -1509,6 +1523,7 @@ mod tests {
                 "callId": "0a".repeat(16),
                 "peerAccountId": "0b".repeat(32),
                 "ringingSinceMs": 1_234,
+                "video": true,
             })
         );
         let accepted = DmCallView {
@@ -1530,6 +1545,7 @@ mod tests {
             owner: test_owner(),
             call_id: AudioSessionId::from_bytes([10; 16]),
             peer_account_id: AccountId::from_bytes([11; 32]),
+            video: true,
             direction: DmCallDirection::Outgoing,
             phase: DmCallPhase::InCall,
             started_at_ms: 1_000,
@@ -1546,6 +1562,7 @@ mod tests {
                 "startedAtMs": 1_000,
                 "connectedAtMs": 2_000,
                 "peerRinging": true,
+                "video": true,
             })
         );
     }
@@ -1556,6 +1573,7 @@ mod tests {
             owner: test_owner(),
             call_id: AudioSessionId::from_bytes([10; 16]),
             peer_account_id: AccountId::from_bytes([11; 32]),
+            video: false,
             direction: DmCallDirection::Incoming,
             phase: DmCallPhase::InCall,
             started_at_ms: 1_000,
@@ -1694,7 +1712,9 @@ mod tests {
         let owner = bound_owner(&state);
 
         assert!(matches!(
-            state.dm_call_start("short".to_owned(), owner.clone()).await,
+            state
+                .dm_call_start("short".to_owned(), owner.clone(), false)
+                .await,
             Err(DesktopStateError::InvalidAccountId)
         ));
         assert!(matches!(
@@ -1716,7 +1736,9 @@ mod tests {
             Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
         ));
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32), owner.clone()).await,
+            state
+                .dm_call_start("0b".repeat(32), owner.clone(), false)
+                .await,
             Err(DesktopStateError::DmCall(
                 DmCallErrorKind::NetworkUnavailable
             ))
@@ -1761,7 +1783,7 @@ mod tests {
         let owner = bound_owner(&state);
         let gate = super::super::NetworkOperationTestGate::default();
         *state.dm_calls.device_selection_gate.lock().unwrap() = Some(gate.clone());
-        let mut pending = Box::pin(state.dm_call_start("07".repeat(32), owner.clone()));
+        let mut pending = Box::pin(state.dm_call_start("07".repeat(32), owner.clone(), false));
         tokio::select! {
             result=&mut pending=>panic!("device wait unexpectedly finished: {result:?}"),
             ()=gate.wait_until_entered()=>{}
@@ -1774,7 +1796,7 @@ mod tests {
         ));
         *state.dm_calls.device_selection_gate.lock().unwrap() = None;
         let media = state.dm_calls.media.lock().await;
-        let mut pending = Box::pin(state.dm_call_start("07".repeat(32), owner.clone()));
+        let mut pending = Box::pin(state.dm_call_start("07".repeat(32), owner.clone(), false));
         assert!(
             std::future::poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx).is_pending())).await
         );
@@ -1785,7 +1807,7 @@ mod tests {
             Err(DesktopStateError::DmCall(DmCallErrorKind::StateChanged))
         ));
         assert!(matches!(
-            state.dm_call_start("07".repeat(32), owner).await,
+            state.dm_call_start("07".repeat(32), owner, false).await,
             Err(DesktopStateError::DmCall(
                 DmCallErrorKind::NetworkUnavailable
             ))
@@ -1810,6 +1832,7 @@ mod tests {
             owner,
             call_id: AudioSessionId::from_bytes([0x51; 16]),
             peer_account_id: AccountId::from_bytes([0x52; 32]),
+            video: false,
             direction: DmCallDirection::Outgoing,
             phase: DmCallPhase::Ringing,
             started_at_ms: 1,
@@ -1888,6 +1911,7 @@ mod tests {
             owner,
             call_id: ended.call_id,
             peer_account_id: ended.peer_account_id,
+            video: false,
             direction: DmCallDirection::Outgoing,
             phase: DmCallPhase::Ringing,
             started_at_ms: ended.started_at_ms,

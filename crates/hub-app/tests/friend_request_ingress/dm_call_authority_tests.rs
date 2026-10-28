@@ -17,7 +17,7 @@ async fn dm_call_outgoing_ring_stops_on_local_block_and_releases_media_and_call_
         .caller
         .app
         .dm_calls()
-        .start(pair.callee_account, io)
+        .start(pair.callee_account, io, false)
         .unwrap();
     dm_call_until(&pair.callee, |view| view.is_some()).await;
     pair.caller
@@ -43,7 +43,10 @@ async fn dm_call_outgoing_ring_stops_on_local_block_and_releases_media_and_call_
     // The released slot is usable above, but this peer needs a new acceptance.
     let (again, io) = live_audio_media_channel();
     assert_eq!(
-        pair.caller.app.dm_calls().start(pair.callee_account, io),
+        pair.caller
+            .app
+            .dm_calls()
+            .start(pair.callee_account, io, false),
         Err(DmCallError::NotAContact)
     );
     assert!(again.is_stopped());
@@ -61,7 +64,7 @@ async fn dm_call_incoming_ring_stops_on_real_unfriend_without_inventing_a_remote
     pair.caller
         .app
         .dm_calls()
-        .start(pair.callee_account, io)
+        .start(pair.callee_account, io, false)
         .unwrap();
     dm_call_until(&pair.callee, |view| view.is_some()).await;
     pair.callee
@@ -90,7 +93,7 @@ async fn dm_call_queued_accept_cannot_start_media_after_a_local_block() {
         .caller
         .app
         .dm_calls()
-        .start(pair.callee_account, io)
+        .start(pair.callee_account, io, false)
         .unwrap();
     dm_call_until(&pair.callee, |view| view.is_some()).await;
     let (media, io) = live_audio_media_channel();
@@ -130,7 +133,7 @@ async fn dm_call_connected_media_stops_promptly_for_block_and_unfriend() {
             .caller
             .app
             .dm_calls()
-            .start(pair.callee_account, io)
+            .start(pair.callee_account, io, false)
             .unwrap();
         dm_call_until(&pair.callee, |view| view.is_some()).await;
         let (callee_media, io) = live_audio_media_channel();
@@ -184,7 +187,7 @@ async fn dm_call_current_winner_device_revoke_wakes_the_call_without_waiting_for
         .caller
         .app
         .dm_calls()
-        .start(pair.callee_account, io)
+        .start(pair.callee_account, io, false)
         .unwrap();
     dm_call_until(&pair.callee, |view| view.is_some()).await;
     let (_callee_media, io) = live_audio_media_channel();

@@ -101,6 +101,8 @@ export const DM_CALL_MEDIA_ERRORS = [
 export type DmCallMediaError = (typeof DM_CALL_MEDIA_ERRORS)[number];
 
 export interface DmCall {
+  /** Optional video hint; absent means voice. */
+  video?: boolean;
   /** 32 lowercase hex digits, shared by every device the call rings. */
   callId: string;
   peerAccountId: string;
@@ -129,6 +131,8 @@ export interface DmCallState {
 
 /** One call of this device's call log. */
 export interface DmCallLogEntry {
+  /** Optional video hint; absent means voice. */
+  video?: boolean;
   callId: string;
   peerAccountId: string;
   direction: DmCallDirection;
@@ -146,6 +150,8 @@ export interface DmCallLog {
 }
 
 export interface DmCallIncoming {
+  /** Optional video hint; absent means voice. */
+  video?: boolean;
   owner: DmCallOwner;
   callId: string;
   peerAccountId: string;
@@ -204,8 +210,17 @@ function assertOptionalCount(value: unknown, field: string): asserts value is nu
   if (value !== null) assertSafeCount(value, field);
 }
 
+function optionalVideo(value: Record<string, unknown>): boolean | undefined {
+  if (value.video === undefined) return undefined;
+  assertBoolean(value.video, "DM call video");
+  const video = value.video;
+  delete value.video;
+  return video;
+}
+
 function parseDmCall(value: unknown): DmCall {
-  const call = record(value, "DM call");
+  const call = { ...record(value, "DM call") };
+  const video = optionalVideo(call);
   exactKeys(
     call,
     [
@@ -230,6 +245,7 @@ function parseDmCall(value: unknown): DmCall {
     throw new BridgeValidationError("DM call connectedAtMs is invalid");
   }
   return {
+    ...(video === undefined ? {} : { video }),
     callId: call.callId,
     peerAccountId: call.peerAccountId,
     direction: call.direction,
@@ -276,7 +292,8 @@ function parseOwnedDmCallState(value: unknown, owner: DmCallOwner): DmCallState 
 }
 
 function parseDmCallLogEntry(value: unknown): DmCallLogEntry {
-  const entry = record(value, "DM call log entry");
+  const entry = { ...record(value, "DM call log entry") };
+  const video = optionalVideo(entry);
   exactKeys(
     entry,
     [
@@ -300,6 +317,7 @@ function parseDmCallLogEntry(value: unknown): DmCallLogEntry {
   assertSafeCount(entry.endedAtMs, "DM call log entry endedAtMs");
   assertSafeCount(entry.durationMs, "DM call log entry durationMs");
   return {
+    ...(video === undefined ? {} : { video }),
     callId: entry.callId,
     peerAccountId: entry.peerAccountId,
     direction: entry.direction,
@@ -335,12 +353,14 @@ function parseDmCallSpeakers(value: unknown): DmCallSpeakers {
 }
 
 function parseDmCallIncoming(value: unknown): DmCallIncoming {
-  const ring = record(value, "DM call incoming");
+  const ring = { ...record(value, "DM call incoming") };
+  const video = optionalVideo(ring);
   exactKeys(ring, ["owner", "callId", "peerAccountId", "ringingSinceMs"], "DM call incoming");
   assertCallId(ring.callId, "callId");
   assertScopedId(ring.peerAccountId, "peerAccountId");
   assertSafeCount(ring.ringingSinceMs, "DM call incoming ringingSinceMs");
   return {
+    ...(video === undefined ? {} : { video }),
     owner: parseDmCallOwner(ring.owner),
     callId: ring.callId,
     peerAccountId: ring.peerAccountId,
@@ -349,10 +369,11 @@ function parseDmCallIncoming(value: unknown): DmCallIncoming {
 }
 
 /** Calls a friend, ringing every device of theirs. */
-export async function dmCallStart(peerAccountId: string, owner: DmCallOwner): Promise<DmCallStartResponse> {
+export async function dmCallStart(peerAccountId: string, owner: DmCallOwner, video = false): Promise<DmCallStartResponse> {
   assertScopedId(peerAccountId, "peerAccountId");
   parseDmCallOwner(owner);
-  const response = record(await invoke<unknown>("dm_call_start", { peerAccountId, owner }), "DM call start");
+  assertBoolean(video, "video");
+  const response = record(await invoke<unknown>("dm_call_start", { peerAccountId, owner, video }), "DM call start");
   exactKeys(response, ["state", "initiation"], "DM call start");
   const initiation = record(response.initiation, "DM call initiation");
   exactKeys(initiation, ["owner", "callId"], "DM call initiation");

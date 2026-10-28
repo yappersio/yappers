@@ -1,5 +1,8 @@
 /* A conversation's person in the app bar and the timeline's touch states (hub.mobile). */
 @layer hub.mobile {
+  :root[data-mobile-runtime] .mobile-dm-call-tools {
+    display: flex; align-items: center; gap: var(--hub-space-1); flex: none;
+  }
   :root[data-mobile-runtime] .mobile-message-person {
     display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%;
     min-inline-size: 0; min-block-size: 48px; padding: 0; border: 0;

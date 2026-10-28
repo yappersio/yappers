@@ -71,6 +71,7 @@ export function createInboxDeliverySink(options: {
             locale,
             event.actor || notificationCopy(locale).unknownActor,
             event.count,
+            source.type === "call" && source.video === true,
           ),
           body: event.context || (
             event.kind === "buddyPicked" ? inboxCopy(locale).buddyNotificationBody : ""

@@ -86,11 +86,20 @@ beforeEach(() => {
 });
 
 describe("dmCallStart", () => {
+  it("carries a video hint through start and the returned call", async () => {
+    const response = { state: { ...ringingState, call: { ...ringingState.call, video: true } },
+      initiation };
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner, true)).resolves.toEqual(response);
+    expect(invoke).toHaveBeenCalledWith("dm_call_start", {
+      peerAccountId: PEER_ACCOUNT_ID, owner, video: true,
+    });
+  });
   it("passes the friend's account id and returns the ringing state", async () => {
     const response = { state: ringingState, initiation };
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).resolves.toEqual(response);
-    expect(invoke).toHaveBeenCalledWith("dm_call_start", { peerAccountId: PEER_ACCOUNT_ID, owner });
+    expect(invoke).toHaveBeenCalledWith("dm_call_start", { peerAccountId: PEER_ACCOUNT_ID, owner, video: false });
   });
 
   it("refuses a malformed account id before invoking", async () => {

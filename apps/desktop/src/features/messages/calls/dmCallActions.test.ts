@@ -74,6 +74,14 @@ const started = (state: DmCallState): DmCallStartResponse => ({ state,
 const IN_CALL = call({ phase: "in_call", connectedAtMs: 2_000 });
 const RING = call({ direction: "incoming" });
 
+it("starts a video call through the same arbiter with the video hint", async () => {
+  const store = activeStore();
+  vi.mocked(dmCallStart).mockResolvedValue(started(state({ call: call({ video: true }) })));
+  await startDmCall(store, PEER, deps().deps, true);
+  expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER, true);
+  expect(store.getState().state.call?.video).toBe(true);
+});
+
 function activeStore(initial: DmCallState = IDLE_DM_CALL_STATE) {
   const store = createDmCallStore();
   store.getState().activateAccount(ACCOUNT_ID);
@@ -140,7 +148,7 @@ describe("DM command activation ownership", () => {
     const store = createDmCallStore(); store.getState().activateAccount(ACCOUNT_ID);
     vi.mocked(dmCallState).mockResolvedValue({ ...IDLE_DM_CALL_STATE, owner: OWNER });
     vi.mocked(dmCallStart).mockResolvedValue(started(state()));
-    await startDmCall(store, PEER, deps().deps); expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER);
+    await startDmCall(store, PEER, deps().deps); expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER, false);
     store.getState().activateAccount(ACCOUNT_ID); vi.mocked(dmCallState).mockResolvedValue(IDLE_DM_CALL_STATE);
     const context = deps(); await startDmCall(store, PEER, context.deps);
     expect(context.notices[0]!.title).toBe(enCatalog.calls.errorMessage("dm_call_network_unavailable"));
@@ -191,7 +199,7 @@ describe("startDmCall", () => {
     await starting;
 
     expect(intents).toEqual([{ kind: "startDm", peerAccountId: PEER }]);
-    expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER);
+    expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER, false);
     expect(store.getState().state.call?.peerAccountId).toBe(PEER);
     expect(store.getState().pending).toBeNull();
   });

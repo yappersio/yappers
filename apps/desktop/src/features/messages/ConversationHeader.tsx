@@ -2,6 +2,7 @@ import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceSt
 import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
 import { useRef, type Ref } from "react";
 import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
+import { MobileHeaderTool } from "../../mobile/MobileHeaderTool";
 import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
 import "../../mobile/MobileMessages.css";
 
@@ -13,6 +14,7 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { useCamera } from "../screenShare/cameraHooks";
 import { DmCallButton } from "./calls/DmCallButton";
 import { markConversationClearOpener } from "./ClearConversationModal";
 
@@ -46,6 +48,7 @@ export function ConversationHeader({
   onToggleAppearance(trigger: HTMLElement): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
+  const camera = useCamera();
   const { messages } = useI18n();
   const text = messages.messages;
   const openModal = useUtilityStore((state) => state.openModal);
@@ -55,8 +58,26 @@ export function ConversationHeader({
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
   const status = shown.label;
 
+  const callButtons = (
+    <>
+      <span data-scope="channel-header" data-part="tool"
+        className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+      >
+        <DmCallButton peerAccountId={contact.accountId} name={name} />
+      </span>
+      {camera.available && <span data-scope="channel-header" data-part="tool"
+        className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+      >
+        <DmCallButton peerAccountId={contact.accountId} name={name} video />
+      </span>}
+    </>
+  );
+
   return (
     <>
+    <MobileHeaderTool>
+      <div className="mobile-dm-call-tools">{callButtons}</div>
+    </MobileHeaderTool>
     <MobileHeaderPrimary>
       <button type="button" className="mobile-message-person" aria-label={text.openProfile(name)}
         data-focus-origin="conversation-profile-trigger" onClick={(event) => onShowProfile(event.currentTarget)}>
@@ -131,11 +152,7 @@ export function ConversationHeader({
             onClick={onToggleShared}
           />
         </span>
-        <span data-scope="channel-header" data-part="tool"
-          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
-        >
-          <DmCallButton peerAccountId={contact.accountId} name={name} />
-        </span>
+        {!isMobileRuntime() && callButtons}
         <span data-scope="channel-header" data-part="tool"
           className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
         >

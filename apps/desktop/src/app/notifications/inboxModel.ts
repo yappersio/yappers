@@ -30,7 +30,7 @@ export type InboxSource =
       linkHash?: string;
       delivery?: string;
     }
-  | { type: "call"; peer: string; callId: string; endedAt: number }
+  | { type: "call"; peer: string; callId: string; endedAt: number; video?: boolean }
   | { type: "status"; key: string; route: string };
 export interface InboxEvent {
   /** Transient catch-up provenance, removed before persistence. */
@@ -412,7 +412,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
       !["approved", "declined"].includes(String(source.verdict)))
   )
     return null;
-  if (source.type === "call" && !Number.isSafeInteger(source.endedAt)) return null;
+  if (source.type === "call" &&
+    (!Number.isSafeInteger(source.endedAt) ||
+      (source.video !== undefined && typeof source.video !== "boolean"))) return null;
   if (
     (source.type === "direct" || source.type === "invite") &&
     !/^\d{1,20}$/.test(String(source.sequence))

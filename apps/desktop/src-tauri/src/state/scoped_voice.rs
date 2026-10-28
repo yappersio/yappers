@@ -2143,7 +2143,9 @@ mod tests {
         state.scoped_voice_join(space_id, lounge).await.unwrap();
 
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32), owner.clone()).await,
+            state
+                .dm_call_start("0b".repeat(32), owner.clone(), false)
+                .await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::AlreadyInCall
             ))
@@ -2153,7 +2155,7 @@ mod tests {
 
         state.scoped_voice_leave().await.unwrap();
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32), owner).await,
+            state.dm_call_start("0b".repeat(32), owner, false).await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::NetworkUnavailable
             ))
@@ -2226,7 +2228,7 @@ mod tests {
                 let owner = json(caller.dm_call_state().await.unwrap())["owner"].clone();
                 if let Ok(owner) = serde_json::from_value::<crate::state::DmCallOwnerDto>(owner)
                     && caller
-                        .dm_call_start(ready.account_id.clone(), owner)
+                        .dm_call_start(ready.account_id.clone(), owner, false)
                         .await
                         .is_ok()
                 {
