@@ -188,9 +188,7 @@ async fn restore_shutdown_joins_cancelled_transport_and_a_new_owner_can_retry_wi
     let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(unreachable).unwrap();
     let first = crate::AccountRestoreRuntime::start(
         std::sync::Arc::clone(&app),
-        hub_net::EndpointMode::LocalOnly,
-        &mailbox,
-    )
+        hub_net::EndpointMode::LocalOnly)
     .await
     .unwrap();
     let first_owner = first.owner_generation();
@@ -207,9 +205,7 @@ async fn restore_shutdown_joins_cancelled_transport_and_a_new_owner_can_retry_wi
     assert!(matches!(
         crate::AccountRestoreRuntime::start(
             std::sync::Arc::clone(&app),
-            hub_net::EndpointMode::LocalOnly,
-            &mailbox
-        )
+            hub_net::EndpointMode::LocalOnly)
         .await,
         Err(crate::AccountRestoreError::Busy)
     ));
@@ -229,9 +225,7 @@ async fn restore_shutdown_joins_cancelled_transport_and_a_new_owner_can_retry_wi
     assert!(app.store().local_identity().unwrap().is_none());
     let second = crate::AccountRestoreRuntime::start(
         std::sync::Arc::clone(&app),
-        hub_net::EndpointMode::LocalOnly,
-        &mailbox,
-    )
+        hub_net::EndpointMode::LocalOnly)
     .await
     .unwrap();
     assert!(second.owner_generation() > first_owner);
@@ -351,9 +345,7 @@ async fn friend_held_root_history_recovers_authority_without_a_mailbox_but_never
         .nonce();
     let runtime = crate::AccountRestoreRuntime::start(
         Arc::clone(&restored),
-        EndpointMode::LocalOnly,
-        &mailbox,
-    )
+        EndpointMode::LocalOnly)
     .await
     .unwrap();
     let (signing_public_key, encryption_public_key) = {
@@ -705,9 +697,7 @@ async fn a_friend_finds_the_restore_by_its_sealed_locator_for_the_whole_lifetime
         .unwrap();
     let runtime = crate::AccountRestoreRuntime::start(
         Arc::clone(&restored),
-        EndpointMode::LocalOnly,
-        &mailbox,
-    )
+        EndpointMode::LocalOnly)
     .await
     .unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -883,9 +873,7 @@ async fn the_locator_goes_out_while_the_mailbox_may_still_answer() {
         .unwrap();
     let runtime = crate::AccountRestoreRuntime::start(
         Arc::clone(&restored),
-        EndpointMode::LocalOnly,
-        &mailbox,
-    )
+        EndpointMode::LocalOnly)
     .await
     .unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -1061,9 +1049,7 @@ async fn the_freshest_friend_history_wins_the_grace_window() {
         .nonce();
     let runtime = crate::AccountRestoreRuntime::start(
         Arc::clone(&restored),
-        EndpointMode::LocalOnly,
-        &mailbox,
-    )
+        EndpointMode::LocalOnly)
     .await
     .unwrap();
     let hint = |index: usize| {
@@ -1286,9 +1272,7 @@ async fn joined_friend_restore_fixture_with(
         .nonce();
     let runtime = crate::AccountRestoreRuntime::start(
         Arc::clone(&restored),
-        EndpointMode::LocalOnly,
-        &mailbox,
-    )
+        EndpointMode::LocalOnly)
     .await
     .unwrap();
     let holder_addr = holder_node.endpoint().addr();
@@ -1795,9 +1779,7 @@ async fn joined_local_handoff_is_rejected_after_lock_or_a_new_restore_owner() {
                 Some(
                     crate::AccountRestoreRuntime::start(
                         Arc::clone(&fixture.restored),
-                        EndpointMode::LocalOnly,
-                        &fixture.mailbox,
-                    )
+                        EndpointMode::LocalOnly)
                     .await
                     .unwrap(),
                 )

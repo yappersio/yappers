@@ -7,13 +7,16 @@ use hub_core::{
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
-    EndpointMode, IrohEndpoint, MailboxClient,
+    EndpointMode, IrohEndpoint,
     friend_recovery::{FriendRecoveryClient, RecoveryReadError},
 };
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
 use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
+
+mod words;
+mod words_install;
 
 /// How long friends may still answer once the mailbox failed and no locator
 /// is out (LocalOnly, or a failed publication).
@@ -143,7 +146,6 @@ impl AccountRestoreRuntime {
     pub async fn start(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
-        mailbox: &crate::DefaultMailboxRoute,
     ) -> Result<Self, AccountRestoreError> {
         let pending = app
             .store()
@@ -217,7 +219,6 @@ impl AccountRestoreRuntime {
             keys,
             initial,
             mode,
-            mailbox.clone(),
             owner_generation,
             cancel.clone(),
             sender,
@@ -238,12 +239,11 @@ impl AccountRestoreRuntime {
     pub async fn start_with_password(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
-        mailbox: &crate::DefaultMailboxRoute,
         password: VaultPassword,
         now_ms: u64,
     ) -> Result<Self, AccountRestoreError> {
         app.unlock_app_password(password, now_ms).await?;
-        Self::start(app, mode, mailbox).await
+        Self::start(app, mode).await
     }
 
     #[must_use]
@@ -430,7 +430,6 @@ async fn run(
     keys: Arc<RestoreCredentials>,
     mut status: hub_store::AccountRestoreJournalStatus,
     mode: EndpointMode,
-    mailbox: crate::DefaultMailboxRoute,
     owner: u64,
     cancel: CancellationToken,
     sender: watch::Sender<AccountRestoreStatus>,
@@ -448,7 +447,6 @@ async fn run(
                 &keys,
                 &mut status,
                 mode,
-                &mailbox,
                 owner,
                 &cancel,
                 &sender,
@@ -540,19 +538,13 @@ async fn run(
     }
 }
 
-/// How fresh a fetched history is, for choosing among friends: its greatest governance height,
-/// then its operation count. `None` unless the history proves `account`'s complete governance.
-fn history_rank(
+/// Cheap account scope filter only. Full root/governance verification and union
+/// run in the bounded words-install worker before any activation effect.
+fn history_scope(
     account: hub_core::ids::AccountId,
     fetched: &hub_net::friend_recovery::FetchedRecoveryClosure,
-) -> Option<(u64, usize)> {
-    hub_viewbase::validate_complete_governance(account, fetched.governance()).ok()?;
-    let height = fetched
-        .governance()
-        .iter()
-        .map(|op| op.unsigned.id_body.logical_height)
-        .max()?;
-    Some((height, fetched.governance().len()))
+) -> Option<()> {
+    (fetched.snapshot().account_id == account).then_some(())
 }
 
 /// Publishes the restore locator of `status`'s restore at `endpoint` under `nonce`; the time
@@ -641,7 +633,6 @@ async fn attempt(
     keys: &Arc<RestoreCredentials>,
     status: &mut hub_store::AccountRestoreJournalStatus,
     mode: EndpointMode,
-    mailbox: &crate::DefaultMailboxRoute,
     owner: u64,
     cancel: &CancellationToken,
     sender: &watch::Sender<AccountRestoreStatus>,
@@ -655,322 +646,19 @@ async fn attempt(
         .map_err(|_| Reason::ActivationFailed)?
         .is_none()
     {
-        set_phase(app, owner, cancel, sender, status, Phase::FetchingHistory)?;
-        let endpoint = hub_net::EndpointConfig::new(
-            crate::local_device::iroh_secret(keys.device.iroh_endpoint_secret()),
-            mode,
-        )
-        .bind()
-        .await
-        .map_err(|_| Reason::DiscoveryUnavailable)?;
-        *transport.lock().unwrap_or_else(PoisonError::into_inner) = Some(endpoint.clone());
-        let nonce = keys.nonce;
-        let mut request_id = [0; 16];
-        OsEntropy
-            .fill(&mut request_id)
-            .map_err(|_| Reason::InvalidHistory)?;
-        let destination = mailbox.destination();
-        let request = keys
-            .root
-            .root()
-            .sign_friend_recovery_read(RecoveryReadUnsigned {
-                version: WireVersion::new(),
-                request_id: request_id,
-                account_id: status.account_id,
-                service_endpoint_id: IrohEndpointId::from_bytes(*destination.id.as_bytes()),
-                claimant_endpoint_id: status.endpoint_id,
-                nonce,
-                expected: None,
-                after: None,
-                limit: 512,
-                ext: Default::default(),
-            })
-            .map_err(|_| Reason::InvalidHistory)?;
-        // P-ACCOUNT-BACKUP restore locators: everything friends need to find and prove
-        // themselves to this restore comes from the recovery words.
-        let secrets = Arc::new(
-            keys.root
-                .restore_rendezvous()
-                .map_err(|_| Reason::InvalidHistory)?,
-        );
-        let (handler, mut candidates) =
-            super::friends::RendezvousHandler::new(nonce, status.endpoint_id, Arc::clone(&secrets));
-        // The restored device's own endpoint key serves only the rendezvous until the restore
-        // ends; friends dialing it on anything else are told "not now", never "lacks it" (D7).
-        let listener = hub_net::HubRouterBuilder::new(endpoint.clone())
-            .accept_handler(hub_net::HubProtocol::RestoreRendezvous, handler)
-            .map_err(|_| Reason::DiscoveryUnavailable)?
-            .decline_unserved_protocols()
-            .spawn()
-            .map_err(|_| Reason::DiscoveryUnavailable)?;
-        *router.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
-        // The locator goes out only once the mailbox failed in this attempt, and then keeps this
-        // listener open for its whole lifetime: a friend's lookup may come at any point in it.
-        let registry = super::friends::locator_registry(app, &endpoint, mode);
-        let mut listen_until = None;
-        let inbox = keys
-            .root
-            .recovery_material()
-            .map_err(|_| Reason::InvalidHistory)?
-            .mailbox_inbox_id();
-        // A known friend can answer while an unreachable hosted endpoint is
-        // still dialing. Candidate processing must not wait behind that dial.
-        // Both sources retain their independent proof/endpoints and bounds.
-        // #32: a restore always looks for its trusted friends' backup offers, not only once the
-        // mailbox failed: the locator goes out at once, beside the mailbox read, and the search
-        // after Ready keeps looking (`super::backup_search`).
-        let mut early_locator = registry.clone().map(|registry| {
-            let (secrets, endpoint, status) =
-                (Arc::clone(&secrets), endpoint.clone(), status.clone());
-            tokio::spawn(async move {
-                publish_locator(
-                    registry.as_ref(),
-                    &secrets,
-                    &endpoint,
-                    mode,
-                    (status.account_id, status.endpoint_id),
-                    nonce,
-                    RESTORE_LOCATOR_LIFETIME_MS,
-                )
-                .await
-            })
-        });
-        let fetched = {
-            let mailbox_client = MailboxClient::new();
-            let mailbox_read =
-                mailbox_client.fetch_recovery_closure(&endpoint, destination, &request);
-            tokio::pin!(mailbox_read);
-            let mut active = tokio::task::JoinSet::new();
-            // #7: a friend's backup copy is fetched beside its history, never ahead of it, and
-            // is not aborted with the history reads.
-            let mut backups = tokio::task::JoinSet::new();
-            let mut mailbox_error = None;
-            let mut fallback_end = None;
-            let mut candidates_closed = false;
-            // The freshest verified friend history so far, and when the friends' grace window
-            // after the first one ends: a former friend may serve an older history that still
-            // verifies, so the newest one any friend serves in the window wins.
-            let mut best: Option<(
-                (u64, usize),
-                hub_net::friend_recovery::FetchedRecoveryClosure,
-            )> = None;
-            let mut grace_end = None;
-            let result = loop {
-                if candidates_closed && active.is_empty() && mailbox_error.is_some() {
-                    break best.take().map_or(
-                        Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable)),
-                        |(_, history)| Ok(history),
-                    );
-                }
-                let end = grace_end.or(fallback_end);
-                tokio::select! {
-                    // The mailbox's own history is preferred whenever it answers.
-                    result = &mut mailbox_read, if mailbox_error.is_none() => match result {
-                        Ok(history) => break Ok(history),
-                        Err(error) => {
-                            mailbox_error = Some(error);
-                            let soonest = tokio::time::Instant::now() + FRIEND_FALLBACK_WINDOW;
-                            fallback_end = Some(listen_until.map_or(
-                                soonest,
-                                |until: tokio::time::Instant| until.max(soonest),
-                            ));
-                        }
-                    },
-                    // #8: the locator the attempt published at its start is the one friends
-                    // look up; the listener then stays open for its lifetime.
-                    published = async { early_locator.as_mut().expect("guarded").await },
-                    if early_locator.is_some() => {
-                        early_locator = None;
-                        listen_until = published.ok().flatten();
-                        if let (Some(end), Some(until)) = (fallback_end.as_mut(), listen_until) {
-                            *end = (*end).max(until);
-                        }
-                    },
-                    candidate = candidates.recv(),
-                    if !candidates_closed
-                        && active.len() + usize::from(mailbox_error.is_none()) < 4 =>
-                    {
-                        let Some((candidate, _holder)) = candidate else {
-                            candidates_closed = true;
-                            continue;
-                        };
-                        let body = RecoveryReadUnsigned {
-                            version: WireVersion::new(),
-                            request_id: request.unsigned.request_id,
-                            account_id: status.account_id,
-                            service_endpoint_id: IrohEndpointId::from_bytes(
-                                *candidate.id.as_bytes(),
-                            ),
-                            claimant_endpoint_id: status.endpoint_id,
-                            nonce,
-                            expected: None,
-                            after: None,
-                            limit: 512,
-                            ext: Default::default(),
-                        };
-                        let signed = keys
-                            .root
-                            .root()
-                            .sign_friend_recovery_read(body)
-                            .map_err(|_| Reason::InvalidHistory)?;
-                        let endpoint = endpoint.clone();
-                        let (backup_app, backup_keys, claimant) =
-                            (Arc::clone(app), Arc::clone(keys), status.endpoint_id);
-                        // P-ACCOUNT-BACKUP: the same friend may hold this account's backup; a
-                        // verified copy waits in the adoption journal.
-                        let (backup_endpoint, backup_candidate) =
-                            (endpoint.clone(), candidate.clone());
-                        backups.spawn(async move {
-                            let _ = tokio::time::timeout(
-                                FRIEND_FETCH_TIMEOUT,
-                                crate::account_backup_buddies::retrieve_backup_for_restore(
-                                    &backup_app,
-                                    &backup_endpoint,
-                                    backup_candidate,
-                                    backup_keys.root.root(),
-                                    claimant,
-                                ),
-                            )
-                            .await;
-                        });
-                        active.spawn(async move {
-                            tokio::time::timeout(
-                                FRIEND_FETCH_TIMEOUT,
-                                FriendRecoveryClient::new().fetch_recovery_closure(
-                                    &endpoint,
-                                    candidate,
-                                    &signed,
-                                ),
-                            )
-                            .await
-                            .unwrap_or(Err(RecoveryReadError::Unavailable))
-                        });
-                    },
-                    result = active.join_next(), if !active.is_empty() => {
-                        match result {
-                            Some(Ok(Ok(history))) => {
-                                match history_rank(status.account_id, &history) {
-                                    Some(rank) => {
-                                        if best.as_ref().is_none_or(|(held, _)| rank > *held) {
-                                            best = Some((rank, history));
-                                        }
-                                        if grace_end.is_none() {
-                                            let now = tokio::time::Instant::now();
-                                            let mut until = now + FRIEND_HISTORY_GRACE;
-                                            if let Some(listen) = listen_until {
-                                                until = until.min(listen.max(now));
-                                            }
-                                            grace_end = Some(until);
-                                        }
-                                    }
-                                    None => tracing::debug!(
-                                        "friend recovery history is not this account's"
-                                    ),
-                                }
-                            }
-                            Some(Ok(Err(error))) => {
-                                tracing::debug!(?error, "friend recovery history was not usable")
-                            }
-                            _ => {}
-                        }
-                    },
-                    _ = async move {
-                        match end {
-                            Some(until) => tokio::time::sleep_until(until).await,
-                            None => std::future::pending::<()>().await,
-                        }
-                    } => {
-                        if let Some((_, history)) = best.take() {
-                            break Ok(history);
-                        }
-                        *listened = listen_until.is_some();
-                        break Err(mailbox_error.unwrap_or(RecoveryReadError::Unavailable));
-                    },
-                }
-            };
-            active.abort_all();
-            while active.join_next().await.is_some() {}
-            // The endpoint closes next: a backup copy still coming gets a short while, and the
-            // backup search after Ready finds one cut here.
-            let _ = tokio::time::timeout(BACKUP_DRAIN, async {
-                while backups.join_next().await.is_some() {}
-            })
-            .await;
-            backups.abort_all();
-            while backups.join_next().await.is_some() {}
-            result
-        }; // Dropping the losing read settles its owned request lease first.
-        if let Some(early_locator) = early_locator {
-            early_locator.abort();
-        }
-        let listener = router.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(listener) = listener {
-            let _ = listener.shutdown().await;
-        }
-        endpoint.close().await;
-        transport
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let fetched = fetched.map_err(|error| match error {
-            RecoveryReadError::Unavailable => Reason::MailboxUnavailable,
-            RecoveryReadError::HistoryNotFound => Reason::HistoryNotFound,
-            RecoveryReadError::Incomplete => Reason::Unsupported,
-            RecoveryReadError::SnapshotChanged => Reason::MailboxUnavailable,
-            RecoveryReadError::InvalidHistory | RecoveryReadError::Limit => Reason::InvalidHistory,
-        })?;
-        if !owned(app, owner, cancel) {
-            return Err(Reason::ActivationFailed);
-        }
-        let history = app
-            .store()
-            .prepare_account_restore_history(fetched.snapshot(), fetched.governance())
-            .map_err(|_| Reason::InvalidHistory)?;
-        let complete =
-            hub_viewbase::validate_complete_governance(status.account_id, fetched.governance())
-                .map_err(|_| Reason::InvalidHistory)?;
-        let height = fetched
-            .governance()
-            .iter()
-            .map(|op| op.unsigned.id_body.logical_height)
-            .max()
-            .and_then(|height| height.checked_add(1))
-            .ok_or(Reason::InvalidHistory)?;
-        // The 32-device full-roster restore is out of scope: say so instead of failing later.
-        if fetched.snapshot().manifest.id_body.active_devices.len()
-            >= hub_core::limits::ACTIVE_DEVICES
-        {
-            return Err(Reason::DeviceLimit);
-        }
-        let (authorization, activation) = authorize_restored_device(
+        words::restore(words::Opportunity {
+            app,
             keys,
-            status.endpoint_id,
-            GovernanceRefs::new(complete.reduction().governance_heads.as_slice().to_vec())
-                .map_err(|_| Reason::InvalidHistory)?,
-            height,
-            &fetched.snapshot().commitment,
-        )
-        .map_err(|_| Reason::InvalidHistory)?;
-        set_phase(app, owner, cancel, sender, status, Phase::AuthorizingDevice)?;
-        if !owned(app, owner, cancel) {
-            return Err(Reason::ActivationFailed);
-        }
-        let binding = keys.device.opened_binding().ok_or(Reason::InvalidHistory)?;
-        let finalized = with_owned(app, owner, cancel, || {
-            app.store().finalize_account_restore(
-                status.attempt_generation,
-                &history,
-                &authorization,
-                &activation,
-                binding,
-                unix_now_ms_saturating(),
-            )
-        })?;
-        *status = finalized.status;
-        if !owned(app, owner, cancel) {
-            return Err(Reason::ActivationFailed);
-        }
-        set_phase(app, owner, cancel, sender, status, Phase::Activating)?;
+            status,
+            mode,
+            owner,
+            cancel,
+            sender,
+            transport,
+            router,
+            listened,
+        })
+        .await?;
     }
     if !owned(app, owner, cancel) {
         return Err(Reason::ActivationFailed);

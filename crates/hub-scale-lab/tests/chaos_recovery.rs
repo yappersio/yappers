@@ -146,7 +146,6 @@ async fn lost_device_words_restore_uses_retained_mailbox_then_authorized_known_r
         let runtime = AccountRestoreRuntime::start_with_password(
             Arc::clone(&restored_app),
             EndpointMode::LocalOnly,
-            &route,
             VaultPassword::new(PASSWORD),
             clock.now(),
         )

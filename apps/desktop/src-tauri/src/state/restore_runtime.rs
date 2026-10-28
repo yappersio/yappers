@@ -275,7 +275,7 @@ mod tests {
                     .await
                     .restore_bootstrap_config()
                     .unwrap();
-                let runtime = AccountRestoreRuntime::start(Arc::clone(&state.app), mode, &mailbox)
+                let runtime = AccountRestoreRuntime::start(Arc::clone(&state.app), mode)
                     .await
                     .unwrap();
                 let status = runtime.status();
@@ -297,7 +297,7 @@ mod tests {
                         None
                     }
                     1 => Some(
-                        AccountRestoreRuntime::start(Arc::clone(&state.app), mode, &mailbox)
+                        AccountRestoreRuntime::start(Arc::clone(&state.app), mode)
                             .await
                             .unwrap(),
                     ),
@@ -789,7 +789,7 @@ impl DesktopState {
         let started = if root_reconcile {
             AccountRestoreRuntime::start_root_reconcile(Arc::clone(&self.app), mode).await
         } else {
-            AccountRestoreRuntime::start(Arc::clone(&self.app), mode, &mailbox).await
+            AccountRestoreRuntime::start(Arc::clone(&self.app), mode).await
         };
         let runtime = match started {
             Ok(runtime) => runtime,

@@ -1,0 +1,177 @@
+//! Complete reached histories select root activation independently of transport.
+//! Shared blocking admission and the restore-owner fence survive cancellation.
+#![deny(missing_docs, warnings)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use super::*;
+use crate::mailbox_next::restore::{
+    RecoveryHistoryBinding, RestoreHistorySources, select_restore_history,
+};
+
+/// Every complete source reached before the finite gathering deadline.
+pub(super) struct Sources {
+    /// Full encrypted candidates and explicit partial/unreachable observations.
+    pub(super) mailbox: Option<crate::account_restore::mailbox::GatheredMailboxRecovery>,
+    /// Complete authenticated friend histories, bounded to eight.
+    pub(super) histories: Vec<hub_net::friend_recovery::FetchedRecoveryClosure>,
+}
+/// Selects only a nonempty set of complete sources; partial stages remain local.
+pub(super) fn gathered(
+    mailbox: Option<crate::account_restore::mailbox::GatheredMailboxRecovery>,
+    histories: Vec<hub_net::friend_recovery::FetchedRecoveryClosure>,
+    error: Option<Reason>,
+) -> Result<Sources, Reason> {
+    if mailbox
+        .as_ref()
+        .is_some_and(|source| !source.candidates.is_empty())
+        || !histories.is_empty()
+    {
+        Ok(Sources { mailbox, histories })
+    } else {
+        Err(error.unwrap_or(Reason::HistoryNotFound))
+    }
+}
+
+/// Exact owner/journal inputs for one synchronous root activation commit.
+pub(super) struct Commit {
+    /// Current pending journal generation and claimant.
+    pub(super) status: hub_store::AccountRestoreJournalStatus,
+    /// Complete gathered evidence; no partial record is converted into authority.
+    pub(super) sources: Sources,
+    /// Existing app restore-owner generation.
+    pub(super) owner: u64,
+    /// Existing cancellation fence, retained after async waiter cancellation.
+    pub(super) cancel: CancellationToken,
+    /// Existing progress publisher, never a remote success receipt.
+    pub(super) sender: watch::Sender<AccountRestoreStatus>,
+}
+
+/// Verifies and commits behind the shared bounded disk lane. No writer crosses await.
+pub(super) async fn finish(
+    app: Arc<crate::HubApp>,
+    keys: Arc<RestoreCredentials>,
+    input: Commit,
+) -> Result<hub_store::FinalizedAccountRestore, Reason> {
+    let resources = app
+        .mailbox_resources
+        .get(input.status.account_id)
+        .map_err(|_| Reason::MailboxUnavailable)?;
+    let permit = Arc::clone(&resources.setup)
+        .try_acquire_owned()
+        .map_err(|_| Reason::MailboxUnavailable)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        install(&app, &keys, input)
+    })
+    .await
+    .map_err(|_| Reason::InvalidHistory)?
+}
+
+fn install(
+    app: &Arc<crate::HubApp>,
+    keys: &Arc<RestoreCredentials>,
+    mut input: Commit,
+) -> Result<hub_store::FinalizedAccountRestore, Reason> {
+    if !owned(app, input.owner, &input.cancel) {
+        return Err(Reason::ActivationFailed);
+    }
+    let mut histories = Vec::new();
+    for history in input.sources.histories {
+        histories.push(
+            app.store()
+                .prepare_account_restore_history(history.snapshot(), history.governance())
+                .map_err(|error| match error {
+                    hub_store::StoreError::UnknownBody(_) => Reason::Unsupported,
+                    _ => Reason::InvalidHistory,
+                })?,
+        );
+    }
+    let candidates = input
+        .sources
+        .mailbox
+        .map(|source| source.candidates)
+        .unwrap_or_default();
+    let catalog = app
+        .mailbox_catalog()
+        .map_err(|_| Reason::MailboxUnavailable)?;
+    let selected = select_restore_history(
+        app.store(),
+        input.status.account_id,
+        RestoreHistorySources {
+            mailbox: candidates,
+            histories,
+        },
+        false,
+        RecoveryHistoryBinding {
+            claimant: input.status.endpoint_id,
+            nonce: keys.nonce,
+        },
+        |store| catalog.pin(store).map(|pin| pin.service_key()),
+    )
+    .map_err(|error| match error {
+        crate::mailbox_next::restore::RestoreError::Record(error) if error.is_unknown() => {
+            Reason::Unsupported
+        }
+        _ => Reason::InvalidHistory,
+    })?;
+    let history = selected.history;
+    let complete =
+        hub_viewbase::validate_complete_governance(input.status.account_id, history.governance())
+            .map_err(|_| Reason::InvalidHistory)?;
+    let height = history
+        .governance()
+        .iter()
+        .map(|operation| operation.unsigned.id_body.logical_height)
+        .max()
+        .and_then(|height| height.checked_add(1))
+        .ok_or(Reason::InvalidHistory)?;
+    if history.snapshot().manifest.id_body.active_devices.len() >= hub_core::limits::ACTIVE_DEVICES
+    {
+        return Err(Reason::DeviceLimit);
+    }
+    let (authorization, activation) = authorize_restored_device(
+        keys,
+        input.status.endpoint_id,
+        GovernanceRefs::new(complete.reduction().governance_heads.clone())
+            .map_err(|_| Reason::InvalidHistory)?,
+        height,
+        &history.snapshot().commitment,
+    )
+    .map_err(|_| Reason::InvalidHistory)?;
+    set_phase(
+        app,
+        input.owner,
+        &input.cancel,
+        &input.sender,
+        &mut input.status,
+        Phase::AuthorizingDevice,
+    )?;
+    let _guard = app
+        .account_restore
+        .cancel
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !owned(app, input.owner, &input.cancel) {
+        return Err(Reason::ActivationFailed);
+    }
+    if let Some(control) = selected.control {
+        control
+            .commit(app.store())
+            .map_err(|_| Reason::InvalidHistory)?;
+    }
+    let binding = keys.device.opened_binding().ok_or(Reason::InvalidHistory)?;
+    app.store()
+        .finalize_account_restore(
+            input.status.attempt_generation,
+            &history,
+            &authorization,
+            &activation,
+            binding,
+            unix_now_ms_saturating(),
+        )
+        .map_err(|_| Reason::ActivationFailed)
+}

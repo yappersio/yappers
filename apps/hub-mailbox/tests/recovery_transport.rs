@@ -167,7 +167,6 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
     let second_runtime = AccountRestoreRuntime::start_with_password(
         Arc::clone(&second),
         EndpointMode::LocalOnly,
-        &route,
         password,
         2,
     )
@@ -202,7 +201,6 @@ async fn installed_word_restore_merges_a_concurrent_published_child_before_retry
     let first_runtime = AccountRestoreRuntime::start_with_password(
         Arc::clone(&first),
         EndpointMode::LocalOnly,
-        &route,
         VaultPassword::new(password_text),
         3,
     )
@@ -498,7 +496,6 @@ async fn no_sibling_word_restore_publishes_a_descendant_card_and_fetches_its_old
     let runtime = AccountRestoreRuntime::start_with_password(
         Arc::clone(&restored),
         EndpointMode::LocalOnly,
-        &route,
         password,
         now,
     )
