@@ -151,18 +151,18 @@ pub(super) async fn run(input: Input) {
         if app.account_restore.owner.load(Ordering::Acquire) != owner {
             return;
         }
-        if status.phase != Phase::Ready {
-            if let Ok(next) = app.store().update_account_restore(
+        if status.phase != Phase::Ready
+            && let Ok(next) = app.store().update_account_restore(
                 status.attempt_generation,
                 status.phase,
                 status.reason,
                 status.retry_at_ms,
                 false,
-            ) {
-                let mut stopped: AccountRestoreStatus = next.into();
-                stopped.retrying = false;
-                sender.send_replace(stopped);
-            }
+            )
+        {
+            let mut stopped: AccountRestoreStatus = next.into();
+            stopped.retrying = false;
+            sender.send_replace(stopped);
         }
         if app.account_restore.owner.load(Ordering::Acquire) == owner {
             slot.take();

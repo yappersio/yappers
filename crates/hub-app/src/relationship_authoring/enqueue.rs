@@ -1,0 +1,202 @@
+//! Enqueue decisions through the existing signed relationship owner.
+use super::*;
+impl FriendRequestAuthoring<'_> {
+    /// Authors `draft` as the next event of `device`'s lane toward the peer,
+    /// naming `draft.causal_parent`, and queues it for the peer, whose current
+    /// manifest is `peer_manifest`, as a friend decision carrying the lane's
+    /// active proof and `local_hub_card`; returns the event and its delivery.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn enqueue_decision<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local: &ValidatedManifestAuthority,
+        local_hub_card: &HubCard,
+        peer_manifest: &DeviceManifest,
+        draft: DecisionDraft<'_>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<(SignedRelationshipEvent, OutboxDelivery), AcceptFriendRequestError> {
+        let local_account = local.manifest.id_body.account_id;
+        let peer_account = draft.peer_account;
+        let growth = self.prepare_growth(device, local_account, peer_account, created_at_ms)?;
+        let selector = RelationshipLaneSelector {
+            event_account: local_account,
+            peer_account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let mut lane_events = self
+            .app
+            .store()
+            .relationships()
+            .load_lane(local_account, selector)?
+            .map_or_else(Vec::new, |lane| lane.events);
+        let previous = lane_events
+            .iter()
+            .max_by_key(|event| event.unsigned.id_body.lane_seq);
+        let lane_seq = next_lane_seq(previous)?;
+        let id_body = RelationshipEventIdBody {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: local_account,
+            peer_account,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: local.manifest.manifest_id,
+            lane_seq,
+            previous_event_id: previous.map(|event| event.unsigned.event_id),
+            causal_parents: RelationshipCausalParents::new(vec![draft.causal_parent])?,
+            created_at_ms,
+            event_kind: draft.event_kind,
+            event_body: BoundedBytes::new(draft.event_body)?,
+        };
+        let event = device.sign_relationship_event(RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&id_body)?,
+            id_body,
+        })?;
+        lane_events.push(event.clone());
+        let reduction = reduce_relationship_lane(RelationshipLaneInput {
+            selector,
+            governance: &local.governance,
+            events: &lane_events,
+            freeze_openings: &[],
+            manifests: &local.catalog,
+            quarantine: RelationshipLaneQuarantine::default(),
+        })?;
+        require_accepted_event(&reduction, &event)?;
+        let proof = active_lane_proof(&reduction, &event)?;
+        let payload = FriendDecisionPayload {
+            version: WireVersion::new(),
+            request_id: draft.request_id,
+            decision_kind: draft.decision_kind,
+            proof,
+            return_hub_card: local_hub_card.clone(),
+            ext: hub_core::friend::FriendDecisionPayloadExt {
+                history: draft.history,
+                ..Default::default()
+            },
+        };
+        let plaintext = encode_canonical_body(&payload)?;
+        let record = RelationshipDocumentRecord::relationship_event(&event)?;
+        let records = [record];
+        let sender = SenderSelector {
+            account_id: local_account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let recipients = crate::delivery_retry::recipient_devices::served_devices(
+            self.app,
+            local_account,
+            peer_account,
+            peer_manifest,
+        );
+        let mut intent_seed = [0; 32];
+        entropy.fill(&mut intent_seed)?;
+        let receipts_allowed = crate::mailbox_next::receipts::receipt_emission_enabled(
+            self.app.store(),
+            local_account,
+        )?;
+        let content_type = ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned())
+            .map_err(|_| AcceptFriendRequestError::InvalidDecisionContentType)?;
+        let delivery = self.app.store().mailbox().author_and_enqueue_relationship(
+            hub_store::mailbox_next::send_intent::AuthoredRelationshipPacket {
+                sender,
+                peer: peer_account,
+                expected_frontier: local.manifest.id_body.governance_heads.as_slice(),
+                event: event.unsigned.event_id,
+                lane: &reduction,
+                records: &records,
+                growth: &growth,
+                acceptance: draft.acceptance,
+                mailbox: hub_store::mailbox_next::send_intent::PacketSendOptions {
+                    intent_seed,
+                    receipts_allowed,
+                },
+            },
+            entropy,
+            |allocation, entropy| {
+                let envelope = encrypt_packet_for_devices(
+                    device,
+                    &local.manifest,
+                    peer_manifest,
+                    &recipients,
+                    PacketMetadata {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms,
+                        expires_at_ms: None,
+                        kind: PacketKind::FRIEND_DECISION,
+                        content_type: content_type.clone(),
+                        schema_version: 1,
+                        payload_class: PayloadClass::INLINE,
+                    },
+                    allocation.nonce,
+                    &plaintext,
+                    entropy,
+                )?;
+                let source = seal_outbox_payload(
+                    device,
+                    local_account,
+                    allocation.delivery_id,
+                    &plaintext,
+                    entropy,
+                )?
+                .encode()?;
+                Ok((envelope, source))
+            },
+        )?;
+        let _ = self
+            .app
+            .publish_state_invalidation(local_account, [crate::StateInvalidationScope::Activity]);
+        Ok((event, delivery))
+    }
+
+    pub(super) fn prepare_growth(
+        &self,
+        device: &DeviceKeyBundle,
+        local: AccountId,
+        peer: AccountId,
+        now_ms: u64,
+    ) -> Result<hub_store::PreparedRelationshipGrowthAdmission, AcceptFriendRequestError> {
+        for attempt in 0..2 {
+            let (view, receipt) = self.app.friend_view(local, crate::SettleWait::Wait)?;
+            match self
+                .app
+                .store()
+                .relationships()
+                .prepare_growth_admission_for_current(&receipt, &view, peer)
+            {
+                Ok(proof) => return Ok(proof),
+                Err(error) => {
+                    if attempt == 0
+                        && self
+                            .app
+                            .store()
+                            .relationships()
+                            .usage(local)?
+                            .peer_reservation_count
+                            >= hub_core::limits::MAX_RELATIONSHIP_PEERS as u32
+                    {
+                        match self.app.friend_private_decisions().evict_oldest_pending(
+                            device,
+                            peer,
+                            now_ms,
+                            crate::SettleWait::Wait,
+                        ) {
+                            Ok(true) => continue,
+                            Ok(false) => {}
+                            Err(reason) => tracing::debug!(
+                                ?reason,
+                                "hard relationship capacity replacement deferred"
+                            ),
+                        }
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+        Err(AcceptFriendRequestError::RequestCoordinationUnavailable)
+    }
+}

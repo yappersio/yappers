@@ -1,5 +1,11 @@
 //! Product use-case and application-state orchestration boundary.
 
+#[cfg(test)]
+extern crate self as hub_app;
+
+#[cfg(test)]
+pub(crate) mod friend_test_support;
+
 mod account_attachment_fetcher;
 mod account_backup;
 mod account_state_export;
