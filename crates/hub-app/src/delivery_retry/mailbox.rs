@@ -84,8 +84,55 @@ pub(super) enum DeliveryRefreshOutcome {
     Changed,
     MissingSourceDeferred,
 }
+/// Actual custody observation for one ordinary friend-decision control copy.
+pub(crate) enum ControlPlacement {
+    /// At least one named service durably accepted this exact control artifact.
+    Committed,
+    /// Required exact work remains queued; no remote success is claimed.
+    Pending,
+}
 
 impl DeliveryRetry<'_> {
+    /// Places one already authored friend decision through the same exact packet
+    /// materializer and contact sender as ordinary traffic. No public-request or
+    /// single-copy Submit path exists for decisions.
+    pub(crate) async fn place_control_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        sender: Arc<DeviceKeyBundle>,
+        delivery: &hub_store::OutboxDelivery,
+        now_ms: u64,
+    ) -> Result<ControlPlacement, DeliveryRetryError> {
+        let packet = &delivery.envelope;
+        if packet.kind != PacketKind::FRIEND_DECISION {
+            return Err(DeliveryRetryError::InvalidMailboxTarget);
+        }
+        let target =
+            DeliveryMailboxTarget::new(self.app, packet.from_account, packet.to_account, sender)?;
+        let result = self
+            .maintain_mailbox_copy(endpoint, &target, delivery, now_ms)
+            .await?;
+        let key = hub_store::mailbox_next::send_intent::SendKey {
+            account: packet.from_account,
+            logical_id: packet.delivery_id,
+            revision: packet.delivery_revision,
+            kind: hub_core::mailbox_next::copy::InnerKind::PACKET,
+        };
+        let committed = self
+            .app
+            .store()
+            .mailbox()
+            .send_observation(key)
+            .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?
+            .is_some_and(|observation| observation.ever_committed);
+        Ok(
+            if matches!(result, MailboxMaintenance::Acknowledged) || committed {
+                ControlPlacement::Committed
+            } else {
+                ControlPlacement::Pending
+            },
+        )
+    }
     /// A sender change before first materialization uses the existing revision
     /// authoring transaction. Already frozen Inner bytes remain immutable.
     pub(super) fn unfrozen_sender_authority_changed(
@@ -144,7 +191,10 @@ impl DeliveryRetry<'_> {
         {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
         }
-        if envelope.kind != PacketKind::GENERIC {
+        if !matches!(
+            envelope.kind,
+            PacketKind::GENERIC | PacketKind::FRIEND_DECISION
+        ) {
             return Err(DeliveryRetryError::MailboxRequestPending);
         }
         let resources = self
@@ -227,9 +277,16 @@ impl DeliveryRetry<'_> {
                     .saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
                 ..facts
             };
-            let result = self
-                .run_packet_network_attempt(envelope, runtime.run(key, action, facts, end))
-                .await?;
+            let attempt = async {
+                #[cfg(test)]
+                if let Some(hook) = &self.mailbox_submit_hook {
+                    return runtime
+                        .run_scripted(key, action, facts, end, Arc::clone(hook))
+                        .await;
+                }
+                runtime.run(key, action, facts, end).await
+            };
+            let result = self.run_packet_network_attempt(envelope, attempt).await?;
             match result {
                 Ok(report) => {
                     committed |= report.observation == Some(ContactObservation::Committed)
