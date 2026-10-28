@@ -251,10 +251,21 @@ fn delivery_path(app: &HubApp, delivery_id: DeliveryId) -> (FriendDeliveryPath, 
         }
         Ok(Some(status)) if status.state == OutboxState::Pending => {
             match app.store().outbox().get(delivery_id) {
-                Ok(Some(current)) if current.mailbox_copy.is_some() => {
-                    (FriendDeliveryPath::MailboxSubmitted, false)
+                Ok(Some(current)) => {
+                    let key = hub_store::mailbox_next::send_intent::SendKey {
+                        account: current.envelope.from_account,
+                        logical_id: delivery_id,
+                        revision: current.envelope.delivery_revision,
+                        kind: hub_core::mailbox_next::copy::InnerKind::PACKET,
+                    };
+                    match app.store().mailbox().send_observation(key) {
+                        Ok(Some(observation)) if observation.ever_committed => {
+                            (FriendDeliveryPath::MailboxSubmitted, false)
+                        }
+                        Ok(_) => (FriendDeliveryPath::Deferred, false),
+                        Err(_) => (FriendDeliveryPath::Deferred, true),
+                    }
                 }
-                Ok(Some(_)) => (FriendDeliveryPath::Deferred, false),
                 Ok(None) | Err(_) => (FriendDeliveryPath::Deferred, true),
             }
         }
