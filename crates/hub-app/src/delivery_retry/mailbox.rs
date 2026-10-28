@@ -139,7 +139,10 @@ impl DeliveryRetry<'_> {
         &self,
         envelope: &hub_core::packet::PacketEnvelope,
     ) -> Result<bool, DeliveryRetryError> {
-        if envelope.kind != PacketKind::GENERIC {
+        if !matches!(
+            envelope.kind,
+            PacketKind::GENERIC | PacketKind::FRIEND_DECISION
+        ) {
             return Ok(false);
         }
         let repo = self.app.store().mailbox();

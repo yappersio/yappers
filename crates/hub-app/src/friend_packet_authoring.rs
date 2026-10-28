@@ -416,7 +416,9 @@ impl<'app> FriendPacketAuthoring<'app> {
                 envelope.to_account,
             )?
         };
-        if envelope.recipient_manifest_id == peer_manifest.manifest_id {
+        if envelope.recipient_manifest_id == peer_manifest.manifest_id
+            && envelope.sender_manifest_id == local.manifest.manifest_id
+        {
             return Ok(None);
         }
         let recipients = crate::delivery_retry::recipient_devices::served_devices(
