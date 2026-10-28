@@ -7,9 +7,8 @@ import { anatomyProps } from "../../../ui/anatomy";
 // says only what is true: "Catching up..." with the refresh glyph while the
 // Space refreshes, "Couldn't refresh" when that failed. The refresh text is
 // one live region that stays mounted, so every change is announced; the
-// strip's chrome collapses when calm. The header
-// grid (the name, the member count, Invite) is the Space navigation's
-// (styles/skins/spaces.css); the parts of this slot join it.
+// strip's chrome collapses when calm. The header grid (the name, the member count, Invite) is
+// the Space navigation's (styles/skins/spaces.css); the parts of this slot join it.
 
 import { ChevronDown, RefreshCw, Waypoints } from "lucide-react";
 

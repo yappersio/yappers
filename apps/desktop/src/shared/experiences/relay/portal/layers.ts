@@ -768,7 +768,7 @@ export function buildJumpLayers(
     },
     "tape",
   );
-  tape.textContent = `${copy.portal.tape(text.fromCode, text.toCode)}`.repeat(6);
+  tape.textContent = copy.portal.tape(text.fromCode, text.toCode).repeat(6);
   bandGroup.append(...(options.quick ? [band, hairline] : [edge, band, hairline, tape]));
 
   const tones = { lime: LIME, orange: ORANGE, paper: PAPER } as const;

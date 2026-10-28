@@ -1261,9 +1261,6 @@
   gap: 6px;
   margin: 0;
   white-space: nowrap;
-}
-
-.hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
   min-width: 0;
   color: var(--hub-text-secondary);
 }

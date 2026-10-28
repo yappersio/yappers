@@ -724,7 +724,7 @@
   background: var(--hub-line-default);
 }
 
-/* The links chip (`.sync`): "Encrypted . 3 direct, 1 relay". */
+/* The links chip (`.sync`): "3 direct, 1 relay". */
 .hub-exp-night .hub-scope-voice-stage.hub-part-links-chip {
   display: flex;
   gap: 7px;
@@ -1522,7 +1522,7 @@
   font: 600 12px/1 var(--hub-font-ui);
 }
 
-/* "Relays forward sealed packets only" at the session's foot (`.aside__foot`), neutral. */
+/* The session foot (`.aside__foot`) holds only the node id. */
 .hub-exp-lens .hub-scope-voice-session.hub-part-footer {
   display: flex;
   align-items: center;
