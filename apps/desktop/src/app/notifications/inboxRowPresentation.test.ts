@@ -1,7 +1,4 @@
-import { renderToStaticMarkup } from "react-dom/server";
-import { createElement } from "react";
 import { expect, it } from "vitest";
-import { InboxTitle } from "./InboxTitle";
 import { inboxTitleParts, type InboxKind } from "./inboxRegistry";
 import {
   inboxMetaLine, inboxRelativeTime, inboxRemovalNeighbour, inboxRowActions,
@@ -15,14 +12,12 @@ it("returns title parts without finding a name inside static text or action word
   expect(inboxTitleParts("mention", "en", "new", 3).actor).toBe("");
 });
 
-it("keeps the full long Turkish name in the DOM and only uses a truncation tooltip", () => {
-  const actor = "Şule İrem Yılmaz Öztürk ve Tasarım Topluluğu";
+it("keeps the complete long name and action in pure title parts", () => {
+  const actor = "\u015eule \u0130rem Y\u0131lmaz \u00d6zt\u00fcrk ve Tasar\u0131m Toplulu\u011fu";
   const parts = inboxTitleParts("spaceInvite", "tr", actor);
-  const markup = renderToStaticMarkup(createElement(InboxTitle, { parts }));
-  expect(markup).toContain(`<strong>${actor}</strong>`);
-  expect(markup).toContain("seni davet etti");
-  expect(markup).toContain('data-tooltip="truncation"');
-  expect(markup).not.toContain("data-name-truncated");
+  expect(parts.actor).toBe(actor);
+  expect(parts.after).toBe(" seni davet etti");
+  expect(parts.text).toBe(`${actor} seni davet etti`);
 });
 
 it.each([
@@ -51,12 +46,15 @@ it("localizes actions and leaves informational rows without controls", () => {
   }
 });
 
-it("always keeps a resolved outcome, with context or with time", () => {
+it("keeps action outcomes but renders elsewhere-read news with its time", () => {
   expect(inboxMetaLine("Tokyo", "accepted", "Now", "en")).toEqual([
     { kind: "context", text: "Tokyo" }, { kind: "outcome", text: "Accepted" },
   ]);
   expect(inboxMetaLine("", "read", "Now", "en")).toEqual([
-    { kind: "outcome", text: "Read" }, { kind: "time", text: "Now" },
+    { kind: "time", text: "Now" },
+  ]);
+  expect(inboxMetaLine("Tokyo \u00b7 #general", "read", "Now", "en")).toEqual([
+    { kind: "context", text: "Tokyo \u00b7 #general" }, { kind: "time", text: "Now" },
   ]);
   expect(inboxMetaLine("Tokyo", null, "Now", "en")).toEqual([
     { kind: "context", text: "Tokyo" }, { kind: "time", text: "Now" },

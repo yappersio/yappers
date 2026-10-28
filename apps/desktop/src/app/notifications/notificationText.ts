@@ -11,25 +11,16 @@
 // A notice may also name the conversation a click on it opens (`noticeTarget.ts`); the watchers add
 // it beside these words, and the locked notice names none.
 
+import type { MessageCatalog } from "../../i18n/types";
+import { notificationsMessages as en } from "../../i18n/catalogs/en/notifications";
+import { notificationsMessages as tr } from "../../i18n/catalogs/tr/notifications";
 import type { NoticeTarget } from "./noticeTarget";
 
 /** The wording the notifications use, from the catalog (`notifications.toast`). */
-export interface NotificationCopy {
-  unknownActor: string;
-  newMessage: string;
-  newMention: string;
-  channelTitle(spaceName: string, channelName: string): string;
-  /** The title when the Space's name is not known yet. */
-  channelOnlyTitle(channelName: string): string;
-  channelBody(sender: string, text: string): string;
-  mentionBody(sender: string, text: string): string;
-  friendRequestTitle: string;
-  friendRequestBody(name: string): string;
-  friendAcceptedTitle: string;
-  friendAcceptedBody(name: string): string;
-  /** The notice while the app is locked. */
-  lockedTitle: string;
-  lockedBody: string;
+export type NotificationCopy = MessageCatalog["notifications"]["toast"];
+
+export function notificationCopy(locale: string): NotificationCopy {
+  return (locale === "tr" ? tr : en).toast;
 }
 
 export interface Notice {

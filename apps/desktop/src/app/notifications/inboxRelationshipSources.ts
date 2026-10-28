@@ -1,4 +1,7 @@
-import { contactKnownName, knownMemberNames } from "../../features/people/personName";
+import {
+  contactKnownName, memberNamesFromEntries, selectMemberEntries, type MemberNameEntry,
+} from "../../features/people/personName";
+import { shallow } from "zustand/shallow";
 import type { AppSnapshot, ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { backupBuddyStore } from "../../features/backup/backupBuddyStore";
@@ -6,7 +9,7 @@ import { backupIsStale } from "../../features/backup/backupBuddyModel";
 import { scopedJoinsStore } from "../../features/scopedSpaces/scopedJoins";
 import { fetchScopedJoinRequests } from "../../features/scopedSpaces/scopedSpaceQueries";
 import {
-  scopedSpaceQueryStore, type ScopedQueryEntry,
+  scopedSpaceQueryStore,
 } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { diffBuddyPicks, parseBuddyObservations } from "./buddyPickDiff";
 import { inboxStore, rememberInboxObservation, resolveInbox, setBuddyNudge } from "./inboxStore";
@@ -26,7 +29,7 @@ export function createInboxRelationshipSources(
   const saved = inboxStore.getState().document.ext;
   let beforeContacts: readonly ContactSnapshot[] | null = null;
   let nameContacts: readonly ContactSnapshot[] | null = null;
-  let nameEntries: Readonly<Record<string, ScopedQueryEntry>> | null = null;
+  let nameEntries: readonly MemberNameEntry[] = [];
   let beforeDevices = Array.isArray(saved.observedDevices)
     ? saved.observedDevices
         .filter((item): item is DeviceSnapshot => {
@@ -53,9 +56,9 @@ export function createInboxRelationshipSources(
 
   function readContactSource(account: ReadyInboxAccount, now: number) {
     const inbox = inboxStore.getState();
-    const entries = scopedSpaceQueryStore.getState().entries;
-    if (nameContacts !== account.contacts || nameEntries !== entries) {
-      const members = knownMemberNames(entries);
+    const entries = selectMemberEntries(scopedSpaceQueryStore.getState().entries);
+    if (nameContacts !== account.contacts || !shallow(nameEntries, entries)) {
+      const members = memberNamesFromEntries(entries);
       names = new Map(members);
       for (const contact of account.contacts) {
         names.set(contact.accountId, contactKnownName(contact, members));

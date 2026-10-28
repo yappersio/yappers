@@ -39,7 +39,7 @@ export function inboxMetaLine(
   time: string,
   locale: string,
 ): InboxMetaPart[] {
-  if (outcome) {
+  if (outcome && outcome !== "read") {
     const resolved: InboxMetaPart = { kind: "outcome", text: inboxCopy(locale).outcome(outcome) };
     return context
       ? [{ kind: "context", text: context }, resolved]

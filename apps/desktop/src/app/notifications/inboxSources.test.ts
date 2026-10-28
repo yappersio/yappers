@@ -258,10 +258,10 @@ it("a stale row in channel eleven gets its marker even with no unread messages",
   ).toBe("read");
 });
 
-it("relationship names are rebuilt only for a new contacts/entries identity pair", async () => {
+it("message-only query changes do not rebuild relationship names", async () => {
   const people = await import("../../features/people/personName");
   const { createInboxRelationshipSources } = await import("./inboxRelationshipSources");
-  const build = vi.spyOn(people, "knownMemberNames");
+  const build = vi.spyOn(people, "memberNamesFromEntries");
   const load = canonicalStore.getState().loadState;
   if (load.kind !== "ready" || load.snapshot.account.state !== "ready") {
     throw new Error("missing fixture");
@@ -281,6 +281,20 @@ it("relationship names are rebuilt only for a new contacts/entries identity pair
     expect(reader.contacts().names).toBe(held);
     const entries = scopedSpaceQueryStore.getState().entries;
     scopedSpaceQueryStore.setState({ entries: { ...entries } });
+    reader.read(account, snapshot, Date.now());
+    expect(build).toHaveBeenCalledTimes(1);
+    scopedSpaceQueryStore.getState().replace("messages:cache-test", {
+      kind: "messages", spaceId: SPACE, channelId: GENERAL,
+      messages: [scopedMessage()], nextCursor: null,
+      status: "ready", requestGeneration: 1, errorCode: null,
+    });
+    reader.read(account, snapshot, Date.now());
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(reader.contacts().names).toBe(held);
+    scopedSpaceQueryStore.getState().replace("members:cache-test", {
+      kind: "members", spaceId: SPACE, members: [],
+      status: "ready", requestGeneration: 1, errorCode: null,
+    });
     reader.read(account, snapshot, Date.now());
     expect(build).toHaveBeenCalledTimes(2);
     reader.read({ ...account, contacts: [...account.contacts] }, snapshot, Date.now());

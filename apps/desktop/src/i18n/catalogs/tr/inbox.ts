@@ -1,6 +1,5 @@
 export const inboxMessages = {
   buddyNotificationBody: "Siz de ekleyin?",
-  unknownActor: "Bilinmeyen kişi",
   unread: "Okunmadı",
   approved: "Onaylandı",
   confirmRequest: (actor: string, space: string) => (space ? `${actor} / ${space}` : actor),

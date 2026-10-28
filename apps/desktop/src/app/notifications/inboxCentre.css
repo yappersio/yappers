@@ -68,10 +68,10 @@
     grid-template-columns: var(--hub-space-8) minmax(0, 1fr);
   }
   .inbox-row:is(:hover, :focus-within) {
-    background: color-mix(in srgb, var(--hub-surface-reading) 94%, var(--hub-text-primary));
+    background-color: var(--hub-surface-nav-hover);
   }
   .inbox-row:active:not(:has(button:active)) {
-    background: color-mix(in srgb, var(--hub-surface-reading) 90%, var(--hub-text-primary));
+    background-color: var(--hub-surface-pressed);
   }
   .inbox-row:focus-visible {
     outline: calc(2 * var(--hub-line-width)) solid var(--hub-focus-ring);
@@ -259,6 +259,9 @@
   }
   :root:has(.mobile-shell) .inbox-scroll { scrollbar-gutter: auto; }
   :root:has(.mobile-shell) .inbox-row { margin-inline: 0; }
+  @media (max-width: 360px) {
+    :root:has(.mobile-shell) .inbox-title { -webkit-line-clamp: 3; }
+  }
   @media (forced-colors: active) {
     .inbox-row[data-unread] .inbox-unread-dot {
       background: Highlight;

@@ -52,3 +52,19 @@ it("retains real stored context while queries are loading", () => {
   const row = item("join", { type: "join", peer: ALICE, space: SPACE, requestedAt: 1 });
   expect(inboxContexts([row], {}, {}, ME, true).get(row.id)).toBe("Stored context");
 });
+
+it("reads only the requested DM message instead of indexing all loaded text", () => {
+  const row = item("direct", {
+    type: "direct", peer: ALICE, sequence: "7", createdAt: 1,
+  });
+  const unrelated = directMessage({ archiveSeq: "8" });
+  Object.defineProperty(unrelated, "text", {
+    get() { throw new Error("unrelated text must not be indexed"); },
+  });
+  const conversations = {
+    [conversationKey(ME, ALICE)]: {
+      messages: [directMessage({ archiveSeq: "7", text: "Requested" }), unrelated],
+    },
+  };
+  expect(inboxContexts([row], {}, conversations, ME, true).get(row.id)).toBe("Requested");
+});

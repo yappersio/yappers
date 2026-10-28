@@ -20,7 +20,6 @@ export function inboxContexts(
     list?.kind === "spaceList" ? list.spaces.map((space) => [space.spaceId, space.name]) : [],
   );
   const channels = new Map<string, ReadonlyMap<string, string>>();
-  const excerpts = new Map<string, ReadonlyMap<string, string>>();
   const result = new Map<string, string>();
   for (const item of items) {
     const source = item.source;
@@ -41,19 +40,11 @@ export function inboxContexts(
     } else if (source.type === "direct") {
       context = "";
       if (showContent) {
-        let messages = excerpts.get(source.peer);
-        if (!messages) {
-          const entry = conversations[conversationKey(accountId, source.peer)];
-          const indexed = new Map<string, string>();
-          for (const message of entry?.messages ?? []) {
-            indexed.set(`delivery:${message.deliveryId}`, message.text ?? "");
-            indexed.set(`sequence:${message.archiveSeq}`, message.text ?? "");
-          }
-          messages = indexed;
-          excerpts.set(source.peer, messages);
-        }
-        context = messages.get(`delivery:${source.delivery}`)
-          || messages.get(`sequence:${source.sequence}`) || "";
+        const entry = conversations[conversationKey(accountId, source.peer)];
+        const message = entry?.messages.find((message) =>
+          message.deliveryId === source.delivery || message.archiveSeq === source.sequence,
+        );
+        context = message?.text ?? "";
       }
     } else if ("space" in source && source.space) {
       context = spaces.get(source.space) || context;

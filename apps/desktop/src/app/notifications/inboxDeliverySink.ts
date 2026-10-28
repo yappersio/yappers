@@ -2,6 +2,7 @@ import type { NotificationEnvironment } from "./watcherContext";
 import type { NotificationPreferences } from "./notificationPreferences";
 import type { NotificationSounds } from "./notificationSounds";
 import type { OsNotifier } from "./osNotifier";
+import { notificationCopy } from "./notificationText";
 import type { InboxItem } from "./inboxModel";
 import { isChannelOpen, isDirectOpen } from "./openConversation";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
@@ -68,7 +69,7 @@ export function createInboxDeliverySink(options: {
           title: inboxTitle(
             event.kind,
             locale,
-            event.actor || inboxCopy(locale).unknownActor,
+            event.actor || notificationCopy(locale).unknownActor,
             event.count,
           ),
           body: event.context || (

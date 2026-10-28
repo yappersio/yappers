@@ -1,6 +1,7 @@
 import { Bell, CheckCheck, Filter, Users } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -14,7 +15,9 @@ import { inboxPreferencesStore } from "./inboxPreferences";
 import { inboxCopy } from "./inboxCopy";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import type { ContactSnapshot } from "../../bridge/backend";
-import { knownMemberNames } from "../../features/people/personName";
+import {
+  memberNamesFromEntries, selectMemberEntries,
+} from "../../features/people/personName";
 import {
   scopedSpaceQueryStore,
   type ScopedQueryEntry,
@@ -118,7 +121,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   const items = useStore(inboxStore, (s) => s.document.items);
   const failed = useStore(inboxStore, (s) => s.saveFailed);
   const preferences = useStore(inboxPreferencesStore, (s) => s.preferences);
-  const { locale, localeTag } = useI18n();
+  const { locale, localeTag, messages } = useI18n();
   const text = inboxCopy(locale);
   const contacts = useStore(canonicalStore, (state) => {
     const account = state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
@@ -135,11 +138,15 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
   const contactsById = useMemo(
     () => new Map(contacts.map((contact) => [contact.accountId, contact])), [contacts],
   );
-  const members = useMemo(() => knownMemberNames(entries), [entries]);
+  const memberEntries = useStore(scopedSpaceQueryStore, useShallow((state) =>
+    selectMemberEntries(state.accountId === accountId ? state.entries : noQueries),
+  ));
+  const members = useMemo(() => memberNamesFromEntries(memberEntries), [memberEntries]);
+  const unknownActor = messages.notifications.toast.unknownActor;
   const actors = useMemo(() => new Map(items.map((item) => {
     const actor = resolveInboxActor(item, contactsById, members);
-    return [item.id, { ...actor, name: actor.name || text.unknownActor }];
-  })), [items, contactsById, members, text.unknownActor]);
+    return [item.id, { ...actor, name: actor.name || unknownActor }];
+  })), [items, contactsById, members, unknownActor]);
   const contexts = useMemo(
     () => inboxContexts(items, entries, conversations, accountId, showContent),
     [items, entries, conversations, accountId, showContent],

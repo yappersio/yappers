@@ -1,9 +1,10 @@
+import { shallow } from "zustand/shallow";
 import { describe, expect, it } from "vitest";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 
-import { contactDisplayName, contactKnownName, knownMemberNames } from "./personName";
+import { contactDisplayName, contactKnownName, knownMemberNames, selectMemberEntries } from "./personName";
 
 const YUKI = "b".repeat(64);
 const MERT = "d".repeat(64);
@@ -98,4 +99,19 @@ it("known names share directory precedence without the directory id fallback", (
   expect(contactKnownName(contact("accepted", "Profile"), memberNames)).toBe("Profile");
   expect(contactKnownName(contact("pending", "Profile"), memberNames)).toBe("Member");
   expect(contactKnownName(contact("pending", null), new Map())).toBe("");
+});
+
+it("member-entry selection ignores message changes without walking member arrays", () => {
+  const entry = members({ [YUKI]: "Yuki" });
+  Object.defineProperty(entry, "members", {
+    get() { throw new Error("selection must not walk members"); },
+  });
+  const message: ScopedQueryEntry = {
+    kind: "messages", spaceId: "s", channelId: "c", messages: [], nextCursor: null,
+    status: "ready", requestGeneration: 1, errorCode: null,
+  };
+  const before = selectMemberEntries({ member: entry, message });
+  const after = selectMemberEntries({ member: entry, message: { ...message } });
+  expect(shallow(before, after)).toBe(true);
+  expect(shallow(before, selectMemberEntries({ member: members({}) }))).toBe(false);
 });

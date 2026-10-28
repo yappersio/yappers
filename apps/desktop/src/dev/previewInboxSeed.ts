@@ -74,12 +74,19 @@ export async function seedInboxPreview(variant: string): Promise<void> {
       await new Promise(resolve => window.setTimeout(resolve, 750));
     }
     const longPeer = previewIds.account("notification-layout-person");
-    const layout = [
+    const layout: InboxItem[] = [
       ...old.filter((item, index) => index === old.findIndex(other => other.kind === item.kind)),
       make(events[1]),
       make({ id: "fixture:recheck", kind: "backupStale", at: now - 90_000, actor: "", context: "", source: { type: "status", key: "fixture:recheck", route: "/settings/backup" }, ext: {} }),
       make({ id: "fixture:invite", kind: "spaceInvite", at: now - 100_000, actor: "Şule İrem Yılmaz Öztürk ve Tasarım Topluluğu", context: "İstanbul Tasarım Topluluğu", source: { type: "invite", space: null, peer: longPeer, sequence: "1", createdAt: now }, ext: {} }),
       make({ ...events[0], context: "Tokyo Crew · #general", ext: { actorId: peer?.accountId } }),
+      {
+        ...make({ ...events[0], id: "fixture:read-mention", at: now - 180_000,
+          source: { type: "channel", space: previewIds.space("tokyo"),
+            channel: previewIds.channel("tokyo", "general"), message: "cd".repeat(32),
+            createdAt: now - 180_000 }, ext: { actorId: peer?.accountId } }, true),
+        outcome: "read",
+      },
       make({ ...events[2], at: now - 240_000 }, true),
       make({ ...events[5], at: now - 300_000, ext: { actorId: other?.accountId } }, true),
     ];
