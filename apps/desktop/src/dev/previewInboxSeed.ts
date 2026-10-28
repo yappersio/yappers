@@ -17,6 +17,11 @@ export async function seedInboxPreview(variant: string): Promise<void> {
     if (performance.now() > deadline) throw new Error("Inbox fixture account did not become ready");
     await new Promise(resolve => window.setTimeout(resolve, 30));
   }
+  if (variant === "dm-video-lock") {
+    await invoke("app_password_set", { currentPassword: null, newPassword: "hub-preview" });
+    await invoke("app_lock");
+    return;
+  }
   const load = canonicalStore.getState().loadState;
   if (variant === "ios-invites") { updateInboxPreferences({ category: "messages", enabled: false }); return; }
   if (load.kind !== "ready" || load.snapshot.account.state !== "ready") throw new Error("Inbox fixture has no account");
@@ -52,7 +57,9 @@ export async function seedInboxPreview(variant: string): Promise<void> {
   const make = (event: InboxEvent, read = false): InboxItem => ({ ...event, count: 1, receipts: [event.id], acknowledgedAt: read ? now : null, outcome: null });
   const events: InboxEvent[] = [
     { id: "fixture:mention", kind: "mention", at: now - 20_000, actor: name, context: "#general · Tokyo Crew", source: { type: "channel", space: previewIds.space("tokyo"), channel: previewIds.channel("tokyo", "general"), message: "ab".repeat(32), createdAt: now }, ext: {} },
-    { id: "fixture:missed", kind: "missedCall", at: now - 80_000, actor: name, context: "", source: { type: "call", peer: peer?.accountId ?? previewIds.account("aiko"), callId: "12".repeat(16), endedAt: now }, ext: {} },
+    { id: "fixture:missed", kind: "missedCall", at: now - 80_000, actor: name, context: "",
+      source: { type: "call", video: false, peer: peer?.accountId ?? previewIds.account("aiko"),
+      callId: "12".repeat(16), endedAt: now }, ext: {} },
     { id: "fixture:device", kind: "deviceAdded", at: now - 180_000, actor: "", context: "MacBook Air", source: { type: "status", key: "fixture:device", route: "/devices" }, ext: {} },
     { id: "fixture:file", kind: "downloadComplete", at: now - 2 * 86400_000, actor: "", context: "", source: { type: "status", key: "fixture:file", route: "/settings/contribution" }, ext: {} },
     { id: "fixture:update", kind: "updateAvailable", at: now - 3 * 86400_000, actor: "", context: "0.8.1", source: { type: "status", key: "fixture:update", route: "/settings/about" }, ext: {} },
@@ -100,7 +107,8 @@ export async function seedInboxPreview(variant: string): Promise<void> {
       source: { type: "call", peer: peer?.accountId ?? previewIds.account("aiko"),
         callId: "ab".repeat(16), endedAt: now - 120_000, video: true }, ext: {},
     };
-    inboxStore.setState({ document: { ...inboxStore.getState().document, items: [make(event, false)] } });
+    inboxStore.setState({ document: { ...inboxStore.getState().document, items: [make(event,
+      false)] } });
     persistInbox(); return;
   }
   const history = variant === "long" ? Array.from({ length: 220 }, (_, i) => make({ ...events[2], id: `fixture:history:${i}`, at: now - (i + 1) * 120_000, context: `Device ${i + 1}` }, i % 2 === 0)) : [];

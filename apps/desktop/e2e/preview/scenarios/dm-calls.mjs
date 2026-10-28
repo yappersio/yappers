@@ -11,8 +11,17 @@ const AIKO_ROUTE = `/messages/classic/${accountId("aiko")}`;
 
 export const DM_CALLS_SCENARIOS = [
   { id: "dm-video-header", world: "dm-video-header", route: AIKO_ROUTE },
+  { id: "dm-video-profile", world: "dm-video-header", route: AIKO_ROUTE, steps: [
+    { kind: "click-target", selector: ".mobile-message-person" },
+    { kind: "wait-for", selector: "[data-conversation-action=clear]" },
+  ] },
+  { id: "dm-video-space-header", world: "dm-video-header", route: TOKYO_GENERAL_ROUTE },
+  { id: "dm-video-locked", world: "dm-video-incoming", route: AIKO_ROUTE, steps: [
+    { kind: "seed-inbox", variant: "dm-video-lock" },
+    { kind: "wait-for", selector: "[data-scope=lock][data-part=ring]" },
+  ] },
   { id: "dm-video-incoming", world: "dm-video-incoming", route: AIKO_ROUTE },
-  { id: "dm-video-missed", world: "dm-video-missed", route: AIKO_ROUTE, steps: [
+  { id: "dm-video-missed", world: "dm-video-missed", route: "/messages", steps: [
     { kind: "seed-inbox", variant: "dm-video" },
     { kind: "click-target", selector: "[data-inbox-bell]" },
     { kind: "scroll-target", selector: "[data-inbox-kind='missedCall']" },
