@@ -27,6 +27,7 @@ function readGeometry() {
       const sections = [...list.querySelectorAll(select("channel-list", "category"))];
       return sections.map((section) => ({
         track: box(section, "::before"),
+        terminal: getComputedStyle(section, "::after").content,
         stations: [...section.querySelectorAll(
           `${select("channel-row", "link")}, ${select("voice-channel", "row")}`,
         )].filter(visible).map((row) => ({
@@ -54,8 +55,13 @@ function readGeometry() {
     });
 }
 
-function auditRoster({ branch, channel, next, avatars }, track, near, intersects) {
-  near(branch.x, track.x + track.w / 2, "loop joins main track");
+function auditRoster({ branch, channel, next, avatars }, track, terminal, near, intersects) {
+  const mainX = track.x + track.w - track.rightStroke / 2;
+  near(branch.x, mainX, "loop joins centre of near main stroke");
+  for (const segment of [branch, ...avatars.map((avatar) => avatar.connector)]) {
+    assert.ok(segment.x >= mainX - 0.5, "rail extends past the main stroke on the far side");
+  }
+  if (!next) assert.equal(terminal, "none", "loop return has no terminal stub");
   near(branch.y, channel.y + channel.h / 2, "loop joins voice station");
   assert.deepEqual([branch.bottomStroke, branch.rightStroke, branch.radius], [2, 2, 10]);
   for (const value of [branch.x, branch.y, branch.w, branch.h]) {
@@ -104,7 +110,7 @@ export async function auditNightLines(page) {
   const intersects = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x
     && a.y < b.y + b.h && a.y + a.h > b.y;
   for (const sections of lists) {
-    for (const [index, { track, stations: stops, rosters }] of sections.entries()) {
+    for (const [index, { track, terminal, stations: stops, rosters }] of sections.entries()) {
       assert.notEqual(track.content, "none", "A section must own its track");
       const centre = track.x + track.w / 2;
       if (index) {
@@ -124,7 +130,7 @@ export async function auditNightLines(page) {
         stations++;
       }
       for (const roster of rosters) {
-        connectors += auditRoster(roster, track, near, intersects);
+        connectors += auditRoster(roster, track, terminal, near, intersects);
         avatars += roster.avatars.length;
         loops++;
       }

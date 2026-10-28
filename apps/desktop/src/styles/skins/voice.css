@@ -430,8 +430,8 @@
   position: absolute;
   inset-block-start: calc(var(--night-channel-h) / -2);
   inset-block-end: 0;
-  inset-inline-start: 16px;
-  inline-size: 20px;
+  inset-inline-start: 19px;
+  inline-size: 17px;
   border-block: 2px solid var(--night-line, var(--hub-accent));
   border-inline-end: 2px solid var(--night-line, var(--hub-accent));
   border-start-end-radius: 10px;

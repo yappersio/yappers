@@ -356,6 +356,7 @@
     .hub-part-rows > :last-child .hub-scope-voice-channel.hub-part-participants
   ) {
     --night-line-end: 1px;
+    &:last-of-type::after { content: none; }
   }
 
   /* One track per category also spans voice rosters and folded headers. */
