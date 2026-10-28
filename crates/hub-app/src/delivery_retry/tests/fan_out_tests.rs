@@ -69,7 +69,6 @@ fn add_devices(account: &mut RelationshipAccountFixture, markers: &[u8]) -> Vec<
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes(*sibling_endpoint(*marker).public().as_bytes()),
-                    account.proof.manifest.id_body.mailbox_inbox_id,
                     GovernanceRefs::new(heads).unwrap(),
                     height,
                 )
@@ -79,12 +78,15 @@ fn add_devices(account: &mut RelationshipAccountFixture, markers: &[u8]) -> Vec<
         account.proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: validate_complete_governance(account_id, &operations)
-                .unwrap()
-                .authority_snapshot()
-                .unwrap()
-                .manifest()
-                .clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(
+                &(validate_complete_governance(account_id, &operations)
+                    .unwrap()
+                    .authority_snapshot()
+                    .unwrap()
+                    .manifest()
+                    .clone()),
+            )
+            .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(operations.clone()).unwrap(),
             checkpoint: None,
         };
@@ -323,7 +325,6 @@ impl FanOutFixture {
             &self.app,
             self.local.root.account_id(),
             self.peer.root.account_id(),
-            IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[90; 32]).public()),
             Arc::clone(&self.local.device),
         )
         .unwrap();
@@ -596,7 +597,6 @@ async fn a_refused_mailbox_copy_ends_the_batch_for_an_unreachable_peer() {
         &fixture.app,
         fixture.local.root.account_id(),
         fixture.peer.root.account_id(),
-        IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[90; 32]).public()),
         Arc::clone(&fixture.local.device),
     )
     .unwrap();

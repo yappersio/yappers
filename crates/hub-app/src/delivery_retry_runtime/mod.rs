@@ -245,7 +245,6 @@ impl DeliveryRetryRoute {
         local_device: Arc<hub_crypto::DeviceKeyBundle>,
         local_account: AccountId,
         peer_account: AccountId,
-        mailbox_destination: IrohEndpointAddr,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         crate::friend_packet_authoring::require_accepted_contact(app, local_account, peer_account)
             .map_err(DeliveryRetryError::from)?;
@@ -253,7 +252,6 @@ impl DeliveryRetryRoute {
             app,
             local_account,
             peer_account,
-            mailbox_destination,
             Arc::clone(&local_device),
         )?;
         let manifest = crate::delivery_retry::recipient_devices::current_manifest(
@@ -363,14 +361,12 @@ impl DeliveryRetryRoute {
     pub fn with_mailbox(
         mut self,
         app: &HubApp,
-        destination: IrohEndpointAddr,
         sender: Arc<hub_crypto::DeviceKeyBundle>,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         self.mailbox = Some(DeliveryMailboxTarget::new(
             app,
             self.local_account,
             self.peer_account,
-            destination,
             Arc::clone(&sender),
         )?);
         if sender.device_id() != self.local_device.device_id()

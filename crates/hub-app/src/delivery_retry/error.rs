@@ -28,6 +28,18 @@ pub enum DeliveryRetryError {
     CoordinationUnavailable,
     #[error("delivery retry mailbox route is stale")]
     MailboxRouteStale,
+    /// Current repository/authority/ticket evidence is unavailable or changed.
+    #[error(transparent)]
+    MailboxRepository(Box<hub_store::mailbox_next::MailboxError>),
+    /// Frozen packet authority could not be prepared without changing its artifact.
+    #[error(transparent)]
+    MailboxMaterialize(Box<crate::mailbox_next::send::materialize::MaterializeError>),
+    /// The account's bounded setup resources could not admit work.
+    #[error(transparent)]
+    MailboxFetch(Box<crate::mailbox_next::fetch::FetchError>),
+    /// First-contact control awaits its binding consent/state contract.
+    #[error("mailbox first-contact control is pending")]
+    MailboxRequestPending,
     #[error("delivery retry peer route is unavailable")]
     PeerRouteUnavailable,
     #[error("delivery retry manifest-refresh context is invalid")]

@@ -18,8 +18,8 @@ use hub_net::{
     KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice, RelayFallbackTask,
     RelayFallbackTimings, RelayRouteStatus, RelayStatusPublisher, ScopedDialer, ScopedLink,
     ScopedLinkError, ScopedLinkFuture, ScopedListener, default_relay_map,
-    endpoint_addr_from_device_route, endpoint_addr_from_hints, last_resort_relay_map,
-    spawn_last_resort, spawn_relay_fallback,
+    endpoint_addr_from_device_route, last_resort_relay_map, spawn_last_resort,
+    spawn_relay_fallback,
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};

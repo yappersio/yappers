@@ -779,20 +779,9 @@ fn plan_peer(
         match prepared {
             Ok((prepared, route, expires)) => {
                 let card = prepared.card();
-                let mailbox = endpoint_addr_from_hints(
-                    card.unsigned.mailbox_service_endpoint_id,
-                    &card.unsigned.mailbox_service_direct_addresses,
-                    &card.unsigned.mailbox_service_relay_urls,
-                );
                 let mut route = route;
-                let direct_only = mailbox.is_err();
-                if let Ok(mailbox) = mailbox {
-                    #[cfg(test)]
-                    {
-                        book.work.cards += 1;
-                    }
-                    route = route.with_mailbox(&app, mailbox, Arc::clone(&device))?;
-                }
+                let direct_only = false;
+                route = route.with_mailbox(&app, Arc::clone(&device))?;
                 if removal_only {
                     route = route.for_owned_removals();
                 }

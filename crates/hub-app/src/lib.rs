@@ -306,10 +306,9 @@ pub use deadhand::{
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
 pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
 pub use delivery_retry::{
-    DeliveryCancelReport, DeliveryMailboxDeleteTarget, DeliveryMailboxTarget, DeliveryRetry,
-    DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, ExactDeliveryBackoff,
-    ExactDeliveryDeadlineBucket, ExactDeliveryFailure, ExactDeliveryFailureStage,
-    ExactDeliveryLane, MailboxDeleteResult, RetryPolicy,
+    DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetry, DeliveryRetryError,
+    DeliveryRetryReport, DeliveryRetryTarget, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket,
+    ExactDeliveryFailure, ExactDeliveryFailureStage, ExactDeliveryLane, RetryPolicy,
 };
 pub use delivery_retry_runtime::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,

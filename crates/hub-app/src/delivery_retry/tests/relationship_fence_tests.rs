@@ -59,7 +59,6 @@ impl RelationshipAccountFixture {
             .authorize_device(
                 device.as_ref(),
                 IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
-                MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -74,7 +73,8 @@ impl RelationshipAccountFixture {
             proof: ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest,
+                manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                    .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
                 checkpoint: None,
             },
@@ -113,13 +113,6 @@ impl RelationshipAccountFixture {
                 manifest_id: self.proof.manifest.manifest_id,
                 manifest_generation: self.proof.manifest.id_body.generation,
                 inline_manifest_proof: Some(self.proof_bytes()),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
-                    *IrohSecretKey::from_bytes(&[90; 32]).public().as_bytes(),
-                ),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
             })
             .unwrap()
     }
@@ -381,7 +374,6 @@ impl AcceptedDeliveryFixture {
             &self.app,
             self.local_account,
             self.peer_account,
-            IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[90; 32]).public()),
             Arc::clone(&self.local_device),
         )
         .unwrap()

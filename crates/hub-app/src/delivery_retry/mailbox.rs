@@ -1,11 +1,26 @@
+//! Current exact contact intents share the existing live hedge and relationship fence.
+//! No card mailbox fields, single-copy ledger, expiry renewal or delete RPC exists here.
 use super::*;
+use crate::mailbox_next::{
+    fetch::MAX_FETCH_TIME,
+    resources::{AccountResources, store_turn_deadline},
+    send::{
+        SendOpportunity, SendWork,
+        attempt::{ContactAttemptRuntime, ContactObservation},
+        materialize::{MaterializeError, packet},
+        next_work,
+    },
+};
+use hub_core::mailbox_next::copy::Wake;
+use tokio::time::{Instant, timeout_at};
 
 impl DeliveryMailboxTarget {
+    /// Captures only the current local author. Remote capabilities are loaded
+    /// from their verified repository at each attempt, independently of live cards.
     pub fn new(
         app: &HubApp,
         local_account: AccountId,
         peer_account: AccountId,
-        destination: IrohEndpointAddr,
         sender: Arc<DeviceKeyBundle>,
     ) -> Result<Self, DeliveryRetryError> {
         if local_account == peer_account {
@@ -21,217 +36,194 @@ impl DeliveryMailboxTarget {
             .find(|entry| {
                 entry.device_id == sender.device_id()
                     && entry.device_generation == sender.generation()
+                    && entry.signing_public_key == sender.signing_key().public_key()
+                    && entry.encryption_public_key == sender.encryption_key().public_key()
             })
             .ok_or(DeliveryRetryError::InvalidMailboxTarget)?;
-        if entry.signing_public_key != sender.signing_key().public_key()
-            || entry.encryption_public_key != sender.encryption_key().public_key()
-        {
-            return Err(DeliveryRetryError::InvalidMailboxTarget);
-        }
-        let current = app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
-        let peer_manifest = recipient_devices::current_manifest(app, local_account, peer_account)?;
-        let mut matching = current.cards().iter().filter(|card| {
-            card.unsigned.mailbox_service_endpoint_id.as_bytes() == destination.id.as_bytes()
-                && mailbox_card_is_current_capability(current.manifest(), &peer_manifest, card)
-        });
-        let card = matching
-            .next()
-            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
-        if matching.any(|other| {
-            other.unsigned.mailbox_inbox_id != card.unsigned.mailbox_inbox_id
-                || other.unsigned.friend_submission_secret != card.unsigned.friend_submission_secret
-        }) {
-            return Err(DeliveryRetryError::MailboxRouteStale);
-        }
         Ok(Self {
-            destination,
             local_account,
             peer_account,
-            inbox_id: card.unsigned.mailbox_inbox_id,
-            submission_secret: card.unsigned.friend_submission_secret.clone(),
             sender,
             sender_manifest_id: manifest.manifest_id,
-            sender_mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
             sender_endpoint_id: entry.iroh_endpoint_id,
         })
     }
-
     pub(super) fn validate_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
-        self.validate_sender_current(app)?;
-        let current = app
-            .store()
-            .hub_cards()
-            .current(self.peer_account)?
-            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
-        let peer_manifest =
-            recipient_devices::current_manifest(app, self.local_account, self.peer_account)?;
-        if !current.cards().iter().any(|card| {
-            mailbox_card_is_current_capability(current.manifest(), &peer_manifest, card)
-                && card.unsigned.mailbox_service_endpoint_id.as_bytes()
-                    == self.destination.id.as_bytes()
-                && card.unsigned.mailbox_inbox_id == self.inbox_id
-                && card.unsigned.friend_submission_secret == self.submission_secret
-        }) {
-            return Err(DeliveryRetryError::MailboxRouteStale);
-        }
-        Ok(())
+        self.validate_sender_current(app)
     }
-
     pub(super) fn for_current_peer(&self, app: &HubApp) -> Result<Self, DeliveryRetryError> {
-        let current = app
-            .store()
-            .hub_cards()
-            .current(self.peer_account)?
-            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
-        let peer_manifest =
-            recipient_devices::current_manifest(app, self.local_account, self.peer_account)?;
-        let card = current
-            .cards()
-            .iter()
-            .find(|card| {
-                mailbox_card_is_current_capability(current.manifest(), &peer_manifest, card)
-            })
-            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
-        let destination = endpoint_addr_from_hints(
-            card.unsigned.mailbox_service_endpoint_id,
-            &card.unsigned.mailbox_service_direct_addresses,
-            &card.unsigned.mailbox_service_relay_urls,
-        )
-        .or_else(|_| {
-            IrohEndpointId::from_bytes(card.unsigned.mailbox_service_endpoint_id.as_bytes())
-                .map(IrohEndpointAddr::new)
-                .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
-        })?;
         Self::new(
             app,
             self.local_account,
             self.peer_account,
-            destination,
             Arc::clone(&self.sender),
         )
     }
-
     pub(super) fn validate_sender_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
-        let authority = app.current_manifest_authority(self.local_account)?;
-        let manifest = authority.manifest();
-        let sender_is_current = manifest.manifest_id == self.sender_manifest_id
-            && manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .any(|entry| {
-                    entry.device_id == self.sender.device_id()
-                        && entry.device_generation == self.sender.generation()
-                        && entry.signing_public_key == self.sender.signing_key().public_key()
-                        && entry.encryption_public_key == self.sender.encryption_key().public_key()
-                        && entry.iroh_endpoint_id == self.sender_endpoint_id
-                });
-        if !sender_is_current {
+        let current = Self::new(
+            app,
+            self.local_account,
+            self.peer_account,
+            Arc::clone(&self.sender),
+        )?;
+        if !self.same_route_as(&current) {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
         }
         Ok(())
     }
-}
-
-impl DeliveryMailboxDeleteTarget {
-    pub fn new(
-        app: &HubApp,
-        local_account: AccountId,
-        peer_account: AccountId,
-        destination: IrohEndpointAddr,
-        sender: Arc<DeviceKeyBundle>,
-    ) -> Result<Self, DeliveryRetryError> {
-        if local_account == peer_account {
-            return Err(DeliveryRetryError::InvalidMailboxTarget);
-        }
-        let authority = app.current_manifest_authority(local_account)?;
-        let manifest = authority.manifest();
-        let entry = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == sender.device_id()
-                    && entry.device_generation == sender.generation()
-            })
-            .ok_or(DeliveryRetryError::InvalidMailboxTarget)?;
-        if entry.signing_public_key != sender.signing_key().public_key()
-            || entry.encryption_public_key != sender.encryption_key().public_key()
-        {
-            return Err(DeliveryRetryError::InvalidMailboxTarget);
-        }
-        Ok(Self {
-            destination,
-            local_account,
-            peer_account,
-            sender,
-            sender_manifest_id: manifest.manifest_id,
-            sender_mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            sender_endpoint_id: entry.iroh_endpoint_id,
-        })
-    }
-
-    pub(super) fn validate_current(&self, app: &HubApp) -> Result<(), DeliveryRetryError> {
-        let authority = app.current_manifest_authority(self.local_account)?;
-        let manifest = authority.manifest();
-        let sender_is_current = manifest.manifest_id == self.sender_manifest_id
-            && manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .any(|entry| {
-                    entry.device_id == self.sender.device_id()
-                        && entry.device_generation == self.sender.generation()
-                        && entry.signing_public_key == self.sender.signing_key().public_key()
-                        && entry.encryption_public_key == self.sender.encryption_key().public_key()
-                        && entry.iroh_endpoint_id == self.sender_endpoint_id
-                });
-        if sender_is_current {
-            Ok(())
-        } else {
-            Err(DeliveryRetryError::InvalidMailboxTarget)
-        }
-    }
-}
-
-impl DeliveryMailboxTarget {
-    pub(crate) fn delete_target(&self) -> DeliveryMailboxDeleteTarget {
-        DeliveryMailboxDeleteTarget {
-            destination: self.destination.clone(),
-            local_account: self.local_account,
-            peer_account: self.peer_account,
-            sender: Arc::clone(&self.sender),
-            sender_manifest_id: self.sender_manifest_id,
-            sender_mailbox_inbox_id: self.sender_mailbox_inbox_id,
-            sender_endpoint_id: self.sender_endpoint_id,
-        }
-    }
-}
-
-/// Whether a mailbox answered a submit by storing the copy. `RETRY_LATER`
-/// (its rate limits, or a full queue) stores nothing, so the delivery stays
-/// pending without a recorded copy and its next retry, at the regular
-/// backoff, submits again.
-pub(super) fn mailbox_submit_stored(outcome: MailboxOutcome) -> bool {
-    outcome == MailboxOutcome::ACCEPTED
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MailboxMaintenance {
     NotDue,
-    Acknowledged(hub_store::OutboxMailboxCopyState),
+    Acknowledged,
     Failed,
 }
-
 pub(super) enum DeliveryRefreshOutcome {
     Ready(Box<hub_store::OutboxDelivery>),
     Changed,
     MissingSourceDeferred,
+}
+
+impl DeliveryRetry<'_> {
+    pub(super) async fn maintain_mailbox_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: &DeliveryMailboxTarget,
+        delivery: &hub_store::OutboxDelivery,
+        now_ms: u64,
+    ) -> Result<MailboxMaintenance, DeliveryRetryError> {
+        target.validate_current(self.app)?;
+        self.validate_mailbox_packet_current(target, &delivery.envelope)?;
+        let envelope = &delivery.envelope;
+        if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes()
+            || envelope.from_account != target.local_account
+            || envelope.to_account != target.peer_account
+            || envelope.from_device != target.sender.device_id()
+            || envelope.from_device_generation != target.sender.generation()
+        {
+            return Err(DeliveryRetryError::InvalidMailboxTarget);
+        }
+        if envelope.kind != PacketKind::GENERIC {
+            return Err(DeliveryRetryError::MailboxRequestPending);
+        }
+        let resources = self
+            .app
+            .mailbox_resources
+            .get(target.local_account)
+            .map_err(|error| DeliveryRetryError::MailboxFetch(Box::new(error)))?;
+        let catalog = self
+            .app
+            .mailbox_catalog()
+            .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?;
+        let until = Instant::now() + MAX_FETCH_TIME;
+        let db = self.app.shared_store();
+        let device = Arc::clone(&target.sender);
+        let artifact = envelope.clone();
+        let configured = Arc::clone(&catalog);
+        let wake = match crate::supported_friend_content::mailbox_wake_class(
+            envelope.kind,
+            envelope.content_type.as_str(),
+        ) {
+            hub_core::push::PushWakeClass::NONE => Wake::NONE,
+            hub_core::push::PushWakeClass::CALL => Wake::CALL,
+            _ => Wake::MESSAGE,
+        };
+        let key = blocking(&resources, until, move || {
+            packet(
+                &db,
+                &device,
+                &artifact,
+                |service| configured.pin(service).map(|pin| pin.service_key()),
+                now_ms,
+                wake,
+            )
+        })
+        .await?;
+        let runtime = ContactAttemptRuntime {
+            store: self.app.shared_store(),
+            device: Arc::clone(&target.sender),
+            blocking: Arc::clone(&resources.setup),
+            client: &resources.client,
+            endpoint,
+            catalog: &catalog,
+        };
+        let db = self.app.shared_store();
+        let facts = SendOpportunity {
+            now_ms,
+            live_link: false,
+            live_started_at_ms: Some(now_ms),
+            authority_ready: 3,
+        };
+        let work = blocking(&resources, until, move || {
+            let row = db
+                .mailbox()
+                .load_send(key)?
+                .ok_or(hub_store::mailbox_next::MailboxError::NotFound)?;
+            next_work(&row.row, facts).map_err(MaterializeError::from)
+        })
+        .await?;
+        let actions = work
+            .into_iter()
+            .filter(|work| {
+                matches!(
+                    work,
+                    SendWork::Put(_) | SendWork::Status(_) | SendWork::StatusVariant { .. }
+                )
+            })
+            .collect::<Vec<_>>();
+        if actions.is_empty() {
+            return Ok(MailboxMaintenance::NotDue);
+        }
+        let mut committed = false;
+        let began = Instant::now();
+        for (index, action) in actions.iter().copied().enumerate() {
+            target.validate_current(self.app)?;
+            self.validate_mailbox_packet_current(target, envelope)?;
+            let end = store_turn_deadline(until, actions.len().saturating_sub(index))
+                .map_err(|error| DeliveryRetryError::MailboxFetch(Box::new(error)))?;
+            let facts = SendOpportunity {
+                now_ms: now_ms
+                    .saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                ..facts
+            };
+            let result = self
+                .run_packet_network_attempt(envelope, runtime.run(key, action, facts, end))
+                .await?;
+            match result {
+                Ok(report) => {
+                    committed |= report.observation == Some(ContactObservation::Committed)
+                }
+                Err(error) => {
+                    tracing::debug!(?error, "current contact mailbox attempt remains pending")
+                }
+            }
+        }
+        Ok(if committed {
+            MailboxMaintenance::Acknowledged
+        } else {
+            MailboxMaintenance::Failed
+        })
+    }
+}
+async fn blocking<T: Send + 'static>(
+    resources: &Arc<AccountResources>,
+    deadline: Instant,
+    work: impl FnOnce() -> Result<T, MaterializeError> + Send + 'static,
+) -> Result<T, DeliveryRetryError> {
+    let permit = timeout_at(deadline, Arc::clone(&resources.setup).acquire_owned())
+        .await
+        .map_err(|_| DeliveryRetryError::MailboxRouteStale)?
+        .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?;
+    timeout_at(
+        deadline,
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        }),
+    )
+    .await
+    .map_err(|_| DeliveryRetryError::MailboxRouteStale)?
+    .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?
+    .map_err(|error| DeliveryRetryError::MailboxMaterialize(Box::new(error)))
 }
