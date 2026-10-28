@@ -676,7 +676,7 @@ impl<'store> OutboxRepository<'store> {
                 delivery.envelope.created_at_ms,
             )?;
         }
-        super::mailbox_next::insert_compact(&write, mailbox.as_ref())?;
+        super::mailbox_next::insert_compact(&write, mailbox.as_ref(), &delivery.envelope)?;
         if let (Some(prepared), Some(author)) = (
             prepared_message_archive.as_ref(),
             message_archive.and_then(|hook| hook.own_history),
