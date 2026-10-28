@@ -348,7 +348,14 @@
 
   .hub-scope-channel-list.hub-part-category,
   .hub-scope-channel-list.hub-part-category:first-of-type {
+    --night-line-end: calc(var(--night-channel-h) / 2);
     margin-block-start: 0;
+  }
+
+  .hub-scope-channel-list.hub-part-category:has(
+    .hub-part-rows > :last-child .hub-scope-voice-channel.hub-part-participants
+  ) {
+    --night-line-end: 1px;
   }
 
   /* One track per category also spans voice rosters and folded headers. */
@@ -375,14 +382,14 @@
   }
 
   .hub-scope-channel-list.hub-part-category:last-of-type::before {
-    inset-block-end: calc(var(--night-channel-h) / 2);
+    inset-block-end: var(--night-line-end);
   }
 
   .hub-scope-channel-list.hub-part-category:last-of-type::after {
     content: "";
     position: absolute;
     inset-inline-start: 9px;
-    inset-block-end: calc(var(--night-channel-h) / 2 - 2px);
+    inset-block-end: calc(var(--night-line-end) - 2px);
     inline-size: 14px;
     block-size: 4px;
     border-radius: 2px;
