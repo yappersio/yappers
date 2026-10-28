@@ -79,7 +79,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const [primaryVisible, setPrimaryVisible] = useState(false);
   const path = location.pathname;
   const dmOpen = /^\/messages\/(classic|groups)\/[^/]+$/u.test(path);
-  const directOpen = /^\/messages\/classic\/[^/]+$/u.test(path);
   const channelOpen = path.includes("/channels/") || dmOpen;
   const drawerRoute = /^\/spaces\/[^/]+\/channels\/[^/]+$/u.test(path) || dmOpen;
   const drawer = useMobileDrawer(drawerRoute);
@@ -216,7 +215,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <ScenePlacementContext.Provider value={placement}>
     <MobileVoiceContext.Provider value={voiceOwner}>
     <MobileTabContext.Provider value={tab}>
-      <div data-platform="mobile" data-mobile-shell="" data-dm={directOpen ? "" : undefined}
+      <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
         data-channel={channelOpen ? "open" : "none"}
         data-group={path.startsWith("/messages/groups/") ? "" : undefined}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
@@ -239,9 +238,9 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             </div>}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
-            {!directOpen && !headerSearch?.open && <InboxBell mobile />}
+            {!dmOpen && !headerSearch?.open && <InboxBell mobile />}
             {/* A tab root has no details drawer of its own (People: a tap on a person opens their sheet). */}
-            {!directOpen && !headerSearch?.open && !tabRoot && (
+            {!dmOpen && !headerSearch?.open && !tabRoot && (
               !page && contextLabel !== null && !suspended ? <HubIconButton
                 label={path.startsWith(`${productRoutePaths.spaces}/`)
                   ? copy.members : contextLabel}

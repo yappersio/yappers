@@ -1,10 +1,8 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
 import { useRef, type Ref } from "react";
-import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
-import { MobileHeaderTool } from "../../mobile/MobileHeaderTool";
-import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
-import "../../mobile/MobileMessages.css";
+import { MobileChatHeader } from "../../mobile/MobileChatHeader";
+import { MobileConversationActions } from "../../mobile/MobileConversationActions";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -12,7 +10,6 @@ import { shortId } from "../../shared/format/shortId";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubListRow } from "../../shared/ui/primitive/HubListRow";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { useScreenShareCapabilities } from "../screenShare/useScreenShare";
@@ -67,19 +64,9 @@ export function ConversationHeader({
 
   return (
     <>
-    <MobileHeaderTool>
-      <div className="mobile-dm-call-tools">{callButtons}</div>
-    </MobileHeaderTool>
-    <MobileHeaderPrimary>
-      <button type="button" className="mobile-message-person" aria-label={text.openProfile(name)}
-        data-focus-origin="conversation-profile-trigger" onClick={(event) => onShowProfile(event.currentTarget)}>
-        <HubAvatar seed={contact.accountId} name={name} presence={shown.dot} size="md" standalone={false} />
-        <span className="mobile-message-person-copy">
-          <span className="mobile-message-person-name" data-user-text="" dir="auto">{name}</span>
-          {status !== null && status.length > 0 && <span className="mobile-message-person-status" dir="auto">{status}</span>}
-        </span>
-      </button>
-    </MobileHeaderPrimary>
+    <MobileChatHeader name={name} subtitle={status} label={text.openProfile(name)}
+      avatar={<HubAvatar seed={contact.accountId} name={name} presence={shown.dot}
+        size="md" standalone={false} />} onOpen={onShowProfile} calls={callButtons} />
     <div data-scope="messages-header" data-part="root" data-view="classic"
       className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-root"
     >
@@ -130,21 +117,14 @@ export function ConversationHeader({
         </span>
       </button>
       {isMobileRuntime() ? (
-        <MobileHeaderActions className="mobile-conversation-actions">
-          {[
-            { id: "shared", label: messages.sharedContent.title, Icon: Images,
-              run: () => onToggleShared() },
-            { id: "appearance", label: text.appearanceTitle, Icon: Paintbrush,
-              run: (trigger: HTMLElement) => onToggleAppearance(trigger) },
-            { id: "clear", label: text.clearOnThisDeviceEllipsis, Icon: Eraser,
-              run: (trigger: HTMLElement) => clearConversation(trigger) },
-          ].map(({ id, label, Icon, run }) => (
-            <button key={id} type="button" data-tone={id === "clear" ? "danger" : undefined}
-              data-conversation-action={id} onClick={(event) => run(event.currentTarget)}>
-              <HubListRow icon={<Icon aria-hidden="true" size={20} />} label={label} />
-            </button>
-          ))}
-        </MobileHeaderActions>
+        <MobileConversationActions actions={[
+          { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
+            run: () => onToggleShared() },
+          { id: "appearance", label: text.appearanceTitle, icon: <Paintbrush size={20} />,
+            run: onToggleAppearance },
+          { id: "clear", label: text.clearOnThisDeviceEllipsis, icon: <Eraser size={20} />,
+            danger: true, run: clearConversation },
+        ]} />
       ) : (
       <div data-scope="messages-header" data-part="actions"
         className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions"

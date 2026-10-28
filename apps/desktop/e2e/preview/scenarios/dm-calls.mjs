@@ -17,6 +17,13 @@ export const DM_CALLS_SCENARIOS = [
     { kind: "wait-for", selector: "[data-profile-account-id] [data-part=hints] [data-user-text]" },
   ] },
   { id: "dm-video-space-header", world: "dm-video-header", route: TOKYO_GENERAL_ROUTE },
+  { id: "dm-video-bell", world: "dm-video-header", route: "/people" },
+  { id: "dm-video-group-profile", world: "default", route: "/messages", steps: [
+    { kind: "seed-group-controls" },
+    { kind: "wait-for", selector: ".group-chat-stage textarea" },
+    { kind: "click-target", selector: "[data-chat-identity]:not([disabled])" },
+    { kind: "wait-for", selector: ".group-info-drawer" },
+  ] },
   { id: "dm-video-group-header", world: "default", route: "/messages",
     steps: [{ kind: "seed-group-controls" }] },
   { id: "dm-video-locked", world: "dm-video-incoming", route: AIKO_ROUTE, steps: [

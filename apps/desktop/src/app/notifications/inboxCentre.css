@@ -277,6 +277,11 @@
 }
 
 @layer hub.mobile {
+  .mobile-inbox-bell .inbox-bell-glyph { position: relative; display: inline-flex; }
+  .mobile-inbox-bell .inbox-unread-badge {
+    position: absolute; inset-block-start: 0; inset-inline-end: 0;
+    transform: translate(50%, -50%);
+  }
   /* Keep the house 48px hit area, with a compact look-specific quiet visual inside it. */
   :root[data-mobile-runtime] .inbox-row-actions > .hub-scope-icon-button::before {
     inset: calc((100% - var(--hub-space-7)) / 2);

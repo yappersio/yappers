@@ -53,13 +53,17 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
   const count = document.items.filter(
     (item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences),
   ).length;
+  const badge = count > 0 ? <HubBadge className="inbox-unread-badge" kind="attention"
+    tone="danger" emphasis="solid" size="xs" value={count}
+    format={(n) => (n > (mobile ? 9 : 99) ? mobile ? "9+" : "99+" : String(n))} /> : undefined;
   return (
     <HubIconButton
       className={
         mobile ? "inbox-bell mobile-inbox-bell" : "inbox-bell hub-scope-sysnav hub-part-item"
       }
       label={`${text.title}${count ? ` (${count})` : ""}`}
-      icon={<Bell size={mobile ? 22 : 18} aria-hidden="true" />}
+      icon={mobile ? <span className="inbox-bell-glyph"><Bell size={22} aria-hidden="true" />
+        {badge}</span> : <Bell size={18} aria-hidden="true" />}
       aria-haspopup="dialog"
       aria-expanded={open}
       data-inbox-bell=""
@@ -67,19 +71,7 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
         if (open) inboxStore.setState({ open: false });
         else openInbox(event.currentTarget);
       }}
-      badge={
-        count > 0 ? (
-          <HubBadge
-            className="inbox-unread-badge"
-            kind="attention"
-            tone="danger"
-            emphasis="solid"
-            size="xs"
-            value={count}
-            format={(n) => (n > 99 ? "99+" : String(n))}
-          />
-        ) : undefined
-      }
+      badge={mobile ? undefined : badge}
     />
   );
 }

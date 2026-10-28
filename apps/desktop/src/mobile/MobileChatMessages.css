@@ -3,9 +3,11 @@
   .mobile-chat-avatar { grid-column: 1; grid-row: 1 / span 2; align-self: start; display: grid; place-items: center; inline-size: 48px; }
   .mobile-chat-avatar button { display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; }
   /* One line that never wraps (#50): the name takes the room left and ellipsizes; badge, role and time stay whole. */
-  .mobile-chat-author-line { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px 8px; min-inline-size: 0; min-block-size: 24px; }
+  .mobile-chat-author-line {
+    display: flex; align-items: center; flex-wrap: nowrap; gap: 4px 8px;
+    min-inline-size: 0; min-block-size: var(--hub-space-6);
+  }
   .mobile-chat-author-line > :not(.mobile-chat-author, .mobile-chat-role) { flex: none; }
-  .mobile-chat-author-line:has(button.mobile-chat-author), button.mobile-chat-author { min-block-size: 48px; }
   .mobile-chat-author { flex: 0 1 auto; min-inline-size: 0; max-inline-size: 100%; padding: 0; border: 0; background: transparent;
     color: var(--hub-author-color, var(--hub-text-body)); font: var(--hub-type-author); font-size: 16px; line-height: 24px;
     font-stretch: var(--hub-type-author-stretch); letter-spacing: var(--hub-type-author-tracking); text-transform: var(--hub-type-author-case);
@@ -13,7 +15,10 @@
   .mobile-chat-time { flex: none; font: var(--mobile-caption); color: var(--hub-text-tertiary); white-space: nowrap; }
   .mobile-chat-role { flex: 0 10 auto; min-inline-size: 3ch; max-inline-size: 40%; font: var(--mobile-caption); color: var(--hub-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-chat-rows { grid-column: 2; min-inline-size: 0; }
-  .mobile-chat-row { position: relative; min-inline-size: 0; min-block-size: 0; margin: 0; padding: 2px 0; font: var(--mobile-body); -webkit-touch-callout: none; }
+  .mobile-chat-row {
+    position: relative; min-inline-size: 0; min-block-size: 0; margin: 0;
+    padding: var(--hub-space-0-5) 0; font: var(--mobile-body); -webkit-touch-callout: none;
+  }
   .mobile-chat-row:is([data-mobile-pressed], [data-actions-open], [data-highlighted]) { background: var(--hub-surface-pressed); }
   .mobile-chat-row .hub-scope-message-row.hub-part-body { font: var(--mobile-body); min-inline-size: 0; overflow-wrap: anywhere; }
   .mobile-chat-row .hub-scope-message-markup.hub-part-paragraph { margin-block: 0; }
