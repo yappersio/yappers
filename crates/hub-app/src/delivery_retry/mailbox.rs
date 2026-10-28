@@ -86,6 +86,46 @@ pub(super) enum DeliveryRefreshOutcome {
 }
 
 impl DeliveryRetry<'_> {
+    /// A sender change before first materialization uses the existing revision
+    /// authoring transaction. Already frozen Inner bytes remain immutable.
+    pub(super) fn unfrozen_sender_authority_changed(
+        &self,
+        envelope: &hub_core::packet::PacketEnvelope,
+    ) -> Result<bool, DeliveryRetryError> {
+        if envelope.kind != PacketKind::GENERIC {
+            return Ok(false);
+        }
+        let repo = self.app.store().mailbox();
+        let key = hub_store::mailbox_next::send_intent::SendKey {
+            account: envelope.from_account,
+            logical_id: envelope.delivery_id,
+            revision: envelope.delivery_revision,
+            kind: hub_core::mailbox_next::copy::InnerKind::PACKET,
+        };
+        let intent = repo
+            .load_send(key)
+            .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?;
+        if !intent.is_some_and(|intent| intent.row.inner_hash.is_none()) {
+            return Ok(false);
+        }
+        let current = repo
+            .control_authority_snapshot(
+                envelope.from_account,
+                envelope.from_account,
+                envelope.from_device,
+                envelope.from_device_generation,
+            )
+            .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?
+            .ok_or(DeliveryRetryError::MailboxRouteStale)?;
+        if !current.active() {
+            return Err(DeliveryRetryError::InvalidMailboxTarget);
+        }
+        Ok(current
+            .manifest_id()
+            .ok_or(DeliveryRetryError::MailboxRouteStale)?
+            != envelope.sender_manifest_id)
+    }
+
     pub(super) async fn maintain_mailbox_copy(
         &self,
         endpoint: &IrohEndpoint,

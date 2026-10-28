@@ -715,7 +715,9 @@ impl<'app> DeliveryRetry<'app> {
                     } else {
                         current_peer_manifest_id(self.app, peer_account)?
                     };
-                    if delivery.envelope.recipient_manifest_id != current_manifest_id {
+                    if delivery.envelope.recipient_manifest_id != current_manifest_id
+                        || self.unfrozen_sender_authority_changed(&delivery.envelope)?
+                    {
                         if !self.source_revision_is_current(snapshot).await? {
                             let guard = lock.lock().await;
                             let refresh_exit =
@@ -942,8 +944,9 @@ impl<'app> DeliveryRetry<'app> {
                         delivery = current;
                         drop(guard);
                         if refreshed.is_ok()
-                            && current_peer_manifest_id(self.app, peer_account)?
+                            && (current_peer_manifest_id(self.app, peer_account)?
                                 != envelope.recipient_manifest_id
+                                || self.unfrozen_sender_authority_changed(&envelope)?)
                         {
                             if self.source_revision_is_current(snapshot).await? {
                                 delivery = match self
