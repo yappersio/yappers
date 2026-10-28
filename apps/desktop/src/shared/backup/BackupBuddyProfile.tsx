@@ -22,7 +22,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
   if (!friend || !state.accountId) return null;
   const buddy = state.status?.buddies.find((entry) => entry.accountId === peer);
   return (
-    <div className="backup-buddy-profile" data-backup-buddy-peer={peer}>
+    <div className="backup-buddy-profile">
       {buddy?.trusted && (
         <span className="backup-buddy-badge">
           <ShieldCheck size={14} aria-hidden="true" />

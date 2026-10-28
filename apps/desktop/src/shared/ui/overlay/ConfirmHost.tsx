@@ -168,7 +168,6 @@ function ConfirmDialog({
               variant="secondary"
               disabled={busy}
               data-least-destructive=""
-              data-confirm-action="cancel"
               onClick={() => settle({ status: "cancelled" })}
             >
               {request.cancelLabel ?? messages.common.cancel}

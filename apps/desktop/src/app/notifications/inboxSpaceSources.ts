@@ -96,9 +96,6 @@ export function createInboxSpaceSources(
       // flight alone could miss the advance that invalidated it.
       if (markerFlights.has(key)) continue;
       if (admitted === READ_MARKER_BATCH || markerFlights.size >= READ_MARKER_BATCH) {
-        // In-flight completions schedule the next pass; do not poll a full
-        // batch while the native reads are still blocked.
-        if (markerFlights.size < READ_MARKER_BATCH) schedule();
         break;
       }
       pendingMarkers.delete(key);
@@ -233,7 +230,6 @@ export function createInboxSpaceSources(
     canReadSpace: (space: string) => boolean,
   ) {
     const query = scopedSpaceQueryStore.getState();
-    if (query.accountId !== accountId) return;
     const channelsForPass: BackfillChannel[] = [];
     for (const entry of Object.values(query.entries)) {
       if (entry.kind !== "channels" || entry.status !== "ready") continue;

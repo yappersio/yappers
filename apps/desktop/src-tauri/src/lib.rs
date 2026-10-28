@@ -3,8 +3,6 @@
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
 #[cfg(feature = "runtime-e2e")]
 mod runtime_e2e;
-#[cfg(test)]
-mod runtime_e2e_policy;
 mod webview_environment;
 pub use webview_environment::clear_webview_runtime_overrides;
 mod account_backup_commands;

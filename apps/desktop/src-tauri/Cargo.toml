@@ -25,7 +25,6 @@ swarm-hooks = ["hub-app/swarm-hooks"]
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 
 [build-dependencies]
-serde_json.workspace = true
 cc = "=1.2.66"
 sha2.workspace = true
 tauri-build = { version = "=2.6.3", features = [] }

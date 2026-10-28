@@ -196,7 +196,6 @@ export function InboxRow({
                 variant="quiet"
                 aria-label={`${secondary}: ${item.actor || text.unknownActor}`}
                 disabled={disabled}
-                data-inbox-action="secondary"
                 onClick={() => onAction(true)}
               >
                 {secondary}
