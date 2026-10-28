@@ -11,7 +11,7 @@ export const terminalPack = definePack({
   motion: TERMINAL_MOTION,
   brandMark: BrandMark,
   art: defaultArtKit,
-  decor: () => import("./decor").then(module => module.terminalDecor),
+  decor: () => import("./decor/Wordmark").then(({ Wordmark }) => ({ Wordmark })),
   portals: defaultPortalKit,
   previewArt: PreviewArt,
   phonePreviewArt: PhonePreviewArt,

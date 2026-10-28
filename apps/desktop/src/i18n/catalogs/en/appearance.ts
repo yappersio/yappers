@@ -33,7 +33,7 @@ export const appearanceMessages = {
     terminal: {
       name: "Threshold",
       lang: "en",
-      description: "One-bit planets. Quiet terminal chrome.",
+      description: "White planets on a quiet black background.",
     },
   },
   // A look is its experience name (untranslated, lang="en") and, for a

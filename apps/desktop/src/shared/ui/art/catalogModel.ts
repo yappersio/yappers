@@ -43,7 +43,7 @@ export const CATALOG_IDS = [
 export type CatalogImageId = (typeof CATALOG_IDS)[number];
 /** An image set: one look's folder, or `shared` (the look-neutral abstracts). */
 export type CatalogSet = ExperienceId | "shared";
-export type CatalogKind = "city" | "region" | "abstract" | "solid";
+export type CatalogKind = "city" | "region" | "abstract";
 /** The point kept in frame by a cover crop, as fractions of the image's width and height. */
 export interface CatalogFocus { x:number; y:number }
 export interface CatalogImage {
@@ -109,6 +109,10 @@ const FOCUS:Partial<Record<CatalogImageId,CatalogFocus>> = {
   "generative-10":{x:.45,y:.5}, "generative-19":{x:.3,y:.5}, "generative-20":{x:.35,y:.5},
 };
 const CENTRE:CatalogFocus = Object.freeze({x:.5,y:.5});
+const NAMED_IMAGES:Partial<Record<CatalogImageId,CatalogImage>> = {
+  "terminal-abstract-01": Object.freeze({ id:"terminal-abstract-01", set:"terminal", kind:"abstract", name:"black",
+    asset:"shared/black.svg", thumbnail:"shared/black.svg", focus:CENTRE }),
+};
 
 function entry(id:CatalogImageId):CatalogImage {
   const shared=id.startsWith("generative-");
@@ -116,18 +120,17 @@ function entry(id:CatalogImageId):CatalogImage {
   const stem=shared?id:id.slice(set.length+1);
   const number=/^(?:abstract|generative)-(\d\d)$/u.exec(stem);
   const region=/^region-(.+)$/u.exec(stem);
-  const kind:CatalogKind=set==="terminal"?"solid":number!==null?"abstract":region!==null?"region":"city";
+  const kind:CatalogKind=number!==null?"abstract":region!==null?"region":"city";
   const ordinal=number===null?undefined:Number(number[1]);
-  const extension=set==="terminal"?"svg":"avif";
   return Object.freeze({
-    id, set, kind, asset:`${set}/${stem}.${extension}`, thumbnail:`thumbs/${set}/${stem}.${extension}`, focus:FOCUS[id]??CENTRE,
-    ...(kind==="solid"?{name:"black"}:kind==="city"?{name:stem}:kind==="region"?{name:region![1]}:{ordinal}),
+    id, set, kind, asset:`${set}/${stem}.avif`, thumbnail:`thumbs/${set}/${stem}.avif`, focus:FOCUS[id]??CENTRE,
+    ...(kind==="city"?{name:stem}:kind==="region"?{name:region![1]}:{ordinal}),
     ...(shared?{scheme:(ordinal??0)<=12?"dark":"light"}:{}),
   } satisfies CatalogImage);
 }
 
 /** Every built-in image, in set order: cities, regions, then abstracts. */
-export const CATALOG:readonly CatalogImage[] = Object.freeze(CATALOG_IDS.map(entry));
+export const CATALOG:readonly CatalogImage[] = Object.freeze(CATALOG_IDS.map(id => NAMED_IMAGES[id] ?? entry(id)));
 const byId=new Map(CATALOG.map((image)=>[image.id,image]));
 
 export function isCatalogImageId(input:unknown):input is CatalogImageId {

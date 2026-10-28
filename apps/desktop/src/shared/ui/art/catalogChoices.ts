@@ -14,7 +14,8 @@ export interface BackdropChoice { key: CatalogImageId; place: PlaceRef; image: C
 export interface BackdropGroup { section: BackdropSection; choices: readonly BackdropChoice[] }
 
 export function catalogLabel(image: CatalogImage, copy: BackdropCopy): string {
-  return image.kind === "abstract" ? copy.abstract(image.ordinal ?? 0) : copy.names[image.name ?? ""] ?? image.id;
+  if (image.name !== undefined) return copy.names[image.name] ?? image.id;
+  return image.kind === "abstract" ? copy.abstract(image.ordinal ?? 0) : image.id;
 }
 
 function choice(image: CatalogImage): BackdropChoice {

@@ -270,7 +270,5 @@ export const SOUND_PALETTES: Readonly<Record<ExperienceId, Palette>> = {
   horizon: HORIZON,
   pixel: PIXEL,
   relay: RELAY,
-  terminal: SOUND_KINDS.reduce((palette, kind) => ({
-    ...palette, [kind]: LENS[kind].map(note => ({ ...note, peak: note.peak * .8 })),
-  }), LENS),
+  terminal: LENS,
 };

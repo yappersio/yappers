@@ -31,7 +31,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
     terminal: {
       name: "Eşik",
       lang: "tr",
-      description: "Tek bit gezegenler. Sade terminal çizgileri.",
+      description: "Sade siyah zeminde beyaz gezegenler.",
     },
   },
   // A look is its experience name (untranslated, lang="en") and, for a

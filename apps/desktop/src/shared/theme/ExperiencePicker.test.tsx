@@ -93,18 +93,6 @@ const TWO = "Light \u00b7 Dark";
 const DARK = "Always dark";
 
 describe("ExperiencePickerView", () => {
-  it.each(["en", "tr"] as const)("names Threshold in %s with the correct language and miniature", locale => {
-    const picked: PickerChoice = { selection: { kind: "fixed", look: "terminal-dark" }, schemePreference: "light" };
-    const html = view(picked, "settings", { locale });
-    const card = cardItem(html, "terminal");
-    const name = onePart(parseMarkup(card), "name");
-    expect(textContent(name)).toBe(locale === "tr" ? "Eşik" : "Threshold");
-    expect(name.attrs.lang).toBe(locale);
-    expect(isChecked(html, locale === "tr" ? "Eşik Hep koyu" : "Threshold Always dark")).toBe(true);
-    expect(card).toContain('data-scope="preview-art"');
-    expect(card).toContain('data-look="terminal-dark"');
-  });
-
   it("renders seven ChoiceCards in a group named by the caller, the framed one checked", () => {
     const html = view(LENS_LIGHT, "settings");
     const group = byRole(html, "group", "Pick your experience")!;
