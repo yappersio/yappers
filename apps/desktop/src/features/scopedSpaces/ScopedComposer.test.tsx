@@ -127,7 +127,6 @@ function render({ readOnly = false, editing = null }: { readOnly?: boolean; edit
         editing={editing}
         onEditLast={() => {}}
         onEditEnd={() => {}}
-        securityNote={null}
       />
     </I18nProvider>,
   );

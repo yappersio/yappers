@@ -14,7 +14,6 @@ export const experienceLensMessages: MessageCatalog["experienceLens"] = {
   portal: {
     members: (count: number) => `${count} \u00fcye`,
     channels: (count: number) => `${count} kanal`,
-    encrypted: "U\u00e7tan uca \u015fifreli",
     id: (code: string) => `K\u0130ML\u0130K ${code}`,
   },
 };

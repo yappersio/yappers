@@ -142,21 +142,6 @@
   display: none;
 }
 
-/* The title pill's "E2EE" chip (`.e2ee`). */
-.hub-exp-sky .hub-scope-voice-stage.hub-part-e2ee-chip {
-  display: inline-flex;
-  flex: none;
-  gap: 5px;
-  block-size: 24px;
-  margin: 0 6px 0 2px;
-  padding: 0 8px 0 7px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--sky-e2ee-bg, var(--hub-positive-soft));
-  color: var(--sky-e2ee-ink, var(--hub-positive-ink));
-  font: 500 10.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.02em;
-}
-
 .hub-exp-sky .hub-scope-voice-stage.hub-part-header-actions {
   margin-inline-start: auto;
   padding: 0 5px;
@@ -739,7 +724,7 @@
   background: var(--hub-line-default);
 }
 
-/* The links chip (`.sync`): "Encrypted . 3 direct, 1 relay". */
+/* The links chip (`.sync`): "3 direct, 1 relay". */
 .hub-exp-night .hub-scope-voice-stage.hub-part-links-chip {
   display: flex;
   gap: 7px;
@@ -752,11 +737,6 @@
   color: var(--hub-text-primary);
   font: 500 12.5px/1 var(--hub-font-ui);
   white-space: nowrap;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-links-e2ee {
-  margin-inline-end: -7px;
-  white-space: pre;
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-links-chip > b {
@@ -1244,7 +1224,6 @@
 
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-mode,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-muted,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-e2ee,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-codec,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-ptt,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-mode[data-state="voice-activity"] .hub-part-mode-sentence {
@@ -1288,14 +1267,6 @@
   margin-inline-end: 4px;
 }
 
-/* "End-to-end encrypted" at the footer's end (`.vfoot__stat`). */
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-e2ee {
-  gap: 6px;
-  margin-inline-start: auto;
-  color: var(--hub-text-secondary);
-  font: 400 12.5px/1 var(--hub-font-ui);
-}
-
 /* Then the separator and `opus . 48 kHz` in code (`.vfoot__sep`, `.vfoot__stat code`). */
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-codec {
   order: 1;
@@ -1317,10 +1288,6 @@
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-codec-code {
   display: inline;
   font: 400 11.5px/1 var(--hub-font-mono);
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-e2ee > svg {
-  color: var(--night-e2ee-ink, var(--hub-voice-live));
 }
 
 /* ============================================================================================ */
@@ -1497,11 +1464,6 @@
   display: none;
 }
 
-/* "Voice . 4 connected . end-to-end encrypted" (`.chtitle__topic`); Aperture's pack styles it. */
-.hub-exp-lens .hub-scope-voice-stage:is(.hub-part-meta-e2ee-sep, .hub-part-meta-e2ee) {
-  display: inline;
-}
-
 .hub-exp-lens [data-voice-part="invite"],
 .hub-exp-lens [data-voice-part="chat"] {
   inline-size: 36px;
@@ -1560,26 +1522,7 @@
   font: 600 12px/1 var(--hub-font-ui);
 }
 
-/* "End-to-end encrypted" at the top band's end (`.chip--right`), in a neutral chip until
- * Aperture's pack styles it. */
-.hub-exp-lens .hub-scope-voice-stage.hub-part-top-e2ee {
-  display: flex;
-  gap: 7px;
-  block-size: 30px;
-  margin: 0 0 0 auto;
-  padding: 0 12px 0 10px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-overlay);
-  box-shadow: var(--hub-shadow-raised);
-  color: var(--hub-text-secondary);
-  font: 600 12px/1 var(--hub-font-ui);
-}
-
-.hub-exp-lens .hub-scope-voice-stage.hub-part-top-e2ee > svg {
-  color: var(--hub-voice-live);
-}
-
-/* "Relays forward sealed packets only" at the session's foot (`.aside__foot`), neutral. */
+/* The session foot (`.aside__foot`) holds only the node id. */
 .hub-exp-lens .hub-scope-voice-session.hub-part-footer {
   display: flex;
   align-items: center;
@@ -1587,16 +1530,6 @@
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
   color: var(--hub-text-secondary);
   font: 400 12.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-lens .hub-scope-voice-session.hub-part-footer-sealed {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.hub-exp-lens .hub-scope-voice-session.hub-part-footer-sealed > svg {
-  color: var(--hub-voice-live);
 }
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-footer-node {
@@ -2907,12 +2840,6 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay .hub-scope-voice-stage.hub-part-kicker-e2ee {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
 .hub-exp-relay .hub-scope-voice-stage.hub-part-kicker-sep::before,
 .hub-exp-relay .hub-scope-voice-session.hub-part-kicker-sep::before {
   content: "\00b7" / "";
@@ -3320,27 +3247,6 @@
   display: none;
 }
 
-/* "E2EE AUDIO" with its shield; the full phrase stays for assistive technology. */
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-e2ee > svg {
-  display: block;
-  inline-size: 12px;
-  block-size: 12px;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-e2ee-long {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-e2ee-short {
-  display: inline;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-e2ee,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-mode,
@@ -3348,11 +3254,6 @@
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-ns {
   display: inline-flex;
   gap: 8px;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-e2ee {
-  position: relative;
-  order: 1;
 }
 
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec {

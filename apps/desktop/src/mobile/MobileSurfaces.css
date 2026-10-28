@@ -81,14 +81,6 @@
     display: grid;
     gap: var(--hub-space-1);
   }
-  :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-e2ee {
-    display: block;
-  }
-  :root[data-mobile-runtime] .hub-empty-region .hub-scope-space-channel.hub-part-start-e2ee svg {
-    display: inline-block;
-    vertical-align: -0.1em;
-    margin-inline-end: var(--hub-space-1);
-  }
   :root[data-mobile-runtime] .hub-scope-message-row.hub-part-row { -webkit-touch-callout: none; min-block-size: 48px; }
   :root[data-mobile-runtime] .hub-scope-message-group.hub-part-header {
     align-items: center;
@@ -270,7 +262,6 @@
     min-block-size: 0;
   }
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
-  :root[data-mobile-runtime] :is(.hub-scope-space-composer, .hub-scope-messages-composer) .hub-scope-chat-security.hub-part-root { display: none; }
   /* One 12 px inset to the screen's edge, also where a skin floats the composer (Horizon's). */
   :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-root {
     flex-shrink: 0;
@@ -365,10 +356,6 @@
   /* The Space header's action plates stand left of its 48 px Space menu, never under it. */
   :root:is(.hub-exp-horizon, .hub-exp-night, .hub-exp-relay)[data-mobile-runtime] .mobile-nav .hub-scope-space-nav.hub-part-actions {
     inset-inline-end: calc(48px + 2 * var(--hub-space-2));
-  }
-  /* The E2EE pill gives way to those plates and the menu instead of running under them. */
-  :root:is(.hub-exp-horizon, .hub-exp-night)[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-e2ee {
-    min-inline-size: 0; max-inline-size: calc(100% - 2 * 48px - 3 * var(--hub-space-2)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
   /* Relay's desktop plates were 26px apart; each mobile plate owns its full 48px hit box. */
   :root.hub-exp-relay[data-mobile-runtime] .mobile-nav .hub-scope-space-header.hub-part-top { inset-block-start: var(--hub-space-2); inset-inline: var(--hub-space-2); }

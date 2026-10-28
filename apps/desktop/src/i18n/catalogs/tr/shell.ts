@@ -47,8 +47,6 @@ export const shellMessages: MessageCatalog["shell"] = {
     node: (id: string) => `Düğüm ${id}`,
     jumping: (from: string, to: string) => `Atlanıyor ${from} -> ${to}`,
     jumpingSpoken: (from: string, to: string) => `${from} konumundan ${to} konumuna geçiliyor`,
-    e2ee: "E2EE",
-    e2eeSpoken: "Uçtan uca şifreli",
     paths: (direct: number, relayed: number) => `${direct} doğrudan \u00b7 ${relayed} sunucu`,
   },
   window: {

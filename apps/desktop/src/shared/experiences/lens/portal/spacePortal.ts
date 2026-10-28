@@ -185,7 +185,6 @@ export function engravingText(req: PortalRequest, lang: "en" | "tr"): string {
   const parts = [req.to.label];
   if (facts.members !== undefined) parts.push(text.members(facts.members));
   if (facts.channels !== undefined) parts.push(text.channels(facts.channels));
-  parts.push(text.encrypted);
   if (req.to.code !== undefined && req.to.code.length > 0) parts.push(text.id(req.to.code));
   const separator = "\u2002\u00b7\u2002";
   return parts.map((part, index) => (index === 0 ? part : part.toLocaleUpperCase(lang))).join(separator) + separator;

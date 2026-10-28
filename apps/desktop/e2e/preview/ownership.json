@@ -810,7 +810,6 @@
       "app/shell/spacePresence.ts"
     ],
     "P3": [
-      "features/scopedSpaces/ChatSecurityNote.tsx",
       "features/scopedSpaces/ScopedChannelAccessFields.tsx",
       "features/scopedSpaces/ScopedChannelHeader.tsx",
       "features/scopedSpaces/ScopedChannelMoveControls.tsx",

@@ -113,7 +113,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   offlineReach: "Döndüklerinde mesajları alırlar",
   showAll: (total: number) => (total === 1 ? "1 üyeyi göster" : `${total} üyenin tümünü göster`),
   showHereNow: "Burada olanları göster",
-  endToEnd: "Uçtan uca şifreli",
   spaceIdLabel: "Space kimliği",
   linkedPeers: (count: number) => (count === 0 ? "Şu an canlı bağlantı yok" : `${count} kişiye bağlı`),
   directCount: (count: number) => `${count} doğrudan`,

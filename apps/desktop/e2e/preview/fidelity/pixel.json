@@ -564,11 +564,6 @@
       "app": "[data-scope=\"space-header\"][data-part=\"meta\"]"
     },
     {
-      "label": "place meta E2E",
-      "mockup": ".place-meta .e2e",
-      "app": "[data-scope=\"space-header\"][data-part=\"e2ee\"]"
-    },
-    {
       "label": "identity avatar",
       "mockup": ".me .av",
       "app": "[data-scope=\"identity-strip\"][data-part=\"root\"] > [data-scope=\"avatar\"]"
