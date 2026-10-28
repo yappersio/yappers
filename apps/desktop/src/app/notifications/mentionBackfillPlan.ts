@@ -14,6 +14,8 @@ export class MentionBackfillPlan {
     this.observed.clear();
   }
   pass(channels: readonly BackfillChannel[]): { backfill: string[]; markers: string[] } {
+    const current = new Set(channels.map((channel) => channel.key));
+    for (const key of this.observed.keys()) if (!current.has(key)) this.observed.delete(key);
     const backfill: string[] = [],
       markers: string[] = [];
     let admitted = 0;

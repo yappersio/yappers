@@ -38,11 +38,10 @@ const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
-let opener: HTMLElement | null = null;
 export function openInbox(origin: HTMLElement | null = null) {
-  opener = origin ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
+  const opener = origin ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
   opener?.focus({ preventScroll: true });
-  inboxStore.setState({ open: true });
+  inboxStore.setState({ open: true, opener });
 }
 export function InboxBell({ mobile = false }: { mobile?: boolean }) {
   const { locale } = useI18n();
@@ -89,6 +88,7 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
 
 export function InboxCentre({ accountId }: { accountId: string }) {
   const open = useStore(inboxStore, (s) => s.open);
+  const opener = useStore(inboxStore, (s) => s.opener);
   const { messages } = useI18n();
   const navigated = useRef(false);
   useEffect(() => {
@@ -105,7 +105,7 @@ export function InboxCentre({ accountId }: { accountId: string }) {
       morphFrom={opener}
       initialFocus="close"
       returnFocus={() => !navigated.current}
-      focusFallback={() => opener}
+      focusFallback={() => inboxStore.getState().opener}
       contentProps={{ "data-inbox-centre": "", "data-mobile-page": "" }}
     >
       <InboxContents
