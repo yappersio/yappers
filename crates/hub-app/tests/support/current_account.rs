@@ -40,6 +40,14 @@ impl Account {
     }
     /// Installs actual password vaults, governance, current controls and the compact card.
     pub(crate) fn new(words: &str, marker: u8) -> Self {
+        Self::initial(words, marker, true)
+    }
+    /// Installs a fresh real identity without inventing a mailbox signup or control image.
+    #[allow(dead_code, reason = "used by explicit fresh-setup integration targets")]
+    pub(crate) fn new_unconfigured(words: &str, marker: u8) -> Self {
+        Self::initial(words, marker, false)
+    }
+    fn initial(words: &str, marker: u8, configured: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         let mnemonic = AccountMnemonic::import(words).unwrap();
@@ -77,7 +85,9 @@ impl Account {
             .unwrap();
         app.activate_local_account().unwrap().unwrap();
         let operations = vec![authorization];
-        setup::install_local(&app, &mnemonic, &device, &operations);
+        if configured {
+            setup::install_local(&app, &mnemonic, &device, &operations);
+        }
         let authority = app.current_manifest_authority(id).unwrap();
         let card = device
             .sign_hub_card(HubCardUnsigned {
