@@ -1406,7 +1406,7 @@
     color: var(--hub-warning-ink);
   }
 
-  /* The facts wrap under each other before Retry or "E2EE" would be cut (a refresh error). */
+  /* The facts wrap under each other before Retry would be cut (a refresh error). */
   .hub-scope-space-header.hub-part-meta {
     display: flex;
     flex-wrap: wrap;
@@ -1579,17 +1579,6 @@
   .hub-scope-horizon-network.hub-part-line[data-tone="warn"],
   .hub-scope-horizon-network.hub-part-line[data-tone="warn"] svg {
     color: var(--hub-warning);
-  }
-
-  .hub-scope-horizon-network.hub-part-foot {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    margin: 8px 0 0;
-    color: var(--hub-text-tertiary);
-    font: 500 10.5px/14px var(--hub-font-mono);
-    letter-spacing: 0.02em;
-    white-space: nowrap;
   }
 
   .hub-scope-horizon-mesh {

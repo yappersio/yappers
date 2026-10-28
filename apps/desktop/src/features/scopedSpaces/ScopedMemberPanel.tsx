@@ -3,7 +3,7 @@ import { MobileMembers } from "../../mobile/MobileMembers";
 import { memberMenuItems } from "./memberRowActions";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { ChevronDown, RefreshCw, Search, ShieldCheck, TriangleAlert, UserPlus, Zap } from "lucide-react";
+import { ChevronDown, RefreshCw, Search, TriangleAlert, UserPlus, Zap } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -708,10 +708,6 @@ function MembersFoot({
     case "facts":
       return (
         <footer data-scope="space-members" data-part="foot" data-foot="facts" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
-          <p data-scope="space-members" data-part="foot-row" data-row="e2ee" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-row">
-            <ShieldCheck aria-hidden="true" size={14} />
-            <span>{admin.endToEnd}</span>
-          </p>
           <p data-scope="space-members" data-part="foot-row" data-row="space-id" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-row">
             <span>{admin.spaceIdLabel}</span>
             <span data-scope="space-members" data-part="foot-mono" aria-label={spaceId} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot-mono">
@@ -784,9 +780,9 @@ function ServiceFoot() {
 
 /**
  * Horizon's sync foot (test round 1, T66): one compact row -- a small mesh, "Linked with N peers"
- * over the direct count (while anything is linked), the relayed count and E2EE -- that opens
- * the full mesh card below it on a press (a disclosure button, so Enter and Space work too). Closed by default, so the member list
- * keeps the column's height and ends above the row.
+ * over the direct count (while anything is linked) and the relayed count -- that opens the full
+ * mesh card below it on a press (a disclosure button, so Enter and Space work too). Closed by
+ * default, so the member list keeps the column's height and ends above the row.
  */
 export function MeshFoot({
   direct,
@@ -860,10 +856,6 @@ export function MeshFoot({
                 {admin.relayedCount(relayed)}
               </p>
             )}
-            <p data-scope="space-members" data-part="sync-line" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
-              <ShieldCheck aria-hidden="true" size={12} />
-              {admin.endToEnd}
-            </p>
           </div>
         </section>
       )}

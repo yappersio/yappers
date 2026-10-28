@@ -48,7 +48,6 @@
   --pixel-go: #22b35c; /* --go-500: the equaliser, the status bars, the online dot */
   --pixel-amber: #eba21c; /* --amber-500: relay and idle, the amber signal bars */
   --pixel-stop: #de5b3d; /* --tower-500: the status bars of a refusal (a revoked device) */
-  --pixel-go-ink: #146b39; /* --go-700: .place-meta .e2e */
   --pixel-badge: #c8442b; /* --tower-600: .badge */
   --pixel-badge-ink: #fff;
   --pixel-winctl-hover: rgba(255, 255, 255, 0.16); /* .winctl button:hover */
@@ -119,7 +118,6 @@
   --pixel-go: #22b35c;
   --pixel-amber: #eba21c;
   --pixel-stop: #de5b3d;
-  --pixel-go-ink: #5fd18b;
   --pixel-badge: #c8442b;
   --pixel-badge-ink: #fff;
   --pixel-winctl-hover: rgba(255, 255, 255, 0.12);
@@ -1151,7 +1149,7 @@
   cursor: pointer;
 }
 
-/* The meta line (`.place-meta`): online, members, and E2E at its end. */
+/* The meta line (`.place-meta`): online, members and syncing facts. */
 .hub-exp-pixel .hub-scope-space-header.hub-part-meta {
   display: flex;
   align-items: center;

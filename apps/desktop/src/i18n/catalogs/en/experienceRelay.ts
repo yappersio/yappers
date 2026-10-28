@@ -2,14 +2,8 @@
 // portals overlay on art. Experience names stay in appearance. Owned by
 // P2-relay. Micro-labels are written in sentence case here and set in caps
 // by their style (the name's own language decides the casing of names).
-// Encryption is stated only where it is true: Space channels are end-to-end
-// encrypted (owner decision D2, flipped 2026-09-26).
 
 export const experienceRelayMessages = {
-  encryption: {
-    /** The encryption abbreviation drawn by the portal. */
-    short: "E2EE",
-  },
   doors: {
     /** The door column's head: "SPACES 04". */
     head: "Spaces",

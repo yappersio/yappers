@@ -11,9 +11,8 @@
 // word in one grid cell (8.1), so a state change moves nothing around it.
 // An experience that opts into details (`ShellMetrics.statusDetail`, Relay's
 // status line) also states this device's node id, the Space jump under way
-// ("Jumping // TCR -> IST", with "E2EE": a Space's content is end-to-end
-// encrypted) and, during a call, how many of its links run direct and through
-// a relay. Nothing else: no handshake or latency the app cannot show.
+// ("Jumping // TCR -> IST") and, during a call, how many of its links run
+// direct and through a relay. Nothing else: no handshake or latency the app cannot show.
 
 import { useEffect, useRef } from "react";
 import { useStore } from "zustand";
@@ -81,7 +80,6 @@ export function statusDetails(text: MessageCatalog["shell"]["status"], facts: St
   if (facts.travel !== null) {
     const { from, to } = facts.travel;
     said(text.jumping(from, to), text.jumpingSpoken(from, to));
-    said(text.e2ee, text.e2eeSpoken);
   } else if (facts.call !== null) {
     const paths = callPaths(facts.call);
     if (paths.direct + paths.relayed > 0) said(text.paths(paths.direct, paths.relayed));

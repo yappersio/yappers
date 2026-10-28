@@ -651,8 +651,7 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(foot).toContain(">Connected to 15 people<");
     expect(foot).toContain(">12 direct<");
     expect(foot).toContain(">3 through a relay<");
-    // Owner, 2026-10-25: the row leaves "E2EE" to the open card, which says it in full.
-    expect(foot).not.toContain(">E2EE</abbr>");
+    expect(foot).not.toContain("End-to-end encrypted");
     expect(foot).not.toContain('data-part="sync-card"');
     // The row's glyph draws the same capped mesh, small.
     expect(foot).toContain('data-size="glyph"');
@@ -663,7 +662,7 @@ describe("ScopedMemberPanel in each concept", () => {
     const closed = renderMeshFoot(1, 0, false);
     expect(closed).toContain(">Connected to 1 person<");
     expect(closed).toContain(">1 direct<");
-    expect(closed).not.toContain(">E2EE</abbr>");
+    expect(closed).not.toContain("End-to-end encrypted");
     expect(closed).not.toContain("data-open");
     // With nothing linked the row says so, without a "0 direct".
     const alone = renderMeshFoot(0, 0, false);
@@ -674,7 +673,7 @@ describe("ScopedMemberPanel in each concept", () => {
     const controls = open.match(/aria-expanded="true" aria-controls="([^"]+)"/)?.[1];
     expect(controls).toBeDefined();
     expect(open).toContain(`<section id="${controls}" data-scope="space-members" data-part="sync-card"`);
-    expect(open).toContain(">End-to-end encrypted<");
+    expect(open).not.toContain("End-to-end encrypted");
   });
 
   it("collapses Open Sky's card to who is here once presence answers, with Show all", () => {

@@ -529,8 +529,6 @@ export interface JumpText {
   toIndex: string | null;
   fromMembers: number | null;
   toMembers: number | null;
-  /** The jump lands in a Space, whose channels are end-to-end encrypted: the log and the tape say "E2EE". */
-  encrypted: boolean;
 }
 
 export interface JumpLayers {
@@ -770,8 +768,7 @@ export function buildJumpLayers(
     },
     "tape",
   );
-  const sealed = text.encrypted ? `${copy.encryption.short} \u25b8 ` : "";
-  tape.textContent = `${copy.portal.tape(text.fromCode, text.toCode)}${sealed}`.repeat(6);
+  tape.textContent = `${copy.portal.tape(text.fromCode, text.toCode)}`.repeat(6);
   bandGroup.append(...(options.quick ? [band, hairline] : [edge, band, hairline, tape]));
 
   const tones = { lime: LIME, orange: ORANGE, paper: PAPER } as const;
@@ -867,8 +864,7 @@ export function buildJumpLayers(
     item.append(name, rest, mark);
     return item;
   };
-  const logStatus = text.encrypted ? copy.encryption.short : "";
-  log.append(row(copy.portal.log, `${text.fromCode} \u2192 ${text.toCode}`, logStatus, true, "log-head"));
+  log.append(row(copy.portal.log, `${text.fromCode} \u2192 ${text.toCode}`, "", true, "log-head"));
   const lines: Array<[string, HTMLElement | string, HTMLElement | string]> = [
     [copy.portal.from, userText(doc, text.fromLabel), userText(doc, text.fromCode)],
     [copy.portal.to, userText(doc, text.toLabel), userText(doc, text.toCode)],

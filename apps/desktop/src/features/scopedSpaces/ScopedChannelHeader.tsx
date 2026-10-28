@@ -53,8 +53,7 @@ export interface ScopedChannelHeaderProps {
  *
  * Every part carries an anatomy hook, so each experience's skin draws the
  * header its concept shows: Relay's category kicker line is rendered here
- * and shown only by its skin. The channel's
- * topic sits under its name (test round 1, T29b): one line, and a click opens
+ * and shown only by its skin. The channel's topic sits under its name (test round 1, T29b): one line, and a click opens
  * a long one in full (`ScopedChannelTopic`).
  */
 export function ScopedChannelHeader({

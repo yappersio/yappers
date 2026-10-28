@@ -59,7 +59,7 @@ describe("Open Sky's Space header", () => {
   it("offers Retry only after a failed load, in Turkish too", () => {
     const ready = html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="ready" onRetry={() => undefined} />);
     expect(byRole(ready, "button", "Retry")).toBeNull();
-    expect(findAll(parseMarkup(ready), { "data-part": "sync" })).toHaveLength(0);
+    expect(textContent(byRole(ready, "status") as MarkupNode)).toBe("");
     expect(findAll(parseMarkup(ready), { "data-part": "e2ee" })).toHaveLength(0);
     const failed = html(<SpaceHeader space={TOKYO} place={TOKYO_PLACE} status="error" onRetry={() => undefined} />, "tr");
     expect(byRole(failed, "button", "Tekrar dene")).not.toBeNull();

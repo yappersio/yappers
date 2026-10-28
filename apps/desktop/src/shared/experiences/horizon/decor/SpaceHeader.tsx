@@ -1,5 +1,12 @@
-// Horizon's Space header: the menu title, code and id prefix, and reported
-// member and online facts. The place line shows refresh status when needed.
+// Horizon's Space header (design-system 4.4 "Space header"; the mockup's
+// `.sb-head`): the name in Display 20, a place line in Fira caps with the
+// Space's code and id prefix ("IST" and "7F3A9C21", a middle dot between),
+// whatever its backdrop (a Space whose backdrop is an artwork is not in
+// Istanbul), and the meta line: the online dot and count and the member count
+// when the app knows them. The refresh state shows in the place line only
+// while it is true.
+// The Space menu ends the name's row; the screen's own actions and member
+// count sit beside the header (the skin places them).
 
 import { ChevronDown, RefreshCw } from "lucide-react";
 

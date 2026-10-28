@@ -713,7 +713,5 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   emptyChannelCaption: "Henüz mesaj yok. Merhaba de.",
   attachmentSavedOffline: "Çevrimdışı kayıtlı",
 
-  // Encryption statements, where the concepts draw them (owner decision D2, flipped 2026-09-26).
-
   errorMessage: (code: string | null): string => commandErrorMessage("tr", code, "scopedSpaces.errorMessage"),
 };

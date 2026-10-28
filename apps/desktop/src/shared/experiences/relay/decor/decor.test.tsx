@@ -225,10 +225,10 @@ describe("Relay door column", () => {
 describe("Relay place card", () => {
   const props = { space: { id: "tokyo", name: "Tokyo Crew", code: "TCR" }, place: defaultSpacePlace("tokyo") };
 
-  it("keeps the meta line and shows the sync row only while refreshing or after a failure", () => {
+  it("keeps the meta line and a mounted status region, stating refresh only while it is true", () => {
     const ready = render(<SpaceHeader {...props} status="ready" />);
     expect(hasPart(ready, "space-header", "meta")).toBe(true);
-    expect(hasPart(ready, "space-header", "sync")).toBe(false);
+    expect(textContent(byRole(ready, "status") as MarkupNode)).toBe("");
     const refreshing = render(<SpaceHeader {...props} status="refreshing" />);
     expect(textContent(byRole(refreshing, "status") as MarkupNode)).toBe("Refreshing");
     const failed = render(<SpaceHeader {...props} status="error" />, "tr");
@@ -283,7 +283,7 @@ describe("Relay Space peek", () => {
 describe("Relay channel origin", () => {
   const props = { channel: { id: "c1", name: "genel" }, space: { id: "tokyo", name: "Tokyo Crew" }, place: defaultSpacePlace("tokyo") };
 
-  // THEME2: the origin is the small lime "#" tile only; the welcome and the encryption note are
+  // THEME2: the origin is the small lime "#" tile only; the welcome and start line are
   // the channel view's own lines in every look (features/scopedSpaces/ScopedChannelStart).
   it("draws the channel origin as a decorative mark, with no words of its own", () => {
     const root = parseMarkup(render(<ChannelStart {...props} />));

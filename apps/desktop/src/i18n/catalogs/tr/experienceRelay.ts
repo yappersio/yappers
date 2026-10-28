@@ -3,9 +3,6 @@
 import type { MessageCatalog } from "../../types";
 
 export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
-  encryption: {
-    short: "E2EE",
-  },
   doors: {
     head: "Space'ler",
     tag: "Herkes [doğrudan] bağlanır",

@@ -2409,12 +2409,15 @@
     font-variant-ligatures: none;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    white-space: pre;
+    white-space: nowrap;
   }
 
   .hub-scope-channel-header.hub-part-title-row {
     align-items: baseline;
     gap: 5px;
+  }
+
+  .hub-scope-channel-header.hub-part-kicker + .hub-scope-channel-header.hub-part-title-row {
     margin-block-start: 6px;
   }
 

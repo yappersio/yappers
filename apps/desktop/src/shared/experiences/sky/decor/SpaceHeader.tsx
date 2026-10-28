@@ -1,6 +1,15 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Open Sky's Space header: the menu title, member and online facts, and a
-// sync strip only while refreshing or after a failure, with Retry.
+// Open Sky's Space header (design-system 4.1 "Space header"; the mockup's
+// `.space-head` and `.sync`): the name is the Space menu, its chevron beside
+// it (from `menu`), the member and online counts and the syncing state the
+// app can prove under it, and under the header the sync strip, where the
+// Space's sync state reads and, after a failed load, Retry sits. The strip
+// says only what is true: "Catching up..." with the refresh glyph while the
+// Space refreshes, "Couldn't refresh" when that failed. The refresh text is
+// one live region that stays mounted, so every change is announced; the
+// strip's chrome collapses when calm. The header
+// grid (the name, the member count, Invite) is the Space navigation's
+// (styles/skins/spaces.css); the parts of this slot join it.
 
 import { ChevronDown, RefreshCw, Waypoints } from "lucide-react";
 
@@ -16,6 +25,7 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
   const shellText = messages.shell.spaceHeader;
   const format = new Intl.NumberFormat(localeTag);
   const Glyph = status === "refreshing" ? RefreshCw : Waypoints;
+  const calm = status !== "refreshing" && status !== "error";
   const online = facts?.online ?? null;
   const members = facts?.members ?? null;
   const syncing = facts?.syncing ?? null;
@@ -82,21 +92,21 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
           </span>
         )}
       </p>
-      {(status === "refreshing" || status === "error") && (
-        <div data-scope="space-header" data-part="sync" data-tone={status === "error" ? "danger" : "info"} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync">
+      <div data-scope="space-header" data-part="sync" data-state={calm ? "calm" : status} data-tone={status === "error" ? "danger" : "info"} className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync">
+        {!calm && (
           <span data-scope="space-header" data-part="sync-glyph" aria-hidden="true" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-sync-glyph">
             <Glyph size={14} />
           </span>
-          <p data-scope="space-header" data-part="status" data-type="meta" role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-status">
-            {status === "error" ? text.failed : status === "refreshing" ? text.refreshing : ""}
-          </p>
-          {status === "error" && onRetry !== undefined && (
-            <HubButton variant="quiet" size="xs" onClick={onRetry}>
-              {shellText.retry}
-            </HubButton>
-          )}
-        </div>
-      )}
+        )}
+        <p data-scope="space-header" data-part="status" data-type="meta" role="status" className="hub-has-scope hub-scope-space-header hub-has-part hub-part-status">
+          {!calm && (status === "error" ? text.failed : text.refreshing)}
+        </p>
+        {status === "error" && onRetry !== undefined && (
+          <HubButton variant="quiet" size="xs" onClick={onRetry}>
+            {shellText.retry}
+          </HubButton>
+        )}
+      </div>
     </div>
   );
 }

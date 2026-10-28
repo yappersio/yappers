@@ -1,5 +1,10 @@
-// Night Transit's station sign: the place banner, Space menu, line badge,
-// name and reported facts. Refresh and Retry sit beside the menu.
+// Night Transit station sign (design-system 4.2 "Station sign"; the
+// mockup's `.spacecard`): the Space's place as a banner under a shade, the
+// Space menu's own glass chevron at its top (from `menu`), the line badge
+// with the Space's two-character code and the name in condensed 28, and
+// under the name the online, member and syncing facts the app can prove,
+// where the mockup's facts line sits. The rail of the channel line starts
+// under the badge. A failed load offers Retry beside the Space menu.
 
 import { ChevronDown, RotateCcw } from "lucide-react";
 import type { CSSProperties } from "react";

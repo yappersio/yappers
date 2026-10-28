@@ -45,7 +45,7 @@ export function ScopedChannelStart({
         <p data-scope="space-channel" data-part="start-line" data-type="caption"
           className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-line"
         >
-          <span>{text.channelStartLine}</span>
+          {text.channelStartLine}
         </p>
       </div>
     </div>

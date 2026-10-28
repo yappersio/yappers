@@ -1,6 +1,12 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Pixel City's place header: the place art and menu plate, reported member
-// and online facts, and a refresh sign with Retry when needed.
+// Pixel City's place header (design-system 4.5 "Place header"; the mockup's
+// `.place` and `.place-meta`): the Space's place in 136 px -- an artwork as
+// the mockup frames it -- fading into the panel through
+// a dithered edge, with the name on a cream plate (the Space menu when the
+// screen gives one; its chevron shows only then). A sign states the refresh
+// state only while it is true ("REFRESHING", "COULDN'T REFRESH" with Retry).
+// Under it the meta line states what the app can prove: members online
+// ("6 here now"), the member count and a syncing state.
 
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { useRef } from "react";

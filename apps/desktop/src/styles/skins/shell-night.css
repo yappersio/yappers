@@ -889,7 +889,7 @@
   inset-block-start: 10px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--hub-space-2);
   /* The row is as tall as its 28 px card buttons. */
   min-height: 28px;

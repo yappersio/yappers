@@ -274,7 +274,7 @@ describe("status pill", () => {
     expect(hasPart(html, "status-pill", "detail")).toBe(false);
   });
 
-  it("states the node id, then the jump with its encryption, else a call's connected paths", () => {
+  it("states the node id, then the jump, else a call's connected paths", () => {
     const text = enShell.status;
     const participant = (link: ScopedVoiceParticipant["link"]) => ({ link }) as unknown as ScopedVoiceParticipant;
     const call = [
@@ -288,7 +288,6 @@ describe("status pill", () => {
     expect(statusDetails(text, { deviceId: "7f3a9c21e0", travel, call })).toEqual([
       { shown: "Node 7F3A\u00b79C21", spoken: "Node 7F3A\u00b79C21" },
       { shown: "Jumping TCR -> IST", spoken: "Jumping from TCR to IST" },
-      { shown: "E2EE", spoken: "End-to-end encrypted" },
     ]);
     expect(statusDetails(text, { deviceId: null, travel: null, call }).map((part) => part.shown)).toEqual([
       "1 direct \u00b7 1 relay",

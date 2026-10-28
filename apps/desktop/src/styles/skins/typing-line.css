@@ -127,8 +127,3 @@
       transform var(--hub-motion-micro) var(--hub-ease-standard);
   }
 }
-
-/* Night's former security band takes room only for an actual typing indicator. */
-.hub-exp-night .hub-scope-space-composer.hub-part-typing:has(> .hub-scope-typing-line[data-state="off"]) {
-  display: none;
-}

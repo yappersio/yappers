@@ -3,9 +3,6 @@
 import type { MessageCatalog } from "../../types";
 
 export const experienceHorizonMessages: MessageCatalog["experienceHorizon"] = {
-  encryption: {
-    full: "Uçtan uca şifreli",
-  },
   header: {
     refreshing: "Yenileniyor",
     failed: "Yenilenemedi",

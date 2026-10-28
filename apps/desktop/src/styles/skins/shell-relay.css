@@ -1244,6 +1244,17 @@
   font-variant-ligatures: none;
 }
 
+/* Keep the empty status region mounted without reserving a grid row or strip. */
+.hub-exp-relay .hub-scope-space-header.hub-part-sync[data-state="calm"] {
+  position: absolute;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
 .hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
   display: inline-flex;
   align-items: center;
@@ -1262,8 +1273,8 @@
   padding-inline: 0;
 }
 
-/* A phone's compact row shows the warning glyph and Retry: they
-   say it, and the words stay for assistive technology. */
+/* A phone's compact row shows the warning glyph and Retry; the words stay
+   available to assistive technology. */
 :root[data-mobile-runtime].hub-exp-relay .hub-scope-space-header.hub-part-sync-state:has(> .hub-scope-button.hub-part-root)
   > .hub-scope-space-header.hub-part-sync-label {
   position: absolute;
