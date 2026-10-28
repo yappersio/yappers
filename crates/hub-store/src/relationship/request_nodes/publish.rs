@@ -12,6 +12,8 @@ use crate::{RelationshipDocumentSnapshot, schema};
 use hub_core::mailbox_next::request::RequestPlain;
 use hub_viewbase::{RelationshipDocumentBaseline, prepare_relationship_document_publication};
 use redb::ReadableTable;
+#[cfg(test)]
+mod tests;
 
 /// The caller has verified the request and its latest active sender authority,
 /// and rechecks that exact authority fingerprint in this same transaction.
@@ -70,7 +72,20 @@ fn publish(
         return Ok(previous.clone());
     }
     super::super::admission::require_growth_in_write(write, local, peer, None, growth)?;
-    if super::super::quarantine::pair_quarantined_in_write(write, local, peer)? {
+    let certificate = request
+        .certificate
+        .decode()
+        .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
+    if author_denied_in_write(
+        write,
+        local,
+        hub_viewbase::RelationshipLaneSelector {
+            event_account: request.sender,
+            peer_account: request.recipient,
+            device_id: certificate.device_id,
+            device_generation: certificate.device_generation,
+        },
+    )? {
         return Err(RelationshipStoreError::SyncedDocumentRejected(
             "request pair has retained overflow denial",
         ));
@@ -163,4 +178,22 @@ fn publish(
     quarantine::advance_frontier(write, frontier)?;
     repository::persist_usage(write, &account, &directory)?;
     Ok(document)
+}
+
+fn author_denied_in_write(
+    write: &WriteTransaction,
+    local: AccountId,
+    author: hub_viewbase::RelationshipLaneSelector,
+) -> Result<bool, RelationshipStoreError> {
+    Ok(write
+        .open_table(schema::RELATIONSHIP_LANE_QUARANTINE)?
+        .get(keys::lane_selector_key(local, author).as_slice())?
+        .is_some()
+        || write
+            .open_table(schema::RELATIONSHIP_SELECTOR_QUARANTINE)?
+            .get(
+                keys::selector_quarantine_key(local, author.event_account, author.peer_account)
+                    .as_slice(),
+            )?
+            .is_some())
 }
