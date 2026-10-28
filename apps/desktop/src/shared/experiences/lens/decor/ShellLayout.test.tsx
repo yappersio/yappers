@@ -12,7 +12,7 @@ const lensSkin = sourceReader.readFileSync(new URL("../../../../styles/skins/she
 function declarations(selector: string): Record<string, string> {
   const matches: Record<string, string>[] = [];
   postcss.parse(lensSkin).walkRules((rule) => {
-    if (rule.selector !== selector) return;
+    if (rule.selector.replace(/\s+/g, " ") !== selector) return;
     // Test the normal layout; forced-colour/container overrides are distinct conditional rules.
     for (let ancestor: Container | Document | undefined = rule.parent; ancestor !== undefined; ancestor = ancestor.parent) {
       if (ancestor.type === "atrule") return;
@@ -28,7 +28,9 @@ function declarations(selector: string): Record<string, string> {
 describe("Lens top-centre Dock", () => {
   it("keeps raster/FLIP sizes aligned with CSS and reserves enough chrome for the current index dot", () => {
     expect([LENS_PX, CURRENT_LENS_PX, RING_PX]).toEqual([42, 50, 2]);
-    const inactive = declarations('[data-layout="lens"] :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) .hub-scope-switcher.hub-part-item');
+    const inactive = declarations('[data-layout="lens"] ' +
+      ':where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) ' +
+      '.hub-scope-switcher.hub-part-item');
     const current = declarations('[data-layout="lens"] .hub-scope-switcher.hub-part-item[aria-current="page"]');
     expect(Number.parseFloat(inactive["--_lens"])).toBe(LENS_PX);
     expect(Number.parseFloat(current["--_lens"])).toBe(CURRENT_LENS_PX);

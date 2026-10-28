@@ -28,10 +28,6 @@
     --hub-shadow-app-shell-3: 0 0 0 var(--hub-space-0-5) var(--hub-chrome-badge-ring-selected);
 }
 
-.hub-scope-search-pill.hub-part-root {
-
-    --hub-shadow-app-shell-4: inset 0 0 0 var(--hub-line-width) var(--hub-field-border);
-}
 
 .hub-scope-voice-chip.hub-part-root {
 

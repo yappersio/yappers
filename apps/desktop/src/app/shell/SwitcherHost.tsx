@@ -233,7 +233,9 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   buildingLive.current = { accountId, pixel, items: data.items,
     failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
-  const fitContent = `${locale}:${experience}:${data.status}:${data.items.map(item => `${item.id}:${itemName(item)}`).join("|")}:${[...openFolders].join("|")}`;
+  const fitContent = [locale, experience, data.status,
+    data.items.map(item => `${item.id}:${itemName(item)}`).join("|"), [...openFolders].join("|"),
+  ].join(":");
   const emptyDock = !hasSpaces && data.status === "ready";
   const density = useSwitcherFit(
     root, (horizontalMenu || experience === "horizon") && !compactSwitcher, fitContent,

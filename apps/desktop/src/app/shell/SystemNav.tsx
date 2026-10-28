@@ -130,7 +130,6 @@ function SysnavLink({
       data-scope="sysnav"
       data-part="item"
       data-kind={name === null ? "settings" : "destination"}
-      data-nav-labelled={name !== null && !tooltip ? "" : undefined}
       data-route-focus-fallback={fallback ? "" : undefined}
       className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item"
     >
@@ -182,7 +181,6 @@ interface DestinationEntryProps {
   compact: boolean;
 }
 
-/** One destination's entry, with its count on the icon's corner. */
 function DestinationEntry({
   id, icon: Icon, accountId, count, hidden, compact,
 }: DestinationEntryProps) {
@@ -216,6 +214,7 @@ function DestinationEntry({
       data-scope="sysnav"
       data-part="entry"
       data-destination={id}
+      data-nav-count={formatCount(count)}
       data-fit-hidden={hidden ? "" : undefined}
       inert={hidden || undefined}
       aria-hidden={hidden || undefined}
@@ -253,7 +252,6 @@ function DestinationEntry({
   );
 }
 
-/** Every horizontal destination participates in the same measured fit. */
 export function SystemNav({ accountId }: { accountId: string }) {
   const { messages, locale } = useI18n();
   const { pathname } = useLocation();

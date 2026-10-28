@@ -220,7 +220,8 @@
       var(--hub-px) var(--hub-px)
     );
   }
-  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]):is(:hover:not(:disabled), [data-pressed])::before {
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]):is(:hover:not(:disabled),
+    [data-pressed])::before {
     box-shadow: var(--hub-shadow-skins-primitives-9);
   }
 
@@ -395,7 +396,8 @@
   }
   /* The focus ring sits inside the chamfer (6.3): the notched ring in the focus colour
      (styles/skins/relay-notch.css). */
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible {
+  :is(.hub-scope-button,
+    .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible {
     outline: none;
   }
 

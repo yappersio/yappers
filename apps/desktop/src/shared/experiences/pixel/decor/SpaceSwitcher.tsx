@@ -1,26 +1,6 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Pixel City's skyline (design-system 4.5 "Skyline", 9.5; the mockup's
-// `.lm`): every Space is its landmark's sprite standing on the fisheye
-// horizon, 96 px apart from x 316, with its name on a sign below (the
-// current Space's sign is a cream plate). A Space with unread messages
-// shows a square dot on its sign, one with mentions a vermilion count over
-// its landmark, one this device is in voice with a stepped equaliser; one
-// still syncing stands as a scaffold. A dithered column of light rises
-// behind the current landmark in steps and sinks when a portal leaves it.
-// A crane creates a Space and a door joins one. Lit windows and beacons
-// blink in steps (ambient). Folders stand as a sign with their count. At
-// idle it makes every Space's portal picture, so a travel's Prepare finds
-// them.
-//
-// Behaviour is the host's: every item spreads `useSwitcherItem` on its one
-// focusable element (roving focus, keys, activation, prepare on hover, the
-// context menu). More landmarks than the bar holds scroll (owner 2026-09-29,
-// useSwitcherScroller): the landmarks run along the static ground between
-// the skyline's start and the crane, each re-standing on the fisheye horizon
-// where it now is as it moves (a base per x, written straight to its entry),
-// the ends fade in two pixel steps where the street goes on, the wheel
-// scrolls it, and the current landmark scrolls into view. The crane and the
-// door stay pinned after the street.
+// Natural sign widths keep names readable without changing the skyline art.
+// Per-entry horizon positions follow scroll; create and join remain pinned.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
@@ -59,6 +39,7 @@ import {
 import { BarBuildingsContext, useBarBuildings, useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
 import { LANDMARK_FIRST_X, horizonY } from "./skyline";
+import { useSignWidths } from "./useSignWidths";
 
 const SKELETON_ITEMS = 4;
 /** A Space's (and a folder's) box, and an action's (the mockup's `.lm` widths). */
@@ -72,55 +53,6 @@ const TRAIL_ROOM = 16;
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
-}
-
-/** Natural sign widths determine each lot's width; names keep their room on the street. */
-function useSignWidths(list: RefObject<HTMLUListElement | null>, content: unknown) {
-  const [widths, setWidths] = useState<Record<string, number>>({});
-  useLayoutEffect(() => {
-    const element = list.current;
-    if (!element) return;
-    let live = true;
-    let frame = 0;
-    const mutations = new MutationObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
-    });
-    const observe = () => mutations.observe(element, { childList: true, subtree: true });
-    const measure = () => {
-      if (!live) return;
-      mutations.disconnect();
-      const next: Record<string, number> = {};
-      const scale = element.getBoundingClientRect().width / element.offsetWidth || 1;
-      for (const entry of element.querySelectorAll<HTMLElement>("[data-index]")) {
-        const sign = entry.querySelector<HTMLElement>('[data-part="label"]');
-        if (!sign) continue;
-        const probe = sign.cloneNode(true) as HTMLElement;
-        probe.style.cssText = "position:absolute;visibility:hidden;display:flex;" +
-          "inline-size:max-content;max-inline-size:none";
-        probe.querySelectorAll<HTMLElement>('[data-part="name"]').forEach(name => {
-          name.style.cssText = "display:block;max-inline-size:none;inline-size:max-content;flex:none";
-        });
-        sign.parentElement!.append(probe);
-        next[entry.dataset.index!] = Math.max(
-          SPACE_W, Math.ceil(probe.getBoundingClientRect().width / scale) + 2,
-        );
-        probe.remove();
-      }
-      observe();
-      setWidths(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
-    };
-    observe();
-    void document.fonts.ready.then(measure);
-    document.fonts.addEventListener("loadingdone", measure);
-    return () => {
-      live = false;
-      cancelAnimationFrame(frame);
-      mutations.disconnect();
-      document.fonts.removeEventListener("loadingdone", measure);
-    };
-  }, [list, content]);
-  return widths;
 }
 
 /** The pinned actions' centres from the street's end: the crane after a lead, the door right after it. */
@@ -405,8 +337,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   }, []);
 
   const { places: street, actions } = switcherSections(items);
-  const signWidths = useSignWidths(list, items);
-  const widths = street.map(index => signWidths[index] ?? SPACE_W);
+  const signWidths = useSignWidths(list);
+  const widths = street.map(index => signWidths[items[index].id] ?? SPACE_W);
   let edge = 0;
   const xs = widths.map(width => {
     const centre = edge + width / 2;
@@ -496,6 +428,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
               data-part="entry"
               data-kind={item.kind}
               data-index={index}
+              data-item-id={item.id}
               data-centre={x}
               data-current={item.id === currentId ? "" : undefined}
               style={style} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"

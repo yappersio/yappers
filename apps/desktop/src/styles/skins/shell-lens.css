@@ -35,16 +35,13 @@
   /* --c-index: the red index dot under the focused Space */
   --lens-index: #e2231a;
   /* .lens--add inset ring and its hover */
-  --lens-add-ring: inset 0 0 0 1.5px rgba(22, 23, 26, 0.16);
-  --lens-add-ring-hover: inset 0 0 0 1.5px rgba(22, 23, 26, 0.3);
+  --lens-add-ring: inset 0 0 0 var(--hub-line-width) rgba(22, 23, 26, 0.16);
+  --lens-add-ring-hover: inset 0 0 0 var(--hub-line-width) rgba(22, 23, 26, 0.3);
   /* .mark i: the aperture mark's glass and glyph */
   --lens-mark-glass: radial-gradient(circle at 34% 28%, #454852, #17181b 68%);
   --lens-mark-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.6);
   --lens-mark-glyph: #e9ebef;
   /* .search: the band's search pill, its hover */
-  --lens-search-bg: rgba(255, 255, 255, 0.66);
-  --lens-search-bg-hover: #fff;
-  --lens-search-ring-hover: 0 0 0 1px rgba(22, 23, 26, 0.13), 0 2px 8px -4px rgba(22, 23, 26, 0.18);
   /* .netstat .ok halo */
   --lens-ok-halo: 0 0 0 3px rgba(31, 168, 90, 0.15);
   /* .chhead (text view): the frosted glass header */
@@ -93,14 +90,11 @@
   --lens-glass-hi-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.6), inset 0 1px 2.5px rgba(0, 0, 0, 0.45);
   --lens-avatar-drop: 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
   --lens-index: #ff4d42;
-  --lens-add-ring: inset 0 0 0 1.5px rgba(255, 255, 255, 0.16);
-  --lens-add-ring-hover: inset 0 0 0 1.5px rgba(255, 255, 255, 0.3);
+  --lens-add-ring: inset 0 0 0 var(--hub-line-width) rgba(255, 255, 255, 0.16);
+  --lens-add-ring-hover: inset 0 0 0 var(--hub-line-width) rgba(255, 255, 255, 0.3);
   --lens-mark-glass: radial-gradient(circle at 34% 28%, #4a4d57, #0d0e10 68%);
   --lens-mark-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.7);
   --lens-mark-glyph: #e9ebef;
-  --lens-search-bg: rgba(255, 255, 255, 0.05);
-  --lens-search-bg-hover: rgba(255, 255, 255, 0.08);
-  --lens-search-ring-hover: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 2px 8px -4px rgba(0, 0, 0, 0.5);
   --lens-ok-halo: 0 0 0 3px rgba(63, 208, 126, 0.16);
   --lens-header-frost: rgba(26, 27, 30, 0.8);
   --lens-window-sky: #26356e;
@@ -140,10 +134,6 @@
     --hub-chrome-badge-ring: var(--hub-bg-window);
     --hub-chrome-badge-ring-selected: var(--hub-bg-window);
     --hub-chrome-text-muted: var(--hub-text-secondary);
-    /* Icon buttons only, at every width (`.navbtn`'s own 36 x 30 leaves no room for a label
-     * beside it): without this, the shell's default responsive switch to labels from 1600 px
-     * breaks a route name across lines inside that fixed box instead. */
-    --hub-sysnav-labels: icons;
     color: var(--hub-text-primary);
   }
 
@@ -368,7 +358,8 @@
 
   /* `.lens`: 42 px (the current one 50), a 2 px metal ring, the lens drop; it lifts on hover and
    * presses to 0.94 on the spring. */
-  [data-layout="lens"] :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) .hub-scope-switcher.hub-part-item {
+  [data-layout="lens"] :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock]))
+    .hub-scope-switcher.hub-part-item {
     --_lens: 42px;
     display: block;
     width: var(--_lens);
@@ -504,24 +495,14 @@
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
-    inset-block-start: -5px;
-    inset-inline: auto -6px;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
     border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-attention-fg);
     background: var(--hub-badge-attention-bg);
     box-shadow: var(--hub-shadow-skins-shell-lens-1);
-    font: 700 10px/16px var(--hub-font-ui);
     text-align: center;
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
-    inset-block-start: -3px;
-    inset-inline: auto -3px;
-    width: 10px;
-    height: 10px;
     border-radius: 50%;
     background: var(--hub-badge-dot);
     box-shadow: var(--hub-shadow-skins-shell-lens-1);
@@ -545,7 +526,7 @@
     height: calc(100% + 10px);
     fill: none;
     stroke: var(--hub-text-tertiary);
-    stroke-width: 1.5;
+    stroke-width: var(--hub-line-width);
     stroke-linecap: round;
     pointer-events: none;
   }
@@ -1358,39 +1339,4 @@
 .hub-exp-lens .hub-scope-switcher[data-empty-dock] [data-switcher-item][data-action] {
   padding-inline: var(--hub-space-2);
   border-radius: var(--hub-radius-control);
-}
-
-.hub-exp-lens .hub-scope-switcher[data-empty-dock] .hub-part-thumb-frame {
-  position: static;
-  display: grid;
-  place-items: center;
-  flex: none;
-  inline-size: var(--hub-space-5);
-  block-size: var(--hub-space-5);
-  margin: 0;
-  transform: none;
-}
-
-.hub-exp-lens .hub-scope-switcher.hub-part-actions {
-  gap: var(--hub-space-2);
-  padding-inline: 0;
-}
-
-.hub-exp-lens .hub-scope-switcher [data-switcher-item] > .hub-part-badge[data-kind="count"] {
-  position: absolute;
-  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
-  transform: none;
-  min-inline-size: var(--hub-space-3-5);
-  max-inline-size: var(--hub-space-6);
-  block-size: var(--hub-space-3-5);
-  padding-inline: var(--hub-space-0-5);
-  font-size: var(--hub-space-2-5);
-}
-
-.hub-exp-lens .hub-scope-switcher [data-switcher-item] > .hub-part-badge[data-kind="dot"] {
-  position: absolute;
-  inset: var(--hub-space-2) var(--hub-space-2) auto auto;
-  inline-size: var(--hub-space-1-5);
-  block-size: var(--hub-space-1-5);
-  transform: none;
 }

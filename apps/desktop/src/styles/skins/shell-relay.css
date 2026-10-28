@@ -46,7 +46,6 @@
    SHELL GRID (4.6 "Shell", 9.9): 40 title bar; 96 doors, 264 nav, stage, 272 context.
    ====================================================================== */
 .hub-exp-relay .hub-scope-shell.hub-part-root {
-  --hub-sysnav-labels: always;
   /* The doors stack: menus, the folder popover and the peek open beside them. */
   --hub-switcher-orientation: vertical;
   /* The status line states the node id, the jump and the call's paths. */

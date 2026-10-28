@@ -17,13 +17,13 @@
   [data-kind="create"]
   [data-switcher-item] {
   opacity: 0.55;
-  transform: scale(0.8);
 }
 .hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
   [data-kind="join"]
   [data-switcher-item] {
   opacity: 0;
-  transform: translate(var(--hub-dock-action-dx), var(--hub-dock-action-dy)) scale(0.65);
+  transform: translate(round(nearest, var(--hub-dock-action-dx), 1px),
+    round(nearest, var(--hub-dock-action-dy), 1px));
   pointer-events: none;
 }
 .hub-scope-switcher [data-dock-action-name] {

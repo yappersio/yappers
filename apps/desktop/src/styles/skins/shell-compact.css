@@ -96,5 +96,3 @@
   & .hub-scope-voice-chip.hub-part-root > .hub-scope-icon-button { display: none; }
   & .shell-spaces-menu { gap: var(--hub-space-1); padding-inline: var(--hub-space-2); }
 }
-.hub-exp-pixel .hub-scope-shell.hub-part-root[data-width="compact"] [data-layout="pixel"] .hub-scope-switcher[data-presentation="menu"] {
-}

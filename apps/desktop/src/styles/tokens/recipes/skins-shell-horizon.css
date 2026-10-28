@@ -10,14 +10,14 @@
           var(--horizon-lens-ring-focus) calc(var(--act) * 100%),
           var(--horizon-lens-ring)
         ),
-      0 calc(8px / var(--hs)) calc(18px / var(--hs)) calc(-4px / var(--hs)) var(--horizon-lens-drop);
+      0 8px 18px -4px var(--horizon-lens-drop);
   }
 
   .hub-scope-switcher.hub-part-item:focus-visible
     .hub-scope-horizon-beacon.hub-part-lens {
 
-    --hub-shadow-skins-shell-horizon-2: 0 0 0 calc(2px / var(--hs)) var(--hub-focus-halo),
-      0 0 0 calc(4px / var(--hs)) var(--hub-focus-ring);
+    --hub-shadow-skins-shell-horizon-2: 0 0 0 2px var(--hub-focus-halo),
+      0 0 0 4px var(--hub-focus-ring);
   }
   .hub-scope-horizon-beacon.hub-part-sonar {
 

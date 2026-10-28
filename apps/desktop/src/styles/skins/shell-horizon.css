@@ -62,7 +62,6 @@
     0 8px 20px -10px rgba(2, 9, 26, 0.7);
   --horizon-pill-hover: rgba(11, 21, 42, 0.6);
   /* .jump kbd */
-  --horizon-kbd: rgba(255, 255, 255, 0.08);
   /* .brand: the wordmark's shadows */
   --horizon-brand-shadow: 0 1px 8px rgba(2, 10, 30, 0.6);
   --horizon-brand-mark-shadow: drop-shadow(0 1px 6px rgba(2, 10, 30, 0.5));
@@ -594,12 +593,6 @@
     }
   }
 
-  /* Keep the wordmark clear while preserving the action pills' right edge. */
-
-  /* "Ctrl K": the keys one Fira space apart */
-
-  /* .netpill: the status pill at the right, 162 px in: 24 px clear of the 138 px caption buttons
-     (the concept's 152 left it against them, T66) */
   .hub-scope-shell.hub-part-status {
     z-index: var(--hub-layer-local-overlay);
     height: 32px;
@@ -714,21 +707,23 @@
       opacity var(--_glide);
   }
 
-  /* The lens box: 58 px scaled to the pose's size, centred on the arc. */
+  /* Physical box sizes avoid resampling the resting lenses. */
   .hub-scope-switcher.hub-part-entry[data-arc] .hub-scope-switcher.hub-part-item {
-    --_ring: calc(1.5px / var(--hs));
+    --_ring: var(--hub-line-width);
     position: absolute;
     left: 0;
     top: 0;
     display: block;
-    width: 58px;
-    height: 58px;
+    width: round(nearest, calc(var(--hs) * 58px), 2px);
+    height: round(nearest, calc(var(--hs) * 58px), 2px);
     padding: 0;
     border-radius: 50%;
     color: var(--hub-text-primary);
     background: none;
     box-shadow: none;
-    transform: translate(calc(var(--hx) - 29px), calc(var(--hy) - 29px)) scale(var(--hs));
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 29px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 29px), 1px));
     transition: transform var(--_glide);
     cursor: pointer;
   }
@@ -785,8 +780,13 @@
   }
 
   .hub-scope-horizon-beacon.hub-part-code {
-    font: 700 13px/1 var(--hub-font-ui);
+    font: 700 round(nearest, calc(var(--hs) * 13px), 1px)/1 var(--hub-font-ui);
     letter-spacing: 0.02em;
+  }
+
+  .hub-scope-horizon-beacon.hub-part-lens svg {
+    inline-size: round(nearest, calc(var(--hs) * 22px), 1px);
+    block-size: round(nearest, calc(var(--hs) * 22px), 1px);
   }
 
   .hub-scope-horizon-beacon.hub-part-lens[data-glyph] {
@@ -805,22 +805,25 @@
 
   /* .halo: 260 % of the beacon, lit by the focus */
   .hub-scope-horizon-beacon.hub-part-halo {
-    width: 150.8px;
-    height: 150.8px;
+    width: round(nearest, calc(var(--hs) * 150.8px), 2px);
+    height: round(nearest, calc(var(--hs) * 150.8px), 2px);
     border-radius: 50%;
     background: var(--horizon-beacon-halo);
     opacity: calc(var(--act) * 0.9);
-    transform: translate(calc(var(--hx) - 75.4px), calc(var(--hy) - 75.4px)) scale(var(--hs));
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 75.4px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 75.4px), 1px));
     pointer-events: none;
   }
 
   /* .orbit: the focused beacon's dashed ring and satellite, 9 px outside the lens */
   .hub-scope-horizon-beacon.hub-part-orbit {
-    width: 76px;
-    height: 76px;
+    width: round(nearest, calc(var(--hs) * 58px + 18px), 2px);
+    height: round(nearest, calc(var(--hs) * 58px + 18px), 2px);
     opacity: var(--act);
-    transform: translate(calc(var(--hx) - 38px), calc(var(--hy) - 38px))
-      scale(calc((var(--hs) * 58 + 18) / 76));
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 29px - 9px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 29px - 9px), 1px));
     pointer-events: none;
 
     .hub-part-orbit-turn,
@@ -856,8 +859,9 @@
     white-space: nowrap;
     text-shadow: var(--horizon-label-shadow);
     opacity: var(--lab);
-    transform: translate(var(--hx), calc(var(--hy) + var(--hs) * 29px + 2px)) translateX(-50%);
-    /* A portal grows the label by scale from its top, as the mockup's larger font does */
+    transform: translate(round(nearest, var(--hx), 1px),
+      round(nearest, calc(var(--hy) + var(--hs) * 29px + 2px), 1px))
+      translateX(round(nearest, -50%, 1px));
     transform-origin: 50% 0;
     pointer-events: none;
   }
@@ -880,10 +884,10 @@
     box-shadow: var(--horizon-beacon-ring);
     pointer-events: none;
     inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
-    min-inline-size: var(--hub-space-3-5);
-    block-size: var(--hub-space-3-5);
+    min-inline-size: var(--hub-header-badge-h);
+    block-size: var(--hub-header-badge-h);
     padding: 0 var(--hub-space-0-5);
-    font: 700 var(--hub-space-2-5)/var(--hub-space-3-5) var(--hub-font-ui);
+    font: 700 var(--hub-header-badge-font)/var(--hub-header-badge-h) var(--hub-font-ui);
     position: absolute;
     display: grid;
     place-items: center;
@@ -907,18 +911,20 @@
     box-shadow: var(--horizon-beacon-ring);
     opacity: var(--badge);
     transform: translate(
-      calc(var(--hx) + var(--hs) * 29px - 12px),
-      calc(var(--hy) + var(--hs) * 29px - 14px)
+      round(nearest, calc(var(--hx) + var(--hs) * 29px - 12px), 1px),
+      round(nearest, calc(var(--hy) + var(--hs) * 29px - 14px), 1px)
     );
     pointer-events: none;
   }
 
   .hub-scope-horizon-beacon.hub-part-skeleton {
-    width: 58px;
-    height: 58px;
+    width: round(nearest, calc(var(--hs) * 58px), 2px);
+    height: round(nearest, calc(var(--hs) * 58px), 2px);
     border-radius: 50%;
     background: var(--hub-skeleton);
-    transform: translate(calc(var(--hx) - 29px), calc(var(--hy) - 29px)) scale(var(--hs));
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 29px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 29px), 1px));
   }
 
   .hub-scope-switcher.hub-part-entry[data-kind="error"] {
@@ -927,14 +933,15 @@
     top: 64px;
     color: var(--hub-text-primary);
     text-shadow: var(--horizon-label-shadow);
-    transform: translateX(-50%);
+    transform: translateX(round(nearest, -50%, 1px));
   }
 
-  /* Search is a right-side header control; dock actions never share this row. */
-  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) .hub-scope-switcher.hub-part-entry[data-arc-action] {
+  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock]))
+    .hub-scope-switcher.hub-part-entry[data-arc-action] {
     position: absolute; width: 40px; height: 40px;
   }
-  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
+  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock]))
+    .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
     display: grid; place-items: center; width: 40px; height: 40px;
     border: var(--hub-line-width) dashed var(--hub-line-default);
     border-radius: 50%; color: var(--hub-text-secondary); background: transparent;
@@ -1041,8 +1048,6 @@
     font: 500 13px/1.35 var(--hub-font-ui);
   }
 
-  /* .tcount: an ember count on the icon's corner */
-
   .hub-scope-shell .hub-scope-sysnav.hub-part-badge
     .hub-scope-badge.hub-part-root {
     border-radius: var(--hub-radius-badge);
@@ -1051,8 +1056,6 @@
     box-shadow: var(--hub-shadow-skins-shell-horizon-4);
     font-family: var(--hub-font-ui);
   }
-
-  /* The count keeps its number without the labels too, as the concept's collapsed bar does. */
 
   /* .tsep: the rule before Settings */
   .hub-scope-sysnav.hub-part-entry[data-destination="settings"]::before {
@@ -2305,7 +2308,8 @@
     background: var(--hub-surface-aside-solid);
   }
 
-  .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"] {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"],
+  .hub-scope-status-pill.hub-part-root {
     background: var(--hub-surface-chrome-solid);
   }
 }
@@ -2329,6 +2333,18 @@
   .hub-exp-horizon {
     .hub-scope-world.hub-part-root {
       display: none;
+    }
+
+    :is(
+        .hub-scope-shell:is(.hub-part-nav, .hub-part-stage),
+        .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content,
+        .hub-scope-sysnav.hub-part-root,
+        .hub-scope-status-pill.hub-part-root,
+        .hub-scope-space-peek.hub-part-root,
+        .hub-scope-horizon-network.hub-part-root
+      ) {
+      border: 1px solid CanvasText;
+      background: Canvas;
     }
 
     .hub-scope-horizon-beacon.hub-part-lens {
@@ -2375,10 +2391,10 @@
   align-items: center;
   justify-content: center;
   gap: var(--hub-space-2);
-  inset: var(--hub-space-2) auto auto 50%;
+  inset: var(--hub-space-2) auto auto round(nearest, 50%, 1px);
   inline-size: max-content;
   block-size: var(--hub-control-md);
-  transform: translateX(-50%);
+  transform: translateX(round(nearest, -50%, 1px));
 }
 .hub-exp-horizon .hub-scope-switcher[data-empty-dock] [data-arc-action] {
   position: static;

@@ -113,7 +113,8 @@
   /* ---------------------------------------------------------------------------------------- */
   /* Focus: the same ring in the focus colour, inside the notch.                               */
 
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible,
+  :is(.hub-scope-button,
+    .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible,
   .hub-scope-messages-chooser.hub-part-card:focus-visible,
   .hub-scope-choice-cards.hub-part-item:has(> .hub-part-item-input:focus-visible),
   .hub-scope-checkbox.hub-part-input:focus-visible + .hub-part-control {
@@ -130,7 +131,8 @@
   /* The fills keep to the outer notch and drop the old inset edges.                           */
 
   :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"])::before,
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):hover::before {
+  :is(.hub-scope-button,
+    .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):hover::before {
     box-shadow: none;
   }
 
@@ -219,7 +221,8 @@
 
   .hub-exp-relay
     :is(
-      :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible,
+      :is(.hub-scope-button,
+        .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible,
       .hub-scope-messages-chooser.hub-part-card:focus-visible,
       .hub-scope-choice-cards.hub-part-item:has(> .hub-part-item-input:focus-visible),
       .hub-scope-checkbox.hub-part-input:focus-visible + .hub-part-control

@@ -889,7 +889,8 @@ function MenuButton({
         {label}
       </HubButton>
     ) : triggerKind.kind === "icon" ? (
-      <HubIconButton {...triggerProps} label={label} tooltipLabel={triggerKind.tooltipLabel} size={triggerKind.size} badge={triggerKind.badge}>
+      <HubIconButton {...triggerProps} label={label} tooltipLabel={triggerKind.tooltipLabel}
+        size={triggerKind.size} badge={triggerKind.badge}>
         {triggerKind.icon}
       </HubIconButton>
     ) : (

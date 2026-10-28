@@ -1,24 +1,6 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Horizon's arc (design-system 4.4 "Horizon arc", the signature; the mockup's
-// `.ring` and `.beacon`): every Space stands on the globe's limb as a beacon,
-// the one in focus at the apex, the rest spaced by the fisheye of
-// `beaconPose` (58 / 40 / 32 / 24 / 18 / 14 px, one 58 px box scaled by
-// transform). The focused beacon has a halo, a dashed orbit with a sun
-// satellite turning in 26 s (ambient) and a larger label; labels fade beyond
-// |k| 2.15, beacons beyond 2.35. Counts are ember badges, live voice a green
-// disc with audio lines, and a new message sends one sonar ring from its
-// Space's beacon. Groups stand on the arc too, with a folder lens.
-//
-// Many Spaces scroll along the arc (owner 2026-09-29): the focus is the
-// current Space; keyboard focus inside the arc re-centres it on the focused
-// beacon, and the mouse wheel over the arc steps it along, so every Space can
-// be reached. Beacons beyond reach (|k| > 2.9) fade out at the arc's ends
-// (`data-far`): the pointer passes through them, the arrow keys still reach
-// them and bring each to the apex. When the focus moves, every beacon glides
-// to its new place on the arc (transform and opacity transitions on the
-// look's `--spring-ring`). Create and join are the glass pills beside "Jump
-// to" in the original mockup; the actions now continue the dock's trailing arc. Behaviour is the
-// host's: every item spreads `useSwitcherItem` on its one button.
+// Beacon poses are shared with the portal so a Space switch follows the
+// same arc. Keyboard focus and wheel scrolling bring distant beacons to its apex.
 
 import { AudioLines, Link2, Plus, RotateCcw } from "lucide-react";
 import {

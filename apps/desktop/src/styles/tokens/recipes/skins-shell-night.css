@@ -35,15 +35,7 @@
 
     --hub-shadow-skins-shell-night-5: 0 0 6px 1px var(--night-seg-b);
 }
-.hub-exp-night .hub-scope-search-pill.hub-part-root {
 
-    --hub-shadow-skins-shell-night-6: inset 0 0 0 1px var(--hub-line-default);
-}
-
-.hub-exp-night .hub-scope-search-pill.hub-part-root:hover {
-
-    --hub-shadow-skins-shell-night-7: inset 0 0 0 1px var(--hub-line-strong);
-}
 
 .hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-status-pill.hub-part-dot {
 
