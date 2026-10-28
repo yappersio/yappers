@@ -45,7 +45,10 @@ impl FriendRecoveryService for FriendHistoryService {
                 .map_err(|_| FriendRecoveryServiceError::Busy)?;
             match history {
                 Some(history) => FriendRecoveryResponse::from_history(
-                    history.snapshot().clone(),
+                    history
+                        .friend_snapshot()
+                        .ok_or(FriendRecoveryServiceError::Busy)?
+                        .clone(),
                     history.governance(),
                     limit,
                 ),

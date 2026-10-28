@@ -65,8 +65,33 @@ impl Store {
             governance: operations.to_vec(),
             manifest: validated,
             card: None,
+            friend_snapshot: None,
         })
     }
+}
+
+impl VerifiedAccountRestoreHistory {
+    /// Exact validated friend transport snapshot, including routes and retained
+    /// extensions. Data-only encrypted mailbox recovery returns None; callers
+    /// must never fabricate a friend snapshot from the neutral local selection.
+    pub fn friend_snapshot(&self) -> Option<&hub_core::friend_recovery::RecoveryReadSnapshot> {
+        self.friend_snapshot.as_ref()
+    }
+}
+
+pub(super) fn require_friend_snapshot(
+    snapshot: &hub_core::friend_recovery::RecoveryReadSnapshot,
+) -> StoreResult<()> {
+    use hub_core::codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body};
+    let check = || -> Result<(), CanonicalWireError> {
+        let bytes = encode_canonical_body(snapshot)?;
+        decode_canonical_body::<hub_core::friend_recovery::RecoveryReadSnapshot>(&bytes)?;
+        Ok(())
+    };
+    check().map_err(|error| match error {
+        CanonicalWireError::Unknown(part) => StoreError::UnknownBody(part),
+        _ => StoreError::IdentityInitCorrupt("invalid restore snapshot"),
+    })
 }
 #[cfg(test)]
 mod tests;

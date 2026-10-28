@@ -15,6 +15,7 @@ fn complete_data_only_selection_is_bound_without_installing_routes_or_identity()
         )
         .unwrap();
     assert!(history.card.is_none());
+    assert!(history.friend_snapshot().is_none());
     assert_eq!(history.snapshot().account_id, fixture.local.account());
     assert_eq!(&history.snapshot().manifest, fixture.local.manifest());
     assert_eq!(history.governance(), fixture.local.authority.operations());

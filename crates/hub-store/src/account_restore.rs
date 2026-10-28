@@ -131,6 +131,7 @@ pub struct VerifiedAccountRestoreHistory {
     governance: Vec<hub_core::governance::GovernanceEnvelope>,
     manifest: hub_viewbase::ValidatedManifest,
     card: Option<hub_crypto::CryptographicallyVerifiedHubCard>,
+    friend_snapshot: Option<hub_core::friend_recovery::RecoveryReadSnapshot>,
 }
 impl VerifiedAccountRestoreHistory {
     /// Complete local selection bound to this restore attempt, independent of transport framing.
@@ -804,9 +805,7 @@ impl Store {
         snapshot: &hub_core::friend_recovery::RecoveryReadSnapshot,
         governance: &[hub_core::governance::GovernanceEnvelope],
     ) -> StoreResult<VerifiedAccountRestoreHistory> {
-        snapshot
-            .validate_shape()
-            .map_err(|_| StoreError::IdentityInitCorrupt("invalid restore snapshot"))?;
+        history::require_friend_snapshot(snapshot)?;
         if hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
             &snapshot.manifest,
             governance,
@@ -867,6 +866,7 @@ impl Store {
             governance: governance.to_vec(),
             manifest,
             card: Some(card),
+            friend_snapshot: Some(snapshot.clone()),
         })
     }
 
@@ -2213,11 +2213,22 @@ mod tests {
             manifest: old_manifest.clone(),
             card: old_card.clone(),
             routes: RecoveryRoutes::new(vec![]).unwrap(),
-            ext: Default::default(),
+            ext: postcard::from_bytes(&[3, 2, 1, 7]).unwrap(),
         };
         let verified = store
             .prepare_account_restore_history(&snapshot, &history)
             .unwrap();
+        assert_eq!(verified.friend_snapshot(), Some(&snapshot));
+        let before = store.persisted_rows_fingerprint().unwrap();
+        let mut future = snapshot.clone();
+        future.ext = postcard::from_bytes(&[3, 3, 1, 7]).unwrap();
+        assert!(matches!(
+            store.prepare_account_restore_history(&future, &history),
+            Err(StoreError::UnknownBody(
+                hub_core::codec::UnknownPart::CriticalField(3)
+            ))
+        ));
+        assert_eq!(store.persisted_rows_fingerprint().unwrap(), before);
         let device_key = crate::VaultKey::new(account, VaultRecordKind::Device);
         assert!(
             store
