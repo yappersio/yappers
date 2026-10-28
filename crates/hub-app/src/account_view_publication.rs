@@ -931,6 +931,7 @@ struct PeerContext {
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
 }
+mod request_nodes;
 
 fn build_peer_contexts(
     peers: &[AccountViewPeerGovernanceEvidence],
@@ -1059,6 +1060,7 @@ pub(crate) fn validate_synced_relationship_records(
 struct GroupedRelationshipRecords {
     events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEvent>>,
     openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpening>>,
+    requests: Vec<hub_core::mailbox_next::request::RequestPlain>,
 }
 
 fn group_relationship_records(
@@ -1067,6 +1069,7 @@ fn group_relationship_records(
 ) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
     let mut events = BTreeMap::new();
     let mut openings = BTreeMap::new();
+    let mut requests = Vec::new();
     for record in records {
         record
             .validate_for_descriptor(descriptor)
@@ -1083,6 +1086,11 @@ fn group_relationship_records(
                 })
                 .or_insert_with(Vec::new)
                 .push(event);
+        } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+                hub_core::mailbox_next::request::RequestPlain,
+            >(record.value.as_slice())?;
+            requests.push(request);
         } else {
             let opening =
                 decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())?;
@@ -1104,7 +1112,11 @@ fn group_relationship_records(
     {
         return Err(AccountViewPublicationError::EvidenceMismatch);
     }
-    Ok(GroupedRelationshipRecords { events, openings })
+    Ok(GroupedRelationshipRecords {
+        events,
+        openings,
+        requests,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1198,7 +1210,15 @@ fn reduce_relationships(
             None if !reservation.materialized => Vec::new(),
             None => return Err(AccountViewPublicationError::EvidenceMismatch),
         };
-        let grouped = group_relationship_records(&reservation.descriptor, &records)?;
+        let mut grouped = group_relationship_records(&reservation.descriptor, &records)?;
+        let request_nodes = request_nodes::reduce(
+            std::mem::take(&mut grouped.requests),
+            evidence,
+            local_governance,
+            local_manifests,
+            peers,
+            &reservation.descriptor,
+        )?;
         let reductions = reduce_relationship_lanes(
             local_account,
             peer_account,
@@ -1219,12 +1239,14 @@ fn reduce_relationships(
             }
         }
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &request_nodes.local,
             event_account: local_account,
             peer_account,
             lanes: &local_lanes,
             quarantine: direction_quarantine(evidence, local_account, peer_account)?,
         })?;
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &request_nodes.peer,
             event_account: peer_account,
             peer_account: local_account,
             lanes: &peer_lanes,
@@ -1260,12 +1282,14 @@ fn reduce_relationships(
             continue;
         }
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: local_account,
             peer_account,
             lanes: &[],
             quarantine: direction_quarantine(evidence, local_account, peer_account)?,
         })?;
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: peer_account,
             peer_account: local_account,
             lanes: &[],
@@ -1581,7 +1605,6 @@ mod relationship_peer_scope_tests {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([7; 32]),
-                    MailboxInboxId::from_bytes([8; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )

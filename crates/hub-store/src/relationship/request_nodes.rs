@@ -19,7 +19,7 @@ use hub_viewbase::RelationshipDocument;
 use redb::{ReadableDatabase, WriteTransaction};
 mod publish;
 pub(crate) mod rows;
-pub(crate) use publish::publish_in_write;
+pub(crate) use publish::{publish_admitted_in_write, publish_in_write};
 
 /// Local derived counters; not stored or sent as a second consent representation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

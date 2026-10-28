@@ -58,7 +58,7 @@ type Clock = fn() -> u64;
 
 /// The most inbound friend requests that may wait for a decision at once. A new request
 /// beyond this window is refused until retirement can reclaim relationship reservations.
-pub const MAX_PENDING_INBOUND_REQUESTS: usize = 128;
+pub use hub_store::mailbox_next::requests::MAX_PENDING_INBOUND_REQUESTS;
 
 /// The least time between two warnings that a friend request was refused at a limit.
 const LIMIT_WARNING_INTERVAL_MS: u64 = 60_000;

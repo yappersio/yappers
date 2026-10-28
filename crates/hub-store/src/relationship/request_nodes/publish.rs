@@ -22,6 +22,26 @@ pub(crate) fn publish_in_write(
     local: AccountId,
     request: &RequestPlain,
 ) -> Result<RelationshipDocumentSnapshot, RelationshipStoreError> {
+    publish(write, local, request, None)
+}
+
+/// Consumes a fresh local projection proof before publishing an incoming node.
+pub(crate) fn publish_admitted_in_write(
+    write: &WriteTransaction,
+    local: AccountId,
+    request: &RequestPlain,
+    growth: &super::super::PreparedRelationshipGrowthAdmission,
+) -> Result<RelationshipDocumentSnapshot, RelationshipStoreError> {
+    let checked = super::super::admission::check_in_write(write, growth, local, request.sender)?;
+    publish(write, local, request, Some(&checked))
+}
+
+fn publish(
+    write: &WriteTransaction,
+    local: AccountId,
+    request: &RequestPlain,
+    growth: Option<&super::super::admission::CheckedRelationshipGrowthAdmission>,
+) -> Result<RelationshipDocumentSnapshot, RelationshipStoreError> {
     let peer = if request.sender == local {
         request.recipient
     } else if request.recipient == local {
@@ -49,7 +69,12 @@ pub(crate) fn publish_in_write(
     {
         return Ok(previous.clone());
     }
-    super::super::admission::require_growth_in_write(write, local, peer, None, None)?;
+    super::super::admission::require_growth_in_write(write, local, peer, None, growth)?;
+    if super::super::quarantine::pair_quarantined_in_write(write, local, peer)? {
+        return Err(RelationshipStoreError::SyncedDocumentRejected(
+            "request pair has retained overflow denial",
+        ));
+    }
     if crate::account_blocks::is_blocked_in_write(write, local, peer)? {
         return Err(RelationshipStoreError::SyncedDocumentRejected(
             "request sender is blocked",
