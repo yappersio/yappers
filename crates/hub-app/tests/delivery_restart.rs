@@ -1,7 +1,7 @@
 use hub_app::HubApp;
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
@@ -121,6 +121,7 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -133,7 +134,6 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
             iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),
