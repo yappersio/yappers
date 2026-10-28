@@ -1,15 +1,15 @@
-// The building a person chose for a Space on Pixel City's bar (owner 2026-10-03): a device-local
-// choice per account, in its own versioned key, read tolerantly (a value that is not a building
-// of today's library, or a broken document, falls back to the automatic building) and never
-// synced. No other stored shape changes.
+// Device-local buildings per account: explicit choices and remembered automatic allocations
+// use separate keys so clearing a choice restores the Space's original automatic building.
 
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
 import { isPixelBuildingId, type PixelBuildingId } from "./buildingCatalog";
+import type { BarBuilding } from "./buildingAssignment";
 
 export const PIXEL_BUILDING_STORAGE_PREFIX = "hub.pixel-buildings.v1:";
+export const PIXEL_AUTOMATIC_STORAGE_PREFIX = "hub.pixel-buildings.automatic.v1:";
 /** A Space id is short; a key longer than this is not one. */
 const MAX_SPACE_ID_LENGTH = 200;
 /** More choices than this is not a document this app wrote. */
@@ -38,25 +38,49 @@ export function parseBuildingChoices(serialized: string | null): Choices {
 export interface BuildingChoicesState {
   accountId: string | null;
   choices: Choices;
+  automatic: Choices;
   /** Reads `accountId`'s choices (once per account switch). */
   activate(accountId: string): void;
   /** Sets (or with `null` clears, back to automatic) a Space's building; `false` when it was not kept. */
   choose(accountId: string, spaceId: string, building: PixelBuildingId | null): boolean;
+  remember(accountId: string, buildings: ReadonlyMap<string, BarBuilding>): void;
 }
 
 export function createBuildingChoicesStore(storage: () => ChoiceStorage | null) {
   return createStore<BuildingChoicesState>()((set, get) => ({
     accountId: null,
     choices: {},
+    automatic: {},
     activate(accountId) {
       if (get().accountId === accountId) return;
       let serialized: string | null = null;
+      let automatic: string | null = null;
       try {
         serialized = storage()?.getItem(`${PIXEL_BUILDING_STORAGE_PREFIX}${accountId}`) ?? null;
+        automatic = storage()?.getItem(`${PIXEL_AUTOMATIC_STORAGE_PREFIX}${accountId}`) ?? null;
       } catch {
         serialized = null;
       }
-      set({ accountId, choices: parseBuildingChoices(serialized) });
+      set({ accountId, choices: parseBuildingChoices(serialized),
+        automatic: parseBuildingChoices(automatic) });
+    },
+    remember(accountId, buildings) {
+      const current = get();
+      if (current.accountId !== accountId) return;
+      const next = { ...current.automatic };
+      let changed = false;
+      for (const [spaceId, building] of buildings) {
+        if (next[spaceId] !== undefined || current.choices[spaceId] !== undefined) continue;
+        next[spaceId] = building.id;
+        changed = true;
+      }
+      if (!changed) return;
+      try {
+        storage()?.setItem(`${PIXEL_AUTOMATIC_STORAGE_PREFIX}${accountId}`, JSON.stringify(next));
+      } catch {
+        // Keep this session stable even when device storage is full.
+      }
+      set({ automatic: next });
     },
     choose(accountId, spaceId, building) {
       const current = get();

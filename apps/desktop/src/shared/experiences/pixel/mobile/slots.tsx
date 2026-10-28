@@ -1,11 +1,13 @@
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import { useContext, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
+import { MobileVoiceContext } from "../../../../mobile/MobileVoiceBar";
 import type { MobileSlotProps } from "../../../theme/mobileKit";
 import { useMobileAmbientLoop } from "../../../ui/motion/mobileAmbient";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { CLOUD_ROWS } from "../art/sprites";
 import { PlaceScene } from "../decor/PlaceScene";
+import { useBarBuildings } from "../decor/barBuildings";
 import { PixelCanvas, PixelSprite, snappedCell } from "../decor/PixelSprite";
 import { barArtGrid } from "../decor/skyline";
 import { rooftop } from "../decor/VoiceStageDecor";
@@ -36,6 +38,9 @@ function Clouds({ look }: { look: PixelLook }) {
 }
 
 export function HeaderArt(_props: MobileSlotProps["MobileHeaderArt"]) {
+  const owner = useContext(MobileVoiceContext)!;
+  // The persistent header keeps the dock and voice-summary sprites assigned even off screen.
+  useBarBuildings(owner.accountId, owner.spaces);
   const { look, dpr, width } = useCity();
   const cell = snappedCell(2, dpr);
   const city = useMemo(() => barArtGrid(width, cell, look), [width, cell, look]);
