@@ -30,6 +30,8 @@ mod current_account;
 use current_account::Account;
 const WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+#[path = "mailbox_initial_setup/signup_transport.rs"]
+mod signup_transport;
 
 fn root(account: &Account) -> RootVaultSession {
     account
