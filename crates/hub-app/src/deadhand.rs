@@ -233,8 +233,8 @@ impl HubApp {
 
     /// Records that the app is unlocked at `now_ms`, which the inactivity
     /// timer counts from: the desktop records it while the app is unlocked
-    /// and when an unlocked app locks. Nothing is written while the timer is
-    /// off.
+    /// and when an unlocked app locks. Unreadable settings still permit an activity
+    /// write; the record is used only if readable settings enable the timer.
     pub fn record_deadhand_presence(&self, now_ms: u64) -> Result<(), DeadhandError> {
         let mut pending = self
             .app_password
@@ -246,7 +246,21 @@ impl HubApp {
         let activity = pending.unwrap_or(0).max(now_ms);
         *pending = Some(activity);
         let data_dir = self.store().data_dir();
-        let mut stored = load_settings(data_dir)?;
+        let mut stored = match load_settings_file(data_dir) {
+            Ok(stored) => stored,
+            Err(DeadhandError::Corrupt) => {
+                // Corrupt settings cannot authorize an inactivity wipe or prevent access.
+                *pending = None;
+                return Ok(());
+            }
+            Err(error @ DeadhandError::Io { .. }) => {
+                tracing::warn!(%error, "deadhand settings are unreadable; saving activity separately");
+                store_activity(data_dir, activity)?;
+                *pending = None;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         if stored.inactivity_days.is_none() {
             *pending = None;
             return Ok(());

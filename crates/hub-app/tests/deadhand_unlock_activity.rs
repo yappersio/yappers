@@ -185,3 +185,102 @@ async fn a_failed_activity_save_does_not_commit_a_new_password() {
         AppPasswordEntry::Unlocked
     ));
 }
+
+#[tokio::test]
+async fn corrupt_deadhand_settings_cannot_permanently_block_unlock() {
+    let (directory, app) = configured_account().await;
+    std::fs::write(
+        directory.path().join("deadhand.bin"),
+        b"foreign or torn settings",
+    )
+    .unwrap();
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+    assert!(!app.deadhand_inactivity_due(T0 + 100 * DAY_MS));
+}
+
+#[tokio::test]
+async fn corrupt_activity_is_repaired_by_unlock_without_reading_it_first() {
+    let (directory, app) = configured_account().await;
+    std::fs::create_dir(directory.path().join("deadhand.bin.tmp")).unwrap();
+    std::fs::write(
+        directory.path().join("deadhand.activity"),
+        b"foreign or torn activity",
+    )
+    .unwrap();
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap().last_unlocked_ms(),
+        Some(UNLOCK_AT)
+    );
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+}
+
+#[tokio::test]
+async fn unreadable_settings_still_save_activity_and_allow_unlock() {
+    let (directory, app) = configured_account().await;
+    let settings = directory.path().join("deadhand.bin");
+    let saved = std::fs::read(&settings).unwrap();
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+    drop(app);
+    std::fs::remove_dir(&settings).unwrap();
+    std::fs::write(&settings, saved).unwrap();
+    assert_eq!(
+        hub_app::deadhand_start(directory.path(), T0 + 4 * DAY_MS, &[])
+            .await
+            .unwrap(),
+        hub_app::DeadhandStart::Continue
+    );
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap().last_unlocked_ms(),
+        Some(UNLOCK_AT)
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_activity_record_does_not_block_a_writable_replacement() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (directory, app) = configured_account().await;
+    std::fs::create_dir(directory.path().join("deadhand.bin.tmp")).unwrap();
+    let activity = directory.path().join("deadhand.activity");
+    std::fs::write(&activity, b"unreadable activity").unwrap();
+    // Allow writes and replacement, but refuse reads of the old file.
+    let guard = std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0x2 | 0x4)
+        .open(&activity)
+        .unwrap();
+    assert!(std::fs::read(&activity).is_err());
+    assert!(matches!(
+        app.unlock_app_password(VaultPassword::new(PASSWORD), UNLOCK_AT)
+            .await
+            .unwrap(),
+        AppPasswordEntry::Unlocked
+    ));
+    drop(guard);
+    drop(app);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        app.deadhand_settings().unwrap().last_unlocked_ms(),
+        Some(UNLOCK_AT)
+    );
+}
