@@ -23,6 +23,42 @@ fn key(local: AccountId, peer: AccountId, node: &[u8; 32]) -> Vec<u8> {
     .concat()
 }
 
+/// Bounded point lookup of opaque request evidence with exact key/pair identity.
+pub(super) fn get<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    local: AccountId,
+    peer: AccountId,
+    node: hub_core::ids::RelationshipEventId,
+    table: &T,
+) -> Result<Option<hub_core::codec::CanonicalBytes<RequestPlain, 3591>>, RelationshipStoreError> {
+    let key = key(local, peer, node.as_bytes());
+    let Some(value) = table.get(key.as_slice())? else {
+        return Ok(None);
+    };
+    if value.value().len() > 3591 {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship request row length",
+        ));
+    }
+    let bytes =
+        hub_core::codec::CanonicalBytes::<RequestPlain, 3591>::from_bytes_preserving_unknown(
+            value.value().to_vec(),
+        )
+        .map_err(|_| RelationshipStoreError::Corrupt("relationship request row encoding"))?;
+    let (request, _) = bytes
+        .decode_preserving_unknown()
+        .map_err(|_| RelationshipStoreError::Corrupt("relationship request row encoding"))?;
+    if !((request.sender == local && request.recipient == peer)
+        || (request.sender == peer && request.recipient == local))
+        || hub_core::relationship_publication::derive_relationship_mailbox_request_id(&request).ok()
+            != Some(node)
+    {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship request row identity",
+        ));
+    }
+    Ok(Some(bytes))
+}
+
 /// Point-checks exact already admitted evidence; this grants no new authority.
 pub(crate) fn contains_exact(
     write: &WriteTransaction,

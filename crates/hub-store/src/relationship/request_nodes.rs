@@ -16,7 +16,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_viewbase::RelationshipDocument;
-use redb::WriteTransaction;
+use redb::{ReadableDatabase, WriteTransaction};
 mod publish;
 pub(crate) mod rows;
 pub(crate) use publish::publish_in_write;
@@ -156,4 +156,29 @@ pub(crate) fn contains_in_write(
     let expected = RelationshipDocumentRecord::mailbox_request(request)
         .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
     Ok(document.records()?.iter().any(|record| record == &expected))
+}
+
+impl RelationshipRepository<'_> {
+    /// Reads exact R from the durable relationship source, including future
+    /// critical bytes as opaque evidence. This grants no consent or capability;
+    /// acceptance/preview callers still require the current contact projection.
+    pub fn requested_node(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        node: hub_core::ids::RelationshipEventId,
+    ) -> Result<
+        Option<
+            hub_core::codec::CanonicalBytes<hub_core::mailbox_next::request::RequestPlain, 3591>,
+        >,
+        RelationshipStoreError,
+    > {
+        let read = self.store.database().begin_read()?;
+        rows::get(
+            local,
+            peer,
+            node,
+            &read.open_table(crate::schema::RELATIONSHIP_REQUEST_NODES)?,
+        )
+    }
 }
