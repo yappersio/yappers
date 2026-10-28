@@ -1,3 +1,5 @@
+//! Live sibling history admission revalidates its authenticated context before effects.
+//! Mailbox own-history uses its separate atomic repository receiver.
 use hub_core::{
     codec::CanonicalWireError,
     dm_history::{DecodedDmHistoryEntry, DmHistoryEntry},
@@ -10,12 +12,10 @@ use hub_store::{CopiedArchiveMessage, LocalIdentity};
 use super::DmHistoryError;
 use crate::{HubApp, sync::AuthorizedPeerContext};
 
-/// Where a copied history entry comes from: a live session with an authenticated sibling, or
-/// an own-account mailbox packet a current sibling signed (P-SIBLING-MAILBOX-CARRIER).
+/// Live copied history retains the authenticated sibling session's current authority.
 #[derive(Clone, Copy)]
 pub(super) enum CopySource<'a> {
     Session(&'a AuthorizedPeerContext),
-    Mailbox { device: DeviceId, generation: u32 },
 }
 
 impl CopySource<'_> {
@@ -23,12 +23,10 @@ impl CopySource<'_> {
     fn sibling(self) -> (DeviceId, u32) {
         match self {
             Self::Session(context) => (context.peer_device_id(), context.peer_device_generation()),
-            Self::Mailbox { device, generation } => (device, generation),
         }
     }
 
-    /// The session's authority still holds; for a mailbox copy, its author is still a current
-    /// sibling.
+    /// The authenticated session and its local/peer device authority still hold.
     fn revalidate(
         self,
         app: &HubApp,
@@ -39,23 +37,16 @@ impl CopySource<'_> {
             Self::Session(context) => {
                 super::authorization::revalidate(app, identity, device, context)
             }
-            Self::Mailbox {
-                device: sibling,
-                generation,
-            } => super::authorization::validate_mailbox_sibling(
-                app, identity, device, sibling, generation,
-            ),
         }
     }
 }
 
-pub(super) async fn apply(
+pub(super) async fn apply_entry(
     app: &HubApp,
     identity: LocalIdentity,
     device: &std::sync::Arc<DeviceKeyBundle>,
     source: CopySource<'_>,
     entry: &DmHistoryEntry,
-    endpoint: Option<&hub_net::IrohEndpoint>,
 ) -> Result<bool, DmHistoryError> {
     let decoded = match entry.decode() {
         Ok(decoded) => decoded,
@@ -142,13 +133,6 @@ pub(super) async fn apply(
                     }
                     error => DmHistoryError::Store(error),
                 })?;
-            let mailbox_copy = if cancelled {
-                pending.and_then(|delivery| {
-                    delivery.mailbox_copy.map(|copy| (delivery.envelope, copy))
-                })
-            } else {
-                None
-            };
             drop(guard);
             if changed {
                 app.request_dm_pin_cleanup();
@@ -176,22 +160,6 @@ pub(super) async fn apply(
                     ],
                 );
             }
-            if let Some((envelope, copy)) = mailbox_copy {
-                source.revalidate(app, identity, device)?;
-                let cleaned = match endpoint {
-                    Some(endpoint) => {
-                        cleanup_mailbox_copy(app, identity, device, endpoint, &envelope, copy, now)
-                            .await
-                    }
-                    None => false,
-                };
-                tracing::info!(
-                    delivery = %crate::latency_trace::Short(delete.target.as_bytes()),
-                    cleaned,
-                    "dm sibling delete: mailbox cleanup completed"
-                );
-                source.revalidate(app, identity, device)?;
-            }
             changed || cancelled
         }
         DecodedDmHistoryEntry::Read(read) => archive.apply_copied_read_at(
@@ -214,55 +182,4 @@ pub(super) async fn apply(
         }
     };
     Ok(changed)
-}
-
-async fn cleanup_mailbox_copy(
-    app: &HubApp,
-    identity: LocalIdentity,
-    device: &std::sync::Arc<DeviceKeyBundle>,
-    endpoint: &hub_net::IrohEndpoint,
-    envelope: &hub_core::packet::PacketEnvelope,
-    copy: hub_store::OutboxMailboxCopyState,
-    now: u64,
-) -> bool {
-    let destination = app
-        .store()
-        .hub_cards()
-        .current(envelope.to_account)
-        .ok()
-        .flatten()
-        .and_then(|cards| cards.cards().first().cloned())
-        .filter(|card| card.unsigned.mailbox_service_endpoint_id == copy.mailbox_endpoint_id)
-        .and_then(|card| {
-            hub_net::endpoint_addr_from_hints(
-                card.unsigned.mailbox_service_endpoint_id,
-                &card.unsigned.mailbox_service_direct_addresses,
-                &card.unsigned.mailbox_service_relay_urls,
-            )
-            .ok()
-        })
-        .or_else(|| {
-            hub_net::IrohEndpointId::from_bytes(copy.mailbox_endpoint_id.as_bytes())
-                .ok()
-                .map(hub_net::IrohEndpointAddr::new)
-        });
-    let Some(destination) = destination else {
-        return false;
-    };
-    let Ok(target) = crate::DeliveryMailboxDeleteTarget::new(
-        app,
-        identity.account_id(),
-        envelope.to_account,
-        destination,
-        std::sync::Arc::clone(device),
-    ) else {
-        return false;
-    };
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        app.delivery_retry()
-            .delete_cancelled_mailbox_copy(endpoint, &target, envelope, copy, now),
-    )
-    .await
-    .unwrap_or(false)
 }

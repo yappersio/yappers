@@ -79,7 +79,6 @@ impl Fixture {
                 root.authorize_device(
                     &devices[i],
                     IrohEndpointId::from_bytes(*endpoints[i].id().as_bytes()),
-                    MailboxInboxId::from_bytes([70; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -657,25 +656,23 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
     )
     .unwrap();
     assert!(matches!(
-        admission::apply(
+        admission::apply_entry(
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
             admission::CopySource::Session(&context),
-            &reaction,
-            None
+            &reaction
         )
         .await,
         Ok(true)
     ));
     assert!(
-        !admission::apply(
+        !admission::apply_entry(
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
             admission::CopySource::Session(&context),
-            &reaction,
-            None
+            &reaction
         )
         .await
         .unwrap()
@@ -1273,13 +1270,12 @@ async fn apply_sibling_delete(
             fixture.local.endpoint_id(1),
         )
         .unwrap();
-    admission::apply(
+    admission::apply_entry(
         &fixture.app,
         fixture.app.store().local_identity().unwrap().unwrap(),
         &fixture.local.device(0),
         admission::CopySource::Session(&context),
         wire,
-        None,
     )
     .await
 }
@@ -1481,8 +1477,7 @@ async fn send_delete_from_authenticated_sibling(
                 fixture.app.store().local_identity().unwrap().unwrap(),
                 fixture.local.device(0),
                 DmHistorySessionConfig::production(),
-            )
-            .with_endpoint(author_endpoint),
+            ),
         )
         .unwrap()
         .spawn()
@@ -1749,13 +1744,12 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
     )
     .unwrap();
     assert!(matches!(
-        admission::apply(
+        admission::apply_entry(
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
             admission::CopySource::Session(&context),
-            &invalid,
-            None
+            &invalid
         )
         .await,
         Err(DmHistoryError::InvalidPage(_))
@@ -2584,7 +2578,6 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
             .authorize_device(
                 &sibling,
                 endpoint,
-                MailboxInboxId::from_bytes([70; 32]),
                 GovernanceRefs::new(frontier.clone()).unwrap(),
                 1,
             )

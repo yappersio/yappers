@@ -249,13 +249,12 @@ async fn replay_page(
                 // The existing session budget and cancellation bound async
                 // delivery-lock waits. A synchronous admitted writer finishes
                 // before this select can run again; it is never aborted midway.
-                let admission = admission::apply(
+                let admission = admission::apply_entry(
                     app,
                     identity,
                     device,
                     admission::CopySource::Session(&context),
                     &entry,
-                    None,
                 );
                 #[cfg(test)]
                 let admission = {

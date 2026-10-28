@@ -78,7 +78,7 @@ pub async fn sync_dm_history_peer(
             _ = reservation.cancel.cancelled() => Err(DmHistoryError::Cancelled),
             result = async {
                 let stream = connection.open_bi().await?;
-                run(app, identity, &device, context, stream, config, Some(endpoint)).await
+                run(app, identity, &device, context, stream, config).await
             } => result,
         };
         if result.is_err() {
@@ -97,7 +97,6 @@ pub(super) async fn run(
     context: AuthorizedPeerContext,
     stream: HubBiStream,
     config: DmHistorySessionConfig,
-    endpoint: Option<&IrohEndpoint>,
 ) -> Result<DmHistorySyncReport, DmHistoryError> {
     authorization::revalidate(app, identity, device, &context)?;
     let (log_id, head_seq) = app.store().message_archive().history_log()?;
@@ -309,13 +308,12 @@ pub(super) async fn run(
                     let applied = match refused {
                         Some(error) => Err(error),
                         None => {
-                            admission::apply(
+                            admission::apply_entry(
                                 app,
                                 identity,
                                 device,
                                 admission::CopySource::Session(&context),
                                 entry,
-                                endpoint,
                             )
                             .await
                         }

@@ -9,8 +9,6 @@ use crate::HubApp;
 
 mod admission;
 mod carrier;
-mod carrier_receive;
-pub(crate) use carrier_receive::{SiblingCopyError, SiblingCopyOutcome, receive_sibling_copy};
 mod gate;
 mod parked;
 pub(crate) use carrier::{SiblingConfirmations, carries_to_siblings, has_other_active_device};
@@ -75,7 +73,6 @@ pub struct DmHistoryHandler {
     identity: LocalIdentity,
     device: Arc<DeviceKeyBundle>,
     config: DmHistorySessionConfig,
-    endpoint: Option<hub_net::IrohEndpoint>,
 }
 
 impl DmHistoryHandler {
@@ -90,13 +87,7 @@ impl DmHistoryHandler {
             identity,
             device,
             config,
-            endpoint: None,
         }
-    }
-
-    pub fn with_endpoint(mut self, endpoint: hub_net::IrohEndpoint) -> Self {
-        self.endpoint = Some(endpoint);
-        self
     }
 }
 
@@ -159,7 +150,7 @@ impl DmHistoryHandler {
                 _ = reservation.cancel.cancelled() => Err(DmHistoryError::Cancelled),
                 result = async {
                     let stream = connection.accept_bi().await?;
-                    session::run(&self.app, self.identity, &self.device, context, stream, self.config, self.endpoint.as_ref()).await
+                    session::run(&self.app, self.identity, &self.device, context, stream, self.config).await
                 } => result,
             }
         }).await.map_err(|_| DmHistoryError::Timeout).and_then(|result| result);
