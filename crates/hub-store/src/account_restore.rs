@@ -4,6 +4,8 @@ use hub_core::ids::{AccountId, DeviceId, IrohEndpointId};
 use hub_crypto::{VaultRecord, VaultRecordKind};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
+mod history;
+pub use history::AccountRestoreSnapshot;
 
 const KEY: &[u8] = b"pending";
 const INSTALLED_KEY: &[u8] = b"installed";
@@ -125,15 +127,17 @@ struct Journal {
 }
 
 pub struct VerifiedAccountRestoreHistory {
-    snapshot: hub_core::friend_recovery::RecoveryReadSnapshot,
+    snapshot: AccountRestoreSnapshot,
     governance: Vec<hub_core::governance::GovernanceEnvelope>,
     manifest: hub_viewbase::ValidatedManifest,
-    card: hub_crypto::CryptographicallyVerifiedHubCard,
+    card: Option<hub_crypto::CryptographicallyVerifiedHubCard>,
 }
 impl VerifiedAccountRestoreHistory {
-    pub fn snapshot(&self) -> &hub_core::friend_recovery::RecoveryReadSnapshot {
+    /// Complete local selection bound to this restore attempt, independent of transport framing.
+    pub fn snapshot(&self) -> &AccountRestoreSnapshot {
         &self.snapshot
     }
+    /// Complete root-verified operations contributing to the selected manifest.
     pub fn governance(&self) -> &[hub_core::governance::GovernanceEnvelope] {
         &self.governance
     }
@@ -531,12 +535,14 @@ impl Store {
         {
             return Err(StoreError::IdentityInitConflict);
         }
-        crate::hub_card::local_route::seed_recovery_route_floor_in_write(
-            &write,
-            &history.manifest,
-            &history.card,
-        )
-        .map_err(|_| StoreError::IdentityInitCorrupt("recovery route mailbox floor"))?;
+        if let Some(card) = &history.card {
+            crate::hub_card::local_route::seed_recovery_route_floor_in_write(
+                &write,
+                &history.manifest,
+                card,
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("recovery route floor"))?;
+        }
         write.commit()?;
         Ok(())
     }
@@ -781,12 +787,14 @@ impl Store {
             })?;
         }
         install_derived_manifests_in_write(&write, &earlier)?;
-        crate::hub_card::local_route::seed_recovery_route_floor_in_write(
-            &write,
-            &history.manifest,
-            &history.card,
-        )
-        .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation mailbox floor"))?;
+        if let Some(card) = &history.card {
+            crate::hub_card::local_route::seed_recovery_route_floor_in_write(
+                &write,
+                &history.manifest,
+                card,
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation route floor"))?;
+        }
         write.commit()?;
         Ok(manifest)
     }
@@ -849,10 +857,16 @@ impl Store {
             .validated_manifest(snapshot.manifest.manifest_id)
             .ok_or(StoreError::IdentityInitCorrupt("restore manifest proof"))?;
         Ok(VerifiedAccountRestoreHistory {
-            snapshot: snapshot.clone(),
+            snapshot: AccountRestoreSnapshot {
+                account_id: snapshot.account_id,
+                claimant_endpoint_id: snapshot.claimant_endpoint_id,
+                nonce: snapshot.nonce,
+                manifest: snapshot.manifest.clone(),
+                commitment: snapshot.commitment.clone(),
+            },
             governance: governance.to_vec(),
             manifest,
-            card,
+            card: Some(card),
         })
     }
 
@@ -998,12 +1012,14 @@ impl Store {
                 .map_err(|_| StoreError::IdentityInitCorrupt("restored manifest commit"))?;
         }
         install_derived_manifests_in_write(&write, &earlier)?;
-        crate::hub_card::local_route::seed_restored_route_in_write(
-            &write,
-            &history.manifest,
-            &history.card,
-        )
-        .map_err(|_| StoreError::IdentityInitCorrupt("restored mailbox route seed"))?;
+        if let Some(card) = &history.card {
+            crate::hub_card::local_route::seed_restored_route_in_write(
+                &write,
+                &history.manifest,
+                card,
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("restored route seed"))?;
+        }
         pending.status.attempt_generation = pending
             .status
             .attempt_generation

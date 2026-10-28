@@ -440,8 +440,8 @@ pub use vault::{
 
 pub use account_restore::{
     AccountRestoreActivationWitness, AccountRestoreJournalPhase, AccountRestoreJournalReason,
-    AccountRestoreJournalStatus, FinalizedAccountRestore, PendingAccountRestore,
-    VerifiedAccountRestoreHistory,
+    AccountRestoreJournalStatus, AccountRestoreSnapshot, FinalizedAccountRestore,
+    PendingAccountRestore, VerifiedAccountRestoreHistory,
 };
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
