@@ -19,7 +19,6 @@ export type DmCallCommand = "start" | "accept" | "decline" | "hangUp" | "flags";
 export interface DmCallSessionState {
   videoIntent: DmVideoIntent | null;
   takeVideoIntent(available: boolean | null): boolean;
-  restoreVideoIntent(intent: DmVideoIntent | null): void;
   accountId: string | null;
   activation: number;
   current(): boolean;
@@ -67,7 +66,6 @@ export function createDmCallStore(): DmCallStore {
   let activation = 0;
   return createStore<DmCallSessionState>()((set, get) => ({
     videoIntent: null,
-    restoreVideoIntent: (videoIntent) => set({ videoIntent }),
     takeVideoIntent: (available) => {
       const session = get();
       const next = dmVideoIntentStep(session.videoIntent, session.state.call, available,

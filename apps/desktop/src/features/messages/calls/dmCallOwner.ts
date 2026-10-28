@@ -122,7 +122,7 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
       store.getState().applyState(nextDmCallGeneration(), preserved);
       if (preserved.call !== null) {
         store.getState().setMutedBeforeDeafen(previous.mutedBeforeDeafen);
-        store.getState().restoreVideoIntent(previous.videoIntent);
+        store.setState({ videoIntent: previous.videoIntent });
       }
     }
     deps.logStore.getState().activateAccount(accountId);

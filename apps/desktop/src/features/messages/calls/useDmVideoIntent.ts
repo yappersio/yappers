@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { startCamera } from "../../screenShare/cameraActions";
+import { startCamera, stopCamera } from "../../screenShare/cameraActions";
 import { useScreenShareCapabilities } from "../../screenShare/useScreenShare";
 import { dmCallStore, useDmCallStore } from "./dmCallStore";
 
@@ -20,6 +20,9 @@ export function useDmVideoIntent(): void {
         now.state.call?.callId === call?.callId && now.state.call?.phase === "in_call" &&
         now.pending !== "hangUp";
     };
-    void startCamera(current);
+    const unsubscribe = dmCallStore.subscribe(() => {
+      if (!current()) void stopCamera();
+    });
+    void startCamera(current).finally(unsubscribe);
   }, [call, capabilities, cameraOnAccept]);
 }

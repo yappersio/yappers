@@ -15,21 +15,11 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubListRow } from "../../shared/ui/primitive/HubListRow";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useUtilityStore } from "../../state/utility/utilityStore";
-import { useCameraAvailable } from "../screenShare/cameraHooks";
+import { useScreenShareCapabilities } from "../screenShare/useScreenShare";
 import { DmCallButton } from "./calls/DmCallButton";
 import { markConversationClearOpener } from "./ClearConversationModal";
 
-/**
- * A direct conversation's stage header (design-system 10.9): the person --
- * avatar, name and the status text of their profile (never presence) -- as
- * the button that shows their profile in the context column, then the
- * shared-content button (their media, files and links in the context column,
- * test round 1, T23), the call button (a voice call with the person),
- * Appearance, and More (clear this device's copy), sized and dressed as the
- * channel header's tools
- * (`channel-header` / `tool`). The visually hidden heading names the stage
- * and takes focus when the conversation is opened from the keyboard.
- */
+/** Conversation identity and actions; the hidden heading receives keyboard navigation focus. */
 export function ConversationHeader({
   accountId,
   contact,
@@ -49,7 +39,7 @@ export function ConversationHeader({
   onToggleAppearance(trigger: HTMLElement): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
-  const cameraAvailable = useCameraAvailable();
+  const cameraAvailable = useScreenShareCapabilities()?.cameraPreset != null;
   const { messages } = useI18n();
   const text = messages.messages;
   const openModal = useUtilityStore((state) => state.openModal);

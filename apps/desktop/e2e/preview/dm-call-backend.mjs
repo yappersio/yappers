@@ -243,7 +243,6 @@ export function dmCallBackend(context) {
     },
     dm_call_decline(args) {
       checkOwner(args, true);
-      state.cameraOnAccept = args.video === true;
       const call = state.call;
       if (call?.callId !== args.callId || call.direction !== "incoming" || call.phase !== "ringing") {
         refuse("dm_call_unknown");

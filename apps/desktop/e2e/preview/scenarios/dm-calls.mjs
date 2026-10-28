@@ -16,6 +16,8 @@ export const DM_CALLS_SCENARIOS = [
     { kind: "wait-for", selector: "[data-conversation-action=clear]" },
   ] },
   { id: "dm-video-space-header", world: "dm-video-header", route: TOKYO_GENERAL_ROUTE },
+  { id: "dm-video-group-header", world: "default", route: "/messages",
+    steps: [{ kind: "seed-group-controls" }] },
   { id: "dm-video-locked", world: "dm-video-incoming", route: AIKO_ROUTE, steps: [
     { kind: "seed-inbox", variant: "dm-video-lock" },
     { kind: "wait-for", selector: "[data-scope=lock][data-part=ring]" },

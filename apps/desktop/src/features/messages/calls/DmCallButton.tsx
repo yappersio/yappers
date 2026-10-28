@@ -18,14 +18,7 @@ const ICONS: Record<DmCallButtonState, ReactNode> = {
   in_call: <PhoneCall aria-hidden="true" />,
 };
 
-/**
- * The call button of a direct conversation's header (sized and dressed as its neighbours,
- * `channel-header` / `tool`): starts a voice or video call. It reads what the device is
- * doing: with this friend it says so (calling them, them calling, in a call) and waits; a command
- * running anywhere, or a network that is not ready, disables it too, so a double click starts one
- * call. A call with someone else or a voice channel is not in the way: starting asks first
- * (`callArbiter.ts`).
- */
+/** Header call controls share the busy rules; starting goes through the call arbiter. */
 export function DmCallButton({ peerAccountId, name, video }: {
   peerAccountId: string; name: string; video: boolean;
 }) {
