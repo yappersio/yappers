@@ -17,6 +17,8 @@ mod eligibility;
 #[path = "../src/delivery_retry_runtime/requests/selection.rs"]
 mod selection;
 use current_account::Account;
+#[path = "mailbox_request_resume/live_retry.rs"]
+mod live_retry;
 
 struct Case {
     alice: Account,

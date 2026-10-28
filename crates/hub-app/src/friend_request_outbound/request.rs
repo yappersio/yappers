@@ -62,25 +62,11 @@ pub(crate) async fn send_friend_request_on_endpoint(
         sender: &app.mailbox_request_sender,
         endpoint,
         catalog,
+        live_body: Some(authored.request.clone()),
     };
-    let live = async {
-        if let Ok(destination) = hub_net::endpoint_addr_from_device_route(
-            peer_card.unsigned.iroh_endpoint_id,
-            peer_card.unsigned.route.as_ref(),
-        ) {
-            let _ = tokio::time::timeout(
-                FRIEND_CONTROL_SUBMIT_WAIT,
-                FriendRequestClient::new().send_request(endpoint, destination, &authored.request),
-            )
-            .await;
-        }
-    };
-    // Live completion is intentionally discarded: only actual RequestPut results
-    // affect transport observations, and neither observation establishes consent.
-    let (_, placed) = tokio::join!(
-        live,
-        network.opportunity(*authored.request_id.as_bytes(), now_ms)
-    );
+    let placed = network
+        .opportunity(*authored.request_id.as_bytes(), now_ms)
+        .await;
     let (path, degraded) = match placed {
         Ok(report) => (
             if report.committed {
