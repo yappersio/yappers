@@ -86,6 +86,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,
     channelBody: (sender: string, text: string): string => `${sender}: ${text}`,
     mentionBody: (sender: string, text: string): string => `${sender} senden bahsetti: ${text}`,
+    unknownActor: "Bilinmeyen kişi",
     friendRequestTitle: "Yeni arkadaşlık isteği",
     friendRequestBody: (name: string): string => `${name} seninle arkadaş olmak istiyor.`,
     friendAcceptedTitle: "Arkadaşlık isteği kabul edildi",

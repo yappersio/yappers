@@ -1,3 +1,5 @@
+import { fetchScopedJoinRequests } from "../features/scopedSpaces/scopedSpaceQueries";
+import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { appLockStore } from "../features/lock/appLockStore";
 import { updateInboxPreferences } from "../app/notifications/inboxPreferences";
 import { invoke } from "@tauri-apps/api/core";
@@ -36,6 +38,10 @@ export async function seedInboxPreview(variant: string): Promise<void> {
   if (variant === "profile-note") { if (peer) openPersonProfile(peer.accountId); return; }
   if (variant === "nudge") { setBuddyNudge(false); return; }
   if (variant === "empty") { inboxStore.setState({ document: { ...inboxStore.getState().document, items: [] } }); return; }
+  if (variant === "layout") {
+    await fetchScopedJoinRequests(scopedSpaceQueryStore, previewIds.space("tokyo"));
+    await new Promise(resolve => window.setTimeout(resolve, 750));
+  }
   const old = inboxStore.getState().document.items.filter(item => item.kind === "friendRequest" || item.kind === "joinRequest");
   // The fixture must not depend on the production adapter's 250 ms hydration schedule.
   if (peer) old.push({
@@ -55,6 +61,36 @@ export async function seedInboxPreview(variant: string): Promise<void> {
   if (variant === "resolved") {
     const accepted: InboxItem = { ...make({ id: "fixture:resolved", kind: "friendRequest", at: now - 120_000, actor: name, context: "", source: { type: "friend", peer: peer?.accountId ?? previewIds.account("aiko"), requestId: "fixture:old-request" }, ext: {} }, true), outcome: "accepted" };
     inboxStore.setState({ document: { ...inboxStore.getState().document, items: [accepted, ...events.filter(event => event.kind === "downloadComplete" || event.kind === "updateAvailable").map(event => make(event, true))] } });
+    persistInbox(); return;
+  }
+  if (variant === "layout") {
+    const other = load.snapshot.account.contacts.find(contact => contact.state === "accepted" && contact.accountId !== peer?.accountId);
+    if (peer && other) {
+      await invoke("preview_seed_backup", { enabled: true, buddies: [
+        { accountId: peer.accountId, trusted: false, trustsBack: true, verifiedAtMs: null, holdingBytes: null },
+        { accountId: other.accountId, trusted: true, trustsBack: true, verifiedAtMs: now - 60 * 86400_000, holdingBytes: 48213 },
+      ] });
+      await refreshBackupBuddies();
+      await new Promise(resolve => window.setTimeout(resolve, 750));
+    }
+    const longPeer = previewIds.account("notification-layout-person");
+    const layout: InboxItem[] = [
+      ...old.filter((item, index) => index === old.findIndex(other => other.kind === item.kind)),
+      make(events[1]),
+      make({ id: "fixture:recheck", kind: "backupStale", at: now - 90_000, actor: "", context: "", source: { type: "status", key: "fixture:recheck", route: "/settings/backup" }, ext: {} }),
+      make({ id: "fixture:invite", kind: "spaceInvite", at: now - 100_000, actor: "Şule İrem Yılmaz Öztürk ve Tasarım Topluluğu", context: "İstanbul Tasarım Topluluğu", source: { type: "invite", space: null, peer: longPeer, sequence: "1", createdAt: now }, ext: {} }),
+      make({ ...events[0], context: "Tokyo Crew · #general", ext: { actorId: peer?.accountId } }),
+      {
+        ...make({ ...events[0], id: "fixture:read-mention", at: now - 180_000,
+          source: { type: "channel", space: previewIds.space("tokyo"),
+            channel: previewIds.channel("tokyo", "general"), message: "cd".repeat(32),
+            createdAt: now - 180_000 }, ext: { actorId: peer?.accountId } }, true),
+        outcome: "read",
+      },
+      make({ ...events[2], at: now - 240_000 }, true),
+      make({ ...events[5], at: now - 300_000, ext: { actorId: other?.accountId } }, true),
+    ];
+    inboxStore.setState({ document: { ...inboxStore.getState().document, items: layout } });
     persistInbox(); return;
   }
   const history = variant === "long" ? Array.from({ length: 220 }, (_, i) => make({ ...events[2], id: `fixture:history:${i}`, at: now - (i + 1) * 120_000, context: `Device ${i + 1}` }, i % 2 === 0)) : [];
