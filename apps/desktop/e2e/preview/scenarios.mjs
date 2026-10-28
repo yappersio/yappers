@@ -53,6 +53,7 @@ export const PREVIEW_SCENARIOS = {
   "push-privacy": "Wake-up push follows the mobile privacy-mode default",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
   "dock-many": "Fifteen Spaces with the Workspace and connected voice fixtures",
+  "content-people": "Twenty people for Lens avatar scene variety",
   "content-landmarks": "Twenty Spaces for skyline art variety at desktop and phone sizes",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
@@ -539,7 +540,8 @@ export function buildPreviewWorld(scenario, options = {}) {
           networkStarting,
           networkColdStart,
           contactsOverride:
-            mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
+            mockup?.contacts ?? (scenario === "content-people" ? FIFTY_CONTACTS.slice(0, 20) : null)
+              ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,
           displayNameOverride: mockup?.localDisplayName ?? null,
           mailboxRecoveryFields: mailboxRecoveryFieldsFor(scenario),
