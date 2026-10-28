@@ -19,6 +19,8 @@ mod selection;
 use current_account::Account;
 #[path = "mailbox_request_resume/live_retry.rs"]
 mod live_retry;
+#[path = "mailbox_request_resume/server.rs"]
+mod server;
 
 struct Case {
     alice: Account,

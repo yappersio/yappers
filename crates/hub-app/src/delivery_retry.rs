@@ -7,6 +7,7 @@ pub(crate) mod recipient_devices;
 pub(crate) use destination::*;
 pub use diagnostics::*;
 pub use error::*;
+pub(crate) use mailbox::ControlPlacement;
 use mailbox::*;
 pub use policy::*;
 
@@ -15,7 +16,7 @@ use std::{
 };
 
 use hub_core::{
-    friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
+    friend::{FriendDecisionBody, FriendPacketBody},
     hub_card::HubCard,
     ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId as HubIrohEndpointId, ManifestId},
     limits::{
@@ -264,12 +265,14 @@ fn leaves_unanswered_devices(
     envelope: &hub_core::packet::PacketEnvelope,
     answered: &[(DeviceId, u32)],
 ) -> bool {
-    envelope.kind == PacketKind::GENERIC
-        && envelope
-            .recipient_key_slots
-            .as_slice()
-            .iter()
-            .any(|slot| !answered.contains(&(slot.target_device, slot.target_device_generation)))
+    matches!(
+        envelope.kind,
+        PacketKind::GENERIC | PacketKind::FRIEND_DECISION
+    ) && envelope
+        .recipient_key_slots
+        .as_slice()
+        .iter()
+        .any(|slot| !answered.contains(&(slot.target_device, slot.target_device_generation)))
 }
 
 fn count_mailbox_copy(report: &mut DeliveryRetryReport, copied: &MailboxAttempt) {
@@ -1663,22 +1666,6 @@ impl<'app> DeliveryRetry<'app> {
             );
         }
         let result = match envelope.kind {
-            PacketKind::FRIEND_REQUEST => self
-                .friend_control
-                .send(
-                    endpoint,
-                    destination,
-                    &FriendControlBody::Request(FriendRequestBody {
-                        ext: Default::default(),
-                        version: WireVersion::new(),
-                        authority: authority.carrier,
-                        packet: envelope.clone(),
-                    }),
-                    &authority.page_plan,
-                )
-                .await
-                .map(Some)
-                .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
             PacketKind::FRIEND_DECISION => self
                 .friend_control
                 .send(
@@ -1940,19 +1927,14 @@ impl<'app> DeliveryRetry<'app> {
 }
 
 /// The packet kinds a queued delivery re-encrypts for the recipient's current
-/// manifest: friend packets, and friend requests and decisions.
+/// manifest: friend packets and signed friend decisions.
 fn refreshes_stale_recipient_manifest(kind: PacketKind) -> bool {
-    matches!(
-        kind,
-        PacketKind::GENERIC | PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION
-    )
+    matches!(kind, PacketKind::GENERIC | PacketKind::FRIEND_DECISION)
 }
 
 fn direct_diagnostic_protocol(kind: PacketKind) -> Option<LocalDiagnosticProtocol> {
     match kind {
-        PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION => {
-            Some(LocalDiagnosticProtocol::FriendRequest)
-        }
+        PacketKind::FRIEND_DECISION => Some(LocalDiagnosticProtocol::FriendRequest),
         PacketKind::GENERIC => Some(LocalDiagnosticProtocol::FriendPacket),
         _ => None,
     }

@@ -825,7 +825,9 @@ const fn friend_ingress_diagnostic_failure(
     error: &crate::FriendIngressError,
 ) -> LocalDiagnosticFriendPacketFailure {
     match error {
-        crate::FriendIngressError::Outer(_) => LocalDiagnosticFriendPacketFailure::Carrier,
+        crate::FriendIngressError::Outer(_) | crate::FriendIngressError::WrongCarrier => {
+            LocalDiagnosticFriendPacketFailure::Carrier
+        }
         crate::FriendIngressError::Governance(_)
         | crate::FriendIngressError::Manifest(_)
         | crate::FriendIngressError::Catalog(_)

@@ -189,14 +189,23 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let (app, identity, endpoint, device) = self.friend_operation_parts()?;
-        // A missing sibling card must fail before publication or any refresh side effects.
-        crate::friend_request_outbound::pending_peer_card(&app, identity.account_id(), request_id)?;
+        // The document node supplies the request; a sibling need not have a live card yet.
+        crate::friend_request_outbound::pending_peer_account(
+            &app,
+            identity.account_id(),
+            request_id,
+        )?;
         let operation = async {
             let (_, published) = local_card_bounded(&app, identity, &endpoint, &device, now_ms)?;
             // The card goes first, within its bound: the requester fetches it on the accept.
             let local_authority_published = published.await;
             let delivery = send_friend_accept_on_endpoint(
-                &app, identity, &endpoint, &device, request_id, now_ms,
+                &app,
+                identity,
+                &endpoint,
+                std::sync::Arc::clone(&device),
+                request_id,
+                now_ms,
             )
             .await
             .map_err(AccountFriendControlError::from)?;
