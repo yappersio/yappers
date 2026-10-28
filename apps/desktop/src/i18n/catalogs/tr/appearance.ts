@@ -28,6 +28,11 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
       name: "Relay",
       description: "Sinyal kapıları, siyah üstüne limon yeşili.",
     },
+    terminal: {
+      name: "Eşik",
+      lang: "tr",
+      description: "Tek bit gezegenler. Sade terminal çizgileri.",
+    },
   },
   // A look is its experience name (untranslated, lang="en") and, for a
   // derived scheme, a translated variant after `lookSeparator`.
@@ -41,6 +46,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
     "pixel-light": { name: "Pixel City" },
     "pixel-dark": { name: "Pixel City", variant: "Gece" },
     "relay-dark": { name: "Relay" },
+    "terminal-dark": { name: "Eşik", lang: "tr" },
   },
   lookSeparator: " · ",
 

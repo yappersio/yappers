@@ -76,6 +76,7 @@ export const EXPERIENCE_SPRINGS: Record<ExperienceId, { spring: SpringCurve; sof
   horizon: { spring: spring(500, 32, 410), soft: spring(320, 26, 480) },
   pixel: { spring: spring(700, 30, 380, 0.8), soft: spring(420, 36, 400) },
   relay: { spring: spring(520, 40, 370), soft: spring(300, 32, 420) },
+  terminal: { spring: spring(380, 30, 450), soft: spring(300, 30, 480) },
 };
 
 /** A spring for `motion/react`. */

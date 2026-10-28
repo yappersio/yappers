@@ -104,6 +104,7 @@ export const ROLE_TEXT_SURFACES: Readonly<Record<LookId, readonly string[]>> = {
   "pixel-light": ["#fffdf8", "#edf4fa", "#ffffff"],
   "pixel-dark": ["#0e1d2b", "#0f2233", "#15293b"],
   "relay-dark": ["#0c0d0b", "#111310", "#181b16"],
+  "terminal-dark": ["#000"],
 };
 
 interface Rgb {

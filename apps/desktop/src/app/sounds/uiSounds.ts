@@ -104,6 +104,7 @@ export const EXPERIENCE_TO_THEME: Readonly<Record<ExperienceId, ThemeName>> = {
   horizon: "default",
   pixel: "bubble",
   relay: "press",
+  terminal: "mech",
 };
 
 /**

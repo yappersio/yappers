@@ -2,10 +2,17 @@ import { useId, useRef, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
+import { getThemePack } from "../../theme/packRegistry";
 import { useLogoMotion } from "./useLogoMotion";
 
 /** One approved silhouette; look tokens paint it. It adds no accessible words. */
-export function BrandBird({ size = 26, mode = "brand", typing = false }: {
+export function BrandBird(props: { size?: number; mode?: "brand" | "typing"; typing?: boolean }) {
+  const experience = useStore(appliedAppearanceStore, (s) => s.effective.experience);
+  const Mark = getThemePack(experience).brandMark;
+  return Mark ? <Mark size={props.size} /> : <DefaultBrandBird {...props} />;
+}
+
+function DefaultBrandBird({ size = 26, mode = "brand", typing = false }: {
   size?: number; mode?: "brand" | "typing"; typing?: boolean;
 }) {
   const id = useId();

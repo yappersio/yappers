@@ -14,6 +14,7 @@ import { nightPack } from "../experiences/night";
 import { pixelPack } from "../experiences/pixel";
 import { relayPack } from "../experiences/relay";
 import { skyPack } from "../experiences/sky";
+import { terminalPack } from "../experiences/terminal";
 import { isMobileRuntime } from "../platform/mobileRuntime";
 import type { DecorKit } from "./decorSlots";
 import { LOOKS, type ExperienceId, type LookId } from "./experiences";
@@ -33,6 +34,7 @@ const PACKS: { [E in ExperienceId]: ThemePack<LooksOf<E>> } = {
   horizon: horizonPack,
   pixel: pixelPack,
   relay: relayPack,
+  terminal: terminalPack,
 };
 
 export function getThemePack<E extends ExperienceId>(id: E): ThemePack<LooksOf<E>> {
@@ -70,6 +72,7 @@ const PACK_FONTS: Record<ExperienceId, readonly string[]> = {
   horizon: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
   pixel: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
   relay: [BAHNSCHRIFT, '400 16px "Fira Code"', '500 16px "Fira Code"'],
+  terminal: [],
 };
 
 /** Latin and Latin Extended text, so both subsets of a face load (dotted capital I, s-cedilla). */

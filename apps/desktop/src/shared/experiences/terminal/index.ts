@@ -1,0 +1,19 @@
+import { defaultArtKit, defaultPortalKit, definePack } from "../../theme/themePack";
+import { BrandMark } from "./BrandMark";
+import { TERMINAL_MOTION } from "./motionProfile";
+import { TERMINAL_PALETTE } from "./palettes";
+import { PreviewArt, PhonePreviewArt } from "./PreviewArt";
+
+export const terminalPack = definePack({
+  id: "terminal",
+  looks: ["terminal-dark"] as const,
+  palettes: { "terminal-dark": TERMINAL_PALETTE },
+  motion: TERMINAL_MOTION,
+  brandMark: BrandMark,
+  art: defaultArtKit,
+  decor: () => import("./decor").then(module => module.terminalDecor),
+  portals: defaultPortalKit,
+  previewArt: PreviewArt,
+  phonePreviewArt: PhonePreviewArt,
+  voiceContext: "session",
+});

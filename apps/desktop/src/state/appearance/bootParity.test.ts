@@ -134,6 +134,8 @@ const doc = (patch: Partial<AppearanceDocument>): string =>
 const STORED: Array<[string, string | null]> = [
   ["absent", null],
   ["default", doc({})],
+  ["fixed threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" } })],
+  ["threshold at night", doc({ selection: { kind: "auto", day: "sky-light", night: "terminal-dark" } })],
   ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
   ["match windows sky", doc({ selection: { kind: "auto", day: "sky-light", night: "sky-dark" } })],
   ["day and night lens and pixel", doc({ selection: { kind: "auto", day: "lens-light", night: "pixel-dark" } })],

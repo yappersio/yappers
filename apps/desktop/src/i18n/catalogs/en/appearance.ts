@@ -1,8 +1,8 @@
 // Catalog of the theme engine and the experience picker (design-system 2,
 // 10.12.3 and 10.13.1): experience and look names, descriptions, scheme
 // labels, the day-and-night and picker copy, the performance preferences and
-// the switch announcement. Experience names are proper nouns and stay
-// untranslated (owner decision D4); a look's variant suffix is translated.
+// the switch announcement. Proper names stay English unless explicitly localized;
+// a look's variant suffix is translated.
 
 export const appearanceMessages = {
   experiences: {
@@ -30,6 +30,11 @@ export const appearanceMessages = {
       name: "Relay",
       description: "Signal doors and poster type, lime on black.",
     },
+    terminal: {
+      name: "Threshold",
+      lang: "en",
+      description: "One-bit planets. Quiet terminal chrome.",
+    },
   },
   // A look is its experience name (untranslated, lang="en") and, for a
   // derived scheme, a translated variant after `lookSeparator`.
@@ -43,6 +48,7 @@ export const appearanceMessages = {
     "pixel-light": { name: "Pixel City" },
     "pixel-dark": { name: "Pixel City", variant: "Night" },
     "relay-dark": { name: "Relay" },
+    "terminal-dark": { name: "Threshold", lang: "en" },
   },
   lookSeparator: " · ",
 

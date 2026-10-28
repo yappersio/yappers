@@ -4,9 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const experiences = ['sky', 'night', 'lens', 'horizon', 'pixel', 'relay'];
+const experiences = ['sky', 'night', 'lens', 'horizon', 'pixel', 'relay', 'terminal'];
 const looks = ['sky-light', 'sky-dark', 'night-dark', 'lens-light', 'lens-dark',
-  'horizon-dark', 'pixel-light', 'pixel-dark', 'relay-dark'];
+  'horizon-dark', 'pixel-light', 'pixel-dark', 'relay-dark', 'terminal-dark'];
 const used = new Set(['--hub-bg-window', '--hub-accent', '--hub-line-default']);
 for (const experience of experiences) {
   const source = await readFile(path.join(desktop,

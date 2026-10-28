@@ -38,12 +38,12 @@ export const CATALOG_IDS = [
   "generative-04", "generative-05", "generative-06", "generative-07", "generative-08",
   "generative-09", "generative-10", "generative-11", "generative-12", "generative-13",
   "generative-14", "generative-15", "generative-16", "generative-17", "generative-18",
-  "generative-19", "generative-20",
+  "generative-19", "generative-20", "terminal-abstract-01",
 ] as const;
 export type CatalogImageId = (typeof CATALOG_IDS)[number];
 /** An image set: one look's folder, or `shared` (the look-neutral abstracts). */
 export type CatalogSet = ExperienceId | "shared";
-export type CatalogKind = "city" | "region" | "abstract";
+export type CatalogKind = "city" | "region" | "abstract" | "solid";
 /** The point kept in frame by a cover crop, as fractions of the image's width and height. */
 export interface CatalogFocus { x:number; y:number }
 export interface CatalogImage {
@@ -59,7 +59,7 @@ export interface CatalogImage {
  * generation artifacts). Pixel art stays crisp wherever it is shown; thumbnails never soften.
  */
 export const SET_SOFTENED: Readonly<Record<CatalogSet,boolean>> = {
-  sky:true, night:true, lens:true, horizon:true, pixel:false, relay:true, shared:true,
+  sky:true, night:true, lens:true, horizon:true, pixel:false, relay:true, shared:true, terminal:false,
 };
 /** The blur radius of a softened backdrop, in CSS px. */
 export const SOFTEN_CSS_PX = 2;
@@ -69,6 +69,7 @@ export const LOOK_DEFAULT_IMAGE: Readonly<Record<LookId,CatalogImageId>> = {
   "sky-light":"sky-abstract-01", "sky-dark":"sky-abstract-03", "night-dark":"night-new-york",
   "lens-light":"lens-abstract-07", "lens-dark":"lens-abstract-07", "horizon-dark":"horizon-abstract-03",
   "pixel-light":"pixel-istanbul", "pixel-dark":"pixel-abstract-08", "relay-dark":"relay-miami",
+  "terminal-dark":"terminal-abstract-01",
 };
 
 // Focal points, chosen by eye: a phone's portrait crop keeps about a quarter of the width.
@@ -115,11 +116,12 @@ function entry(id:CatalogImageId):CatalogImage {
   const stem=shared?id:id.slice(set.length+1);
   const number=/^(?:abstract|generative)-(\d\d)$/u.exec(stem);
   const region=/^region-(.+)$/u.exec(stem);
-  const kind:CatalogKind=number!==null?"abstract":region!==null?"region":"city";
+  const kind:CatalogKind=set==="terminal"?"solid":number!==null?"abstract":region!==null?"region":"city";
   const ordinal=number===null?undefined:Number(number[1]);
+  const extension=set==="terminal"?"svg":"avif";
   return Object.freeze({
-    id, set, kind, asset:`${set}/${stem}.avif`, thumbnail:`thumbs/${set}/${stem}.avif`, focus:FOCUS[id]??CENTRE,
-    ...(kind==="city"?{name:stem}:kind==="region"?{name:region![1]}:{ordinal}),
+    id, set, kind, asset:`${set}/${stem}.${extension}`, thumbnail:`thumbs/${set}/${stem}.${extension}`, focus:FOCUS[id]??CENTRE,
+    ...(kind==="solid"?{name:"black"}:kind==="city"?{name:stem}:kind==="region"?{name:region![1]}:{ordinal}),
     ...(shared?{scheme:(ordinal??0)<=12?"dark":"light"}:{}),
   } satisfies CatalogImage);
 }

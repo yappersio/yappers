@@ -4,8 +4,8 @@ import { coverPosition } from "./artworkHeaderCrop";
 import { CATALOG_SIZE,SET_SOFTENED,catalogImage,type CatalogFocus,type CatalogImageId } from "./catalogModel";
 
 // Full files are separate lazy chunks. The eager map imports only small thumbnail URLs.
-const full=import.meta.glob<string>(["../../../assets/backdrops/**/*.avif","!../../../assets/backdrops/thumbs/**/*.avif"],{query:"?url",import:"default"});
-const thumbs=import.meta.glob<string>("../../../assets/backdrops/thumbs/**/*.avif",{query:"?url",import:"default",eager:true});
+const full=import.meta.glob<string>(["../../../assets/backdrops/**/*.avif","../../../assets/backdrops/terminal/*.svg","!../../../assets/backdrops/thumbs/**/*.avif"],{query:"?url",import:"default"});
+const thumbs=import.meta.glob<string>(["../../../assets/backdrops/thumbs/**/*.avif","../../../assets/backdrops/thumbs/terminal/*.svg"],{query:"?url",import:"default",eager:true});
 const prefix="../../../assets/backdrops/";
 /** The 320 px thumbnail: picker cards and small previews only. */
 export function catalogThumbnail(id:CatalogImageId):string {

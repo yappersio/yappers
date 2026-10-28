@@ -178,6 +178,8 @@ export interface ThemePack<L extends LookId = LookId> {
    * one the picker draws the shared phone miniature in the look's colours.
    */
   phonePreviewArt?: ComponentType<{ look: L }>;
+  /** Optional optical mark; the shared brand consumer keeps its behavior in other packs. */
+  brandMark?: ComponentType<{ size?: number }>;
   /** The phone's kit (shared/theme/mobileKit.ts): lazy, loaded only in the mobile runtime. */
   mobile?: () => Promise<MobileKit>;
   /**
