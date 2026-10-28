@@ -136,7 +136,15 @@ pub(crate) fn without_signature<T: CanonicalBody>(
     value: &T,
     offset: usize,
 ) -> Result<Vec<u8>, CanonicalWireError> {
-    let mut bytes = encode_canonical_body(value)?;
+    // A signature preimage is also an opaque evidence identity. Preserve an
+    // unknown nested region here, just as an unknown own region is preserved.
+    // Typed issuers/verifiers independently require Known before granting rights.
+    let mut bytes = match encode_canonical_body(value) {
+        Err(CanonicalWireError::Unknown(_)) => {
+            super::encode_canonical_body_preserving_unknown(value)?
+        }
+        result => result?,
+    };
     let end = offset
         .checked_add(64)
         .ok_or(CanonicalWireError::NonCanonical)?;

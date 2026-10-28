@@ -283,3 +283,35 @@ fn add_future_critical(request: &mut RequestPlain) {
     bytes.extend_from_slice(&[3, 1, 7]);
     request.ext = postcard::from_bytes(&bytes).unwrap();
 }
+
+#[test]
+fn mailbox_request_future_certificate_region_is_opaque_durable_evidence() {
+    let f = Fixture::new();
+    let mut r = request(&f);
+    let mut certificate = r.certificate.decode().unwrap();
+    certificate.ext = postcard::from_bytes(&[3, 3, 1, 7]).unwrap();
+    r.certificate =
+        CanonicalBytes::from_bytes_preserving_unknown(encode_canonical_body(&certificate).unwrap())
+            .unwrap();
+    let record = RelationshipDocumentRecord::mailbox_request(&r).unwrap();
+    let descriptor = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: r.sender,
+        peer_account: r.recipient,
+        generation: 1,
+    };
+    let mut doc = RelationshipDocument::new(descriptor.clone()).unwrap();
+    doc.apply_record(&record).unwrap();
+    let snapshot = doc.save().unwrap();
+    assert_eq!(
+        RelationshipDocument::load(descriptor, &snapshot.bytes)
+            .unwrap()
+            .records()
+            .unwrap(),
+        vec![record]
+    );
+    assert!(matches!(
+        reduce(&f, &r, Some(&f.governance), &f.catalog).status(),
+        RelationshipRequestStatus::Unknown(_)
+    ));
+}

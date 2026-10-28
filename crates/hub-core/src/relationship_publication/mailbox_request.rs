@@ -38,7 +38,9 @@ impl RelationshipDocumentRecord {
             record_kind: RelationshipDocumentRecordKind::MAILBOX_REQUEST,
             event_id: Some(id),
             freeze_evidence_id: None,
-            value: RelationshipDocumentRecordBytes::new(encode_canonical_body(request)?)?,
+            value: RelationshipDocumentRecordBytes::new(
+                crate::codec::encode_canonical_body_preserving_unknown(request)?,
+            )?,
         })
     }
     pub(super) fn validate_mailbox_request_for_descriptor(

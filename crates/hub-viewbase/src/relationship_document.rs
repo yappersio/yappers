@@ -19,6 +19,8 @@ const FREEZE_KEY_PREFIX: &str = "v1/freeze/";
 const RECORD_ID_HEX_LEN: usize = 64;
 const RECORD_ACTOR_CONTEXT: &str = "hub.relationship-record-actor.v1";
 mod request;
+#[cfg(test)]
+mod request_tests;
 
 pub const MAX_RELATIONSHIP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RELATIONSHIP_EVENTS: usize = 4_096;

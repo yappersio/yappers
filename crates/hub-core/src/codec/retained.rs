@@ -16,6 +16,18 @@ use super::{
     shape_error, validate_canonical_body_len, validate_extensions,
 };
 
+/// Encodes counted opaque evidence while preserving future critical semantics.
+/// This grants no authority: validators and signing APIs must still require Known.
+/// Exact canonical shape and all represented byte/extension bounds are checked
+/// by the same retained decoder, including each bounded canonical child.
+pub fn encode_canonical_body_preserving_unknown<T: CanonicalBody>(
+    value: &T,
+) -> Result<Vec<u8>, CanonicalWireError> {
+    let bytes = serialize_canonical(value, T::MAX_BODY_BYTES)?;
+    decode_canonical_body_preserving_unknown::<T>(&bytes)?;
+    Ok(bytes)
+}
+
 /// Decodes a canonical envelope while retaining its Unknown classification.
 ///
 /// Callers must treat a present Unknown part as opaque, counted, no-rights data.

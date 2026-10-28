@@ -543,7 +543,9 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
 }
 
 mod retained;
-pub use retained::decode_canonical_body_preserving_unknown;
+pub use retained::{
+    decode_canonical_body_preserving_unknown, encode_canonical_body_preserving_unknown,
+};
 
 /// Reads a body that ends where its extension region would begin: the canonical encoding of an
 /// empty region, which the region read must be, and the bytes exactly the canonical encoding of the

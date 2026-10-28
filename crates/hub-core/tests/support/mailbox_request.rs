@@ -12,6 +12,7 @@ use hub_core::{
     },
     wire::Ed25519Signature,
 };
+/// Builds bounded shape fixtures; dummy signatures establish no author authority.
 pub fn request(sender: AccountId, recipient: AccountId, manifest: ManifestId) -> RequestPlain {
     RequestPlain {
         request_id: [20; 16],
