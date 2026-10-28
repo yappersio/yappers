@@ -27,14 +27,19 @@ pub(crate) fn publish_in_write(
     publish(write, local, request, None)
 }
 
-/// Consumes a fresh local projection proof before publishing an incoming node.
+/// Consumes a fresh local projection proof before publishing either direction's node.
 pub(crate) fn publish_admitted_in_write(
     write: &WriteTransaction,
     local: AccountId,
     request: &RequestPlain,
     growth: &super::super::PreparedRelationshipGrowthAdmission,
 ) -> Result<RelationshipDocumentSnapshot, RelationshipStoreError> {
-    let checked = super::super::admission::check_in_write(write, growth, local, request.sender)?;
+    let peer = if request.sender == local {
+        request.recipient
+    } else {
+        request.sender
+    };
+    let checked = super::super::admission::check_in_write(write, growth, local, peer)?;
     publish(write, local, request, Some(&checked))
 }
 
