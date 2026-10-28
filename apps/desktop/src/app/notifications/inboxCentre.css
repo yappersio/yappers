@@ -258,7 +258,12 @@
     --hub-motion-morph-out: 110ms;
   }
   :root:has(.mobile-shell) .inbox-scroll { scrollbar-gutter: auto; }
-  :root:has(.mobile-shell) .inbox-row { margin-inline: 0; }
+  /* Phone: one 16px gutter on both edges for the toolbar, the day headings and the rows. */
+  :root:has(.mobile-shell) .inbox-row { margin-inline: 0; padding-inline: var(--hub-space-4); }
+  :root:has(.mobile-shell) :is(.inbox-toolbar, .inbox-group) {
+    padding-inline: var(--hub-space-4);
+  }
+  :root:has(.mobile-shell) .inbox-unread-dot { inset-inline-start: var(--hub-space-1-5); }
   @media (max-width: 360px) {
     :root:has(.mobile-shell) .inbox-title { -webkit-line-clamp: 3; }
   }
@@ -275,5 +280,13 @@
   /* Keep the house 48px hit area, with a compact look-specific quiet visual inside it. */
   :root[data-mobile-runtime] .inbox-row-actions > .hub-scope-icon-button::before {
     inset: calc((100% - var(--hub-space-7)) / 2);
+  }
+  /* The hit area's air around the visual sits in the gutter, so the visuals line up
+     16px from the edge. */
+  :root[data-mobile-runtime] .inbox-row-actions {
+    margin-inline-end: calc((var(--hub-space-7) - var(--hub-space-12)) / 2);
+  }
+  :root[data-mobile-runtime] .inbox-toolbar {
+    padding-inline-end: calc(var(--hub-space-4) - (var(--hub-space-12) - var(--hub-space-7)) / 2);
   }
 }
