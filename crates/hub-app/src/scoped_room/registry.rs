@@ -487,6 +487,7 @@ const KEYS_WANTED: usize = 1_024;
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    pub(super) reporting: super::reporting::ReportRuntime,
     #[cfg(test)]
     pub(super) first_control: Mutex<Option<hub_core::room_scoped_session::RoomScopedFrame>>,
     #[cfg(test)]

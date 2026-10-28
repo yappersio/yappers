@@ -165,4 +165,5 @@ frame_kinds! {
     62 => ReportRelay { topic, entries, ext },
     63 => ReportStatusRelay { topic, entries, ext },
     64 => ReportReceipt { topic, reports, ext },
+    65 => ReportExchange { topic, offers, want, ext },
 }

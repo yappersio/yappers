@@ -64,6 +64,7 @@ pub(crate) use attachment_retries::{
 mod attachment_tests;
 mod audience_keys;
 mod authoring;
+mod privileged_relay;
 pub mod reporting;
 // ADR 0055 plan slice P3: accepted account authorities, cached while their
 // store inputs are unchanged, held by `registry::ScopedRoomRuntime`.

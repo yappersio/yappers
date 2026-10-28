@@ -228,3 +228,135 @@ fn reporting_status_receipts_use_a_critical_region_and_separate_ids() {
     assert_ne!(report_id(b"same bytes"), report_status_id(b"same bytes"));
     assert!(bytes.len() <= REPORT_RECEIPT_BYTES);
 }
+
+#[test]
+fn false_receipt_flag_is_not_an_alternative_empty_encoding() {
+    let mut ext = ReportReceiptExt::default();
+    ext.status_receipt = Some(false);
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReportReceipt {
+            topic: RoomScopeId::from_bytes([1; 32]),
+            reports: BoundedVec::new(vec![ReportId::from_bytes([2; 32])]).unwrap(),
+            ext,
+        },
+    };
+    assert!(encode_canonical_body(&frame).is_err());
+}
+#[test]
+fn debug_never_prints_report_content() {
+    let mut s = statement();
+    s.note = BoundedString::new("private evidence".into()).unwrap();
+    assert!(!format!("{s:?}").contains("private evidence"));
+    let offer = ReportOffer {
+        id: report_id(b"private"),
+        reporter: s.reporter,
+        target: s.target_account,
+        status: None,
+    };
+    assert!(!format!("{offer:?}").contains("reporter"));
+}
+
+#[test]
+fn reporting_exchange_and_metadata_caps_are_exact() {
+    let mut ext = vec![0xfe, 7, 2, 0xfb, 7];
+    ext.extend(vec![0; 1019]);
+    let ext = postcard::from_bytes::<crate::codec::OpaqueExtensions>(&ext).unwrap();
+    let offer = ReportOffer {
+        id: ReportId::from_bytes([1; 32]),
+        reporter: AccountId::from_bytes([2; 32]),
+        target: Some(AccountId::from_bytes([3; 32])),
+        status: Some(ReportId::from_bytes([4; 32])),
+    };
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReportExchange {
+            topic: RoomScopeId::from_bytes([1; 32]),
+            offers: BoundedVec::new(vec![offer; 4]).unwrap(),
+            want: BoundedVec::new(vec![ReportId::from_bytes([5; 32]); 16]).unwrap(),
+            ext,
+        },
+    };
+    let bytes = encode_canonical_body(&frame).unwrap();
+    assert_eq!(bytes.len(), REPORT_EXCHANGE_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
+        frame
+    );
+    let s = statement();
+    let m = ReportMeta {
+        version: 1,
+        reporter: s.reporter,
+        device_id: s.device_id,
+        device_generation: u32::MAX,
+        target_kind: s.target_kind,
+        target_account: s.target_account,
+        channel_id: s.channel_id,
+        message_id: s.message_id,
+        reason: 7,
+        created_at_ms: u64::MAX,
+        expires_at_ms: u64::MAX,
+        state: 2,
+        receipts: BoundedVec::new(vec![s.reporter; 8]).unwrap(),
+        ext: region(256, 2),
+    };
+    assert_eq!(encode_canonical_body(&m).unwrap().len(), 705);
+}
+#[test]
+fn unknown_inner_report_reason_preserves_known_session_frame() {
+    let mut s = statement();
+    s.note = BoundedString::new(String::new()).unwrap();
+    s.reason = 1;
+    let statement_bytes = encode_canonical_body(&s).unwrap();
+    s.reason = 2;
+    let changed = encode_canonical_body(&s).unwrap();
+    let reason = statement_bytes
+        .iter()
+        .zip(changed)
+        .position(|(a, b)| *a != b)
+        .unwrap();
+    let report = SignedReport {
+        report_id: report_id(&statement_bytes),
+        statement: CanonicalBytes::from_value(&{
+            s.reason = 1;
+            s
+        })
+        .unwrap(),
+        signature: Ed25519Signature::from_bytes([1; 64]),
+        ext: Default::default(),
+    };
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReportRelay {
+            topic: RoomScopeId::from_bytes([1; 32]),
+            entries: BoundedVec::new(vec![ReportBytes::from_value(&report).unwrap()]).unwrap(),
+            ext: Default::default(),
+        },
+    };
+    let mut bytes = encode_canonical_body(&frame).unwrap();
+    let start = bytes
+        .windows(statement_bytes.len())
+        .position(|w| w == statement_bytes)
+        .unwrap();
+    bytes[start + reason] = 200;
+    let decoded = decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap();
+    assert!(matches!(
+        decoded.kind,
+        RoomScopedFrameKind::ReportRelay { .. }
+    ));
+}
+
+crate::codec::extensions! {
+    pub struct OlderReportReceiptExt {
+        1 => status_receipt: bool,
+    }
+}
+#[test]
+fn negative_receipts_cannot_be_mistaken_for_admission_by_older_readers() {
+    use crate::codec::ExtensionRegion;
+    let mut ext = ReportReceiptExt::default();
+    ext.retry_after_ms = Some(60_000);
+    let encoded = postcard::to_allocvec(&ext).unwrap();
+    let old: OlderReportReceiptExt = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(old.unknown_critical(), Some(3));
+}

@@ -3573,3 +3573,177 @@ async fn first_wantops_for_a_message_carries_its_held_initial_anchor() {
     );
     fresh_peer.stop().await;
 }
+
+/// Full dispatch, authenticated handshake, have/want, durable receipt and the
+/// live local-admission trigger; MemoryNetwork never contacts a real server.
+#[tokio::test]
+async fn reporting_two_account_session_dispatches_live_report_and_receipt() {
+    use hub_core::{
+        bounded::{BoundedString, BoundedVec},
+        reporting::ReportStatement,
+    };
+    let owner = TestAccount::create("report-session-owner").await;
+    let member = TestAccount::create("report-session-member").await;
+    let (room, _channel) = join_space_with_members(&owner, &[&member], 1000);
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room, (166, 167)).await;
+    settle().await;
+    let at = super::voice_presence::presence_now_ms().unwrap();
+    let id = member
+        .app
+        .scoped_rooms()
+        .submit_report(
+            &member.device,
+            ReportStatement {
+                version: WireVersion::new(),
+                room_id: room,
+                reporter: member.account_id(),
+                device_id: member.device.device_id(),
+                device_generation: member.device.generation(),
+                nonce: [1; 16],
+                created_at_ms: at,
+                target_kind: 2,
+                target_account: Some(AccountId::from_bytes([99; 32])),
+                channel_id: None,
+                message_id: None,
+                reason: 1,
+                note: BoundedString::new("session evidence".into()).unwrap(),
+                evidence: BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            },
+            at,
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if owner
+                .app
+                .store()
+                .private_report_meta(room, id)
+                .unwrap()
+                .is_some()
+                && !member
+                    .app
+                    .store()
+                    .private_report_meta(room, id)
+                    .unwrap()
+                    .unwrap()
+                    .receipts
+                    .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("live report reaches moderator and is durably acknowledged");
+    member_session.stop().await.unwrap();
+    owner_session.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn reporting_tick_does_not_reoffer_and_older_peer_unsupported_stops_admissions() {
+    use hub_core::{
+        bounded::{BoundedString, BoundedVec},
+        reporting::ReportStatement,
+    };
+    let owner = TestAccount::create("report-tick-owner").await;
+    let member = TestAccount::create("report-tick-peer").await;
+    let (room, _) = join_space_with_members(&owner, &[&member], 1000);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(&owner.device, room, member.account_id(), 1200)
+        .unwrap();
+    assert!(super::reporting::moderator(
+        &governance::state(&owner.app, room).unwrap(),
+        member.account_id(),
+    ));
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room, (168, 169)).await;
+    // ManualPeer starts the owner's stream only when it writes its first frame.
+    // An unrelated unsupported notice is a harmless, well-formed opener.
+    peer.write(RoomScopedFrameKind::Unsupported { kind: 999 })
+        .await;
+    settle().await;
+    let submit = |nonce| {
+        let at = super::voice_presence::presence_now_ms().unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .submit_report(
+                &owner.device,
+                ReportStatement {
+                    version: WireVersion::new(),
+                    room_id: room,
+                    reporter: owner.account_id(),
+                    device_id: owner.device.device_id(),
+                    device_generation: owner.device.generation(),
+                    nonce: [nonce; 16],
+                    created_at_ms: at,
+                    target_kind: 2,
+                    target_account: Some(AccountId::from_bytes([99; 32])),
+                    channel_id: None,
+                    message_id: None,
+                    reason: 1,
+                    note: BoundedString::new(String::new()).unwrap(),
+                    evidence: BoundedVec::new(vec![]).unwrap(),
+                    ext: Default::default(),
+                },
+                at,
+            )
+            .unwrap()
+    };
+    let first = submit(1);
+    peer.next_frame(LIVE_BOUND, |kind| match kind {
+        RoomScopedFrameKind::ReportExchange { offers, .. }
+            if offers.as_slice().iter().any(|o| o.id == first) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await
+    .expect("local admission offers its id");
+    assert!(!peer.owner_session.is_finished());
+    assert!(
+        peer.next_frame(Duration::from_secs(32), |kind| matches!(
+            kind,
+            RoomScopedFrameKind::ReportExchange { .. } | RoomScopedFrameKind::ReportRelay { .. }
+        )
+        .then_some(()))
+            .await
+            .is_none(),
+        "the ordinary repair tick must not repeat the report book"
+    );
+    assert!(
+        !peer.owner_session.is_finished(),
+        "idle assertion requires a live session"
+    );
+    peer.write(RoomScopedFrameKind::Unsupported { kind: 65 })
+        .await;
+    settle().await;
+    let second = submit(2);
+    assert!(
+        peer.next_frame(Duration::from_millis(700), |kind| matches!(
+            kind,
+            RoomScopedFrameKind::ReportExchange { .. } | RoomScopedFrameKind::ReportRelay { .. }
+        )
+        .then_some(()))
+            .await
+            .is_none(),
+        "an old peer's refusal suppresses later reporting offers"
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .private_report_meta(room, second)
+            .unwrap()
+            .is_some(),
+        "unsupported peers leave the durable outbox pending"
+    );
+    peer.stop().await;
+}

@@ -32,8 +32,41 @@ crate::codec::extensions! {
     /// Critical: an older reader must not interpret status IDs as report IDs.
     pub struct ReportReceiptExt {
         1 => status_receipt: bool,
+        // Critical: older peers must never count a refusal as durable receipt.
+        3 => retry_after_ms: u32,
     }
 }
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportOffer {
+    pub id: ReportId,
+    pub reporter: AccountId,
+    pub target: Option<AccountId>,
+    pub status: Option<ReportId>,
+}
+impl std::fmt::Debug for ReportOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReportOffer([PRIVATE])")
+    }
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportMeta {
+    pub version: u8,
+    pub reporter: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub target_kind: u8,
+    pub target_account: Option<AccountId>,
+    pub channel_id: Option<RoomChannelId>,
+    pub message_id: Option<RoomOperationId>,
+    pub reason: u8,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub state: u8,
+    pub receipts: BoundedVec<AccountId, 8>,
+    pub ext: OpaqueExtensions,
+}
+pub const REPORT_EXCHANGE_BYTES: usize = 2 + 32 + 1 + 4 * 130 + 1 + 16 * 32 + 1024;
+const _: () = assert!(REPORT_EXCHANGE_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
 impl std::fmt::Debug for ReportBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ReportBytes([PRIVATE])")
@@ -49,7 +82,7 @@ const _: () = assert!(REPORT_RELAY_BYTES <= crate::limits::ROOM_SCOPED_SESSION_F
 const _: () = assert!(REPORT_STATUS_RELAY_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
 const _: () = assert!(REPORT_RECEIPT_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportEvidence {
     pub channel_id: RoomChannelId,
     pub message_id: RoomOperationId,
@@ -59,7 +92,7 @@ pub struct ReportEvidence {
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportStatement {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -92,7 +125,7 @@ impl std::fmt::Debug for SignedReport {
             .finish_non_exhaustive()
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportStatusStatement {
     pub version: WireVersion,
     pub room_id: RoomId,
@@ -352,3 +385,32 @@ body!(
 
 #[cfg(test)]
 mod tests;
+
+body!(
+    ReportMeta,
+    "space-report-metadata-v1",
+    705,
+    |s: &ReportMeta| if s.version == 1 {
+        Ok(())
+    } else {
+        Err(CanonicalShapeError::new("report metadata version"))
+    }
+);
+
+impl std::fmt::Debug for ReportEvidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReportEvidence([PRIVATE])")
+    }
+}
+
+impl std::fmt::Debug for ReportStatement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReportStatement([PRIVATE])")
+    }
+}
+
+impl std::fmt::Debug for ReportStatusStatement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReportStatusStatement([PRIVATE])")
+    }
+}

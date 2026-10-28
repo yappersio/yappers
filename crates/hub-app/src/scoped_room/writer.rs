@@ -360,12 +360,20 @@ fn report_frame_allowed(frame: &RoomScopedFrame, access: Option<ReportAccess>) -
                 && a.local_moderator
                 && (!ext.status_receipt.unwrap_or(false) || a.peer_moderator)
         }),
+        RoomScopedFrameKind::ReportExchange { offers, .. } => access.is_some_and(|a| {
+            a.local_member
+                && (a.local_moderator || a.peer_moderator)
+                && offers.as_slice().iter().all(|o| {
+                    o.target != Some(a.peer) && (a.local_moderator || o.reporter == a.local)
+                })
+        }),
         _ => true,
     }
 }
 /// What one queue holds; see the module doc.
 #[derive(Default)]
 struct QueueState {
+    relay: super::privileged_relay::Flow,
     report_unsupported: bool,
     report_access: Option<ReportAccess>,
     report_sent: BTreeSet<hub_core::reporting::ReportId>,
@@ -415,6 +423,27 @@ impl QueueState {
             )
         {
             return false;
+        }
+        if let Some(access) = self.report_access {
+            let ids: Vec<_> = match &queued.frame.kind {
+                RoomScopedFrameKind::ReportStatusRelay { entries, .. } => entries
+                    .as_slice()
+                    .iter()
+                    .filter_map(|e| e.decode().ok())
+                    .filter_map(|s| s.statement.decode().ok())
+                    .map(|s| s.report_id)
+                    .collect(),
+                RoomScopedFrameKind::ReportReceipt { reports, .. } => reports.as_slice().to_vec(),
+                _ => vec![],
+            };
+            if ids.iter().any(|id| {
+                self.relay
+                    .targets
+                    .get(id)
+                    .is_none_or(|target| *target == Some(access.peer))
+            }) {
+                return false;
+            }
         }
         if !report_frame_allowed(&queued.frame, self.report_access) {
             return false;
@@ -761,6 +790,7 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::ObjectHave { topic, .. }
         | RoomScopedFrameKind::CheckpointAttestations { topic, .. }
         | RoomScopedFrameKind::JoinRequestRelay { topic, .. }
+        | RoomScopedFrameKind::ReportExchange { topic, .. }
         | RoomScopedFrameKind::ReportRelay { topic, .. }
         | RoomScopedFrameKind::ReportStatusRelay { topic, .. }
         | RoomScopedFrameKind::ReportReceipt { topic, .. }
@@ -1080,6 +1110,123 @@ pub(super) struct WriterQueue {
 }
 
 impl WriterQueue {
+    /// Fast cached policy before offloading any store work. During initial
+    /// setup the bounded worker repeats the complete current-authority check.
+    pub(super) fn report_ingress_allowed(&self, frame: &RoomScopedFrameKind) -> bool {
+        self.shared().state().report_access.is_none_or(|a| {
+            a.local_member
+                && (!matches!(
+                    frame,
+                    RoomScopedFrameKind::ReportStatusRelay { .. }
+                        | RoomScopedFrameKind::ReportReceipt { .. }
+                ) || a.peer_moderator)
+        })
+    }
+    pub(super) fn relay_target(
+        &self,
+        id: hub_core::reporting::ReportId,
+        target: Option<AccountId>,
+    ) {
+        let mut s = self.shared().state();
+        if s.relay.targets.len() < 8192 || s.relay.targets.contains_key(&id) {
+            s.relay.targets.insert(id, target);
+        }
+    }
+    pub(super) fn relay_offer(&self, id: hub_core::reporting::ReportId) -> bool {
+        let mut s = self.shared().state();
+        s.relay.offered.len() < 8192 && s.relay.offered.insert(id)
+    }
+    pub(super) fn relay_inbound(&self, bytes: usize) -> bool {
+        let mut s = self.shared().state();
+        s.relay.inbound_frames += 1;
+        s.relay.inbound = s.relay.inbound.saturating_add(bytes);
+        s.relay.inbound_frames <= 2048 && s.relay.inbound <= super::privileged_relay::SESSION_BYTES
+    }
+    pub(super) fn relay_reject(&self, id: hub_core::reporting::ReportId, until: u64) {
+        self.shared().state().relay.reject(id, until);
+    }
+    pub(super) fn relay_pending(&self) -> bool {
+        !self.shared().state().relay.pending.is_empty()
+    }
+    pub(super) fn relay_remote_offer(&self, offer: hub_core::reporting::ReportOffer) {
+        let mut s = self.shared().state();
+        if s.relay.remote.len() < 256 {
+            s.relay.remote.insert(offer.id, offer);
+        }
+    }
+    pub(super) fn relay_remote(&self) -> Vec<hub_core::reporting::ReportOffer> {
+        self.shared()
+            .state()
+            .relay
+            .remote
+            .values()
+            .cloned()
+            .collect()
+    }
+    pub(super) fn relay_page(
+        &self,
+        id: hub_core::reporting::ReportId,
+        frame: RoomScopedFrame,
+        now: u64,
+    ) -> bool {
+        let body = matches!(
+            frame.kind,
+            RoomScopedFrameKind::ReportRelay { .. } | RoomScopedFrameKind::ReportStatusRelay { .. }
+        );
+        let join = matches!(frame.kind, RoomScopedFrameKind::JoinRequestRelay { .. });
+        {
+            let mut s = self.shared().state();
+            if !report_frame_allowed(&frame, s.report_access) || s.report_unsupported && !join {
+                return false;
+            }
+            if body && !s.relay.begin(id, now) || join && s.relay.pages.contains(&id) {
+                return true;
+            }
+            if body {
+                s.relay.in_flight.insert(id);
+            }
+        }
+        let Ok(bytes) = encode_canonical_body(&frame) else {
+            return false;
+        };
+        if self.shared().state().relay.outbound + bytes.len()
+            > super::privileged_relay::SESSION_BYTES
+        {
+            self.shared().state().relay.finish(id);
+            return false;
+        }
+        if self.enqueue_bulk(frame.clone()).unwrap_or(false) {
+            let mut s = self.shared().state();
+            s.relay.outbound += bytes.len();
+            if join {
+                if s.relay.pages.len() == 512 {
+                    s.relay.pages.pop_first();
+                }
+                s.relay.pages.insert(id);
+            }
+            true
+        } else {
+            let mut s = self.shared().state();
+            s.relay.finish(id);
+            if !report_frame_allowed(&frame, s.report_access) {
+                return false;
+            }
+            if s.relay.pending.len() < 512 && !s.relay.pending.iter().any(|(key, _)| *key == id) {
+                s.relay.pending.push_back((id, frame));
+            }
+            false
+        }
+    }
+    pub(super) fn relay_resume(&self) {
+        loop {
+            let next = self.shared().state().relay.pending.pop_front();
+            let Some((id, frame)) = next else { break };
+            if !self.relay_page(id, frame, 0) {
+                break;
+            }
+        }
+    }
+
     pub(super) fn report_unsupported(&self) -> bool {
         self.shared().state().report_unsupported
     }
@@ -1113,6 +1260,7 @@ impl WriterQueue {
         state.report_sent.clear();
         state.report_status_sent.clear();
         state.report_status_pending.clear();
+        state.relay = Default::default();
         let mut dropped = [0_usize; CLASSES];
         for (queue, bytes) in state.queues.iter_mut().zip(&mut dropped) {
             queue.retain(|q| {
@@ -1137,6 +1285,7 @@ impl WriterQueue {
         if state.report_sent.len() >= 512 {
             state.report_sent.pop_first();
         }
+        state.relay.finish(id);
         state.report_sent.insert(id);
     }
     pub(super) fn report_status_known(
@@ -1155,6 +1304,7 @@ impl WriterQueue {
         if state.report_status_sent.len() >= 512 {
             state.report_status_sent.pop_first();
         }
+        state.relay.finish(hash);
         state.report_status_sent.insert(id, hash);
         state.report_status_pending.remove(&hash);
     }

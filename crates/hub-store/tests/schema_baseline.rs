@@ -63,7 +63,8 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 236] = [
+const EXPECTED_TABLES: [&str; 237] = [
+    "space_private_report_meta",
     "space_private_reports",
     "space_private_report_statuses",
     "space_private_report_rates",

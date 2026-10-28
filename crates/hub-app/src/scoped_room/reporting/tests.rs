@@ -147,8 +147,19 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
         .scoped_rooms()
         .receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
         .unwrap();
-    assert!(
+    assert_eq!(
         member
+            .app
+            .store()
+            .private_report_meta(room, id)
+            .unwrap()
+            .unwrap()
+            .receipts
+            .len(),
+        1
+    );
+    assert!(
+        !member
             .app
             .store()
             .private_report(room, id)
@@ -569,5 +580,106 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
             .rows[0]
             .state,
         2
+    );
+}
+
+#[test]
+fn reporting_duplicate_short_circuits_signature_work_and_performs_no_write() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let mut signed = member
+        .device()
+        .sign_space_report(statement(&member, room, AccountId::from_bytes([9; 32])))
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .receive_report(
+            room,
+            member.id,
+            topic(room).unwrap(),
+            ReportBytes::from_value(&signed).unwrap(),
+            1100,
+        )
+        .unwrap();
+    let before = owner.app.store().persisted_rows_fingerprint().unwrap();
+    signed.signature = hub_core::wire::Ed25519Signature::from_bytes([5; 64]);
+    for _ in 0..20 {
+        owner
+            .app
+            .scoped_rooms()
+            .receive_report(
+                room,
+                member.id,
+                topic(room).unwrap(),
+                ReportBytes::from_value(&signed).unwrap(),
+                1100,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        before,
+        owner.app.store().persisted_rows_fingerprint().unwrap()
+    );
+}
+
+#[test]
+fn reporting_governance_hook_does_not_write_for_unchanged_non_moderator() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let state = governance::state(&member.app, room).unwrap();
+    permissions_changed(&member.app, room, &state);
+    let before = member.app.store().persisted_rows_fingerprint().unwrap();
+    for _ in 0..20 {
+        permissions_changed(&member.app, room, &state);
+    }
+    assert_eq!(
+        before,
+        member.app.store().persisted_rows_fingerprint().unwrap()
+    );
+}
+
+#[test]
+fn reporting_sibling_acknowledgement_is_not_independent_moderator_delivery() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let uc = owner.app.scoped_rooms();
+    let id = uc
+        .submit_report(
+            owner.device(),
+            statement(&owner, room, AccountId::from_bytes([9; 32])),
+            1100,
+        )
+        .unwrap();
+    uc.receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
+        .unwrap();
+    assert_eq!(uc.report_delivery(room, id).unwrap(), (false, false));
+    assert!(
+        owner
+            .app
+            .store()
+            .private_report_meta(room, id)
+            .unwrap()
+            .unwrap()
+            .receipts
+            .is_empty()
+    );
+    uc.appoint_admin(owner.device(), room, member.id, 1050)
+        .unwrap();
+    uc.receive_report_receipt(room, member.id, topic(room).unwrap(), id)
+        .unwrap();
+    assert_eq!(uc.report_delivery(room, id).unwrap(), (true, true));
+    assert!(
+        !owner
+            .app
+            .store()
+            .private_report(room, id)
+            .unwrap()
+            .unwrap()
+            .received,
+        "one independent account does not stop the outbox"
     );
 }
