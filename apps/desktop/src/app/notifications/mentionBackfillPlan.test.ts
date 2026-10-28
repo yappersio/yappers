@@ -1,5 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { MentionBackfillPlan } from "./mentionBackfillPlan";
+it("forgets departed channels while retaining live catch-up baselines", () => {
+  const plan = new MentionBackfillPlan();
+  const a = { key: "s/a", unread: 1, liveVersion: 0 };
+  const b = { ...a, key: "s/b" };
+  plan.pass([a, b]);
+  expect(plan.pass([b]).backfill).toEqual([]);
+  expect(plan.pass([a, b]).backfill).toEqual([a.key]);
+});
 it("repeated list refetches do not repeat page or marker fetches", () => {
   const plan = new MentionBackfillPlan();
   const pages = vi.fn(),

@@ -44,6 +44,7 @@ export const inboxStore = createStore<{
   readFailed: boolean;
   saveFailed: boolean;
   open: boolean;
+  opener: HTMLElement | null;
   nudge: boolean;
 }>(() => ({
   accountId: null,
@@ -52,6 +53,7 @@ export const inboxStore = createStore<{
   readFailed: false,
   saveFailed: false,
   open: false,
+  opener: null,
   nudge: false,
 }));
 let generation = 0;
@@ -95,6 +97,7 @@ export function activateInbox(accountId: string | null): Promise<void> {
     ready: false,
     readFailed: false,
     open: false,
+    opener: null,
     nudge: false,
     saveFailed: false,
   });

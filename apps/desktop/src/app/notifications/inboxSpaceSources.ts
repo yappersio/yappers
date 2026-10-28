@@ -23,6 +23,7 @@ import {
   notificationPreferencesStore,
 } from "./notificationPreferences";
 import * as diff from "./inboxSourceDiffs";
+import { pruneInboxSpaceBaselines } from "./inboxSpaceBaselines";
 import {
   suppressedInboxEvent,
   type InboxSourceContext,
@@ -40,7 +41,8 @@ export function createInboxSpaceSources(
   ) => void,
 ) {
   const { accountId, startedAt, changed, emit, allowed, spaceName, schedule } = context;
-  const active = context.active;
+  let stopped = false;
+  const active = () => !stopped && context.active();
   let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
   const ownNames = new Map<string, string>(),
     rolesSeen = new Map<string, string>();
@@ -48,6 +50,7 @@ export function createInboxSpaceSources(
   const markerFlights = new Map<string, Promise<string | null>>();
   const pendingMarkers = new Set<string>();
   const cursors: Record<string, string | null> = {};
+  const baselines = { ownNames, rolesSeen, voiceSeen, cursors };
   const backfillPlan = new MentionBackfillPlan(channelLookVersion());
   function marker(space: string, channel: string): Promise<string | null> {
     const key = `${space}/${channel}`;
@@ -56,7 +59,10 @@ export function createInboxSpaceSources(
     const flight = scopedChannelReadMarker(space, channel)
       .then((cursor) => {
         if (active() && inboxStore.getState().accountId === accountId) {
-          cursors[key] = cursor;
+          const { channels } = pruneInboxSpaceBaselines(
+            scopedSpaceQueryStore.getState(), accountId, baselines,
+          );
+          if (channels.has(key)) cursors[key] = cursor;
           resolveInbox({ channelCursors: { [key]: cursor } });
         }
         return cursor;
@@ -227,13 +233,11 @@ export function createInboxSpaceSources(
 
   function queueMentionBackfill(
     unresolved: ReadonlySet<string>,
-    canReadSpace: (space: string) => boolean,
+    entries: readonly ScopedQueryEntry[],
   ) {
-    const query = scopedSpaceQueryStore.getState();
     const channelsForPass: BackfillChannel[] = [];
-    for (const entry of Object.values(query.entries)) {
+    for (const entry of entries) {
       if (entry.kind !== "channels" || entry.status !== "ready") continue;
-      if (!canReadSpace(entry.spaceId)) continue;
       for (const channel of entry.channels) {
         if (channel.channelType !== "text") continue;
         const key = `${entry.spaceId}/${channel.channelId}`;
@@ -259,6 +263,7 @@ export function createInboxSpaceSources(
 
   function readSpaceSources(now: number): Set<string> | undefined {
     const query = scopedSpaceQueryStore.getState();
+    const { entries, canReadSpace } = pruneInboxSpaceBaselines(query, accountId, baselines);
     let joinedSpaces: Set<string> | undefined;
     if (query.accountId === accountId) {
       const list = query.entries[SCOPED_SPACE_LIST_KEY];
@@ -273,7 +278,7 @@ export function createInboxSpaceSources(
           beforeSpaces = list.spaces;
         }
       }
-      for (const entry of Object.values(query.entries)) {
+      for (const entry of entries) {
         if (entry.status !== "ready" || !diff.changedSource(changed, entry)) continue;
         switch (entry.kind) {
           case "messages":
@@ -292,13 +297,6 @@ export function createInboxSpaceSources(
       }
     }
     if (query.accountId !== accountId) return joinedSpaces;
-    const list = query.entries[SCOPED_SPACE_LIST_KEY];
-    const known = list?.kind === "spaceList" ? list : undefined;
-    const summaries = new Map(known?.spaces.map((space) => [space.spaceId, space]));
-    const canReadSpace = (space: string) => {
-      const summary = summaries.get(space);
-      return summary ? summary.isMember && !summary.archived : known?.status !== "ready";
-    };
     const unresolved = new Set(
       inboxStore
         .getState()
@@ -308,7 +306,7 @@ export function createInboxSpaceSources(
             : [],
         ),
     );
-    queueMentionBackfill(unresolved, canReadSpace);
+    queueMentionBackfill(unresolved, entries);
     refreshReadMarkers(unresolved);
     return joinedSpaces;
   }
@@ -317,6 +315,10 @@ export function createInboxSpaceSources(
     reset: () => backfillPlan.reset(),
     invalidateReadMarkers,
     stop: () => {
+      stopped = true;
+      beforeSpaces = null;
+      pruneInboxSpaceBaselines({ accountId: null, entries: {} }, accountId, baselines);
+      backfillPlan.reset();
       pendingMarkers.clear();
       backfill.setOpen(false);
     },
