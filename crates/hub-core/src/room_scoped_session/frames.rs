@@ -12,8 +12,8 @@ use super::*;
 pub enum RoomScopedFrameKind {
     ReportExchange {
         topic: RoomScopeId,
-        offers: BoundedVec<crate::reporting::ReportOffer, 4>,
-        want: BoundedVec<RoomOperationId, 16>,
+        offers: BoundedVec<crate::reporting::ReportOffer, { crate::reporting::REPORT_OFFERS }>,
+        want: BoundedVec<RoomOperationId, { crate::reporting::REPORT_WANTS }>,
         ext: crate::codec::OpaqueExtensions,
     },
     ReportRelay {

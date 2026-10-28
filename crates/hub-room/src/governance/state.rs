@@ -1095,6 +1095,9 @@ impl GovernanceState {
 
     /// Every account an effective ban no effective unban lifted holds,
     /// ascending: a ban need not name a member.
+    pub fn banned_account_count(&self) -> usize {
+        self.bans.len()
+    }
     pub fn banned_accounts(&self) -> impl Iterator<Item = AccountId> + '_ {
         self.bans.keys().copied()
     }

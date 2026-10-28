@@ -6,7 +6,7 @@ use super::scoped_spaces::{
 use super::{DesktopState, DesktopStateError, ScopedErrorKind, encode_id, now_ms};
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
-    ids::{AccountId, DeviceId, RoomOperationId},
+    ids::{AccountId, RoomOperationId},
     reporting::*,
     wire::WireVersion,
 };
@@ -274,6 +274,10 @@ fn evidence(input: ReportEvidenceInput) -> Result<ReportEvidence, DesktopStateEr
         truncated: input.truncated,
     })
 }
+enum ReportOperation {
+    Read,
+    Write,
+}
 impl DesktopState {
     /// Background notifications receive no note/evidence/reporter projection and
     /// never unlock a signing device or read canonical conversation content.
@@ -360,7 +364,7 @@ impl DesktopState {
 
     async fn with_report_device<T: Send + 'static>(
         &self,
-        mutation: bool,
+        operation: ReportOperation,
         run: impl FnOnce(&hub_crypto::DeviceKeyBundle, u64) -> Result<T, DesktopStateError>
         + Send
         + 'static,
@@ -368,7 +372,7 @@ impl DesktopState {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
-        let _operations = if mutation {
+        let _operations = if matches!(operation, ReportOperation::Write) {
             Some(self.operations.lock().await)
         } else {
             None
@@ -377,9 +381,8 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         }
-        let now = now_ms();
         let (result, device) = tokio::task::spawn_blocking(move || {
-            let result = now.and_then(|now| run(device.signing_device(), now));
+            let result = now_ms().and_then(|now| run(device.signing_device(), now));
             (result, device)
         })
         .await
@@ -401,18 +404,23 @@ impl DesktopState {
             .ok()
             .and_then(|b| b.try_into().ok())
             .ok_or_else(scoped_invalid_input)?;
-        let reporter = self
+        let identity = self
             .capture_network_operation_context(DesktopStateError::DeviceProjection)
             .await?
-            .identity
-            .account_id();
+            .identity;
+        let reporter = identity.account_id();
         let statement = ReportStatement {
             version: WireVersion::new(),
             room_id: room,
             reporter,
-            device_id: DeviceId::from_bytes([1; 32]),
-            device_generation: 1,
-            author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
+            device_id: identity.device_id(),
+            device_generation: identity.device_generation(),
+            author_manifest_id: self
+                .app
+                .current_manifest_authority(reporter)
+                .map_err(|_| DesktopStateError::DeviceProjection)?
+                .manifest()
+                .manifest_id,
             nonce,
             created_at_ms: input.created_at_ms,
             target_kind: input.target_kind,
@@ -445,7 +453,7 @@ impl DesktopState {
         };
         statement.check().map_err(|_| scoped_invalid_input())?;
         let app = self.app.clone();
-        self.with_report_device(true, move |device, now| {
+        self.with_report_device(ReportOperation::Write, move |device, now| {
             let report_id = app
                 .scoped_rooms()
                 .submit_report(device, statement, now)
@@ -473,7 +481,7 @@ impl DesktopState {
             .map(parse_scoped_operation_id)
             .transpose()?;
         let app = self.app.clone();
-        self.with_report_device(false, move |device, now| {
+        self.with_report_device(ReportOperation::Read, move |device, now| {
             let uc = app.scoped_rooms();
             let page = uc.reports(room, after, now).map_err(mapped)?;
             let mut rows = Vec::new();
@@ -567,7 +575,7 @@ impl DesktopState {
             return Err(scoped_invalid_input());
         }
         let app = self.app.clone();
-        self.with_report_device(true, move |device, now| {
+        self.with_report_device(ReportOperation::Write, move |device, now| {
             app.scoped_rooms()
                 .resolve_report(device, room, id, state, now)
                 .map_err(mapped)

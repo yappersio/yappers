@@ -151,7 +151,7 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
     member
         .app
         .scoped_rooms()
-        .receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
+        .receive_report_receipt(room, owner.id, topic(room).unwrap(), id, None)
         .unwrap();
     assert_eq!(
         member
@@ -429,7 +429,8 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         .unwrap()
         .status;
     let hash = report_status_id(status.decode().unwrap().statement.as_bytes());
-    assert!(!send_status(&first, topic(room).unwrap(), status.clone()));
+    send_statuses(&first, topic(room).unwrap(), vec![status.clone()]);
+    assert_eq!(first.pending_report_status(hash), None);
     received(
         &owner.app,
         room,
@@ -667,7 +668,7 @@ fn reporting_sibling_acknowledgement_is_not_independent_moderator_delivery() {
             1100,
         )
         .unwrap();
-    uc.receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
+    uc.receive_report_receipt(room, owner.id, topic(room).unwrap(), id, None)
         .unwrap();
     assert_eq!(uc.report_delivery(room, id).unwrap(), (false, false));
     assert!(
@@ -682,7 +683,7 @@ fn reporting_sibling_acknowledgement_is_not_independent_moderator_delivery() {
     );
     uc.appoint_admin(owner.device(), room, member.id, 1050)
         .unwrap();
-    uc.receive_report_receipt(room, member.id, topic(room).unwrap(), id)
+    uc.receive_report_receipt(room, member.id, topic(room).unwrap(), id, None)
         .unwrap();
     assert_eq!(uc.report_delivery(room, id).unwrap(), (true, true));
     assert_eq!(
@@ -699,7 +700,7 @@ fn reporting_sibling_acknowledgement_is_not_independent_moderator_delivery() {
 }
 
 #[test]
-fn reporting_full_book_batches_offers_and_wants_and_deduplicates_session_changes() {
+fn reporting_exchange_pages_batch_offers_and_wants_and_deduplicate_versions() {
     let (queue, mut frames) = WriterQueue::new_for_test();
     queue.set_report_access(
         AccountId::from_bytes([1; 32]),
@@ -751,4 +752,251 @@ fn reporting_full_book_batches_offers_and_wants_and_deduplicates_session_changes
     }
     assert_eq!(pages, 2);
     assert!(!queue.relay_request(id(0), None));
+}
+
+#[test]
+fn reporting_receiver_rejects_offers_to_members_and_wants_from_members() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let queue = WriterQueue::new();
+    let offer = ReportOffer {
+        id: ReportId::from_bytes([9; 32]),
+        reporter: owner.id,
+        target: None,
+        status: None,
+    };
+    for (receiver, peer, offers, wants) in [
+        (&member, owner.id, vec![offer.clone()], vec![]),
+        (&owner, member.id, vec![], vec![offer.id]),
+    ] {
+        let frame = RoomScopedFrameKind::ReportExchange {
+            topic: topic(room).unwrap(),
+            offers: BoundedVec::new(offers).unwrap(),
+            want: BoundedVec::new(wants).unwrap(),
+            ext: Default::default(),
+        };
+        assert!(receive_stored(&receiver.app, room, peer, &queue, frame.clone()).is_err());
+        assert!(!queue.report_ingress_allowed(&frame));
+    }
+}
+#[test]
+fn reporting_refusals_retry_report_and_status_versions_after_the_delay() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, member.id, 1050)
+        .unwrap();
+    let queue = WriterQueue::new();
+    queue.set_report_access(owner.id, member.id, true, true, true);
+    let state = governance::state(&owner.app, room).unwrap();
+    let incoming = Incoming {
+        uc: owner.app.scoped_rooms(),
+        room,
+        peer: member.id,
+        queue: &queue,
+        local: owner.id,
+        state,
+        at: 2000,
+    };
+    for (n, delay) in [(1, 60_000), (2, 3_600_000), (3, 60_000)] {
+        let id = ReportId::from_bytes([n; 32]);
+        let hash = ReportId::from_bytes([n + 10; 32]);
+        assert!(queue.relay_offer(id, Some(hash)));
+        assert!(queue.relay_request(id, Some(hash)));
+        if n == 3 {
+            queue.remember_pending_report_status(id, hash);
+        }
+        let mut ext = ReportReceiptExt::default();
+        ext.retry_after_ms = Some(delay);
+        ext.status_receipt = (n == 3).then_some(true);
+        incoming
+            .receipts(
+                topic(room).unwrap(),
+                vec![if n == 3 { hash } else { id }],
+                ext,
+            )
+            .unwrap();
+        assert!(!queue.relay_ready(id, 1999 + u64::from(delay)));
+        assert!(queue.relay_retries(1999 + u64::from(delay)).is_empty());
+        assert_eq!(queue.relay_retries(2000 + u64::from(delay)), vec![id]);
+        queue.report_admitted(Some(id));
+        assert_eq!(queue.take_report_changes(), Some(vec![id]));
+        assert!(queue.relay_offer(id, Some(hash)));
+        assert!(queue.relay_request(id, Some(hash)));
+    }
+}
+#[test]
+fn reporting_bulk_statuses_and_receipts_pack_sixteen_and_relay_does_not_echo() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, member.id, 1050)
+        .unwrap();
+    let (queue, mut frames) = WriterQueue::new_for_test();
+    let (local, state) =
+        session_context(&owner.app.scoped_rooms(), room, member.id, &queue).unwrap();
+    let incoming = Incoming {
+        uc: owner.app.scoped_rooms(),
+        room,
+        peer: member.id,
+        queue: &queue,
+        local,
+        state,
+        at: 1100,
+    };
+    let report = member
+        .device()
+        .sign_space_report(statement(&member, room, AccountId::from_bytes([9; 32])))
+        .unwrap();
+    incoming
+        .reports(
+            topic(room).unwrap(),
+            vec![ReportBytes::from_value(&report).unwrap()],
+        )
+        .unwrap();
+    assert!(queue.report_known(report.report_id));
+    while frames.try_recv().is_ok() {}
+    offer_changes(
+        &owner.app,
+        room,
+        member.id,
+        &queue,
+        Some(vec![report.report_id]),
+    )
+    .unwrap();
+    assert!(
+        frames.try_recv().is_err(),
+        "a relayed report is not offered straight back"
+    );
+    let mut statuses = Vec::new();
+    let mut ids = Vec::new();
+    for n in 1..=32 {
+        let id = ReportId::from_bytes([n; 32]);
+        ids.push(id);
+        queue.remember_report_receipt(id);
+        queue.relay_target(id, None);
+        statuses.push(
+            ReportStatusBytes::from_value(
+                &owner
+                    .device()
+                    .sign_space_report_status(ReportStatusStatement {
+                        version: WireVersion::new(),
+                        room_id: room,
+                        report_id: id,
+                        moderator: owner.id,
+                        device_id: owner.device().device_id(),
+                        device_generation: owner.device().generation(),
+                        author_manifest_id: owner
+                            .app
+                            .scoped_rooms()
+                            .resolve_authority(room, owner.id)
+                            .unwrap()
+                            .current_manifest()
+                            .manifest_id,
+                        state: 2,
+                        created_at_ms: 1100,
+                        ext: Default::default(),
+                    })
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+    }
+    send_statuses(&queue, topic(room).unwrap(), statuses);
+    send_receipts(&queue, topic(room).unwrap(), ids, true, None);
+    let (mut statuses, mut receipts) = (0, 0);
+    while let Ok(frame) = frames.try_recv() {
+        match frame.frame.kind {
+            RoomScopedFrameKind::ReportStatusRelay { entries, .. } => {
+                assert_eq!(entries.len(), 16);
+                statuses += 1;
+            }
+            RoomScopedFrameKind::ReportReceipt { reports, .. } => {
+                assert_eq!(reports.len(), 16);
+                receipts += 1;
+            }
+            _ => panic!("unexpected frame"),
+        }
+    }
+    assert_eq!((statuses, receipts), (2, 2));
+}
+#[test]
+fn reporting_wrong_author_manifests_are_refused_for_report_and_status() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let uc = owner.app.scoped_rooms();
+    let mut s = statement(&member, room, AccountId::from_bytes([9; 32]));
+    s.author_manifest_id = uc
+        .resolve_authority(room, owner.id)
+        .unwrap()
+        .current_manifest()
+        .manifest_id;
+    let report = member.device().sign_space_report(s).unwrap();
+    assert!(
+        uc.receive_report(
+            room,
+            member.id,
+            topic(room).unwrap(),
+            ReportBytes::from_value(&report).unwrap(),
+            1100
+        )
+        .is_err()
+    );
+    let id = uc
+        .submit_report(
+            owner.device(),
+            statement(&owner, room, AccountId::from_bytes([9; 32])),
+            1100,
+        )
+        .unwrap();
+    let status = owner
+        .device()
+        .sign_space_report_status(ReportStatusStatement {
+            version: WireVersion::new(),
+            room_id: room,
+            report_id: id,
+            moderator: owner.id,
+            device_id: owner.device().device_id(),
+            device_generation: owner.device().generation(),
+            author_manifest_id: uc
+                .resolve_authority(room, member.id)
+                .unwrap()
+                .current_manifest()
+                .manifest_id,
+            state: 2,
+            created_at_ms: 1100,
+            ext: Default::default(),
+        })
+        .unwrap();
+    assert!(
+        uc.receive_report_status(
+            room,
+            owner.id,
+            topic(room).unwrap(),
+            ReportStatusBytes::from_value(&status).unwrap(),
+            1100
+        )
+        .is_err()
+    );
+}
+#[test]
+fn reporting_changes_publish_only_the_dedicated_scope() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let mut events = owner.app.subscribe_state_invalidations();
+    invalidate_reports(&owner.app, room);
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        event.scopes.as_slice(),
+        &[StateInvalidationScope::SpaceReports { room_id: room }]
+    );
 }

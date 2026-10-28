@@ -66,7 +66,8 @@ pub struct ReportMeta {
 pub const REPORT_META_BYTES: usize = 668;
 pub const REPORT_OFFERS: usize = 4;
 pub const REPORT_WANTS: usize = 16;
-pub const REPORT_EXCHANGE_BYTES: usize = 2 + 32 + 1 + 4 * 130 + 1 + 16 * 32 + 1024;
+pub const REPORT_EXCHANGE_BYTES: usize =
+    2 + 32 + 1 + REPORT_OFFERS * 130 + 1 + REPORT_WANTS * 32 + 1024;
 const _: () = assert!(REPORT_EXCHANGE_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
 impl std::fmt::Debug for ReportBytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

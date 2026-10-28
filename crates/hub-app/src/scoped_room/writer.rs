@@ -119,6 +119,8 @@
 //! for [`SCOPED_SYNC_WRITE_STALL_LIMIT`] (30 s) for dead, however long the
 //! whole frame takes while bytes move: a slow reader is slow, not dead.
 
+use super::privileged_relay::BoundedSet;
+use hub_core::reporting::ReportId;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
@@ -376,12 +378,12 @@ fn report_frame_allowed(frame: &RoomScopedFrame, access: Option<ReportAccess>) -
 struct QueueState {
     relay: super::privileged_relay::Flow,
     report_unsupported: bool,
-    report_dirty: BTreeSet<hub_core::reporting::ReportId>,
+    report_dirty: BTreeSet<ReportId>,
     report_full: bool,
     report_access: Option<ReportAccess>,
-    report_sent: VecDeque<hub_core::reporting::ReportId>,
-    report_status_sent: VecDeque<(hub_core::reporting::ReportId, hub_core::reporting::ReportId)>,
-    report_status_pending: VecDeque<(hub_core::reporting::ReportId, hub_core::reporting::ReportId)>,
+    report_sent: BoundedSet<ReportId>,
+    report_status_sent: BoundedSet<(ReportId, ReportId), (), 8192>,
+    report_status_pending: BoundedSet<ReportId, ReportId, 8192>,
     /// Waiting frames, per class, oldest first.
     queues: [VecDeque<QueuedFrame>; CLASSES],
     /// Bytes queued and not yet written, per class: a frame the writer took
@@ -950,6 +952,7 @@ struct QueueShared {
     state: Mutex<QueueState>,
     ready: Notify,
     report_changes: Notify,
+    report_worker: OnceLock<mpsc::UnboundedSender<Box<dyn FnOnce() + Send>>>,
     capacity: Notify,
     /// SP-4: set once a session of another account starts its writer
     /// ([`WriterQueue::gate_evidence`]).
@@ -1114,7 +1117,37 @@ pub(super) struct WriterQueue {
 }
 
 impl WriterQueue {
-    pub(super) fn report_admitted(&self, id: Option<hub_core::reporting::ReportId>) {
+    pub(super) fn report_work(&self, run: impl FnOnce() + Send + 'static) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            run();
+            return;
+        };
+        let sender = self.shared().report_worker.get_or_init(|| {
+            let (sender, mut receiver) = mpsc::unbounded_channel::<Box<dyn FnOnce() + Send>>();
+            runtime.spawn(async move {
+                while let Some(run) = receiver.recv().await {
+                    let Ok(next) = tokio::task::spawn_blocking(move || {
+                        run();
+                        while let Ok(run) = receiver.try_recv() {
+                            run();
+                        }
+                        receiver
+                    })
+                    .await
+                    else {
+                        break;
+                    };
+                    receiver = next;
+                }
+            });
+            sender
+        });
+        let _ = sender.send(Box::new(run));
+    }
+    pub(super) fn relay_retries(&self, now: u64) -> Vec<ReportId> {
+        self.shared().state().relay.retry.take_if(|at| *at <= now)
+    }
+    pub(super) fn report_admitted(&self, id: Option<ReportId>) {
         let mut state = self.shared().state();
         if !state
             .report_access
@@ -1134,7 +1167,7 @@ impl WriterQueue {
     pub(super) async fn report_changes(&self) {
         self.shared().report_changes.notified().await;
     }
-    pub(super) fn take_report_changes(&self) -> Option<Vec<hub_core::reporting::ReportId>> {
+    pub(super) fn take_report_changes(&self) -> Option<Vec<ReportId>> {
         let mut state = self.shared().state();
         let ids = std::mem::take(&mut state.report_dirty)
             .into_iter()
@@ -1146,50 +1179,35 @@ impl WriterQueue {
     pub(super) fn report_ingress_allowed(&self, frame: &RoomScopedFrameKind) -> bool {
         self.shared().state().report_access.is_none_or(|a| {
             a.local_member
-                && (!matches!(
-                    frame,
-                    RoomScopedFrameKind::ReportStatusRelay { .. }
-                        | RoomScopedFrameKind::ReportReceipt { .. }
-                ) || a.peer_moderator)
+                && match frame {
+                    RoomScopedFrameKind::ReportExchange { offers, want, .. } => {
+                        (offers.is_empty() || a.local_moderator)
+                            && (want.is_empty() || a.peer_moderator)
+                    }
+                    RoomScopedFrameKind::ReportRelay { .. } => a.local_moderator,
+                    RoomScopedFrameKind::ReportStatusRelay { .. } => {
+                        a.local_moderator && a.peer_moderator
+                    }
+                    RoomScopedFrameKind::ReportReceipt { .. } => a.peer_moderator,
+                    _ => false,
+                }
         })
     }
-    pub(super) fn relay_target(
-        &self,
-        id: hub_core::reporting::ReportId,
-        target: Option<AccountId>,
-    ) {
+    pub(super) fn relay_target(&self, id: ReportId, target: Option<AccountId>) {
         let mut s = self.shared().state();
-        if s.relay.targets.len() < 8192 || s.relay.targets.contains_key(&id) {
-            s.relay.targets.insert(id, target);
-        }
+        s.relay.targets.insert(id, target);
     }
-    pub(super) fn relay_offer(
-        &self,
-        id: hub_core::reporting::ReportId,
-        status: Option<hub_core::reporting::ReportId>,
-    ) -> bool {
+    pub(super) fn relay_offer(&self, id: ReportId, status: Option<ReportId>) -> bool {
         let mut s = self.shared().state();
-        if s.relay.offered.get(&id) == Some(&status)
-            || (s.relay.offered.len() >= hub_store::reporting::MAX_ROOM_ENTRIES
-                && !s.relay.offered.contains_key(&id))
-        {
+        if s.relay.offered.get(&id) == Some(&status) {
             return false;
         }
         s.relay.offered.insert(id, status);
         true
     }
-    pub(super) fn relay_request(
-        &self,
-        id: hub_core::reporting::ReportId,
-        status: Option<hub_core::reporting::ReportId>,
-    ) -> bool {
+    pub(super) fn relay_request(&self, id: ReportId, status: Option<ReportId>) -> bool {
         let mut s = self.shared().state();
         if s.relay.requested.get(&id) == Some(&status) {
-            return false;
-        }
-        if s.relay.requested.len() >= hub_store::reporting::MAX_ROOM_ENTRIES
-            && !s.relay.requested.contains_key(&id)
-        {
             return false;
         }
         s.relay.requested.insert(id, status);
@@ -1198,12 +1216,12 @@ impl WriterQueue {
         self.shared().report_changes.notify_one();
         true
     }
-    pub(super) fn take_report_wants(&self) -> Vec<hub_core::reporting::ReportId> {
+    pub(super) fn take_report_wants(&self) -> Vec<ReportId> {
         std::mem::take(&mut self.shared().state().relay.wants)
             .into_iter()
             .collect()
     }
-    pub(super) fn relay_ready(&self, id: hub_core::reporting::ReportId, at: u64) -> bool {
+    pub(super) fn relay_ready(&self, id: ReportId, at: u64) -> bool {
         self.shared().state().relay.begin(id, at)
     }
     pub(super) fn relay_inbound(&self, bytes: usize) -> bool {
@@ -1218,22 +1236,17 @@ impl WriterQueue {
             }
             && s.relay.inbound <= super::privileged_relay::SESSION_BYTES
     }
-    pub(super) fn relay_reject(&self, id: hub_core::reporting::ReportId, until: u64) {
-        self.shared().state().relay.reject(id, until);
+    pub(super) fn relay_reject(&self, id: ReportId, until: u64) {
+        let mut s = self.shared().state();
+        let report = s.report_status_pending.remove(&id).unwrap_or(id);
+        s.relay.in_flight.remove(&id);
+        s.relay.reject(report, until);
     }
     pub(super) fn relay_pending(&self) -> bool {
         !self.shared().state().relay.pending.is_empty()
     }
-    pub(super) fn relay_page(
-        &self,
-        id: hub_core::reporting::ReportId,
-        frame: RoomScopedFrame,
-        now: u64,
-    ) -> bool {
-        let body = matches!(
-            frame.kind,
-            RoomScopedFrameKind::ReportRelay { .. } | RoomScopedFrameKind::ReportStatusRelay { .. }
-        );
+    pub(super) fn relay_page(&self, id: ReportId, frame: RoomScopedFrame, now: u64) -> bool {
+        let body = matches!(frame.kind, RoomScopedFrameKind::ReportRelay { .. });
         let join = matches!(frame.kind, RoomScopedFrameKind::JoinRequestRelay { .. });
         {
             let mut s = self.shared().state();
@@ -1253,30 +1266,23 @@ impl WriterQueue {
         if self.shared().state().relay.outbound + bytes.len()
             > super::privileged_relay::SESSION_BYTES
         {
-            self.shared().state().relay.finish(id);
+            self.shared().state().relay.in_flight.remove(&id);
             return false;
         }
         if self.enqueue_bulk(frame.clone()).unwrap_or(false) {
             let mut s = self.shared().state();
             s.relay.outbound += bytes.len();
             if join {
-                if s.relay.pages.len() == 512 {
-                    s.relay.pages.pop_front();
-                }
-                s.relay.pages.push_back(id);
+                s.relay.pages.insert(id, ());
             }
             true
         } else {
             let mut s = self.shared().state();
-            s.relay.finish(id);
+            s.relay.in_flight.remove(&id);
             if !report_frame_allowed(&frame, s.report_access) {
                 return false;
             }
-            if s.relay.pending.len() < super::privileged_relay::SESSION_FRAMES
-                && !s.relay.pending.iter().any(|(key, _)| *key == id)
-            {
-                s.relay.pending.push_back((id, frame));
-            }
+            s.relay.pending.insert(id, frame);
             false
         }
     }
@@ -1320,9 +1326,9 @@ impl WriterQueue {
             return;
         }
         state.report_access = Some(access);
-        state.report_sent.clear();
-        state.report_status_sent.clear();
-        state.report_status_pending.clear();
+        state.report_sent = Default::default();
+        state.report_status_sent = Default::default();
+        state.report_status_pending = Default::default();
         state.relay = Default::default();
         let mut dropped = [0_usize; CLASSES];
         for (queue, bytes) in state.queues.iter_mut().zip(&mut dropped) {
@@ -1340,70 +1346,37 @@ impl WriterQueue {
         drop(state);
         self.shared().capacity.notify_one();
     }
-    pub(super) fn report_known(&self, id: hub_core::reporting::ReportId) -> bool {
+    pub(super) fn report_known(&self, id: ReportId) -> bool {
         self.shared().state().report_sent.contains(&id)
     }
-    pub(super) fn remember_report_receipt(&self, id: hub_core::reporting::ReportId) {
+    pub(super) fn remember_report_receipt(&self, id: ReportId) {
         let mut state = self.shared().state();
-        state.relay.finish(id);
-        if !state.report_sent.contains(&id) {
-            if state.report_sent.len() >= hub_store::reporting::MAX_ROOM_ENTRIES {
-                state.report_sent.pop_front();
-            }
-            state.report_sent.push_back(id);
-        }
+        state.relay.in_flight.remove(&id);
+        state.report_sent.insert(id, ());
     }
-    pub(super) fn report_status_known(
-        &self,
-        id: hub_core::reporting::ReportId,
-        hash: hub_core::reporting::ReportId,
-    ) -> bool {
+    pub(super) fn report_status_known(&self, id: ReportId, hash: ReportId) -> bool {
         self.shared()
             .state()
             .report_status_sent
             .contains(&(id, hash))
     }
-    pub(super) fn remember_report_status(
-        &self,
-        id: hub_core::reporting::ReportId,
-        hash: hub_core::reporting::ReportId,
-    ) {
+    pub(super) fn remember_report_status(&self, id: ReportId, hash: ReportId) {
         let mut state = self.shared().state();
-        state.relay.finish(hash);
-        if !state.report_status_sent.contains(&(id, hash)) {
-            if state.report_status_sent.len() >= 2 * hub_store::reporting::MAX_ROOM_ENTRIES {
-                state.report_status_sent.pop_front();
-            }
-            state.report_status_sent.push_back((id, hash));
-        }
-        state
-            .report_status_pending
-            .retain(|(known, _)| *known != hash);
+        state.relay.in_flight.remove(&hash);
+        state.report_status_sent.insert((id, hash), ());
+        state.report_status_pending.remove(&hash);
     }
-    pub(super) fn pending_report_status(
-        &self,
-        hash: hub_core::reporting::ReportId,
-    ) -> Option<hub_core::reporting::ReportId> {
+    pub(super) fn pending_report_status(&self, hash: ReportId) -> Option<ReportId> {
         self.shared()
             .state()
             .report_status_pending
-            .iter()
-            .find(|(known, _)| *known == hash)
-            .map(|(_, id)| *id)
+            .get(&hash)
+            .copied()
     }
-    pub(super) fn remember_pending_report_status(
-        &self,
-        id: hub_core::reporting::ReportId,
-        hash: hub_core::reporting::ReportId,
-    ) {
-        let mut state = self.shared().state();
-        if state.report_status_pending.len() >= hub_store::reporting::MAX_ROOM_ENTRIES {
-            state.report_status_pending.pop_front();
-        }
-        if !state.report_status_pending.contains(&(hash, id)) {
-            state.report_status_pending.push_back((hash, id));
-        }
+    pub(super) fn remember_pending_report_status(&self, id: ReportId, hash: ReportId) {
+        self.shared().state().report_status_pending.insert(hash, id);
     }
+
     /// A queue with no writer task yet: [`Self::start`] starts it, once the
     /// session's stream is there. What is queued before waits for it.
     pub(super) fn new() -> Self {
@@ -1413,6 +1386,7 @@ impl WriterQueue {
             state: Mutex::default(),
             ready: Notify::new(),
             report_changes: Notify::new(),
+            report_worker: OnceLock::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             #[cfg(test)]
@@ -1473,6 +1447,7 @@ impl WriterQueue {
             state: Mutex::default(),
             ready: Notify::new(),
             report_changes: Notify::new(),
+            report_worker: OnceLock::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             test_sink: Some(sink),
@@ -2077,12 +2052,12 @@ mod reporting_exchange_gate_tests {
     #[test]
     fn reporting_receipt_cache_evicts_the_oldest_arrival_not_the_smallest_id() {
         let queue = WriterQueue::new();
-        let old = hub_core::reporting::ReportId::from_bytes([255; 32]);
+        let old = ReportId::from_bytes([255; 32]);
         queue.remember_report_receipt(old);
         for n in 0u64..hub_store::reporting::MAX_ROOM_ENTRIES as u64 {
             let mut id = [0; 32];
             id[..8].copy_from_slice(&n.to_be_bytes());
-            queue.remember_report_receipt(hub_core::reporting::ReportId::from_bytes(id));
+            queue.remember_report_receipt(ReportId::from_bytes(id));
         }
         assert!(!queue.report_known(old));
     }
@@ -2095,8 +2070,8 @@ mod reporting_exchange_gate_tests {
         for n in 0u64..300 {
             let mut id = [3; 32];
             id[..8].copy_from_slice(&n.to_be_bytes());
-            queue.report_admitted(Some(hub_core::reporting::ReportId::from_bytes(id)));
-            queue.report_admitted(Some(hub_core::reporting::ReportId::from_bytes(id)));
+            queue.report_admitted(Some(ReportId::from_bytes(id)));
+            queue.report_admitted(Some(ReportId::from_bytes(id)));
         }
         assert_eq!(queue.take_report_changes().unwrap().len(), 300);
         assert!(other.take_report_changes().unwrap().is_empty());
@@ -2109,12 +2084,74 @@ mod reporting_exchange_gate_tests {
         let id = |n: u64| {
             let mut bytes = [5; 32];
             bytes[..8].copy_from_slice(&n.to_be_bytes());
-            hub_core::reporting::ReportId::from_bytes(bytes)
+            ReportId::from_bytes(bytes)
         };
         for n in 0..hub_store::reporting::MAX_ROOM_ENTRIES as u64 {
             assert!(queue.relay_request(id(n), None));
         }
         assert!(queue.relay_request(id(0), Some(id(5000))));
         assert!(!queue.relay_request(id(0), Some(id(5000))));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reporting_worker_is_one_serial_fifo_without_parking_blocking_threads() {
+        let queue = WriterQueue::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (finish, done) = tokio::sync::oneshot::channel();
+        for n in 0..32 {
+            let seen = seen.clone();
+            queue.report_work(move || seen.lock().unwrap().push(n));
+        }
+        queue.report_work(move || {
+            let _ = finish.send(());
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), done)
+            .await
+            .unwrap()
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(*seen, (0..32).collect::<Vec<_>>());
+    }
+    #[test]
+    fn reporting_bounded_version_caches_keep_new_ids_after_capacity() {
+        let queue = WriterQueue::new();
+        let id = |n: u64| {
+            let mut b = [1; 32];
+            b[..8].copy_from_slice(&n.to_be_bytes());
+            ReportId::from_bytes(b)
+        };
+        for n in 0..9000 {
+            queue.relay_target(id(n), Some(AccountId::from_bytes([2; 32])));
+            assert!(queue.relay_offer(id(n), None));
+            assert!(queue.relay_request(id(n), None));
+        }
+        let state = queue.shared().state();
+        assert!(state.relay.targets.get(&id(0)).is_none());
+        assert!(state.relay.targets.get(&id(8999)).is_some());
+        assert!(state.relay.offered.get(&id(0)).is_none());
+        assert!(state.relay.offered.get(&id(8999)).is_some());
+        assert!(state.relay.requested.get(&id(0)).is_none());
+        assert!(state.relay.requested.get(&id(8999)).is_some());
+    }
+    #[test]
+    fn reporting_idle_workers_leave_the_blocking_pool_available() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let queues: Vec<_> = (0..8).map(|_| WriterQueue::new()).collect();
+            for queue in &queues {
+                let (sent, received) = tokio::sync::oneshot::channel();
+                queue.report_work(move || {
+                    let _ = sent.send(());
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(5), received)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        });
     }
 }

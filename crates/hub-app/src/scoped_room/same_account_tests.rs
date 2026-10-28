@@ -4621,6 +4621,17 @@ async fn reporting_second_devices_are_admitted_more_than_five_minutes_after_fili
     sync_account_core(&owner, &moderator);
     import_room(&owner, &phone, room, channel);
     import_room(&owner, &moderator, room, channel);
+    send(&phone, room, channel, "establish author lane", base + 5000);
+    import_room(&phone, &reporter, room, channel);
+    import_room(&phone, &owner, room, channel);
+    send(
+        &moderator,
+        room,
+        channel,
+        "establish moderator lane",
+        base + 6000,
+    );
+    import_room(&moderator, &owner, room, channel);
     let filed = base + 10_000;
     let id = phone
         .app
@@ -4690,7 +4701,13 @@ async fn reporting_second_devices_are_admitted_more_than_five_minutes_after_fili
     owner
         .app
         .scoped_rooms()
-        .receive_report_status(room, moderator.account_id(), topic, status, filed + 600_001)
+        .receive_report_status(
+            room,
+            moderator.account_id(),
+            topic,
+            status.clone(),
+            filed + 600_001,
+        )
         .unwrap();
     assert_eq!(
         owner
@@ -4702,5 +4719,60 @@ async fn reporting_second_devices_are_admitted_more_than_five_minutes_after_fili
             .meta
             .state,
         2
+    );
+    // Both devices retain their historical signing keys/manifests, but cannot
+    // introduce report or status statements after their recorded Space loss.
+    revoke(&reporter, &phone);
+    let loss_at = test_now_ms();
+    catch_up(&reporter, room, loss_at);
+    register(&owner, &reporter, room);
+    import_room(&reporter, &owner, room, channel);
+    let state = space_state(&owner, room);
+    assert!(
+        state
+            .device_losses()
+            .any(|(_, loss)| loss.device_id == phone.device_id())
+    );
+    let after_loss = loss_at + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1;
+    let mut late = report.decode().unwrap().statement.decode().unwrap();
+    late.created_at_ms = after_loss;
+    late.nonce = [2; 16];
+    let late = phone.device.sign_space_report(late).unwrap();
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .receive_report(
+                room,
+                owner.account_id(),
+                topic,
+                hub_core::reporting::ReportBytes::from_value(&late).unwrap(),
+                after_loss
+            )
+            .is_err()
+    );
+    revoke(&owner, &moderator);
+    catch_up(&owner, room, loss_at);
+    let state = space_state(&owner, room);
+    assert!(
+        state
+            .device_losses()
+            .any(|(_, loss)| loss.device_id == moderator.device_id())
+    );
+    let mut late = status.decode().unwrap().statement.decode().unwrap();
+    late.created_at_ms = after_loss;
+    let late = moderator.device.sign_space_report_status(late).unwrap();
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .receive_report_status(
+                room,
+                owner.account_id(),
+                topic,
+                ReportStatusBytes::from_value(&late).unwrap(),
+                after_loss
+            )
+            .is_err()
     );
 }

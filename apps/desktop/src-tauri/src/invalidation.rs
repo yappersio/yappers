@@ -44,6 +44,9 @@ pub(crate) enum InvalidationScope {
     Space {
         space_id: String,
     },
+    SpaceReports {
+        space_id: String,
+    },
     SpaceChannel {
         space_id: String,
         channel_id: String,
@@ -480,6 +483,9 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         },
         StateInvalidationScope::SpaceList => InvalidationScope::SpaceList,
         StateInvalidationScope::Space { room_id } => InvalidationScope::Space {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceReports { room_id } => InvalidationScope::SpaceReports {
             space_id: encode_id(room_id.as_bytes()),
         },
         StateInvalidationScope::SpaceChannel {
@@ -1091,4 +1097,16 @@ mod tests {
         );
         assert_eq!(within.prepare_for(local).unwrap().full_cause, None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reporting_scope_serializes_without_broadening_to_space() {
+    let scope = map_scope(StateInvalidationScope::SpaceReports {
+        room_id: RoomId::from_bytes([1; 32]),
+    })
+    .unwrap();
+    let value = serde_json::to_value(scope).unwrap();
+    assert_eq!(value["kind"], "spaceReports");
+    assert_eq!(value["spaceId"], "01".repeat(32));
 }
