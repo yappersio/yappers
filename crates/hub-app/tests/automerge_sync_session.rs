@@ -21,7 +21,7 @@ use hub_core::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned,
         derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
+    ids::{AccountId, IrohEndpointId, ManifestId, OperationId},
     wire::{DeviceOperationKind, DocumentKind, Ed25519Signature, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -52,12 +52,10 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
     let account_id = root.account_id();
     let device_a = device(1);
     let device_b = device(2);
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
     let authorize_a = root
         .authorize_device(
             &device_a,
             stable_endpoint(account_id, &device_a, 11),
-            mailbox,
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -66,7 +64,6 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
         .authorize_device(
             &device_b,
             stable_endpoint(account_id, &device_b, 12),
-            mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
             1,
         )

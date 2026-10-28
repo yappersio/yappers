@@ -34,10 +34,7 @@ use hub_core::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody,
         SignedOp, SignedOpUnsigned, derive_operation_id, derive_scope_id,
     },
-    ids::{
-        AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, FriendRequestId, IrohEndpointId, ManifestId, RoomId, RoomOperationId},
     message::MessageType,
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -661,7 +658,6 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
                 &peer_device,
                 IrohEndpointId::from_bytes([121; 32]),
             ),
-            MailboxInboxId::from_bytes([122; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -774,7 +770,6 @@ impl FrontierChangingPeerGovernanceService {
                     &temporary,
                     IrohEndpointId::from_bytes([251; 32]),
                 ),
-                MailboxInboxId::from_bytes([252; 32]),
                 GovernanceRefs::new(before.clone()).expect("governance parent"),
                 2,
             )
@@ -848,7 +843,6 @@ async fn peer_governance_frontier_change_before_persistence_fails_closed() {
                 &peer_device,
                 IrohEndpointId::from_bytes([127; 32]),
             ),
-            MailboxInboxId::from_bytes([128; 32]),
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
@@ -1635,12 +1629,10 @@ fn install_accounts(
         .derive_root_signing_key()
         .expect("derive fixture root");
     let account_id = root.account_id();
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
     let authorize_a = root
         .authorize_device(
             device_a,
             stable_endpoint(account_id, device_a, endpoint_a_id),
-            mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
@@ -1649,7 +1641,6 @@ fn install_accounts(
         .authorize_device(
             device_b,
             stable_endpoint(account_id, device_b, endpoint_b_id),
-            mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("A governance ref"),
             1,
@@ -1718,7 +1709,6 @@ fn grow_governance_to_operation_count(
             .authorize_device(
                 &device,
                 stable_endpoint(account_id, &device, endpoint),
-                MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(frontier.clone()).expect("governance parent"),
                 logical_height,
             )

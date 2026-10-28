@@ -116,7 +116,6 @@ fn r03_valid_history_noop_and_small_delta_measurement_matrix() {
                         .authorize_device(
                             device,
                             r03_measurement_endpoint(11 + index as u8),
-                            MailboxInboxId::from_bytes([9; 32]),
                             GovernanceRefs::new(heads).unwrap(),
                             index as u64,
                         )
@@ -488,7 +487,6 @@ async fn r03_actual_account_worker_wall_and_scheduler_measurement_audio_unmeasur
                     .authorize_device(
                         device,
                         r03_measurement_endpoint(11 + index as u8),
-                        MailboxInboxId::from_bytes([9; 32]),
                         GovernanceRefs::new(frontier).unwrap(),
                         index as u64,
                     )
