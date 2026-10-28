@@ -144,7 +144,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
     getScrollElement: () => scroll.current,
     estimateSize: (index) => {
       const entry = ordered[index];
-      return entry?.type === "heading" ? 32 : entry && actionableInbox(entry.item) ? 104 : 64;
+      return entry?.type === "heading" ? 32 : 56;
     },
     getItemKey: (index) => `${ordered[index].type}:${ordered[index].id}`,
     overscan: 5,

@@ -7,6 +7,8 @@ export const inboxMessages = {
   title: "Notifications",
   empty: "No new notifications",
   markAll: "Mark all read",
+  markUnread: "Mark unread",
+  remove: "Remove notification",
   more: "More",
   read: "Mark read",
   recent: "Recent requests",

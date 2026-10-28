@@ -2,6 +2,7 @@ import { createStore } from "zustand/vanilla";
 import { clearDeviceInbox, readDeviceInbox, writeDeviceInbox } from "./deviceInboxDatabase";
 import {
   ingestInbox,
+  INBOX_LIMIT,
   metadataInboxEvent,
   parseInboxItem,
   reconcileInbox,
@@ -142,6 +143,7 @@ export async function addInboxEvent(accountId: string, event: InboxEvent): Promi
   await ready;
   const state = inboxStore.getState();
   if (own !== generation || state.accountId !== accountId || state.readFailed) return false;
+  if (removedReceipts(state.document).includes(event.id)) return false;
   if (state.document.items.some((item) => item.id === event.id || item.receipts.includes(event.id)))
     return false;
   const items = ingestInbox(state.document.items, event, Date.now());
@@ -163,11 +165,38 @@ export function acknowledgeInbox(id?: string) {
       ...document,
       items: document.items.map((item) =>
         !item.acknowledgedAt && (id === undefined || item.id === id)
-          ? { ...item, acknowledgedAt: Date.now() }
+          ? { ...item, acknowledgedAt: Date.now(), manuallyUnread: undefined }
           : item,
       ),
     },
   });
+  persist();
+}
+/** Marking attention never reverses an accepted/declined source action. */
+export function markInboxUnread(id: string) {
+  const { document } = inboxStore.getState();
+  inboxStore.setState({ document: {
+    ...document,
+    items: document.items.map((item) => item.id === id
+      ? { ...item, acknowledgedAt: null, manuallyUnread: true } : item),
+  } });
+  persist();
+}
+function removedReceipts(document: InboxDocument): string[] {
+  const saved = document.ext.removedReceipts;
+  return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string" && id.length <= 1000).slice(-INBOX_LIMIT) : [];
+}
+/** Keep bounded receipts so source recovery cannot resurrect a removed row. */
+export function removeInboxItem(id: string) {
+  const { document } = inboxStore.getState();
+  const item = document.items.find((item) => item.id === id);
+  if (!item) return;
+  const removed = [...new Set([...removedReceipts(document), ...item.receipts, item.id])].slice(-INBOX_LIMIT);
+  inboxStore.setState({ document: {
+    ...document,
+    items: document.items.filter((item) => item.id !== id),
+    ext: { ...document.ext, removedReceipts: removed },
+  } });
   persist();
 }
 /** Only call after the source command confirms its outcome. */
@@ -176,7 +205,7 @@ export function recordInboxOutcome(id: string, outcome: InboxOutcome) {
   inboxStore.setState({
     document: {
       ...document,
-      items: document.items.map((item) => (item.id === id ? { ...item, outcome } : item)),
+      items: document.items.map((item) => (item.id === id ? { ...item, outcome, manuallyUnread: undefined } : item)),
     },
   });
   persist();

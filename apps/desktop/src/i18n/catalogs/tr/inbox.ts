@@ -7,6 +7,8 @@ export const inboxMessages = {
   title: "Bildirimler",
   empty: "Yeni bildirim yok",
   markAll: "Tümünü okundu say",
+  markUnread: "Okunmadı say",
+  remove: "Bildirimi kaldır",
   more: "Diğer",
   read: "Okundu say",
   recent: "Son istekler",
