@@ -1,4 +1,11 @@
 //! One cancellable owner of a durable pending restore; retries never create authority.
+#![deny(missing_docs, warnings)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 use super::*;
 use hub_core::restore_locator::RESTORE_LOCATOR_LIFETIME_MS;
 use hub_core::time::unix_now_ms_saturating;
@@ -15,40 +22,16 @@ use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+mod activation;
+mod context;
+use context::Attempt;
+mod owner;
+use owner::{owned, publish, set_phase, with_owned};
 mod words;
 mod words_install;
 
-/// How long friends may still answer once the mailbox failed and no locator
-/// is out (LocalOnly, or a failed publication).
-const FRIEND_FALLBACK_WINDOW: Duration = Duration::from_secs(10);
-/// The pause before the next attempt after one that listened through a whole
-/// locator lifetime: the attempt itself took that long, and the next one
-/// publishes a fresh locator, so friends find the restore at any time.
-const LOCATOR_RENEW_DELAY: Duration = Duration::from_secs(1);
-/// One friend's history read, connection included; a silent candidate frees
-/// its slot after this.
-const FRIEND_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long a finished restore read waits for friends' backup copies still arriving.
-const BACKUP_DRAIN: Duration = Duration::from_secs(5);
-/// How long other friends may still answer after the first verified friend history, never
-/// past the locator's lifetime; the freshest history of the window wins.
-const FRIEND_HISTORY_GRACE: Duration = Duration::from_secs(20);
-
-#[derive(Debug, thiserror::Error)]
-pub enum AccountRestoreError {
-    #[error("no pending account restore is available")]
-    Unavailable,
-    #[error("an account restore owner is already running")]
-    Busy,
-    #[error("account restore credentials are locked")]
-    CredentialsLocked,
-    #[error("account restore owner stopped")]
-    OwnerStopped,
-    #[error(transparent)]
-    Store(#[from] hub_store::StoreError),
-    #[error(transparent)]
-    Password(#[from] crate::AppPasswordError),
-}
+mod error;
+pub use error::AccountRestoreError;
 
 /// A verified local activation handoff produced only after the restore task joins.
 /// It carries no exposed credential session and deliberately cannot be cloned.
@@ -63,17 +46,20 @@ pub struct AccountRestoreLocalHandoff {
 }
 
 impl AccountRestoreLocalHandoff {
+    /// Journal progress associated with this locally validated activation witness.
     #[must_use]
     pub fn status(&self) -> &AccountRestoreStatus {
         &self.status
     }
 
     #[must_use]
+    /// Original application owner generation required by the native handoff.
     pub const fn owner_generation(&self) -> u64 {
         self.owner_generation
     }
 }
 
+/// Owns one cancellable restore task and its local progress/activation handoff.
 pub struct AccountRestoreRuntime {
     app: Option<std::sync::Weak<crate::HubApp>>,
     cancel: CancellationToken,
@@ -86,6 +72,7 @@ pub struct AccountRestoreRuntime {
 }
 
 impl AccountRestoreRuntime {
+    /// Starts encrypted reconciliation for an already installed root identity.
     pub async fn start_root_reconcile(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
@@ -126,6 +113,7 @@ impl AccountRestoreRuntime {
         super::root_reconcile::start_with_root_password(app, mode, root_password, now_ms).await
     }
 
+    /// Transfers the initialized root task into the shared lifecycle handle.
     pub(super) fn from_root_reconcile(
         cancel: CancellationToken,
         task: JoinHandle<()>,
@@ -143,6 +131,7 @@ impl AccountRestoreRuntime {
             transport: None,
         }
     }
+    /// Opens a pending journal and starts its sole restore owner on configured services.
     pub async fn start(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
@@ -214,16 +203,16 @@ impl AccountRestoreRuntime {
         let (sender, status) = watch::channel(initial.clone().into());
         let transport = Arc::new(Mutex::new(None::<IrohEndpoint>));
         let handoff_app = Arc::downgrade(&app);
-        let task = tokio::spawn(run(
+        let task = tokio::spawn(owner::run(owner::Input {
             app,
             keys,
-            initial,
+            status: initial,
             mode,
-            owner_generation,
-            cancel.clone(),
+            owner: owner_generation,
+            cancel: cancel.clone(),
             sender,
-            Arc::clone(&transport),
-        ));
+            transport: Arc::clone(&transport),
+        }));
         Ok(Self {
             cancel,
             task: Some(task),
@@ -236,6 +225,7 @@ impl AccountRestoreRuntime {
         })
     }
 
+    /// Unlocks the journal's password-protected credentials before starting its owner.
     pub async fn start_with_password(
         app: Arc<crate::HubApp>,
         mode: EndpointMode,
@@ -247,18 +237,22 @@ impl AccountRestoreRuntime {
     }
 
     #[must_use]
+    /// Watches local journal progress; no update is remote delivery evidence.
     pub fn subscribe(&self) -> watch::Receiver<AccountRestoreStatus> {
         self.status.clone()
     }
     #[must_use]
+    /// Returns the latest local journal observation.
     pub fn status(&self) -> AccountRestoreStatus {
         self.status.borrow().clone()
     }
     #[must_use]
+    /// Existing application generation fencing this task and its native handoff.
     pub const fn owner_generation(&self) -> u64 {
         self.owner_generation
     }
     #[must_use]
+    /// Whether this handle reconciles an already installed root identity.
     pub const fn is_root_reconcile(&self) -> bool {
         self.root_reconcile
     }
@@ -321,6 +315,7 @@ impl AccountRestoreRuntime {
         })
     }
 
+    /// Cancels and joins the task before its endpoint and credential owner are dropped.
     pub async fn shutdown(mut self) -> Result<(), AccountRestoreError> {
         self.cancel.cancel();
         if let Some(task) = self.task.take() {
@@ -394,370 +389,5 @@ impl Drop for AccountRestoreRuntime {
     }
 }
 
-fn owned(app: &crate::HubApp, owner: u64, cancel: &CancellationToken) -> bool {
-    !cancel.is_cancelled() && app.account_restore.owner.load(Ordering::Acquire) == owner
-}
-
-fn publish(
-    app: &crate::HubApp,
-    sender: &watch::Sender<AccountRestoreStatus>,
-    status: hub_store::AccountRestoreJournalStatus,
-    owner: u64,
-    cancel: &CancellationToken,
-) {
-    let _slot = app
-        .account_restore
-        .cancel
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !owned(app, owner, cancel) {
-        let mut stopped: AccountRestoreStatus = status.into();
-        stopped.retrying = false;
-        sender.send_replace(stopped);
-        return;
-    }
-    let mut projected: AccountRestoreStatus = status.clone().into();
-    projected.retrying &= !cancel.is_cancelled();
-    sender.send_replace(projected);
-    let _ = app.publish_state_invalidation(
-        status.account_id,
-        [crate::StateInvalidationScope::AccountProjection],
-    );
-}
-
-async fn run(
-    app: Arc<crate::HubApp>,
-    keys: Arc<RestoreCredentials>,
-    mut status: hub_store::AccountRestoreJournalStatus,
-    mode: EndpointMode,
-    owner: u64,
-    cancel: CancellationToken,
-    sender: watch::Sender<AccountRestoreStatus>,
-    transport: Arc<Mutex<Option<IrohEndpoint>>>,
-) {
-    let router = Arc::new(Mutex::new(None::<hub_net::HubRouter>));
-    let mut failures = 0_u32;
-    while owned(&app, owner, &cancel) {
-        let mut listened = false;
-        let attempt = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => break,
-            result = attempt(
-                &app,
-                &keys,
-                &mut status,
-                mode,
-                owner,
-                &cancel,
-                &sender,
-                &transport,
-                &router,
-                &mut listened,
-            ) => result,
-        };
-        close_attempt(&router, &transport).await;
-        match attempt {
-            Ok(()) => break,
-            Err(reason) => {
-                // An attempt that listened through its whole locator lifetime waited already;
-                // the next one renews the locator at once, so the restore stays findable.
-                let delay = if listened {
-                    failures = 0;
-                    LOCATOR_RENEW_DELAY
-                } else {
-                    failures = failures.saturating_add(1);
-                    super::restore_retry_delay(failures)
-                };
-                let at = unix_now_ms_saturating()
-                    .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
-                if !owned(&app, owner, &cancel) {
-                    break;
-                }
-                let permanent = super::permanent_reason(reason);
-                match with_owned(&app, owner, &cancel, || {
-                    app.store().update_account_restore(
-                        status.attempt_generation,
-                        Phase::Incomplete,
-                        Some(reason),
-                        (!permanent).then_some(at),
-                        !permanent,
-                    )
-                }) {
-                    Ok(next) => {
-                        status = next;
-                        publish(&app, &sender, status.clone(), owner, &cancel);
-                    }
-                    Err(_) => break,
-                }
-                if permanent {
-                    break;
-                }
-                tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(delay) => {}
-                }
-            }
-        }
-    }
-    close_attempt(&router, &transport).await;
-    if status.phase != Phase::Ready {
-        let mut stopped: AccountRestoreStatus = status.clone().into();
-        stopped.retrying = false;
-        sender.send_replace(stopped);
-    }
-    {
-        let mut slot = app
-            .account_restore
-            .cancel
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if app.account_restore.owner.load(Ordering::Acquire) != owner {
-            return;
-        }
-        if status.phase != Phase::Ready {
-            if let Ok(next) = app.store().update_account_restore(
-                status.attempt_generation,
-                status.phase,
-                status.reason,
-                status.retry_at_ms,
-                false,
-            ) {
-                let mut stopped: AccountRestoreStatus = next.into();
-                stopped.retrying = false;
-                sender.send_replace(stopped);
-            }
-        }
-        if app.account_restore.owner.load(Ordering::Acquire) == owner {
-            slot.take();
-            if status.phase == Phase::Ready {
-                // #32: the words' root stays open for the backup search's foreground window
-                // only, then goes (sooner on install, skip or lock).
-                super::backup_search::release_root_after_window(&app);
-            }
-        }
-    }
-}
-
-/// Cheap account scope filter only. Full root/governance verification and union
-/// run in the bounded words-install worker before any activation effect.
-fn history_scope(
-    account: hub_core::ids::AccountId,
-    fetched: &hub_net::friend_recovery::FetchedRecoveryClosure,
-) -> Option<()> {
-    (fetched.snapshot().account_id == account).then_some(())
-}
-
-/// Publishes the restore locator of `status`'s restore at `endpoint` under `nonce`; the time
-/// its lifetime ends when a relay took it.
-pub(super) async fn publish_locator(
-    registry: &dyn hub_net::short_code_registry::ShortCodeRegistry,
-    secrets: &hub_crypto::RestoreRendezvousSecrets,
-    endpoint: &IrohEndpoint,
-    mode: EndpointMode,
-    (account_id, claimant_endpoint_id): (hub_core::ids::AccountId, IrohEndpointId),
-    nonce: [u8; 32],
-    lifetime_ms: u64,
-) -> Option<tokio::time::Instant> {
-    let routes = super::friends::route_hints(endpoint, mode);
-    let issued_at_ms = unix_now_ms_saturating();
-    let locator = hub_core::restore_locator::RestoreLocatorBody {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        account_id,
-        claimant_endpoint_id,
-        nonce,
-        issued_at_ms,
-        expires_at_ms: issued_at_ms.saturating_add(lifetime_ms),
-        direct_addresses: routes.0,
-        relay_urls: routes.1,
-    };
-    let packet = secrets.sign_locator_packet(&locator, &mut OsEntropy).ok()?;
-    registry.publish_packet(&packet).await.ok()?;
-    Some(tokio::time::Instant::now() + Duration::from_millis(lifetime_ms))
-}
-
-/// Moves the owned restore to `phase`, still retrying, and publishes it.
-fn set_phase(
-    app: &crate::HubApp,
-    owner: u64,
-    cancel: &CancellationToken,
-    sender: &watch::Sender<AccountRestoreStatus>,
-    status: &mut hub_store::AccountRestoreJournalStatus,
-    phase: Phase,
-) -> Result<(), Reason> {
-    *status = with_owned(app, owner, cancel, || {
-        app.store()
-            .update_account_restore(status.attempt_generation, phase, None, None, true)
-    })?;
-    publish(app, sender, status.clone(), owner, cancel);
-    Ok(())
-}
-
-/// Ends an attempt's own listener and endpoint, when it left them open.
-async fn close_attempt(
-    router: &Mutex<Option<hub_net::HubRouter>>,
-    transport: &Mutex<Option<IrohEndpoint>>,
-) {
-    let active = router.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(active) = active {
-        let _ = active.shutdown().await;
-    }
-    let endpoint = transport
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(endpoint) = endpoint {
-        endpoint.close().await;
-    }
-}
-
-fn with_owned<R>(
-    app: &crate::HubApp,
-    owner: u64,
-    cancel: &CancellationToken,
-    action: impl FnOnce() -> hub_store::StoreResult<R>,
-) -> Result<R, Reason> {
-    let _slot = app
-        .account_restore
-        .cancel
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !owned(app, owner, cancel) {
-        return Err(Reason::ActivationFailed);
-    }
-    action().map_err(|_| Reason::ActivationFailed)
-}
-
-async fn attempt(
-    app: &Arc<crate::HubApp>,
-    keys: &Arc<RestoreCredentials>,
-    status: &mut hub_store::AccountRestoreJournalStatus,
-    mode: EndpointMode,
-    owner: u64,
-    cancel: &CancellationToken,
-    sender: &watch::Sender<AccountRestoreStatus>,
-    transport: &Arc<Mutex<Option<IrohEndpoint>>>,
-    router: &Arc<Mutex<Option<hub_net::HubRouter>>>,
-    listened: &mut bool,
-) -> Result<(), Reason> {
-    if app
-        .store()
-        .local_identity()
-        .map_err(|_| Reason::ActivationFailed)?
-        .is_none()
-    {
-        words::restore(words::Opportunity {
-            app,
-            keys,
-            status,
-            mode,
-            owner,
-            cancel,
-            sender,
-            transport,
-            router,
-            listened,
-        })
-        .await?;
-    }
-    if !owned(app, owner, cancel) {
-        return Err(Reason::ActivationFailed);
-    }
-    let identity = app
-        .activate_local_account()
-        .map_err(|_| Reason::ActivationFailed)?
-        .ok_or(Reason::ActivationFailed)?;
-    if status.phase != Phase::Activating || !status.retrying {
-        set_phase(app, owner, cancel, sender, status, Phase::Activating)?;
-    }
-    if identity.account_id() != status.account_id
-        || identity.device_id() != status.device_id
-        || identity.device_generation() != status.device_generation
-        || identity.iroh_endpoint_id() != status.endpoint_id
-    {
-        return Err(Reason::InvalidHistory);
-    }
-    let vault = keys
-        .device
-        .duplicate()
-        .map_err(|_| Reason::ActivationFailed)?;
-    let unlocked = crate::local_device::validate_unlocked(identity, vault)
-        .map_err(|_| Reason::ActivationFailed)?;
-    let node = unlocked
-        .bind(mode)
-        .await
-        .map_err(|_| Reason::ActivationFailed)?;
-    *transport.lock().unwrap_or_else(PoisonError::into_inner) = Some(node.endpoint().clone());
-    let result = async {
-        let prepared = node
-            .prepare_local_hub_card(app, unix_now_ms_saturating())
-            .map_err(|_| Reason::ActivationFailed)?;
-        if let Err(error) = node
-            .publish_local_hub_card(app, &prepared, unix_now_ms_saturating())
-            .await
-        {
-            if error.authority_refresh_required() {
-                super::root_reconcile::refresh_initialized_history(
-                    app,
-                    keys,
-                    identity,
-                    node.endpoint(),
-                    owner,
-                    cancel,
-                )
-                .await?;
-            }
-            return Err(Reason::MailboxUnavailable);
-        }
-        let inbox = crate::MailboxInbox::new(
-            Arc::clone(app),
-            status.account_id,
-            node.shared_signing_device(),
-        );
-        inbox
-            .fetch(node.endpoint())
-            .await
-            .map_err(|_| Reason::MailboxUnavailable)?;
-        if !owned(app, owner, cancel) {
-            return Err(Reason::ActivationFailed);
-        }
-        let pending = app
-            .store()
-            .pending_restore_material()
-            .map_err(|_| Reason::ActivationFailed)?
-            .ok_or(Reason::ActivationFailed)?;
-        let unlocked =
-            if pending.device_vault().protector_kind() == VaultProtectorKind::PasswordArgon2id {
-                Some(
-                    crate::local_device::validate_unlocked(
-                        identity,
-                        keys.device
-                            .duplicate()
-                            .map_err(|_| Reason::ActivationFailed)?,
-                    )
-                    .map_err(|_| Reason::ActivationFailed)?,
-                )
-            } else {
-                None
-            };
-        *status = with_owned(app, owner, cancel, || {
-            if let Some(unlocked) = unlocked {
-                app.replace_app_password_open(Some(unlocked));
-            }
-            app.store()
-                .complete_account_restore(status.attempt_generation)
-        })?;
-        app.open_restore_backup_search(unix_now_ms_saturating());
-        Ok(())
-    }
-    .await;
-    node.shutdown().await;
-    transport
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if result.is_ok() && owned(app, owner, cancel) {
-        publish(app, sender, status.clone(), owner, cancel);
-    }
-    result
-}
+mod locator;
+pub(super) use locator::publish_locator;

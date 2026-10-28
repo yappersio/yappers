@@ -9,33 +9,21 @@
 )]
 use super::*;
 
-/// Existing restore-owner resources borrowed for one finite gathering opportunity.
-pub(super) struct Opportunity<'a> {
-    /// Existing application and shared mailbox resources.
-    pub(super) app: &'a Arc<crate::HubApp>,
-    /// Already opened root/device journal credentials.
-    pub(super) keys: &'a Arc<RestoreCredentials>,
-    /// Pending journal progress; no phase implies remote freshness.
-    pub(super) status: &'a mut hub_store::AccountRestoreJournalStatus,
-    /// Existing privacy transport policy for this temporary restore endpoint.
-    pub(super) mode: EndpointMode,
-    /// Existing cancellation owner generation.
-    pub(super) owner: u64,
-    /// Existing owner cancellation fence.
-    pub(super) cancel: &'a CancellationToken,
-    /// Existing local progress notifications.
-    pub(super) sender: &'a watch::Sender<AccountRestoreStatus>,
-    /// Endpoint tracked by the existing runtime shutdown owner.
-    pub(super) transport: &'a Arc<Mutex<Option<IrohEndpoint>>>,
-    /// Rendezvous router tracked by the same shutdown owner.
-    pub(super) router: &'a Arc<Mutex<Option<hub_net::HubRouter>>>,
-    /// Whether this pass already waited through its locator window.
-    pub(super) listened: &'a mut bool,
-}
+/// How long friends may still answer once the mailbox failed and no locator
+/// is out (LocalOnly, or a failed publication).
+const FRIEND_FALLBACK_WINDOW: Duration = Duration::from_secs(10);
+/// One friend's history read, connection included; a silent candidate frees
+/// its slot after this.
+const FRIEND_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a finished restore read waits for friends' backup copies still arriving.
+const BACKUP_DRAIN: Duration = Duration::from_secs(5);
+/// How long other friends may still answer after the first verified friend history, never
+/// past the locator's lifetime; every complete reached history contributes.
+const FRIEND_HISTORY_GRACE: Duration = Duration::from_secs(20);
 
 /// Gathers complete sources, closes transport, then invokes the bounded root writer.
-pub(super) async fn restore(input: Opportunity<'_>) -> Result<(), Reason> {
-    let Opportunity {
+pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
+    let Attempt {
         app,
         keys,
         status,
@@ -316,4 +304,13 @@ pub(super) async fn restore(input: Opportunity<'_>) -> Result<(), Reason> {
     }
     set_phase(app, owner, cancel, sender, status, Phase::Activating)?;
     Ok(())
+}
+
+/// Cheap account scope filter only. Full root/governance verification and union
+/// run in the bounded words-install worker before any activation effect.
+fn history_scope(
+    account: hub_core::ids::AccountId,
+    fetched: &hub_net::friend_recovery::FetchedRecoveryClosure,
+) -> Option<()> {
+    (fetched.snapshot().account_id == account).then_some(())
 }
