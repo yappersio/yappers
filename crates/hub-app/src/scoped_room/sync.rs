@@ -7781,8 +7781,8 @@ struct PeerKnowledge {
     /// `held` by when each was first noted, oldest first.
     held_order: VecDeque<RoomOperationId>,
     /// At most `SCOPED_SYNC_MAX_TRACKED_HEADS` scopes the peer sent heads for,
-    /// with whether the latest round was unprompted and when it began. Untracked
-    /// scopes at capacity are nudges, without evicting honest peers' earlier rounds.
+    /// with whether the latest round was unprompted and when it began. Untracked scopes
+    /// at capacity are nudges unless answering a recent digest; earlier rounds stay tracked.
     heads_rounds: BTreeMap<RoomScopeId, (bool, tokio::time::Instant)>,
     /// When this side last sent the peer a heads digest of each topic.
     digests_sent: BTreeMap<RoomScopeId, tokio::time::Instant>,
@@ -8350,9 +8350,6 @@ impl PeerKnowledge {
         page: u16,
     ) -> bool {
         let previous = self.heads_rounds.get(&scope_id).copied();
-        if previous.is_none() && self.heads_rounds.len() >= SCOPED_SYNC_MAX_TRACKED_HEADS {
-            return true;
-        }
         if page > 0
             && let Some((unprompted, _)) = previous
         {
@@ -8365,6 +8362,9 @@ impl PeerKnowledge {
                 now.saturating_duration_since(*sent) < SCOPED_SYNC_DIGEST_ANSWER_WINDOW
                     && previous.is_none_or(|(_, began)| began < *sent)
             });
+        if previous.is_none() && self.heads_rounds.len() >= SCOPED_SYNC_MAX_TRACKED_HEADS {
+            return !answers_digest;
+        }
         let unprompted = previous.is_some() && !answers_digest;
         self.heads_rounds.insert(scope_id, (unprompted, now));
         unprompted
@@ -10241,5 +10241,28 @@ mod heads_round_tests {
         let head = RoomOperationId::from_bytes([9; 32]);
         peer.note_scope_heads(governance, RoomScopeKind::CHANNEL_AUTHORITY, 0, &[head]);
         assert!(peer.scope_heads[&governance].contains(&head));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn overflow_heads_answering_a_recent_digest_are_prompted_without_insertion() {
+        let mut peer = PeerKnowledge::default();
+        for index in 1..=SCOPED_SYNC_MAX_TRACKED_HEADS {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            peer.unprompted_heads(RoomScopeId::from_bytes(bytes), None, 0);
+        }
+        let scope = RoomScopeId::from_bytes([0xff; 32]);
+        let topic = RoomScopeId::from_bytes([0xfe; 32]);
+        peer.digests_sent.insert(topic, tokio::time::Instant::now());
+        assert!(!peer.unprompted_heads(scope, Some(topic), 0));
+        assert!(!peer.unprompted_heads(scope, Some(topic), 1));
+        assert_eq!(peer.heads_rounds.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
+        assert!(!peer.heads_rounds.contains_key(&scope));
+        tokio::time::advance(
+            SCOPED_SYNC_DIGEST_ANSWER_WINDOW + std::time::Duration::from_millis(1),
+        )
+        .await;
+        assert!(peer.unprompted_heads(scope, Some(topic), 0));
+        assert_eq!(peer.heads_rounds.len(), SCOPED_SYNC_MAX_TRACKED_HEADS);
+        assert!(!peer.heads_rounds.contains_key(&scope));
     }
 }
