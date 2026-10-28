@@ -42,12 +42,11 @@ use crate::scoped_room::{
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentResourceSignals,
-    ContentServePolicyRuntime, CurrentManifestAuthority, DefaultMailboxRoute, DeliveryRetryRoute,
-    DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
-    DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig, HubApp,
-    IncomingAudioSessions, MailboxInbox, MailboxInboxError, MailboxPollRuntime,
-    MailboxPollRuntimeConfig, MailboxPollRuntimeError, ManifestRefreshRetryRoute,
-    ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
+    ContentServePolicyRuntime, CurrentManifestAuthority, DeliveryRetryRoute, DeliveryRetryRuntime,
+    DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, DmAttachmentMaintenanceRuntime,
+    DmAttachmentMaintenanceRuntimeConfig, HubApp, IncomingAudioSessions, MailboxInbox,
+    MailboxInboxError, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, RoutePublicationRuntimeError,
@@ -279,18 +278,16 @@ impl AccountNetworkRuntime {
     pub async fn start(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_with_config(app, mode, mailbox, AccountNetworkRuntimeConfig::default()).await
+        Self::start_with_config(app, mode, AccountNetworkRuntimeConfig::default()).await
     }
 
     pub async fn start_with_config(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_inner(app, mode, mailbox, config, None).await
+        Self::start_inner(app, mode, config, None).await
     }
 
     pub fn take_incoming_audio_sessions(
@@ -304,11 +301,10 @@ impl AccountNetworkRuntime {
     pub(crate) async fn start_with_content(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
         content: AccountContentRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_inner(app, mode, mailbox, config, Some(content)).await
+        Self::start_inner(app, mode, config, Some(content)).await
     }
 
     /// Starts the account network. R-NET-4: only a core step failing fails
@@ -321,7 +317,6 @@ impl AccountNetworkRuntime {
     async fn start_inner(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
         mut config: AccountNetworkRuntimeConfig,
         content: Option<AccountContentRuntimeConfig>,
     ) -> Result<Self, AccountNetworkRuntimeError> {

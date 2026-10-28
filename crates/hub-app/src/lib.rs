@@ -220,7 +220,7 @@ pub use account_network_runtime::{
     AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
 };
 pub use account_network_supervisor::{
-    AccountMailboxAdoption, AccountNetworkFailureClass, AccountNetworkRefresh,
+    AccountNetworkFailureClass, AccountNetworkRefresh,
     AccountNetworkSupervisor, AccountNetworkSupervisorError, AccountNetworkTransportReadinessError,
     CleanupDisposition,
 };
