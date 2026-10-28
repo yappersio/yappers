@@ -16,6 +16,16 @@ export const REPORTING_SCENARIOS = [
     ],
   },
   {
+    id: "reporting-profile",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: [
+      { kind: "seed-reporting", view: "profile" },
+      { kind: "wait-for", selector: "[data-person-profile]" },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
     id: "reporting-sheet",
     world: "default",
     route: "/home",
@@ -35,7 +45,7 @@ export const REPORTING_SCENARIOS = [
       { kind: "wait", ms: 900 },
     ],
   },
-  ...["review", "fallback"].map((view) => ({
+  ...["review", "submitted"].map((view) => ({
     id: `reporting-${view}`,
     world: "default",
     route: "/home",

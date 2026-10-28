@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { AbuseContact } from "../reporting/AbuseContact";
 
 import cuelumeLicense from "../../app/sounds/cuelume/CUELUME-MIT.txt?raw";
 import noiseSuppressionLicense from "../../shared/audio/NNNOISELESS-BSD-3-CLAUSE.txt?raw";
@@ -36,7 +35,6 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
       title={text.aboutTitle}
     >
       <SettingsUpdates />
-      <SettingsGroup><AbuseContact /></SettingsGroup>
       <SettingsGroup>
         <dl data-scope="settings-page" data-part="diagnostics"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"

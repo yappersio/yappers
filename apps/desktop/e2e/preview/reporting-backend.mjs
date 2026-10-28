@@ -68,9 +68,6 @@ export function reportingHandlers(context) {
     report_delivery_status() {
       return { received: false, hasRecipients: true };
     },
-    compose_report_email() {
-      throw { code: "report_mail_client_unavailable" };
-    },
     private_report_facts(args) {
       const space = context.memberSpace(args.spaceId);
       permitted(space);

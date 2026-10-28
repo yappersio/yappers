@@ -601,7 +601,6 @@ pub fn run() {
             reporting_commands::submit_private_report,
             reporting_commands::private_reports,
             reporting_commands::report_delivery_status,
-            reporting_commands::compose_report_email,
             reporting_commands::private_report_facts,
             reporting_commands::resolve_private_report,
             scoped_word_filter_commands::scoped_word_filter,

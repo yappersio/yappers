@@ -16,12 +16,10 @@ export interface ReportTarget {
   accountId: string | null;
   channelId: string | null;
   messageId: string | null;
-  messageAtMs?: number;
   /** Only messages already readable on this device, in conversation order. */
   evidence: Evidence[];
 }
 export interface ReportDraft {
-  id: string;
   nonce: string;
   createdAtMs: number;
   target: ReportTarget;
@@ -29,16 +27,14 @@ export interface ReportDraft {
   note: string;
   include: boolean;
   block: boolean;
-  email: boolean;
 }
 export function pendingReportSteps(
   draft: ReportDraft,
   progress: { saved: boolean; blocked: boolean },
-): ("save" | "block" | "email")[] {
-  const steps: ("save" | "block" | "email")[] = [];
+): ("save" | "block")[] {
+  const steps: ("save" | "block")[] = [];
   if (draft.target.spaceId && !progress.saved) steps.push("save");
   if (draft.block && draft.target.accountId && !progress.blocked) steps.push("block");
-  if (draft.email) steps.push("email");
   return steps;
 }
 export function validNote(note: string): boolean {
@@ -81,42 +77,6 @@ export function evidenceCheck(
     : "differs";
 }
 export function canSubmit(draft: ReportDraft): boolean {
-  return (
-    REASONS.includes(draft.reason as 1) &&
-    validNote(draft.note) &&
-    (draft.target.spaceId !== null ||
-      draft.email ||
-      (draft.block && draft.target.accountId !== null))
-  );
-}
-export function reportEmail(draft: ReportDraft, reason: string) {
-  const target = draft.target;
-  const evidence = draft.include ? target.evidence : [];
-  const lines = [
-    `Report ID: ${draft.id}`,
-    `Reason: ${draft.reason} (${reason})`,
-    `Note: ${draft.note}`,
-    `Reported account: ${target.accountId ?? "not applicable"}`,
-    `Space ID: ${target.spaceId ?? "not applicable"}`,
-    `Space name: ${target.spaceName || "not applicable"}`,
-  ];
-  if (target.messageId) {
-    lines.push(`Reported message: ${target.messageId}`);
-    const time =
-      target.messageAtMs ??
-      target.evidence.find((e) => e.messageId === target.messageId)?.createdAtMs;
-    if (time !== undefined) lines.push(`Reported message time: ${new Date(time).toISOString()}`);
-  }
-  for (const message of evidence)
-    lines.push(
-      `Message: ${message.messageId}`,
-      `Time: ${new Date(message.createdAtMs).toISOString()}`,
-      message.text,
-      ...(message.truncated ? ["[truncated]"] : []),
-    );
-  // Invalid UTF-16 cannot be submitted; keep its draft preview renderable too.
-  const body = new TextDecoder().decode(new TextEncoder().encode(lines.join("\n")));
-  const subject = `[Yappers report] ${reason.replace(/[\r\n]/g, " ")} ${draft.id.slice(0, 8)}`;
-  const uri = `mailto:abuse@yappers.io?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  return { body, uri: new TextEncoder().encode(uri).length <= 8192 ? uri : null };
+  return REASONS.includes(draft.reason as 1)
+    && validNote(draft.note) && draft.target.spaceId !== null;
 }

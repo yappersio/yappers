@@ -15,16 +15,6 @@
 .report-row strong {
   overflow-wrap: anywhere;
 }
-.report-form [data-scope="copy-field"] {
-  min-inline-size: 0;
-  max-inline-size: 100%;
-}
-.report-form [data-scope="copy-field"] [data-part="value"] {
-  white-space: pre-wrap;
-  max-block-size: 160px;
-  overflow: auto;
-  overflow-wrap: anywhere;
-}
 .report-evidence {
   max-block-size: 240px;
   overflow: auto;
@@ -78,7 +68,15 @@
   min-block-size: 0;
 }
 .report-sheet > .hub-part-footer {
-  display: flex;
-  justify-content: flex-end;
   padding: 16px 24px;
+}
+
+.report-action {
+  inline-size: 100%;
+  min-block-size: 48px;
+}
+.report-profile-actions {
+  display: grid;
+  gap: var(--hub-space-2, 8px);
+  inline-size: 100%;
 }

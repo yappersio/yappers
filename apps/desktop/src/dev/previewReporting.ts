@@ -1,3 +1,4 @@
+import { openPersonProfile } from "../features/profile/PersonProfileModal";
 import { canonicalStore } from "../state/canonical/canonicalStore";
 import { privateReports } from "../bridge/reportingBridge";
 import { scopedMessageReport, reportStore } from "../features/reporting/reportStore";
@@ -6,7 +7,9 @@ import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQuery
 import { reportQueueStore } from "../features/reporting/reportQueueStore";
 import { previewIds } from "../../e2e/preview/index.mjs";
 /** Seeds real report components through the preview backend, without replacing UI markup. */
-export async function seedReportingPreview(view: "sheet" | "queue" | "review" | "fallback") {
+export async function seedReportingPreview(
+  view: "sheet" | "queue" | "review" | "submitted" | "profile",
+) {
   const deadline = performance.now() + 15000;
   let account = "";
   while (!account) {
@@ -26,6 +29,10 @@ export async function seedReportingPreview(view: "sheet" | "queue" | "review" | 
   await fetchScopedSpaceMembers(scopedSpaceQueryStore, space);
   const page = await privateReports(account, space);
   const row = page.rows[0];
+  if (view === "profile") {
+    openPersonProfile(row.targetAccount!);
+    return;
+  }
   const target = scopedMessageReport(
     space,
     row.channelId!,
@@ -49,17 +56,17 @@ export async function seedReportingPreview(view: "sheet" | "queue" | "review" | 
     }
     throw new Error(`Reporting preview missing ${selector}`);
   };
-  (await wait('[data-report-sheet] [role="combobox"]')).click();
-  (await wait('[role="option"][data-value="2"]')).dispatchEvent(
-    new PointerEvent("pointerup", { bubbles: true, button: 0 }),
+  (await wait('[data-report-sheet] [data-scope="select"][data-part="trigger"]')).click();
+  const option = await wait(
+    '[role="option"][data-value="2"], [role="option"][data-selection-index="1"]',
   );
+  option.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }));
+  option.click();
   await new Promise((resolve) => setTimeout(resolve, 50));
   const checks = document.querySelectorAll<HTMLInputElement>(
     '[data-report-sheet] input[type="checkbox"]',
   );
   checks[0].click();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  checks[checks.length - 1].click();
   await new Promise((resolve) => setTimeout(resolve, 50));
   (await wait('.report-sheet [data-part="footer"] button')).click();
   await wait(".report-review");
@@ -67,6 +74,5 @@ export async function seedReportingPreview(view: "sheet" | "queue" | "review" | 
   (
     await wait('[data-scope="dialog"][data-part="footer"] button:not([data-least-destructive])')
   ).click();
-  await wait('[data-report-sheet] [data-scope="copy-field"]');
-  await wait('[data-scope="toast"][data-part="root"][data-tone="warning"]');
+  await wait('[data-scope="toast"][data-part="root"][data-tone="positive"]');
 }

@@ -1,5 +1,3 @@
-import { openReport, personReport } from "../reporting/reportStore";
-import { selectEvidence } from "../reporting/reportModel";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { fnv1a32 } from "../../shared/ui/art/seed";
@@ -888,11 +886,6 @@ const DirectMessageRow = memo(function DirectMessageRow({
   /** Built when the menu opens, from the actions the toolbar holds right then. */
   function menuItems(): HubMenuEntry[] {
     const items: HubMenuEntry[] = [];
-    if (!own && pendingId === null) items.push({id:"report",label:messages.reporting.report,tone:"danger",onSelect:() => {
-      const entry = conversationStore.getState().entries[conversationKey(accountId,message.peerAccountId)];
-      const evidence = (entry?.window.messages ?? [message]).slice().reverse().map((m) => ({channelId:message.peerAccountId,messageId:m.deliveryId,authorId:m.direction === "incoming" ? m.peerAccountId : accountId,createdAtMs:m.createdAtMs,text:m.text,truncated:false}));
-      openReport({...personReport(message.peerAccountId,peerName),kind:"message",channelId:message.peerAccountId,messageId:message.deliveryId,evidence:selectEvidence(evidence,message.peerAccountId,message.deliveryId)});
-    }});
     if (reactable) {
       items.push({
         id: "react",

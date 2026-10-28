@@ -1,4 +1,3 @@
-import { openReport, personReport } from "../features/reporting/reportStore";
 import { BackupBuddyProfile } from "../shared/backup/BackupBuddyProfile";
 import type { ContactSnapshot } from "../bridge/backend";
 import { useI18n } from "../i18n/I18nProvider";
@@ -29,7 +28,6 @@ export function MobilePersonCard({ contact, name, status, presence, busy, onMess
       {contact.state === "accepted" && <><HubButton variant="primary" onClick={onMessage}>{text.message}</HubButton>
         <HubButton variant="secondary" disabled={busy} onClick={onRemove}>{text.removeFriend}</HubButton></>}
       {contact.canBlock && <HubButton variant="quiet" disabled={busy} onClick={onBlock}>{text.blockEllipsis}</HubButton>}
-      <HubButton variant="quiet" onClick={() => openReport(personReport(contact.accountId,name))}>{messages.reporting.report}</HubButton>
       {contact.state === "blocked" && <HubButton variant="secondary" disabled={busy} onClick={onUnblock}>{text.unblock}</HubButton>}
       {contact.state === "pending" && <>
         {contact.canAccept && <HubButton variant="primary" busy={busy} disabled={busy} onClick={onAccept}>{text.accept}</HubButton>}

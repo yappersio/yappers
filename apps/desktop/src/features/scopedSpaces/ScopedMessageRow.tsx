@@ -1,4 +1,4 @@
-import { openReport, scopedMessageReport } from "../reporting/reportStore";
+import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
 import { useNavigate } from "react-router";
 import { LayoutGrid } from "lucide-react";
 import { groupDataSnapshot } from "../groups/groupData";
@@ -335,7 +335,7 @@ export function ScopedMessageRow({
   }
 
   const menuItems: HubMenuEntry[] = [];
-  if (!own && live && pendingId === null) {
+  if (!own && live && pendingId === null && canReportSpace(spaceId)) {
     menuItems.push({
       id: "report",
       label: messages.reporting.report,
@@ -346,7 +346,6 @@ export function ScopedMessageRow({
         message.createOperationId,
         message.authorAccountId,
         messages.reporting.unknownPerson,
-        message.createdAtMs,
       )),
     });
   }

@@ -15,22 +15,19 @@ export const reportStore = create<{
   open: (target, account) => set({ target, account }),
   close: () => set({ target: null, account: "" }),
 }));
+export function canReportSpace(spaceId: string | null): spaceId is string {
+  return spaceId !== null && !groupDataSnapshot().groups.some((group) => group.groupId === spaceId);
+}
 export function openReport(target: ReportTarget) {
+  if (!canReportSpace(target.spaceId)) return;
   const load = canonicalStore.getState().loadState;
   if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return;
-  const groups = groupDataSnapshot();
-  const privateTarget = groups.groups.some((group) => group.groupId === target.spaceId);
-  reportStore
-    .getState()
-    .open(
-      { ...target, spaceId: privateTarget ? null : target.spaceId },
-      load.snapshot.account.accountId,
-    );
+  reportStore.getState().open(target, load.snapshot.account.accountId);
 }
 export function personReport(
   accountId: string,
   name: string,
-  spaceId: string | null = null,
+  spaceId: string,
 ): ReportTarget {
   const entry = Object.values(scopedSpaceQueryStore.getState().entries).find(
     (e) => e.kind === "spaceList",
@@ -54,7 +51,6 @@ export function scopedMessageReport(
   messageId: string,
   accountId: string,
   name: string,
-  messageAtMs?: number,
 ): ReportTarget {
   const entries = Object.values(scopedSpaceQueryStore.getState().entries);
   const load = canonicalStore.getState().loadState;
@@ -93,11 +89,10 @@ export function scopedMessageReport(
     kind: "message",
     channelId,
     messageId,
-    messageAtMs,
     evidence: selectEvidence(evidence, channelId, messageId),
   };
 }
 export function profileReport(accountId: string, name: string) {
   const match = /^\/spaces\/([a-f0-9]{64})(?:\/|$)/u.exec(productRouter.state.location.pathname);
-  return personReport(accountId, name, match?.[1] ?? null);
+  return match && canReportSpace(match[1]) ? personReport(accountId, name, match[1]) : null;
 }

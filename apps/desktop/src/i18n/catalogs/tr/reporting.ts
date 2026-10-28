@@ -1,5 +1,4 @@
 export const reportingMessages = {
-  reportBody: "Şikayet metni",
   memberKicked: "Üye çıkarıldı",
   memberBanned: "Üye yasaklandı",
   unknownChannel: "Bilinmeyen kanal",
@@ -8,8 +7,6 @@ export const reportingMessages = {
   filedBy: "Şikayet eden",
   goToMessage: "Mesaja git",
   noRecipients: "Yerel olarak kaydedildi; bağımsız bir moderatör yok.",
-  copyContact: "E-posta adresini kopyala",
-  copiedContact: "E-posta adresi kopyalandı",
 
   report: "Şikayet et",
   reportSpace: "Space'i şikayet et",
@@ -28,22 +25,13 @@ export const reportingMessages = {
   note: "Not (isteğe bağlı)",
   include: "Şikayet edilen mesajları ekle",
   block: "Bu kişiyi ayrıca engelle",
-  email: "Yappers ekibine de gönder (abuse@yappers.io)",
   consent:
     "Şikayet kimliği, neden, not, hesap/Space/mesaj kimlikleri, Space adı ve mesaj zamanları paylaşılır. Mesaj metinleri paylaşılmaz.",
   consentIncluded:
     "Şikayet kimliği, neden, not, hesap/Space/mesaj kimlikleri, Space adı ve mesaj zamanları ile önizlemedeki mesaj metinleri paylaşılır.",
-  ownMail: "E-posta kendi e-posta hesabından gönderilir.",
   destination: (name: string) => `${name} moderatörlerine`,
-  privateDestination: "Engellemeyi veya Yappers ekibine e-posta taslağını seç.",
   sent: "Şikayet moderatörlere ulaştı",
   pending: "Kaydedildi; bir moderatör bekleniyor",
-  blocked: "Kişi engellendi",
-  draft: "E-posta taslağını aç",
-  copied: "Kopyalandı",
-  copyFailed: "Şikayet kopyalanamadı",
-  contactComposeFailed: "E-posta açılamadı. Adresi kopyala.",
-  composeFailed: "Taslak açılamadı. Şikayeti kopyala.",
   dismiss: "İncelemeye gerek yok",
   resolve: "Çözüldü olarak işaretle",
   resolved: "Çözüldü",
@@ -56,6 +44,5 @@ export const reportingMessages = {
   differs: "Mesajdan farklı",
   notCheckable: "Kontrol edilemiyor",
   truncated: "Kısaltıldı",
-  about: "Kötüye kullanım: abuse@yappers.io",
   messageDeleted: "Mesaj silindi",
 } as const;

@@ -1,5 +1,4 @@
 export const reportingMessages = {
-  reportBody: "Report text",
   memberKicked: "Member removed",
   memberBanned: "Member banned",
   unknownChannel: "Unknown channel",
@@ -8,8 +7,6 @@ export const reportingMessages = {
   filedBy: "Reported by",
   goToMessage: "Go to message",
   noRecipients: "Saved locally; no independent moderator is available.",
-  copyContact: "Copy e-mail address",
-  copiedContact: "E-mail address copied",
 
   report: "Report",
   reportSpace: "Report Space",
@@ -28,22 +25,13 @@ export const reportingMessages = {
   note: "Note (optional)",
   include: "Include the reported message(s)",
   block: "Also block this person",
-  email: "Also send to the Yappers team (abuse@yappers.io)",
   consent:
     "Shares the report ID, reason, note, account/Space/message IDs, Space name and message times. Message texts are excluded.",
   consentIncluded:
     "Shares the report ID, reason, note, account/Space/message IDs, Space name and message times, plus the previewed message texts.",
-  ownMail: "E-mail is sent from your own mail account.",
   destination: (name: string) => `For ${name}'s moderators`,
-  privateDestination: "Choose blocking or an e-mail draft for the Yappers team.",
   sent: "Report received by moderators",
   pending: "Saved; waiting for a moderator",
-  blocked: "Person blocked",
-  draft: "Open e-mail draft",
-  copied: "Copied",
-  copyFailed: "Could not copy report",
-  contactComposeFailed: "Mail failed. Copy the address.",
-  composeFailed: "Draft failed. Copy the report.",
   dismiss: "Dismiss",
   resolve: "Mark resolved",
   resolved: "Resolved",
@@ -56,6 +44,5 @@ export const reportingMessages = {
   differs: "Differs from the message",
   notCheckable: "Not checkable",
   truncated: "Truncated",
-  about: "Report abuse: abuse@yappers.io",
   messageDeleted: "Message deleted",
 } as const;

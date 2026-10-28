@@ -165,22 +165,6 @@ export async function resolveReport(spaceId: string, reportId: string, terminal:
   assertScopedId(reportId, "Report");
   await invoke("resolve_private_report", { spaceId, reportId, terminal });
 }
-/** Fixed recipient only; the general external URL path continues to reject mailto. */
-export async function composeReportEmail(uri: string) {
-  if (
-    !/^mailto:abuse@yappers\.io\?subject=[^\s]*&body=[^\s]*$/u.test(uri) ||
-    new TextEncoder().encode(uri).length > 8192
-  )
-    fail();
-  const params = new URL(uri).searchParams;
-  if (
-    [...params.keys()].join(",") !== "subject,body" ||
-    /[\r\n]/u.test(params.get("subject") ?? "")
-  )
-    fail();
-  await invoke("compose_report_email", { uri });
-}
-
 export async function reportDelivery(spaceId: string, reportId: string) {
   const result = record(
     await invoke("report_delivery_status", { spaceId, reportId }),

@@ -1,4 +1,4 @@
-import { openReport } from "../reporting/reportStore";
+import { canReportSpace, openReport } from "../reporting/reportStore";
 // One Space's scene (design-system 8.6, 9.3, 10.2, 10.3): what the Spaces
 // route shows of a Space in the shell's regions -- the Space header and the
 // channel list in the nav column, the channel's header, the text channel or
@@ -647,7 +647,15 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     icon: <ImageIcon aria-hidden="true" />,
     onSelect: () => setBackdropOpen(true),
   });
-  if (space?.isMember && !space.archived) menuEntries.push({id:"report-space",label:messages.reporting.reportSpace,tone:"danger",onSelect:() => openReport({kind:"space",name,spaceId,spaceName:name,accountId:null,channelId:null,messageId:null,evidence:[]})});
+  if (space?.isMember && !space.archived && canReportSpace(spaceId)) {
+    menuEntries.push({
+      id: "report-space", label: messages.reporting.reportSpace, tone: "danger",
+      onSelect: () => openReport({
+        kind: "space", name, spaceId, spaceName: name,
+        accountId: null, channelId: null, messageId: null, evidence: [],
+      }),
+    });
+  }
   // A phone cannot serve while in the background, so mirroring stays a desktop choice.
   if (!isMobileRuntime() && scopedMayMirror(space)) menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
   if (space?.isMember && !space.isOwner && !space.archived) {

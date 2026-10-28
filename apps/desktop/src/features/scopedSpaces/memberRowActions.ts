@@ -1,4 +1,4 @@
-import { openReport, personReport } from "../reporting/reportStore";
+import { canReportSpace, openReport, personReport } from "../reporting/reportStore";
 import { createElement } from "react";
 import { Ban, Crown, Eraser, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2, UserMinus, UserPlus } from "lucide-react";
 import type { MessageCatalog } from "../../i18n/types";
@@ -60,7 +60,12 @@ export function memberMenuItems(
       items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text, sending));
     }
   }
-  if (!member.isLocal) items.push({id:"report",label:text.memberReport,tone:"danger",onSelect:() => openReport(personReport(accountId,view.name,context.spaceId))});
+  if (!member.isLocal && canReportSpace(context.spaceId)) {
+    items.push({
+      id: "report", label: text.memberReport, tone: "danger",
+      onSelect: () => openReport(personReport(accountId, view.name, context.spaceId)),
+    });
+  }
   if (view.roles.length > 0 && onViewRoles !== undefined) {
     items.push({
       id: "viewRoles",
