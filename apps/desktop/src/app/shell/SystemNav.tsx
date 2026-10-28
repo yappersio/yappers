@@ -74,6 +74,10 @@ const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
 
 const INDICATOR_GROUP = "shell:sysnav:indicator";
 
+function formatIconCount(value: number): string {
+  return value > 9 ? "9+" : String(value);
+}
+
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
@@ -147,6 +151,7 @@ function SysnavLink({
       data-scope="sysnav"
       data-part="item"
       data-kind={name === null ? "settings" : "destination"}
+      data-nav-labelled={name !== null && !tooltip ? "" : undefined}
       data-route-focus-fallback={fallback ? "" : undefined}
       className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item"
     >
@@ -257,7 +262,7 @@ function DestinationEntry({ id, icon: Icon, accountId, count, hidden }: Destinat
                 emphasis="solid"
                 size="xs"
                 value={count}
-                format={formatCount}
+                format={compactNav ? formatIconCount : formatCount}
               />
             </span>
           ) : null
@@ -358,33 +363,6 @@ export function SystemNav({
         className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list"
       >
         {entries}
-        {(!vertical || overflow) && (
-          <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow"
-            data-fit-hidden={!overflow ? "" : undefined} inert={!overflow || undefined} aria-hidden={!overflow || undefined}>
-            <HubMenu
-              label={`${text.sysnav.more}${hiddenCount ? ` (${hiddenCount})` : ""}`}
-              trigger={{
-                kind: "icon",
-                tooltipLabel: text.sysnav.more,
-                icon: <MoreHorizontal size={18} />,
-                badge: hiddenCount ? <HubBadge kind="attention" tone="danger" value={hiddenCount} format={formatCount} /> : undefined,
-              }}
-              items={[
-                ...overflowItems,
-                ...(hidden.has("settings") ? [{
-                  id: "settings",
-                  label: text.sysnav.settings,
-                  icon: <Settings size={18} />,
-                  onSelect: () => {
-                    navigate(buildSettingsRoute("appearance"), {
-                      state: productLocationState(accountId),
-                    });
-                  },
-                }] : []),
-              ]}
-            />
-          </li>
-        )}
         {(!vertical || !overflow) && (
           <li
             data-scope="sysnav"
@@ -405,6 +383,33 @@ export function SystemNav({
               tooltip
               fallback={false}
               badge={null}
+            />
+          </li>
+        )}
+        {(!vertical || overflow) && (
+          <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow"
+            data-fit-hidden={!overflow ? "" : undefined} inert={!overflow || undefined} aria-hidden={!overflow || undefined}>
+            <HubMenu
+              label={`${text.sysnav.more}${hiddenCount ? ` (${hiddenCount})` : ""}`}
+              trigger={{
+                kind: "icon",
+                tooltipLabel: text.sysnav.more,
+                icon: <MoreHorizontal size={18} />,
+                badge: hiddenCount ? <HubBadge kind="attention" tone="danger" value={hiddenCount} format={formatIconCount} /> : undefined,
+              }}
+              items={[
+                ...overflowItems,
+                ...(hidden.has("settings") ? [{
+                  id: "settings",
+                  label: text.sysnav.settings,
+                  icon: <Settings size={18} />,
+                  onSelect: () => {
+                    navigate(buildSettingsRoute("appearance"), {
+                      state: productLocationState(accountId),
+                    });
+                  },
+                }] : []),
+              ]}
             />
           </li>
         )}

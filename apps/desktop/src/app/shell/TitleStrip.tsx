@@ -1,7 +1,7 @@
 // Title strip parts (design-system 9.4) that are not regions of their own:
 // the brand node (the nav drawer's toggle below 900 px, then the `Wordmark`
 // slot, which is the Home link in the layouts that ask for it) and the search
-// pill, which opens the command palette and morphs into its input (M2). The
+// icon button, which opens the command palette. Its shortcut lives in the tooltip. The
 // system navigation, switcher, status and window controls are their own
 // modules.
 
@@ -13,7 +13,7 @@ import { Link, useLocation } from "react-router";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubKbd } from "../../shared/ui/primitive/HubKbd";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { toggleCommandPalette } from "../command/CommandSurface";
 import { productLocationState, productRoutePaths } from "../router/routeDescriptors";
@@ -68,12 +68,6 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
 
 export function SearchPill() {
   const { messages } = useI18n();
-  const { searchCopy } = useShellMetrics();
-  const placeholder = {
-    default: messages.shell.search.placeholder,
-    search: messages.shell.search.placeholderSearch,
-    jump: messages.shell.search.placeholderJump,
-  }[searchCopy];
   const open = useUtilityStore((state) => state.command.status === "open");
   const pill = useRef<HTMLButtonElement>(null);
   const keys = shortcutKeyNames(SHORTCUT_TABLE.palette.display?.[0] ?? { key: "k", ctrl: true }, {
@@ -83,27 +77,23 @@ export function SearchPill() {
     keys: messages.shell.keys.names,
   });
   return (
-    <button
-      ref={pill}
-      type="button"
-      data-scope="search-pill"
-      data-part="root"
-      aria-label={messages.shell.search.label}
-      aria-keyshortcuts="Control+K"
-      aria-expanded={open}
-      aria-controls={open ? "command-palette" : undefined}
-      data-focus-origin="command-shortcut"
-      onClick={() => toggleCommandPalette(pill.current)} className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-root"
-    >
-      <span data-scope="search-pill" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-icon">
-        <Search size={16} />
-      </span>
-      <span data-scope="search-pill" data-part="placeholder" data-type="caption" data-truncate="" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-placeholder">
-        {placeholder}
-      </span>
-      <span data-scope="search-pill" data-part="kbd" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-kbd">
-        <HubKbd keys={keys} />
-      </span>
-    </button>
+    <HubTooltip content={messages.shell.search.label} shortcut={keys}>
+      <button
+        ref={pill}
+        type="button"
+        data-scope="search-pill"
+        data-part="root"
+        aria-label={messages.shell.search.label}
+        aria-keyshortcuts="Control+K"
+        aria-expanded={open}
+        aria-controls={open ? "command-palette" : undefined}
+        data-focus-origin="command-shortcut"
+        onClick={() => toggleCommandPalette(pill.current)} className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-root"
+      >
+        <span data-scope="search-pill" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-icon">
+          <Search size={16} />
+        </span>
+      </button>
+    </HubTooltip>
   );
 }

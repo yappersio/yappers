@@ -22,11 +22,15 @@ export class HorizontalNavFitMemory {
       ids.reduce((total, id) => total + items.find(item => item.id === id)!.width, 0) +
       (overflow ? trigger : 0) + Math.max(0, ids.length + Number(overflow) - 1) * gap;
     let keep = priority.length;
-    while (keep > 0 && width(priority.slice(0, keep), keep < priority.length) > budget + 0.5) keep--;
-    // A returning item clears four CSS pixels; shrinking is immediate.
-    while (keep > 0 && priority.length - keep < this.hidden.length &&
-           width(priority.slice(0, keep), keep < priority.length) + 4 > budget) keep--;
-    this.hidden = priority.slice(keep);
+    while (keep > 0 && width(priority.slice(0, keep), keep < priority.length) > budget + 0.01) keep--;
+    const visible = priority.slice(0, keep);
+    // A shorter lower-priority destination may still fit after a longer one overflows.
+    // Backfill it rather than leaving usable room beside More.
+    for (const id of priority.slice(keep)) {
+      const candidate = [...visible, id];
+      if (width(candidate, candidate.length < priority.length) <= budget + 0.01) visible.push(id);
+    }
+    this.hidden = priority.filter(id => !visible.includes(id));
     return this.hidden;
   }
 }

@@ -55,7 +55,7 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
             emphasis="solid"
             size="xs"
             value={count}
-            format={(n) => (n > 99 ? "99+" : String(n))}
+            format={(n) => (n > 9 ? "9+" : String(n))}
           />
         ) : undefined
       }

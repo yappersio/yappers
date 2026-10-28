@@ -69,7 +69,7 @@ export function useHorizontalNavFit(root: RefObject<HTMLElement | null>, enabled
       const trigger = entries.find(node => node.dataset.destination === "overflow");
       if (!trigger) return;
       const budget = header.getBoundingClientRect().width / scale - reserved(header) - chrome(element) - chrome(list);
-      const next = memory.current.measure(measurements, budget, outer(trigger), number(getComputedStyle(list).columnGap));
+      const next = memory.current.measure(measurements, budget, trigger.getBoundingClientRect().width / scale, number(getComputedStyle(list).columnGap));
       setHidden(previous => previous.join() === next.join() ? previous : next);
     };
     const observer = new ResizeObserver(measure);

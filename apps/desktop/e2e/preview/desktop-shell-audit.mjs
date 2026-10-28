@@ -1,3 +1,4 @@
+import { collectHeaderContent } from "./header-content-audit.mjs";
 import { relayCutContract } from "./relay-cut-contract.mjs";
 import { collectHeaderGaps } from "./header-gap-audit.mjs";
 import { collectHeaderBadges } from "./header-badge-audit.mjs";
@@ -225,8 +226,9 @@ async function worker() {
             const gaps = await page.evaluate(collectHeaderGaps);
             const badges = await page.evaluate(collectHeaderBadges);
             const logo = await page.evaluate(collectHeaderLogo);
+            const content = await page.evaluate(collectHeaderContent);
             results.push({ look, locale, scenario, zoom, width, height, ...layout,
-              gaps: gaps.gaps, badges: badges.badges, logo: logo.marks, issues: [...layout.issues, ...gaps.issues, ...badges.issues, ...logo.issues] });
+              gaps: gaps.gaps, badges: badges.badges, logo: logo.marks, issues: [...layout.issues, ...gaps.issues, ...badges.issues, ...logo.issues, ...content.issues] });
           }
         } finally { await context.close(); }
       }
