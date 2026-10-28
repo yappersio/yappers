@@ -86,7 +86,6 @@ import {
   type ShellDrawer,
   type ShellMetrics,
   type ShellOptIns,
-  type SystemDestination,
 } from "./RegionSlots";
 import { useRouteTransition } from "./routeTransition";
 import { shellRouteLabel, shellRouteOf, type WorldRoute } from "./shellRoute";
@@ -583,7 +582,6 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   const measured = useMeasuredMetrics(root, stage, context);
   // Readers see a new object only when a field they read changes (the
   // context column's docking is the frame's own).
-  const trailing = measured.trailingDestinations.join(" ");
   const metrics = useMemo<ShellMetrics>(
     () => ({
       width: measured.width,
@@ -595,9 +593,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       labelsNever: measured.labelsNever,
       switcherOrientation: measured.switcherOrientation,
       statusDetail: measured.statusDetail,
-      searchCopy: measured.searchCopy,
       contextToggle: measured.contextToggle,
-      trailingDestinations: trailing === "" ? [] : (trailing.split(" ") as SystemDestination[]),
     }),
     [
       measured.compactNav,
@@ -606,12 +602,10 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       measured.labelsAlways,
       measured.labelsFrom,
       measured.labelsNever,
-      measured.searchCopy,
       measured.short,
       measured.statusDetail,
       measured.switcherOrientation,
       measured.width,
-      trailing,
     ],
   );
 
@@ -841,7 +835,6 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                     />
                     {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
                     {metrics.drawer && <DmCallChip />}
-                    <SystemNav accountId={accountId} placement="trailing" />
                   </div>
                 }
                 windowControls={<WindowControls />}

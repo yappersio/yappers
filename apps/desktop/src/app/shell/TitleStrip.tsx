@@ -13,7 +13,6 @@ import { Link, useLocation } from "react-router";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { toggleCommandPalette } from "../command/CommandSurface";
 import { productLocationState, productRoutePaths } from "../router/routeDescriptors";
@@ -32,7 +31,8 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
   const { drawer: drawerMode } = useShellMetrics();
   const home = productRoutePaths.home;
   return (
-    <div data-header-cluster="left" data-scope="shell" data-part="brand" className="hub-has-scope hub-scope-shell hub-has-part hub-part-brand">
+    <div data-header-cluster="left" data-scope="shell" data-part="brand"
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-brand">
       {drawerMode && (
         <HubIconButton
           size="sm"
@@ -77,23 +77,19 @@ export function SearchPill() {
     keys: messages.shell.keys.names,
   });
   return (
-    <HubTooltip content={messages.shell.search.label} shortcut={keys}>
-      <button
-        ref={pill}
-        type="button"
-        data-scope="search-pill"
-        data-part="root"
-        aria-label={messages.shell.search.label}
-        aria-keyshortcuts="Control+K"
-        aria-expanded={open}
-        aria-controls={open ? "command-palette" : undefined}
-        data-focus-origin="command-shortcut"
-        onClick={() => toggleCommandPalette(pill.current)} className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-root"
-      >
-        <span data-scope="search-pill" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-search-pill hub-has-part hub-part-icon">
-          <Search size={16} />
-        </span>
-      </button>
-    </HubTooltip>
+    <HubIconButton
+      ref={pill}
+      label={messages.shell.search.label}
+      tooltipLabel={`${messages.shell.search.label} (${keys.join(" ")})`}
+      icon={<Search size={16} />}
+      data-shell-part="search"
+      className="header-search"
+      data-chrome="plain"
+      aria-keyshortcuts="Control+K"
+      aria-expanded={open}
+      aria-controls={open ? "command-palette" : undefined}
+      data-focus-origin="command-shortcut"
+      onClick={() => toggleCommandPalette(pill.current)}
+    />
   );
 }

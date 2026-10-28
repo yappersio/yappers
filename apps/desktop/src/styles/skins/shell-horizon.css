@@ -283,7 +283,6 @@
        tooltips (test round 1). */
     --hub-sysnav-labels-from: 1440;
     --_dock-w: var(--hub-layout-ornament-w);
-    --hub-search-copy: jump;
     --hub-context-toggle: overlay;
     /* C18 owner rest-state rule: reserve Members at1060px when at least320px of chat fits.
        The shared docking policy also needs its explicit Horizon standard-width opt-in. */
@@ -544,17 +543,15 @@
   /* The top bar (.topbar): pills over the world, where the mockup places them.                 */
 
   .hub-scope-shell.hub-part-titlebar {
-    display: block;
     align-self: start;
     height: var(--hub-layout-chrome-h);
-    padding: 0;
     background: none;
+    display: flex;
+    align-items: center;
+    padding: 0 var(--hub-layout-gutter);
   }
 
   .hub-scope-shell.hub-part-brand {
-    position: absolute;
-    left: 18px;
-    top: 13px;
     z-index: var(--hub-layer-local-overlay);
     height: 32px;
     gap: 9px;
@@ -563,6 +560,8 @@
     font: 700 16px/1 var(--hub-font-brand);
     letter-spacing: 0.01em;
     text-shadow: var(--horizon-brand-shadow);
+    position: relative;
+    inset: auto;
   }
 
   .hub-scope-wordmark.hub-part-root {
@@ -596,79 +595,16 @@
   }
 
   /* Keep the wordmark clear while preserving the action pills' right edge. */
-  .hub-scope-search-pill.hub-part-root {
-    position: absolute;
-    left: 142px;
-    top: 13px;
-    z-index: var(--hub-layer-local-overlay);
-    gap: 8px;
-    width: 174px;
-    min-width: 0;
-    height: 32px;
-    padding: 0 6px 0 12px;
-    border-radius: var(--hub-radius-pill);
-    color: var(--hub-text-secondary);
-    font: 400 13px/1.35 var(--hub-font-ui);
-    background: var(--hub-surface-chrome);
-    box-shadow: var(--horizon-pill-edge);
-  }
-
-  .hub-scope-search-pill.hub-part-root:hover {
-    background: var(--horizon-pill-hover);
-  }
-
-  .hub-scope-search-pill.hub-part-icon svg {
-    width: 15px;
-    height: 15px;
-  }
-
-  .hub-scope-search-pill.hub-part-placeholder {
-    color: var(--hub-text-secondary);
-    font: 400 13px/1.35 var(--hub-font-ui);
-  }
-
-  .hub-scope-search-pill.hub-part-kbd {
-    margin-inline-start: auto;
-  }
 
   /* "Ctrl K": the keys one Fira space apart */
-  .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-    display: flex;
-    align-items: center;
-    gap: 0.6em;
-    height: auto;
-    padding: 3px 6px;
-    border: 0;
-    border-radius: var(--hub-radius-control);
-    color: var(--hub-text-secondary);
-    font: 400 10.5px/1.35 var(--hub-font-mono);
-    background: var(--horizon-kbd);
-    box-shadow: none;
-  }
-
-  .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
-    min-width: 0;
-    height: auto;
-    padding: 0;
-    border: 0;
-    color: inherit;
-    font: inherit;
-    background: none;
-    box-shadow: none;
-  }
-
-  .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
-    display: none;
-  }
 
   /* .netpill: the status pill at the right, 162 px in: 24 px clear of the 138 px caption buttons
      (the concept's 152 left it against them, T66) */
   .hub-scope-shell.hub-part-status {
-    position: absolute;
-    right: 162px;
-    top: 13px;
     z-index: var(--hub-layer-local-overlay);
     height: 32px;
+    position: relative;
+    inset: auto;
   }
 
   .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -703,11 +639,11 @@
 
   /* .caption: 46 x 34 caption buttons in the top-right corner */
   .hub-scope-window-controls.hub-part-root {
-    position: absolute;
-    right: 0;
-    top: 0;
     z-index: var(--hub-layer-local-overlay);
     height: 34px;
+    position: relative;
+    inset: auto;
+    align-self: center;
   }
 
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
@@ -937,19 +873,21 @@
 
   /* .bbadge: an ember count on the lens's top-right corner */
   .hub-scope-horizon-beacon.hub-part-badge {
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
     border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-fg);
-    font: 700 10.5px/18px var(--hub-font-ui);
     text-align: center;
     background: var(--hub-badge-bg);
     box-shadow: var(--horizon-beacon-ring);
-    opacity: var(--badge);
-    transform: translate(calc(var(--hx) + var(--hs) * 29px + 6px), calc(var(--hy) - var(--hs) * 29px - 4px))
-      translateX(-100%);
     pointer-events: none;
+    inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+    min-inline-size: var(--hub-space-3-5);
+    block-size: var(--hub-space-3-5);
+    padding: 0 var(--hub-space-0-5);
+    font: 700 var(--hub-space-2-5)/var(--hub-space-3-5) var(--hub-font-ui);
+    position: absolute;
+    display: grid;
+    place-items: center;
+    z-index: var(--hub-layer-local-raised);
   }
 
   .hub-scope-horizon-beacon.hub-part-badge[data-kind="count"] {
@@ -993,24 +931,10 @@
   }
 
   /* Search is a right-side header control; dock actions never share this row. */
-  .hub-scope-search-pill.hub-part-root {
-    left: auto;
-    right: 150px;
-  }
-  @container hub-shell (width < 1440px) {
-    .hub-scope-search-pill.hub-part-root {
-      width: 36px; padding: 0; justify-content: center;
-    }
-    .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) { display: none; }
-  }
-  .hub-scope-shell.hub-part-status { right: 344px; }
-  @container hub-shell (width < 1440px) {
-    .hub-scope-shell.hub-part-status { right: 202px; }
-  }
-  .hub-scope-switcher.hub-part-entry[data-arc-action] {
+  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) .hub-scope-switcher.hub-part-entry[data-arc-action] {
     position: absolute; width: 40px; height: 40px;
   }
-  .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
+  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
     display: grid; place-items: center; width: 40px; height: 40px;
     border: var(--hub-line-width) dashed var(--hub-line-default);
     border-radius: 50%; color: var(--hub-text-secondary); background: transparent;
@@ -1118,29 +1042,17 @@
   }
 
   /* .tcount: an ember count on the icon's corner */
-  .hub-scope-shell .hub-scope-sysnav.hub-part-badge {
-    inset-block-start: 4px;
-    inset-inline-start: 23px;
-  }
 
   .hub-scope-shell .hub-scope-sysnav.hub-part-badge
     .hub-scope-badge.hub-part-root {
-    min-inline-size: 16px;
-    inline-size: auto;
-    block-size: 16px;
-    padding: 0 4px;
     border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-fg);
-    font: 700 10px/16px var(--hub-font-ui);
     background: var(--hub-badge-bg);
     box-shadow: var(--hub-shadow-skins-shell-horizon-4);
+    font-family: var(--hub-font-ui);
   }
 
   /* The count keeps its number without the labels too, as the concept's collapsed bar does. */
-  .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge
-    .hub-scope-badge.hub-part-label {
-    display: inline;
-  }
 
   /* .tsep: the rule before Settings */
   .hub-scope-sysnav.hub-part-entry[data-destination="settings"]::before {
@@ -2393,12 +2305,7 @@
     background: var(--hub-surface-aside-solid);
   }
 
-  .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"],
-  :is(
-      .hub-scope-search-pill.hub-part-root,
-      .hub-scope-status-pill.hub-part-root,
-      .hub-scope-switcher.hub-part-item[data-pill]
-    ) {
+  .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"] {
     background: var(--hub-surface-chrome-solid);
   }
 }
@@ -2422,20 +2329,6 @@
   .hub-exp-horizon {
     .hub-scope-world.hub-part-root {
       display: none;
-    }
-
-    :is(
-        .hub-scope-shell:is(.hub-part-nav, .hub-part-stage),
-        .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content,
-        .hub-scope-sysnav.hub-part-root,
-        .hub-scope-search-pill.hub-part-root,
-        .hub-scope-status-pill.hub-part-root,
-        .hub-scope-switcher.hub-part-item[data-pill],
-        .hub-scope-space-peek.hub-part-root,
-        .hub-scope-horizon-network.hub-part-root
-      ) {
-      border: 1px solid CanvasText;
-      background: Canvas;
     }
 
     .hub-scope-horizon-beacon.hub-part-lens {
@@ -2469,7 +2362,40 @@
   .hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc-action] { margin-block-start: 56px; }
 }
 
-.hub-exp-horizon .hub-scope-sysnav [data-destination="overflow"] .hub-scope-icon-button {
-  block-size: 40px; inline-size: calc(var(--_dock-w) - 12px);
-  justify-content: flex-start; padding-inline: 11px;
+ .hub-exp-horizon .hub-scope-sysnav [data-destination="overflow"]
+  > .hub-scope-icon-button.hub-part-root {
+  block-size: 40px;
+  inline-size: calc(var(--_dock-w) - 12px);
+  justify-content: flex-start;
+  padding-inline: 11px;
+}
+
+.hub-exp-horizon .hub-scope-switcher[data-empty-dock] > .hub-part-list {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  inset: var(--hub-space-2) auto auto 50%;
+  inline-size: max-content;
+  block-size: var(--hub-control-md);
+  transform: translateX(-50%);
+}
+.hub-exp-horizon .hub-scope-switcher[data-empty-dock] [data-arc-action] {
+  position: static;
+  inline-size: auto;
+  block-size: auto;
+}
+.hub-exp-horizon .hub-scope-switcher[data-empty-dock] [data-action] {
+  border-radius: var(--hub-radius-pill);
+  border: var(--hub-line-width) dashed var(--hub-line-default);
+}
+
+.hub-exp-horizon .sysnav-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  inline-size: calc(var(--_dock-w) - 12px);
+  block-size: 40px;
+  padding-inline: 11px;
+  gap: 12px;
 }

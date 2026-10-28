@@ -71,7 +71,6 @@ import { buildSwitcherItems, type SpaceFacts, type SwitcherItem } from "./switch
 import type { SwitcherItemBindings, SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { useSwitcherKeyboard, type SwitcherOrientation } from "./useSwitcherKeyboard";
 import { useSwitcherFit } from "./useSwitcherFit";
-import { useEmptyDockFit } from "./useEmptyDockFit";
 import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
@@ -234,10 +233,11 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   buildingLive.current = { accountId, pixel, items: data.items,
     failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
-  const fitContent = `${locale}:${experience}:${data.items.map(item => `${item.id}:${itemName(item)}`).join("|")}:${[...openFolders].join("|")}`;
+  const fitContent = `${locale}:${experience}:${data.status}:${data.items.map(item => `${item.id}:${itemName(item)}`).join("|")}:${[...openFolders].join("|")}`;
   const emptyDock = !hasSpaces && data.status === "ready";
-  const density = useSwitcherFit(root, (horizontalMenu || experience === "horizon") && !compactSwitcher && hasSpaces, fitContent);
-  useEmptyDockFit(root, emptyDock && !compactSwitcher, fitContent);
+  const density = useSwitcherFit(
+    root, (horizontalMenu || experience === "horizon") && !compactSwitcher, fitContent,
+  );
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 

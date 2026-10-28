@@ -230,7 +230,7 @@
 /* System navigation: icons with label tooltips by default; labels from
  * 1600 px, or always where the experience opts in (--hub-sysnav-labels). */
 
-.hub-scope-sysnav:is(.hub-part-root, .hub-part-trailing) {
+.hub-scope-sysnav.hub-part-root {
   flex: none;
 }
 
@@ -299,26 +299,6 @@
   block-size: 14px;
   padding-inline: var(--hub-space-1);
   box-shadow: var(--hub-shadow-app-shell-1);
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-label {
-  display: none;
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge {
-  inset-block-start: var(--hub-space-0-5);
-  inset-inline-start: calc(var(--hub-space-2) + 18px - var(--hub-space-1));
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-  min-inline-size: var(--hub-space-2);
-  inline-size: var(--hub-space-2);
-  block-size: var(--hub-space-2);
-  padding: 0;
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: none;
 }
 
 /* Switcher (default: a row of place tiles in the strip, 9.5). Only whole
@@ -629,40 +609,6 @@
 }
 
 /* Search pill. */
-
-.hub-scope-search-pill.hub-part-root {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  flex: 0 1 280px;
-  min-width: 160px;
-  height: var(--hub-control-sm);
-  padding-inline: var(--hub-space-2-5) var(--hub-space-1-5);
-  border-radius: var(--hub-radius-pill);
-  color: var(--hub-text-secondary);
-  background: var(--hub-field-bg);
-  box-shadow: var(--hub-shadow-app-shell-4);
-  cursor: pointer;
-}
-
-.hub-scope-search-pill.hub-part-root:hover {
-  background: var(--hub-field-bg-hover);
-}
-
-.hub-scope-search-pill.hub-part-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-
-.hub-scope-search-pill.hub-part-placeholder {
-  flex: 1 1 auto;
-  text-align: start;
-}
-
-.hub-scope-search-pill.hub-part-kbd {
-  flex: none;
-}
 
 /* Status slot: the status pill, then the compact voice chip. The slot keeps
  * the width of the pill's longest state (a hidden sizer), while the pill
@@ -1524,16 +1470,6 @@
 @container hub-shell (width < 1024px) {
   .hub-scope-shell.hub-part-layout {
     --_nav-w: 232px;
-  }
-  .hub-scope-search-pill.hub-part-root {
-    flex: none;
-    justify-content: center;
-    width: var(--hub-control-sm);
-    min-width: 0;
-    padding: 0;
-  }
-  .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) {
-    display: none;
   }
   .hub-scope-status-pill.hub-part-label {
     display: none;

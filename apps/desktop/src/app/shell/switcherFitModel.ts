@@ -8,11 +8,11 @@ export class SwitcherFitMemory {
     this.density = "names";
     this.required = [0, 0];
   }
-  measure(budget: number, overflow: number, clipped: boolean, gap: number): SwitcherDensity {
+  measure(budget: number, overflow: number, gap: number): SwitcherDensity {
     const stage = STAGES.indexOf(this.density);
     if (stage > 0 && budget >= this.required[stage - 1] + gap) this.density = STAGES[stage - 1];
-    else if (stage < 2 && (overflow > 1 || (this.density === "names" && clipped))) {
-      this.required[stage] = clipped && overflow <= 1 ? Infinity : budget + overflow;
+    else if (stage < 2 && overflow > 1) {
+      this.required[stage] = budget + overflow;
       this.density = STAGES[stage + 1];
     }
     return this.density;

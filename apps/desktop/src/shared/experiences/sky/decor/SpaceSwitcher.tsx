@@ -165,15 +165,19 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               <SpaceImageLayer spaceId={item.spaceId} />
             </span>
             {item.refreshing && <SyncRing turning={shown} />}
-
           </span>
-            {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                {formatCount(mentions)}
-              </span>
-            )}
-            {!current && unread && <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
-            {!current && item.voiceLive === true && <span data-scope="switcher" data-part="voice" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
+          {!current && mentions !== null && (
+            <span data-scope="switcher" data-part="badge"
+              aria-hidden="true" data-kind="count" data-type="badge"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+              {formatCount(mentions)}
+            </span>
+          )}
+            {!current && unread && <span data-scope="switcher" data-part="badge"
+              aria-hidden="true" data-kind="dot"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
+            {!current && item.voiceLive === true && <span data-scope="switcher" data-part="voice"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
         </button>
       );
       return (
@@ -198,11 +202,13 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               </span>
 
             </span>
-              {item.unread !== null && item.unread > 0 && (
-                <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                  {formatCount(item.unread)}
-                </span>
-              )}
+            {item.unread !== null && item.unread > 0 && (
+              <span data-scope="switcher" data-part="badge"
+                aria-hidden="true" data-kind="count" data-type="badge"
+                className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+                {formatCount(item.unread)}
+              </span>
+            )}
           </button>
         </HubTooltip>
       );

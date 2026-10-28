@@ -51,7 +51,6 @@
   --hub-switcher-orientation: vertical;
   /* The status line states the node id, the jump and the call's paths. */
   --hub-status-detail: full;
-  --hub-search-copy: jump;
   /* The Peers button (the channel tools) toggles the docked column; the shell's toggle is for the overlay. */
   --hub-context-toggle: overlay;
   --hub-chrome-bg: var(--hub-surface-chrome-solid);
@@ -79,6 +78,7 @@
     ". doors . nav . stage . context ."
     ". . . . . . . . .";
   background: var(--hub-surface-reading-solid);
+  --_chrome-h: var(--hub-layout-chrome-h);
 }
 
 .hub-exp-relay .hub-scope-shell.hub-part-root[data-context="docked"] > [data-layout="relay"] { --_context-gap: var(--hub-shell-gutter); }
@@ -89,20 +89,20 @@
 .hub-exp-relay [data-layout="relay"] > .hub-scope-shell.hub-part-titlebar {
   position: relative;
   align-items: stretch;
-  gap: 0;
-  padding-inline-start: 0;
   color: var(--hub-text-primary);
   border-bottom: 1px solid var(--hub-line-subtle);
   background: var(--hub-surface-chrome-solid);
   user-select: none;
+  padding-inline-start: var(--hub-space-3);
+  gap: var(--hub-space-2);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
   width: max-content;
-  min-inline-size: var(--_doors-w);
   gap: 6px;
-  padding: 0 var(--hub-space-3);
-  border-right: 1px solid var(--hub-line-subtle);
+  min-inline-size: 0;
+  padding: 0;
+  border-right: 0;
 }
 
 .hub-exp-relay .hub-scope-wordmark.hub-part-root {
@@ -141,7 +141,7 @@
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-root {
   display: flex;
   align-items: stretch;
-  padding-inline-start: 6px;
+  padding-inline-start: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-list {
@@ -159,7 +159,8 @@
   counter-increment: relay-tab;
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"],
+.hub-exp-relay .sysnav-control {
   gap: 7px;
   height: auto;
   padding: 0 10px;
@@ -231,27 +232,18 @@
 
 /* The count rides in the tab as a square Fira box (the mockup's .tb-count). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge {
-  position: static;
   display: flex;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   display: grid;
   place-items: center;
-  min-inline-size: 16px;
-  inline-size: auto;
-  block-size: 15px;
-  padding: 0 4px;
   border-radius: 0;
   color: var(--hub-text-on-accent);
   background: var(--hub-attention);
   box-shadow: none;
-  font: 700 9.5px/1 var(--hub-font-mono);
   letter-spacing: 0;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: block;
+  font-family: var(--hub-font-mono);
 }
 
 /*
@@ -267,7 +259,6 @@
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
-  position: absolute;
   inset-block: 0;
   inset-inline-end: var(--_controls-w);
   width: 38px;
@@ -299,11 +290,12 @@
 
 /* Status line: before the search (the mockup's .tb-status). Only what the app knows. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status {
-  order: 1;
   align-self: stretch;
   gap: 8px;
-  margin-inline-start: auto;
-  padding: 0 14px;
+  order: 0;
+  flex: none;
+  margin-inline-start: 0;
+  padding: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -348,77 +340,10 @@
 }
 
 /* Search: 196 wide on the nav ink (the mockup's .tb-search). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root {
-  order: 2;
-  flex: none;
-  gap: 8px;
-  width: 196px;
-  min-width: 0;
-  height: auto;
-  margin: 7px calc(4px + 38px) 7px 6px;
-  padding: 0 6px 0 10px;
-  border-radius: 0;
-  color: var(--hub-text-tertiary);
-  border: var(--hub-line-width) solid var(--hub-line-subtle);
-  background: var(--hub-surface-nav-solid);
-  box-shadow: none;
-  font: 400 12.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root:hover {
-  border-color: var(--hub-line-default);
-  background: var(--hub-surface-nav-solid);
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-placeholder {
-  font: inherit;
-  letter-spacing: 0;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-kbd {
-  margin-inline-start: auto;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-  display: flex;
-  gap: 0.68em; /* the concept's "CTRL K": one Fira space */
-  height: auto;
-  padding: 3px 5px;
-  border-radius: 0;
-  color: var(--hub-text-secondary);
-  border: var(--hub-line-width) solid var(--hub-line-default);
-  background: none;
-  box-shadow: none;
-  font: 500 9px/1 var(--hub-font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
-  min-width: 0;
-  height: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  font: inherit;
-  letter-spacing: inherit;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
-  display: none;
-}
 
 /* Window controls: 46 wide on black, after a rule (the mockup's .tb-win). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-root {
   order: 3;
-  margin-inline-start: 6px;
-  border-left: 1px solid var(--hub-line-subtle);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
@@ -1934,3 +1859,22 @@
     display: none;
   }
 }
+
+/* Relay's empty actions are terminal rows within the existing rail. */
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher[data-empty-dock] .hub-part-actions > .hub-part-entry {
+  min-block-size: 0;
+  block-size: var(--hub-control-md);
+  margin-block-start: 0;
+}
+
+.hub-exp-relay .hub-scope-switcher[data-empty-dock] [data-switcher-item] {
+  inline-size: 100%;
+  gap: var(--hub-space-1);
+  padding-inline: var(--hub-space-1);
+}
+
+.hub-exp-relay .hub-scope-sysnav[data-nav-mode="icons"] .hub-part-item {
+  padding-inline: var(--hub-space-2);
+}
+
+.hub-exp-relay .hub-scope-sysnav { --hub-header-badge-end: var(--hub-cut-s); }

@@ -36,12 +36,12 @@ export function collectHeaderBadges() {
     if(scroller){const clip=rect(scroller);if(b.right<=clip.left||b.left>=clip.right||b.bottom<=clip.top||b.top>=clip.bottom)continue;}
     const record={control:name,scope:pseudo?'join-requests':badge.dataset.scope,text:pseudo?'':badge.textContent.trim(),badge:b,frame:c};
     badges.push(record);
-    const glyph=control.querySelector('[data-part="icon"] svg')||control.querySelector('[data-part="thumb-frame"]');
+    const glyph=control.querySelector('[data-part="icon"] svg')||control.querySelector('[data-part="thumb-frame"], [data-scope="horizon-beacon"][data-part="lens"]');
     if(glyph&&!pseudo&&/\d/.test(record.text)){
       const g=rect(glyph),overlap=Math.max(0,Math.min(b.right,g.right)-Math.max(b.left,g.left))*Math.max(0,Math.min(b.bottom,g.bottom)-Math.max(b.top,g.top));
       record.glyph=g;record.glyphOverlap=overlap/(g.width*g.height);
       if(record.glyphOverlap>.30+.001)issues.push({kind:'badge-covers-glyph',...record});
-      const label=control.querySelector('[data-scope="sysnav"][data-part="label"]');
+      const label=control.querySelector('[data-scope="sysnav"][data-part="label"], [data-nav-name]');
       const labelled=label&&visible(label)&&label.getBoundingClientRect().width>0;
       if(!labelled&&control.closest('[data-region="sysnav"]')&&/^\d{2}/.test(record.text))issues.push({kind:'icon-badge-not-capped',...record});
     }

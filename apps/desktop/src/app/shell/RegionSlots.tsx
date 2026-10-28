@@ -29,14 +29,6 @@ import type { SwitcherOrientation } from "./useSwitcherKeyboard";
 /** The system destinations (design-system 9.4), Settings aside. */
 export type SystemDestination = "home" | "messages" | "workspaces" | "people" | "spaces" | "activity" | "devices";
 
-const SYSTEM_DESTINATIONS: readonly SystemDestination[] = [
-  "home",
-  "messages", "workspaces",
-  "people",
-  "spaces",
-  "activity",
-  "devices",
-];
 
 /**
  * What an experience opts into on the shell root, as custom properties the
@@ -79,24 +71,12 @@ export interface ShellOptIns {
    */
   statusDetail: boolean;
   /**
-   * The search pill's placeholder: "Search or jump to" by default, "Search"
-   * or "Jump to..." where the concept prints one (`--hub-search-copy:
-   * search | jump`).
-   */
-  searchCopy: "default" | "search" | "jump";
-  /**
    * When the stage header shows the context column's toggle: always, or only
    * while the column overlays the stage (`--hub-context-toggle: overlay`),
    * where the concept's own button (a route's, through `useContextColumn`)
    * toggles the docked column.
    */
   contextToggle: "always" | "overlay";
-  /**
-   * System destinations the experience places at the title strip's end,
-   * after the status (`--hub-sysnav-trailing: devices`): rendered there in
-   * the DOM, so focus order follows the visual order.
-   */
-  trailingDestinations: readonly SystemDestination[];
 }
 
 export const DEFAULT_OPT_INS: ShellOptIns = {
@@ -105,9 +85,7 @@ export const DEFAULT_OPT_INS: ShellOptIns = {
   labelsNever: false,
   switcherOrientation: "horizontal",
   statusDetail: false,
-  searchCopy: "default",
   contextToggle: "always",
-  trailingDestinations: [],
 };
 
 /**
@@ -126,8 +104,6 @@ export function isCompactNav(width: number, optIns: ShellOptIns): boolean {
 
 /** The opt-ins from the shell root's computed style (`read` returns a property's trimmed value). */
 export function readShellOptIns(read: (property: string) => string): ShellOptIns {
-  const search = read("--hub-search-copy");
-  const trailing = read("--hub-sysnav-trailing").split(/\s+/);
   const labels = read("--hub-sysnav-labels");
   const from = Number.parseInt(read("--hub-sysnav-labels-from"), 10);
   return {
@@ -136,9 +112,7 @@ export function readShellOptIns(read: (property: string) => string): ShellOptIns
     labelsNever: labels === "icons",
     switcherOrientation: read("--hub-switcher-orientation") === "vertical" ? "vertical" : "horizontal",
     statusDetail: read("--hub-status-detail") === "full",
-    searchCopy: search === "search" || search === "jump" ? search : "default",
     contextToggle: read("--hub-context-toggle") === "overlay" ? "overlay" : "always",
-    trailingDestinations: SYSTEM_DESTINATIONS.filter((id) => trailing.includes(id)),
   };
 }
 
@@ -150,9 +124,7 @@ export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
     a.labelsNever === b.labelsNever &&
     a.switcherOrientation === b.switcherOrientation &&
     a.statusDetail === b.statusDetail &&
-    a.searchCopy === b.searchCopy &&
-    a.contextToggle === b.contextToggle &&
-    a.trailingDestinations.join(" ") === b.trailingDestinations.join(" ")
+    a.contextToggle === b.contextToggle
   );
 }
 

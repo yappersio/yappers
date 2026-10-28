@@ -157,8 +157,6 @@
 .hub-exp-night .hub-scope-shell.hub-part-root {
   --night-line: var(--hub-accent);
   /* Devices is the route bar's right-hand button: rendered after the status (DOM order = focus order). */
-  --hub-sysnav-trailing: devices;
-  --hub-search-copy: search;
   /* 32 px icon buttons only, at every width: without this, the shell's default responsive
    * switch to labels from 1600 px breaks a route name across lines inside that fixed
    * circle instead. */
@@ -228,7 +226,7 @@
  * Route bar (the mockup's `.routebar`)
  * ====================================================================================== */
 .hub-exp-night .hub-scope-shell.hub-part-titlebar {
-  gap: 0;
+  gap: var(--hub-header-gap);
   padding-inline-start: 14px;
   background: none;
 }
@@ -246,7 +244,7 @@
 .hub-exp-night .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-brand {
   gap: var(--hub-space-2);
   padding-inline-end: 0;
-  margin-inline-end: var(--hub-space-4);
+  margin-inline-end: 0;
   color: var(--hub-text-primary);
 }
 
@@ -291,7 +289,6 @@
 
 .hub-exp-night .hub-scope-sysnav.hub-part-item {
   justify-content: center;
-  width: 32px;
   height: 32px;
   padding: 0;
   border-radius: var(--night-radius-nav);
@@ -317,34 +314,20 @@
   height: 18px;
 }
 
-/* The gear lives in the identity strip; Devices is the route bar's right-hand button (`.rbtn`),
- * which the shell renders after the status (`--hub-sysnav-trailing` above). */
+/* The gear lives in the identity strip; Devices participates in the measured route bar. */
 .hub-exp-night .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
   display: none;
 }
 
 /* The count (`.navbtn__badge`): a sodium micro pill on the icon's top-end corner. */
-.hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge {
-  inset-block-start: 1px;
-  inset-inline-start: auto;
-  inset-inline-end: 0;
-}
 
 .hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-  min-inline-size: 15px;
-  inline-size: auto;
-  block-size: 15px;
-  padding: 0 var(--hub-space-1);
   border-radius: var(--hub-radius-md);
   background: var(--hub-attention);
   color: var(--hub-badge-attention-fg);
-  font: 700 10.5px/15px var(--night-font-sign);
   text-align: center;
   box-shadow: var(--hub-shadow-skins-shell-night-1);
-}
-
-.hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: inline;
+  font-family: var(--night-font-sign);
 }
 
 .hub-exp-night .hub-scope-night-route.hub-part-separator {
@@ -362,13 +345,20 @@
   align-self: stretch;
   display: flex;
   min-width: 32px;
+  flex: 1 1 0;
+  width: auto;
+  inline-size: auto;
+  gap: var(--hub-space-2);
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-list {
-  flex: 1;
   height: 100%;
   gap: 0;
   padding: 0;
+  flex: 0 1 auto;
+  inline-size: max-content;
+  justify-content: flex-start;
+  padding-inline: var(--hub-space-1);
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-entry {
@@ -498,6 +488,7 @@
 .hub-exp-night .hub-scope-switcher.hub-part-badge {
   position: static;
   display: block;
+  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-badge:is([data-kind="attention"], [data-kind="group"]) {
@@ -594,38 +585,6 @@
 /* ======================================================================================
  * Search, status and window controls (`.search`, `.rbtn`, `.winctl`)
  * ====================================================================================== */
-.hub-exp-night .hub-scope-search-pill.hub-part-root {
-  flex: none;
-  gap: var(--hub-space-2);
-  width: 184px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 5px 0 10px;
-  border: 0;
-  border-radius: var(--hub-radius-lg);
-  background: var(--hub-field-bg);
-  box-shadow: var(--hub-shadow-skins-shell-night-6);
-  color: var(--night-text-lo);
-  font: 400 13.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-night .hub-scope-search-pill.hub-part-root:hover {
-  box-shadow: var(--hub-shadow-skins-shell-night-7);
-  color: var(--hub-text-secondary);
-}
-
-.hub-exp-night .hub-scope-search-pill.hub-part-icon > * {
-  width: 15px;
-  height: 15px;
-}
-
-.hub-exp-night .hub-scope-search-pill.hub-part-placeholder {
-  flex: 1;
-  text-align: start;
-  font: inherit;
-  line-height: 1;
-  color: inherit;
-}
 
 /* The status: a 32 px signal lamp beside the mockup's right-hand button (the label is its name);
  * its state reads by shape as well as colour: a dot, a ring, a triangle, a square. */
@@ -1669,4 +1628,21 @@
   .hub-exp-night .hub-scope-night-service.hub-part-root {
     border: 1px solid CanvasText;
   }
+}
+.hub-exp-night .hub-scope-switcher.hub-part-actions {
+  gap: var(--hub-space-2);
+  padding-inline: 0;
+}
+
+.hub-exp-night .hub-scope-night-route.hub-part-separator { margin-inline: 0; }
+
+.hub-exp-night .hub-scope-switcher[data-density="icons"] [data-switcher-item] .hub-part-badge {
+
+  inset: var(--hub-space-1-5) var(--hub-space-1-5) auto auto;
+  transform: none;
+}
+
+.hub-exp-night .hub-scope-switcher[data-empty-dock] [data-action] {
+  inline-size: max-content;
+  padding-inline: var(--hub-space-2);
 }

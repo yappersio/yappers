@@ -1,92 +1,138 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { HorizontalNavFitMemory, type NavDestination } from "./horizontalNavFitModel";
+﻿import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { fitNav, type NavDestination } from "./horizontalNavFitModel";
 
 const number = (value: string) => parseFloat(value) || 0;
+type Fit = { icons: boolean; hidden: readonly NavDestination[] };
 
-/** Measure intrinsic entries against the header after the dock has yielded down to scrolling. */
-export function useHorizontalNavFit(root: RefObject<HTMLElement | null>, enabled: boolean, content: string) {
-  const [hidden, setHidden] = useState<readonly NavDestination[]>([]);
-  const memory = useRef(new HorizontalNavFitMemory());
+/** Read both real skin presentations; the dock yields before navigation loses names. */
+export function useHorizontalNavFit(
+  root: RefObject<HTMLElement | null>, enabled: boolean, locale: string,
+): Fit {
+  const [fit, setFit] = useState<Fit>({ icons: false, hidden: [] });
+  const restoreFocus = useRef(false);
   useLayoutEffect(() => {
-    memory.current = new HorizontalNavFitMemory();
-    setHidden([]);
-  }, [content]);
+    if (!restoreFocus.current) return;
+    restoreFocus.current = false;
+    root.current?.querySelector<HTMLButtonElement>('[data-destination="overflow"] button')?.focus();
+  }, [root, fit]);
   useLayoutEffect(() => {
-    const element = root.current;
-    const header = element?.closest<HTMLElement>('header[data-part="titlebar"]');
-    if (!enabled || !element || !header) return;
+    const nav = root.current;
+    const header = nav?.closest<HTMLElement>('header[data-part="titlebar"]');
+    const list = nav?.querySelector<HTMLElement>('[data-part="list"]');
+    if (!enabled || !nav || !header || !list) return;
     let active = true;
-    const dock = header.querySelector<HTMLElement>('[data-scope="switcher"][data-part="root"]');
+    let frame = 0;
+    let dock: HTMLElement | null = null;
     const measure = () => {
       if (!active || document.fonts.status !== "loaded" || !header.clientWidth) return;
+      dock = header.querySelector<HTMLElement>('[data-region="switcher"]');
+      const styles = new Map<HTMLElement, CSSStyleDeclaration>();
+      const css = (node: HTMLElement) => {
+        if (!styles.has(node)) styles.set(node, getComputedStyle(node));
+        return styles.get(node)!;
+      };
       const scale = header.getBoundingClientRect().width / header.offsetWidth || 1;
-      const outer = (node: HTMLElement) => {
-        const css = getComputedStyle(node);
-        return node.getBoundingClientRect().width / scale + number(css.marginLeft) + number(css.marginRight);
-      };
-      const inFlow = (node: HTMLElement) => {
-        const css = getComputedStyle(node);
-        return css.display !== "none" && css.position !== "absolute" && css.position !== "fixed";
-      };
-      const chrome = (node: HTMLElement) => {
-        const css = getComputedStyle(node);
-        return number(css.paddingLeft) + number(css.paddingRight) + number(css.borderLeftWidth) + number(css.borderRightWidth);
-      };
+      const outer = (node: HTMLElement) => node.getBoundingClientRect().width / scale +
+        number(css(node).marginLeft) + number(css(node).marginRight);
+      const chrome = (node: HTMLElement) => number(css(node).paddingLeft) +
+        number(css(node).paddingRight) + number(css(node).borderLeftWidth) +
+        number(css(node).borderRightWidth);
+      const inFlow = (node: HTMLElement) => css(node).display !== "none" &&
+        !["absolute", "fixed"].includes(css(node).position);
       let dockFloor = 0;
       if (dock && inFlow(dock)) {
-        const pixel = header.closest('[data-layout="pixel"]') !== null;
         const scroller = dock.querySelector<HTMLElement>('[data-scroller]');
         const actions = dock.querySelector<HTMLElement>('[data-part="actions"]');
         const entry = scroller?.querySelector<HTMLElement>('[data-part="entry"]');
-        dockFloor = scroller
-          ? chrome(dock) + (actions ? outer(actions) : 0) + chrome(scroller) +
-            (entry ? Math.min(pixel ? 92 : 56, outer(entry)) : 0) +
-            (pixel ? 16 : 0) + number(getComputedStyle(dock).columnGap)
-          : chrome(dock) + [...dock.children].filter(node => node instanceof HTMLElement && inFlow(node))
-            .reduce((sum, node) => sum + outer(node as HTMLElement), 0);
-        if (dock.hasAttribute("data-empty-dock"))
-          dockFloor = number(getComputedStyle(dock).getPropertyValue("--hub-empty-dock-min")) || dockFloor;
-        dock.style.setProperty("--hub-header-dock-min", `${Math.ceil(dockFloor)}px`);
+        const minimum = number(css(dock).getPropertyValue("--hub-dock-min-entry"));
+        dockFloor = chrome(dock) + (actions ? outer(actions) : 0) +
+          (scroller ? chrome(scroller) + (entry ? Math.min(minimum, outer(entry)) : 0) : 0) +
+          (actions && entry ? number(css(dock).columnGap) : 0);
+        if (!scroller && !actions) {
+          const controls = [...dock.children].filter((child): child is HTMLElement =>
+            child instanceof HTMLElement && inFlow(child));
+          dockFloor = chrome(dock) + controls.reduce((sum, child) => sum + outer(child), 0) +
+            Math.max(0, controls.length - 1) * number(css(dock).columnGap);
+        }
+        if (dock.hasAttribute("data-empty-dock") && actions) {
+          const count = actions.querySelectorAll('[data-switcher-item]').length;
+          dockFloor = chrome(dock) + chrome(actions) + count * minimum +
+            Math.max(0, count - 1) * number(css(actions).columnGap);
+        }
       }
-      // Recurse only through grouping wrappers. Fixed controls retain their actual widths.
       const reserved = (node: HTMLElement): number => {
-        if (node === element) return 0;
+        if (node === nav) return 0;
         if (node === dock) return dockFloor;
-        const flexibleStatus = node.matches('[data-scope="shell"][data-part="status"]') &&
-          number(getComputedStyle(node).flexGrow) > 0;
-        if (!flexibleStatus && !node.contains(element) && !(dock && node.contains(dock))) return outer(node);
-        const children = [...node.children].filter((child): child is HTMLElement => child instanceof HTMLElement && inFlow(child));
-        const css = getComputedStyle(node);
-        return chrome(node) + number(css.marginLeft) + number(css.marginRight) +
+        if (!node.contains(nav) && !(dock && node.contains(dock))) return outer(node);
+        const children = [...node.children].filter((child): child is HTMLElement =>
+          child instanceof HTMLElement && inFlow(child));
+        return chrome(node) + number(css(node).marginLeft) + number(css(node).marginRight) +
           children.reduce((sum, child) => sum + reserved(child), 0) +
-          Math.max(0, children.length - 1) * number(css.columnGap);
+          Math.max(0, children.length - 1) * number(css(node).columnGap);
       };
-      const list = element.querySelector<HTMLElement>('[data-part="list"]');
-      if (!list) return;
-      const entries = [...list.children].filter((node): node is HTMLElement => node instanceof HTMLElement);
-      const measurements = entries.filter(node => node.dataset.destination !== "overflow" && getComputedStyle(node).display !== "none")
-        .map(node => ({ id: node.dataset.destination as NavDestination, width: outer(node) }));
-      const trigger = entries.find(node => node.dataset.destination === "overflow");
-      if (!trigger) return;
-      const budget = header.getBoundingClientRect().width / scale - reserved(header) - chrome(element) - chrome(list);
-      const next = memory.current.measure(measurements, budget, trigger.getBoundingClientRect().width / scale, number(getComputedStyle(list).columnGap));
-      setHidden(previous => previous.join() === next.join() ? previous : next);
+      const budget = header.getBoundingClientRect().width / scale - reserved(header) -
+        chrome(nav) - chrome(list);
+      // Read both actual skin layouts in an inert, invisible host. Remove it before observers
+      // run: no trial React render, no visible flash and no retained duplicate controls.
+      const probe = nav.cloneNode(true) as HTMLElement;
+      probe.inert = true;
+      probe.dataset.navMeasure = "";
+      probe.setAttribute("aria-hidden", "true");
+      probe.querySelectorAll("[id]").forEach(node => node.removeAttribute("id"));
+      nav.after(probe);
+      const widths = (mode: string) => {
+        probe.dataset.navMode = mode;
+        return [...probe.querySelectorAll<HTMLElement>('[data-destination]')]
+          .filter(node => getComputedStyle(node).display !== "none")
+          .map(node => ({ id: node.dataset.destination as NavDestination | "overflow",
+            width: node.getBoundingClientRect().width / scale }));
+      };
+      const labels = widths("labels");
+      const gap = number(css(list).columnGap);
+      const total = labels.filter(item => item.id !== "overflow")
+        .reduce((sum, item) => sum + item.width + gap, -gap);
+      const icons = total > budget + 0.01;
+      const measured = icons ? widths("icons") : labels;
+      probe.remove();
+      const trigger = measured.find(item => item.id === "overflow")?.width ?? 0;
+      const items = measured.filter((item): item is { id: NavDestination; width: number } =>
+        item.id !== "overflow");
+      const hidden = icons ? fitNav(items, budget, trigger, gap) : [];
+      const focused = document.activeElement?.closest<HTMLElement>("[data-destination]");
+      if (focused && hidden.includes(focused.dataset.destination as NavDestination)) {
+        restoreFocus.current = true;
+      }
+      if (dock && inFlow(dock)) {
+        const value = `${Math.ceil(dockFloor)}px`;
+        if (dock.style.getPropertyValue("--hub-header-dock-min") !== value) {
+          dock.style.setProperty("--hub-header-dock-min", value);
+        }
+      }
+      setFit(previous => previous.icons === icons && previous.hidden.join() === hidden.join()
+        ? previous : { icons, hidden });
     };
-    const observer = new ResizeObserver(measure);
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(header);
-    for (const node of header.querySelectorAll<HTMLElement>('[data-part="root"], [data-destination], [data-part="actions"], [data-scope="lens-band"]')) observer.observe(node);
-    const mutations = new MutationObserver(measure);
-    mutations.observe(header, { childList: true, subtree: true, characterData: true });
-    document.fonts.addEventListener("loadingdone", measure);
-    void document.fonts.ready.then(measure);
+    observer.observe(list);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(list, { childList: true, subtree: true, characterData: true });
+    const dockNode = header.querySelector('[data-region="switcher"]');
+    if (dockNode) mutations.observe(dockNode, { childList: true, subtree: true });
+    document.fonts.addEventListener("loadingdone", schedule);
+    void document.fonts.ready.then(() => { if (active) measure(); });
     measure();
     return () => {
       active = false;
+      cancelAnimationFrame(frame);
       observer.disconnect();
       mutations.disconnect();
-      document.fonts.removeEventListener("loadingdone", measure);
+      document.fonts.removeEventListener("loadingdone", schedule);
       dock?.style.removeProperty("--hub-header-dock-min");
     };
-  }, [root, enabled, content]);
-  return enabled ? hidden : [];
+  }, [root, enabled, locale]);
+  return enabled ? fit : { icons: false, hidden: [] };
 }

@@ -58,7 +58,7 @@ import {
 } from "../portal/curves";
 import { BarBuildingsContext, useBarBuildings, useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
-import { LANDMARK_FIRST_X, LANDMARK_PITCH, horizonY } from "./skyline";
+import { LANDMARK_FIRST_X, horizonY } from "./skyline";
 
 const SKELETON_ITEMS = 4;
 /** A Space's (and a folder's) box, and an action's (the mockup's `.lm` widths). */
@@ -74,9 +74,53 @@ function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
-/** The landmarks' centres along the street, from its start (x 0): 96 px apart. */
-function streetCentres(count: number): number[] {
-  return Array.from({ length: count }, (_, position) => SPACE_W / 2 + position * LANDMARK_PITCH);
+/** Natural sign widths determine each lot's width; names keep their room on the street. */
+function useSignWidths(list: RefObject<HTMLUListElement | null>, content: unknown) {
+  const [widths, setWidths] = useState<Record<string, number>>({});
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!element) return;
+    let live = true;
+    let frame = 0;
+    const mutations = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    const observe = () => mutations.observe(element, { childList: true, subtree: true });
+    const measure = () => {
+      if (!live) return;
+      mutations.disconnect();
+      const next: Record<string, number> = {};
+      const scale = element.getBoundingClientRect().width / element.offsetWidth || 1;
+      for (const entry of element.querySelectorAll<HTMLElement>("[data-index]")) {
+        const sign = entry.querySelector<HTMLElement>('[data-part="label"]');
+        if (!sign) continue;
+        const probe = sign.cloneNode(true) as HTMLElement;
+        probe.style.cssText = "position:absolute;visibility:hidden;display:flex;" +
+          "inline-size:max-content;max-inline-size:none";
+        probe.querySelectorAll<HTMLElement>('[data-part="name"]').forEach(name => {
+          name.style.cssText = "display:block;max-inline-size:none;inline-size:max-content;flex:none";
+        });
+        sign.parentElement!.append(probe);
+        next[entry.dataset.index!] = Math.max(
+          SPACE_W, Math.ceil(probe.getBoundingClientRect().width / scale) + 2,
+        );
+        probe.remove();
+      }
+      observe();
+      setWidths(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+    };
+    observe();
+    void document.fonts.ready.then(measure);
+    document.fonts.addEventListener("loadingdone", measure);
+    return () => {
+      live = false;
+      cancelAnimationFrame(frame);
+      mutations.disconnect();
+      document.fonts.removeEventListener("loadingdone", measure);
+    };
+  }, [list, content]);
+  return widths;
 }
 
 /** The pinned actions' centres from the street's end: the crane after a lead, the door right after it. */
@@ -263,11 +307,13 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               {item.name}
             </span>
           </span>
-            {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                {formatCount(mentions)}
-              </span>
-            )}
+          {!current && mentions !== null && (
+            <span data-scope="switcher" data-part="badge"
+              aria-hidden="true" data-kind="count" data-type="badge"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+              {formatCount(mentions)}
+            </span>
+          )}
         </button>
       );
       return (
@@ -295,11 +341,12 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
                 {item.label}
               </span>
-              {item.unread !== null && item.unread > 0 && (
-                <b data-scope="switcher" data-part="count" data-numeric="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-count">
-                  {formatCount(item.unread)}
-                </b>
-              )}
+            {item.unread !== null && item.unread > 0 && (
+              <b data-scope="switcher" data-part="count" data-numeric=""
+                className="hub-has-scope hub-scope-switcher hub-has-part hub-part-count">
+                {formatCount(item.unread)}
+              </b>
+            )}
             </span>
           </button>
         </HubTooltip>
@@ -331,7 +378,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
 /** The room from the skyline's start to the search plate, less the kept gap. */
 function availableWidth(list: HTMLElement): number {
   const bar = list.closest<HTMLElement>('[data-scope="shell"][data-part="titlebar"]');
-  const search = bar?.querySelector<HTMLElement>('[data-scope="search-pill"][data-part="root"]') ?? null;
+  const search = bar?.querySelector<HTMLElement>('[data-shell-part="search"]') ?? null;
   const start = list.getBoundingClientRect().left;
   const dock = list.closest<HTMLElement>('[data-region="switcher"]');
   const end = Math.min(search?.getBoundingClientRect().left ?? Infinity,
@@ -358,14 +405,16 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   }, []);
 
   const { places: street, actions } = switcherSections(items);
-  const xs = streetCentres(street.length);
+  const signWidths = useSignWidths(list, items);
+  const widths = street.map(index => signWidths[index] ?? SPACE_W);
+  let edge = 0;
+  const xs = widths.map(width => {
+    const centre = edge + width / 2;
+    edge += width + CREATE_LEAD;
+    return centre;
+  });
   const pinned = actionCentres(actions.map((index) => items[index]));
-  const content = street.length === 0 ? 0 : (street.length - 1) * LANDMARK_PITCH + SPACE_W;
-  useLayoutEffect(() => {
-    const root = list.current?.closest<HTMLElement>('[data-region="switcher"]');
-    root?.style.setProperty("--hub-dock-natural-width", `${content + pinned.width + TRAIL_ROOM}px`);
-    return () => { root?.style.removeProperty("--hub-dock-natural-width"); };
-  }, [content, pinned.width]);
+  const content = Math.max(0, edge - CREATE_LEAD);
 
   // The street's room: from its start to the search plate, less the kept gap and the pinned
   // crane and door (observed, never in a commit).
@@ -377,6 +426,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     const measure = () => setRoom(availableWidth(element));
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    const dock = element.closest('[data-region="switcher"]');
+    if (dock) observer.observe(dock);
     if (bar !== null) observer.observe(bar);
     return () => observer.disconnect();
   }, []);
@@ -436,7 +487,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         {street.map((index, position) => {
           const item = items[index];
           const x = xs[position];
-          const style = { "--_x": `${x}px`, "--_horizon": `${baseOf(start + x)}px` } as CSSProperties;
+          const style = { "--_w": `${widths[position]}px`, "--_x": `${x}px`,
+            "--_horizon": `${baseOf(start + x)}px` } as CSSProperties;
           return (
             <li
               key={item.id}

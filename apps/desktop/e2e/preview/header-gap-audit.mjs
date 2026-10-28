@@ -12,7 +12,7 @@ export function collectHeaderGaps() {
   const brand=header.querySelector('[data-header-cluster="left"]');
   const middle=header.querySelector('[data-header-middle]');
   const right=header.querySelector('[data-header-cluster="right"]');
-  const search=header.querySelector('[data-scope="search-pill"][data-part="root"]');
+  const search=header.querySelector('[data-shell-part="search"]');
   const issues=[],gaps=[];
   const gap=(cluster,a,b)=>{const value=Number(((b.left-a.right)/scale).toFixed(2));gaps.push({cluster,from:a.name,to:b.name,gap:value,token,limit:token+4});return value;};
   const adjacent=(cluster,nodes)=>{const row=nodes.filter(visible).map(box).sort((a,b)=>a.left-b.left);for(let i=1;i<row.length;i++)gap(cluster,row[i-1],row[i]);};
@@ -27,11 +27,45 @@ export function collectHeaderGaps() {
   const children=[...middle.querySelectorAll('a[href],button')].filter(visible).map(node=>({node,...box(node)})).filter(c=>c.top<h.bottom&&c.bottom>h.top);
   // Scroll-clipped entries do not define the start of the visible dock.
   const first=children.filter(c=>{const clip=c.node.closest('[data-scroller]')?.getBoundingClientRect();return !clip||c.right>clip.left&&c.left<clip.right;}).sort((a,b)=>a.left-b.left)[0];
-  if(first){const lead=gap('logo-to-content',b,first);if(lead<-.5)issues.push({kind:'middle-before-logo'});}
+  const arc = dockIsArc();
+  function dockIsArc() { return !!middle.closest('[data-layout="horizon"]'); }
+  if (first && !arc) {
+    // The brand's decorative rule is a real middle item, not a spacer.
+    const divider = middle.querySelector('[data-scope="sky-bar"], [data-scope="night-route"]');
+    const edge = divider && visible(divider) ? box(divider) : first;
+    const lead = gap('logo-to-content', b, edge);
+    if (lead < -.5) issues.push({kind: 'middle-before-logo'});
+  }
   const nav=middle.querySelector('[data-region="sysnav"][data-fit-axis="horizontal"]');
   if(nav&&box(nav).right>s.left+.5)issues.push({kind:'search-before-nav'});
   const dock=middle.querySelector('[data-region="switcher"]');
   if(nav&&dock&&getComputedStyle(dock).position!=='absolute'&&!(dock.compareDocumentPosition(nav)&Node.DOCUMENT_POSITION_FOLLOWING))issues.push({kind:'dock-nav-order'});
+  // Audit every packed group inside the middle. Only the flexible dock's trailing
+  // room may grow; its entries, actions and navigation never distribute spare space.
+  for (const group of middle.querySelectorAll('[data-part="actions"], [data-region="sysnav"] [data-part="list"]')) {
+    const row = [...group.children].filter(visible).filter(node =>
+      getComputedStyle(node).position !== 'absolute');
+    const before = gaps.length;
+    adjacent('middle-' + group.dataset.part, row);
+    const allowed = (parseFloat(getComputedStyle(group).columnGap) || 0) + 4;
+    for (const entry of gaps.slice(before)) entry.limit = allowed;
+  }
+  const middleItems = [...middle.children].filter(visible).filter(node =>
+    !['absolute', 'fixed'].includes(getComputedStyle(node).position));
+  adjacent('middle-items', middleItems);
+  if (dock && !arc) {
+    const scroller = dock.querySelector('[data-scroller]');
+    const actions = dock.querySelector('[data-part="actions"]');
+    if (visible(scroller) && visible(actions)) {
+      const items = [...scroller.children].filter(visible);
+      const visibleEdge = items.map(box).filter(item => item.right <= box(scroller).right + .5)
+        .sort((a, b) => b.right - a.right)[0];
+      if (visibleEdge && scroller.scrollWidth <= scroller.clientWidth + 1) {
+        const entry = gap('middle-dock-actions', visibleEdge, box(actions));
+        if (entry > token + 4) issues.push({kind: 'middle-dock-hole', gap: entry, token});
+      }
+    }
+  }
   const controls=[...right.querySelectorAll('[data-scope="window-controls"] button')].filter(visible);
   if(controls.length&&box(controls[0]).left<s.right-.5)issues.push({kind:'search-window-order'});
   const paddingRight=parseFloat(css.paddingRight)||0;

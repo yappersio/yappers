@@ -29,10 +29,7 @@ export const shellMessages = {
     settings: "Settings",
   },
   search: {
-    label: "Search Yappers",
-    placeholder: "Search",
-    placeholderSearch: "Search",
-    placeholderJump: "Jump to\u2026",
+    label: "Search",
   },
   status: {
     online: "Online",

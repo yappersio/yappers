@@ -207,34 +207,7 @@
     background: var(--hub-chrome-bg);
   }
 
-  .hub-scope-lens-band.hub-part-start {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 2px;
-    width: auto;
-    height: 100%;
-    padding-inline-start: 12px;
-  }
-
-  .hub-scope-lens-band.hub-part-centre {
-    display: flex;
-    flex: 1 1 0;
-    align-items: center;
-    gap: var(--hub-space-2);
-    min-width: 0;
-    height: 100%;
-  }
-
   /* Status and caption buttons keep their natural size at the right edge. */
-  .hub-scope-lens-band.hub-part-end {
-    display: flex;
-    flex: 0 1 auto;
-    justify-content: flex-end;
-    align-items: center;
-    min-width: 0;
-    height: 100%;
-  }
 
   [data-layout="lens"] .hub-scope-shell.hub-part-brand {
     gap: 2px;
@@ -291,7 +264,6 @@
 
   [data-layout="lens"] .hub-scope-sysnav.hub-part-item {
     justify-content: center;
-    width: 36px;
     height: 30px;
     padding: 0;
     border-radius: var(--hub-radius-sm);
@@ -308,85 +280,10 @@
   }
 
   /* `.navbtn .badge`: a 16 px mention pill on the button's corner, ringed in the frame. */
-  [data-layout="lens"] .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge,
-  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge {
-    inset-block-start: 1px;
-    inset-inline: auto 1px;
-  }
-
-  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root,
-  .hub-scope-shell[data-sysnav="icons"] [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-    min-inline-size: 16px;
-    inline-size: auto;
-    block-size: 16px;
-    padding: 0 4px;
-    border-radius: var(--hub-radius-badge);
-    color: var(--hub-badge-attention-fg);
-    background: var(--hub-badge-attention-bg);
-    box-shadow: var(--hub-shadow-skins-shell-lens-1);
-    font: 700 10px/16px var(--hub-font-ui);
-    text-align: center;
-  }
-
-  .hub-scope-shell[data-sysnav="icons"] [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-    display: block;
-  }
 
   /* Compact search stays at the centre group's edge; its accessible name remains complete. */
-  [data-layout="lens"] .hub-scope-search-pill.hub-part-root {
-    /* Wide enough that the placeholder's first word always shows beside the shortcut. */
-    flex: 0 0 clamp(184px, 14vw, 224px);
-    gap: 9px;
-    min-width: 0;
-    height: 30px;
-    padding: 0 5px 0 11px;
-    border: 0;
-    border-radius: var(--hub-radius-control);
-    color: var(--hub-text-tertiary);
-    background: var(--lens-search-bg);
-    box-shadow: var(--hub-shadow-skins-shell-lens-2);
-    font: 400 13px/1 var(--hub-font-ui);
-  }
-
-  [data-layout="lens"] .hub-scope-search-pill.hub-part-root:hover {
-    background: var(--lens-search-bg-hover);
-    box-shadow: var(--lens-search-ring-hover);
-  }
-
-  [data-layout="lens"] .hub-scope-search-pill.hub-part-icon svg {
-    width: 15px;
-    height: 15px;
-  }
-
-  [data-layout="lens"] .hub-scope-search-pill.hub-part-placeholder {
-    flex: 1 1 auto;
-    font: inherit;
-    text-align: start;
-  }
 
   /* `.kbd`: Fira 10.5/18 on the sheet, a hairline and a 1 px foot. */
-  [data-layout="lens"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-    gap: 0;
-    height: 18px;
-    padding: 0 6px;
-    border: 0;
-    border-radius: var(--hub-radius-control);
-    color: var(--hub-kbd-fg);
-    background: var(--hub-kbd-bg);
-    box-shadow: var(--hub-kbd-edge);
-    font: 500 10.5px/18px var(--hub-font-mono);
-    white-space: nowrap;
-  }
-
-  [data-layout="lens"] .hub-scope-search-pill .hub-scope-kbd :is(.hub-part-key, .hub-part-separator) {
-    min-width: 0;
-    height: auto;
-    padding: 0;
-    border: 0;
-    background: none;
-    box-shadow: none;
-    font: inherit;
-  }
 
   /* `.netstat`: 28 px, padding 0 10, 12 px ink-3; the live dot haloed. */
   [data-layout="lens"] .hub-scope-shell.hub-part-status {
@@ -440,26 +337,29 @@
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-root {
     position: relative;
-    flex: 1 1 0;
     z-index: var(--hub-layer-local-raised);
-    width: auto;
     min-width: 0;
     height: 100%;
+    flex: 1 1 0;
+    width: auto;
+    inline-size: auto;
+    gap: var(--hub-space-2);
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-list {
-    flex: 1 1 0;
     /* Centre a fitting cluster; overflow must start at the first reachable lens. */
-    justify-content: flex-start;
-    justify-content: safe center;
     gap: 8px;
     height: 100%;
     padding: 0 var(--hub-space-2);
+    flex: 0 1 auto;
+    inline-size: max-content;
+    justify-content: flex-start;
+    padding-inline: var(--hub-space-1);
   }
 
   /* The shared sidebar row has asymmetric padding; top-Dock content centres in its full box. */
   [data-layout="lens"] .hub-scope-switcher.hub-part-root > .hub-scope-switcher.hub-part-list[data-scroller] {
-    padding-inline: var(--hub-space-2);
+    padding-inline: var(--hub-space-1);
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-entry:not([data-overflow]) {
@@ -468,7 +368,7 @@
 
   /* `.lens`: 42 px (the current one 50), a 2 px metal ring, the lens drop; it lifts on hover and
    * presses to 0.94 on the spring. */
-  [data-layout="lens"] .hub-scope-switcher.hub-part-item {
+  [data-layout="lens"] :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock])) .hub-scope-switcher.hub-part-item {
     --_lens: 42px;
     display: block;
     width: var(--_lens);
@@ -1373,11 +1273,6 @@
     grid-template-columns: var(--hub-shell-gutter) 0 0 minmax(0, 1fr) var(--hub-shell-gutter);
   }
 
-  .hub-exp-lens [data-layout="lens"] .hub-scope-lens-band.hub-part-start {
-    width: auto;
-    padding-inline-end: 8px;
-  }
-
   .hub-exp-lens [data-layout="lens"] .hub-scope-shell.hub-part-nav {
     padding-block-start: 0;
   }
@@ -1458,4 +1353,44 @@
       border-color: Highlight;
     }
   }
+}
+
+.hub-exp-lens .hub-scope-switcher[data-empty-dock] [data-switcher-item][data-action] {
+  padding-inline: var(--hub-space-2);
+  border-radius: var(--hub-radius-control);
+}
+
+.hub-exp-lens .hub-scope-switcher[data-empty-dock] .hub-part-thumb-frame {
+  position: static;
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--hub-space-5);
+  block-size: var(--hub-space-5);
+  margin: 0;
+  transform: none;
+}
+
+.hub-exp-lens .hub-scope-switcher.hub-part-actions {
+  gap: var(--hub-space-2);
+  padding-inline: 0;
+}
+
+.hub-exp-lens .hub-scope-switcher [data-switcher-item] > .hub-part-badge[data-kind="count"] {
+  position: absolute;
+  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+  transform: none;
+  min-inline-size: var(--hub-space-3-5);
+  max-inline-size: var(--hub-space-6);
+  block-size: var(--hub-space-3-5);
+  padding-inline: var(--hub-space-0-5);
+  font-size: var(--hub-space-2-5);
+}
+
+.hub-exp-lens .hub-scope-switcher [data-switcher-item] > .hub-part-badge[data-kind="dot"] {
+  position: absolute;
+  inset: var(--hub-space-2) var(--hub-space-2) auto auto;
+  inline-size: var(--hub-space-1-5);
+  block-size: var(--hub-space-1-5);
+  transform: none;
 }

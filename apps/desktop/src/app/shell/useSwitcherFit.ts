@@ -18,7 +18,8 @@ export function useSwitcherFit(
     if (!element) return;
     const measure = () => {
       if (document.fonts.status !== "loaded") return;
-      const scroller = element.querySelector<HTMLElement>("[data-scroller]");
+      const scroller = element.querySelector<HTMLElement>("[data-scroller]") ??
+        element.querySelector<HTMLElement>('[data-part="actions"]');
       if (!scroller || element.clientWidth === 0) return;
       const budget = element.clientWidth;
       const gap = parseFloat(getComputedStyle(element).getPropertyValue("--hub-space-2")) || 8;
@@ -26,15 +27,7 @@ export function useSwitcherFit(
         scroller.scrollWidth - scroller.clientWidth,
         element.scrollWidth - element.clientWidth,
       );
-      const clipped =
-        density === "names" &&
-        [...scroller.querySelectorAll<HTMLElement>('[data-part="label"], [data-part="name"]')].some(
-          (label) =>
-            label.clientWidth > 1 &&
-            label.scrollWidth > label.clientWidth + 1 &&
-            getComputedStyle(label).overflowX !== "visible",
-        );
-      if (density !== "icons") {
+      if (density !== "icons" && scroller.scrollWidth > scroller.clientWidth + 1) {
         const edge = scroller.getBoundingClientRect();
         const cutAtEdge = [...scroller.querySelectorAll<HTMLElement>('[data-part="label"]')].some(
           (label) => {
@@ -49,7 +42,7 @@ export function useSwitcherFit(
         );
         if (cutAtEdge) overflow = Math.max(overflow, 2);
       }
-      setDensity(memory.current.measure(budget, overflow, clipped, gap));
+      setDensity(memory.current.measure(budget, overflow, gap));
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);

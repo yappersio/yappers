@@ -120,7 +120,7 @@ function styleVar(node: MarkupNode, name: string): string | undefined {
   return match?.[1]?.trim();
 }
 
-describe("Horizon packed beacon dock", () => {
+describe("Horizon arc", () => {
   const items: SwitcherItem[] = [
     space("tokyo", "Tokyo Crew", { unread: 4 }),
     space("istanbul", "Istanbul", { unread: 120, voiceLive: true }),
@@ -128,7 +128,7 @@ describe("Horizon packed beacon dock", () => {
     { kind: "create", id: "create" },
   ];
 
-  it("renders every Space as a beacon, with the current one's orbit in focus", () => {
+  it("stands every Space on the arc as a beacon, the current one in focus", () => {
     const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(items, "space:istanbul")} />));
     const entries = arcEntries(root);
     expect(entries).toHaveLength(3);
@@ -146,18 +146,13 @@ describe("Horizon packed beacon dock", () => {
     expect(beaconParts(entries[1], "voice")).toHaveLength(1);
   });
 
-  it("keeps every Space reachable in one scrolling row, with roving keyboard focus", () => {
+  it("keeps beacons beyond reach on the arc's end, out of the pointer's way but never inert (the keys bring each to the apex)", () => {
     const many: SwitcherItem[] = Array.from({ length: 7 }, (_, index) => space(`s${index}`, `Space ${index}`));
     const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(many, "space:s0")} />));
-    expect(findAll(root, { "data-packed-dock": "", "data-scroller": "" })).toHaveLength(1);
-    expect(findAll(root, { "data-far": "" })).toHaveLength(0);
-    const entries = arcEntries(root);
-    expect(entries).toHaveLength(7);
-    for (const entry of entries) expect(entry.attrs.inert).toBeUndefined();
-    const buttons = findAll(root, { "data-scope": "switcher", "data-part": "item" });
-    expect(buttons.map(button => button.attrs["aria-label"])).toEqual(many.map(item => item.kind === "space" ? item.name : item.id));
-    expect(buttons.map(button => button.attrs.tabindex)).toEqual(["0", "-1", "-1", "-1", "-1", "-1", "-1"]);
-    // Scrolling retains every destination instead of replacing it with a menu.
+    const far = findAll(root, { "data-scope": "switcher", "data-part": "entry", "data-far": "" });
+    expect(far.map((entry) => entry.attrs["data-index"])).toEqual(["3", "4", "5", "6"]);
+    for (const entry of far) expect(entry.attrs.inert).toBeUndefined();
+    // No "More": every Space is on the arc.
     expect(findAll(root, { "data-kind": "more" })).toHaveLength(0);
   });
 });

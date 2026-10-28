@@ -272,6 +272,8 @@ export interface HubIconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButton
   label: string;
   /** A short menu name when the accessible label also carries an unread count. */
   tooltipLabel?: string;
+  /** Visible label in a measured navigation row. */
+  visibleLabel?: string;
   icon?: ReactNode;
   /** The pressed glyph, stacked in the same box, crossfaded in (design-system 6.8). */
   iconAlt?: ReactNode;
@@ -295,6 +297,7 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
   {
     label,
     tooltipLabel,
+    visibleLabel,
     icon,
     iconAlt,
     pressed,
@@ -348,6 +351,7 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
       })} >
           {icon ?? children}
         </span>
+        {visibleLabel && <span data-nav-name="">{visibleLabel}</span>}
         {iconAlt !== undefined && (
           <span {...anatomyProps("span", {
         "data-scope": "icon-button",

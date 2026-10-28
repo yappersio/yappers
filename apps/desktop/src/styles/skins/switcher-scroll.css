@@ -160,46 +160,6 @@
 /* start and the crane; its ends fade in two pixel steps. Over its own width only, it takes    */
 /* the pointer (the wheel), the bar elsewhere still drags the window.                          */
 
-.hub-exp-pixel [data-layout="pixel"] {
-  .hub-scope-switcher.hub-part-root {
-    display: block;
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller] {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: var(--pixel-street-w);
-    height: 100%;
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller]:is([data-scroll-before], [data-scroll-after]) {
-    pointer-events: auto;
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before]:not([data-scroll-after]) {
-    mask-image: var(--hub-paint-skins-switcher-scroll-52);
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-after]:not([data-scroll-before]) {
-    mask-image: var(--hub-paint-skins-switcher-scroll-53);
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before][data-scroll-after] {
-    mask-image: var(--hub-paint-skins-switcher-scroll-54);
-  }
-
-  .hub-scope-switcher.hub-part-actions {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: var(--pixel-street-w);
-    display: block;
-    width: var(--pixel-actions-w);
-    height: 100%;
-    padding: 0;
-  }
-}
-
 /* ------------------------------------------------------------------------------------------ */
 /* Relay: the doors scroll down between the head and the pinned create and join buttons; the  */
 /* scroller is 8 px wider each side, so the marker at a door's end rides inside it.            */

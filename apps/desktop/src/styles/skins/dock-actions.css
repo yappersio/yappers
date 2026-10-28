@@ -47,14 +47,6 @@
 .hub-exp-night .hub-scope-switcher [data-action]:hover {
   box-shadow: 0 0 10px color-mix(in srgb, var(--hub-accent) 18%, transparent);
 }
-.hub-exp-night .hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-action] {
-  inline-size: auto;
-}
-.hub-exp-night .hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
-  position: static;
-  transform: none;
-  margin-inline-start: var(--hub-space-2);
-}
 .hub-exp-sky .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) dashed var(--hub-line-default);
   border-radius: var(--hub-radius-pill);
@@ -100,12 +92,6 @@
   }
 }
 
-.hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
-  max-inline-size: 144px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* An emerging Join must not steal the pointer-up from a finger resting on +. */
 .hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-ready])
   [data-kind="join"]
@@ -125,8 +111,8 @@
   .hub-part-item[data-kind="space"]
   .hub-part-badge {
   position: absolute;
-  inset-block-start: -2px;
-  inset-inline-end: -2px;
+  inset-block-start: var(--hub-space-0-5);
+  inset-inline-end: var(--hub-space-0-5);
 }
 
 :root[data-hub-motion="reduced"]

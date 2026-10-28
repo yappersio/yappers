@@ -1,3 +1,4 @@
+import { HeaderContent } from "../HeaderContent";
 // Default shell layout (design-system 9.2, 9.9): places the region nodes
 // ShellFrame builds, in the fixed DOM order -- world, title strip (drag
 // backplate, wordmark, middle (switcher, navigation, status), search, window
@@ -35,16 +36,8 @@ export function ShellLayout({
         <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
-        {brand}
-        <div data-header-middle="" className="hub-header-middle">
-          {switcher}
-          {sysnav}
-          {status}
-        </div>
-        <div data-header-cluster="right" className="hub-header-right">
-          {search}
-          {windowControls}
-        </div>
+        <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
+          search={search} windowControls={windowControls} />
       </header>
       {nav}
       {stage}

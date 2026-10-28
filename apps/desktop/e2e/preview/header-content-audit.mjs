@@ -6,7 +6,7 @@ export function collectHeaderContent() {
   const visible=n=>!n.closest('[inert],[data-fit-hidden],[data-far]')&&n.checkVisibility({opacityProperty:true,visibilityProperty:true})&&n.getBoundingClientRect().width>.5;
   const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
   const num=v=>parseFloat(v)||0;
-  const selectors=['[data-header-cluster]','[data-header-middle]','[data-region="sysnav"]','[data-region="sysnav"] [data-part="list"]','[data-region="sysnav"] [data-part="entry"]','[data-region="sysnav"] button','[data-region="sysnav"] a[href]','[data-scope="search-pill"][data-part="root"]'];
+  const selectors=['[data-header-cluster]','[data-header-middle]','[data-region="sysnav"]','[data-region="sysnav"] [data-part="list"]','[data-region="sysnav"] [data-part="entry"]','[data-region="sysnav"] button','[data-region="sysnav"] a[href]','[data-shell-part="search"]'];
   for(const parent of header.querySelectorAll(selectors.join(','))){
     if(!visible(parent))continue;const p=rect(parent);
     for(const child of parent.children){
@@ -21,7 +21,7 @@ export function collectHeaderContent() {
       if(c.left<p.left-.5||c.right>p.right+.5||c.top<p.top-.5||c.bottom>p.bottom+.5)issues.push({kind:'header-child-outside-container',...record});
     }
   }
-  const search=header.querySelector('[data-scope="search-pill"][data-part="root"]');
+  const search=header.querySelector('[data-shell-part="search"]');
   if(search){
     const css=getComputedStyle(search),right=search.closest('[data-header-cluster="right"]'),captions=right?.querySelector('[data-scope="window-controls"] button');
     // Some looks paint field chrome in a separate world layer, below a transparent button.
@@ -36,7 +36,7 @@ export function collectHeaderContent() {
     }
     if(search.querySelector('[data-part="placeholder"],[data-part="kbd"],input'))issues.push({kind:'search-field-content'});
     if(css.backgroundImage!=='none'||css.boxShadow!=='none'||num(css.borderTopWidth)>0||(!search.matches(':hover,:focus-visible')&&css.backgroundColor!=='rgba(0, 0, 0, 0)'))issues.push({kind:'search-has-chrome'});
-    for(const pseudo of ['::before','::after'])if(getComputedStyle(search,pseudo).content!=='none')issues.push({kind:'search-pseudo-chrome',pseudo});
+    for(const pseudo of ['::before','::after']){const paint=getComputedStyle(search,pseudo);if(!search.matches(':hover,:focus-visible')&&paint.content!=='none'&&(paint.backgroundColor!=='rgba(0, 0, 0, 0)'||paint.boxShadow!=='none'||num(paint.borderTopWidth)))issues.push({kind:'search-pseudo-chrome',pseudo});}
     if(num(css.marginRight)!==0)issues.push({kind:'search-extra-margin'});
     if(captions){const gap=(rect(captions).left-rect(search).right)/scale,small=num(getComputedStyle(right).columnGap);if(Math.abs(gap-small)>.5)issues.push({kind:'search-caption-gap',gap,small});const a=rect(search),b=rect(captions);const offset=Math.abs((a.top+a.bottom-b.top-b.bottom)/2/scale);if(offset>1)issues.push({kind:'search-caption-centre',offset});}
   }
@@ -63,9 +63,58 @@ export function collectHeaderContent() {
         const candidate=shown.reduce((s,n)=>s+width(n),0)+width(item)+(hidden.length>1?width(trigger):0)+Math.max(0,shown.length+Number(hidden.length>1))*gap;
         if(candidate<=budget+.1)issues.push({kind:'nav-hides-fitting-item',...record,next:item.dataset.destination,withNext:candidate});
       }
-      if(rawGap>=width(next)+.1)issues.push({kind:'nav-unused-gap',...record});
       // Subtract the mandatory look gap: it is separation, not room an item can occupy.
       if(freeAfter>=width(next)+gap+.1)issues.push({kind:'nav-unused-gap',...record});
+    }
+  }
+  for (const button of header.querySelectorAll('[data-empty-dock] [data-switcher-item]')) {
+    const label = button.querySelector('[data-dock-action-name], [data-part="label"]');
+    const glyph = button.querySelector('[data-part="thumb-frame"], svg');
+    if (!label || !glyph || !visible(label)) continue;
+    const text = rect(label), icon = rect(glyph), control = rect(button);
+    if (Math.abs((text.top + text.bottom - icon.top - icon.bottom) / 2 / scale) > 2 ||
+        text.left < icon.right - .5 || text.right > control.right + .5) {
+      issues.push({kind: 'empty-dock-not-inline', label: label.textContent, text, icon, control});
+    }
+  }
+  const street = header.querySelector('[data-region="switcher"][data-density="names"]');
+  if (street?.closest('[data-layout="pixel"]')) {
+    for (const name of street.querySelectorAll('[data-scroller] [data-part="name"]')) {
+      if (!visible(name)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      const textWidth = range.getBoundingClientRect().width / scale;
+      const width = rect(name).width / scale;
+      if (textWidth > width + .01) {
+        issues.push({kind: 'pixel-name-truncated', name: name.textContent, width, textWidth});
+      }
+    }
+  }
+  const arcDock = header.querySelector('[data-layout="horizon"] [data-region="switcher"]') ??
+    (header.closest('[data-layout="horizon"]') && header.querySelector('[data-region="switcher"]'));
+  if (arcDock) {
+    const arcEntries = [...arcDock.querySelectorAll('[data-arc]:not([data-far])')];
+    const apex = arcEntries.sort((a, b) =>
+      num(getComputedStyle(b).getPropertyValue('--act')) -
+      num(getComputedStyle(a).getPropertyValue('--act')))[0];
+    const target = apex?.querySelector('[data-switcher-item]') ??
+      arcDock.querySelector('[data-part="list"]');
+    if (target) {
+      const bounds = rect(target);
+      const offset = Math.abs((bounds.left + bounds.right) / 2 - innerWidth / 2) / scale;
+      const centre = {kind: 'horizon-centre', offset, box: bounds};
+      fit.push(centre);
+      if (offset > 2) issues.push(centre);
+    }
+    for (const entry of arcEntries) {
+      const item = entry.querySelector('[data-switcher-item]');
+      const box = rect(item), x = (box.left + box.right) / 2 / scale;
+      const y = (box.top + box.bottom) / 2 / scale;
+      const curve = 3250 - Math.sqrt(3200 ** 2 - (x - innerWidth / scale / 2) ** 2);
+      const compactLane = innerWidth / scale < 900 ? 56 : 0;
+      if (Math.abs(y - curve - compactLane) > 2) {
+        issues.push({kind: 'horizon-off-arc', x, y, curve});
+      }
     }
   }
   return {children,fit,issues};

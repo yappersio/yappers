@@ -170,13 +170,12 @@ function collectHeaderLayout() {
     const scale = shell.getBoundingClientRect().width / logicalWidth;
     const labels = [...switcher.querySelectorAll('[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
       .filter(e => e.checkVisibility({ opacityProperty: true }) && parseFloat(getComputedStyle(e).opacity) > .05);
-    const bottom = switcher.querySelector('[data-packed-dock]') ? header.getBoundingClientRect().bottom
-      : Math.max(...labels.map(e => e.getBoundingClientRect().bottom));
+    const bottom = Math.max(...labels.map(e => e.getBoundingClientRect().bottom));
     const gap = stage.getBoundingClientRect().top - bottom;
     const wanted = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-shell-gutter")) * scale;
     if (Number.isFinite(bottom) && Math.abs(gap-wanted)>2)
       issues.push({ kind: "orbit-panel-gap", gap, wanted });
-    for (const planet of switcher.querySelectorAll(':not([data-packed-dock]) > [data-arc]:not([data-far]) [data-switcher-item]')) {
+    for (const planet of switcher.querySelectorAll('[data-part="list"] > [data-arc]:not([data-far]) [data-switcher-item]')) {
       const r = planet.getBoundingClientRect(), x=(r.left+r.right)/2/scale;
       const curve=3250-Math.sqrt(3200**2-(x-logicalWidth/2)**2);
       if (Math.abs((r.top+r.bottom)/2/scale-curve)>2)

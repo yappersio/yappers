@@ -23,20 +23,25 @@ export function openInbox(origin: HTMLElement | null = null) {
   opener?.focus({ preventScroll: true });
   inboxStore.setState({ open: true });
 }
-export function InboxBell({ mobile = false }: { mobile?: boolean }) {
-  const { locale } = useI18n();
-  const text = inboxCopy(locale);
+export function useInboxUnreadCount() {
   const document = useStore(inboxStore, (s) => s.document);
-  const open = useStore(inboxStore, (s) => s.open);
   const preferences = useStore(inboxPreferencesStore, (s) => s.preferences);
-  const count = document.items.filter(
+  return document.items.filter(
     (item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences),
   ).length;
+}
+
+export function InboxBell({ mobile = false, name }: { mobile?: boolean; name?: string }) {
+  const { locale } = useI18n();
+  const text = inboxCopy(locale);
+  const open = useStore(inboxStore, (s) => s.open);
+  const count = useInboxUnreadCount();
   return (
     <HubIconButton
       className={
-        mobile ? "inbox-bell mobile-inbox-bell" : "inbox-bell hub-scope-sysnav hub-part-item"
+        mobile ? "inbox-bell mobile-inbox-bell" : "inbox-bell sysnav-control"
       }
+      visibleLabel={name}
       label={`${text.title}${count ? ` (${count})` : ""}`}
       icon={<Bell size={mobile ? 22 : 18} aria-hidden="true" />}
       aria-haspopup="dialog"
