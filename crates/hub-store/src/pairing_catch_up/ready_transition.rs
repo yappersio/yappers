@@ -218,13 +218,15 @@ fn prepare_hub_card_batch(
     checkpoint: &AccountViewCheckpoint,
     prepared: &PreparedEvidence,
 ) -> Result<PreparedHubCardBatch, PairingCatchUpStoreError> {
-    let accepted = checkpoint
+    let eligible = checkpoint
         .snapshot
         .id_body
         .contacts
         .as_slice()
         .iter()
-        .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+        .filter(|contact| {
+            contact.state == hub_core::wire::ContactState::ACCEPTED || contact.is_pending_inbound()
+        })
         .map(|contact| contact.peer_account)
         .collect::<std::collections::BTreeSet<_>>();
     let summaries = prepared.catalog.peer_governance_summaries.as_slice();
@@ -235,7 +237,7 @@ fn prepare_hub_card_batch(
     )>::with_capacity(prepared.hub_cards.len());
     for card in &prepared.hub_cards {
         let peer_account = card.unsigned.account_id;
-        if !accepted.contains(&peer_account) {
+        if !eligible.contains(&peer_account) {
             return Err(PairingCatchUpStoreError::CheckpointMismatch);
         }
         let summary = summaries

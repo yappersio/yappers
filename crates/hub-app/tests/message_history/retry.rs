@@ -12,7 +12,8 @@ async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_resta
     let account_id = local.root.account_id();
     let peer_account_id = peer.root.account_id();
     let owner = app;
-    let (directory, app, device_d2) = paired::join(&owner).await;
+    let (directory, app, device_d2) =
+        paired::join(&owner, &VaultPassword::new("message-history-test")).await;
     let authority = app.current_manifest_authority(account_id).unwrap();
     app.rebuild_account(account_id, &[]).unwrap();
     app.rebuild_account_view(account_id).unwrap();

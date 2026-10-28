@@ -92,10 +92,7 @@ pub(crate) fn pending_peer_account(
         .contacts
         .as_slice()
         .iter()
-        .filter(|contact| {
-            crate::device_catalog::is_pending_inbound(contact)
-                && contact.request_id == Some(request_id)
-        });
+        .filter(|contact| contact.is_pending_inbound() && contact.request_id == Some(request_id));
     let peer_account = matches
         .next()
         .map(|contact| contact.peer_account)

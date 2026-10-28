@@ -158,7 +158,6 @@ fn test_manifest(mnemonic: &str, value: u8) -> hub_core::manifest::DeviceManifes
         .authorize_device(
             &device,
             IrohEndpointId::from_bytes([value.wrapping_add(1); 32]),
-            MailboxInboxId::from_bytes([value.wrapping_add(2); 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -210,7 +209,6 @@ fn non_relationship_peer_closure_keeps_checkpoint_current() {
         .authorize_device(
             &peer_device,
             IrohEndpointId::from_bytes([152; 32]),
-            MailboxInboxId::from_bytes([153; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -529,7 +527,6 @@ fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
         .authorize_device(
             &device,
             IrohEndpointId::from_bytes([101; 32]),
-            MailboxInboxId::from_bytes([102; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -544,7 +541,8 @@ fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(vec![authorization]).unwrap(),
         checkpoint: None,
     };
@@ -564,11 +562,6 @@ fn peer_hub_card_catalog_selects_only_accepted_or_pending_inbound_contacts() {
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
             ),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([103; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([104; 16]),
         })
         .unwrap();
     let directory = tempfile::tempdir().unwrap();
@@ -622,7 +615,6 @@ fn peer_summary_derives_exact_target_and_hides_stale_target() {
         .authorize_device(
             &device,
             endpoint_id,
-            MailboxInboxId::from_bytes([42; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -870,40 +862,6 @@ fn manifest_pagination_cursor_follows_own_manifests() {
         ),
         Err(DeviceCatalogError::InvalidPagination)
     ));
-}
-
-#[test]
-fn pending_card_eligibility_requires_an_inbound_current_request() {
-    use hub_core::{
-        view::{ContactView, RelationshipEventProvenance},
-        wire::ContactState,
-    };
-    let peer = AccountId::from_bytes([2; 32]);
-    let mut contact = ContactView {
-        version: WireVersion::new(),
-        peer_account: peer,
-        state: ContactState::PENDING,
-        request_id: Some(hub_core::ids::FriendRequestId::from_bytes([3; 16])),
-        requested: Some(RelationshipEventProvenance {
-            version: WireVersion::new(),
-            event_id: hub_core::ids::RelationshipEventId::from_bytes([4; 32]),
-            event_account: peer,
-            author_manifest_id: ManifestId::from_bytes([5; 32]),
-            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
-            freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
-        }),
-        accepted: None,
-        private_policy_operation_id: None,
-    };
-    assert!(is_pending_inbound(&contact));
-    contact.requested.as_mut().unwrap().event_account = AccountId::from_bytes([1; 32]);
-    assert!(!is_pending_inbound(&contact));
-    contact.requested.as_mut().unwrap().event_account = peer;
-    contact.state = ContactState::ACCEPTED;
-    assert!(!is_pending_inbound(&contact));
-    contact.state = ContactState::PENDING;
-    contact.request_id = None;
-    assert!(!is_pending_inbound(&contact));
 }
 
 #[test]

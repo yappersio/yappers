@@ -246,3 +246,37 @@ fn relationship_view_shapes_fail_closed() {
     };
     assert!(encode_canonical_body(&invalid_contact).is_err());
 }
+
+#[test]
+fn pending_card_eligibility_requires_an_inbound_current_request() {
+    use hub_core::{
+        view::{ContactView, RelationshipEventProvenance},
+        wire::ContactState,
+    };
+    let peer = AccountId::from_bytes([2; 32]);
+    let mut contact = ContactView {
+        version: WireVersion::new(),
+        peer_account: peer,
+        state: ContactState::PENDING,
+        request_id: Some(hub_core::ids::FriendRequestId::from_bytes([3; 16])),
+        requested: Some(RelationshipEventProvenance {
+            version: WireVersion::new(),
+            event_id: hub_core::ids::RelationshipEventId::from_bytes([4; 32]),
+            event_account: peer,
+            author_manifest_id: ManifestId::from_bytes([5; 32]),
+            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+            freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
+        }),
+        accepted: None,
+        private_policy_operation_id: None,
+    };
+    assert!(contact.is_pending_inbound());
+    contact.requested.as_mut().unwrap().event_account = AccountId::from_bytes([1; 32]);
+    assert!(!contact.is_pending_inbound());
+    contact.requested.as_mut().unwrap().event_account = peer;
+    contact.state = ContactState::ACCEPTED;
+    assert!(!contact.is_pending_inbound());
+    contact.state = ContactState::PENDING;
+    contact.request_id = None;
+    assert!(!contact.is_pending_inbound());
+}

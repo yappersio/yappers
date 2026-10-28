@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 #[path = "support/content_friend.rs"]
 mod content_friend;
-#[path = "message_history/paired.rs"]
+#[path = "support/paired_account.rs"]
 mod paired;
 mod support;
 

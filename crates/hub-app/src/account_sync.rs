@@ -938,14 +938,9 @@ impl AccountSyncUseCases {
             .iter()
             .filter(|contact| {
                 contact.state == hub_core::wire::ContactState::ACCEPTED
-                    || crate::device_catalog::is_pending_inbound(contact)
+                    || contact.is_pending_inbound()
             })
-            .map(|contact| {
-                (
-                    contact.peer_account,
-                    crate::device_catalog::is_pending_inbound(contact),
-                )
-            })
+            .map(|contact| (contact.peer_account, contact.is_pending_inbound()))
             .collect::<BTreeMap<_, _>>();
         let summaries = fetched
             .peer_governance_summaries()
@@ -1538,9 +1533,6 @@ fn hub_card_detail(error: &hub_store::HubCardStoreError) -> &'static str {
         Card::ManifestLineageRollback => "catalog_adoption_hub_card_manifest_lineage_rollback",
         Card::ManifestLineageConflicted => "catalog_adoption_hub_card_manifest_lineage_conflicted",
         Card::RotationEpochRollback { .. } => "catalog_adoption_hub_card_rotation_epoch_rollback",
-        Card::RotationEpochConflicted { .. } => {
-            "catalog_adoption_hub_card_rotation_epoch_conflicted"
-        }
         Card::RouteGenerationRollback { .. } => {
             "catalog_adoption_hub_card_route_generation_rollback"
         }
@@ -1554,13 +1546,9 @@ fn hub_card_detail(error: &hub_store::HubCardStoreError) -> &'static str {
         | Card::AccountByteQuotaExceeded
         | Card::GlobalByteQuotaExceeded
         | Card::CurrentDescriptorByteQuotaExceeded => "catalog_adoption_hub_card_quota",
-        Card::GraceRouteQuotaExceeded
-        | Card::GraceRouteByteQuotaExceeded
-        | Card::GraceRotationInProgress
-        | Card::GraceCapabilityMismatch
-        | Card::GraceExpiryOverflow
-        | Card::LocalRouteQuotaExceeded
-        | Card::LocalRouteByteQuotaExceeded => "catalog_adoption_hub_card_mailbox_route",
+        Card::LocalRouteQuotaExceeded | Card::LocalRouteByteQuotaExceeded => {
+            "catalog_adoption_hub_card_live_card"
+        }
         Card::Manifest(_) => "catalog_adoption_hub_card_manifest_store",
         Card::Governance(_) => "catalog_adoption_hub_card_governance_store",
         Card::DeviceRoute(_) => "catalog_adoption_hub_card_device_route",

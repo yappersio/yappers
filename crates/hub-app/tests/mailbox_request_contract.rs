@@ -17,8 +17,12 @@ mod current_account;
 use current_account::Account;
 #[path = "mailbox_request_contract/ownership.rs"]
 mod ownership;
+#[path = "support/paired_account.rs"]
+mod paired;
 #[path = "mailbox_request_contract/receipt_policy.rs"]
 mod receipt_policy;
+#[path = "mailbox_request_contract/siblings.rs"]
+mod siblings;
 
 const ALICE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";

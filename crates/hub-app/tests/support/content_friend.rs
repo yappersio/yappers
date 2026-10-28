@@ -18,7 +18,7 @@ use std::sync::Arc;
 mod admission;
 #[path = "../../src/friend_test_support/setup.rs"]
 #[allow(dead_code, reason = "shared fixture also serves discovery-epoch tests")]
-pub(super) mod setup;
+mod setup;
 
 /// Installs current signed own control for exactly the stored fixture credentials.
 pub(super) fn install_current(app: &HubApp, account: &LocalAccount) {
