@@ -93,13 +93,24 @@ pub enum OutboxReceiptApplyOutcome {
     AlreadyDelivered {
         status: OutboxStatus,
     },
+    /// A permitted exact old-revision signal was retained without settling newer work.
+    HistoricalSignal {
+        status: OutboxStatus,
+    },
+    /// The exact intent disabled application receipt effects; no new delivery claim is made.
+    SignalDisabled {
+        status: OutboxStatus,
+    },
 }
 
 impl OutboxReceiptApplyOutcome {
     #[must_use]
     pub const fn status(&self) -> OutboxStatus {
         match self {
-            Self::Applied { status, .. } | Self::AlreadyDelivered { status } => *status,
+            Self::Applied { status, .. }
+            | Self::AlreadyDelivered { status }
+            | Self::HistoricalSignal { status }
+            | Self::SignalDisabled { status } => *status,
         }
     }
 }

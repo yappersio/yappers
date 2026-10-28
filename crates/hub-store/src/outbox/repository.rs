@@ -1771,6 +1771,23 @@ fn apply_receipt_in_write(
                     return Err(OutboxStoreError::ReceiptAuthorityMismatch);
                 }
             }
+            let signal =
+                crate::mailbox_next::send_intent::apply_live_receipt_in_write(write, receipt, None)
+                    .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+            if matches!(
+                signal,
+                crate::mailbox_next::send_intent::LiveSignal::Disabled
+            ) {
+                return Ok(OutboxReceiptApplyOutcome::SignalDisabled {
+                    status: OutboxStatus {
+                        state: meta.state,
+                        attempt_count: meta.attempt_count,
+                        next_retry_at_ms: meta.next_retry_at_ms,
+                        last_attempt_at_ms: meta.last_attempt_at_ms,
+                        terminal_at_ms: meta.terminal_at_ms,
+                    },
+                });
+            }
             return Ok(OutboxReceiptApplyOutcome::AlreadyDelivered {
                 status: OutboxStatus {
                     state: meta.state,
@@ -1824,6 +1841,32 @@ fn apply_receipt_in_write(
         {
             return Err(OutboxStoreError::ReceiptAuthorityMismatch);
         }
+    }
+    let signal = crate::mailbox_next::send_intent::apply_live_receipt_in_write(
+        write,
+        receipt,
+        Some(&envelope),
+    )
+    .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+    let status = OutboxStatus {
+        state: meta.state,
+        attempt_count: meta.attempt_count,
+        next_retry_at_ms: meta.next_retry_at_ms,
+        last_attempt_at_ms: meta.last_attempt_at_ms,
+        terminal_at_ms: meta.terminal_at_ms,
+    };
+    if matches!(
+        signal,
+        crate::mailbox_next::send_intent::LiveSignal::Disabled
+    ) {
+        return Ok(OutboxReceiptApplyOutcome::SignalDisabled { status });
+    }
+    if matches!(
+        signal,
+        crate::mailbox_next::send_intent::LiveSignal::Applied
+    ) && unsigned.delivery_revision != meta.active_revision
+    {
+        return Ok(OutboxReceiptApplyOutcome::HistoricalSignal { status });
     }
     if record_direct_attempt {
         meta.attempt_count = meta

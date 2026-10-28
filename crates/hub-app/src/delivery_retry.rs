@@ -1765,7 +1765,7 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
     ) -> (bool, LocalDiagnosticOutcome, Option<u16>) {
         let Some(receipt) = receipt else {
-            return (false, LocalDiagnosticOutcome::TransportError, Some(50));
+            return (false, LocalDiagnosticOutcome::Accepted, None);
         };
         let delivery =
             crate::latency_trace::Short(receipt.body.receipt.unsigned.delivery_id.as_bytes());
@@ -1781,6 +1781,12 @@ impl<'app> DeliveryRetry<'app> {
             Ok(hub_store::OutboxReceiptApplyOutcome::AlreadyDelivered { .. }) => {
                 tracing::info!(%delivery, "direct receipt: already delivered");
                 return (true, LocalDiagnosticOutcome::Accepted, None);
+            }
+            Ok(
+                hub_store::OutboxReceiptApplyOutcome::SignalDisabled { .. }
+                | hub_store::OutboxReceiptApplyOutcome::HistoricalSignal { .. },
+            ) => {
+                return (false, LocalDiagnosticOutcome::Accepted, None);
             }
             Err(error) => error,
         };
