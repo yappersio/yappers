@@ -15,6 +15,7 @@ import type { NoticeTarget } from "./noticeTarget";
 
 /** The wording the notifications use, from the catalog (`notifications.toast`). */
 export interface NotificationCopy {
+  unknownActor: string;
   newMessage: string;
   newMention: string;
   channelTitle(spaceName: string, channelName: string): string;

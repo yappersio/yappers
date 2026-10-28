@@ -1,5 +1,5 @@
 export const inboxMessages = {
-  addBackPrompt: "Add them too?",
+  buddyNotificationBody: "Add them too?",
   unknownActor: "Unknown person",
   unread: "Unread",
   approved: "Approved",
@@ -9,7 +9,6 @@ export const inboxMessages = {
   markAll: "Mark all read",
   markUnread: "Mark unread",
   remove: "Remove notification",
-  more: "More",
   read: "Mark read",
   recent: "Recent requests",
   all: "All",

@@ -1,4 +1,3 @@
-import { inboxContactName } from "./inboxActor";
 import { invitePreviewSessions } from "../../features/messageBody/invitePreviewSession";
 import { findSpaceLinkAtoms } from "../../features/messageBody/spaceLinks";
 import { detectSpaceInviteLinkMessage } from "../../features/messages/messagePresentation";
@@ -16,7 +15,7 @@ import { readChatPreferences } from "../../features/groups/chatPreferences";
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { conversationKey } from "../../features/messages/conversationStore";
 import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
-import { contactDisplayName, knownMemberNames } from "../../features/people/personName";
+import { contactKnownName, knownMemberNames } from "../../features/people/personName";
 import { rememberBounded } from "./boundedMemory";
 import { detectNewDirectMessages } from "./directMessages";
 import { decideDirectMessage } from "./notificationDecision";
@@ -57,6 +56,9 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     if (readChatPreferences(context.accountId).muted.includes(`dm:${peerAccountId}`)) return;
     const delivery = decideDirectMessage(context.preferences(), context.attention(), peerAccountId);
     if (delivery === null && !deps.emit) return;
+    const copy = deps.environment.copy();
+    const names = knownMemberNames(deps.queryStore.getState().entries);
+    const actor = contactKnownName(contact, names);
     for (const fresh of deps.emit ? [...result.fresh].reverse() : [newest]) {
       const atom = findSpaceLinkAtoms(fresh.text)[0];
       const invite = atom
@@ -67,11 +69,8 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
       context.deliver(
         fresh === newest ? delivery : { toast: false, sound: null },
         {
-          ...directNotice(deps.environment.copy(), {
-            sender: contactDisplayName(
-              contact,
-              knownMemberNames(deps.queryStore.getState().entries),
-            ),
+          ...directNotice(copy, {
+            sender: actor || copy.unknownActor,
             text: fresh.text,
             showContent: context.preferences().showContent,
           }),
@@ -81,7 +80,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
           id,
           kind: invite ? "spaceInvite" : fresh.replyTo?.mentionsReader ? "reply" : "directMessage",
           at: fresh.createdAtMs,
-          actor: inboxContactName(contact, knownMemberNames(deps.queryStore.getState().entries)),
+          actor,
           context: "",
           source: invite
             ? {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 
-import { contactDisplayName, knownMemberNames } from "./personName";
+import { contactDisplayName, contactKnownName, knownMemberNames } from "./personName";
 
 const YUKI = "b".repeat(64);
 const MERT = "d".repeat(64);
@@ -91,4 +91,11 @@ describe("the name People shows", () => {
       [MERT, "Mert Kaya"],
     ]);
   });
+});
+
+it("known names share directory precedence without the directory id fallback", () => {
+  const memberNames = new Map([[YUKI, " Member "]]);
+  expect(contactKnownName(contact("accepted", "Profile"), memberNames)).toBe("Profile");
+  expect(contactKnownName(contact("pending", "Profile"), memberNames)).toBe("Member");
+  expect(contactKnownName(contact("pending", null), new Map())).toBe("");
 });

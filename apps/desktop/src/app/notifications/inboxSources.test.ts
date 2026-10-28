@@ -257,3 +257,33 @@ it("a stale row in channel eleven gets its marker even with no unread messages",
     inboxStore.getState().document.items.find((row) => row.id === "stale-eleven")?.outcome,
   ).toBe("read");
 });
+
+it("relationship names are rebuilt only for a new contacts/entries identity pair", async () => {
+  const people = await import("../../features/people/personName");
+  const { createInboxRelationshipSources } = await import("./inboxRelationshipSources");
+  const build = vi.spyOn(people, "knownMemberNames");
+  const load = canonicalStore.getState().loadState;
+  if (load.kind !== "ready" || load.snapshot.account.state !== "ready") {
+    throw new Error("missing fixture");
+  }
+  const snapshot = load.snapshot;
+  const account = load.snapshot.account;
+  const reader = createInboxRelationshipSources({
+    accountId: ME, startedAt: Date.now(), active: () => true,
+    changed: new WeakSet(), schedule: vi.fn(), emit: vi.fn(),
+    allowed: () => true, spaceName: () => "Tokyo",
+  }, {});
+  try {
+    for (let i = 0; i < 4; i++) reader.read(account, snapshot, Date.now());
+    expect(build).toHaveBeenCalledTimes(1);
+    const held = reader.contacts().names;
+    reader.read(account, snapshot, Date.now());
+    expect(reader.contacts().names).toBe(held);
+    const entries = scopedSpaceQueryStore.getState().entries;
+    scopedSpaceQueryStore.setState({ entries: { ...entries } });
+    reader.read(account, snapshot, Date.now());
+    expect(build).toHaveBeenCalledTimes(2);
+    reader.read({ ...account, contacts: [...account.contacts] }, snapshot, Date.now());
+    expect(build).toHaveBeenCalledTimes(3);
+  } finally { build.mockRestore(); }
+});

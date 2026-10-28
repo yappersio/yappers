@@ -29,11 +29,22 @@ export function knownMemberNames(entries: Readonly<Record<string, ScopedQueryEnt
   return names;
 }
 
-/** The name People shows for `contact` (pure; the fallback order above). */
-export function contactDisplayName(contact: ContactSnapshot, memberNames: ReadonlyMap<string, string>): string {
+/** Known contact/member name, without the directory's short-id fallback. */
+export function contactKnownName(
+  contact: ContactSnapshot,
+  memberNames: ReadonlyMap<string, string>,
+): string {
   const own = contact.profile?.displayName.trim() ?? "";
-  if (contact.state === "accepted" && own.length > 0) return own;
-  return memberNames.get(contact.accountId) ?? (own.length > 0 ? own : shortId(contact.accountId));
+  const member = memberNames.get(contact.accountId)?.trim() ?? "";
+  return contact.state === "accepted" ? own || member : member || own;
+}
+
+/** The name People shows, including its directory-only id fallback. */
+export function contactDisplayName(
+  contact: ContactSnapshot,
+  memberNames: ReadonlyMap<string, string>,
+): string {
+  return contactKnownName(contact, memberNames) || shortId(contact.accountId);
 }
 
 /** `knownMemberNames` of the query store, kept current. */

@@ -1,5 +1,5 @@
 export const inboxMessages = {
-  addBackPrompt: "Siz de ekleyin?",
+  buddyNotificationBody: "Siz de ekleyin?",
   unknownActor: "Bilinmeyen kişi",
   unread: "Okunmadı",
   approved: "Onaylandı",
@@ -9,7 +9,6 @@ export const inboxMessages = {
   markAll: "Tümünü okundu say",
   markUnread: "Okunmadı say",
   remove: "Bildirimi kaldır",
-  more: "Diğer",
   read: "Okundu say",
   recent: "Son istekler",
   all: "Tümü",

@@ -5,8 +5,7 @@
 // with the friend's name; a request the reader accepts itself, here or on another device, is not.
 
 import type { ContactSnapshot } from "../../bridge/backend";
-import { contactDisplayName, knownMemberNames } from "../../features/people/personName";
-import { inboxContactName } from "./inboxActor";
+import { contactKnownName, knownMemberNames } from "../../features/people/personName";
 import { friendChanges } from "./friendChanges";
 import { decideFriend } from "./notificationDecision";
 import { friendAcceptedNotice, friendRequestNotice } from "./notificationText";
@@ -33,14 +32,14 @@ export function createFriendWatcher(context: WatcherContext): Watcher {
           context.deliver(
             decideFriend(context.preferences()),
             {
-              ...friendRequestNotice(copy, contactDisplayName(contact, names)),
+              ...friendRequestNotice(copy, contactKnownName(contact, names) || copy.unknownActor),
               target: { kind: "person", accountId: contact.accountId },
             },
             {
               id: `friend:${contact.accountId}:${contact.requestId}`,
               kind: "friendRequest",
               at: deps.environment.now(),
-              actor: inboxContactName(contact, names),
+              actor: contactKnownName(contact, names),
               context: "",
               source: {
                 type: "friend",
@@ -55,14 +54,14 @@ export function createFriendWatcher(context: WatcherContext): Watcher {
           context.deliver(
             decideFriend(context.preferences()),
             {
-              ...friendAcceptedNotice(copy, contactDisplayName(contact, names)),
+              ...friendAcceptedNotice(copy, contactKnownName(contact, names) || copy.unknownActor),
               target: { kind: "person", accountId: contact.accountId },
             },
             {
               id: `friend-accepted:${contact.accountId}:${contact.requestId}`,
               kind: "friendAccepted",
               at: deps.environment.now(),
-              actor: inboxContactName(contact, names),
+              actor: contactKnownName(contact, names),
               context: "",
               source: {
                 type: "status",

@@ -1,12 +1,13 @@
-import { knownMemberNames } from "../../features/people/personName";
-import { inboxContactName } from "./inboxActor";
+import { contactKnownName, knownMemberNames } from "../../features/people/personName";
 import type { AppSnapshot, ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { backupBuddyStore } from "../../features/backup/backupBuddyStore";
 import { backupIsStale } from "../../features/backup/backupBuddyModel";
 import { scopedJoinsStore } from "../../features/scopedSpaces/scopedJoins";
 import { fetchScopedJoinRequests } from "../../features/scopedSpaces/scopedSpaceQueries";
-import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import {
+  scopedSpaceQueryStore, type ScopedQueryEntry,
+} from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { diffBuddyPicks, parseBuddyObservations } from "./buddyPickDiff";
 import { inboxStore, rememberInboxObservation, resolveInbox, setBuddyNudge } from "./inboxStore";
 import type { InboxFacts } from "./inboxModel";
@@ -24,6 +25,8 @@ export function createInboxRelationshipSources(
   const { accountId, startedAt, changed, emit, view } = context;
   const saved = inboxStore.getState().document.ext;
   let beforeContacts: readonly ContactSnapshot[] | null = null;
+  let nameContacts: readonly ContactSnapshot[] | null = null;
+  let nameEntries: Readonly<Record<string, ScopedQueryEntry>> | null = null;
   let beforeDevices = Array.isArray(saved.observedDevices)
     ? saved.observedDevices
         .filter((item): item is DeviceSnapshot => {
@@ -50,9 +53,16 @@ export function createInboxRelationshipSources(
 
   function readContactSource(account: ReadyInboxAccount, now: number) {
     const inbox = inboxStore.getState();
-    const members = knownMemberNames(scopedSpaceQueryStore.getState().entries);
-    names = new Map(members);
-    for (const contact of account.contacts) names.set(contact.accountId, inboxContactName(contact, members));
+    const entries = scopedSpaceQueryStore.getState().entries;
+    if (nameContacts !== account.contacts || nameEntries !== entries) {
+      const members = knownMemberNames(entries);
+      names = new Map(members);
+      for (const contact of account.contacts) {
+        names.set(contact.accountId, contactKnownName(contact, members));
+      }
+      nameContacts = account.contacts;
+      nameEntries = entries;
+    }
     if (beforeContacts !== account.contacts) {
       friends = new Set(
         account.contacts

@@ -5,7 +5,6 @@ import type { OsNotifier } from "./osNotifier";
 import type { InboxItem } from "./inboxModel";
 import { isChannelOpen, isDirectOpen } from "./openConversation";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
-import { registeredInboxContext } from "./inboxRegistry";
 import { deliveredNotice } from "./notificationDeliveryPolicy";
 import type { InboxDeliverySink } from "./inboxPublisher";
 function viewingDestination(event: InboxItem, environment: NotificationEnvironment): boolean {
@@ -72,7 +71,9 @@ export function createInboxDeliverySink(options: {
             event.actor || inboxCopy(locale).unknownActor,
             event.count,
           ),
-          body: event.context || registeredInboxContext(event.kind, locale),
+          body: event.context || (
+            event.kind === "buddyPicked" ? inboxCopy(locale).buddyNotificationBody : ""
+          ),
           target,
         }
       : original;
