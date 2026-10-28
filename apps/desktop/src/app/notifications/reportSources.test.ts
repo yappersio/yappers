@@ -47,13 +47,13 @@ function source() {
   };
   return createReportSources(context);
 }
-const event = (kind: "space" | "spaceChannel", spaceId: string): AppInvalidatedEvent => ({
+const event = (kind: "space" | "spaceReports" | "spaceChannel", spaceId: string): AppInvalidatedEvent => ({
   revision: 1,
   sessionId: 1,
   accountId: "account",
   full: false,
   fullCause: null,
-  scopes: [kind === "space" ? { kind, spaceId } : { kind, spaceId, channelId: "channel" }],
+  scopes: [kind !== "spaceChannel" ? { kind, spaceId } : { kind, spaceId, channelId: "channel" }],
 });
 it("refreshes only the dirty Space and ignores message-channel invalidations", async () => {
   const reports = source();
@@ -69,6 +69,10 @@ it("refreshes only the dirty Space and ignores message-channel invalidations", a
   await Promise.resolve();
   expect(privateReportFacts).not.toHaveBeenCalled();
   reports.invalidate(event("space", "a"));
+  reports.read(1800);
+  await Promise.resolve();
+  expect(privateReportFacts).not.toHaveBeenCalled();
+  reports.invalidate(event("spaceReports", "a"));
   reports.read(2000);
   await vi.waitFor(() => expect(privateReportFacts).toHaveBeenCalledTimes(1));
   expect(privateReportFacts).toHaveBeenLastCalledWith("account", "a", null);

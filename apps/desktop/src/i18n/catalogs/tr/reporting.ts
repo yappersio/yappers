@@ -40,9 +40,9 @@ export const reportingMessages = {
   pending: "Kaydedildi; bir moderatör bekleniyor",
   blocked: "Kişi engellendi",
   draft: "E-posta taslağını aç",
-  copy: "Şikayeti kopyala",
   copied: "Kopyalandı",
   copyFailed: "Şikayet kopyalanamadı",
+  contactComposeFailed: "E-posta açılamadı. Adresi kopyala.",
   composeFailed: "Taslak açılamadı. Şikayeti kopyala.",
   dismiss: "İncelemeye gerek yok",
   resolve: "Çözüldü olarak işaretle",
@@ -56,7 +56,6 @@ export const reportingMessages = {
   differs: "Mesajdan farklı",
   notCheckable: "Kontrol edilemiyor",
   truncated: "Kısaltıldı",
-  id: "Şikayet kimliği",
   about: "Kötüye kullanım: abuse@yappers.io",
   messageDeleted: "Mesaj silindi",
 } as const;

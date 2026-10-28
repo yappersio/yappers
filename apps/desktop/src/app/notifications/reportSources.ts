@@ -1,4 +1,4 @@
-import { mayReadReports } from "../../features/reporting/reportPermissions";
+import { mayReadReports, reportInvalidationSpace } from "../../features/reporting/reportPermissions";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { privateReportFacts } from "../../bridge/reportingBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
@@ -82,7 +82,10 @@ export function createReportSources(context: InboxSourceContext) {
   return {
     invalidate(event: AppInvalidatedEvent) {
       if (event.full) allDirty = true;
-      for (const scope of event.scopes) if (scope.kind === "space") dirty.add(scope.spaceId);
+      for (const scope of event.scopes) {
+        const spaceId = reportInvalidationSpace(scope);
+        if (spaceId !== null) dirty.add(spaceId);
+      }
     },
     read(now: number) {
       void update(now);

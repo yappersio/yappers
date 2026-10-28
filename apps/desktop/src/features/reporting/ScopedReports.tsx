@@ -22,6 +22,7 @@ import { useKnownMemberNames } from "../people/personName";
 import { productRouter } from "../../app/router/router";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { reportQueueStore } from "./reportQueueStore";
+import { reportInvalidationSpace } from "./reportPermissions";
 import "./reporting.css";
 
 export function groupReports(rows: readonly ReportRow[]): ReportRow[][] {
@@ -136,7 +137,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
     let alive = true;
     void listenForInvalidations((event) => {
       if (event.accountId !== null && event.accountId !== account) return;
-      if (event.full || event.scopes.some((s) => s.kind === "space" && s.spaceId === spaceId)) {
+      if (event.full || event.scopes.some((s) => reportInvalidationSpace(s) === spaceId)) {
         void refresh();
       }
     }).then((unlisten) => {
@@ -156,7 +157,7 @@ export function ScopedReports({ spaceId }: { spaceId: string }) {
   function terminal(row: ReportRow, state: 1 | 2) {
     void confirm({
       title: state === 1 ? text.dismiss : text.resolve,
-      description: personName(row.targetAccount),
+      description: row.targetAccount ? personName(row.targetAccount) : text.reasons[row.reason - 1],
       confirmLabel: state === 1 ? text.dismiss : text.resolve,
       tone: "neutral",
       action: async () => {

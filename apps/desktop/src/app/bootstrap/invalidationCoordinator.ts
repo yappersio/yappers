@@ -264,6 +264,7 @@ function routeScope(
     case "spaceChannel":
     case "spacePresence":
     case "spaceMemberProfiles":
+    case "spaceReports":
     case "dmHistory":
     case "messageClock":
     case "mirror":
@@ -287,6 +288,7 @@ function scopeKey(scope: InvalidationScope): string {
     case "delivery":
       return `${scope.kind}:${scope.peerAccountId}:${scope.deliveryId}`;
     case "space":
+    case "spaceReports":
     case "spacePresence":
       return `${scope.kind}:${scope.spaceId}`;
     case "spaceChannel":

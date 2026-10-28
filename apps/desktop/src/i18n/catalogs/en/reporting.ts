@@ -40,9 +40,9 @@ export const reportingMessages = {
   pending: "Saved; waiting for a moderator",
   blocked: "Person blocked",
   draft: "Open e-mail draft",
-  copy: "Copy report",
   copied: "Copied",
   copyFailed: "Could not copy report",
+  contactComposeFailed: "Mail failed. Copy the address.",
   composeFailed: "Draft failed. Copy the report.",
   dismiss: "Dismiss",
   resolve: "Mark resolved",
@@ -56,7 +56,6 @@ export const reportingMessages = {
   differs: "Differs from the message",
   notCheckable: "Not checkable",
   truncated: "Truncated",
-  id: "Report ID",
   about: "Report abuse: abuse@yappers.io",
   messageDeleted: "Message deleted",
 } as const;

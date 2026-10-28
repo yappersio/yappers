@@ -15,6 +15,7 @@ export type InvalidationScope =
     }
   | { kind: "spaceList" }
   | { kind: "space"; spaceId: string }
+  | { kind: "spaceReports"; spaceId: string }
   | { kind: "spaceChannel"; spaceId: string; channelId: string }
   | { kind: "spacePresence"; spaceId: string }
   /** G7-01: these members' cards changed, nothing else of the Space; `accountIds` null for many. */

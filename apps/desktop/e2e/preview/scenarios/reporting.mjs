@@ -1,5 +1,20 @@
 import { spaceId } from "../ids.mjs";
 export const REPORTING_SCENARIOS = [
+  // Desktop Space Settings checks the house checkbox outside the report sheet.
+  {
+    id: "reporting-settings-checkbox",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-header"] [aria-haspopup="menu"]' },
+      { kind: "click", role: "menuitem", nameKey: "scopedSpaces.spaceSettings" },
+      { kind: "click", role: "button", nameKey: "spaceAdmin.sectionTitles.roles" },
+      { kind: "click", role: "button", nameKey: "scopedSpaces.createRole" },
+      { kind: "wait-for", selector: '[data-scope="checkbox"]' },
+      { kind: "scroll-target", selector: '[data-scope="checkbox"][data-part="root"]' },
+      { kind: "wait", ms: 900 },
+    ],
+  },
   {
     id: "reporting-sheet",
     world: "default",
