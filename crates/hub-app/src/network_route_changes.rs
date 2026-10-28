@@ -180,10 +180,6 @@ impl crate::HubApp {
         projection: Arc<ValidatedAccountViewCheckpoint>,
         receipt: hub_store::PublishedAccountViewReceipt,
     ) {
-        let local = projection.checkpoint().account_id;
         self.network_route_changes.remember(projection, receipt);
-        // Every published view passes here: the request previews it shows no more go
-        // (`crate::friend_request_preview`), against the newest view remembered.
-        self.prune_request_previews(local);
     }
 }

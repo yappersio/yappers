@@ -172,6 +172,17 @@ async fn requested_nodes_install_no_ticket_and_only_a_matching_decision_establis
         Some(hub_app::mailbox_next::request_admission::RequestAdmission::Published { .. })
     ));
     assert_eq!(bob.state(alice.id), Some(ContactState::PENDING));
+    let projected = bob.app.project_account(bob.id, 1100).unwrap();
+    let contact = projected
+        .contacts
+        .iter()
+        .find(|contact| contact.account_id == alice.id)
+        .unwrap();
+    let profile = contact.profile.as_ref().unwrap();
+    assert_eq!(profile.display_name, "Alice");
+    assert!(!profile.has_avatar);
+    assert_eq!(profile.photo_hash, None);
+    assert!(bob.app.profile_avatar(alice.id).unwrap().is_none());
     assert!(
         bob.app
             .store()

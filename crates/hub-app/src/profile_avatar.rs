@@ -5,9 +5,7 @@
 //! - the local account's, from its own profile;
 //! - an accepted contact's, from the profile card it sent
 //!   (`crate::profile_publication`);
-//! - a waiting request's, the preview of its sender's photo the request
-//!   carried (`crate::friend_request_preview`), which also stands in for a
-//!   newly accepted contact's until its own photo is here.
+//! Pending requests show initials until acceptance and ordinary profile-photo sync.
 //!
 //! A fellow member's photo in a Space is read per Space, from the content
 //! store (`crate::ScopedRoomUseCases::member_photo`, P-PRESENCE-SCALE
@@ -125,9 +123,8 @@ impl HubApp {
         else {
             return Ok(None);
         };
-        let preview = || self.contact_request_preview(local_account, contact);
         if contact.state == ContactState::PENDING {
-            return Ok(preview());
+            return Ok(None);
         }
         if contact.state != ContactState::ACCEPTED {
             return Ok(None);
@@ -137,18 +134,13 @@ impl HubApp {
             .profile_cache()
             .get(local_account, account_id)?
         else {
-            return Ok(preview());
+            return Ok(None);
         };
-        match read_referenced_photo(
+        read_referenced_photo(
             self,
             account_id,
             snapshot.card().unsigned.ext.small_avatar_ref,
-        ) {
-            Err(ProfileAvatarError::PhotoPending) => {
-                preview().map(Some).ok_or(ProfileAvatarError::PhotoPending)
-            }
-            photo => photo,
-        }
+        )
     }
 }
 
