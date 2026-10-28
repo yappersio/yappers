@@ -1,125 +1,25 @@
 //! Current first-contact contract across real application instances, without network receipts.
 //! Requests publish nodes; only the matching signed decision establishes requester consent.
 #![allow(clippy::unwrap_used)]
-use hub_app::{FriendRequestIngress, HubApp};
+use hub_app::FriendRequestIngress;
 use hub_core::{
     friend::FriendDisplayName,
-    governance::{GovernanceEnvelope, GovernanceRefs},
-    hub_card::{HubCard, HubCardUnsigned},
-    ids::AccountId,
     sender_authority::{ArtifactAuthorityPageSequence, FinalizedArtifactAuthorityEvidence},
-    wire::{ContactState, WireVersion},
-};
-use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, VaultPassword, VaultRecord,
+    wire::ContactState,
 };
 use hub_net::FriendControlBody;
-use hub_store::{InitialIdentity, mailbox_next::test_support::Entropy};
+use hub_store::mailbox_next::test_support::Entropy;
 use std::sync::Arc;
-
 #[path = "support/request_admission.rs"]
 mod admission;
-#[path = "../src/friend_test_support/setup.rs"]
-mod setup;
+#[path = "support/current_account.rs"]
+mod current_account;
+use current_account::Account;
 
 const ALICE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const BOB: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
-struct Account {
-    _directory: tempfile::TempDir,
-    app: Arc<HubApp>,
-    mnemonic: AccountMnemonic,
-    device: Arc<DeviceKeyBundle>,
-    operations: Vec<GovernanceEnvelope>,
-    card: HubCard,
-    id: AccountId,
-}
-impl Account {
-    fn new(words: &str, marker: u8) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-        let mnemonic = AccountMnemonic::import(words).unwrap();
-        let root = mnemonic.derive_root_signing_key().unwrap();
-        let id = root.account_id();
-        let device = Arc::new(DeviceKeyBundle::generate(1, &mut Entropy(marker)).unwrap());
-        let endpoint = IrohEndpointSecret::from_bytes([marker.wrapping_add(40); 32]);
-        let authorization = root
-            .authorize_device(
-                &device,
-                endpoint.endpoint_id(),
-                GovernanceRefs::new(Vec::new()).unwrap(),
-                0,
-            )
-            .unwrap();
-        let password = VaultPassword::new("current-first-contact-fixture");
-        let root_vault = VaultRecord::seal_root_password(
-            &mnemonic,
-            &password,
-            &mut Entropy(marker.wrapping_add(1)),
-        )
-        .unwrap();
-        let device_vault = VaultRecord::seal_device_password(
-            id,
-            &device,
-            &endpoint,
-            &password,
-            &mut Entropy(marker.wrapping_add(2)),
-        )
-        .unwrap();
-        app.store()
-            .install_initial_identity(
-                &InitialIdentity::new(root_vault, device_vault, authorization.clone()).unwrap(),
-            )
-            .unwrap();
-        app.activate_local_account().unwrap().unwrap();
-        let operations = vec![authorization];
-        setup::install_local(&app, &mnemonic, &device, &operations);
-        let authority = app.current_manifest_authority(id).unwrap();
-        let card = device
-            .sign_hub_card(HubCardUnsigned {
-                version: WireVersion::new(),
-                account_id: id,
-                rotation_epoch: 1,
-                signer_device_id: device.device_id(),
-                signer_device_generation: device.generation(),
-                signer_public_key: device.signing_key().public_key(),
-                iroh_endpoint_id: endpoint.endpoint_id(),
-                route: None,
-                manifest_id: authority.manifest().manifest_id,
-                manifest_generation: authority.manifest().id_body.generation,
-                inline_manifest_proof: None,
-                ext: Default::default(),
-            })
-            .unwrap();
-        app.install_local_hub_card(&card, 1000).unwrap();
-        Self {
-            _directory: directory,
-            app,
-            mnemonic,
-            device,
-            operations,
-            card,
-            id,
-        }
-    }
-    fn knows(&self, peer: &Self) {
-        setup::install_peer(&self.app, &peer.mnemonic, &peer.device, &peer.operations);
-        setup::install_peer_card(&self.app, &peer.card, &peer.operations);
-    }
-    fn state(&self, peer: AccountId) -> Option<ContactState> {
-        self.app
-            .rebuild_account_view(self.id)
-            .unwrap()
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .find(|contact| contact.peer_account == peer)
-            .map(|contact| contact.state)
-    }
-}
 fn finalize(decision: &hub_app::AcceptedFriendRequest) -> FinalizedArtifactAuthorityEvidence {
     let mut sequence = ArtifactAuthorityPageSequence::new(&decision.decision.authority).unwrap();
     decision
@@ -277,13 +177,7 @@ fn current_discovery_uses_verified_advanced_components_without_replacing_the_liv
         first.discovery().unwrap().bootstrap.decode().unwrap().epoch,
         1
     );
-    setup::advance_epoch(
-        &alice.app,
-        &alice.mnemonic,
-        &alice.device,
-        &alice.operations,
-        2,
-    );
+    alice.advance_epoch(2);
     let next = alice
         .app
         .current_friend_invite(&alice.device, "Alice")
