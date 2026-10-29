@@ -292,7 +292,8 @@ impl AccountNetworkRuntime {
         mailbox: &DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_inner(app, mode, mailbox, config, None).await
+        // Boxed: hosts await the start through several layers, each holding it inline.
+        Box::pin(Self::start_inner(app, mode, mailbox, config, None)).await
     }
 
     pub fn take_incoming_audio_sessions(
@@ -310,7 +311,7 @@ impl AccountNetworkRuntime {
         config: AccountNetworkRuntimeConfig,
         content: AccountContentRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_inner(app, mode, mailbox, config, Some(content)).await
+        Box::pin(Self::start_inner(app, mode, mailbox, config, Some(content))).await
     }
 
     /// Starts the account network. R-NET-4: only a core step failing fails
