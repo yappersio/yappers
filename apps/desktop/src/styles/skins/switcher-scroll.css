@@ -153,11 +153,6 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Pixel City: the street of landmarks scrolls over the still ground between the skyline's     */
-/* start and the crane; its ends fade in two pixel steps. Over its own width only, it takes    */
-/* the pointer (the wheel), the bar elsewhere still drags the window.                          */
-
-/* ------------------------------------------------------------------------------------------ */
 /* Relay: the doors scroll down between the head and the pinned create and join buttons; the  */
 /* scroller is 8 px wider each side, so the marker at a door's end rides inside it.            */
 

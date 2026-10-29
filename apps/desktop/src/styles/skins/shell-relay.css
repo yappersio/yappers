@@ -134,7 +134,8 @@
   }
 }
 
-/* Tabs (owner 2026-09-28): an icon and the label in condensed caps, never bare numbers. */
+/* Tabs (owner 2026-09-28): an icon and the label in condensed caps, never bare numbers; a
+ * named row numbers its tabs "01", "02" (the mockup's prefix), an icon row does not. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-root {
   display: flex;
   align-items: stretch;
@@ -142,12 +143,32 @@
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-list {
+  counter-reset: relay-tab;
   align-items: stretch;
   gap: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry {
   display: flex;
+}
+
+.hub-exp-relay [data-layout="relay"]
+  .hub-scope-sysnav.hub-part-entry:not([data-destination="settings"]) {
+  counter-increment: relay-tab;
+}
+
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
+  .hub-part-item[data-kind="destination"]::before {
+  content: counter(relay-tab, decimal-leading-zero) / "";
+  color: var(--hub-text-tertiary);
+  font: 500 9px/1 var(--hub-font-mono);
+  font-stretch: 100%;
+  letter-spacing: 0;
+}
+
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
+  .hub-part-item[data-kind="destination"][aria-current="page"]::before {
+  color: var(--hub-accent);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
@@ -208,21 +229,8 @@
   font-family: var(--hub-font-mono);
 }
 
-/*
- * The settings gear: 38 wide, after the search (the mockup's .tb-ico), clear of the window
- * controls when the host draws them (three 46 px buttons, shell.css, after a 6 px gap and a rule).
- */
-.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar {
-  --_controls-w: 0px;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar:has(.hub-scope-window-controls.hub-part-root) {
-  --_controls-w: calc(3 * 46px + 6px + 1px);
-}
-
+/* The settings gear: 38 wide (the mockup's .tb-ico). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
-  inset-block: 0;
-  inset-inline-end: var(--_controls-w);
   width: 38px;
 }
 
@@ -300,8 +308,6 @@
   border-radius: 0;
   box-shadow: var(--relay-pip-glow);
 }
-
-/* Search: 196 wide on the nav ink (the mockup's .tb-search). */
 
 /* Window controls: 46 wide on black, after a rule (the mockup's .tb-win). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-root {
@@ -1844,8 +1850,4 @@
   inline-size: 100%;
   gap: var(--hub-space-1);
   padding-inline: var(--hub-space-1);
-}
-
-.hub-exp-relay .hub-scope-sysnav[data-nav-mode="icons"] .hub-part-item {
-  padding-inline: var(--hub-space-2);
 }

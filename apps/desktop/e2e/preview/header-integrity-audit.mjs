@@ -67,7 +67,8 @@ export async function collectHeaderIntegrity() {
     '[data-region="sysnav"][data-fit-axis="horizontal"]',
     '[data-scope="window-controls"][data-part="root"]',
     '[data-scope="voice-chip"][data-part="root"]',
-    '[data-scope="status-pill"][data-part="root"]', '[data-presentation="empty"] [data-switcher-item]',
+    '[data-scope="status-pill"][data-part="root"]',
+    '[data-presentation="empty"] [data-switcher-item]',
   ].join(','))].filter(node => painted(node) && rect(node).top < rect(header).bottom)) {
     const box = rect(node);
     const record = { scope: node.dataset.scope || node.dataset.shellPart,
@@ -115,11 +116,14 @@ export async function collectHeaderIntegrity() {
     if (!svg || !painted(badge) && !painted(name)) return;
     const g = rect(svg);
     if (icons && painted(badge)) {
-      const b = rect(badge), corner = getComputedStyle(control).direction === 'rtl' ? g.left : g.right;
+      const b = rect(badge);
+      const corner = getComputedStyle(control).direction === 'rtl' ? g.left : g.right;
       const offset = { x: ((b.left + b.right) / 2 - corner) / scale,
         y: ((b.top + b.bottom) / 2 - g.top) / scale };
       alignment.push({ label, part: 'corner', offset });
-      if (Math.hypot(offset.x, offset.y) > 3) issues.push({ kind: 'badge-off-corner', label, offset });
+      if (Math.hypot(offset.x, offset.y) > 3) {
+        issues.push({ kind: 'badge-off-corner', label, offset });
+      }
     }
     if (!icons) for (const part of [name, badge].filter(painted)) {
       const offset = Math.abs(centre(rect(part)) - centre(g));
@@ -127,23 +131,36 @@ export async function collectHeaderIntegrity() {
       if (offset > 1) issues.push({ kind: 'nav-centre-line', label, offset });
     }
   }
-  // The dock's narrowest whole state, rendered in place: its actions and one Space as icons.
-  function dockCompactWidth(dock) {
-    const attributes = ['data-density', 'data-actions-open'].map(n => [n, dock.getAttribute(n)]);
-    dock.setAttribute('data-density', 'icons');
-    dock.removeAttribute('data-actions-open');
+  // The dock rendered in place at the floor the product wrote, in its narrowest whole state
+  // (icons, one Space, actions closed): how far its content really reaches.
+  const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  async function dockCompactExtent(dock, floor) {
+    const saved = [];
+    const set = (node, name, value) => {
+      saved.push([node, name, node.getAttribute(name)]);
+      if (value === null) node.removeAttribute(name); else node.setAttribute(name, value);
+    };
+    set(dock, 'data-density', 'icons');
+    set(dock, 'data-actions-open', null);
+    set(dock, 'style', `${dock.getAttribute('style') ?? ''};flex:none;min-inline-size:0;` +
+      `inline-size:${floor}px`);
     const scroller = dock.querySelector('[data-scroller]');
-    const entry = scroller?.querySelector(':scope > [data-part="entry"]');
-    const actions = dock.querySelector('[data-part="actions"]');
-    const css = getComputedStyle(dock);
-    const menu = !scroller && !actions ? [...dock.children].reduce((sum, n) => sum + outer(n), 0) : 0;
-    const width = chrome(dock) + menu + (entry ? chrome(scroller) + outer(entry) : 0) +
-      (actions ? outer(actions) : 0) +
-      (entry && actions && /flex|grid/.test(css.display) ? num(css.columnGap) : 0);
-    for (const [n, v] of attributes) v === null ? dock.removeAttribute(n) : dock.setAttribute(n, v);
-    return width;
+    const [entry, ...rest] = scroller?.querySelectorAll(':scope > [data-part="entry"]') ?? [];
+    for (const node of rest) set(node, 'style', `${node.getAttribute('style') ?? ''};display:none`);
+    await frames();
+    const d = rect(dock), css = getComputedStyle(dock);
+    const parts = [entry, ...dock.children].filter(n => n && painted(n));
+    const reach = Math.max(d.left, ...parts.map(n => rect(n).right));
+    const extent = (reach - d.left) / scale + num(css.paddingRight) + num(css.borderRightWidth);
+    const whole = !entry || rect(entry).left >= rect(scroller).left - .5 &&
+      rect(entry).right <= rect(scroller).right + .5;
+    for (const [node, name, value] of saved.reverse()) {
+      if (value === null) node.removeAttribute(name); else node.setAttribute(name, value);
+    }
+    await frames();
+    return { extent, whole };
   }
-  function checkFit(nav) {
+  async function checkFit(nav) {
     if (!painted(nav)) issues.push({ kind: 'nav-not-painted' });
     const list = nav.querySelector('[data-part="list"]');
     const gap = num(getComputedStyle(list).columnGap);
@@ -162,10 +179,13 @@ export async function collectHeaderIntegrity() {
     const dock = header.querySelector('[data-region="switcher"]');
     const docked = dock && !['absolute', 'fixed'].includes(getComputedStyle(dock).position);
     const floor = docked ? num(dock.style.minInlineSize) : 0;
-    const compact = docked ? dockCompactWidth(dock) : 0;
+    const { extent: compact, whole } = docked ? await dockCompactExtent(dock, floor)
+      : { extent: 0, whole: true };
     if (docked) {
-      fit.push({ kind: 'dock-floor', floor, compact });
-      if (Math.abs(floor - compact) > .5) issues.push({ kind: 'dock-floor-mismatch', floor, compact });
+      fit.push({ kind: 'dock-floor', floor, compact, whole });
+      if (Math.abs(floor - compact) > .5 || !whole) {
+        issues.push({ kind: 'dock-floor-mismatch', floor, compact, whole });
+      }
     }
     // Room the row could take: its own, the free middle, and what the dock holds over its real
     // compact content (not over the floor the product wrote).
@@ -197,7 +217,9 @@ export async function collectHeaderIntegrity() {
     }
     const searchGap = (rect(search).left - rect(nav).right) / scale;
     const wanted = num(getComputedStyle(header).getPropertyValue('--hub-header-gap'));
-    if (Math.abs(searchGap - wanted) > 2) issues.push({ kind: 'nav-search-gap', searchGap, wanted });
+    if (Math.abs(searchGap - wanted) > 2) {
+      issues.push({ kind: 'nav-search-gap', searchGap, wanted });
+    }
   }
   for (const nav of header.querySelectorAll('[data-region="sysnav"]')) {
     const controls = [...nav.querySelectorAll('a[href],button')].filter(painted);
@@ -206,7 +228,7 @@ export async function collectHeaderIntegrity() {
         a: controls[i].getAttribute('aria-label'), b: other.getAttribute('aria-label') });
     }
     controls.forEach(control => checkControl(nav, control));
-    if (nav.dataset.fitAxis === 'horizontal') checkFit(nav);
+    if (nav.dataset.fitAxis === 'horizontal') await checkFit(nav);
   }
   for (const toggle of document.querySelectorAll('[data-shell-part="context-toggle"]')) {
     if (!painted(toggle)) continue;

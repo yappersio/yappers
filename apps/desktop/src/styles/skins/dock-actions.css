@@ -44,6 +44,13 @@
   padding-inline: var(--hub-space-2);
   white-space: nowrap;
 }
+/* The glyph's frame joins the row; a look sizes it to its own action art. */
+.hub-scope-switcher[data-presentation="empty"] .hub-scope-switcher.hub-part-thumb-frame {
+  position: static;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
 .hub-scope-switcher[data-presentation="empty"]:not([data-density="icons"]) [data-dock-action-name] {
   display: block;
 }

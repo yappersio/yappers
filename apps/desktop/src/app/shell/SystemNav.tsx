@@ -94,14 +94,35 @@ export function unreadDirectMessages(entries: Readonly<Record<string, Conversati
   return count;
 }
 
-function usePendingRequests(): number {
-  return useCanonicalStore((state) =>
+/** What needs the user at each destination: requests, unread messages, the inbox. */
+function useNavCounts(activity: number): Partial<Record<Destination, number>> {
+  const people = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.contacts.filter(
           (contact) => contact.state === "pending" && contact.canAccept,
         ).length
       : 0,
   );
+  const messages = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
+  return { people, messages, activity };
+}
+
+/** "More" lists the folded destinations, counts included, then the gear when it folded. */
+function moreItems(folded: typeof DESTINATIONS, counts: Partial<Record<Destination, number>>,
+  name: (id: Destination) => string, settings: string | null,
+  open: (id: Destination | "settings") => void): HubMenuEntry[] {
+  return [
+    ...folded.map(({ id, icon: Icon }) => ({
+      id,
+      label: `${name(id)}${counts[id] ? ` (${formatCount(counts[id]!, false)})` : ""}`,
+      icon: <Icon size={GLYPH} />,
+      onSelect: () => open(id),
+    })),
+    ...(settings === null ? [] : [{
+      id: "settings", label: settings, icon: <Settings size={GLYPH} />,
+      onSelect: () => open("settings"),
+    }]),
+  ];
 }
 
 interface NavFaceProps {
@@ -231,11 +252,7 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const root = useRef<HTMLElement>(null);
   const capacity = useVerticalNavFit(root, vertical, DESTINATIONS.length + 1);
   const bell = useInboxBell();
-  const counts: Partial<Record<Destination, number>> = {
-    people: usePendingRequests(),
-    messages: useStore(conversationStore, (state) => unreadDirectMessages(state.entries)),
-    activity: bell.count,
-  };
+  const counts = useNavCounts(bell.count);
   const fit = useHorizontalNavFit(root, !vertical, [locale, experience, pathname,
     counts.people, counts.messages, counts.activity].join(":"));
   const compact = vertical ? compactNav : fit.icons;
@@ -249,19 +266,11 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const folded = available.filter(({ id }) => hidden.has(id));
   const foldedCount = folded.reduce((total, { id }) => total + (counts[id] ?? 0), 0);
   const settingsRoute = buildSettingsRoute("appearance");
-  const go = (to: string) => navigate(to, { state: productLocationState(accountId) });
-  const menuItems = [
-    ...folded.map(({ id, icon: Icon }) => ({
-      id,
-      label: `${name(id)}${counts[id] ? ` (${formatCount(counts[id]!, false)})` : ""}`,
-      icon: <Icon size={GLYPH} />,
-      onSelect: () => (id === "activity" ? openInbox() : go(productRoutePaths[id])),
-    })),
-    ...(hidden.has("settings") ? [{
-      id: "settings", label: text.sysnav.settings, icon: <Settings size={GLYPH} />,
-      onSelect: () => go(settingsRoute),
-    }] : []),
-  ];
+  const menuItems = moreItems(folded, counts, name,
+    hidden.has("settings") ? text.sysnav.settings : null, (id) => id === "activity"
+      ? openInbox()
+      : navigate(id === "settings" ? settingsRoute : productRoutePaths[id],
+        { state: productLocationState(accountId) }));
   const shown = available.filter(({ id }) => !vertical || !hidden.has(id));
   const entries = shown.map(({ id, icon: Icon }) => {
     const count = counts[id] ?? 0;

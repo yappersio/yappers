@@ -365,7 +365,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   // A street a few pixels too long takes them from the gap kept before the search plate rather
   // than scrolling by a hair.
   const fits = content <= room - pinned.width + TRAIL_ROOM;
-  const width = fits ? content : Math.max(Math.min(content, room - pinned.width), Math.min(content, SPACE_W));
+  // Never less than the first whole landmark: the header's dock floor keeps exactly that room.
+  const width = fits ? content
+    : Math.max(Math.min(content, room - pinned.width), Math.min(content, widths[0] ?? SPACE_W));
 
   // The street starts where the skyline's first landmark stood; a landmark's base is the
   // horizon under its centre on screen, so it keeps standing on the ground as the street moves.

@@ -41,6 +41,11 @@ await writeFile(`${root}/configuration.json`, JSON.stringify({ minimumWidth, min
 async function waitForHeaderLayout(page) {
   // Logo centring is measured at rest, after its intentional notification hop.
   await page.waitForFunction(() => !document.querySelector('header [data-scope="brand-bird"][data-notifying]'));
+  // Finite header transitions (the arc re-standing after a resize) end before anything is read.
+  await page.evaluate(() => Promise.all((document.querySelector('header')
+    ?.getAnimations({ subtree: true }) ?? [])
+    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+    .map(animation => animation.finished.catch(() => {}))));
   await page.evaluate(() => new Promise(resolve => {
     let previous = "", stable = 0, frames = 0;
     const tick = () => {
@@ -246,6 +251,7 @@ const summary = looks.map(look => {
   const cases = results.filter(result => result.look === look);
   return {
     look, cases: cases.length,
+    issueCases: cases.filter(result => result.issues.length).length,
     overlapCases: cases.filter(result => result.issues.some(issue => issue.kind === "overlap")).length,
     outsideCases: cases.filter(result => result.issues.some(issue => issue.kind === "outside")).length,
     cutLabelCases: cases.filter(result => result.issues.some(issue => issue.kind === "cut-label")).length,

@@ -291,7 +291,6 @@
   width: 64px;
   height: var(--hub-layout-chrome-h);
   padding: 0;
-  /* The drawer toggle's frame. */
   position: relative;
 }
 
@@ -1719,10 +1718,6 @@
 }
 
 .hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] .hub-part-thumb-frame {
-  position: static;
-  display: grid;
-  place-items: center;
-  flex: none;
   inline-size: var(--hub-space-8);
   block-size: var(--hub-space-7);
   transform: none;

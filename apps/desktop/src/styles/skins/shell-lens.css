@@ -261,14 +261,15 @@
     color: var(--hub-text-primary);
   }
 
-  /* `.navbtn .badge`: a 16 px mention pill on the button's corner, ringed in the frame. */
-
-  /* Compact search stays at the centre group's edge; its accessible name remains complete. */
-
-  /* `.kbd`: Fira 10.5/18 on the sheet, a hairline and a 1 px foot. */
+  /* `.navbtn .badge`: a mention pill, ringed in the frame. */
+  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
+    border-radius: var(--hub-radius-badge);
+    color: var(--hub-badge-attention-fg);
+    background: var(--hub-badge-attention-bg);
+    box-shadow: var(--hub-shadow-skins-shell-lens-1);
+  }
 
   /* `.netstat`: 28 px, padding 0 10, 12 px ink-3; the live dot haloed. */
-
   /* The compact band gives unused status width to Dock, beside the current state. */
   [data-layout="lens"] .hub-scope-status-pill.hub-part-sizer {
     display: none;
@@ -470,12 +471,6 @@
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
-    inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
-    min-inline-size: var(--hub-header-badge-h);
-    max-inline-size: var(--hub-space-6);
-    block-size: var(--hub-header-badge-h);
-    padding-inline: var(--hub-space-0-5);
-    font: var(--hub-type-badge);
     border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-attention-fg);
     background: var(--hub-badge-attention-bg);
@@ -484,9 +479,6 @@
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
-    inset: var(--hub-space-2) var(--hub-space-2) auto auto;
-    inline-size: var(--hub-space-1-5);
-    block-size: var(--hub-space-1-5);
     border-radius: 50%;
     background: var(--hub-badge-dot);
     box-shadow: var(--hub-shadow-skins-shell-lens-1);
@@ -1307,11 +1299,7 @@
   border-radius: var(--hub-radius-control);
 }
 
-.hub-exp-lens .hub-scope-switcher[data-presentation="empty"] .hub-part-thumb-frame {
-  position: static;
-  display: grid;
-  place-items: center;
-  flex: none;
+.hub-exp-lens [data-presentation="empty"] .hub-scope-switcher.hub-part-thumb-frame {
   inline-size: var(--hub-space-5);
   block-size: var(--hub-space-5);
 }

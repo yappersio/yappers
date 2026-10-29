@@ -464,10 +464,20 @@ nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
   background: var(--hub-text-on-chrome);
 }
 
-/* "More" marks hidden unread with a dot on its corner. */
+/* A count and the unread dot sit just inside the item's top-end corner. */
+.hub-scope-switcher.hub-part-badge[data-kind="count"] {
+  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+  min-inline-size: var(--hub-header-badge-h);
+  max-inline-size: var(--hub-space-6);
+  block-size: var(--hub-header-badge-h);
+  padding-inline: var(--hub-space-0-5);
+  font: var(--hub-type-badge);
+}
+
 .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
-  inset-block-start: 0;
-  inset-inline-end: 0;
+  inset: var(--hub-space-2) var(--hub-space-2) auto auto;
+  inline-size: var(--hub-space-1-5);
+  block-size: var(--hub-space-1-5);
 }
 
 .hub-scope-switcher.hub-part-badge[data-kind="dot"] .hub-scope-badge.hub-part-root {
@@ -590,8 +600,6 @@ nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
   gap: var(--hub-space-0-5);
   color: var(--hub-text-secondary);
 }
-
-/* Search pill. */
 
 /* Status slot: the status pill, then the compact voice chip. The slot keeps
  * the width of the pill's longest state (a hidden sizer), while the pill

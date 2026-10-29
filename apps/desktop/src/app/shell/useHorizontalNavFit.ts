@@ -67,7 +67,7 @@ export function readNavWidths(nav: HTMLElement, scale: number) {
 
 /** The dock's narrowest whole resting state: its actions and one Space, at icon density, or
  * its own content when it is a single menu button. */
-export function readDockFloor(dock: HTMLElement, scale: number): number {
+function readDockFloor(dock: HTMLElement, scale: number): number {
   const copy = probe(dock);
   copy.dataset.density = "icons";
   copy.removeAttribute("data-actions-open");
@@ -134,6 +134,8 @@ export function useHorizontalNavFit(
     const header = nav?.closest<HTMLElement>('header[data-part="titlebar"]');
     const middle = nav?.closest<HTMLElement>("[data-header-middle]");
     if (!enabled || !nav || !header || !middle) return;
+    // The dock shares the header's lifetime: a new header (a look or layout change) remounts
+    // this nav too, so the node found here stays the one to measure.
     const dock = header.querySelector<HTMLElement>('[data-region="switcher"]');
     let widths: ReturnType<typeof readNavWidths> | null = null;
     let widthsKey = "";
@@ -146,12 +148,13 @@ export function useHorizontalNavFit(
       if (!widths || key !== widthsKey) [widths, widthsKey] = [readNavWidths(nav, scale), key];
       const docked = dock !== null && inFlow(dock);
       if (docked) {
-        // The floor follows the Space it keeps and the actions; their boxes say when to re-probe.
+        // The floor follows the Space it keeps and the closed actions: a hover that opens them
+        // changes neither, so it never re-probes.
         const first = dock.querySelector('[data-scroller] > [data-part="entry"]');
         if (first) resize.observe(first);
-        const kept = [first, dock.querySelector('[data-part="actions"]')]
-          .map(node => node?.getBoundingClientRect().width);
-        const key = [dock.dataset.density, dock.dataset.presentation, ...kept].join();
+        const key = [dock.dataset.density, dock.dataset.presentation,
+          first?.getBoundingClientRect().width,
+          dock.querySelector('[data-part="actions"]')?.childElementCount].join();
         if (key !== floorKey) [floor, floorKey] = [readDockFloor(dock, scale), key];
       }
       if (dock) dock.style.minInlineSize = docked ? `${floor}px` : "";

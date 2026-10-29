@@ -282,6 +282,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     if (!element || !layout) return;
     const measure = () => {
       let bottom = 0;
+      // Exact label heights: rounded ones plus the ceil below could miss a zoomed gutter.
+      const scale = element.getBoundingClientRect().width / element.offsetWidth || 1;
+      const tall = (label: HTMLElement) => label.getBoundingClientRect().height / scale;
       for (const entry of element.querySelectorAll<HTMLElement>('[data-arc]:not([data-far])')) {
         const label = entry.querySelector<HTMLElement>('[data-scope="horizon-beacon"][data-part="label"]');
         const css = getComputedStyle(entry);
@@ -289,11 +292,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         // Its animated opacity can still be zero during this resize measurement.
         if (!label || parseFloat(css.getPropertyValue("--lab")) < 0.05) continue;
         bottom = Math.max(bottom, entry.offsetTop + parseFloat(css.getPropertyValue("--hy"))
-          + parseFloat(css.getPropertyValue("--hs")) * 29 + 2 + label.offsetHeight);
+          + parseFloat(css.getPropertyValue("--hs")) * 29 + 2 + tall(label));
       }
       if (arc.length === 0) for (const entry of element.querySelectorAll<HTMLElement>('[data-arc-action]')) {
         const label = entry.querySelector<HTMLElement>('[data-dock-action-name]');
-        if (label) bottom = Math.max(bottom, entry.offsetTop + 42 + label.offsetHeight);
+        if (label) bottom = Math.max(bottom, entry.offsetTop + 42 + tall(label));
       }
       layout.style.setProperty("--hub-layout-switcher-extent", `${Math.ceil(bottom)}px`);
     };
