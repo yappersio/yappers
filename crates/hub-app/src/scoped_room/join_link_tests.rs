@@ -12,14 +12,14 @@
 //! the same name, per that module's own doc comment about copying rather
 //! than sharing across sibling test modules.
 
-use hub_core::room_scoped_session::{RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote};
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId},
     room_scoped_control::RoomScopedJoinPolicy,
     room_scoped_session::{
-        ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedJoinLinkRefusal,
+        ROOM_SCOPED_SESSION_ALPN, RoomScopedCloseCode, RoomScopedJoinLinkDisplayName,
+        RoomScopedJoinLinkNote, RoomScopedJoinLinkRefusal,
     },
 };
 use hub_crypto::{DeviceKeyBundle, RoomJoinLinkKey, VaultPassword};
@@ -2183,7 +2183,7 @@ async fn p8_expired_relay_entries_do_not_resurrect_or_block_a_fresh_request() {
 async fn invalid_join_name_and_note_are_rejected_before_dialing() {
     let owner = TestAccount::create("invalid-input-owner").await;
     let requester = TestAccount::create("invalid-input-requester").await;
-    let (_, _, link) = owner_creates_space_with_history_and_join_link(
+    let (room_id, _, link) = owner_creates_space_with_history_and_join_link(
         &owner,
         RoomScopedJoinPolicy::OPEN,
         test_now_ms(),
@@ -2219,13 +2219,14 @@ async fn invalid_join_name_and_note_are_rejected_before_dialing() {
             "invalid input must win over the unreachable endpoint: {result:?}"
         );
     }
+    // With the owner listening, the same requester joins through the same link with text that
+    // fits: the refusals above came from the text alone.
     let owner_runtime = spawn_runtime(&owner, &network);
-    assert!(matches!(
-        owner_runtime
-            .redeem_join_link(link, Some("x".repeat(1_000)), None)
-            .await,
-        Ok(ScopedJoinLinkRedemption::Joined(_))
-    ));
+    let joined = runtime
+        .redeem_join_link(link, Some(" Ada ".to_owned()), Some("Hi\nthere".to_owned()))
+        .await
+        .expect("text that fits joins");
+    assert_eq!(joined, ScopedJoinLinkRedemption::Joined(room_id));
     let _ = owner_runtime.shutdown().await;
     let _ = runtime.shutdown().await;
 }

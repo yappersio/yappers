@@ -360,8 +360,7 @@ use reconcile_book::{RetryBook, RetryStore, RoomWork, ServingSessions};
 const CANDIDATE_EXAMINED_BUDGET: usize = 128;
 
 use hub_core::room_scoped_session::{
-    RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, is_join_link_display_name,
-    is_join_link_note, typed_join_text,
+    RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, typed_join_link_text,
 };
 use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
@@ -1551,18 +1550,8 @@ impl ScopedRoomSessionClient {
         {
             return Ok(ScopedJoinLinkRedemption::Joined(room_id));
         }
-        let display_name = display_name
-            .as_deref()
-            .map(|value| typed_join_text(value, is_join_link_display_name))
-            .transpose()
-            .map_err(ScopedJoinError::from)?
-            .flatten();
-        let note = note
-            .as_deref()
-            .map(|value| typed_join_text(value, is_join_link_note))
-            .transpose()
-            .map_err(ScopedJoinError::from)?
-            .flatten();
+        let (display_name, note) = typed_join_link_text(display_name.as_deref(), note.as_deref())
+            .map_err(ScopedJoinError::from)?;
         let reservation =
             app.reserve_space_action(join_link.room_id())
                 .map_err(|error| match error {

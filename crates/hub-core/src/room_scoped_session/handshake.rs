@@ -48,7 +48,7 @@ pub type RoomScopedJoinLinkDisplayName = BoundedString<ROOM_SCOPED_JOIN_LINK_DIS
 /// line break.
 pub type RoomScopedJoinLinkNote = BoundedString<ROOM_SCOPED_JOIN_LINK_NOTE_BYTES>;
 
-/// Why [`typed_join_text`] refused a join-link display name or note.
+/// Why [`typed_join_link_text`] refused a join-link display name or note.
 #[derive(Debug, thiserror::Error)]
 pub enum JoinLinkTextError {
     #[error(transparent)]
@@ -57,8 +57,30 @@ pub enum JoinLinkTextError {
     Malformed,
 }
 
-/// Normalizes user input before it enters a session command.
-pub fn typed_join_text<const N: usize>(
+/// A join-link request's display name and note as typed: each trimmed, a blank one as none, and
+/// both held to the request's shape before any network work.
+pub fn typed_join_link_text(
+    display_name: Option<&str>,
+    note: Option<&str>,
+) -> Result<
+    (
+        Option<RoomScopedJoinLinkDisplayName>,
+        Option<RoomScopedJoinLinkNote>,
+    ),
+    JoinLinkTextError,
+> {
+    let display_name = display_name
+        .map(|name| typed_join_text(name, is_join_link_display_name))
+        .transpose()?
+        .flatten();
+    let note = note
+        .map(|note| typed_join_text(note, is_join_link_note))
+        .transpose()?
+        .flatten();
+    Ok((display_name, note))
+}
+
+fn typed_join_text<const N: usize>(
     value: &str,
     valid: fn(&str) -> bool,
 ) -> Result<Option<BoundedString<N>>, JoinLinkTextError> {
