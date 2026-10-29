@@ -57,6 +57,10 @@ export function previewArtFor(look: LookId, form: "window" | "phone" = "window")
   return form === "window" ? pack.previewArt : pack.phonePreviewArt ?? PhonePreviewArt;
 }
 
+export function appearanceSettingsFor(look: LookId): ComponentType | undefined {
+  return packOfLook(look).appearanceSettings;
+}
+
 const BAHNSCHRIFT = '600 16px "Hub Bahnschrift"';
 
 /**
@@ -72,7 +76,7 @@ const PACK_FONTS: Record<ExperienceId, readonly string[]> = {
   horizon: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
   pixel: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
   relay: [BAHNSCHRIFT, '400 16px "Fira Code"', '500 16px "Fira Code"'],
-  terminal: [],
+  terminal: ['400 24px "Threshold Grid"'],
 };
 
 /** Latin and Latin Extended text, so both subsets of a face load (dotted capital I, s-cedilla). */

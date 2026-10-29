@@ -1,9 +1,10 @@
-// The device-scoped appearance document (design-system 2.3). The v1 schema is
-// frozen for the whole rebuild: a later field needs version 2 with a clean
-// reset. `public/boot-appearance.js` carries an inline copy of this parser;
+// The device-scoped appearance document (design-system 2.3).
+// Pre-v1 documents reset on schema changes; there is no migration path.
+// `public/boot-appearance.js` carries an inline copy of this parser;
 // `bootParity.test.ts` keeps the two identical.
 
 import { isLookId, type LookId } from "../../shared/theme/experiences";
+import { DEFAULT_TERMINAL_COLORS, parseTerminalColors, type TerminalColors } from "./terminalColors";
 
 export const APPEARANCE_VERSION = 1;
 export const APPEARANCE_STORAGE_KEY = "hub.appearance.v1";
@@ -29,6 +30,7 @@ export interface AppearanceDocument {
   portals: AppearancePortals;
   ambient: AppearanceAmbient;
   density: AppearanceDensity;
+  terminalColors: TerminalColors;
   /** True while the value was set by the graphics safety check, not by the user. */
   autoTuned: { material: boolean; ambient: boolean };
   /** Epoch ms of the last explicit pick; null until one is committed. */
@@ -50,6 +52,7 @@ export const DEFAULT_APPEARANCE: AppearanceDocument = {
   portals: "full",
   ambient: "on",
   density: "comfortable",
+  terminalColors: DEFAULT_TERMINAL_COLORS,
   autoTuned: { material: false, ambient: false },
   pickedAt: null,
 };
@@ -63,6 +66,7 @@ const DOCUMENT_KEYS = [
   "portals",
   "ambient",
   "density",
+  "terminalColors",
   "autoTuned",
   "pickedAt",
 ] as const;
@@ -75,9 +79,11 @@ export function parseAppearance(input: unknown): AppearanceDocument | null {
   if (!isRecord(input) || !hasExactKeys(input, DOCUMENT_KEYS)) return null;
   const selection = parseSelection(input.selection);
   const autoTuned = input.autoTuned;
+  const terminalColors = parseTerminalColors(input.terminalColors);
   if (
     input.version !== APPEARANCE_VERSION ||
     selection === null ||
+    terminalColors === null ||
     !isOneOf(input.schemePreference, ["light", "dark", "system"]) ||
     !isOneOf(input.material, ["glass", "tinted", "solid"]) ||
     !isOneOf(input.motion, ["system", "full", "reduced"]) ||
@@ -101,6 +107,7 @@ export function parseAppearance(input: unknown): AppearanceDocument | null {
     portals: input.portals,
     ambient: input.ambient,
     density: input.density,
+    terminalColors,
     autoTuned: { material: autoTuned.material, ambient: autoTuned.ambient },
     pickedAt: input.pickedAt,
   };

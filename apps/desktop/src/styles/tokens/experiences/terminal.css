@@ -1,3 +1,8 @@
+@font-face {
+  font-family: "Threshold Grid";
+  src: url("../../../shared/experiences/terminal/art/threshold-grid.woff2") format("woff2") tech(color-COLRv0);
+  font-style: normal; font-weight: 400; font-display: block;
+}
 .hub-exp-terminal {
   --hub-corner: round;
   --hub-radius-xs: var(--hub-radius-control);
@@ -56,23 +61,24 @@
   --hub-glass-blur-stage: 0px;
   --hub-glass-saturate-stage: 1;
   --hub-font-ui: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
+  /* Untyped UI headings stay sans; only the four short display roles use the grid. */
   --hub-font-display: var(--hub-font-ui);
   --hub-font-label: var(--hub-font-ui);
   --hub-font-mono: Consolas, "Courier New", monospace;
   --hub-font-brand: var(--hub-font-ui);
-  --hub-type-display: 400 32px/1.2 var(--hub-font-display);
+  --hub-type-display: 400 24px/24px "Threshold Grid", var(--hub-font-ui);
   --hub-type-display-stretch: 100%;
-  --hub-type-display-tracking: -0.02em;
+  --hub-type-display-tracking: 0;
   --hub-type-display-case: none;
-  --hub-type-page-title: 500 22px/28px var(--hub-font-display);
+  --hub-type-page-title: 400 24px/24px "Threshold Grid", var(--hub-font-ui);
   --hub-type-page-title-stretch: 100%;
   --hub-type-page-title-tracking: 0;
   --hub-type-page-title-case: none;
-  --hub-type-space-title: 500 17px/24px var(--hub-font-display);
+  --hub-type-space-title: 400 24px/24px "Threshold Grid", var(--hub-font-ui);
   --hub-type-space-title-stretch: 100%;
   --hub-type-space-title-tracking: 0;
   --hub-type-space-title-case: none;
-  --hub-type-channel-title: 600 18px/24px var(--hub-font-ui);
+  --hub-type-channel-title: 400 24px/24px "Threshold Grid", var(--hub-font-ui);
   --hub-type-channel-title-stretch: 100%;
   --hub-type-channel-title-tracking: 0;
   --hub-type-channel-title-case: none;

@@ -1,6 +1,6 @@
 import type { PackPalette } from "../../theme/themePack";
 
 export const TERMINAL_PALETTE: PackPalette = {
-  spaceAccents: ["#fff"],
-  people: [{ a: "#000", b: "#000", ink: "#fff" }],
+  spaceAccents: ["var(--hub-terminal-paper)"],
+  people: [{ a: "var(--hub-terminal-ink)", b: "var(--hub-terminal-ink)", ink: "var(--hub-terminal-paper)" }],
 };

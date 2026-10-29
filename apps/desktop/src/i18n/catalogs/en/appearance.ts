@@ -33,7 +33,7 @@ export const appearanceMessages = {
     terminal: {
       name: "Threshold",
       lang: "en",
-      description: "White planets on a quiet black background.",
+      description: "Two-colour planets and a quiet workspace.",
     },
   },
   // A look is its experience name (untranslated, lang="en") and, for a
@@ -104,6 +104,16 @@ export const appearanceMessages = {
   ambientLow: "Low",
   ambientOff: "Off",
 
+  terminalColors: {
+    title: "Threshold colours", note: "Ink and paper · only on this device.",
+    presets: "Presets", names: { classic: "Classic", amber: "Amber", phosphor: "Phosphor",
+      ice: "Ice blue", inverted: "Inverted" },
+    ink: "Ink", paper: "Paper", custom: (name: string) => `Custom ${name.toLowerCase()}`,
+    hex: "Enter a hex colour, such as #FFCC66.",
+    contrast: (ratio: string) => `Not applied: ${ratio}:1 contrast. Choose at least 7:1.`,
+    readable: "Readable pair. Preview live; keep changes to save.", preview: "Colour preview",
+    sample: "Home", sampleBody: "A quiet place for your conversations.",
+  },
   densityComfortable: "Comfortable",
   densityCompact: "Compact",
 } as const;

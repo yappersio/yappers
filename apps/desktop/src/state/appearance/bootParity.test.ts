@@ -124,7 +124,9 @@ function snapshot(root: FakeRoot) {
     classes: [...root.classes].sort(),
     dataset: root.dataset,
     colorScheme: root.colorScheme,
+    background: root.element.style.backgroundColor,
     dpr: root.props.get("--hub-dpr"),
+    colors: ["ink", "paper", "muted", "line"].map(name => root.props.get(`--hub-terminal-${name}`)),
   };
 }
 
@@ -135,6 +137,13 @@ const STORED: Array<[string, string | null]> = [
   ["absent", null],
   ["default", doc({})],
   ["fixed threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" } })],
+  ["amber threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" },
+    terminalColors: { ink: "#0B1020", paper: "#FFCC66" } })],
+  ["inverted threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" },
+    terminalColors: { ink: "#ffffff", paper: "#000000" } })],
+  ["unreadable pair", doc({ terminalColors: { ink: "#333333", paper: "#444444" } })],
+  ["invalid pair keys", doc({ terminalColors: { ink: "#000000", paper: "#ffffff", extra: 1 } as never })],
+  ["invalid pair syntax", doc({ terminalColors: { ink: "red", paper: "#ffffff" } })],
   ["threshold at night", doc({ selection: { kind: "auto", day: "sky-light", night: "terminal-dark" } })],
   ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
   ["match windows sky", doc({ selection: { kind: "auto", day: "sky-light", night: "sky-dark" } })],
@@ -185,8 +194,8 @@ for (let mask = 0; mask < 16; mask += 1) {
 }
 
 describe("boot-appearance.js parity with the app", () => {
-  it("stays under 2 KiB", () => {
-    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_048);
+  it("keeps the shared colour guard and pre-paint bootstrap under 6 KiB", () => {
+    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(6_144);
   });
 
   for (const [name, stored] of STORED) {

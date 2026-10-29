@@ -180,6 +180,8 @@ export interface ThemePack<L extends LookId = LookId> {
   phonePreviewArt?: ComponentType<{ look: L }>;
   /** Optional optical mark; the shared brand consumer keeps its behavior in other packs. */
   brandMark?: ComponentType<{ size?: number }>;
+  /** Optional look-owned controls inside the shared Appearance page. */
+  appearanceSettings?: ComponentType;
   /** The phone's kit (shared/theme/mobileKit.ts): lazy, loaded only in the mobile runtime. */
   mobile?: () => Promise<MobileKit>;
   /**

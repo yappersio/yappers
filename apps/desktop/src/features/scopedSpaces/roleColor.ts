@@ -9,6 +9,7 @@
 // is drawn on in that look (hue and saturation stay). The swatches and the
 // stored value keep the chosen colour.
 
+import { normalizeHex } from "../../shared/format/color";
 import { SCOPED_ROLE_COLOR_MAX } from "../../bridge/scopedRolesBridge";
 import { contrastRatio, parseColor, type Rgba } from "../../shared/theme/contrastPairs";
 import type { LookId } from "../../shared/theme/experiences";
@@ -58,10 +59,8 @@ export function roleColorText(color: number): string {
  * case, surrounding whitespace ignored; `null` for anything else.
  */
 export function parseRoleColorText(text: string): number | null {
-  const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/iu.exec(text.trim());
-  if (match === null) return null;
-  const digits = match[1].length === 3 ? [...match[1]].map((digit) => digit + digit).join("") : match[1];
-  return Number.parseInt(digits, 16);
+  const hex = normalizeHex(text);
+  return hex === null ? null : Number.parseInt(hex.slice(1), 16);
 }
 
 /** What the custom colour field holds: nothing (no colour), a colour, or text that is neither. */

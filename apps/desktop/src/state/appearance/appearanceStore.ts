@@ -12,6 +12,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import { DEFAULT_APPEARANCE, type AppearanceDocument, type PickerChoice } from "./appearanceSchema";
 import { readAppearanceWithState, writeAppearance } from "./appearanceStorage";
+import { parseTerminalColors } from "./terminalColors";
 
 export type AppearancePatch = Partial<Omit<AppearanceDocument, "version">>;
 
@@ -49,7 +50,8 @@ export interface AppearanceStoreOptions {
  * user's own choice.
  */
 function clearTunedFlags(base: AppearanceDocument, patch: AppearancePatch): AppearanceDocument {
-  const next: AppearanceDocument = { ...base, ...patch, version: 1 };
+  const next: AppearanceDocument = { ...base, ...patch, version: 1,
+    terminalColors: parseTerminalColors(patch.terminalColors ?? base.terminalColors) ?? base.terminalColors };
   if (patch.autoTuned !== undefined) return next;
   return {
     ...next,
@@ -103,6 +105,8 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
         const rendering = ["material", "motion", "portals", "ambient", "density"] as const;
         const hasPreview = pending !== null && (
           rendering.some((key) => pending[key] !== next[key]) ||
+          pending.terminalColors.ink !== next.terminalColors.ink ||
+          pending.terminalColors.paper !== next.terminalColors.paper ||
           pending.autoTuned.material !== next.autoTuned.material ||
           pending.autoTuned.ambient !== next.autoTuned.ambient
         );

@@ -14,6 +14,7 @@ describe("parseAppearance", () => {
       portals: "off",
       ambient: "off",
       density: "compact",
+      terminalColors: { ink: "#0b1020", paper: "#ffcc66" },
       autoTuned: { material: true, ambient: true },
       pickedAt: 1_758_800_000_000,
     };

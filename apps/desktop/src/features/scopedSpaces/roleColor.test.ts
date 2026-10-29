@@ -124,10 +124,13 @@ describe("the surfaces a name is drawn on", () => {
         "surface-overlay-solid",
       ]) {
         expect(tokens[name], name).toBeDefined();
-        fromFile.push(tokens[name].toLowerCase());
+        const color = parseColor(tokens[name], tokens)!;
+        fromFile.push(`${color.r},${color.g},${color.b}`);
       }
       expect([...new Set(fromFile)].sort()).toEqual(
-        [...ROLE_TEXT_SURFACES[look]].map((value) => value.toLowerCase()).sort(),
+        [...ROLE_TEXT_SURFACES[look]].map(value => {
+          const color = parseColor(value)!; return `${color.r},${color.g},${color.b}`;
+        }).sort(),
       );
     });
   }

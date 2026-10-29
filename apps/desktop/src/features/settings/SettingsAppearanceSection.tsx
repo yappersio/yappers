@@ -1,9 +1,10 @@
 import { Check, Play, RotateCcw } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
 import { useAppearance } from "../../shared/theme/useAppearance";
+import { appearanceSettingsFor } from "../../shared/theme/packRegistry";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -85,6 +86,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const saveFailed = useAppearanceStore((state) => state.saveFailed);
   const homePlace = useHomePlace();
   const {effective:{look}}=useAppearance();
+  const LookSettings = appearanceSettingsFor(look);
   const [homeIntent,setHomeIntent]=useState<{accountId:string;look:string;key:string}|null>(null);
   const homeIntentRef=useRef<{accountId:string;look:string;key:string}|null>(null);
   const scope=`${accountId}:${look}`;const homeScope=useRef(scope);homeScope.current=scope;
@@ -133,6 +135,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       </SettingsGroup>
 
       {/* The picker legend names this group. */}
+      {LookSettings && <SettingsGroup><Suspense fallback={null}><LookSettings /></Suspense></SettingsGroup>}
       <SettingsGroup>
         <BackdropPicker key={`${accountId}:${look}`} look={look} legend={text.homePlace} value={displayedHome}
           onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
