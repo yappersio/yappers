@@ -110,10 +110,10 @@ export function voiceLinkSignature(participants: readonly ScopedVoiceParticipant
     .join(",");
 }
 
-/** `spaceId`'s presence facts while `held` (this device is in its voice channel); nothing otherwise. */
+/** `spaceId`'s presence facts while `held` (this device is in its voice channel), else none. */
 export function useVoicePresence(spaceId: string, held: boolean, signature: string): VoicePresence {
   const activation = useScopedVoiceStore((state) => state.activation);
-  useEffect(() => (held ? holdVoicePresence(spaceId) : undefined), [spaceId, held, activation]);
+  useEffect(() => (held ? holdVoicePresence(spaceId) : undefined), [spaceId, held]);
   useEffect(() => {
     if (held) refreshVoicePresence(spaceId);
   }, [spaceId, held, signature, activation]);
