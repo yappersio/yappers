@@ -1022,9 +1022,9 @@
 
 .hub-exp-night .hub-scope-night-lines.hub-part-train {
   position: absolute;
-  inset-inline-start: 22px;
+  inset-inline-start: calc(var(--hub-space-2) + var(--night-rail-x) - var(--night-rail-w));
   inset-block-start: 0;
-  width: 4px;
+  width: calc(2 * var(--night-rail-w));
   height: 34px;
   border-radius: var(--night-radius-train);
   opacity: 0;

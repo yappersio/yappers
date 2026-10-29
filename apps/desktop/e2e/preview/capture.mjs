@@ -945,8 +945,10 @@ async function capture(browser, group, options, defects, notes) {
           await page.locator(step.selector).first().scrollIntoViewIfNeeded();
         }
       }
-      if (await page.locator('.hub-exp-night .hub-scope-channel-list.hub-part-root').isVisible()) {
-        await auditNightLines(page);
+      const nightList = page.locator('.hub-exp-night .hub-scope-channel-list.hub-part-root')
+        .first();
+      if (await nightList.isVisible()) {
+        await auditNightLines(page).catch((error) => errors.push(`Night lines: ${error.message}`));
       }
       if (options.screenshots) {
         const regions = await page.evaluate(() => {

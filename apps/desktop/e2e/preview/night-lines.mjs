@@ -19,13 +19,15 @@ function readGeometry() {
       w: parseFloat(css.width), h: parseFloat(css.height),
       stroke: parseFloat(css.borderLeftWidth), content: css.content,
       bottomStroke: parseFloat(css.borderBottomWidth),
-      rightStroke: parseFloat(css.borderRightWidth), radius: parseFloat(css.borderBottomRightRadius),
+      rightStroke: parseFloat(css.borderRightWidth),
+      radius: parseFloat(css.borderBottomRightRadius),
     };
   };
   return [...document.querySelectorAll(select("channel-list", "root"))]
     .filter(visible).map((list) => {
       const sections = [...list.querySelectorAll(select("channel-list", "category"))];
       return sections.map((section) => ({
+        open: section.querySelector(select("disclosure", "root")).dataset.state === "open",
         track: box(section, "::before"),
         terminal: getComputedStyle(section, "::after").content,
         stations: [...section.querySelectorAll(
@@ -71,8 +73,8 @@ function auditRoster({ branch, channel, next, avatars }, track, terminal, near, 
   assert.ok(end - 1 <= track.y + track.h + 0.5, "loop return must reach main track");
   assert.ok(end > avatars.at(-1).box.y + avatars.at(-1).box.h, "loop passes last avatar");
   if (next) assert.ok(end <= next.y, "loop returns before next channel");
-  let connectors = 0;
-  for (const [index, { box, row, speaking, connector, opacity, ring, ringSpread }] of avatars.entries()) {
+  for (const [index, avatar] of avatars.entries()) {
+    const { box, row, speaking, connector, opacity, ring, ringSpread } = avatar;
     assert.ok(!intersects(box, track) && !intersects(box, branch), "Avatar intersects rail");
     near(box.y + box.h / 2, row.y + row.h / 2, "avatar centred in row");
     if (index) near(box.y - avatars[index - 1].box.y, 28, "even avatar spacing");
@@ -94,9 +96,7 @@ function auditRoster({ branch, channel, next, avatars }, track, terminal, near, 
         y: other.box.y - other.ringSpread, w: other.box.w + 2 * other.ringSpread,
         h: other.box.h + 2 * other.ringSpread }), "connector touches another avatar");
     }
-    connectors++;
   }
-  return connectors;
 }
 
 export async function auditNightLines(page) {
@@ -105,13 +105,15 @@ export async function auditNightLines(page) {
       .map((animation) => animation.finished)));
   const lists = await page.evaluate(readGeometry);
   assert.ok(lists.length, "Night channel list must be visible");
-  let stations = 0, avatars = 0, loops = 0, connectors = 0;
   const near = (a, b, label) => assert.ok(Math.abs(a - b) <= 0.5, `${label}: ${a} / ${b}`);
   const intersects = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x
     && a.y < b.y + b.h && a.y + a.h > b.y;
   for (const sections of lists) {
-    for (const [index, { track, terminal, stations: stops, rosters }] of sections.entries()) {
+    for (const [index, { track, terminal, open, stations: stops, rosters }] of sections.entries()) {
       assert.notEqual(track.content, "none", "A section must own its track");
+      if (index === sections.length - 1 && !open) {
+        assert.notEqual(terminal, "none", "folded final category keeps its terminal");
+      }
       const centre = track.x + track.w / 2;
       if (index) {
         const previous = sections[index - 1].track;
@@ -125,17 +127,13 @@ export async function auditNightLines(page) {
           && stop.y + stop.h / 2 <= track.y + track.h + 0.5, `${name}: track coverage`);
         assert.deepEqual([stop.w, stop.h, stop.stroke], [12, 12, 2], `${name}: uniform station`);
         for (const value of [stop.x, stop.y, track.x, track.y, track.w]) {
-          assert.ok(Math.abs(value - Math.round(value)) < 0.01, `${name}: fractional pixel ${value}`);
+          assert.ok(Math.abs(value - Math.round(value)) < 0.01,
+            `${name}: fractional pixel ${value}`);
         }
-        stations++;
       }
       for (const roster of rosters) {
-        connectors += auditRoster(roster, track, terminal, near, intersects);
-        avatars += roster.avatars.length;
-        loops++;
+        auditRoster(roster, track, terminal, near, intersects);
       }
     }
   }
-  return { stations, avatars, loops, connectors,
-    sections: lists.reduce((sum, list) => sum + list.length, 0) };
 }

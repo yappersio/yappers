@@ -341,9 +341,13 @@
 .hub-exp-night {
   /* .lines: channels are stations on the Space's line */
   .hub-scope-channel-list.hub-part-root {
-    --night-channel-h: 30px;
-    :root[data-mobile-runtime] & { --night-channel-h: 48px; }
-    padding: 0 8px 8px;
+    --night-channel-h: var(--hub-layout-row-h);
+    --night-voice-half: calc(max(var(--night-channel-h), var(--hub-hit-min)) / 2);
+    /* Rail x is the station centre; w is the stroke shared by the track and voice loop. */
+    --night-rail-x: 16px;
+    --night-rail-w: 2px;
+    --night-branch-x: calc(var(--night-rail-x) + 20px);
+    padding: 0 var(--hub-space-2) var(--hub-space-2);
   }
 
   .hub-scope-channel-list.hub-part-category,
@@ -353,7 +357,15 @@
   }
 
   .hub-scope-channel-list.hub-part-category:has(
-    .hub-part-rows > :last-child .hub-scope-voice-channel.hub-part-participants
+    > .hub-scope-disclosure[data-state="open"] .hub-part-rows
+      > :last-child .hub-scope-voice-channel.hub-part-row
+  ) {
+    --night-line-end: var(--night-voice-half);
+  }
+
+  .hub-scope-channel-list.hub-part-category:has(
+    > .hub-scope-disclosure[data-state="open"] .hub-part-rows
+      > :last-child .hub-scope-voice-channel.hub-part-participants
   ) {
     --night-line-end: 1px;
     &:last-of-type::after { content: none; }
@@ -364,8 +376,8 @@
     content: "";
     position: absolute;
     inset-block: 0;
-    inset-inline-start: 14px;
-    inline-size: 4px;
+    inset-inline-start: calc(var(--night-rail-x) - var(--night-rail-w));
+    inline-size: calc(2 * var(--night-rail-w));
     background: var(--space-accent, var(--hub-accent));
     box-shadow: var(--night-rail-glow, none);
     opacity: 0.5;
@@ -373,11 +385,11 @@
   }
 
   .hub-scope-channel-list.hub-part-category:has(.hub-scope-voice-channel)::before {
-    inset-inline-start: 12px;
-    inline-size: 8px;
+    inset-inline-start: calc(var(--night-rail-x) - 2 * var(--night-rail-w));
+    inline-size: calc(4 * var(--night-rail-w));
     box-sizing: border-box;
-    border-inline: 2px solid var(--space-accent, var(--hub-accent));
-    border-block: 2px solid var(--space-accent, var(--hub-accent));
+    border-inline: var(--night-rail-w) solid var(--space-accent, var(--hub-accent));
+    border-block: var(--night-rail-w) solid var(--space-accent, var(--hub-accent));
     background: none;
     box-shadow: none;
   }
@@ -389,11 +401,11 @@
   .hub-scope-channel-list.hub-part-category:last-of-type::after {
     content: "";
     position: absolute;
-    inset-inline-start: 9px;
-    inset-block-end: calc(var(--night-line-end) - 2px);
-    inline-size: 14px;
-    block-size: 4px;
-    border-radius: 2px;
+    inset-inline-start: calc(var(--night-rail-x) - 6px - var(--night-rail-w) / 2);
+    inset-block-end: calc(var(--night-line-end) - var(--night-rail-w));
+    inline-size: calc(12px + var(--night-rail-w));
+    block-size: calc(2 * var(--night-rail-w));
+    border-radius: var(--night-rail-w);
     background: var(--space-accent, var(--hub-accent));
     opacity: 0.7;
     pointer-events: none;
@@ -405,7 +417,7 @@
     gap: 2px;
     min-block-size: 0;
     block-size: 36px;
-    padding: 9px 8px 0 36px;
+    padding: 9px 8px 0 var(--night-branch-x);
     border-radius: var(--hub-radius-md);
     background: none;
     color: var(--night-text-lo, var(--hub-text-tertiary));
@@ -460,12 +472,11 @@
     visibility: hidden;
   }
 
-  /* .row: 30 px, the name at 36, no glyph; a private channel's lock sits at the end */
+  /* A private channel's lock sits at the end; every station shares the rail's centre. */
   .hub-scope-channel-row.hub-part-link {
-    block-size: var(--night-channel-h);
     gap: 0;
     margin-block: 0;
-    padding: 0 8px 0 36px;
+    padding: 0 8px 0 var(--night-branch-x);
     border-radius: var(--hub-radius-md);
     color: var(--hub-text-secondary);
     font: 400 14.5px/1 var(--hub-font-ui);
@@ -515,13 +526,14 @@
     content: "";
     position: absolute;
     inset-block-start: 50%;
-    inset-inline-start: 10px;
+    inset-inline-start: calc(var(--night-rail-x) - 6px);
     z-index: var(--hub-layer-local-raised);
     inline-size: 12px;
     block-size: 12px;
     margin-block-start: -6px;
     box-sizing: border-box;
-    border: 2px solid color-mix(in srgb, var(--space-accent, var(--hub-accent)) 80%, transparent);
+    border: var(--night-rail-w) solid
+      color-mix(in srgb, var(--space-accent, var(--hub-accent)) 80%, transparent);
     border-radius: var(--hub-radius-avatar);
     background: var(--hub-surface-reading-solid);
   }

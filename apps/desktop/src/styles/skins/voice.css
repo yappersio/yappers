@@ -376,10 +376,9 @@
 
 /* The category owns the track; the row's upper curve feeds one roster branch. */
 .hub-exp-night .hub-scope-voice-channel.hub-part-row {
-  block-size: var(--night-channel-h);
   margin-block: 0;
   gap: 0;
-  padding: 0 8px 0 36px;
+  padding: 0 8px 0 var(--night-branch-x);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
   font: 400 14.5px/1 var(--hub-font-ui);
@@ -428,12 +427,12 @@
 .hub-exp-night .hub-scope-voice-channel.hub-part-participants::before {
   content: "";
   position: absolute;
-  inset-block-start: calc(var(--night-channel-h) / -2);
+  inset-block-start: calc(-1 * var(--night-voice-half));
   inset-block-end: 0;
-  inset-inline-start: 19px;
-  inline-size: 17px;
-  border-block: 2px solid var(--night-line, var(--hub-accent));
-  border-inline-end: 2px solid var(--night-line, var(--hub-accent));
+  inset-inline-start: calc(var(--night-rail-x) + 1.5 * var(--night-rail-w));
+  inline-size: calc(var(--night-branch-x) - var(--night-rail-x) - 1.5 * var(--night-rail-w));
+  border-block: var(--night-rail-w) solid var(--night-line, var(--hub-accent));
+  border-inline-end: var(--night-rail-w) solid var(--night-line, var(--hub-accent));
   border-start-end-radius: 10px;
   border-end-end-radius: 10px;
   opacity: 0.55;
@@ -445,7 +444,7 @@
   position: relative;
   gap: 8px;
   block-size: 28px;
-  padding: 0 8px 0 72px;
+  padding: 0 8px 0 calc(var(--night-branch-x) + 36px);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
   font: 400 13.5px/1 var(--hub-font-ui);
@@ -454,16 +453,16 @@
 .hub-exp-night .hub-scope-voice-participant.hub-part-root > .hub-scope-avatar {
   position: absolute;
   inset-block-start: 4px;
-  inset-inline-start: 44px;
+  inset-inline-start: calc(var(--night-branch-x) + 8px);
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-branch {
   position: absolute;
-  inset-inline-start: 35px;
-  inset-block-start: 13px;
+  inset-inline-start: calc(var(--night-branch-x) - var(--night-rail-w) / 2);
+  inset-block-start: calc(14px - var(--night-rail-w) / 2);
   display: block;
   inline-size: 6px;
-  block-size: 2px;
+  block-size: var(--night-rail-w);
   background: var(--night-line, var(--hub-accent));
   transform: scaleX(0);
   transform-origin: left center;
