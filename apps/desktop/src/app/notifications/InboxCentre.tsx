@@ -38,11 +38,10 @@ const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
-let opener: HTMLElement | null = null;
 export function openInbox(origin: HTMLElement | null = null) {
-  opener = origin ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
+  const opener = origin ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
   opener?.focus({ preventScroll: true });
-  inboxStore.setState({ open: true });
+  inboxStore.setState({ open: true, opener });
 }
 export function InboxBell({ mobile = false }: { mobile?: boolean }) {
   const { locale } = useI18n();
@@ -54,13 +53,17 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
   const count = document.items.filter(
     (item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences),
   ).length;
+  const badge = count > 0 ? <HubBadge className="inbox-unread-badge" kind="attention"
+    tone="danger" emphasis="solid" size="xs" value={count}
+    format={(n) => (n > (mobile ? 9 : 99) ? mobile ? "9+" : "99+" : String(n))} /> : undefined;
   return (
     <HubIconButton
       className={
         mobile ? "inbox-bell mobile-inbox-bell" : "inbox-bell hub-scope-sysnav hub-part-item"
       }
       label={`${text.title}${count ? ` (${count})` : ""}`}
-      icon={<Bell size={mobile ? 22 : 18} aria-hidden="true" />}
+      icon={mobile ? <span className="inbox-bell-glyph"><Bell size={22} aria-hidden="true" />
+        {badge}</span> : <Bell size={18} aria-hidden="true" />}
       aria-haspopup="dialog"
       aria-expanded={open}
       data-inbox-bell=""
@@ -70,25 +73,14 @@ export function InboxBell({ mobile = false }: { mobile?: boolean }) {
         if (open) inboxStore.setState({ open: false });
         else openInbox(event.currentTarget);
       }}
-      badge={
-        count > 0 ? (
-          <HubBadge
-            className="inbox-unread-badge"
-            kind="attention"
-            tone="danger"
-            emphasis="solid"
-            size="xs"
-            value={count}
-            format={(n) => (n > 99 ? "99+" : String(n))}
-          />
-        ) : undefined
-      }
+      badge={mobile ? undefined : badge}
     />
   );
 }
 
 export function InboxCentre({ accountId }: { accountId: string }) {
   const open = useStore(inboxStore, (s) => s.open);
+  const opener = useStore(inboxStore, (s) => s.opener);
   const { messages } = useI18n();
   const navigated = useRef(false);
   useEffect(() => {
@@ -105,7 +97,7 @@ export function InboxCentre({ accountId }: { accountId: string }) {
       morphFrom={opener}
       initialFocus="close"
       returnFocus={() => !navigated.current}
-      focusFallback={() => opener}
+      focusFallback={() => inboxStore.getState().opener}
       contentProps={{ "data-inbox-centre": "", "data-mobile-page": "" }}
     >
       <InboxContents

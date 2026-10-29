@@ -252,11 +252,11 @@ export const messagesMessages: MessageCatalog["messages"] = {
   profileUnavailableDetail:
     "Bu kişiyle artık arkadaş değilsin; profili gösterilmiyor.",
   profileAbout: "Hakkında",
-  profileRelationship: "İlişki",
   localControls: "Bu cihazda",
   localControlsDetail:
     "Her cihazın kendi geçmişini tutar.",
   clearThisDeviceEllipsis: "Bu cihazdan temizle…",
+  clearOnThisDeviceEllipsis: "Bu cihazda temizle…",
   clearThisDeviceTitle: "Bu cihazdan temizlensin mi?",
   clearThisDeviceDetail: (name: string) =>
     `${name} ile sohbetin bu cihazdan silinir. Geri alınamaz.`,

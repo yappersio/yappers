@@ -33,6 +33,56 @@ use hub_core::{
 const ACCEPTED_AT_MS: u64 = 10_000;
 
 #[test]
+fn video_hint_round_trips_in_the_hello_extension() {
+    use hub_core::codec::{decode_canonical_body, encode_canonical_body};
+    let mut hello = initiator_hello();
+    hello.ext.video = Some(true);
+    let bytes = encode_canonical_body(&hello).unwrap();
+    assert_eq!(
+        decode_canonical_body::<AudioSessionHello>(&bytes).unwrap(),
+        hello
+    );
+
+    // An older reader retains the even hint as opaque data and otherwise treats it as voice.
+    #[derive(serde::Deserialize)]
+    struct OlderHello {
+        _version: WireVersion,
+        _role: AudioSessionRole,
+        _parameters: AudioSessionParameters,
+        _connection_nonce: AudioSessionNonce,
+        ext: hub_core::codec::OpaqueExtensions,
+    }
+    let older: OlderHello = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        older.ext.unknown.iter().collect::<Vec<_>>(),
+        vec![(2, [1].as_slice())]
+    );
+}
+
+#[test]
+fn missing_video_hint_means_voice() {
+    use hub_core::codec::{decode_canonical_body, encode_canonical_body};
+    let bytes = encode_canonical_body(&initiator_hello()).unwrap();
+    let hello = decode_canonical_body::<AudioSessionHello>(&bytes).unwrap();
+    assert!(!hello.ext.video.unwrap_or(false));
+}
+
+#[test]
+fn video_hello_tolerates_unknown_optional_fields() {
+    use hub_core::codec::{decode_canonical_body, encode_canonical_body};
+    let mut bytes = encode_canonical_body(&initiator_hello()).unwrap();
+    // One region: known video field 2, followed by unknown ignorable field 4.
+    bytes.extend([6, 2, 1, 1, 4, 1, 0xaa]);
+    let hello = decode_canonical_body::<AudioSessionHello>(&bytes).unwrap();
+    assert_eq!(hello.ext.video, Some(true));
+    assert_eq!(
+        hello.ext.unknown.iter().collect::<Vec<_>>(),
+        vec![(4, [0xaa].as_slice())]
+    );
+    assert_eq!(encode_canonical_body(&hello).unwrap(), bytes);
+}
+
+#[test]
 fn protocol_constants_domains_and_limits_are_exact() {
     assert_eq!(ALPN_LIVE_AUDIO, b"/hub/live-audio/1");
     assert_eq!(AUDIO_SESSION_EXPORTER_LABEL, b"EXPORTER-hub-live-audio-v1");

@@ -41,6 +41,7 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
   return {
     callId: CALL_ID,
     peerAccountId: PEER,
+    video: false,
     direction: "incoming",
     phase: "ringing",
     startedAtMs: 1_000,
@@ -62,6 +63,7 @@ function ended(
   return { owner: OWNER, reason: null, entry: {
     callId: CALL_ID,
     peerAccountId: PEER,
+    video: false,
     direction,
     outcome,
     startedAtMs: 1_000,
@@ -164,7 +166,8 @@ describe("starting and stopping", () => {
     expect(h.stages.at(-1)).toBeNull();
 
     h.handlers.changed?.(state({ direction: "outgoing" }));
-    h.handlers.incoming?.({ owner: OWNER, callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 1 });
+    h.handlers.incoming?.({ owner: OWNER, callId: CALL_ID, peerAccountId: PEER, video: false,
+      ringingSinceMs: 1 });
     h.handlers.changed?.(state({}));
     h.handlers.ended?.(ended("missed", "incoming"));
     h.showWindow();
@@ -225,7 +228,8 @@ describe("what the events do", () => {
 });
 
 describe("the system notification of a ring", () => {
-  const ring: DmCallIncoming = { owner: OWNER, callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 5 };
+  const ring: DmCallIncoming = { owner: OWNER, callId: CALL_ID, peerAccountId: PEER, video: false,
+    ringingSinceMs: 5 };
 
   it("names the caller when the window is unseen", async () => {
     const h = harness({ attended: false });
@@ -278,7 +282,7 @@ describe("a call that ended", () => {
     const deps: DmCallActionDeps = { arbiter: { run: async (_intent, _voice, act) => ({ status: "done", value: await act() }) },
       voice: { read: () => null, busy: () => false, subscribe: () => () => {}, leave: async () => true },
       messages: () => enCatalog, notify: vi.fn() };
-    const starting = startDmCall(h.store, PEER, deps);
+    const starting = startDmCall(h.store, PEER, false, deps);
     const event = { ...ended("unavailable", "outgoing"), reason: "authority_changed" as const };
     h.handlers.ended?.(event); expect(h.notices).toHaveLength(0);
     answer({ state: { ...IDLE_DM_CALL_STATE, owner: OWNER }, initiation: { owner: OWNER, callId: CALL_ID } });
@@ -296,7 +300,7 @@ describe("a call that ended", () => {
     const deps: DmCallActionDeps = { arbiter: { run: async (_intent, _voice, act) => ({ status: "done", value: await act() }) },
       voice: { read: () => null, busy: () => false, subscribe: () => () => {}, leave: async () => true },
       messages: () => enCatalog, notify: vi.fn() };
-    const starting = startDmCall(h.store, PEER, deps);
+    const starting = startDmCall(h.store, PEER, false, deps);
     h.handlers.ended?.({ ...ended("failed", "outgoing"), reason: "contact_ended" });
     if (boundary === "account") { h.owner.start("acc-2"); h.owner.start("acc-1"); }
     else { h.owner.start("acc-1", { current: () => true, accepts: () => true, locked: true }); h.owner.start("acc-1"); }
@@ -346,7 +350,8 @@ describe("a call that ended", () => {
     h.owner.start("acc-1", { current: () => true, accepts: () => true, locked: true });
     expect(h.store.getState().state.call?.phase).toBe("in_call");
     await h.settle();
-    h.handlers.incoming?.({ owner: OWNER, callId: CALL_ID, peerAccountId: PEER, ringingSinceMs: 5 });
+    h.handlers.incoming?.({ owner: OWNER, callId: CALL_ID, peerAccountId: PEER, video: false,
+      ringingSinceMs: 5 });
     expect(h.notifier.show).toHaveBeenLastCalledWith({ title: enCatalog.calls.notificationTitleHidden, body: enCatalog.calls.notificationBody });
     h.handlers.ended?.({ ...ended("failed", "incoming"), reason: "authority_changed" });
     expect(h.notices).toHaveLength(0);

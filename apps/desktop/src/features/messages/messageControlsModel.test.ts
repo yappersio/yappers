@@ -36,7 +36,6 @@ describe("conversation controls", () => {
       displayName: "Ada",
       about: "About",
       status: "Ready",
-      relationship: "accepted",
     });
     expect(projection).not.toHaveProperty("hasAvatar");
     expect(projection).not.toHaveProperty("revision");

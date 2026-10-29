@@ -371,7 +371,9 @@
     --hub-control-compact: 48px;
     --hub-control-default: 48px;
   }
-  :root[data-mobile-runtime] :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]) {
+  /* Author names share the avatar's larger profile target without stretching the text line. */
+  :root[data-mobile-runtime]
+    :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]):not(.mobile-chat-author) {
     min-block-size: 48px;
     min-inline-size: 48px;
   }

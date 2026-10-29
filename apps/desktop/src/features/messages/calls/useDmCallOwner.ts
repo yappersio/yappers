@@ -34,6 +34,8 @@ import {
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 
+import { useDmVideoIntent } from "./useDmVideoIntent";
+
 import { createDmCallRinger } from "./dmCallAlerts";
 import { refreshDmCallState } from "./dmCallActions";
 import { dmCallLogStore } from "./dmCallLogStore";
@@ -78,7 +80,18 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
     peerName: peerNameOf,
     missed: entry => {
       const accountId = dmCallStore.getState().accountId;
-      if (accountId) publishInboxEvent(accountId, { id: `missed:${entry.callId}`, kind: "missedCall", at: entry.endedAtMs, actor: peerNameOf(entry.peerAccountId), context: "", source: { type: "call", peer: entry.peerAccountId, callId: entry.callId, endedAt: entry.endedAtMs }, ext: {} });
+      if (accountId) publishInboxEvent(accountId, {
+        id: `missed:${entry.callId}`,
+        kind: "missedCall",
+        at: entry.endedAtMs,
+        actor: peerNameOf(entry.peerAccountId),
+        context: "",
+        source: {
+          type: "call", peer: entry.peerAccountId, callId: entry.callId,
+          endedAt: entry.endedAtMs, video: entry.video === true,
+        },
+        ext: {},
+      });
     },
     notify: (notice) => void toast.show(notice),
     onShown: onWindowShown,
@@ -86,6 +99,7 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
 }
 
 export function useDmCallOwner(accountId: string): void {
+  useDmVideoIntent();
   const { messages } = useI18n();
   const latest = useRef(messages);
   latest.current = messages;

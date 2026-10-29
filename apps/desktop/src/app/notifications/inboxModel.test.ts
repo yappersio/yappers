@@ -188,7 +188,7 @@ describe("notification source reconciliation", () => {
     ).toBe("read");
   });
   it("resolves returned calls only after the missed call and for the same peer", () => {
-    const call = item({ type: "call", peer: "aiko", callId: "c1", endedAt: 100 });
+    const call = item({ type: "call", video: false, peer: "aiko", callId: "c1", endedAt: 100 });
     expect(resolveInboxItem(call, { returnedCalls: { kenji: 200, aiko: 99 } })).toBeNull();
     expect(resolveInboxItem(call, { returnedCalls: { aiko: 101 } })).toBe("returned");
   });

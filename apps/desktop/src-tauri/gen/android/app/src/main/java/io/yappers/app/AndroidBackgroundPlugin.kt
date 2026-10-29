@@ -10,6 +10,8 @@ import app.tauri.plugin.Plugin
 
 @InvokeArg internal class BackgroundNoticeArgs {
   var accountId: String = ""; var title: String = ""; var body: String = ""
+  var video: Boolean = false
+  var videoTitleHidden: String = ""
   var target: String? = null; var callId: String? = null; var callerName: String? = null
 }
 
@@ -26,7 +28,8 @@ class AndroidBackgroundPlugin(private val activity: Activity) : Plugin(activity)
 
   @Command fun ring(invoke: Invoke) = activity.runOnUiThread {
     val args = invoke.parseArgs(BackgroundNoticeArgs::class.java)
-    shown(invoke, engine()?.ring(args.accountId, args.callId ?: "", args.title, args.body, args.target, args.callerName) == true)
+    shown(invoke, engine()?.ring(args.accountId, args.callId ?: "", args.title, args.body,
+      args.target, args.video, args.videoTitleHidden, args.callerName) == true)
   }
 
   @Command fun cancelRing(invoke: Invoke) = activity.runOnUiThread {

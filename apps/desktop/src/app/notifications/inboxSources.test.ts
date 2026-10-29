@@ -33,6 +33,7 @@ vi.mock("../../features/backup/backupBuddyStore", async (original) => ({
   refreshBackupBuddies: vi.fn().mockResolvedValue(undefined),
 }));
 import { startInboxSources } from "./inboxSources";
+import { createInboxSpaceSources } from "./inboxSpaceSources";
 import { createHarness } from "./notificationHarness";
 import {
   ME,
@@ -570,3 +571,32 @@ it("message-only query changes do not rebuild relationship names", async () => {
     expect(build).toHaveBeenCalledTimes(3);
   } finally { build.mockRestore(); }
 });
+
+it.each(["evicted", "hidden", "account", "stopped"])(
+  "a late marker does not restore a %s channel baseline",
+  async (change) => {
+    await pendingMention();
+    let finish!: (cursor: string | null) => void;
+    io.marker.mockReturnValueOnce(new Promise<string | null>((resolve) => { finish = resolve; }));
+    const source = createInboxSpaceSources({
+      accountId: ME, startedAt: Date.now(), active: () => true,
+      changed: new WeakSet(), schedule: vi.fn(), emit: vi.fn(),
+      allowed: () => false, spaceName: () => "Tokyo",
+    }, () => ({ names: new Map(), friends: new Set() }), {}, vi.fn());
+    const key = scopedChannelsKey(SPACE);
+    scopedSpaceQueryStore.getState().replace(key, {
+      kind: "channels", spaceId: SPACE, status: "ready", requestGeneration: 1,
+      errorCode: null, categories: [], channels: [channelSummary({ channelId: GENERAL })],
+    });
+    const cursors = source.read(Date.now()).channelCursors;
+    expect(io.marker).toHaveBeenCalledExactlyOnceWith(SPACE, GENERAL);
+    if (change === "evicted") scopedSpaceQueryStore.getState().remove(key);
+    if (change === "hidden") channels(0, 0);
+    if (change === "account") scopedSpaceQueryStore.getState().activateAccount(BOB);
+    if (change === "stopped") source.stop();
+    finish("advanced");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cursors).toEqual({});
+    source.stop();
+  },
+);

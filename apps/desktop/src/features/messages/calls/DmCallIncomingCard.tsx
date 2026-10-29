@@ -1,5 +1,6 @@
-import { Phone, PhoneOff } from "lucide-react";
+import { Phone, PhoneOff, Video } from "lucide-react";
 import { useEffect } from "react";
+import "../../../mobile/MobileCalls.css";
 
 import type { DmCall } from "../../../bridge/dmCallsBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -41,7 +42,9 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
       : null;
 
   // A ring is news even to a screen reader: said once, when it starts.
-  const incoming = messages.calls.notificationTitle(name);
+  const incoming = ring.video
+    ? messages.calls.notificationVideoTitle(name)
+    : messages.calls.notificationTitle(name);
   useEffect(() => {
     announceMessage(incoming, { politeness: "assertive", dedupeKey: `dm-call:${ring.callId}` });
   }, [incoming, ring.callId]);
@@ -50,9 +53,10 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
     <DmCallIncomingCard
       peerAccountId={ring.peerAccountId}
       name={name}
+      video={ring.video}
       leaves={voiceChannel === null ? null : { channelName, stopsStream: sharing }}
       pending={pending}
-      onAccept={() => void acceptDmCall(dmCallStore, ring.callId)}
+      onAccept={() => void acceptDmCall(dmCallStore, ring.callId, ring.video)}
       onDecline={() => void declineDmCall(dmCallStore, ring.callId)}
     />
   );
@@ -67,6 +71,7 @@ function ConnectedIncomingCard({ accountId, ring }: { accountId: string; ring: D
 export function DmCallIncomingCard({
   peerAccountId,
   name,
+  video,
   leaves,
   pending,
   onAccept,
@@ -74,6 +79,7 @@ export function DmCallIncomingCard({
 }: {
   peerAccountId: string;
   name: string;
+  video: boolean;
   /**
    * The voice channel accepting leaves: `null` in none, else its name if this device knows it, and
    * whether a screen share in it stops with it.
@@ -87,7 +93,8 @@ export function DmCallIncomingCard({
   const text = messages.calls;
   const busy = pending !== null;
   return (
-    <section data-scope="dm-call-card" data-part="root" aria-label={text.incomingLabel}
+    <section data-scope="dm-call-card" data-part="root"
+      aria-label={video ? text.incomingVideoCall : text.incomingLabel}
       className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-root"
     >
       <span data-scope="dm-call-card" data-part="avatar"
@@ -111,7 +118,7 @@ export function DmCallIncomingCard({
         <p data-scope="dm-call-card" data-part="caption" data-type="caption"
           className="hub-has-scope hub-scope-dm-call-card hub-has-part hub-part-caption"
         >
-          {text.incomingCaption}
+          {video ? text.incomingVideoCall : text.incomingCaption}
         </p>
         {leaves !== null && (
           <p data-scope="dm-call-card" data-part="leaves" data-type="caption"
@@ -142,7 +149,7 @@ export function DmCallIncomingCard({
         </HubButton>
         <HubButton
           variant="primary"
-          icon={<Phone aria-hidden="true" />}
+          icon={video ? <Video aria-hidden="true" /> : <Phone aria-hidden="true" />}
           aria-label={text.acceptCall(name)}
           state={pending === "accept" ? "busy" : "idle"}
           disabled={busy}

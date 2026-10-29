@@ -2143,7 +2143,9 @@ mod tests {
         state.scoped_voice_join(space_id, lounge).await.unwrap();
 
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32), owner.clone()).await,
+            state
+                .dm_call_start("0b".repeat(32), owner.clone(), false)
+                .await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::AlreadyInCall
             ))
@@ -2153,7 +2155,7 @@ mod tests {
 
         state.scoped_voice_leave().await.unwrap();
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32), owner).await,
+            state.dm_call_start("0b".repeat(32), owner, false).await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::NetworkUnavailable
             ))
@@ -2165,7 +2167,18 @@ mod tests {
     /// a friend's ring is accepted after the share stops and the channel is left.
     #[cfg(windows)]
     #[tokio::test]
-    async fn a_native_answer_leaves_the_voice_channel_and_its_share_then_accepts() {
+    async fn native_answer_without_video_disclosure_keeps_the_camera_off() {
+        native_answer_with_video_disclosure(false).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn native_answer_with_video_disclosure_allows_the_camera() {
+        native_answer_with_video_disclosure(true).await;
+    }
+
+    #[cfg(windows)]
+    async fn native_answer_with_video_disclosure(video: bool) {
         use crate::state::AccountSnapshot;
         use hub_net::EndpointMode;
 
@@ -2226,7 +2239,7 @@ mod tests {
                 let owner = json(caller.dm_call_state().await.unwrap())["owner"].clone();
                 if let Ok(owner) = serde_json::from_value::<crate::state::DmCallOwnerDto>(owner)
                     && caller
-                        .dm_call_start(ready.account_id.clone(), owner)
+                        .dm_call_start(ready.account_id.clone(), owner, true)
                         .await
                         .is_ok()
                 {
@@ -2244,13 +2257,16 @@ mod tests {
             assert!(callee.app.scoped_rooms().local_voice_channel().is_some());
 
             let call_id = super::super::encode_id(view.call_id.as_bytes());
-            callee.dm_call_accept_ringing(&call_id).await.unwrap();
+            callee.dm_call_accept_ringing(&call_id, video).await.unwrap();
             assert!(!share_is_live(&callee), "the share stopped first");
             assert!(
                 callee.app.scoped_rooms().local_voice_channel().is_none(),
                 "the voice channel was left"
             );
-            let call = json(callee.dm_call_state().await.unwrap())["call"].clone();
+            let state = json(callee.dm_call_state().await.unwrap());
+            assert_eq!(state["cameraOnAccept"], video);
+            let call = state["call"].clone();
+            assert_eq!(call["video"], true);
             assert_eq!(call["callId"], call_id.as_str());
             assert_ne!(call["phase"], "ringing", "the call was accepted");
         })

@@ -10,6 +10,32 @@ const TOKYO_GENERAL_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("t
 const AIKO_ROUTE = `/messages/classic/${accountId("aiko")}`;
 
 export const DM_CALLS_SCENARIOS = [
+  { id: "dm-video-header", world: "dm-video-header", route: AIKO_ROUTE },
+  { id: "dm-video-profile", world: "dm-video-header", route: AIKO_ROUTE, steps: [
+    { kind: "click-target", selector: "[data-focus-origin=conversation-profile-trigger]:visible" },
+    { kind: "wait-for", selector: "[data-profile-account-id] [data-kind=friend]" },
+    { kind: "wait-for", selector: "[data-profile-account-id] [data-part=hints] [data-user-text]" },
+  ] },
+  { id: "dm-video-space-header", world: "dm-video-header", route: TOKYO_GENERAL_ROUTE },
+  { id: "dm-video-bell", world: "dm-video-header", route: "/people" },
+  { id: "dm-video-group-profile", world: "default", route: "/messages", steps: [
+    { kind: "seed-group-controls" },
+    { kind: "wait-for", selector: ".group-chat-stage textarea" },
+    { kind: "click-target", selector: "[data-chat-identity]:not([disabled])" },
+    { kind: "wait-for", selector: ".group-info-drawer" },
+  ] },
+  { id: "dm-video-group-header", world: "default", route: "/messages",
+    steps: [{ kind: "seed-group-controls" }] },
+  { id: "dm-video-locked", world: "dm-video-incoming", route: AIKO_ROUTE, steps: [
+    { kind: "seed-inbox", variant: "dm-video-lock" },
+    { kind: "wait-for", selector: "[data-scope=lock][data-part=ring]" },
+  ] },
+  { id: "dm-video-incoming", world: "dm-video-incoming", route: AIKO_ROUTE },
+  { id: "dm-video-missed", world: "dm-video-missed", route: "/messages", steps: [
+    { kind: "seed-inbox", variant: "dm-video" },
+    { kind: "click-target", selector: "[data-inbox-bell]" },
+    { kind: "scroll-target", selector: "[data-inbox-kind='missedCall']" },
+  ] },
   { id: "dm-call-incoming", world: "dm-call-incoming", route: TOKYO_GENERAL_ROUTE },
   { id: "dm-call-incoming-in-voice", world: "dm-call-incoming-in-voice", route: TOKYO_GENERAL_ROUTE },
   { id: "dm-call-ringing-out", world: "dm-call-ringing-out", route: AIKO_ROUTE },
