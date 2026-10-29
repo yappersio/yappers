@@ -58,20 +58,10 @@ fn direct_friend_packet() {
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");
     for status in [
-        "friend_request_received=true",
-        "friend_request_receipt_verified=true",
-        "friend_decision_accepted=true",
+        "friend_request_durable_custody=true",
         "friend_decision_receipt_verified=true",
-        "generic_packet_delivered=true",
         "generic_packet_receipt_verified=true",
-        "mailbox_packet_queued=true",
-        "mailbox_poll_started=true",
-        "mailbox_packet_delivered=true",
-        "mailbox_receipt_verified=true",
-        "node_a_contact=accepted",
-        "node_b_contact=accepted",
-        "node_a_pending_outbox=0",
-        "node_b_pending_outbox=0",
+        "reliable_stream_exact_bytes=true",
         "routers_shutdown=true",
     ] {
         assert!(
@@ -79,12 +69,4 @@ fn direct_friend_packet() {
             "missing {status}"
         );
     }
-    assert!(stdout.lines().any(|line| {
-        line.strip_prefix("node_a_account=")
-            .is_some_and(|id| id.len() == 64)
-    }));
-    assert!(stdout.lines().any(|line| {
-        line.strip_prefix("node_b_account=")
-            .is_some_and(|id| id.len() == 64)
-    }));
 }

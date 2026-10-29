@@ -149,7 +149,20 @@ async fn run() {
     let mut b = start(&bob, &service).await;
     let runtime = b.active_runtime().unwrap();
     let inbox = crate::MailboxInbox::new(Arc::clone(&bob), bob_id, runtime.signing_device());
-    inbox.fetch(runtime.endpoint()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match inbox.fetch(runtime.endpoint()).await {
+                Ok(_) => break,
+                Err(crate::MailboxInboxError::Busy) => {}
+                Err(crate::MailboxInboxError::Fetch(error))
+                    if matches!(error.as_ref(), crate::mailbox::fetch::FetchError::Busy) => {}
+                Err(error) => panic!("foreground receive failed: {error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the shared receive allowance must become available");
     b.refresh_after_mutation().await.unwrap();
     let history = bob
         .message_history()
@@ -227,18 +240,30 @@ async fn wait_contact(
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             network.refresh_after_mutation().await.unwrap();
-            let view = app
-                .rebuild_account_view(network.identity().unwrap().account_id())
-                .unwrap();
-            if view
-                .snapshot
-                .id_body
-                .contacts
-                .as_slice()
-                .iter()
-                .any(|contact| contact.peer_account == peer && contact.state == state)
-            {
-                break;
+            match app.rebuild_account_view(network.identity().unwrap().account_id()) {
+                Ok(view)
+                    if view
+                        .snapshot
+                        .id_body
+                        .contacts
+                        .as_slice()
+                        .iter()
+                        .any(|contact| contact.peer_account == peer && contact.state == state) =>
+                {
+                    break;
+                }
+                Ok(_)
+                | Err(crate::RebuildAccountViewError::Store(
+                    hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+                )) => {}
+                Err(crate::RebuildAccountViewError::Prepare(error))
+                    if matches!(
+                        error.as_ref(),
+                        crate::AccountViewPublicationError::Store(
+                            hub_store::AccountViewEvidenceStoreError::PublicationInFlight,
+                        )
+                    ) => {}
+                Err(error) => panic!("peer projection failed: {error}"),
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

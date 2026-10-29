@@ -44,7 +44,6 @@ async fn tell_bursts() {
         let told = state.notify_network_change(generation).await;
         tracing::info!(
             account = told.account,
-            mailbox = told.mailbox,
             "network: Android reported a changed network; the endpoints were told"
         );
     }

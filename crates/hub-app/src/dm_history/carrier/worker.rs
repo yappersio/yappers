@@ -40,6 +40,7 @@ pub(in crate::dm_history) fn spawn(
         scan: Default::default(),
         puts: VecDeque::new(),
         failures: 0,
+        selection: None,
         #[cfg(test)]
         hook: configured.map(|config| config.hook),
     };
@@ -61,6 +62,8 @@ pub(super) struct Worker {
     scan: super::turn::Scan,
     puts: VecDeque<Instant>,
     failures: u32,
+    // Cancellation may stop awaiting a disk job; shutdown still owns its join.
+    selection: Option<JoinHandle<Result<super::turn::Batch, CarrierError>>>,
     #[cfg(test)]
     /// Scripted transport for a focused worker test.
     pub(super) hook: Option<super::test_support::SubmitHook>,
@@ -98,6 +101,9 @@ impl Worker {
         }
         // Phase 6 attaches the separate bounded secondary top-up selection here.
         let _ = tokio::time::timeout(SHUTDOWN_FLUSH, async {
+            if let Some(selection) = self.selection.take() {
+                let _ = selection.await;
+            }
             for _ in 0..PACE_SUBMITS {
                 if self.step().await.is_none_or(|next| next > Instant::now()) {
                     break;
@@ -151,10 +157,12 @@ impl Worker {
         let batch = if inline {
             select()?
         } else {
-            timeout_at(opportunity.deadline(), tokio::task::spawn_blocking(select))
+            let selection = self.selection.insert(tokio::task::spawn_blocking(select));
+            let completed = timeout_at(opportunity.deadline(), selection)
                 .await
-                .map_err(|_| FetchError::Deadline)?
-                .map_err(|_| FetchError::Poisoned)??
+                .map_err(|_| FetchError::Deadline)?;
+            self.selection = None;
+            completed.map_err(|_| FetchError::Poisoned)??
         };
         self.scan = batch.scan;
         let mut next = batch.wake_at_ms;
