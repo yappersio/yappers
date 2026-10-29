@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportMaintenance {
+    Unchanged,
+    RatesPruned,
+    ReportsChanged,
+}
+
 /// Shared startup/maintenance reclamation; no unexpired marker is evicted.
 pub(super) fn cleanup(
     write: &redb::WriteTransaction,
@@ -7,7 +14,7 @@ pub(super) fn cleanup(
     now: u64,
     banned: &[AccountId],
     keep_reporter: Option<AccountId>,
-) -> Result<bool, StoreError> {
+) -> Result<ReportMaintenance, StoreError> {
     let (first, last) = room.map_or_else(
         || (vec![0; 64], vec![255; 64]),
         |room| (key(room, &[0; 32]), key(room, &[255; 32])),
@@ -44,7 +51,13 @@ pub(super) fn cleanup(
             rates.push(k.value().to_vec());
         }
     }
-    let changed = !changes.is_empty() || !rates.is_empty();
+    let result = if !changes.is_empty() {
+        ReportMaintenance::ReportsChanged
+    } else if !rates.is_empty() {
+        ReportMaintenance::RatesPruned
+    } else {
+        ReportMaintenance::Unchanged
+    };
     for k in rates {
         write.open_table(RATES)?.remove(k.as_slice())?;
     }
@@ -62,17 +75,18 @@ pub(super) fn cleanup(
             write.open_table(STATUSES)?.remove(k.as_slice())?;
         }
     }
-    Ok(changed)
+    Ok(result)
 }
 
 impl Store {
+    /// Distinguishes reader-visible report changes from internal rate-row housekeeping.
     pub fn maintain_private_reports(
         &self,
         room: Option<RoomId>,
         now: u64,
         banned: &[AccountId],
         keep_reporter: Option<AccountId>,
-    ) -> Result<bool, ReportStoreError> {
+    ) -> Result<ReportMaintenance, ReportStoreError> {
         let mut last = self
             .report_maintenance
             .lock()
@@ -83,7 +97,7 @@ impl Store {
                 .get(&room)
                 .is_some_and(|at| now.saturating_sub(*at) < REPORT_RATE_WINDOW_MS)
         {
-            return Ok(false);
+            return Ok(ReportMaintenance::Unchanged);
         }
         #[cfg(test)]
         if room.is_some() {
@@ -94,12 +108,12 @@ impl Store {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let write = self.begin_durable_write()?;
-        let changed = cleanup(&write, room, now, banned, keep_reporter)?;
-        if changed {
+        let result = cleanup(&write, room, now, banned, keep_reporter)?;
+        if result != ReportMaintenance::Unchanged {
             self.commit_durable(write)?;
         }
         last.retain(|_, at| now.saturating_sub(*at) < REPORT_RATE_WINDOW_MS);
         last.insert(room, now);
-        Ok(changed)
+        Ok(result)
     }
 }

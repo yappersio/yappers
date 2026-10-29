@@ -160,6 +160,25 @@ fn reporting_groups_have_no_moderator_transport() {
     assert!(
         owner
             .app
+            .scoped_room_runtime
+            .reporting
+            .maintenance
+            .get()
+            .is_none()
+    );
+    assert!(
+        owner
+            .app
+            .scoped_room_runtime
+            .reporting
+            .seen
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        owner
+            .app
             .scoped_rooms()
             .submit_report(
                 owner.device(),

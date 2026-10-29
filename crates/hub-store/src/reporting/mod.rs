@@ -9,6 +9,7 @@ use hub_core::{
     ids::{AccountId, RoomId},
     reporting::*,
 };
+pub use maintenance::ReportMaintenance;
 use maintenance::cleanup;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 

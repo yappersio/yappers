@@ -221,16 +221,16 @@ impl RoomGovernance {
     }
 
     /// Records that the writer's changes landed.
-    fn land(&mut self) -> bool {
-        let relay_changed = self.uncommitted.as_ref().is_some_and(|pending| {
+    fn land(&mut self) -> (bool, Option<Arc<GovernanceState>>) {
+        let before = self.uncommitted.take().map(|pending| pending.before);
+        let relay_changed = before.as_ref().is_some_and(|before| {
             let after = self.evaluator.current_state();
-            pending.before.infrastructure() != after.infrastructure()
-                || pending.before.is_archived() != after.is_archived()
+            before.infrastructure() != after.infrastructure()
+                || before.is_archived() != after.is_archived()
         });
-        self.uncommitted = None;
         self.authored.clear();
         self.authored_changed.clear();
-        relay_changed
+        (relay_changed, before)
     }
 
     /// Moves the evaluator's clock to `now_ms` if that is later, returning
@@ -1582,14 +1582,18 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
     for operation in operations {
         governance.authored.remove(&operation.unsigned.operation_id);
     }
-    if governance.authored.is_empty() && governance.land() {
+    if !governance.authored.is_empty() {
+        return;
+    }
+    let (relay_changed, before) = governance.land();
+    if relay_changed {
         app.scoped_room_runtime
             .relay_pin_changes()
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
     let state = governance.read();
     drop(guard);
-    super::reporting::permissions_changed(app, room_id, &state);
+    super::reporting::permissions_changed(app, room_id, before.as_deref(), &state);
 }
 
 /// Records that the commit of an admission that went through [`admit`]
@@ -1597,18 +1601,18 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
 pub(super) fn landed(app: &HubApp, room_id: RoomId) {
     let slot = app.scoped_room_runtime.governances().slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(governance) = guard.as_mut()
-        && governance.land()
-    {
+    let Some(governance) = guard.as_mut() else {
+        return;
+    };
+    let (relay_changed, before) = governance.land();
+    if relay_changed {
         app.scoped_room_runtime
             .relay_pin_changes()
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
-    let state = guard.as_mut().map(|governance| governance.read());
+    let state = governance.read();
     drop(guard);
-    if let Some(state) = state {
-        super::reporting::permissions_changed(app, room_id, &state);
-    }
+    super::reporting::permissions_changed(app, room_id, before.as_deref(), &state);
 }
 
 /// How admission's stage 2 judged one governance candidate.

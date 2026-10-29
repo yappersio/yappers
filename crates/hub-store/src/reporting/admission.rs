@@ -41,7 +41,7 @@ impl Store {
                         .is_none());
             (!global).then_some(room)
         };
-        if self.maintain_private_reports(scope, now, &[], None)? {
+        if self.maintain_private_reports(scope, now, &[], None)? != ReportMaintenance::Unchanged {
             self.admit_private_report_attempt(report, &statement, now, direct)
         } else {
             result

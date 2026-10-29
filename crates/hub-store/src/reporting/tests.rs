@@ -220,4 +220,43 @@ fn reporting_receipts_count_distinct_accounts_and_empty_purge_is_read_only() {
     assert_eq!(before, store.persisted_rows_fingerprint().unwrap());
 }
 
+#[test]
+fn reporting_rate_housekeeping_does_not_invalidate_report_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let reporter = AccountId::from_bytes([2; 32]);
+    let report = signed(1, reporter, 1000);
+    let room = report.statement.decode().unwrap().room_id;
+    store
+        .admit_private_report_from(&report, 1000, true)
+        .unwrap();
+    let before = store.persisted_rows_fingerprint().unwrap();
+    let at = 1001 + REPORT_RATE_WINDOW_MS;
+    assert_eq!(
+        store
+            .maintain_private_reports(Some(room), at, &[], None)
+            .unwrap(),
+        ReportMaintenance::RatesPruned
+    );
+    assert_ne!(before, store.persisted_rows_fingerprint().unwrap());
+    assert!(
+        store
+            .private_report(room, report.report_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .maintain_private_reports(Some(room), at, &[reporter], None)
+            .unwrap(),
+        ReportMaintenance::ReportsChanged
+    );
+    assert!(
+        store
+            .private_report(room, report.report_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
 mod capacity;

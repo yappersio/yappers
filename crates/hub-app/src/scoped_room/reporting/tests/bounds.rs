@@ -5,39 +5,93 @@ use super::super::{
 use super::*;
 
 #[test]
-fn reporting_history_is_weak_capped_and_removed_on_leave() {
+fn reporting_cold_history_is_capped_and_retains_no_governance() {
     let owner = Account::new();
     let member = Account::new();
     let room = joined(&owner, &member);
-    let state = governance::state(&member.app, room).unwrap();
-    let runtime = &member.app.scoped_room_runtime.reporting;
-    eventually(|| maintenance_idle(runtime.maintenance.get().unwrap()));
-    let weak = Arc::downgrade(&state);
-    let strong = weak.strong_count();
+    let state = governance::state(&owner.app, room).unwrap();
+    let strong = Arc::strong_count(&state);
+    let runtime = &owner.app.scoped_room_runtime.reporting;
     for n in 0..4 * HISTORY_LIMIT {
-        permissions_changed(&member.app, room_id(n), &state);
+        permissions_changed(&owner.app, room_id(n), None, &state);
     }
-    let held = runtime.states.lock().unwrap();
+    let seen = runtime.seen.lock().unwrap();
     assert_eq!(
         (0..4 * HISTORY_LIMIT)
-            .filter(|n| held.get(&room_id(*n)).is_some())
+            .filter(|n| seen.contains(&room_id(*n)))
             .count(),
         HISTORY_LIMIT
     );
-    assert!(held.get(&room_id(0)).is_none());
-    drop(held);
-    assert_eq!(weak.strong_count(), strong);
-    permissions_changed(&member.app, room, &state);
+    assert!(!seen.contains(&room_id(0)));
+    drop(seen);
+    assert_eq!(Arc::strong_count(&state), strong);
+    runtime.forget_history();
+    assert!((0..4 * HISTORY_LIMIT).all(|n| !runtime.seen.lock().unwrap().contains(&room_id(n))));
+}
+
+#[test]
+fn reporting_cold_cleanup_recovers_an_interrupted_purge_after_reopen() {
+    let (owner, member, room) = moderators();
+    let at = now().unwrap();
+    let report = signed_report(&owner, room, 1, at);
+    let id = report.report_id;
     member
         .app
         .scoped_rooms()
-        .leave_space(member.device(), room, now().unwrap())
+        .receive_report(
+            room,
+            owner.id,
+            topic(room).unwrap(),
+            ReportBytes::from_value(&report).unwrap(),
+            at,
+        )
         .unwrap();
-    assert!(runtime.states.lock().unwrap().get(&room).is_none());
-    runtime.forget_history();
+    let runtime = &member.app.scoped_room_runtime.reporting;
+    let maintenance = runtime
+        .maintenance
+        .get_or_init(|| Maintenance::new(&member.app));
+    eventually(|| maintenance_idle(maintenance));
+    let gate = maintenance.gate.clone();
+    let held = gate.lock().unwrap();
+    maintenance.request(room_id(0), request(member.id));
+    eventually(|| pending_count(maintenance) == 0);
+    owner
+        .app
+        .scoped_rooms()
+        .remove_admin(owner.device(), room, member.id, at + 1)
+        .unwrap();
+    exchange(&owner, &member, room);
     assert!(
-        (0..4 * HISTORY_LIMIT).all(|n| runtime.states.lock().unwrap().get(&room_id(n)).is_none())
+        member
+            .app
+            .store()
+            .private_report(room, id)
+            .unwrap()
+            .is_some()
     );
+    let Account {
+        _dir, app, device, ..
+    } = member;
+    drop(device);
+    drop(app); // The queued purge is lost; the parked worker has only weak store references.
+    let reopened = HubApp::open(Some(_dir.path())).unwrap();
+    drop(held);
+    let mut events = reopened.subscribe_state_invalidations();
+    governance::state(&reopened, room).unwrap();
+    governance::committed(&reopened, room, &[]);
+    eventually(|| {
+        reopened
+            .store()
+            .private_report_meta(room, id)
+            .unwrap()
+            .is_none()
+    });
+    assert!(reopened.store().private_report(room, id).unwrap().is_none());
+    eventually(|| {
+        events.try_recv().is_ok_and(|event| {
+            event.scopes.as_ref() == [StateInvalidationScope::SpaceReports { room_id: room }]
+        })
+    });
 }
 
 fn room_id(n: usize) -> RoomId {
@@ -63,7 +117,7 @@ fn request(local: AccountId) -> Request {
     }
 }
 #[test]
-fn reporting_maintenance_coalesces_churn_and_purges_after_history_eviction() {
+fn reporting_maintenance_coalesces_churn_and_preserves_purge_across_repromotion() {
     let (owner, member, room) = moderators();
     let at = now().unwrap();
     let report = signed_report(&owner, room, 1, at);
@@ -74,18 +128,15 @@ fn reporting_maintenance_coalesces_churn_and_purges_after_history_eviction() {
         .receive_report(room, owner.id, topic(room).unwrap(), bytes, at)
         .unwrap();
     let runtime = &member.app.scoped_room_runtime.reporting;
-    let maintenance = runtime.maintenance.get().unwrap();
+    let maintenance = runtime
+        .maintenance
+        .get_or_init(|| Maintenance::new(&member.app));
     let store = member.app.store();
     let owner_rooms = owner.app.scoped_rooms();
-    let state = governance::state(&member.app, room).unwrap();
-    for n in 0..HISTORY_LIMIT {
-        permissions_changed(&member.app, room_id(n), &state);
-    }
     eventually(|| maintenance_idle(maintenance));
     let gate = maintenance.gate.lock().unwrap();
-    maintenance.request(room_id(HISTORY_LIMIT), request(member.id));
+    maintenance.request(room_id(0), request(member.id));
     eventually(|| pending_count(maintenance) == 0);
-    assert!(runtime.states.lock().unwrap().get(&room).is_none());
     owner_rooms
         .remove_admin(owner.device(), room, member.id, at + 1)
         .unwrap();

@@ -1,4 +1,5 @@
 use super::*;
+use hub_store::reporting::ReportMaintenance;
 use std::{collections::VecDeque, sync::Condvar};
 
 pub(super) const PENDING_ROOMS: usize = 128;
@@ -117,7 +118,8 @@ fn clean(
         &banned,
         (request.purge || !moderator).then_some(request.local),
     );
-    if result.is_ok_and(|changed| changed || request.invalidate) {
+    if result.is_ok_and(|change| change == ReportMaintenance::ReportsChanged || request.invalidate)
+    {
         let _ = publisher.publish(
             request.local,
             [StateInvalidationScope::SpaceReports { room_id: room }],

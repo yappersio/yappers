@@ -126,15 +126,17 @@ fn reporting_governance_hook_does_not_write_for_unchanged_non_moderator() {
     let member = Account::new();
     let room = joined(&owner, &member);
     let state = governance::state(&member.app, room).unwrap();
-    permissions_changed(&member.app, room, &state);
+    permissions_changed(&member.app, room, Some(&state), &state);
     let before = member.app.store().persisted_rows_fingerprint().unwrap();
+    let strong = Arc::strong_count(&state);
     for _ in 0..20 {
-        permissions_changed(&member.app, room, &state);
+        permissions_changed(&member.app, room, Some(&state), &state);
     }
     assert_eq!(
         before,
         member.app.store().persisted_rows_fingerprint().unwrap()
     );
+    assert_eq!(Arc::strong_count(&state), strong);
 }
 
 #[test]
