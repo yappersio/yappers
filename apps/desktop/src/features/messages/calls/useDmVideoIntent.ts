@@ -1,4 +1,4 @@
-import { activeCallOwner } from "../../screenShare/activeCallOwner";
+import { activeCallOwner } from "../../calls/activeCallOwner";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 import { bindCallMedia, useCallMediaBinding } from "../../calls/useCallMedia";
 import { currentSessions } from "../../../state/session/currentSession";
@@ -39,7 +39,9 @@ export function bindDmCallMedia(
       },
     };
     return { session: descriptor, visible: now.visible };
-  }, [store.subscribe]);
+  }, [store.subscribe, update => scopedVoiceStore.subscribe((next, before) => {
+    if (next.voice !== before.voice) update();
+  })]);
 }
 
 function bindDmMedia(available: () => boolean | null) {

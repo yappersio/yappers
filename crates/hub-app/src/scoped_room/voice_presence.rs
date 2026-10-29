@@ -1,15 +1,109 @@
-//! Ephemeral, signed voice presence for Space and group channels.
+//! Plan milestone M12, slice V4 (ADR 0055 owner decisions 37, 43 and 45):
+//! who is in which voice channel. Presence is ephemeral: every state lives in
+//! this app's memory ([`ScopedVoicePresence`], held by the registry) and
+//! nothing of it enters the log, the outbox, a mailbox or the store.
 //!
-//! One device joins one channel at a time. Each join has a fresh id; its sequence and
-//! timestamp increase on every authored state. Joining/leaving are immediate; flags and
-//! camera/screen presence coalesce over one second. Heartbeats repeat every 30 seconds,
-//! and remote states expire after 75 seconds. Local media uses pending state immediately.
+//! ## This device's states
 //!
-//! Sessions validate freshness, supersession, participant signature and voice standing
-//! before admitting/forwarding frames 24/25 on readable channel topics. Each Space owns
-//! one sweep/heartbeat task; governance changes recheck standing and evict revoked peers.
-//! Nothing is persisted to the log, outbox, mailbox or store. Voice links subscribe to
-//! the book's changes; STREAMING identifies screens, and the ext video hint identifies cameras.
+//! A device takes part in one voice channel of all its Spaces at most
+//! (`ScopedRoomUseCases::join_voice`, `leave_voice` and `set_voice_flags`),
+//! and joining needs voice standing there (decision 43). Each participation
+//! draws a fresh random join id; each state of it is one sequence above the
+//! last, created after the last and signed by the device key. Joining a
+//! channel first leaves the one the device is in, with a leaving state, and
+//! keeps its mute and deafen flags. While joined, the device repeats its
+//! state as a new one every [`VOICE_HEARTBEAT_INTERVAL_MS`] (30 s), and
+//! authors at most one state of a participation per
+//! [`VOICE_CHANGE_INTERVAL_MS`] (1 s): a mute, deafen, camera or screen
+//! change asked for sooner is held back and authored once the second has
+//! passed, the latest request winning, while this device's own view shows it
+//! at once. Joining and leaving are never held back.
+//!
+//! ## The book
+//!
+//! Each Space's book holds one state per account -- one presence per account
+//! per Space: the latest valid one, a leaving one included until it expires,
+//! so no older state of the participation it ended is ever taken again. A
+//! state is live while it does not leave and less than
+//! [`VOICE_STATE_EXPIRY_MS`] (75 s) have passed since its creation; this
+//! device's own state stays live while it is joined. One task per Space,
+//! started by the Space's first session and ending with the app, sweeps
+//! expired states at the soonest expiry -- no timer per state -- authors
+//! this device's heartbeats and held-back changes when they fall due, and,
+//! whenever the Space admits a Space or channel-authority operation (a kick,
+//! ban, leave, revoke or role change), drops at once every participant whose
+//! voice standing is gone, this device's own participation included.
+//!
+//! ## Sessions
+//!
+//! Every session registers with its Space's book ([`SessionVoice`]) and asks
+//! its peer for the states of every voice channel both sides read (frame 25,
+//! `VoiceStateRequest`) as it starts, and for each further one once its peer
+//! may read it, sending its own state there too (plan slice S44e) -- every
+//! one, for the first session of a device joining the Space, which starts
+//! before the device knows the Space's channels -- as a device also asks
+//! every session whose peer reads a channel it joins. A request is answered
+//! with the channel's live states when its sender may read the channel, and
+//! ignored otherwise.
+//!
+//! A received `VoiceState` (frame 24) on a topic its sender may not read is
+//! dropped whole (decision 37), and so is any state of this device itself.
+//! Every other state is validated before anything uses or forwards it
+//! (decision 45): fresh -- at most 90 seconds old or the allowed skew ahead,
+//! and not expired -- superseding the state the book holds for its account
+//! (a higher sequence within one join, or a newer join, which also drops a
+//! duplicate by account, join id and sequence), signed by its participant
+//! device's key in the account's current manifest, and its participant's
+//! current voice standing in the channel. Anything else is dropped silently;
+//! supersession is checked first, so a copy already held is never verified
+//! again. A valid new state replaces its account's -- ending this device's
+//! own participation when it is another device of the same account -- and is
+//! forwarded to every other session whose peer may read the channel (its
+//! topic's neighbours, [`gossip::GossipReaders`]), never back over the
+//! session it came on. The other devices of the account it came from are
+//! forwarded it too: each holds a book of its own, and one may hold no
+//! session with the device that sent it -- the session runtime keeps one
+//! sibling session per Space -- so it sees its own account's call, and the
+//! takeover a newer participation means, only through a member of another
+//! account. A copy reaching a device that holds it already is not taken, so
+//! nothing goes round. Every presence frame travels on the writer
+//! queue's control class and is dropped past its budget like any control
+//! frame; the next heartbeat repeats what it carried.
+//!
+//! The Space's online presence and typing signals (plan slices S44e and
+//! S45b, `super::space_presence` and `super::typing`) travel over the same
+//! sessions: they ask this registry for the queues of a topic's readers
+//! ([`ScopedVoicePresence::session_queues`]) and for the transport of the
+//! newest session with a peer ([`ScopedVoicePresence::peer_link`]) rather
+//! than registering every session again.
+//!
+//! A change of who is in a channel, or of their flags, publishes a state
+//! invalidation for the channel (`StateInvalidationScope::SpaceChannel`) and
+//! wakes whoever follows the book's changes ([`ScopedVoicePresence::subscribe_changes`]:
+//! this device's voice links, plan slice V5b).
+//!
+//! ## Media
+//!
+//! With media attached (`super::voice_links`), leaving stops this device's
+//! voice session, and a mute or deafen asked for here is the session's mute
+//! or deafen at once, even while the state that shows it is held back.
+//!
+//! ## Streaming
+//!
+//! T13 (`docs/design/screen-share.md`): while this device shares its screen
+//! in its voice channel, its states carry `STREAMING`, so every reader of the
+//! channel shows the badge ([`ScopedRoomUseCases::voice_streamers`]). A mute
+//! or deafen change keeps it; joining another channel, or leaving, drops it,
+//! as the share ends there. A camera, asked for or live, sets the extension
+//! region's video hint instead, so readers place its picture before its
+//! stream info arrives.
+//!
+//! ## Clock
+//!
+//! States carry wall-clock milliseconds, read here on the Tokio clock
+//! ([`presence_now_ms`]): the wall clock itself outside a paused runtime,
+//! moved by virtual time inside one, so a test drives heartbeats and expiry
+//! by advancing time.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

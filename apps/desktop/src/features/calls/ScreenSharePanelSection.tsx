@@ -25,6 +25,20 @@ function useGoLive() {
   return { open, show: () => setOpen(true), hide: () => setOpen(false) };
 }
 
+/**
+ * The screen sharing of the voice panel (T13, SS6; `docs/design/screen-share.md`, "What the user
+ * gets"), for a Space voice channel and a DM call alike:
+ *   - "Share screen", hidden where this device cannot capture (`canCapture`) and until the call
+ *     has connected (`canShare`), turns this device's camera off and opens the Go Live modal; it
+ *     shows busy while the source picker is open and the share starts, so a second picker cannot
+ *     open;
+ *   - while this device shares, the live section takes its place (`ShareLiveSection`);
+ *   - while this device watches a stream, a line names it, with Stop watching, which returns the
+ *     call to its cameras.
+ * `description` is the modal's sentence (who the stream goes to), `nameOf` names an account the way
+ * the call does, `sharerName` names the device watched. Without `shareButton` the panel holds Share
+ * screen as one of its keys (`ShareScreenIconButton`), and the section keeps the rest.
+ */
 export function ScreenSharePanelSection({
   description,
   canShare,
@@ -162,6 +176,13 @@ export function ScreenSharePanelView({
   );
 }
 
+/**
+ * The Share screen button of the stage's call controls (the mockups' dock; T13, SS6), an icon
+ * button: it turns the camera off and opens the Go Live modal, waits while the share starts, and
+ * while this device shares it is pressed and stops the share. The host shows it only where
+ * `useShareScreenAvailable`; `tabIndex` is the toolbar's roving stop. Among the voice panel's keys
+ * (Horizon's dock) it also carries their `data-voice-part`, so it takes their look.
+ */
 export function ShareScreenIconButton({
   description,
   canShare,

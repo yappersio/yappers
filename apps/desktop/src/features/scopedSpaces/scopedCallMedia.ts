@@ -6,7 +6,7 @@ import { callMediaRuntime, type CallMediaRuntime } from "../calls/callMediaRunti
 import { bindCallMedia, useCallMediaBinding } from "../calls/useCallMedia";
 import { streamers } from "../screenShare/streamersStore";
 import { screenShareStore } from "../screenShare/screenShareStore";
-import { activeCallOwner } from "../screenShare/activeCallOwner";
+import { activeCallOwner } from "../calls/activeCallOwner";
 import { dmCallStore } from "../messages/calls/dmCallStore";
 import { scopedVoiceStore, useScopedVoiceStore, nextScopedVoiceGeneration,
   type ScopedVoiceStore } from "./scopedVoiceStore";
@@ -64,7 +64,7 @@ export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaR
   }, [update => store.subscribe((next, before) => {
     if (next.voice !== before.voice || next.activation !== before.activation ||
       next.pending !== before.pending || next.cameraJoinId !== before.cameraJoinId) update();
-  })]);
+  }), dmCallStore.subscribe]);
 }
 
 export function useScopedCallMedia(): void {

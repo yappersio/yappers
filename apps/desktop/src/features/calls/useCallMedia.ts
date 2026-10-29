@@ -1,4 +1,4 @@
-import { activeCallOwner } from "../screenShare/activeCallOwner";
+import { activeCallOwner } from "./activeCallOwner";
 import { useScreenShareCapabilities } from "../screenShare/useScreenShare";
 import { screenShareStore } from "../screenShare/screenShareStore";
 import { currentSessions } from "../../state/session/currentSession";
@@ -62,12 +62,9 @@ export function useCallMediaBinding(
   useEffect(() => {
     const media = bind(() => available.current);
     binding.current = media;
+    // Call stores are each binder's own sources (`bindCallMedia`), so no store updates twice.
     const releases = [screenShareStore.subscribe(media.update),
-      currentSessions.subscribe(media.update), dmCallStore.subscribe(media.update),
-      scopedVoiceStore.subscribe((next, before) => {
-        if (next.voice !== before.voice || next.pending !== before.pending ||
-          next.activation !== before.activation) media.update();
-      })];
+      currentSessions.subscribe(media.update)];
     document.addEventListener("visibilitychange", media.update);
     return () => {
       document.removeEventListener("visibilitychange", media.update);

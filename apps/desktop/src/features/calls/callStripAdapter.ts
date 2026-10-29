@@ -3,7 +3,7 @@ import type { AnnouncedStream } from "../../bridge/screenShareBridge";
 import type { ShareControllerState } from "../screenShare/shareController";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { callPeople } from "./callPeopleModel";
-import type { activeCallOwner } from "../screenShare/activeCallOwner";
+import type { activeCallOwner } from "./activeCallOwner";
 import type { MessageCatalog } from "../../i18n/types";
 import { buildConversationRoute, buildSpaceChannelRoute } from "../../app/router/routeDescriptors";
 import { dmCallHeldStage } from "../messages/calls/dmCallModel";
@@ -52,19 +52,19 @@ export function callStripAdapter(
 export function dmCallPeople(call: DmCall, dm: DmCallState,
   accountId: string, selfName: string, peerName: string,
   share: ShareControllerState, streams: readonly AnnouncedStream[]) {
-    const peer = streams.find(stream => stream.sharer.accountId === call.peerAccountId)?.sharer;
-    const sinceMs = call.connectedAtMs ?? call.startedAtMs;
-    const own: ScopedVoiceParticipant = {
-      accountId, deviceId: "self", displayName: selfName, isLocal: true,
-      muted: dm.muted, deafened: dm.deafened,
-      video: share.surface === "camera" && share.phase !== "idle",
-      sinceMs, blocked: false, link: null,
-    };
-    return callPeople([own, { ...own, accountId: call.peerAccountId,
-      deviceId: peer?.deviceId ?? call.peerAccountId, displayName: peerName, isLocal: false,
-      muted: false, deafened: false, video: streams.some(stream =>
-        stream.sharer.accountId === call.peerAccountId && stream.info.source === "camera"),
-    }], call.phase === "in_call", person => person.displayName ?? selfName,
-      share.phase === "live" && share.surface !== "camera"
-        ? new Set([`${accountId}:self`]) : new Set(), streams);
+  const peer = streams.find(stream => stream.sharer.accountId === call.peerAccountId)?.sharer;
+  const sinceMs = call.connectedAtMs ?? call.startedAtMs;
+  const own: ScopedVoiceParticipant = {
+    accountId, deviceId: "self", displayName: selfName, isLocal: true,
+    muted: dm.muted, deafened: dm.deafened,
+    video: share.surface === "camera" && share.phase !== "idle",
+    sinceMs, blocked: false, link: null,
+  };
+  return callPeople([own, { ...own, accountId: call.peerAccountId,
+    deviceId: peer?.deviceId ?? call.peerAccountId, displayName: peerName, isLocal: false,
+    muted: false, deafened: false, video: streams.some(stream =>
+      stream.sharer.accountId === call.peerAccountId && stream.info.source === "camera"),
+  }], call.phase === "in_call", person => person.displayName ?? selfName,
+    share.phase === "live" && share.surface !== "camera"
+      ? new Set([`${accountId}:self`]) : new Set(), streams);
 }

@@ -31,6 +31,12 @@ import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
 /** The shape of a picture before it is known: what a screen mostly is. */
 const DEFAULT_RATIO = 16 / 9;
 
+/**
+ * The canvas the decode worker draws to. A canvas element can be handed to a worker once, so each
+ * watch (`session`) brings a new element and attaches it; the worker keeps the last picture on it.
+ * Decoded frames never reach the page, so a re-render, a look switch or a move to full screen
+ * neither stalls the video nor is stalled by it.
+ */
 export function StreamCanvas({ session, label, controller = watchController }: {
   session: number; label: string; controller?: WatchController;
 }) {
@@ -75,6 +81,14 @@ export interface StreamStageViewProps {
   onDismissEnded(): void;
 }
 
+/**
+ * The stream stage (T13, SS5; `docs/design/screen-share.md`, "Watching"), presentational: the
+ * picture in focus with the sharer's name and LIVE badge and the stream's size, a spinner until
+ * the first picture, "Reconnecting to the stream..." and "Poor connection: catching up" as they
+ * happen, the stream volume while the stream has sound (SS7), and Full screen and Stop watching.
+ * When the watch ended, the reason takes the place of the picture, in plain words, with Close.
+ * Double-clicking the picture toggles full screen.
+ */
 export function StreamStageView({
   name,
   phase,
@@ -202,6 +216,12 @@ export function StreamStageView({
   );
 }
 
+/**
+ * Full screen makes the whole window full screen and shows the stage alone (`setFullscreen` of the
+ * window, not the element Fullscreen API): the stage moves to a layer of its own above the shell,
+ * so no glass or transform of the shell's regions can cut it. Escape or a double click leaves it.
+ * Where there is no native window (the preview) the stage still covers the page.
+ */
 function useStageFullscreen(active: boolean) {
   const [fullscreen, setFullscreen] = useState(false);
   const was = useRef(false);
@@ -249,6 +269,13 @@ function useStageFullscreen(active: boolean) {
     close: () => setFullscreen(false) };
 }
 
+/**
+ * The stream stage on the real app: it holds the video on while it shows (`holdStage`: ten seconds
+ * without a stage, and the sharer stops sending), brings the canvas of the watch, and on Stop
+ * watching or Close returns the call to its cameras. `name` is the sharer's name as the host names
+ * them. It shows while a watch runs and while the reason the last one ended stays; nothing
+ * otherwise.
+ */
 export function StreamStage({ name }: { name: string }) {
   const { messages } = useI18n();
   const text = messages.screenShare;

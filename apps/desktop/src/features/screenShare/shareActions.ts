@@ -1,3 +1,11 @@
+// What the person does to a share that is live (T13, SS6): the answers of the share controller
+// turned into words, in a toast. Going live has its own dialog, which shows a refusal in its
+// feedback slot (`GoLiveDialog.tsx`); watching belongs to the call's media (`callMediaRuntime`).
+//
+//   - Stopping, and changing the source or the quality, are one action at a time: the controller
+//     answers `busy` to a second one while the first runs, and that is no news.
+//   - A picker that is cancelled is nothing to tell.
+
 import {
   openScreenRecordingSettings,
   type ShareQuality,
@@ -5,7 +13,6 @@ import {
 import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
 import { callMessages } from "../../i18n/callMessages";
-
 
 import { shareController, type ShareController, type ShareResult } from "./shareController";
 
