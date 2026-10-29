@@ -359,6 +359,10 @@ pub(crate) use priority_runtime::SessionBudgetSnapshot;
 use reconcile_book::{RetryBook, RetryStore, RoomWork, ServingSessions};
 const CANDIDATE_EXAMINED_BUDGET: usize = 128;
 
+use hub_core::room_scoped_session::{
+    RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, is_join_link_display_name,
+    is_join_link_note,
+};
 use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
 use hub_viewbase::SpaceDirectoryReduction;
@@ -1158,8 +1162,8 @@ enum RuntimeCommand {
         join_link: ScopedJoinLink,
         reservation: crate::action_limits::ActionReservation,
         cancel: CancellationToken,
-        display_name: Option<String>,
-        note: Option<String>,
+        display_name: Option<RoomScopedJoinLinkDisplayName>,
+        note: Option<RoomScopedJoinLinkNote>,
         /// #35: when this device first asked, when it asks again.
         pending_since_ms: Option<u64>,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
@@ -1546,6 +1550,31 @@ impl ScopedRoomSessionClient {
             && governance::state(&app, room_id).is_ok_and(|state| state.is_member(local_account_id))
         {
             return Ok(ScopedJoinLinkRedemption::Joined(room_id));
+        }
+        let display_name = display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| RoomScopedJoinLinkDisplayName::new(name.to_owned()))
+            .transpose()
+            .map_err(ScopedJoinError::from)?;
+        let note = note
+            .as_deref()
+            .map(str::trim)
+            .filter(|note| !note.is_empty())
+            .map(|note| RoomScopedJoinLinkNote::new(note.to_owned()))
+            .transpose()
+            .map_err(ScopedJoinError::from)?;
+        if display_name
+            .as_ref()
+            .is_some_and(|name| !is_join_link_display_name(name.as_str()))
+            || note
+                .as_ref()
+                .is_some_and(|note| !is_join_link_note(note.as_str()))
+        {
+            return Err(
+                ScopedJoinError::Crypto(hub_crypto::CryptoError::InvalidProtocolBody).into(),
+            );
         }
         let reservation =
             app.reserve_space_action(join_link.room_id())
@@ -6936,8 +6965,8 @@ async fn join_link_redemption_attempt_outcome(
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
-    display_name: Option<String>,
-    note: Option<String>,
+    display_name: Option<RoomScopedJoinLinkDisplayName>,
+    note: Option<RoomScopedJoinLinkNote>,
     pending_since_ms: Option<u64>,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::JoinLinkRedemption(
@@ -6977,8 +7006,8 @@ async fn run_join_link_redemption_attempt(
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
-    display_name: Option<String>,
-    note: Option<String>,
+    display_name: Option<RoomScopedJoinLinkDisplayName>,
+    note: Option<RoomScopedJoinLinkNote>,
     pending_since_ms: Option<u64>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;

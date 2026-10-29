@@ -12,6 +12,7 @@
 //! the same name, per that module's own doc comment about copying rather
 //! than sharing across sibling test modules.
 
+use hub_core::room_scoped_session::{RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote};
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{
@@ -1072,8 +1073,8 @@ async fn a_relayed_request_its_requester_never_signed_is_refused() {
             &account.device,
             room_id,
             link.link_operation_id(),
-            Some("Ada"),
-            note,
+            Some(RoomScopedJoinLinkDisplayName::new("Ada".to_owned()).unwrap()),
+            note.map(|note| RoomScopedJoinLinkNote::new(note.to_owned()).unwrap()),
             test_now_ms(),
         )
         .expect("a device signs its own request")
@@ -1156,7 +1157,7 @@ async fn a_denied_request_relayed_again_stays_denied() {
             &requester.device,
             room_id,
             link.link_operation_id(),
-            Some("Ada"),
+            Some(RoomScopedJoinLinkDisplayName::new("Ada".to_owned()).unwrap()),
             None,
             requested_at_ms,
         )
@@ -1207,7 +1208,7 @@ async fn a_denied_request_relayed_again_stays_denied() {
             &requester.device,
             room_id,
             next_link.link_operation_id(),
-            Some("Ada"),
+            Some(RoomScopedJoinLinkDisplayName::new("Ada".to_owned()).unwrap()),
             None,
             at,
         )
@@ -1259,7 +1260,7 @@ async fn a_stale_request_offered_back_is_answered_with_the_denial() {
             &requester.device,
             room_id,
             link.link_operation_id(),
-            Some("Ada"),
+            Some(RoomScopedJoinLinkDisplayName::new("Ada".to_owned()).unwrap()),
             None,
             requested_at_ms,
         )
@@ -2176,4 +2177,55 @@ async fn p8_expired_relay_entries_do_not_resurrect_or_block_a_fresh_request() {
             .unwrap()
             .is_some()
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_join_name_and_note_are_rejected_before_dialing() {
+    let owner = TestAccount::create("invalid-input-owner").await;
+    let requester = TestAccount::create("invalid-input-requester").await;
+    let (_, _, link) = owner_creates_space_with_history_and_join_link(
+        &owner,
+        RoomScopedJoinPolicy::OPEN,
+        test_now_ms(),
+    );
+    let network = MemoryNetwork::new();
+    // No owner listener: reaching the dial would report a transport error.
+    let runtime = spawn_runtime(&requester, &network);
+    for (name, note, byte_limit) in [
+        (Some("x".repeat(1_000)), None, true),
+        (None, Some("x".repeat(10_000)), true),
+        (Some("bad\nname".to_owned()), None, false),
+        (None, Some("bad\tnote".to_owned()), false),
+        (None, Some("x".repeat(281)), false),
+    ] {
+        let result = runtime.redeem_join_link(link.clone(), name, note).await;
+        let expected = if byte_limit {
+            matches!(
+                result,
+                Err(ScopedJoinLinkRedemptionError::JoinRefused(
+                    ScopedJoinError::Limit(_)
+                ))
+            )
+        } else {
+            matches!(
+                result,
+                Err(ScopedJoinLinkRedemptionError::JoinRefused(
+                    ScopedJoinError::Crypto(hub_crypto::CryptoError::InvalidProtocolBody)
+                ))
+            )
+        };
+        assert!(
+            expected,
+            "invalid input must win over the unreachable endpoint: {result:?}"
+        );
+    }
+    let owner_runtime = spawn_runtime(&owner, &network);
+    assert!(matches!(
+        owner_runtime
+            .redeem_join_link(link, Some("x".repeat(1_000)), None)
+            .await,
+        Ok(ScopedJoinLinkRedemption::Joined(_))
+    ));
+    let _ = owner_runtime.shutdown().await;
+    let _ = runtime.shutdown().await;
 }

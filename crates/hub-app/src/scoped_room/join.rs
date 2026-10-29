@@ -1869,8 +1869,8 @@ pub(super) async fn establish_and_redeem_join_link(
         &device,
         room_id,
         ask.link_operation_id,
-        ask.display_name.as_deref(),
-        ask.note.as_deref(),
+        ask.display_name.clone(),
+        ask.note.clone(),
         now_ms,
     )?;
 
@@ -1940,8 +1940,8 @@ enum LinkRequesterOutcome {
 pub(super) struct ScopedLinkAsk {
     pub(super) link_operation_id: RoomOperationId,
     pub(super) link_key: RoomJoinLinkKey,
-    pub(super) display_name: Option<String>,
-    pub(super) note: Option<String>,
+    pub(super) display_name: Option<RoomScopedJoinLinkDisplayName>,
+    pub(super) note: Option<RoomScopedJoinLinkNote>,
     pub(super) work: Option<RoomJoinLinkWork>,
     /// #35: when this device first asked, when it asks again about that
     /// request (`super::outgoing_join`).
@@ -1951,27 +1951,16 @@ pub(super) struct ScopedLinkAsk {
 /// TH-36: this device's request to join `room_id` through the link
 /// `link_operation_id`, signed by `device` and carrying the root-signed
 /// authorization of `device` from its account's own governance, at `now_ms`.
-/// `display_name` and `note` are trimmed, an empty one sent as none, and
-/// both held to the request's shape before anything is signed.
+/// The session command validates and bounds the name and note before any network work.
 pub(super) fn sign_link_request(
     app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
     room_id: RoomId,
     link_operation_id: RoomOperationId,
-    display_name: Option<&str>,
-    note: Option<&str>,
+    display_name: Option<RoomScopedJoinLinkDisplayName>,
+    note: Option<RoomScopedJoinLinkNote>,
     now_ms: u64,
 ) -> Result<SignedRoomJoinLinkRequest, ScopedJoinError> {
-    let display_name = display_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| RoomScopedJoinLinkDisplayName::new(name.to_owned()))
-        .transpose()?;
-    let note = note
-        .map(str::trim)
-        .filter(|note| !note.is_empty())
-        .map(|note| RoomScopedJoinLinkNote::new(note.to_owned()))
-        .transpose()?;
     let authority = app.scoped_rooms().local_account_authority(room_id)?;
     let statement = RoomJoinLinkRequestStatement {
         version: WireVersion::new(),
