@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
-import { MentionBackfillPlan } from "./mentionBackfillPlan";
+import type { ScopedQueryEntry } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { MentionBackfillPlan, backfillChannels } from "./mentionBackfillPlan";
+import { channelSummary } from "./notificationFixtures";
 it("forgets departed channels while retaining live catch-up baselines", () => {
   const plan = new MentionBackfillPlan();
   const a = { key: "s/a", unread: 1, liveVersion: 0 };
@@ -23,6 +25,19 @@ it("repeated list refetches do not repeat page or marker fetches", () => {
   }
   expect(pages).toHaveBeenCalledTimes(10);
   expect(markers).toHaveBeenCalledTimes(10);
+});
+it("a channel list being refetched keeps its unread channels, so none is read again", () => {
+  const plan = new MentionBackfillPlan();
+  const list = (status: "ready" | "refreshing"): ScopedQueryEntry => ({
+    kind: "channels", spaceId: "s", status, requestGeneration: 1, errorCode: null,
+    categories: [], channels: [channelSummary({ channelId: "t", unreadCount: 2 })],
+  });
+  const look = () => ({ version: 0, pending: 0 });
+  const read = (status: "ready" | "refreshing") =>
+    plan.pass(backfillChannels([list(status)], new Set(["s/t"]), look));
+  expect(read("ready")).toEqual({ backfill: ["s/t"], markers: ["s/t"] });
+  expect(read("refreshing")).toEqual({ backfill: [], markers: [] });
+  expect(read("ready")).toEqual({ backfill: [], markers: [] });
 });
 it("live events own increases, missing looks requeue and full resets stay bounded", () => {
   const plan = new MentionBackfillPlan();
