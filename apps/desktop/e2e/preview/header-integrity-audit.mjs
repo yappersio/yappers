@@ -19,10 +19,6 @@ export async function collectHeaderIntegrity() {
     return num(css.paddingLeft) + num(css.paddingRight) +
       num(css.borderLeftWidth) + num(css.borderRightWidth);
   };
-  const outer = node => {
-    const css = getComputedStyle(node);
-    return rect(node).width / scale + num(css.marginLeft) + num(css.marginRight);
-  };
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const ctx = canvas.getContext('2d');

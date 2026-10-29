@@ -2,7 +2,7 @@
 
 .hub-exp-lens {
 
-  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
+  [data-layout="lens"] .hub-scope-sysnav .hub-scope-badge.hub-part-root {
 
     --hub-shadow-skins-shell-lens-1: 0 0 0 2px var(--hub-bg-window);
   }

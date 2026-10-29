@@ -107,24 +107,6 @@ function useNavCounts(activity: number): Partial<Record<Destination, number>> {
   return { people, messages, activity };
 }
 
-/** "More" lists the folded destinations, counts included, then the gear when it folded. */
-function moreItems(folded: typeof DESTINATIONS, counts: Partial<Record<Destination, number>>,
-  name: (id: Destination) => string, settings: string | null,
-  open: (id: Destination | "settings") => void): HubMenuEntry[] {
-  return [
-    ...folded.map(({ id, icon: Icon }) => ({
-      id,
-      label: `${name(id)}${counts[id] ? ` (${formatCount(counts[id]!, false)})` : ""}`,
-      icon: <Icon size={GLYPH} />,
-      onSelect: () => open(id),
-    })),
-    ...(settings === null ? [] : [{
-      id: "settings", label: settings, icon: <Settings size={GLYPH} />,
-      onSelect: () => open("settings"),
-    }]),
-  ];
-}
-
 interface NavFaceProps {
   icon: ReactNode;
   /** The visible name; none for the gear. */
@@ -266,11 +248,14 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const folded = available.filter(({ id }) => hidden.has(id));
   const foldedCount = folded.reduce((total, { id }) => total + (counts[id] ?? 0), 0);
   const settingsRoute = buildSettingsRoute("appearance");
-  const menuItems = moreItems(folded, counts, name,
-    hidden.has("settings") ? text.sysnav.settings : null, (id) => id === "activity"
-      ? openInbox()
-      : navigate(id === "settings" ? settingsRoute : productRoutePaths[id],
-        { state: productLocationState(accountId) }));
+  const go = (to: string) => navigate(to, { state: productLocationState(accountId) });
+  const menuItems: HubMenuEntry[] = folded.map(({ id, icon: Icon }) => ({
+    id, icon: <Icon size={GLYPH} />,
+    label: `${name(id)}${counts[id] ? ` (${formatCount(counts[id]!, false)})` : ""}`,
+    onSelect: () => (id === "activity" ? openInbox() : go(productRoutePaths[id])),
+  }));
+  if (hidden.has("settings")) menuItems.push({ id: "settings", label: text.sysnav.settings,
+    icon: <Settings size={GLYPH} />, onSelect: () => go(settingsRoute) });
   const shown = available.filter(({ id }) => !vertical || !hidden.has(id));
   const entries = shown.map(({ id, icon: Icon }) => {
     const count = counts[id] ?? 0;

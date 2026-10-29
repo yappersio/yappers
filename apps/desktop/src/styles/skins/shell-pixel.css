@@ -629,6 +629,7 @@
   display: inline-grid;
   place-items: center;
   min-width: 18px;
+  max-inline-size: none;
   height: 16px;
   padding: 0 4px;
   color: var(--pixel-badge-ink);

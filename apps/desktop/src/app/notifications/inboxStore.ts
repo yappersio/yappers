@@ -37,13 +37,6 @@ const empty = (): InboxDocument => ({
   firstFriendSeen: false,
   ext: {},
 });
-/** The bell, or the header menu holding it while the nav has no room for it. */
-export function inboxOpener(origin: HTMLElement | null): HTMLElement | null {
-  return [origin, ...document.querySelectorAll<HTMLElement>(
-    "[data-inbox-bell], [data-inbox-origin] button",
-  )].find((node) => node?.checkVisibility()) ?? null;
-}
-
 export const inboxStore = createStore<{
   accountId: string | null;
   document: InboxDocument;

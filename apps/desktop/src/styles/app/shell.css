@@ -480,14 +480,6 @@ nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
   block-size: var(--hub-space-1-5);
 }
 
-.hub-scope-switcher.hub-part-badge[data-kind="dot"] .hub-scope-badge.hub-part-root {
-  min-inline-size: var(--hub-space-2);
-  inline-size: var(--hub-space-2);
-  block-size: var(--hub-space-2);
-  padding: 0;
-  background: var(--hub-badge-attention-bg);
-}
-
 /* Live voice: a dot on the tile's bottom-end corner, ringed like the count. */
 .hub-scope-switcher.hub-part-voice {
   position: absolute;

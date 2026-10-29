@@ -41,11 +41,18 @@ await writeFile(`${root}/configuration.json`, JSON.stringify({ minimumWidth, min
 async function waitForHeaderLayout(page) {
   // Logo centring is measured at rest, after its intentional notification hop.
   await page.waitForFunction(() => !document.querySelector('header [data-scope="brand-bird"][data-notifying]'));
-  // Finite header transitions (the arc re-standing after a resize) end before anything is read.
-  await page.evaluate(() => Promise.all((document.querySelector('header')
-    ?.getAnimations({ subtree: true }) ?? [])
-    .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
-    .map(animation => animation.finished.catch(() => {}))));
+  // Running finite header transitions (the arc re-standing after a resize) end before anything
+  // is read; one still running after 2 s is reported rather than waited on forever.
+  const stuck = await page.evaluate(() => {
+    const running = (document.querySelector('header[data-region="banner"]')
+      ?.getAnimations({ subtree: true }) ?? []).filter(animation =>
+      animation.playState === "running" &&
+      Number.isFinite(animation.effect?.getComputedTiming().endTime));
+    return Promise.race([
+      Promise.all(running.map(animation => animation.finished.catch(() => {}))).then(() => false),
+      new Promise(resolve => setTimeout(() => resolve(true), 2000)),
+    ]);
+  });
   await page.evaluate(() => new Promise(resolve => {
     let previous = "", stable = 0, frames = 0;
     const tick = () => {
@@ -62,6 +69,7 @@ async function waitForHeaderLayout(page) {
     };
     requestAnimationFrame(tick);
   }));
+  return stuck;
 }
 
 /** This function runs in the page; its helpers deliberately have no Node closure. */
@@ -222,7 +230,7 @@ async function worker() {
           for (const height of [900, minimumHeight]) for (const width of scenarioWidths) {
             await page.setViewportSize({ width, height });
             await page.waitForTimeout(180);
-            await waitForHeaderLayout(page);
+            const stuck = await waitForHeaderLayout(page);
             if (scenario === "desktop-dock-hover") {
               const create=page.locator('[data-switcher-item="create"]');
               if (await create.count()) { await create.hover(); await page.waitForTimeout(200); }
@@ -235,7 +243,8 @@ async function worker() {
             const integrity = await page.evaluate(collectHeaderIntegrity);
             results.push({ look, locale, scenario, zoom, width, height, ...layout,
               gaps: gaps.gaps, badges: badges.badges, logo: logo.marks,
-              issues: [...layout.issues, ...gaps.issues, ...badges.issues, ...logo.issues,
+              issues: [...stuck ? [{ kind: "header-animation-stuck" }] : [], ...layout.issues,
+                ...gaps.issues, ...badges.issues, ...logo.issues,
                 ...content.issues, ...integrity.issues] });
           }
         } finally { await context.close(); }

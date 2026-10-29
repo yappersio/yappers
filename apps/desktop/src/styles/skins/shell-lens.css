@@ -262,14 +262,13 @@
   }
 
   /* `.navbtn .badge`: a mention pill, ringed in the frame. */
-  [data-layout="lens"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
+  [data-layout="lens"] .hub-scope-sysnav .hub-scope-badge.hub-part-root {
     border-radius: var(--hub-radius-badge);
-    color: var(--hub-badge-attention-fg);
-    background: var(--hub-badge-attention-bg);
     box-shadow: var(--hub-shadow-skins-shell-lens-1);
   }
 
   /* `.netstat`: 28 px, padding 0 10, 12 px ink-3; the live dot haloed. */
+
   /* The compact band gives unused status width to Dock, beside the current state. */
   [data-layout="lens"] .hub-scope-status-pill.hub-part-sizer {
     display: none;

@@ -10,7 +10,7 @@ import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { acknowledgeInbox, inboxOpener, inboxStore } from "./inboxStore";
+import { acknowledgeInbox, inboxStore } from "./inboxStore";
 import { actionableInbox, inboxTimeGroup, inboxUnread } from "./inboxModel";
 import { inboxKindEnabled } from "./inboxRegistry";
 import { inboxPreferencesStore } from "./inboxPreferences";
@@ -40,6 +40,12 @@ const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
+/** The bell, or the header menu holding it while the nav has no room for it. */
+function inboxOpener(origin: HTMLElement | null): HTMLElement | null {
+  return [origin, ...document.querySelectorAll<HTMLElement>(
+    "[data-inbox-bell], [data-inbox-origin] button",
+  )].find((node) => node?.checkVisibility()) ?? null;
+}
 export function openInbox(origin: HTMLElement | null = null) {
   const opener = inboxOpener(origin);
   opener?.focus({ preventScroll: true });

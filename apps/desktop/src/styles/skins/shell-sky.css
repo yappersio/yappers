@@ -432,10 +432,7 @@
   }
 
   /* A count (`.countbadge`) wears the sky's white ring. */
-  .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-    border-radius: var(--hub-radius-pill);
-    color: var(--hub-badge-attention-fg);
-    background: var(--hub-badge-attention-bg);
+  .hub-scope-sysnav .hub-scope-badge.hub-part-root {
     box-shadow: var(--sky-badge-ring);
   }
 
