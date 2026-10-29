@@ -712,6 +712,11 @@
     pointer-events: none;
   }
 
+  /* A beacon unseen at both ends of a step does not glide (SpaceSwitcher). */
+  .hub-scope-switcher.hub-part-entry[data-arc][data-still] {
+    transition: none;
+  }
+
   /* A beacon beyond reach leaves the keys and presses, not the arc: it fades where it stands. */
   .hub-scope-switcher.hub-part-entry[data-arc][data-overflow] {
     visibility: visible;
@@ -2360,4 +2365,12 @@
 .hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] [data-action] {
   border-radius: var(--hub-radius-pill);
   border: var(--hub-line-width) dashed var(--hub-line-default);
+}
+
+/* Below 900 px the empty dock's row has no room beside the controls: its actions take the
+ * orbit lane's 56 px drop whole (centred in the bar's row they would straddle its edge). */
+@container hub-shell (width < 900px) {
+  .hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] > .hub-part-list {
+    align-items: flex-start;
+  }
 }

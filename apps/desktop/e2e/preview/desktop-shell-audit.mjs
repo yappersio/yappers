@@ -23,7 +23,8 @@ for (const look of looks) if (!supportedLooks.includes(look)) throw new Error(`U
 const configuration = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
 const { minWidth: minimumWidth, minHeight: minimumHeight } = configuration.app.windows.find(window => window.label === "main");
 const maximumWidth = 1920;
-const scenarios = (process.argv[5] ?? "workspaces-three").split(",");
+// The busy world at every width step, and the empty world (no Spaces: the dock's actions).
+const scenarios = (process.argv[5] ?? "workspaces-three,empty").split(",");
 const widthStep = 50;
 const widths = process.argv[6] ? process.argv[6].split(",").map(Number) : [...new Set([
   ...Array.from({ length: Math.floor((maximumWidth - minimumWidth) / widthStep) + 1 }, (_, i) => minimumWidth + i * widthStep),
@@ -184,9 +185,16 @@ function collectHeaderLayout() {
   const stage = document.querySelector('[data-scope="shell"][data-part="stage"]');
   if (document.documentElement.classList.contains("hub-exp-horizon") && logicalWidth >= 900) {
     const scale = shell.getBoundingClientRect().width / logicalWidth;
-    const labels = [...switcher.querySelectorAll('[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
-      .filter(e => e.checkVisibility({ opacityProperty: true }) && parseFloat(getComputedStyle(e).opacity) > .05);
-    const bottom = Math.max(...labels.map(e => e.getBoundingClientRect().bottom));
+    // The orbit's labels below the bar; the empty dock's actions sit in the bar's row from
+    // 900 px, and with no label below it the panels keep the gutter from the bar itself.
+    const barBottom = header.getBoundingClientRect().bottom;
+    const labels = [...switcher.querySelectorAll(
+      '[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
+      .filter(e => e.checkVisibility({ opacityProperty: true }) &&
+        parseFloat(getComputedStyle(e).opacity) > .05 &&
+        e.getBoundingClientRect().top >= barBottom);
+    const bottom = labels.length ? Math.max(...labels.map(e => e.getBoundingClientRect().bottom))
+      : barBottom;
     const gap = stage.getBoundingClientRect().top - bottom;
     const wanted = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-shell-gutter")) * scale;
     if (Number.isFinite(bottom) && Math.abs(gap-wanted)>2)
