@@ -76,7 +76,7 @@ import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
 import { CallChat } from "./CallChat";
-import { CallSurface } from "../../shared/ui/media/CallSurface";
+import { CallSurface } from "../calls/CallSurface";
 import { useScopedVoiceStore } from "./scopedVoiceStore";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
 import { StreamStage } from "../screenShare/StreamStage";
@@ -109,7 +109,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
-import { landingChannel, rememberChannel, rememberedChannel } from "./spaceLanding";
+import { viewedSceneChannel, landingChannel, rememberChannel, rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 import { useStageContextControls } from "../../app/shell/StageFrame";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
@@ -260,6 +260,12 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     channelId ?? (channelsPhase === "ready" ? landingChannel(spaceId, channels) : rememberedChannel(spaceId));
   const channel = channels.find((candidate) => candidate.channelId === shownId) ?? null;
   const shownType = channel?.channelType ?? null;
+  const localVoice = useScopedVoiceStore(state => state.voice?.channel);
+  const inVoice = localVoice?.spaceId === spaceId && localVoice.channelId === shownId;
+  const callChat = inVoice ? channels.find(channel =>
+    channel.channelType === "text" && channel.mode !== "read_only")
+    ?? channels.find(channel => channel.channelType === "text") : undefined;
+  const viewedId = viewedSceneChannel(active, shownId, callChat?.channelId ?? null);
   const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
@@ -466,9 +472,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // this scene stops showing.
   useEffect(() => {
     if (!active) return undefined;
-    showOnScreen(spaceId, shownId);
+    showOnScreen(spaceId, viewedId);
     return () => leaveOnScreen(spaceId);
-  }, [active, spaceId, shownId]);
+  }, [active, spaceId, viewedId]);
 
   // -- landing: the channel on screen is remembered; a bare Space route follows it --
   useEffect(() => {
@@ -738,10 +744,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     </>
   );
 
-  const localVoice = useScopedVoiceStore(state => state.voice?.channel);
-  const inVoice = localVoice?.spaceId === spaceId && localVoice.channelId === shownId;
-  const callChat = channels.find(channel => channel.channelType === "text" && channel.mode !== "read_only")
-    ?? channels.find(channel => channel.channelType === "text");
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
   useStageContextControls(active && textChannel !== null);
   let stageHeader: ReactNode = null;
@@ -812,8 +814,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     </div> : active ? (isMobileRuntime() ? (
       <Suspense fallback={null}>
         <LazyMobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
-          channelName={channel.name} onInvite={canInvite ? openInvite : null} canStream={channelCapabilities.stream && channel.mode !== "read_only"}
-          renderStream={streamName => <StreamStage name={streamName}/>}/>
+          channelName={channel.name} canStream={channelCapabilities.stream && channel.mode !== "read_only"}
+          />
       </Suspense>
     ) : (
       <ScopedVoiceStage

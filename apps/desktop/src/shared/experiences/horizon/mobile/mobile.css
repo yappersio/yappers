@@ -37,7 +37,9 @@
     background: linear-gradient(90deg, transparent, var(--horizon-glint), transparent);
   }
 
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-stage { margin-block-start: -12px; padding-block-start: 24px; }
+  :root.hub-exp-horizon[data-mobile-runtime]
+  .mobile-shell:not(:has(.mobile-global-call-strip [data-call-strip], .mobile-notice .call-starting))
+  .mobile-stage { margin-block-start: -12px; padding-block-start: 24px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-header-art { overflow: visible; }
 
   /* ---- the tab bar: the globe rising, the current tab's beacon on it ---- */

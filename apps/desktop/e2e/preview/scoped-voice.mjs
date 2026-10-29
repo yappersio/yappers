@@ -120,6 +120,20 @@ export function voiceBackend(context) {
     return { space, channel, self: channel.participants.find(isLocalDevice) ?? null };
   }
 
+  let mobileKey = null, mobileSession = 0, speaker = false;
+  function mobileAudio() {
+    const dm = context.dmCallAudio?.();
+    const key = state.voice.channel?.joinId ?? dm?.key ?? null;
+    if (key !== mobileKey) { mobileKey = key; mobileSession++; }
+    const active = state.voice.channel !== null || dm?.active === true;
+    const muted = state.voice.mobileMuted ?? state.voice.channel?.muted ?? dm?.muted ?? false;
+    return { supported: true, active, sessionKey: active ? mobileSession : null,
+      route: speaker ? "speaker" : "earpiece", speaker, aecAvailable: true, aecEnabled: true,
+      bluetoothPermissionNeeded: false, muted, idleMuted: false, serviceActive: active,
+      notificationVisible: active, captureActive: active && !state.voice.mobileError,
+      speechActivity: active ? 0 : null, error: state.voice.mobileError ?? null };
+  }
+
   function stateView() {
     const voice = state.voice;
     return {
@@ -220,11 +234,17 @@ export function voiceBackend(context) {
       };
     },
     scoped_voice_select_devices(args) {
+      state.voice.mobileError = null; state.voice.mobileMuted = null; mobileSession++;
       assertDevice(args.inputDeviceId, INPUT_DEVICES);
       assertDevice(args.outputDeviceId, OUTPUT_DEVICES);
       state.voice.inputDeviceId = args.inputDeviceId;
       state.voice.outputDeviceId = args.outputDeviceId;
       return stateView();
+    },
+    mobile_audio_state: mobileAudio,
+    mobile_audio_set_speaker(args) {
+      if (mobileAudio().sessionKey !== args.expectedSessionKey) refuse("mobile_audio_state_changed");
+      speaker = args.speaker; return mobileAudio();
     },
     scoped_voice_join(args) {
       const { space, channel } = voiceChannel(args.spaceId, args.channelId);

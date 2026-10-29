@@ -841,42 +841,6 @@
 }
 
 
-/* A friend's stream in a DM call. */
-.hub-scope-dm-call.hub-part-stream {
-  display: grid;
-  grid-column: 1 / -1;
-  min-width: 0;
-  inline-size: 100%;
-}
-
-/* No row gives the DM view's stream a height: the frame takes the picture's shape at full width,
- * capped so the conversation under the call (about 32rem of chrome, call controls, a few lines and
- * the composer) always keeps its room, whatever the window's or the picture's size. */
-.hub-scope-dm-call.hub-part-stream .hub-scope-stream-frame.hub-part-root {
-  inline-size: 100%;
-  aspect-ratio: var(--stream-ratio, 1.7778);
-  max-block-size: clamp(6rem, calc(100dvh - 32rem), min(50vh, 28rem));
-}
-
-.hub-scope-peer-stream.hub-part-root {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-2-5) var(--hub-space-3);
-  border-radius: var(--hub-radius-lg);
-  background: var(--hub-surface-raised);
-  box-shadow: var(--hub-shadow-features-screen-share-7);
-}
-
-.hub-scope-peer-stream.hub-part-text {
-  margin: 0;
-  min-width: 0;
-  color: var(--hub-text-primary);
-  font: var(--hub-type-author);
-}
-
 /* Settings > Voice. */
 .hub-scope-help-relay.hub-part-root {
   display: grid;

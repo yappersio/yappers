@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { AudioLines, HeadphoneOff, MicOff, TriangleAlert } from "lucide-react";
+import { AudioLines, HeadphoneOff, MicOff, TriangleAlert, Video } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -132,6 +132,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   speaking,
   spaceId,
   onWatch,
+  picture,
+  pressable = false,
 }: {
   tile: VoiceTileModel;
   /** Whether the speaking set holds this device now. */
@@ -140,6 +142,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   spaceId?: string;
   /** Watches this device's stream; a tile that is live offers it. */
   onWatch?(): void;
+  picture?: ReactNode;
+  pressable?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -148,6 +152,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
     name: tile.name,
     isLocal: tile.isLocal,
     spaceId: spaceId ?? null,
+    pressable,
   });
   const state = voiceTileState(tile.baseState, speaking);
   const shownSpeaking = state === "speaking";
@@ -173,6 +178,20 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
     </span>
   );
 
+  if (picture !== undefined) return (
+    <li className="call-media-tile" data-call-participant={tile.key}
+      data-speaking={shownSpeaking || undefined} aria-label={tile.name} {...menu.targetProps}>
+      {picture}
+      <span className="call-media-name" dir="auto" style={look.style}>
+        {tile.name}{tile.isLocal && <small>{text.youSuffix}</small>}<VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-tile" />
+      </span>
+      <span className="call-media-flags">
+        {tile.muted && <MicOff size={14} aria-label={text.muted} />}
+        {tile.deafened && <HeadphoneOff size={14} aria-label={text.deafened} />}
+      </span>
+      {menu.layer}
+    </li>
+  );
   return (
     <li
       {...anatomyProps("li", {
@@ -332,12 +351,14 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
   speaking,
   spaceId,
   onWatch,
+  pressable = false,
 }: {
   tile: VoiceTileModel;
   speaking: boolean;
   /** The Space of the channel: the person's menu offers their person actions in it. */
   spaceId?: string;
   onWatch?(): void;
+  pressable?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
@@ -346,6 +367,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
     name: tile.name,
     isLocal: tile.isLocal,
     spaceId: spaceId ?? null,
+    pressable,
   });
   const state = voiceTileState(tile.baseState, speaking);
   const label = stateLabel(state, text);
@@ -375,6 +397,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
           {tile.name}
         </span>
         {look.badge}
+        {tile.video && <Video size={14} aria-label={messages.screenShare.camera} />}
         {tile.isLocal && (
           <small data-scope="voice-list-row" data-part="you" className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-you">
             {text.youSuffix}

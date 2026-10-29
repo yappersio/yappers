@@ -987,16 +987,19 @@ it("stops the native watch when allocating its decoder fails", async () => {
   expect(world.visibilityWatchers()).toBe(0);
 });
 
-it("lets a terminal-failure observer dispose the watch without leaving notice timers", async () => {
+it.each(["full", "stream_ended", "not_live"] as const)(
+  "lets an observer dispose %s without leaving notice or restart resources", async reason => {
   const world = await started();
+  world.watches[0]!.handlers.onInfo(INFO);
   const release = world.controller.subscribe(() => {
     if (world.controller.getState().ended) void world.controller.stop();
   });
-  world.watches[0]!.handlers.onEnded("full");
+  world.watches[0]!.handlers.onEnded(reason);
   await flush();
   expect(world.pendingTimers()).toBe(0);
   expect(world.visibilityWatchers()).toBe(0);
   expect(world.callWatchers()).toBe(0);
+  expect(world.streamWatchers()).toBe(0);
   expect(world.decoders[0]!.closed).toBe(true);
   release();
 });

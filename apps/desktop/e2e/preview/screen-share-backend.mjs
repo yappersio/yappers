@@ -419,9 +419,12 @@ export function screenShareBackend(context, options = {}) {
 
   const commands = {
     preview_call_media(args) {
+      context.state.voice.pushToTalk = args.ptt === true;
+      context.state.voice.mobileError = args.audioError ?? null;
+      context.state.voice.mobileMuted = args.nativeMuted ?? null;
       if (args.dm) {
-        script.dmSharing = true; script.dmPeer = context.world.dmCall?.peerKey ?? "aiko";
-        script.dmSource = "camera"; changed();
+        script.dmSharing = args.cameras > 0; script.dmPeer = context.world.dmCall?.peerKey ?? "aiko";
+        script.dmSource = args.screen ? "screen" : "camera"; changed();
         return { route: `/messages/classic/${accountId(script.dmPeer)}` };
       }
 
@@ -450,6 +453,11 @@ export function screenShareBackend(context, options = {}) {
         peer: { accountId: p.accountId, deviceId: p.deviceId }, spaceId: id, channelId: channel.channelId,
         person: `camera-${i}`, source: "camera", portrait: i === 1,
       }));
+      if (args.screen) {
+        const source = channel.participants.find(person => !person.video && person.accountId !== context.localAccountId());
+        script.streamers.push({ peer: { accountId: source.accountId, deviceId: source.deviceId }, spaceId: id, channelId: channel.channelId,
+          person: "screen", source: "screen", portrait: false });
+      }
       context.invalidate(scope.channel(id, channel.channelId), scope.space(id));
       context.emit("scoped-voice-changed", { kind: "state" }); changed();
       return { route: args.groupId ? `/messages/groups/${id}` : `/spaces/${id}/channels/${channel.channelId}` };

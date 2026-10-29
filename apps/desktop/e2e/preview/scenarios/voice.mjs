@@ -6,11 +6,28 @@ import { channelId, spaceId } from "../ids.mjs";
 const TOKYO_LOUNGE_ROUTE = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "lounge")}`;
 
 export const VOICE_SCENARIOS = [
+  ...[false, true].map(group => ({ id: group ? "call-media-group-mixed" : "call-media-mixed",
+    world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 1, roster: 4, group },
+      { kind: "assert-call-media", cameras: 1 }, { kind: "assert-call-roster", count: 5 },
+    ] })),
+  ...["collapsed", "away"].map(state => ({ id: `call-media-ptt-${state}`,
+    world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+      { kind: "seed-call-media", cameras: 1, roster: 4, ptt: true },
+      { kind: "assert-call-media", cameras: 1 },
+      state === "away" ? { kind: "navigate", route: "/people" } :
+        { kind: "click-target", selector: ".call-strip-summary" },
+      { kind: "assert-call-media", cameras: 0, collapsed: true },
+      { kind: "assert-call-roster", count: 0 },
+    ] })),
+  { id: "call-media-ptt", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
+    { kind: "seed-call-media", cameras: 1, roster: 4, ptt: true },
+    { kind: "assert-call-media", cameras: 1 }, { kind: "assert-call-roster", count: 5 },
+  ] },
   { id: "call-media-roster", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 5, roster: 25 },
     { kind: "assert-call-media", cameras: 5 },
-    { kind: "click-target", selector: ".call-full-roster button" },
-    { kind: "wait-for", selector: ".call-full-roster p:nth-of-type(26)" },
+    { kind: "assert-call-roster", count: 26 },
   ] },
   { id: "call-media-paged", world: "voice-connected", route: TOKYO_LOUNGE_ROUTE, steps: [
     { kind: "seed-call-media", cameras: 5 }, { kind: "assert-call-media", cameras: 5 },

@@ -46,29 +46,16 @@
   .mobile-voice-invite-card { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; min-inline-size:0; padding:12px 8px; border:1px dashed var(--hub-line-strong); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); color:var(--hub-text-secondary); background:transparent; }
   .mobile-voice-invite-card > p { margin:0; font:var(--mobile-caption); text-align:center; overflow-wrap:anywhere; }
   .mobile-voice-invite-card button { min-inline-size:0; max-inline-size:100%; min-block-size:48px; }
-  .mobile-voice-controls { flex:none; display:flex; justify-content:space-around; align-items:center; gap:var(--hub-space-2); min-block-size:72px; padding:var(--hub-space-2) var(--mobile-inset); border-top:1px solid var(--hub-line-default); background:var(--hub-surface-nav-solid); }
-  .mobile-voice-controls > button { flex:1; min-inline-size:48px; min-block-size:48px; }
   .mobile-voice-alone, .mobile-voice-notice { margin-block:var(--hub-space-3); font:var(--mobile-body); overflow-wrap:anywhere; }
   .mobile-voice-alone { font:var(--mobile-caption); margin-block:12px; }
   .mobile-voice-footer { flex:none; background:var(--hub-surface-nav-solid); }
   .mobile-voice-footer > button { inline-size:calc(100% - 32px); margin:8px 16px; min-block-size:48px; }
-  .mobile-voice-controls-labelled { display:grid; grid-template-columns:repeat(4,48px); justify-content:space-between; align-items:center; gap:4px; min-block-size:0; padding:12px; }
-  .mobile-voice-controls-labelled[data-extra] { grid-template-columns:repeat(5,48px); }
   .mobile-voice-body .hub-scope-stream-frame.hub-part-root { inline-size:100%; aspect-ratio:16 / 10; min-block-size:200px; margin-block-end:16px; }
   /* Push to talk (#30): one wide hold target over the controls, lit while the microphone sends. */
-  .mobile-voice-controls > .mobile-voice-ptt { grid-column:1 / -1; display:flex; align-items:center; justify-content:center; gap:10px; block-size:auto; padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-control); background:var(--hub-surface-raised); color:var(--hub-text-primary); font:600 16px/24px var(--hub-font-ui); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
+  .mobile-voice-ptt { inline-size:100%; grid-column:1 / -1; display:flex; align-items:center; justify-content:center; gap:10px; block-size:auto; padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-control); background:var(--hub-surface-raised); color:var(--hub-text-primary); font:600 16px/24px var(--hub-font-ui); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
   .mobile-voice-ptt[data-held] { background:var(--hub-accent); color:var(--hub-text-on-accent); border-color:transparent; }
   .mobile-voice-ptt:disabled { opacity:.5; cursor:default; }
   .mobile-voice-ptt > svg { inline-size:24px; block-size:24px; flex:none; }
-  .mobile-native-voice-bar { display:flex; flex:none; align-items:center; gap:4px; min-inline-size:0; inline-size:100%; box-sizing:border-box; padding:4px 8px; background:var(--hub-surface-nav-solid); border-block-end:1px solid var(--hub-line-default); }
-  .mobile-native-voice-bar > .hub-scope-button.hub-part-root { flex:0 0 48px; inline-size:48px; min-inline-size:48px; block-size:48px; }
-  .mobile-native-voice-bar:has(> .mobile-voice-bar-notice) { flex-wrap:wrap; }
-  .mobile-voice-bar-notice { flex:1 1 100%; min-inline-size:0; margin:0; font:var(--mobile-caption); color:var(--hub-text-secondary); overflow-wrap:anywhere; }
-  .mobile-dm-call-view { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; min-inline-size:0; padding:16px; box-sizing:border-box; background:var(--hub-surface-reading-solid); }
-  .mobile-dm-call-view h2 { margin:0; font:var(--mobile-section); text-transform:none; letter-spacing:normal; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-  .mobile-dm-call-view .mobile-voice-controls { padding-inline:12px; margin-inline:0; }
-  /* The shared screen in a DM call gets the same 16:10 frame as in a voice channel; without it the frame collapses. */
-  .mobile-dm-call-view .hub-scope-stream-frame.hub-part-root { inline-size:100%; aspect-ratio:16 / 10; min-block-size:200px; }
   button.mobile-voice-avatar { min-inline-size:48px; min-block-size:48px; background:transparent; color:inherit; cursor:pointer; }
   /* The person sheet's rows: Volume left with the look's slider and its value right, then Mute for me. */
   .mobile-voice-peer-rows { display:grid; gap:4px; margin-block-end:16px; }
@@ -81,11 +68,6 @@
   :root[data-mobile-runtime] .mobile-voice-peer-rows > .hub-scope-switch.hub-part-root > .hub-scope-switch.hub-part-track { grid-column:2; grid-row:1 / span 2; justify-self:end; }
   .mobile-voice-stream-invite { display:grid; gap:8px; min-inline-size:0; }
   :is(.mobile-native-voice-bar,.mobile-voice-controls) button[data-mobile-voice-leave] { background:var(--hub-danger-fill); color:var(--hub-danger-fill-fg); }
-  .mobile-voice-controls { padding-block-end:max(8px,var(--hub-mobile-safe-bottom,env(safe-area-inset-bottom))); box-sizing:border-box; }
-  .mobile-native-voice-bar-name { flex:1; min-inline-size:0; min-block-size:48px; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; padding:0 var(--hub-space-1); border:0; background:transparent; color:var(--hub-text-body); text-align:start; }
-  .mobile-native-voice-bar-name strong, .mobile-native-voice-bar-name small { max-inline-size:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .mobile-native-voice-bar-name strong { font:var(--mobile-section); }
-  .mobile-native-voice-bar-name small { font:var(--mobile-caption); color:var(--hub-text-secondary); }
 }
 
 @layer hub.mobile-skins {
@@ -107,27 +89,27 @@
   /* Everyone in a card (owner, F31), Discord-like: two a row, the last odd card centred; the look
      paints the card. The lens, the name, a caption only when it is news, mute flags in the corner,
      and the speaking ring with the card's own edge in green. */
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) { display:flex; flex-wrap:wrap; justify-content:center; gap:12px; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person {
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) { display:flex; flex-wrap:wrap; justify-content:center; gap:12px; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person {
     flex:0 0 calc(50% - 6px); display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:6px; min-inline-size:0; padding:20px 10px 12px; box-sizing:border-box;
   }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person[data-speaking] { border-color:var(--hub-voice-speaking); outline:1px solid var(--hub-voice-speaking); outline-offset:0; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar { display:grid; place-items:center; inline-size:auto; block-size:auto; margin-block-end:2px; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:56px; block-size:56px; min-inline-size:56px; max-inline-size:56px; min-block-size:56px; max-block-size:56px; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > strong { max-inline-size:100%; padding:0; border:0; border-radius:0; background:transparent; text-align:center; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > :is(.mobile-voice-self-label, .mobile-voice-path, .mobile-voice-muted-for-me) { align-self:center; max-inline-size:100%; padding:0; border:0; border-radius:0; background:transparent; color:var(--hub-text-secondary); text-align:center; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-self-label { font:var(--mobile-caption); }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path[data-path="relayed"] { color:var(--hub-warning-ink); }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person[data-speaking] { border-color:var(--hub-voice-speaking); outline:1px solid var(--hub-voice-speaking); outline-offset:0; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar { display:grid; place-items:center; inline-size:auto; block-size:auto; margin-block-end:2px; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:56px; block-size:56px; min-inline-size:56px; max-inline-size:56px; min-block-size:56px; max-block-size:56px; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > strong { max-inline-size:100%; padding:0; border:0; border-radius:0; background:transparent; text-align:center; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > :is(.mobile-voice-self-label, .mobile-voice-path, .mobile-voice-muted-for-me) { align-self:center; max-inline-size:100%; padding:0; border:0; border-radius:0; background:transparent; color:var(--hub-text-secondary); text-align:center; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-self-label { font:var(--mobile-caption); }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path[data-path="relayed"] { color:var(--hub-warning-ink); }
   /* This device and a direct link are no news on a card; the words stay for assistive technology. */
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path:is([data-path="self"], [data-path="direct"]) { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags { position:absolute; inset-block-start:8px; inset-inline-end:8px; gap:6px; min-block-size:0; padding:0; border:0; border-radius:0; background:transparent; color:var(--hub-text-secondary); }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags > svg { inline-size:16px; block-size:16px; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .hub-scope-icon-button { position:absolute; inset-block-start:2px; inset-inline-start:2px; inline-size:44px; block-size:44px; }
-  :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-invite-card { flex:0 0 calc(50% - 6px); box-sizing:border-box; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path:is([data-path="self"], [data-path="direct"]) { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags { position:absolute; inset-block-start:8px; inset-inline-end:8px; gap:6px; min-block-size:0; padding:0; border:0; border-radius:0; background:transparent; color:var(--hub-text-secondary); }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags > svg { inline-size:16px; block-size:16px; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .hub-scope-icon-button { position:absolute; inset-block-start:2px; inset-inline-start:2px; inline-size:44px; block-size:44px; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-invite-card { flex:0 0 calc(50% - 6px); box-sizing:border-box; }
   /* A 320 px phone keeps two cards a row with a smaller lens, under the corner flags. */
   @media (max-width:359.98px) {
-    :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { padding:24px 8px 10px; }
-    :root[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view) .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:44px; block-size:44px; min-inline-size:44px; max-inline-size:44px; min-block-size:44px; max-block-size:44px; }
+    :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { padding:24px 8px 10px; }
+    :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:44px; block-size:44px; min-inline-size:44px; max-inline-size:44px; min-block-size:44px; max-block-size:44px; }
   }
   /* Past the card cap (25, the desktop stage's): one compact row each. */
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] { grid-template-columns:minmax(0,1fr); gap:8px; }

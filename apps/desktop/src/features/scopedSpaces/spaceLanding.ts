@@ -31,3 +31,10 @@ export function landingChannel(spaceId: string, channels: readonly ScopedChannel
   const ordered = groups.flatMap((group) => group.channels);
   return (ordered.find((channel) => channel.channelType === "text") ?? null)?.channelId ?? null;
 }
+
+/** The scene owner publishes the text conversation actually on screen during a voice call. */
+export function viewedSceneChannel(
+  active: boolean, routed: string | null, embeddedText: string | null,
+): string | null {
+  return active ? embeddedText ?? routed : null;
+}

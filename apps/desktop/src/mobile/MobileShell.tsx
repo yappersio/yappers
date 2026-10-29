@@ -27,7 +27,7 @@ import "./MobileGeometry.css";
 import "./MobileList.css";
 import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
-import { MobileVoiceBar, MobileVoiceContext } from "./MobileVoiceBar";
+import { MobileVoiceBar } from "./MobileVoiceBar";
 import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";
 import { MobileNavigation } from "./MobileNavigation";
 import type { MobileDestination } from "../shared/theme/mobileKit";
@@ -93,7 +93,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
-  const voiceOwner = useMemo(() => ({ accountId, spaces }), [accountId, spaces]);
   const messagesList = path === "/messages" || path === "/messages/classic";
   const homeOpen = path === productRoutePaths.home;
   const spacesList = path === productRoutePaths.spaces;
@@ -213,7 +212,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileHeaderSearchContext.Provider value={searchControl}>
     <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
-    <MobileVoiceContext.Provider value={voiceOwner}>
     <MobileTabContext.Provider value={tab}>
       <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
         data-channel={channelOpen ? "open" : "none"}
@@ -291,7 +289,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         </div>
       </div>
     </MobileTabContext.Provider>
-    </MobileVoiceContext.Provider>
     </ScenePlacementContext.Provider>
     </MobileHeaderBackContext.Provider>
     </MobileHeaderSearchContext.Provider>

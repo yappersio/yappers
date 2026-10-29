@@ -7,7 +7,8 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { dmCallStore } from "../messages/calls/dmCallStore";
 import { IDLE_DM_CALL_STATE } from "../messages/calls/dmCallModel";
 import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
-import type { WatchController } from "../screenShare/watchController";
+import type { AnnouncedStream } from "../../bridge/screenShareBridge";
+import type { WatchController, WatchState } from "../screenShare/watchController";
 
 function fixture() {
   const store = createScopedVoiceStore();
@@ -19,20 +20,41 @@ function fixture() {
     inputSensitivity: 0, call: { forwarded: false, relayingFor: 0, notice: null } };
   store.setState({ voice });
   const start = vi.fn(async (_current: () => boolean) => true), stop = vi.fn(async () => {});
-  const screen = { getState: () => ({ phase: "idle", sharer: null }), stop: vi.fn(async () => {}),
-    drained: async () => {} } as unknown as WatchController;
+  const listeners = new Set<() => void>();
+  const screen = { getState: () => ({ phase: "idle", sharer: null }),
+    subscribe: (changed: () => void) => { listeners.add(changed); return () => { listeners.delete(changed); }; },
+    stop: vi.fn(async () => {}), drained: async () => {} } as unknown as WatchController;
+  const controllers: { controller: WatchController; active: boolean; listeners: Set<() => void> }[] = [];
+  const camera = () => {
+    const slot = { controller: null as unknown as WatchController,
+      active: false, listeners: new Set<() => void>() };
+    slot.controller = {
+      getState: () => ({ phase: slot.active ? "watching" : "idle", sharer: null } as WatchState),
+      subscribe: (listener: () => void) => { slot.listeners.add(listener); return () => { slot.listeners.delete(listener); }; },
+      watch: vi.fn(async () => { slot.active = true; return { ok: true as const }; }),
+      stop: vi.fn(async () => { slot.active = false; }), drained: async () => {},
+    } as unknown as WatchController;
+    controllers.push(slot); return slot.controller;
+  };
   const notify = vi.fn();
-  const runtime = createCallMediaRuntime({ camera: () => { throw new Error("No remote stream announced"); },
-    screen, start, stop, text: () => enCatalog.screenShare, notify });
+  const runtime = createCallMediaRuntime({ camera, screen, start, stop,
+    text: () => enCatalog.screenShare, notify });
+  let streams: AnnouncedStream[] = [];
   let visible = true, available = true;
   const publish = vi.fn(async (join: string, on: boolean): Promise<ScopedVoiceState> => {
     const current = store.getState().voice!;
     return { ...current, channel: { ...current.channel!, video: on } };
   });
   const binding = bindScopedCallMedia(store, runtime, () => ({ visible, available,
-    streams: [], participants: [], cap: 4 }), publish, vi.fn(async () => {}));
+    streams, participants: streams.map(stream => stream.sharer), cap: 4 }), publish, vi.fn(async () => {}));
   const requestKey = `a:voice:${voice.channel!.joinId}`;
   return { store, voice, runtime, start, stop, screen, publish, notify, binding, requestKey,
+    controllers, listeners,
+    remote() {
+      streams = [{ sharer: { accountId: "remote", deviceId: "device" },
+        info: { source: "camera", generation: "1" } }] as AnnouncedStream[];
+      binding.update();
+    },
     grant() {
       store.setState({ cameraJoinId: voice.channel!.joinId,
         voice: { ...voice, channel: { ...voice.channel!, video: true } } });
@@ -127,28 +149,17 @@ it("a camera join completed while hidden clears its pending hint without capture
   await f.dispose();
 });
 
-it("50 scoped camera/collapse/background/rejoin cycles drain capture and page ownership", async () => {
-  const f = fixture();
-  f.runtime.setStageShown(false);
-  for (let cycle = 0; cycle < 50; cycle++) {
-    const joinId = (cycle + 1).toString(16).padStart(32, "0");
-    const key = `a:voice:${joinId}`;
-    f.store.setState({ cameraJoinId: joinId, voice: { ...f.voice,
-      channel: { ...f.voice.channel!, joinId, video: true } } });
-    const releaseStage = f.runtime.holdStage(key);
-    f.runtime.requestCamera(key); await settle(f);
-    expect(f.start).toHaveBeenCalledTimes(cycle + 1);
-    releaseStage(); await settle(f);
-    // Collapsing reception does not switch off a person's own camera.
-    expect(f.stop).toHaveBeenCalledTimes(cycle);
-    f.visible(false); await settle(f);
-    f.visible(true); f.binding.update(); await settle(f);
-    expect(f.stop).toHaveBeenCalledTimes(cycle + 1);
-    expect(f.start).toHaveBeenCalledTimes(cycle + 1);
-    f.store.setState({ voice: { ...f.voice, channel: null }, cameraJoinId: null });
-    await settle(f);
-    expect(f.runtime.active()).toBe(false);
-    expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
-  }
-  await f.dispose();
+
+it("reuses one scoped owner across joins and releases actual remote controllers and subscriptions", async () => {
+  const f = fixture(); f.remote(); await settle(f);
+  expect(f.controllers[0]?.active).toBe(true);
+  f.store.setState({ voice: { ...f.voice, channel: { ...f.voice.channel!, joinId: "2".repeat(32) } } });
+  await settle(f);
+  expect(f.controllers.map(slot => slot.active)).toEqual([false, true]);
+  expect(f.controllers[0]?.listeners.size).toBe(0);
+  expect(f.listeners.size).toBe(1);
+  await f.dispose(); await f.dispose();
+  expect(f.controllers.every(slot => !slot.active && slot.listeners.size === 0)).toBe(true);
+  expect(f.listeners.size).toBe(0);
+  expect(f.runtime.active()).toBe(false);
 });

@@ -459,9 +459,11 @@ export function createWatchController(dependencies: WatchControllerDependencies)
         void rewatch(session.sharer);
         return;
       }
+      const endedAttempt = attempts;
       finish(session.sharer, reason);
       // The share may start again: its new stream is watched on its own, as a lost link is.
-      if ((reason === "stream_ended" || reason === "not_live") && chased) {
+      if (endedAttempt === attempts && chased &&
+        (reason === "stream_ended" || reason === "not_live")) {
         awaitRestart(session.sharer, session.generation, session.announcedAtStart);
       }
     },

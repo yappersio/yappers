@@ -58,10 +58,11 @@ export type PreviewStep =
   | { readonly kind: "assert-inbox"; readonly names: Readonly<Record<string, string>>;
       readonly readElsewhere?: boolean }
   | { readonly kind: "assert-call-layout" }
+  | { readonly kind: "assert-call-roster"; readonly count: number }
   | { readonly kind: "navigate"; readonly route: string }
   | { readonly kind: "assert-call-media"; readonly cameras: number; readonly page?: number; readonly collapsed?: boolean; readonly dm?: boolean }
   | { readonly kind: "seed-group-controls" }
-  | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number; readonly group?: boolean; readonly dm?: boolean; readonly joined?: boolean }
+  | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number; readonly ptt?: boolean; readonly group?: boolean; readonly dm?: boolean; readonly joined?: boolean }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
   | { readonly kind: "pairing-script"; readonly name: string }
@@ -275,6 +276,14 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           if (controls.some((a, i) => controls.slice(i + 1).some(b =>
             Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
             Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1))) throw new Error("Call controls overlap");
+          for (const button of strip.querySelectorAll<HTMLElement>(
+            '.call-strip-actions button:not([aria-disabled="true"]), ' +
+            '.call-strip-auxiliary button:not([aria-disabled="true"]), .mobile-voice-ptt:not(:disabled)')) {
+            const rect = button.getBoundingClientRect();
+            if (!button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2))) {
+              throw new Error("Call action is covered by another region");
+            }
+          }
           const header = document.querySelector<HTMLElement>(".mobile-header");
           const title = strip.querySelector<HTMLElement>(".call-strip-label");
           if (header && title && getComputedStyle(header).overflow === "visible" &&
@@ -305,6 +314,17 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         }
         break;
       }
+      case "assert-call-roster": {
+        const deadline = performance.now() + 15_000;
+        while (true) {
+          const count = document.querySelectorAll(
+            ".call-media-tile, [data-call-roster] > li").length;
+          if (count === step.count) break;
+          if (performance.now() >= deadline) throw new Error(`Roster ${count}, expected ${step.count}`);
+          await new Promise(resolve => window.setTimeout(resolve, 50));
+        }
+        break;
+      }
       case "navigate": navigate(step.route); break;
       case "assert-call-media": {
         const cap = step.dm ? 1 : document.querySelector('[data-platform="mobile"]') ? 2 : 4;
@@ -331,7 +351,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           if (step.joined === false) backend.groups.ring(groupId);
         }
         const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras, groupId,
-          joined: step.joined, dm: step.dm, roster: step.roster }) as { route: string };
+          joined: step.joined, dm: step.dm, roster: step.roster, ptt: step.ptt }) as { route: string };
         refreshGroups(); navigate(seeded.route);
         break;
       }

@@ -14,8 +14,7 @@ import { DmCallButtonView } from "./DmCallButton";
 import { DmCallIncomingCard } from "./DmCallIncomingCard";
 import { DmCallLine } from "./DmCallLine";
 import { DmCallPanel, DmCallPanelContainer } from "./DmCallPanel";
-import { DmCallStage } from "./DmCallStage";
-import { dmCallDisplay, type DmCallButtonState, type DmHeldStage } from "./dmCallModel";
+import { dmCallDisplay, type DmHeldStage, type DmCallButtonState } from "./dmCallModel";
 
 const PEER = "a".repeat(64);
 const ME = "b".repeat(64);
@@ -121,103 +120,6 @@ describe("DmCallIncomingCard", () => {
   });
 });
 
-describe("DmCallStage", () => {
-  function stage(
-    held: DmHeldStage,
-    props: Partial<Parameters<typeof DmCallStage>[0]> = {},
-    locale?: "en" | "tr",
-  ) {
-    return markup(
-      <DmCallStage
-        stage={held}
-        display={dmCallDisplay(held, props.mediaError ?? null)}
-        self={{ accountId: ME, name: "Deniz" }}
-        peer={{ accountId: PEER, name: "Aiko Tanaka" }}
-        connectedAtMs={held === "in_call" ? 1_000 : null}
-        speakers={[]}
-        muted={false}
-        deafened={false}
-        mediaError={null}
-        pending={null}
-        onToggleMute={() => {}}
-        onToggleDeafen={() => {}}
-        onHangUp={() => {}}
-        onRetryMedia={() => {}}
-        {...props}
-      />,
-      locale,
-    );
-  }
-
-  it.each<[DmHeldStage, string]>([
-    ["calling", "Calling…"],
-    ["ringing", "Ringing…"],
-    ["connecting", "Connecting…"],
-    ["in_call", "In call"],
-  ])("says what a call in stage %s is doing", (held, words) => {
-    const html = stage(held);
-    expect(byRole(html, "region", "Voice call with Aiko Tanaka")).not.toBeNull();
-    expect(textContent(byRole(html, "status") ?? parseMarkup(""))).toContain(words);
-    expect(html).toContain("Deniz");
-    expect(html).toContain("Aiko Tanaka");
-  });
-
-  it("gives the friend the pulsing ring while the call rings out, and not before or after", () => {
-    const ringing = (html: string) =>
-      (html.match(/data-part="ring" data-state="on"/gu) ?? []).length;
-    expect(ringing(stage("calling"))).toBe(1);
-    expect(ringing(stage("ringing"))).toBe(1);
-    expect(ringing(stage("connecting"))).toBe(0);
-    expect(ringing(stage("in_call"))).toBe(0);
-  });
-
-  it("offers Cancel while the call rings out and Hang up once it does not", () => {
-    expect(byRole(stage("calling"), "button", "Cancel the call to Aiko Tanaka")).not.toBeNull();
-    expect(byRole(stage("ringing"), "button", "Cancel the call to Aiko Tanaka")).not.toBeNull();
-    expect(byRole(stage("connecting"), "button", "Hang up on Aiko Tanaka")).not.toBeNull();
-    expect(byRole(stage("in_call"), "button", "Hang up on Aiko Tanaka")).not.toBeNull();
-  });
-
-  it("shows how long the call has run only once it runs", () => {
-    expect(hasPart(stage("in_call"), "dm-call", "clock")).toBe(true);
-    expect(hasPart(stage("calling"), "dm-call", "clock")).toBe(false);
-  });
-
-  it("shows mute and deafen as pressed toggles", () => {
-    const html = stage("in_call", { muted: true, deafened: true });
-    expect(isPressed(html, "Mute")).toBe(true);
-    expect(isPressed(html, "Deafen")).toBe(true);
-    const idle = stage("in_call");
-    expect(isPressed(idle, "Mute")).toBe(false);
-    expect(isPressed(idle, "Deafen")).toBe(false);
-  });
-
-  it("waits on a command in flight, and shows the hang-up as the one running", () => {
-    const html = stage("in_call", { pending: "hangUp" });
-    expect(isDisabled(html, "Mute")).toBe(true);
-    expect(isDisabled(html, "Deafen")).toBe(true);
-    expect(isDisabled(html, "Hang up on Aiko Tanaka")).toBe(true);
-    expect(isBusy(html, "Hang up on Aiko Tanaka")).toBe(true);
-  });
-
-  it("says a media error in the voice channel's words, with Try again, and no audio", () => {
-    const html = stage("in_call", { mediaError: "device_unavailable" });
-    expect(textContent(byRole(html, "alert") ?? parseMarkup(""))).toContain(
-      "Your microphone or speaker isn't available.",
-    );
-    expect(byRole(html, "button", "Try again")).not.toBeNull();
-    expect(html).toContain("Connected without audio");
-    expect(byRole(stage("in_call"), "alert")).toBeNull();
-  });
-
-  it("speaks Turkish", () => {
-    const html = stage("calling", {}, "tr");
-    expect(html).toContain("Aranıyor…");
-    expect(
-      byRole(html, "button", "Aiko Tanaka kişisine aramayı iptal et"),
-    ).not.toBeNull();
-  });
-});
 
 describe("DmCallPanel", () => {
   function panel(

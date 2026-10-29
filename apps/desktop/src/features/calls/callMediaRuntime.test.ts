@@ -85,6 +85,11 @@ it("keeps a bounded camera page, isolates screen mode and disposes every retired
   await f.runtime.settled();
   expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
   expect(f.screen.watch).toHaveBeenCalledTimes(1);
+  f.runtime.setStageShown(false); await settle(f.runtime);
+  expect(f.runtime.getSnapshot().mode).toBe("screen");
+  expect(f.screen.getState().phase).toBe("idle");
+  f.runtime.setStageShown(true); await settle(f.runtime);
+  expect(f.screen.watch).toHaveBeenCalledTimes(2);
   f.runtime.showCameras();
   await f.runtime.settled();
   expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
@@ -336,3 +341,23 @@ it("prepares only the selected pending camera page, then opens once after its re
   lease.release(); await settle(f.runtime);
   expect(prepareReception).toHaveBeenLastCalledWith([]);
 });
+
+it.each(["full", "stream_ended", "dismissed"] as const)(
+  "returns from an asynchronously %s screen without retrying it on updates", async end => {
+    const f = fixture(), peer = f.session.participants[0]!;
+    const session = { ...f.session, streams: f.session.streams.map((stream, i) =>
+      i === 0 ? { ...stream, info: { ...stream.info, source: "screen" as const } } : stream) };
+    const lease = await enter(f, session);
+    expect(await f.runtime.watchScreen(peer)).toBe(true);
+    f.screen.emit({ phase: "idle", sharer: null,
+      ended: end === "dismissed" ? null : { reason: end, sharer: peer, seq: 1 } });
+    await settle(f.runtime);
+    expect(f.runtime.getSnapshot().mode).toBe("cameras");
+    expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
+    lease.update({ ...session }); await settle(f.runtime);
+    expect(f.screen.watch).toHaveBeenCalledTimes(1);
+    expect(f.notify).toHaveBeenCalledTimes(end === "dismissed" ? 0 : 1);
+    lease.release(); await settle(f.runtime);
+    expect(f.screen.observers()).toBe(0);
+  },
+);

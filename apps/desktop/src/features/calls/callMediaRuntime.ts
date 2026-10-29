@@ -84,6 +84,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
   let page = 0;
   let preparedPage: string | null = null;
   let screen: StreamPeer | null = null;
+  let screenOpened = false;
+  let releaseScreen: (() => void) | null = null;
   let revision = 0;
   let work = Promise.resolve();
   let retiring: Promise<unknown>[] = [];
@@ -98,6 +100,11 @@ export function createCallMediaRuntime(deps: Dependencies = {
   const stopWatch = (controller: WatchController) => {
     const stopping = controller.stop();
     return Promise.all([stopping, controller.drained()]);
+  };
+
+  const stopScreen = () => {
+    screenOpened = false;
+    return stopWatch(deps.screen);
   };
 
   const authorized = (peer: StreamPeer) => session?.participants.some(
@@ -153,6 +160,21 @@ export function createCallMediaRuntime(deps: Dependencies = {
     }
   }
 
+  function observeScreen() {
+    const state = deps.screen.getState();
+    if (!screen) return;
+    if (state.phase === "watching") screenOpened = true;
+    // A terminal screen returns to the selected camera page; only a new Watch may retry.
+    if (state.ended || (screenOpened && state.phase === "idle")) {
+      if (state.ended && visible && session?.current()) {
+        deps.notify(watchEndedNotice(deps.text(), state.ended.reason));
+      }
+      screen = null;
+      screenOpened = false;
+      sync();
+    }
+  }
+
   function sync() {
     const mine = ++revision;
     const shown = stageShown || [...stageHolds.values()].includes(session?.requestKey ?? "");
@@ -179,7 +201,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     const showing = deps.screen.getState().sharer;
     if (screen === null || !visible || !shown || !session?.ready || !session.current() ||
       showing === null || mediaPeerKey(showing) !== mediaPeerKey(screen)) {
-      retiring.push(stopWatch(deps.screen));
+      retiring.push(stopScreen());
     }
     snapshot = { ...snapshot, mode: screen === null ? "cameras" : "screen",
       page, pages: selected.pages };
@@ -286,23 +308,28 @@ export function createCallMediaRuntime(deps: Dependencies = {
     subscribe,
     getSnapshot: () => snapshot,
     enter(next: CallMediaSession) {
+      releaseScreen?.();
+      releaseScreen = deps.screen.subscribe(observeScreen);
       if (session?.prepareReception) retiring.push(session.prepareReception([]).catch(() => undefined));
       preparedPage = null;
       cancelCapture(session?.granted === true || stopCapture !== null);
       for (const watch of watches.values()) retire(watch);
       watches.clear();
-      retiring.push(stopWatch(deps.screen));
+      retiring.push(stopScreen());
       backgroundStopped = false;
       const token = {};
       lease = token;
       page = 0;
       receiveLimit = next.cap;
       screen = null;
+      screenOpened = false;
       update(next);
       return {
         update(next: CallMediaSession) { if (lease === token) update(next); },
         release() {
           if (lease !== token) return;
+          releaseScreen?.();
+          releaseScreen = null;
           if (session?.prepareReception) retiring.push(session.prepareReception([]).catch(() => undefined));
           preparedPage = null;
           cancelCapture(session?.granted === true || stopCapture !== null);
@@ -337,6 +364,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     active: () => session !== null,
     async watchScreen(peer: StreamPeer) {
       if (!authorized(peer)) return false;
+      screenOpened = false;
       screen = peer;
       sync();
       let pending: Promise<void>;

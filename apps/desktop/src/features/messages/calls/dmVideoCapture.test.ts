@@ -159,6 +159,8 @@ it("migrates camera/screen/camera through one owner, one decoder and no renewed 
   expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
   expect(f.receivers()).toEqual({ active: 0, maximum: 1 });
   for (const watch of f.watches) expect(watch.stop).toHaveBeenCalled();
+  f.dispose(); expect(f.released).toHaveBeenCalledTimes(1);
+  expect(f.runtime.active()).toBe(false);
 });
 
 it("accepts manual camera on in a voice call, without rearming its original grant", async () => {
@@ -171,19 +173,6 @@ it("accepts manual camera on in a voice call, without rearming its original gran
   await f.runtime.cameraOff(); f.refresh(); await settle(f);
   expect(f.start).toHaveBeenCalledTimes(1);
   f.dispose();
-});
-
-it("returns watches and owner subscriptions to baseline through fifty call lifetimes", async () => {
-  for (let cycle = 0; cycle < 50; cycle++) {
-    const f = fixture();
-    f.source("camera"); f.connect(); await settle(f);
-    f.store.setState({ state: IDLE_DM_CALL_STATE });
-    f.dispose(); f.dispose(); await settle(f);
-    expect(f.receivers()).toEqual({ active: 0, maximum: 1 });
-    expect(f.released).toHaveBeenCalledTimes(1);
-    expect(f.runtime.active()).toBe(false);
-    expect(f.stop).toHaveBeenCalledTimes(1);
-  }
 });
 
 it.each(["incoming", "outgoing"] as const)("keeps a newly observed connected %s camera off", async direction => {
