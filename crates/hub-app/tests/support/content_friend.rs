@@ -105,7 +105,7 @@ pub(super) async fn establish_accepted_peer_account_with(
             peer.root.account_id(),
             requested.request_id,
             2500,
-            &mut PatternEntropy(97),
+            &mut PatternEntropy(request_marker.wrapping_add(56)),
         )
         .unwrap();
     peer
