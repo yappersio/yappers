@@ -636,7 +636,7 @@ pub(crate) async fn prepare_ring(
         .ok_or(AudioRuntimeError::ClockUnavailable)?;
     let hello = AudioSessionHello {
         ext: hub_core::audio_session::AudioSessionHelloExtensions {
-            video: video.then_some(true),
+            video: video.then_some(()),
             ..Default::default()
         },
         version: WireVersion::new(),

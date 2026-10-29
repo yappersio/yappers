@@ -36,6 +36,13 @@ it.each([
   expect(inboxRowActions(kind, "handled", "en").primary).toBeUndefined();
 });
 
+it("calls back a missed video call as a video call and says so", () => {
+  expect(inboxRowActions("missedCall", null, "en", true).primary)
+    .toEqual({ icon: "video", label: "Video call back" });
+  expect(inboxRowActions("missedCall", null, "tr", true).primary?.label)
+    .toBe("Görüntülü geri ara");
+});
+
 it("localizes actions and leaves informational rows without controls", () => {
   expect(inboxRowActions("buddyPicked", null, "tr").primary?.label).toBe("Ekle");
   expect(inboxRowActions("buddyPicked", null, "tr").secondary?.label).toBe("Şimdi değil");

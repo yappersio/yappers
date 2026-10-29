@@ -20,6 +20,7 @@ export const inboxMessages = {
   add: "Ekle",
   later: "Şimdi değil",
   call: "Geri ara",
+  videoCall: "Görüntülü geri ara",
   recheck: "Doğrula",
   open: "Aç",
   now: "Şimdi",
@@ -76,8 +77,6 @@ export const inboxMessages = {
     )[key],
 };
 export const inboxTitles = {
-  missedVideoCall: (a: string) => `Cevapsız görüntülü arama: ${a}`,
-
   friendRequest: (a: string) => `${a} arkadaş olmak istiyor`,
   friendAccepted: (a: string) => `${a} artık arkadaşın`,
   messageRequest: (a: string) => `${a} mesaj gönderdi`,
@@ -96,6 +95,7 @@ export const inboxTitles = {
   channelMessage: (a: string) => `${a} kanala mesaj gönderdi`,
   reaction: (a: string) => (a ? `${a} mesajına tepki verdi` : "Mesajına yeni tepki"),
   missedCall: (a: string) => `${a}: cevapsız arama`,
+  missedVideoCall: (a: string) => `${a}: cevapsız görüntülü arama`,
   voiceActivity: (a: string) => `${a} sesli sohbette`,
   screenShare: (a: string) => `${a} ekranını paylaşıyor`,
   deviceAdded: "Hesabına yeni cihaz eklendi",

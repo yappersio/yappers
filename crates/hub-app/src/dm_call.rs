@@ -835,20 +835,9 @@ const fn is_ringing_here(view: DmCallView) -> bool {
 /// answers busy.
 pub(crate) fn ring_arrived(app: &Arc<HubApp>, session: LiveAudioSession<HubAudioAuthority>) {
     let peer_account_id = session.authorization().peer_account_id();
-    let call_id = session
-        .transcript()
-        .hello_transcript
-        .initiator_hello
-        .parameters
-        .context
-        .session_id;
-    let video = session
-        .transcript()
-        .hello_transcript
-        .initiator_hello
-        .ext
-        .video
-        == Some(true);
+    let hello = &session.transcript().hello_transcript.initiator_hello;
+    let call_id = hello.parameters.context.session_id;
+    let video = hello.ext.video.is_some();
     incoming_ring(
         app,
         RingSession::Live(session),

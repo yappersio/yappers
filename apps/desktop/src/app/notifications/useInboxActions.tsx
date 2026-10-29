@@ -28,6 +28,7 @@ import { dmCallStore } from "../../features/messages/calls/dmCallStore";
 import { acknowledgeInbox, inboxStore, recordInboxOutcome } from "./inboxStore";
 import type { InboxItem } from "./inboxModel";
 import { inboxCopy } from "./inboxCopy";
+import { callBackVideo } from "./inboxRowPresentation";
 
 export function useInboxActions(accountId: string, onNavigate: () => void) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -77,7 +78,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
     if (source.type === "call") {
       setBusy(item.id);
       try {
-        await startDmCall(dmCallStore, source.peer, source.video);
+        await startDmCall(dmCallStore, source.peer, callBackVideo(source.video));
       } catch {
         toast.show({ tone: "danger", title: text.failed });
       } finally {

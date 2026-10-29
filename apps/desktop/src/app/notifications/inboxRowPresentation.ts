@@ -2,21 +2,29 @@ import { inboxCopy } from "./inboxCopy";
 import { inboxDefinition, type InboxKind } from "./inboxRegistry";
 import type { InboxOutcome } from "./inboxModel";
 
-export type InboxActionIcon = "check" | "close" | "phone" | "shield" | "arrow";
+export type InboxActionIcon = "check" | "close" | "phone" | "video" | "shield" | "arrow";
 export interface InboxActionPresentation {
   icon: InboxActionIcon;
   label: string;
 }
 
+/** Call back keeps a missed video call's kind; `false` makes every call back a voice call. */
+export const CALL_BACK_KEEPS_VIDEO = true;
+export const callBackVideo = (missedVideo: boolean): boolean =>
+  missedVideo && CALL_BACK_KEEPS_VIDEO;
+
 /** One action/wording table for all row renderers and languages. */
-export function inboxRowActions(kind: InboxKind, outcome: InboxOutcome | null, locale: string) {
+export function inboxRowActions(
+  kind: InboxKind, outcome: InboxOutcome | null, locale: string, missedVideo = false,
+) {
   const action = inboxDefinition(kind).action;
   const text = inboxCopy(locale);
   const table: Record<NonNullable<typeof action>, InboxActionPresentation> = {
     friend: { icon: "check", label: text.accept },
     join: { icon: "check", label: text.approve },
     buddy: { icon: "check", label: text.add },
-    call: { icon: "phone", label: text.call },
+    call: callBackVideo(missedVideo)
+      ? { icon: "video", label: text.videoCall } : { icon: "phone", label: text.call },
     recheck: { icon: "shield", label: text.recheck },
     invite: { icon: "arrow", label: text.open },
   };

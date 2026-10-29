@@ -1,5 +1,6 @@
 import { activeCallOwner } from "./activeCallOwner";
 import { useScreenShareCapabilities } from "../screenShare/useScreenShare";
+import { useCameraDevice } from "./cameraHooks";
 import { screenShareStore } from "../screenShare/screenShareStore";
 import { currentSessions } from "../../state/session/currentSession";
 import { dmCallStore, useDmCallStore } from "../messages/calls/dmCallStore";
@@ -56,8 +57,10 @@ export function bindCallMedia(runtime: CallMediaRuntime,
 export function useCallMediaBinding(
   bind: (available: () => boolean | null) => ReturnType<typeof bindCallMedia>,
 ): void {
-  const capabilities = useScreenShareCapabilities(), available = useRef<boolean | null>(null);
-  available.current = capabilities === null ? null : capabilities.cameraPreset !== null;
+  const capabilities = useScreenShareCapabilities(), device = useCameraDevice();
+  const available = useRef<boolean | null>(null);
+  available.current = capabilities === null || device === null ? null
+    : capabilities.cameraPreset !== null && device;
   const binding = useRef<ReturnType<typeof bindCallMedia> | null>(null);
   useEffect(() => {
     const media = bind(() => available.current);
@@ -71,5 +74,5 @@ export function useCallMediaBinding(
       releases.forEach(release => release()); media.stop(); binding.current = null;
     };
   }, [bind]);
-  useEffect(() => binding.current?.update(), [capabilities]);
+  useEffect(() => binding.current?.update(), [capabilities, device]);
 }

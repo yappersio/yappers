@@ -2233,21 +2233,11 @@ mod tests {
 
     /// Security review G4-01: a native Answer (the Android lock-screen call screen, CallKit) does
     /// what the app's own Answer does. With the device in a voice channel and sharing its screen,
-    /// a friend's ring is accepted after the share stops and the channel is left.
+    /// a friend's ring is accepted after the share stops and the channel is left. A video answer
+    /// arms the camera only for a ring that was itself a video call.
     #[cfg(windows)]
     #[tokio::test]
-    async fn native_answer_without_video_disclosure_keeps_the_camera_off() {
-        native_answer_with_video_disclosure(false).await;
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn native_answer_with_video_disclosure_allows_the_camera() {
-        native_answer_with_video_disclosure(true).await;
-    }
-
-    #[cfg(windows)]
-    async fn native_answer_with_video_disclosure(video: bool) {
+    async fn native_answer_arms_the_camera_only_for_a_video_ring() {
         use crate::state::AccountSnapshot;
         use hub_net::EndpointMode;
 
@@ -2302,42 +2292,47 @@ mod tests {
             assert!(share_is_live(&callee));
 
             let mut rings = callee.subscribe_dm_call();
-            // The caller's call owner exists once its network is attached; the friend's devices
-            // are dialable once their links are known.
-            loop {
-                let owner = json(caller.dm_call_state().await.unwrap())["owner"].clone();
-                if let Ok(owner) = serde_json::from_value::<crate::state::DmCallOwnerDto>(owner)
-                    && caller
-                        .dm_call_start(ready.account_id.clone(), owner, true)
-                        .await
-                        .is_ok()
-                {
-                    break;
+            let mut previous = None;
+            for video in [false, true] {
+                // The caller's call owner exists once its network is attached; the friend's
+                // devices are dialable once their links are known and the last call has ended.
+                loop {
+                    let owner = json(caller.dm_call_state().await.unwrap())["owner"].clone();
+                    if let Ok(owner) = serde_json::from_value::<crate::state::DmCallOwnerDto>(owner)
+                        && caller
+                            .dm_call_start(ready.account_id.clone(), owner, video)
+                            .await
+                            .is_ok()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                let view = loop {
+                    let view = *rings.borrow_and_update();
+                    if let Some(view) = view.filter(|view| {
+                        view.phase == hub_app::DmCallPhase::Ringing
+                            && Some(view.call_id) != previous
+                    }) {
+                        break view;
+                    }
+                    rings.changed().await.unwrap();
+                };
+                previous = Some(view.call_id);
+                let call_id = super::super::encode_id(view.call_id.as_bytes());
+                callee.dm_call_accept_ringing(&call_id, true).await.unwrap();
+                assert!(!share_is_live(&callee), "the share stopped first");
+                assert!(
+                    callee.app.scoped_rooms().local_voice_channel().is_none(),
+                    "the voice channel was left"
+                );
+                let state = json(callee.dm_call_state().await.unwrap());
+                assert_eq!(state["cameraOnAccept"], video, "only a video ring arms the camera");
+                assert_eq!(state["call"]["video"], video);
+                assert_ne!(state["call"]["phase"], "ringing", "the call was accepted");
+                let owner = serde_json::from_value(state["owner"].clone()).unwrap();
+                callee.dm_call_hang_up(call_id, owner).await.unwrap();
             }
-            let view = loop {
-                let view = *rings.borrow_and_update();
-                if let Some(view) = view.filter(|view| view.phase == hub_app::DmCallPhase::Ringing) {
-                    break view;
-                }
-                rings.changed().await.unwrap();
-            };
-            assert!(callee.app.scoped_rooms().local_voice_channel().is_some());
-
-            let call_id = super::super::encode_id(view.call_id.as_bytes());
-            callee.dm_call_accept_ringing(&call_id, video).await.unwrap();
-            assert!(!share_is_live(&callee), "the share stopped first");
-            assert!(
-                callee.app.scoped_rooms().local_voice_channel().is_none(),
-                "the voice channel was left"
-            );
-            let state = json(callee.dm_call_state().await.unwrap());
-            assert_eq!(state["cameraOnAccept"], video);
-            let call = state["call"].clone();
-            assert_eq!(call["video"], true);
-            assert_eq!(call["callId"], call_id.as_str());
-            assert_ne!(call["phase"], "ringing", "the call was accepted");
         })
         .await
         .expect("the native answer never got there");

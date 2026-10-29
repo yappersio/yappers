@@ -248,6 +248,8 @@ export function installScreenShareFakes() {
     navigator.mediaDevices.getUserMedia = options => fakeGetDisplayMedia({
       video: { ...options.video, displaySurface: "camera" }, audio: false,
     });
+    navigator.mediaDevices.enumerateDevices = async () =>
+      [{ kind: "videoinput", deviceId: "", groupId: "", label: "" }];
   }
   const clips = new Map();
   window.__HUB_SCREEN_SHARE_FEED__ = {

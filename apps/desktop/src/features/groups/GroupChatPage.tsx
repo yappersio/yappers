@@ -53,10 +53,14 @@ export function GroupChatPage({ accountId, contacts, localName }: {
   const memberEntry = useScopedSpaceQuery(accountId, scopedMembersKey(groupId ?? ""));
   const entry = useScopedSpaceQuery(accountId,
     scopedChannelMessagesKey(groupId ?? "", info?.textChannelId ?? ""));
-  const [highlight, setHighlight] = useState<string | null>(null), { localeTag } = useI18n();
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const { localeTag, messages } = useI18n();
   const mobile = isMobileRuntime(), contextColumn = useContextColumn();
   const openDetails = () => { setSheet(true); if (mobile) contextColumn.reveal(); };
   const closeDetails = () => { setSheet(false); if (mobile) contextColumn.hide(); };
+  // A phone's drawer also closes by an outside tap or back: the sheet goes with it.
+  useEffect(() => { if (mobile && !contextColumn.shown) setSheet(false); },
+    [mobile, contextColumn.shown]);
   const current = () => session?.accountId === accountId && session.current();
   useEffect(() => { setBusy(false); setSheet(false); }, [session?.epoch]);
   useEffect(() => {
@@ -149,9 +153,9 @@ export function GroupChatPage({ accountId, contacts, localName }: {
       {info?.ongoingCall && !call?.localJoined && <div className="group-call-banner">
         <Phone size={18} /><span>{call?.video ? copy.ongoingVideo : copy.ongoing}</span>
         <HubButton disabled={busy} onClick={() => void join()}>
-          {call?.video ? copy.joinVideo : copy.join}</HubButton>
+          {call?.video ? messages.voice.joinVideo : copy.join}</HubButton>
         {cameraJoin && <HubButton disabled={busy} onClick={() => void join(true)}>
-          {copy.joinWithCamera}</HubButton>}
+          {messages.voice.joinWithCamera}</HubButton>}
       </div>}
       {!info ? <div className="group-list-empty">
         <p>{failed ? copy.unavailable : copy.syncing}</p>
