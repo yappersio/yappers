@@ -3,9 +3,11 @@
 English and Turkish, picked in the language selector before the first page. English
 comes preselected whatever Windows' language (owner rule); an update reuses the stored
 choice. Every string lives in `English.nsh` and `Turkish.nsh`, Tauri's template strings
-and the Yappers pages' alike, and each language has its terms (`terms-en.txt`,
-`terms-tr.txt`; the latter keeps a UTF-8 byte order mark, since NSIS reads a license
-without one in the ANSI code page). Build with the existing `npm run build` script in
+and the Yappers pages' alike. Both language choices display the root
+[AGPL-3.0-only LICENSE](../../../../LICENSE), configured as
+`bundle.licenseFile = "../../../LICENSE"` in `tauri.conf.json`. The retained
+`terms-en.txt` and `terms-tr.txt` are product copy, not the installer license.
+Build with the existing `npm run build` script in
 `apps/desktop` (it runs `tauri build`). No crates, npm packages or NSIS plugins were
 added. `Win32_System_Registry` enables APIs in the existing pinned Windows crate, used
 by both Settings and the installer helper.

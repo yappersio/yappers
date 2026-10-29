@@ -42,6 +42,7 @@ ${StrLoc}
 !define VERSIONWITHBUILD "{{version_with_build}}"
 !define HOMEPAGE "{{homepage}}"
 !define INSTALLMODE "{{install_mode}}"
+; Tauri copies the root AGPL-3.0-only LICENSE configured by bundle.licenseFile.
 !define LICENSE "{{license}}"
 !define INSTALLERICON "{{installer_icon}}"
 !define SIDEBARIMAGE "{{sidebar_image}}"
@@ -178,7 +179,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
   !define MUI_LICENSEPAGE_CHECKBOX
   !define MUI_LICENSEPAGE_CHECKBOX_TEXT "$(yappersLicenseAgree)"
-  ; Each language file names its own terms (LicenseLangString yappersLicense).
+  ; Both language files display the root AGPL LICENSE (LicenseLangString yappersLicense).
   !insertmacro MUI_PAGE_LICENSE "$(yappersLicense)"
 !endif
 

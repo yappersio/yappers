@@ -52,7 +52,8 @@
     "shortDescription": "Peer-to-peer chat, voice and communities.",
     "longDescription": "Yappers is a peer-to-peer app for talking with friends and communities: direct messages, voice calls, screen sharing and Spaces with text and voice channels. Your account is a key kept on your own devices, and your messages live there too. Devices connect directly where they can and through relays where they cannot, and everything they send travels as encrypted packets.",
     "homepage": "https://yappers.io",
-    "licenseFile": "installer/terms-en.txt",
+    "license": "AGPL-3.0-only",
+    "licenseFile": "../../../LICENSE",
     "useLocalToolsDir": true,
     "windows": {
       "nsis": {
