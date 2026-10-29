@@ -348,7 +348,8 @@ impl AccountNetworkSupervisor {
     async fn refresh_pairing_routes(
         &mut self,
     ) -> Result<AccountNetworkRefresh, AccountNetworkSupervisorError> {
-        match self.refresh_after_mutation().await? {
+        // Boxed: the approval awaits this from many places, each holding the refresh inline.
+        match Box::pin(self.refresh_after_mutation()).await? {
             AccountNetworkRefresh::Deferred { failure } => {
                 Err(AccountNetworkSupervisorError::RefreshDeferred { failure })
             }
