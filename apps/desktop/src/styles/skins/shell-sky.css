@@ -328,6 +328,7 @@
     background: transparent;
     color: var(--hub-text-secondary);
     --hub-header-gap: var(--hub-space-3);
+    --hub-header-control-h: var(--hub-control-lg);
   }
 
   .hub-scope-sky-bar.hub-part-rule {
@@ -397,14 +398,19 @@
   .hub-scope-sysnav.hub-part-root {
     flex: none;
     padding: 3px;
+    height: var(--hub-header-control-h);
     border-radius: var(--hub-radius-pill);
+  }
+
+  .hub-scope-sysnav[data-fit-axis="horizontal"] .hub-scope-icon-button.hub-part-root {
+    color: var(--hub-text-primary);
   }
 
   .hub-scope-sysnav.hub-part-list {
     gap: var(--hub-space-1-5);
   }
 
-  .hub-scope-sysnav.hub-part-entry:is([data-destination="home"], [data-destination="settings"], [data-destination="spaces"]) {
+  .hub-scope-sysnav.hub-part-entry:is([data-destination="home"], [data-destination="settings"]) {
     display: none;
   }
 
@@ -413,7 +419,7 @@
     height: 34px;
     padding: 0;
     border-radius: var(--hub-radius-avatar);
-    color: var(--hub-text-secondary);
+    color: var(--hub-text-primary);
     transition: transform var(--hub-motion-control) var(--hub-ease-standard);
   }
 
@@ -441,12 +447,13 @@
     gap: var(--hub-space-0-5);
     margin-inline-start: var(--hub-space-1);
     padding: 3px;
+    height: var(--hub-header-control-h);
     border-radius: var(--hub-radius-pill);
   }
 
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
     width: 34px;
-    height: 30px;
+    height: 100%;
     border-radius: var(--hub-radius-pill);
     color: var(--hub-text-secondary);
   }
@@ -462,25 +469,6 @@
   .hub-scope-window-controls.hub-part-close:hover {
     color: var(--hub-danger-fill-fg);
     background: var(--hub-danger-fill);
-  }
-
-  /* The status cell is the trail gap (`.skybar__gap--trail`, flex .35): the pill sits centred
-     in it, so it never covers a neighbour. It speaks only when there is something to say (the
-     mockup shows none when all is well); quiet, it stays reachable and shows while its cell is
-     hovered or focused. A narrow cell keeps the pill's dot only. */
-  .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-status {
-    container: sky-status / inline-size;
-    justify-content: center;
-    height: 100%;
-    flex: none;
-    width: auto;
-    min-width: 0;
-  }
-
-  .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-status:has(
-      .hub-scope-status-pill.hub-part-root:not([data-quiet])
-    ) {
-    min-width: 30px;
   }
 
   .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -500,19 +488,6 @@
 
   .hub-scope-shell.hub-part-status:is(:hover, :focus-within) .hub-scope-status-pill.hub-part-root[data-quiet] {
     opacity: 1;
-  }
-
-  @container sky-status (width < 96px) {
-    .hub-scope-status-pill.hub-part-label {
-      display: none;
-    }
-  }
-
-  /* Too narrow even for the dot: a quiet pill steps out rather than overlap its neighbours. */
-  @container sky-status (width < 30px) {
-    .hub-scope-status-pill.hub-part-cell:has([data-quiet]) {
-      display: none;
-    }
   }
 
   /* ---------------------------------------------------------------------------------------- */

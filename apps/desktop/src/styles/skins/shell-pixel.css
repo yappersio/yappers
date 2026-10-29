@@ -381,14 +381,13 @@
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-root {
   --_nc: var(--pixel-dock);
   z-index: var(--hub-layer-local-raised);
-  height: 32px;
+  height: var(--hub-header-control-h);
   background: var(--_nc);
   box-shadow:
     var(--hub-shadow-skins-shell-pixel-2);
   position: relative;
   inset: auto;
-  align-self: flex-start;
-  margin-block-start: var(--hub-space-4);
+  align-self: center;
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-list {
@@ -739,11 +738,9 @@
 /* The status sign (`.net-sign`): four green bars, the last blinking (ambient), and the word. The
    bars turn amber (`.sigbars.amber`) while it connects or is limited, and tower red on a refusal. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-status {
-  position: absolute;
-  right: 18px;
-  bottom: 5px;
+  position: relative;
   z-index: var(--hub-layer-local-raised);
-  height: 16px;
+  height: var(--hub-header-control-h);
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -814,7 +811,7 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
-  height: 32px;
+  height: var(--hub-header-control-h);
   color: var(--hub-text-on-chrome);
 }
 
@@ -1726,6 +1723,8 @@
 }
 
 .hub-exp-pixel .hub-scope-switcher[data-empty-dock] .hub-part-entry {
+  display: flex;
+  align-items: center;
   position: static;
   inline-size: auto;
   block-size: auto;
@@ -1764,6 +1763,10 @@
  display: none; }
 
 .hub-exp-pixel .hub-scope-shell.hub-part-titlebar { --hub-dock-min-entry: 108px; }
+.hub-exp-pixel .hub-part-header-nav {
+  align-self: flex-start;
+  margin-block-start: var(--hub-space-4);
+}
 .hub-exp-pixel .hub-part-header-right {
   align-self: flex-start;
   block-size: var(--hub-control-md);

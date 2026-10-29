@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { fitNav, type NavDestination } from "./horizontalNavFitModel";
 
 const number = (value: string) => parseFloat(value) || 0;
-type Fit = { icons: boolean; hidden: readonly NavDestination[] };
+type Fit = { ready: boolean; icons: boolean; hidden: readonly NavDestination[] };
 
 function readHeaderBudget(nav: HTMLElement, header: HTMLElement, list: HTMLElement,
   dock: HTMLElement | null) {
@@ -40,23 +41,34 @@ function readHeaderBudget(nav: HTMLElement, header: HTMLElement, list: HTMLEleme
         Math.max(0, count - 1) * number(css(actions).columnGap);
     }
   }
-  const middle = nav.parentElement!;
-  const peers = [...middle.children].filter((child): child is HTMLElement =>
-    child instanceof HTMLElement && inFlow(child));
-  const reserved = peers.reduce((sum, child) =>
-    sum + (child === nav ? 0 : child === dock ? dockFloor : outer(child)), 0);
+  const middle = nav.closest<HTMLElement>('[data-header-middle]')!;
+  const reserved = (node: HTMLElement): number => {
+    if (node === nav) return 0;
+    if (node === dock) return dockFloor;
+    if (!node.contains(nav) && !(dock && node.contains(dock))) return outer(node);
+    const peers = [...node.children].filter((child): child is HTMLElement =>
+      child instanceof HTMLElement && inFlow(child));
+    return chrome(node) + peers.reduce((sum, child) => sum + reserved(child), 0) +
+      Math.max(0, peers.length - 1) * number(css(node).columnGap);
+  };
   return { dockFloor, scale, gap: number(css(list).columnGap),
-    budget: outer(middle) - chrome(middle) - reserved -
-      Math.max(0, peers.length - 1) * number(css(middle).columnGap) - chrome(nav) - chrome(list) };
+    budget: outer(middle) - reserved(middle) - chrome(nav) - chrome(list) };
 }
 
-function readNavFit(nav: HTMLElement, budget: number, scale: number, gap: number): Fit {
-  // The probe always uses each mode's own badge text, independent of the live fit.
+function readNavWidths(nav: HTMLElement, scale: number) {
   const probe = nav.cloneNode(true) as HTMLElement;
   probe.inert = true;
   probe.dataset.navMeasure = "";
   probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = "position:fixed;inset:0 auto auto 0;inline-size:max-content;" +
+    "visibility:hidden;opacity:0;pointer-events:none";
   probe.querySelectorAll("[id]").forEach(node => node.removeAttribute("id"));
+  probe.querySelectorAll<HTMLElement>("[data-fit-hidden]").forEach(node => {
+    node.removeAttribute("data-fit-hidden");
+    node.removeAttribute("aria-hidden");
+    node.inert = false;
+    node.style.removeProperty("display");
+  });
   nav.after(probe);
   const widths = (mode: string) => {
     probe.dataset.navMode = mode;
@@ -66,31 +78,29 @@ function readNavFit(nav: HTMLElement, budget: number, scale: number, gap: number
       if (label) label.textContent = mode === "icons" && count.length > 1 ? "9+" : count;
     }
     return [...probe.querySelectorAll<HTMLElement>('[data-destination]')]
-      .filter(node => getComputedStyle(node).display !== "none")
-      .map(node => ({ id: node.dataset.destination as NavDestination | "overflow",
+      .filter(node => node.dataset.destination !== "overflow" &&
+        getComputedStyle(node).display !== "none")
+      .map(node => ({ id: node.dataset.destination as NavDestination,
         width: node.getBoundingClientRect().width / scale }));
   };
-  const labels = widths("labels");
-  const total = labels.filter(item => item.id !== "overflow")
-    .reduce((sum, item) => sum + item.width + gap, -gap);
-  const icons = total > budget + 0.01;
-  const measured = icons ? widths("icons") : labels;
+  const labels = widths("labels"), icons = widths("icons");
+  const trigger = probe.querySelector<HTMLElement>('[data-destination="overflow"]')!
+    .getBoundingClientRect().width / scale;
   probe.remove();
-  const trigger = measured.find(item => item.id === "overflow")?.width ?? 0;
-  const items = measured.filter((item): item is { id: NavDestination; width: number } =>
-    item.id !== "overflow");
-  return { icons, hidden: icons ? fitNav(items, budget, trigger, gap) : [] };
+  return { labels, icons, trigger };
 }
 
 /** Read both real skin presentations; the dock yields before navigation loses names. */
 export function useHorizontalNavFit(
-  root: RefObject<HTMLElement | null>, enabled: boolean, locale: string,
+  root: RefObject<HTMLElement | null>, enabled: boolean, content: string,
 ): Fit {
-  const [fit, setFit] = useState<Fit>({ icons: false, hidden: [] });
+  const [fit, setFit] = useState<Fit>({ ready: false, icons: false, hidden: [] });
   const restoreFocus = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!restoreFocus.current) return;
-    root.current?.querySelector<HTMLElement>(restoreFocus.current)?.focus();
+    if (!restoreFocus.current || !fit.ready) return;
+    const candidates = [...(root.current?.querySelectorAll<HTMLElement>(restoreFocus.current) ?? [])]
+      .filter(node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+    (candidates.find(node => node.getAttribute("aria-current") === "page") ?? candidates[0])?.focus();
     restoreFocus.current = null;
   }, [root, fit]);
   useLayoutEffect(() => {
@@ -99,57 +109,69 @@ export function useHorizontalNavFit(
     const list = nav?.querySelector<HTMLElement>('[data-part="list"]');
     if (!enabled || !nav || !header || !list) return;
     let active = true;
-    let frame = 0;
     let dock: HTMLElement | null = null;
+    let table: ReturnType<typeof readNavWidths> | null = null;
+    let measuredAt = "";
     const measure = () => {
       if (!active || document.fonts.status !== "loaded" || !header.clientWidth) return;
       dock = header.querySelector<HTMLElement>('[data-region="switcher"]');
       const { dockFloor, scale, gap, budget } = readHeaderBudget(nav, header, list, dock);
-      const next = readNavFit(nav, budget, scale, gap);
+      const styles = [...list.querySelectorAll('a,button,[data-nav-name]')].map(node => {
+        const css = getComputedStyle(node);
+        return [css.fontFamily, css.fontSize, css.fontWeight, css.letterSpacing,
+          css.padding, css.borderWidth, css.gap, css.minInlineSize, css.maxInlineSize].join();
+      }).join(";");
+      const glyphSize = getComputedStyle(nav).getPropertyValue("--hub-nav-icon-size");
+      const key = [header.clientWidth, document.documentElement.className, glyphSize, styles].join(":");
+      if (!table || measuredAt !== key) { table = readNavWidths(nav, scale); measuredAt = key; }
+      const labelled = table.labels.reduce((sum, item) => sum + item.width + gap, -gap);
+      const icons = labelled > budget + .01;
+      const next: Fit = { ready: true, icons,
+        hidden: icons ? fitNav(table.icons, budget, table.trigger, gap) : [] };
       const { hidden } = next;
       const focused = document.activeElement?.closest<HTMLElement>("[data-destination]");
       if (focused && hidden.includes(focused.dataset.destination as NavDestination)) {
         restoreFocus.current = '[data-destination="overflow"] button';
       } else if (focused?.dataset.destination === "overflow" && !hidden.length) {
-        restoreFocus.current = '[aria-current="page"], [data-destination="home"] a';
+        restoreFocus.current = '[data-destination]:not([data-fit-hidden]) :is(a,button)';
       }
       if (dock && dockFloor) {
-        const value = `${Math.ceil(dockFloor)}px`;
+        const value = `${dockFloor}px`;
         if (dock.style.getPropertyValue("--hub-header-dock-min") !== value) {
           dock.style.setProperty("--hub-header-dock-min", value);
         }
       }
-      setFit(previous => previous.icons === next.icons && previous.hidden.join() === hidden.join()
+      setFit(previous => previous.ready && previous.icons === next.icons &&
+        previous.hidden.join() === hidden.join()
         ? previous : next);
       header.querySelectorAll(
         '[data-header-cluster], [data-scope="shell"][data-part="status"], ' +
         '[data-region="switcher"] [data-part="actions"]',
       ).forEach(node => observer.observe(node));
     };
-    const schedule = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
-    };
-    const observer = new ResizeObserver(schedule);
+    const update = () => flushSync(measure);
+    const observer = new ResizeObserver(update);
     observer.observe(header);
-    observer.observe(nav.parentElement!);
-    observer.observe(list);
-    const mutations = new MutationObserver(schedule);
-    mutations.observe(list, { childList: true, subtree: true, characterData: true,
-      attributes: true, attributeFilter: ["data-nav-count"] });
+    // Observe budget inputs, not the list whose width this hook changes.
+    observer.observe(nav.closest('[data-header-middle]')!);
+    const mutations = new MutationObserver(update);
     const dockNode = header.querySelector('[data-region="switcher"]');
     if (dockNode) mutations.observe(dockNode, { childList: true, subtree: true });
-    document.fonts.addEventListener("loadingdone", schedule);
+    const fontsChanged = () => { table = null; update(); };
+    document.fonts.addEventListener("loadingdone", fontsChanged);
+    const media = [matchMedia("(forced-colors: active)"), matchMedia("(prefers-contrast: more)")];
+    media.forEach(query => query.addEventListener("change", fontsChanged));
     void document.fonts.ready.then(() => { if (active) measure(); });
+    if (document.fonts.status !== "loaded") setFit(previous => ({ ...previous, ready: false }));
     measure();
     return () => {
       active = false;
-      cancelAnimationFrame(frame);
       observer.disconnect();
       mutations.disconnect();
-      document.fonts.removeEventListener("loadingdone", schedule);
+      document.fonts.removeEventListener("loadingdone", fontsChanged);
+      media.forEach(query => query.removeEventListener("change", fontsChanged));
       dock?.style.removeProperty("--hub-header-dock-min");
     };
-  }, [root, enabled, locale]);
-  return enabled ? fit : { icons: false, hidden: [] };
+  }, [root, enabled, content]);
+  return enabled ? fit : { ready: true, icons: false, hidden: [] };
 }

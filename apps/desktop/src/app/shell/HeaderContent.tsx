@@ -11,8 +11,11 @@ export function HeaderContent({ brand, switcher, sysnav, status, search, windowC
       className="hub-scope-shell hub-part-header-middle">
       {divider}
       {switcher}
-      {sysnav}
-      {status}
+      <div data-scope="shell" data-part="header-nav" data-header-nav=""
+        className="hub-scope-shell hub-part-header-nav">
+        {status}
+        {sysnav}
+      </div>
     </div>
     <div data-scope="shell" data-part="header-right" data-header-cluster="right"
       className="hub-scope-shell hub-part-header-right">

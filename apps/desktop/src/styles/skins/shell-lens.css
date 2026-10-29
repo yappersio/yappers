@@ -265,8 +265,8 @@
   }
 
   [data-layout="lens"] .hub-scope-sysnav.hub-part-icon svg {
-    width: 17px;
-    height: 17px;
+    width: var(--hub-nav-icon-size);
+    height: var(--hub-nav-icon-size);
   }
 
   /* `.navbtn .badge`: a 16 px mention pill on the button's corner, ringed in the frame. */
@@ -276,9 +276,6 @@
   /* `.kbd`: Fira 10.5/18 on the sheet, a hairline and a 1 px foot. */
 
   /* `.netstat`: 28 px, padding 0 10, 12 px ink-3; the live dot haloed. */
-  [data-layout="lens"] .hub-scope-shell.hub-part-status {
-    margin-inline-end: 6px;
-  }
 
   /* The compact band gives unused status width to Dock, beside the current state. */
   [data-layout="lens"] .hub-scope-status-pill.hub-part-sizer {

@@ -281,6 +281,7 @@
     /* The dock shows its labels from 1440 px, in a column of its own; below that it is icons with
        tooltips (test round 1). */
     --hub-sysnav-labels-from: 1440;
+    --hub-nav-icon-size: 19px;
     --_dock-w: var(--hub-layout-ornament-w);
     --hub-context-toggle: overlay;
     /* C18 owner rest-state rule: reserve Members at1060px when at least320px of chat fits.
@@ -640,7 +641,7 @@
   }
 
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
-    height: 34px;
+    height: var(--hub-header-control-h);
     color: var(--hub-text-secondary);
   }
 
@@ -997,6 +998,14 @@
     border-radius: var(--hub-radius-panel);
   }
 
+  .hub-scope-sysnav[data-nav-mode="icons"] :is(.hub-part-item, .sysnav-control,
+    .hub-scope-icon-button.hub-part-root) {
+    display: flex;
+    padding-inline: 0;
+    justify-content: center;
+    gap: var(--hub-space-0-5);
+  }
+
   .hub-scope-sysnav.hub-part-list {
     flex-direction: column;
     align-items: stretch;
@@ -1037,8 +1046,8 @@
   }
 
   .hub-scope-sysnav.hub-part-icon svg {
-    width: 19px;
-    height: 19px;
+    width: var(--hub-nav-icon-size);
+    height: var(--hub-nav-icon-size);
   }
 
   /* .tl: the labels, shown from 1440 px (the shell hides them below, `data-sysnav="icons"`) */
@@ -2380,6 +2389,9 @@
 
  .hub-exp-horizon .hub-scope-sysnav [data-destination="overflow"]
   > .hub-scope-icon-button.hub-part-root {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
   block-size: 40px;
   inline-size: calc(var(--_dock-w) - 12px);
   justify-content: flex-start;

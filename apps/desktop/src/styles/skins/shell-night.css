@@ -585,7 +585,6 @@
  * its state reads by shape as well as colour: a dot, a ring, a triangle, a square. */
 .hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status {
   flex: none;
-  margin-inline: 6px 10px;
 }
 
 .hub-exp-night .hub-scope-status-pill.hub-part-sizer,

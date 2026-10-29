@@ -201,7 +201,9 @@ function DestinationEntry({
         data-scope="sysnav"
         data-part="entry"
         data-destination="activity"
+        data-nav-count={formatIconCount(count)}
         data-fit-hidden={hidden ? "" : undefined}
+        style={{ display: hidden ? "none" : undefined }}
         inert={hidden || undefined}
         aria-hidden={hidden || undefined}
         className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
@@ -216,6 +218,7 @@ function DestinationEntry({
       data-destination={id}
       data-nav-count={formatCount(count)}
       data-fit-hidden={hidden ? "" : undefined}
+      style={{ display: hidden ? "none" : undefined }}
       inert={hidden || undefined}
       aria-hidden={hidden || undefined}
       className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
@@ -257,15 +260,16 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const { pathname } = useLocation();
   const { compactNav } = useShellMetrics();
   const navigate = useNavigate();
-  const vertical = useStore(appliedAppearanceStore,
-    state => state.effective.experience === "horizon");
+  const experience = useStore(appliedAppearanceStore, state => state.effective.experience);
+  const vertical = experience === "horizon";
   const root = useRef<HTMLElement>(null);
   const capacity = useVerticalNavFit(root, vertical, DESTINATIONS.length + 1);
-  const fit = useHorizontalNavFit(root, !vertical, locale);
-  const compact = vertical ? compactNav : fit.icons;
   const pending = usePendingRequests();
   const unread = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
   const activity = useInboxUnreadCount();
+  const fit = useHorizontalNavFit(root, !vertical,
+    `${locale}:${experience}:${pathname}:${pending}:${unread}:${activity}`);
+  const compact = vertical ? compactNav : fit.icons;
   const text = messages.shell;
   const counts: Partial<Record<Destination, number>> = {
     people: pending, messages: unread, activity,
@@ -312,6 +316,10 @@ export function SystemNav({ accountId }: { accountId: string }) {
       data-overflow={overflow ? "" : undefined}
       data-nav-mode={compact ? "icons" : "labels"}
       data-fit-axis={vertical ? "vertical" : "horizontal"}
+      data-fit-ready={fit.ready ? "" : undefined}
+      style={{ opacity: fit.ready ? undefined : 0 }}
+      inert={!fit.ready || undefined}
+      aria-hidden={!fit.ready || undefined}
       aria-label={text.regions.sysnav}
       className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root"
     >
@@ -327,6 +335,7 @@ export function SystemNav({ accountId }: { accountId: string }) {
             data-part="entry"
             data-destination="settings"
             data-fit-hidden={hidden.has("settings") ? "" : undefined}
+            style={{ display: hidden.has("settings") ? "none" : undefined }}
             inert={hidden.has("settings") || undefined}
             aria-hidden={hidden.has("settings") || undefined}
             className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
@@ -347,6 +356,7 @@ export function SystemNav({ accountId }: { accountId: string }) {
         {(!vertical || overflow) && (
           <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow"
             data-fit-hidden={!overflow ? "" : undefined}
+            style={{ display: !overflow ? "none" : undefined }}
             inert={!overflow || undefined} aria-hidden={!overflow || undefined}>
             <HubMenu
               label={`${text.sysnav.more}${hiddenCount ? ` (${hiddenCount})` : ""}`}

@@ -227,8 +227,7 @@
   text-decoration: none;
 }
 
-/* System navigation: icons with label tooltips by default; labels from
- * 1600 px, or always where the experience opts in (--hub-sysnav-labels). */
+/* Horizontal rows measure their fit; vertical navigation reads the look's label opt-in. */
 
 .hub-scope-sysnav.hub-part-root {
   flex: none;
@@ -240,8 +239,9 @@
   gap: var(--hub-space-0-5);
 }
 
-/* The default layout reaches Spaces through the switcher (9.4). */
-.hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
+/* Vertical layouts opt into the Spaces destination. */
+nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
+  .hub-part-entry[data-destination="spaces"] {
   display: none;
 }
 

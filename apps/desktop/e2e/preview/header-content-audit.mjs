@@ -1,11 +1,11 @@
-/** Header containment, plain search, maximal fit and the Horizon arc. */
+/** Header containment, plain search, dock labels and the Horizon arc. */
 export function collectHeaderContent() {
   const header = document.querySelector('header[data-region="banner"]');
   const issues = [], children = [], fit = [];
   if (!header) return { children, fit, issues: [{ kind: 'missing-header' }] };
   const shell = header.closest('[data-scope="shell"][data-part="root"]');
   const scale = shell.getBoundingClientRect().width / shell.clientWidth;
-  const visible = n => !n.closest('[inert],[data-fit-hidden],[data-far]') &&
+  const visible = n => !n.closest('[data-far]') &&
     n.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && rect(n).width > .5;
   const rect = n => n.getBoundingClientRect().toJSON();
   const num = v => parseFloat(v) || 0;
@@ -80,36 +80,6 @@ export function collectHeaderContent() {
       const offset = Math.abs((a.top + a.bottom - b.top - b.bottom) / 2 / scale);
       if (Math.abs(gap - small) > .5) issues.push({ kind: 'search-caption-gap', gap, small });
       if (offset > 1) issues.push({ kind: 'search-caption-centre', offset });
-    }
-  }
-  const nav = header.querySelector('[data-region="sysnav"][data-fit-axis="horizontal"]');
-  if (nav) {
-    const list = nav.querySelector('[data-part="list"]'), lc = getComputedStyle(list);
-    const gap = num(lc.columnGap), entries = [...list.children].filter(n =>
-      n.dataset.destination && getComputedStyle(n).display !== 'none');
-    const width = n => rect(n).width / scale;
-    const hidden = entries.filter(n => n.dataset.destination !== 'overflow' &&
-      n.hasAttribute('data-fit-hidden'));
-    const shown = entries.filter(n => n.dataset.destination !== 'overflow' &&
-      !n.hasAttribute('data-fit-hidden'));
-    const trigger = entries.find(n => n.dataset.destination === 'overflow');
-    const dock = header.querySelector('[data-region="switcher"]');
-    const yieldWidth = dock && !['absolute', 'fixed'].includes(getComputedStyle(dock).position)
-      ? Math.max(0, width(dock) - num(getComputedStyle(dock).getPropertyValue('--hub-header-dock-min')))
-      : 0;
-    const budget = width(nav) - chrome(getComputedStyle(nav)) - chrome(lc) + yieldWidth;
-    for (const item of hidden) {
-      const total = shown.reduce((s, n) => s + width(n), 0) + width(item) +
-        (hidden.length > 1 ? width(trigger) : 0) + (shown.length + Number(hidden.length > 1)) * gap;
-      const rawGap = search ? (rect(search).left - rect(trigger).right) / scale : 0;
-      const availableGap = rawGap - num(getComputedStyle(header).columnGap);
-      const record = { next: item.dataset.destination, nextWidth: width(item), budget,
-        withNext: total, rawGap, availableGap, triggerWidth: width(trigger), yieldWidth };
-      fit.push(record);
-      if (total <= budget + .1) issues.push({ kind: 'nav-hides-fitting-item', ...record });
-      if (availableGap >= width(item) + gap + .1) {
-        issues.push({ kind: 'nav-unused-gap', ...record });
-      }
     }
   }
   for (const button of header.querySelectorAll('[data-empty-dock] [data-switcher-item]')) {

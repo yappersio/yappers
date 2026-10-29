@@ -41,7 +41,8 @@ export function collectHeaderGaps() {
     issues.push({ kind: 'middle-boundary-gap', start, end, token });
   }
   const arc = !!middle.closest('[data-layout="horizon"]');
-  const children = [...middle.querySelectorAll('a[href],button')].filter(visible)
+  const children = [...middle.querySelectorAll(
+    'a[href],button,[role="button"],[data-scope="voice-chip"][data-part="root"]')].filter(visible)
     .map(node => ({ node, ...box(node) })).filter(c => c.top < h.bottom && c.bottom > h.top);
   const first = children.filter(c => {
     const clip = c.node.closest('[data-scroller]')?.getBoundingClientRect();
@@ -50,7 +51,11 @@ export function collectHeaderGaps() {
   if (first && !arc) {
     const divider = middle.querySelector('[data-scope="sky-bar"], [data-scope="night-route"]');
     const edge = visible(divider) ? box(divider) : first;
-    if (gap('logo-to-content', b, edge) < -.5) issues.push({ kind: 'middle-before-logo' });
+    const group = first.node.closest('[data-header-nav]');
+    const free = group ? parseFloat(getComputedStyle(group).marginInlineStart) / scale || 0 : 0;
+    if (gap('logo-to-content', b, edge, token + free + 4) < -.5) {
+      issues.push({ kind: 'middle-before-logo' });
+    }
   }
   const nav = middle.querySelector('[data-region="sysnav"][data-fit-axis="horizontal"]');
   const dock = middle.querySelector('[data-region="switcher"]');

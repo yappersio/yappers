@@ -12,7 +12,7 @@ export interface NavMeasurement {
   width: number;
 }
 
-/** Hidden entries retain their measured widths, so restoring one never needs a trial render. */
+/** Cached skin widths restore destinations without trial renders. */
 export function fitNav(
   items: readonly NavMeasurement[], budget: number, trigger: number, gap: number,
 ): NavDestination[] {

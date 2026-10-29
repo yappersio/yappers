@@ -31,6 +31,7 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
         const key = sign.textContent + ":" + sign.querySelectorAll("img,svg,i").length;
         if (cache.get(id)?.key === key) { next[id] = cache.get(id)!.width; continue; }
         const probe = sign.cloneNode(true) as HTMLElement;
+        probe.dataset.signMeasure = "";
         probe.style.cssText = "position:absolute;visibility:hidden;display:flex;" +
           "inline-size:max-content;max-inline-size:none";
         probe.querySelectorAll<HTMLElement>('[data-part="name"]').forEach(name => {
