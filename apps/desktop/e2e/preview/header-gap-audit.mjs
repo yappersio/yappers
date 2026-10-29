@@ -52,7 +52,8 @@ export function collectHeaderGaps() {
     const divider = middle.querySelector('[data-scope="sky-bar"], [data-scope="night-route"]');
     const edge = visible(divider) ? box(divider) : first;
     const group = first.node.closest('[data-header-nav]');
-    const free = group ? parseFloat(getComputedStyle(group).marginInlineStart) / scale || 0 : 0;
+    // Computed margins are already CSS pixels, like the gaps measured above.
+    const free = group ? parseFloat(getComputedStyle(group).marginInlineStart) || 0 : 0;
     if (gap('logo-to-content', b, edge, token + free + 4) < -.5) {
       issues.push({ kind: 'middle-before-logo' });
     }
@@ -101,6 +102,7 @@ export function collectHeaderGaps() {
   if (visible(overflow) && !overflow.getAttribute('aria-label')?.startsWith(more)) {
     issues.push({ kind: 'overflow-name', expected: more, actual: overflow.getAttribute('aria-label') });
   }
-  issues.push(...gaps.filter(g => g.gap > g.limit).map(g => ({ kind: 'header-gap', ...g })));
+  // Zoomed layouts land on fractional pixels; a hundredth over the limit is rounding.
+  issues.push(...gaps.filter(g => g.gap > g.limit + .05).map(g => ({ kind: 'header-gap', ...g })));
   return { gaps, issues, regions: { brand: b, middle: m, right: r, search: s } };
 }

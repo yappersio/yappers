@@ -62,7 +62,7 @@ export function collectHeaderBadges() {
       record.glyph = g;
       record.glyphOverlap = overlap(b, g) / (g.width * g.height);
       if (record.glyphOverlap > .301) issues.push({ kind: 'badge-covers-glyph', ...record });
-      const label = control.querySelector('[data-scope="sysnav"][data-part="label"], [data-nav-name]');
+      const label = control.querySelector('[data-scope="sysnav"][data-part="label"]');
       const labelled = label && visible(label) && rect(label).width > 0;
       if (!labelled && control.closest('[data-region="sysnav"]') && /^\d{2}/.test(record.text)) {
         issues.push({ kind: 'icon-badge-not-capped', ...record });
@@ -88,7 +88,11 @@ export function collectHeaderBadges() {
     }
     for (const neighbour of controls) {
       if (neighbour === control || control.contains(neighbour) || neighbour.contains(control)) continue;
-      if (overlap(b, rect(neighbour)) > .25) {
+      // A neighbour scrolled out of its row is clipped there and paints nothing here.
+      const n = rect(neighbour), clip = neighbour.closest('[data-scroller]');
+      const shown = clip ? { left: Math.max(n.left, rect(clip).left),
+        right: Math.min(n.right, rect(clip).right), top: n.top, bottom: n.bottom } : n;
+      if (overlap(b, shown) > .25) {
         issues.push({ kind: 'badge-overlaps-neighbour', control: name,
           neighbour: neighbour.getAttribute('aria-label'), text: record.text });
       }

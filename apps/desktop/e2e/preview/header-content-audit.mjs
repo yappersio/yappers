@@ -82,7 +82,7 @@ export function collectHeaderContent() {
       if (offset > 1) issues.push({ kind: 'search-caption-centre', offset });
     }
   }
-  for (const button of header.querySelectorAll('[data-empty-dock] [data-switcher-item]')) {
+  for (const button of header.querySelectorAll('[data-presentation="empty"] [data-switcher-item]')) {
     const label = button.querySelector('[data-dock-action-name], [data-part="label"]');
     const glyph = button.querySelector('[data-part="thumb-frame"], svg');
     if (!label || !glyph || !visible(label)) continue;

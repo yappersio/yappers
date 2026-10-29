@@ -1,5 +1,7 @@
-﻿/** Header paint, row geometry, readable glyphs and the rounded stage corner. */
-export function collectHeaderIntegrity() {
+/** Header paint, row geometry, readable glyphs, the measured fit and the rounded stage corner. */
+export async function collectHeaderIntegrity() {
+  // The product's own probe, checked below against what the page really renders.
+  const { readNavWidths } = await import('/src/app/shell/useHorizontalNavFit.ts');
   const header = document.querySelector('header[data-region="banner"]');
   const issues = [], clusters = [], glyphs = [], alignment = [], fit = [], context = [];
   const shell = header.closest('[data-scope="shell"][data-part="root"]');
@@ -11,6 +13,16 @@ export function collectHeaderIntegrity() {
   const centre = b => (b.top + b.bottom) / 2 / scale;
   const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > .5 &&
     Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .5;
+  const num = value => parseFloat(value) || 0;
+  const chrome = node => {
+    const css = getComputedStyle(node);
+    return num(css.paddingLeft) + num(css.paddingRight) +
+      num(css.borderLeftWidth) + num(css.borderRightWidth);
+  };
+  const outer = node => {
+    const css = getComputedStyle(node);
+    return rect(node).width / scale + num(css.marginLeft) + num(css.marginRight);
+  };
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const ctx = canvas.getContext('2d');
@@ -34,37 +46,43 @@ export function collectHeaderIntegrity() {
     const a = luminance(fg), b = luminance(bg);
     return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
   };
-  const hiddenParts = '[data-fit-hidden], [data-nav-measure], [data-sign-measure]';
-  for (const node of document.querySelectorAll(hiddenParts)) {
+  const framed = node => {
+    const css = getComputedStyle(node);
+    return css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.boxShadow !== 'none' ||
+      num(css.borderTopWidth) > 0 && css.borderTopColor !== 'rgba(0, 0, 0, 0)';
+  };
+  for (const node of document.querySelectorAll(
+    '[data-fit-hidden], [data-fit-probe], [data-sign-measure]')) {
     if (painted(node) || [...node.querySelectorAll('*')].some(painted)) {
       issues.push({ kind: 'hidden-nav-paints', destination: node.dataset.destination });
     }
   }
-  const token = parseFloat(getComputedStyle(header).getPropertyValue('--hub-header-control-h'));
-  const clusterNodes = [...header.querySelectorAll([
-    '[data-region="sysnav"][data-fit-axis="horizontal"]', '[data-shell-part="search"]',
+  // One height and one centre line for every control cluster, the brand's framed ones included.
+  const search = header.querySelector('[data-shell-part="search"]');
+  const row = { height: rect(search).height / scale, centre: centre(rect(search)) };
+  const brand = [...header.querySelectorAll('[data-header-cluster="left"] :is(' +
+    '[data-shell-part="drawer-toggle"], [data-scope="shell"][data-part="wordmark"])')]
+    .filter(framed);
+  for (const node of [...brand, ...header.querySelectorAll([
+    '[data-region="sysnav"][data-fit-axis="horizontal"]',
     '[data-scope="window-controls"][data-part="root"]',
     '[data-scope="voice-chip"][data-part="root"]',
-    '[data-scope="status-pill"][data-part="root"]', '[data-empty-dock] [data-switcher-item]',
-  ].join(','))].filter(painted).filter(node => {
-    const box = rect(node), h = rect(header);
-    return box.top < h.bottom && box.bottom > h.top;
-  });
-  const search = header.querySelector('[data-shell-part="search"]');
-  const rowCentre = centre(rect(search));
-  for (const node of clusterNodes) {
-    const box = rect(node), record = { scope: node.dataset.scope, height: box.height / scale,
-      centre: centre(box), token };
+    '[data-scope="status-pill"][data-part="root"]', '[data-presentation="empty"] [data-switcher-item]',
+  ].join(','))].filter(node => painted(node) && rect(node).top < rect(header).bottom)) {
+    const box = rect(node);
+    const record = { scope: node.dataset.scope || node.dataset.shellPart,
+      height: box.height / scale, centre: centre(box), row };
     clusters.push(record);
-    if (Math.abs(record.height - token) > 1 || Math.abs(record.centre - rowCentre) > 1) {
-      issues.push({ kind: 'header-cluster-size', ...record, rowCentre });
+    if (Math.abs(record.height - row.height) > 1 || Math.abs(record.centre - row.centre) > 1) {
+      issues.push({ kind: 'header-cluster-size', ...record });
     }
   }
   function checkControl(nav, control) {
     const svg = control.querySelector('[data-part="icon"] svg');
-    const name = control.querySelector('[data-nav-name], [data-scope="sysnav"][data-part="label"]');
+    const name = control.querySelector('[data-scope="sysnav"][data-part="label"]');
     const badge = control.querySelector('[data-scope="badge"][data-part="root"]');
     const label = control.getAttribute('aria-label');
+    const icons = nav.dataset.navMode === 'icons';
     if (svg && painted(svg)) {
       const box = rect(svg), record = { label, width: box.width / scale,
         height: box.height / scale, contrast: contrast(svg) };
@@ -73,14 +91,11 @@ export function collectHeaderIntegrity() {
         issues.push({ kind: 'nav-icon-legibility', ...record });
       }
     }
-    if (nav.dataset.navMode === 'icons' &&
-      !['none', 'normal', '""', "''"].includes(getComputedStyle(control, '::before').content)) {
+    if (icons && !['none', 'normal', '""', "''"]
+      .includes(getComputedStyle(control, '::before').content)) {
       issues.push({ kind: 'mixed-nav-mode', mode: 'icons', label, part: 'before' });
     }
-    if (nav.dataset.navMode === 'icons' && painted(name)) {
-      issues.push({ kind: 'mixed-nav-mode', mode: nav.dataset.navMode, label });
-    }
-    if (nav.dataset.navMode === 'labels' && name && !painted(name)) {
+    if (icons ? painted(name) : name && !painted(name)) {
       issues.push({ kind: 'mixed-nav-mode', mode: nav.dataset.navMode, label });
     }
     if (painted(name)) {
@@ -91,71 +106,81 @@ export function collectHeaderIntegrity() {
         issues.push({ kind: 'nav-label-clipped', label, ink: ink.toJSON(), box });
       }
     }
-    const parts = [svg, name, badge].filter(painted);
+    // Named rows keep icon, name and count apart on one centre line; an icon wears its count
+    // on the glyph's top-end corner.
+    const parts = [svg, name, icons ? null : badge].filter(painted);
     for (let i = 0; i < parts.length; i++) for (const part of parts.slice(i + 1)) {
       if (overlap(rect(parts[i]), rect(part))) issues.push({ kind: 'nav-parts-intersect', label });
     }
-    if (svg) for (const part of [name, badge].filter(painted)) {
-      const offset = Math.abs(centre(rect(part)) - centre(rect(svg)));
+    if (!svg || !painted(badge) && !painted(name)) return;
+    const g = rect(svg);
+    if (icons && painted(badge)) {
+      const b = rect(badge), corner = getComputedStyle(control).direction === 'rtl' ? g.left : g.right;
+      const offset = { x: ((b.left + b.right) / 2 - corner) / scale,
+        y: ((b.top + b.bottom) / 2 - g.top) / scale };
+      alignment.push({ label, part: 'corner', offset });
+      if (Math.hypot(offset.x, offset.y) > 3) issues.push({ kind: 'badge-off-corner', label, offset });
+    }
+    if (!icons) for (const part of [name, badge].filter(painted)) {
+      const offset = Math.abs(centre(rect(part)) - centre(g));
       alignment.push({ label, part: part.dataset.scope || 'name', offset });
       if (offset > 1) issues.push({ kind: 'nav-centre-line', label, offset });
     }
   }
-  function measuredWidths(nav) {
-    const probe = nav.cloneNode(true);
-    probe.inert = true;
-    probe.setAttribute('aria-hidden', 'true');
-    probe.dataset.navMeasure = '';
-    probe.style.cssText = 'position:fixed;inset:0 auto auto 0;inline-size:max-content;' +
-      'visibility:hidden;opacity:0;pointer-events:none';
-    probe.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
-    probe.querySelectorAll('[data-fit-hidden]').forEach(n => {
-      n.removeAttribute('data-fit-hidden'); n.removeAttribute('aria-hidden');
-      n.inert = false; n.style.removeProperty('display');
-    });
-    nav.after(probe);
-    const widths = mode => {
-      probe.dataset.navMode = mode;
-      for (const n of probe.querySelectorAll('[data-nav-count]')) {
-        const text = n.querySelector('[data-scope="badge"][data-part="label"]');
-        if (text) text.textContent = mode === 'icons' && n.dataset.navCount.length > 1
-          ? '9+' : n.dataset.navCount;
-      }
-      return [...probe.querySelectorAll('[data-destination]')].filter(n =>
-        n.dataset.destination !== 'overflow' && getComputedStyle(n).display !== 'none')
-        .map(n => ({ id: n.dataset.destination, width: rect(n).width / scale }));
-    };
-    const labelled = widths('labels'), icons = widths('icons');
-    const trigger = rect(probe.querySelector('[data-destination="overflow"] button')).width / scale;
-    probe.remove();
-    return { labelled, icons, trigger };
+  // The dock's narrowest whole state, rendered in place: its actions and one Space as icons.
+  function dockCompactWidth(dock) {
+    const attributes = ['data-density', 'data-actions-open'].map(n => [n, dock.getAttribute(n)]);
+    dock.setAttribute('data-density', 'icons');
+    dock.removeAttribute('data-actions-open');
+    const scroller = dock.querySelector('[data-scroller]');
+    const entry = scroller?.querySelector(':scope > [data-part="entry"]');
+    const actions = dock.querySelector('[data-part="actions"]');
+    const css = getComputedStyle(dock);
+    const menu = !scroller && !actions ? [...dock.children].reduce((sum, n) => sum + outer(n), 0) : 0;
+    const width = chrome(dock) + menu + (entry ? chrome(scroller) + outer(entry) : 0) +
+      (actions ? outer(actions) : 0) +
+      (entry && actions && /flex|grid/.test(css.display) ? num(css.columnGap) : 0);
+    for (const [n, v] of attributes) v === null ? dock.removeAttribute(n) : dock.setAttribute(n, v);
+    return width;
   }
   function checkFit(nav) {
-    if (!nav.hasAttribute('data-fit-ready')) issues.push({ kind: 'nav-not-ready' });
     if (!painted(nav)) issues.push({ kind: 'nav-not-painted' });
-    const num = value => parseFloat(value) || 0;
-    const chrome = node => {
-      const css = getComputedStyle(node);
-      return num(css.paddingLeft) + num(css.paddingRight) +
-        num(css.borderLeftWidth) + num(css.borderRightWidth);
-    };
-    const dock = header.querySelector('[data-region="switcher"]');
-    const yieldWidth = dock && !['absolute', 'fixed'].includes(getComputedStyle(dock).position)
-      ? Math.max(0, rect(dock).width / scale -
-        num(getComputedStyle(dock).getPropertyValue('--hub-header-dock-min'))) : 0;
-    const group = nav.closest('[data-header-nav]');
     const list = nav.querySelector('[data-part="list"]');
-    const budget = rect(nav).width / scale + yieldWidth +
-      num(getComputedStyle(group).marginInlineStart) - chrome(nav) - chrome(list);
-    const itemGap = num(getComputedStyle(list).columnGap);
-    const { labelled, icons, trigger } = measuredWidths(nav);
+    const gap = num(getComputedStyle(list).columnGap);
+    const probe = readNavWidths(nav, scale);
+    const live = [...nav.querySelectorAll('[data-destination]:not([data-fit-hidden])')]
+      .filter(entry => getComputedStyle(entry).display !== 'none');
+    for (const entry of live) {
+      const id = entry.dataset.destination;
+      const width = rect(entry).width / scale;
+      const expected = id === 'overflow' ? probe.trigger
+        : probe[nav.dataset.navMode === 'icons' ? 'icons' : 'labels'].find(i => i.id === id)?.width;
+      if (expected === undefined || Math.abs(width - expected) > .5) {
+        issues.push({ kind: 'probe-width-mismatch', id, width, expected });
+      }
+    }
+    const dock = header.querySelector('[data-region="switcher"]');
+    const docked = dock && !['absolute', 'fixed'].includes(getComputedStyle(dock).position);
+    const floor = docked ? num(dock.style.minInlineSize) : 0;
+    const compact = docked ? dockCompactWidth(dock) : 0;
+    if (docked) {
+      fit.push({ kind: 'dock-floor', floor, compact });
+      if (Math.abs(floor - compact) > .5) issues.push({ kind: 'dock-floor-mismatch', floor, compact });
+    }
+    // Room the row could take: its own, the free middle, and what the dock holds over its real
+    // compact content (not over the floor the product wrote).
+    const group = nav.closest('[data-header-nav]');
+    const budget = rect(nav).width / scale - chrome(nav) - chrome(list) +
+      num(getComputedStyle(group).marginInlineStart) +
+      (docked ? Math.max(0, rect(dock).width / scale - compact) : 0);
     const total = items => items.reduce((sum, item) => sum + item.width, 0) +
-      Math.max(0, items.length - 1) * itemGap;
-    const actualHidden = [...nav.querySelectorAll('[data-fit-hidden]')]
-      .filter(n => n.dataset.destination !== 'overflow').map(n => n.dataset.destination);
-    const hidden = icons.filter(n => actualHidden.includes(n.id));
-    const shown = icons.filter(n => !actualHidden.includes(n.id));
-    const record = { budget, labelled: total(labelled), icons: total(icons), hidden: actualHidden };
+      Math.max(0, items.length - 1) * gap;
+    const hiddenIds = [...nav.querySelectorAll('[data-fit-hidden]')]
+      .map(n => n.dataset.destination).filter(id => id !== 'overflow');
+    const hidden = probe.icons.filter(n => hiddenIds.includes(n.id));
+    const shown = probe.icons.filter(n => !hiddenIds.includes(n.id));
+    const record = { budget, labelled: total(probe.labels), icons: total(probe.icons),
+      hidden: hiddenIds, mode: nav.dataset.navMode };
     fit.push(record);
     if (hidden.length && (record.labelled <= budget + .1 || record.icons <= budget + .1)) {
       issues.push({ kind: 'premature-nav-overflow', ...record });
@@ -165,15 +190,14 @@ export function collectHeaderIntegrity() {
     }
     for (const item of hidden) {
       const remaining = hidden.filter(n => n !== item);
-      const candidate = total([...shown, item]) + (remaining.length
-        ? itemGap + trigger : 0);
+      const candidate = total([...shown, item]) + (remaining.length ? gap + probe.trigger : 0);
       if (candidate <= budget + .1) {
         issues.push({ kind: 'nav-hides-fitting-item', ...record, item: item.id, candidate });
       }
     }
-    const gap = (rect(search).left - rect(nav).right) / scale;
-    const wanted = parseFloat(getComputedStyle(header).getPropertyValue('--hub-header-gap'));
-    if (Math.abs(gap - wanted) > 2) issues.push({ kind: 'nav-search-gap', gap, wanted });
+    const searchGap = (rect(search).left - rect(nav).right) / scale;
+    const wanted = num(getComputedStyle(header).getPropertyValue('--hub-header-gap'));
+    if (Math.abs(searchGap - wanted) > 2) issues.push({ kind: 'nav-search-gap', searchGap, wanted });
   }
   for (const nav of header.querySelectorAll('[data-region="sysnav"]')) {
     const controls = [...nav.querySelectorAll('a[href],button')].filter(painted);
@@ -191,18 +215,18 @@ export function collectHeaderIntegrity() {
     const hero = stage.querySelector('[data-scope="home-hero"][data-part="root"]');
     const panels = [stage];
     if (painted(hero) && overlap(icon, rect(hero)) &&
-      parseFloat(getComputedStyle(hero).borderTopRightRadius) > 0) panels.push(hero);
+      num(getComputedStyle(hero).borderTopRightRadius) > 0) panels.push(hero);
     for (const panel of panels) {
       const p = rect(panel), css = getComputedStyle(panel);
-      const radius = parseFloat(css.borderTopRightRadius) * scale;
+      const radius = num(css.borderTopRightRadius) * scale;
       const measure = document.createElement('span');
       measure.style.cssText = 'position:fixed;visibility:hidden;opacity:0;padding:0;border:0';
       measure.style.width = css.getPropertyValue('--hub-cut-tr').trim() || '0px';
       document.body.append(measure);
       const cut = rect(measure).width * scale; measure.remove();
       context.push({ icon, panel: p, radius: radius / scale, cut: cut / scale });
-      const right = p.right - (parseFloat(css.borderRightWidth) || 0) * scale;
-      const top = p.top + (parseFloat(css.borderTopWidth) || 0) * scale;
+      const right = p.right - num(css.borderRightWidth) * scale;
+      const top = p.top + num(css.borderTopWidth) * scale;
       const corners = [[icon.left, icon.top], [icon.right, icon.top],
         [icon.right, icon.bottom], [icon.left, icon.bottom]];
       if (corners.some(([x, y]) => x < p.left || x > right || y < top || y > p.bottom ||
@@ -212,6 +236,5 @@ export function collectHeaderIntegrity() {
       }
     }
   }
-
   return { clusters, glyphs, alignment, fit, context, issues };
 }
