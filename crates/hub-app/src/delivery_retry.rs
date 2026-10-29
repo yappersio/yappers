@@ -1418,9 +1418,13 @@ impl<'app> DeliveryRetry<'app> {
         }
         Some(MailboxHedge {
             start: live_link.then(|| Box::pin(tokio::time::sleep(MAILBOX_HEDGE_DELAY))),
-            work: Box::pin(run_bounded_mailbox_work(
-                self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
-            )),
+            // Bounded from its first poll, after any hedge delay, not from now.
+            work: Box::pin(async move {
+                run_bounded_mailbox_work(
+                    self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
+                )
+                .await
+            }),
         })
     }
 
@@ -2546,8 +2550,9 @@ fn contact_is_accepted(
         .is_some_and(|index| contacts[index].state == hub_core::wire::ContactState::ACCEPTED))
 }
 
-/// `work` within the mailbox's deadline. The timeout itself, not an async fn awaiting it: one
-/// would hold `work` twice, its argument and the timeout, in every future around it.
+/// `work` within the mailbox's deadline, which starts at this call. The timeout itself, not an
+/// async fn awaiting it: one would hold `work` twice, its argument and the timeout, in every
+/// future around it.
 fn run_bounded_mailbox_work<F: Future>(work: F) -> Timeout<F> {
     tokio::time::timeout(FAILOVER_MAILBOX_TIMEOUT, work)
 }

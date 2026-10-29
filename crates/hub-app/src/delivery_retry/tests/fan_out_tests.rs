@@ -13,7 +13,8 @@ use std::{
 use super::super::{
     DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DIRECT_RECEIPT_GRACE, DeliveryMailboxTarget,
     DeliveryManifestRefreshContext, DeliveryRetryBatch, DeliveryRetryReport, DeliveryRetryTarget,
-    DirectSendFailure, DirectSendHook, MAILBOX_HEDGE_DELAY, MailboxTransportHook,
+    DirectSendFailure, DirectSendHook, FAILOVER_MAILBOX_TIMEOUT, MAILBOX_HEDGE_DELAY,
+    MailboxTransportHook,
 };
 use super::PatternEntropy;
 use super::relationship_fence_tests::{
@@ -739,6 +740,34 @@ async fn a_silent_peer_with_a_live_link_gets_its_mailbox_copy_at_the_hedge_delay
         delivery.mailbox_copy.map(|copy| copy.delivery_revision),
         Some(delivery.envelope.delivery_revision)
     );
+    endpoint.close().await;
+}
+
+/// The hedged copy's mailbox bound runs from when the copy starts, not from when the attempt
+/// armed it: a copy that takes nearly the whole bound after the hedge delay is still stored.
+#[tokio::test(start_paused = true)]
+async fn a_hedged_mailbox_copy_gets_its_whole_bound_from_its_start() {
+    let fixture = FanOutFixture::new();
+    let endpoint = fixture.endpoint().await;
+    let submits = Arc::new(Mutex::new(Vec::new()));
+    let hold = FAILOVER_MAILBOX_TIMEOUT - Duration::from_secs(1);
+    let started = Instant::now();
+
+    let report = fixture
+        .flush_with(
+            &endpoint,
+            offline_dials(),
+            timed_mailbox(started, Arc::clone(&submits), hold),
+            DeliveryRetryBatch::route(NOW_MS, 100, true),
+            Some(true),
+        )
+        .await;
+
+    let submitted = submitted_at(&submits);
+    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
+    assert_eq!(report.mailbox_acknowledged, 1);
+    assert_eq!(report.mailbox_failed, 0);
     endpoint.close().await;
 }
 
