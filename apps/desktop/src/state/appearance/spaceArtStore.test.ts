@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { LOOK_IDS } from "../../shared/theme/experiences";
+import { catalogSet, lookSet } from "../../shared/ui/art/catalogModel";
+
 import {
   HOME_PLACE_KEY,
   SPACE_ART_MAX_ENTRIES,
@@ -37,18 +40,26 @@ describe("place references", () => {
     expect(onboardingPlace("lens-light")).toEqual({ kind: "catalog", id: "lens-abstract-07" });
     expect(onboardingPlace("horizon-dark")).toEqual({ kind: "catalog", id: "horizon-abstract-03" });
   });
-  it("gives Open Sky's Spaces its abstracts, varied by Space and never a city, and its onboarding and lock its default", () => {
-    const spaces = Array.from({ length: 64 }, (_, index) => `space-${index}`);
-    for (const look of ["sky-light", "sky-dark"] as const) {
-      const ids = new Set(spaces.map((spaceId) => defaultSpacePlace(spaceId, look).id));
-      expect([...ids].every((id) => /^sky-abstract-0[1-7]$/u.test(id))).toBe(true);
-      expect(ids.size).toBeGreaterThan(1);
+  it("spreads automatic Spaces across each look's entire pool while keeping stored choices", () => {
+    const chosen = { kind: "catalog", id: "sky-istanbul" } as const;
+    const storage = memory({ [SPACE_ART_STORAGE_KEY]: JSON.stringify({ saved: chosen }) });
+    const saved = createSpaceArtStore(() => storage).getState().entries.saved;
+    for (const look of LOOK_IDS) {
+      const pool = catalogSet(lookSet(look));
+      const assigned = Array.from({ length: 4096 }, (_, index) =>
+        defaultSpacePlace(`space-${index}`, look).id);
+      expect(new Set(assigned)).toEqual(new Set(pool.map(({ id }) => id)));
+      for (const { id } of pool) {
+        const count = assigned.filter((value) => value === id).length;
+        expect(count).toBeGreaterThan(4096 / pool.length * .75);
+        expect(count).toBeLessThan(4096 / pool.length * 1.25);
+      }
+      expect(defaultSpacePlace("same-space", look)).toEqual(defaultSpacePlace("same-space", look));
+      expect(placeForLook(saved, "saved", look)).toBe(saved);
     }
     expect(defaultSpacePlace("space-1", "sky-light")).toEqual(defaultSpacePlace("space-1", "sky-dark"));
     expect(onboardingPlace("sky-light")).toEqual({ kind: "catalog", id: "sky-abstract-01" });
     expect(onboardingPlace("sky-dark")).toEqual({ kind: "catalog", id: "sky-abstract-03" });
-    const chosen = { kind: "catalog", id: "sky-istanbul" } as const;
-    expect(placeForLook(chosen, "s", "sky-light")).toBe(chosen);
   });
   it("drops a removed generated scene, a retired id and anything malformed, so the default shows", () => {
     expect(parsePlaceRef({ kind: "artwork", id: "istanbul" })).toBeNull();

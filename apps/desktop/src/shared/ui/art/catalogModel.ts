@@ -144,7 +144,7 @@ export function lookSet(look:LookId):CatalogSet {
 }
 /**
  * A stable image of the look's own set for `seed` (a Space or an account without a choice);
- * with `kind`, only of that kind (Open Sky's Spaces: its abstracts, never a city).
+ * with `kind`, only of that kind.
  */
 export function seededCatalogImage(seed:string,look:LookId,kind?:CatalogKind):CatalogImageId {
   const options=catalogSet(lookSet(look)).filter((image)=>kind===undefined||image.kind===kind);

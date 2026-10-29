@@ -33,12 +33,9 @@ export function onboardingPlace(look: LookId): PlaceRef {
   return lookSet(look) !== "sky" && isCatalogImageId(id) ? { kind: "catalog", id } : lookDefaultPlace(look);
 }
 
-/**
- * A Space without a chosen place: a stable image from the look's own set; Open Sky's, one of its
- * abstracts (owner, 2026-10-24: never its city photographs).
- */
+/** A Space without a chosen place: a stable image from the look's entire backdrop set. */
 export function defaultSpacePlace(spaceId: string, look: LookId = "sky-light"): PlaceRef {
-  return { kind: "catalog", id: seededCatalogImage(spaceId, look, lookSet(look) === "sky" ? "abstract" : undefined) };
+  return { kind: "catalog", id: seededCatalogImage(spaceId, look) };
 }
 
 /** The chosen place, any image in any look; without one, the look's default. */
