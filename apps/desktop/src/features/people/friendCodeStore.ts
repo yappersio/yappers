@@ -30,8 +30,12 @@ export const friendCodeStore = createStore<{ entry: FriendCodeEntry | null }>(()
   entry: null,
 }));
 
-function isCurrent(accountId: string): boolean {
-  return friendCodeStore.getState().entry?.accountId === accountId;
+let requestGeneration = 0;
+let rotatingGeneration: number | null = null;
+friendCodeStore.subscribe(() => { requestGeneration++; });
+
+function isCurrent(accountId: string, generation: number): boolean {
+  return generation === requestGeneration && friendCodeStore.getState().entry?.accountId === accountId;
 }
 
 function setReady(accountId: string, code: string): void {
@@ -43,11 +47,12 @@ export async function loadFriendCode(accountId: string, retry = false): Promise<
   const entry = friendCodeStore.getState().entry;
   if (!retry && entry !== null && entry.accountId === accountId && entry.phase !== "failed") return;
   friendCodeStore.setState({ entry: { accountId, phase: "loading" } });
+  const generation = ++requestGeneration;
   try {
     const { code } = await friendShortCode();
-    if (isCurrent(accountId)) setReady(accountId, code);
+    if (isCurrent(accountId, generation)) setReady(accountId, code);
   } catch (error) {
-    if (isCurrent(accountId)) {
+    if (isCurrent(accountId, generation)) {
       friendCodeStore.setState({
         entry: { accountId, phase: "failed", errorCode: commandErrorCode(error) },
       });
@@ -60,12 +65,16 @@ export async function loadFriendCode(accountId: string, retry = false): Promise<
  * the refusal's error code, else null.
  */
 export async function rotateFriendCode(accountId: string): Promise<string | null> {
+  const generation = ++requestGeneration;
+  rotatingGeneration = generation;
   try {
     const { code } = await rotateFriendShortCode();
-    if (isCurrent(accountId)) setReady(accountId, code);
+    if (isCurrent(accountId, generation)) setReady(accountId, code);
     return null;
   } catch (error) {
     return commandErrorCode(error);
+  } finally {
+    if (rotatingGeneration === generation) rotatingGeneration = null;
   }
 }
 
@@ -75,10 +84,12 @@ export async function rotateFriendCode(accountId: string): Promise<string | null
  */
 export async function refreshFriendCode(accountId: string): Promise<void> {
   const entry = friendCodeStore.getState().entry;
-  if (entry === null || entry.accountId !== accountId || entry.phase !== "ready") return;
+  if (rotatingGeneration === requestGeneration || entry === null ||
+    entry.accountId !== accountId || entry.phase !== "ready") return;
+  const generation = ++requestGeneration;
   try {
     const { code } = await friendShortCode();
-    if (isCurrent(accountId)) setReady(accountId, code);
+    if (isCurrent(accountId, generation)) setReady(accountId, code);
   } catch {
     // The shown code stays; the next refresh, or a reopening, reads again.
   }
