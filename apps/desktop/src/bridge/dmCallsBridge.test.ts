@@ -76,7 +76,7 @@ const logEntry = {
   callId: CALL_ID,
   peerAccountId: PEER_ACCOUNT_ID,
   video: false,
-    direction: "incoming",
+  direction: "incoming",
   outcome: "completed",
   startedAtMs: 1_000,
   connectedAtMs: 2_000,

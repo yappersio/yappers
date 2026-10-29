@@ -213,7 +213,7 @@ describe("DmCallLine", () => {
       callId: CALL_ID,
       peerAccountId: PEER,
       video: false,
-    direction: "incoming",
+      direction: "incoming",
       outcome,
       startedAtMs: 1_000,
       connectedAtMs: null,

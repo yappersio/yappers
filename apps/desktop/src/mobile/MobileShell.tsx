@@ -219,7 +219,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileTabContext.Provider value={tab}>
       <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
         data-channel={channelOpen ? "open" : "none"}
-        data-group={path.startsWith("/messages/groups/") ? "" : undefined}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}
         data-drawer={drawer.side ?? "closed"} data-backdrop={backdrop ? "" : undefined} data-scope="shell" data-part="root"

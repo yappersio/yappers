@@ -88,7 +88,7 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
         context: "",
         source: {
           type: "call", peer: entry.peerAccountId, callId: entry.callId,
-          endedAt: entry.endedAtMs, video: entry.video === true,
+          endedAt: entry.endedAtMs, video: entry.video,
         },
         ext: {},
       });

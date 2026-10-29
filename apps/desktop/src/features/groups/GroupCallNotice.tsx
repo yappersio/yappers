@@ -22,11 +22,13 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useChatPreferences } from "./chatPreferences";
 import { useGroups, refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
+import { useI18n } from "../../i18n/I18nProvider";
 
 /** The existing sound loop follows each native ring episode. */
 export function GroupCallNotice({ accountId }: { accountId: string }) {
   const session = useSyncExternalStore(currentSessions.subscribe, currentSessions.getSnapshot);
   const data = useGroups(accountId), copy = useGroupsCopy(), prefs = useChatPreferences(accountId);
+  const voiceCopy = useI18n().messages.voice;
   const navigate = useNavigate();
   const notices = useSyncExternalStore(notificationPreferencesStore.subscribe,
     () => notificationPreferencesStore.getState().preferences);
@@ -96,9 +98,9 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
       <HubButton disabled={busy} icon={<PhoneOff size={16} />} onClick={() => void act(false)}>
         {copy.decline}</HubButton>
       <HubButton variant="primary" disabled={busy} onClick={() => void act(true)}>
-        {video ? copy.joinVideo : copy.join}</HubButton>
+        {video ? voiceCopy.joinVideo : copy.join}</HubButton>
       {cameraJoin && <HubButton disabled={busy} onClick={() => void act(true, true)}>
-        {copy.joinWithCamera}</HubButton>}
+        {voiceCopy.joinWithCamera}</HubButton>}
     </div>
   </aside>;
 }

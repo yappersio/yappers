@@ -148,16 +148,16 @@ describe("answering a ring from the lock screen", () => {
     answer.request("call-2", false);
     expect(listener).toHaveBeenCalledTimes(2);
   });
-});
 
-it("keeps the video disclosure across unlock and never carries it into a later request", () => {
-  const answer = createAnswerAfterUnlock();
-  const accept = vi.fn();
-  answer.request("video", true);
-  runAnswerAfterUnlock(answer, accept);
-  expect(accept).toHaveBeenCalledWith("video", true);
-  expect(answer.video()).toBe(false);
-  answer.request("voice", false);
-  runAnswerAfterUnlock(answer, accept);
-  expect(accept).toHaveBeenLastCalledWith("voice", false);
+  it("keeps the video disclosure across unlock, never into a later request", () => {
+    const answer = createAnswerAfterUnlock();
+    const accept = vi.fn();
+    answer.request("video", true);
+    runAnswerAfterUnlock(answer, accept);
+    expect(accept).toHaveBeenCalledWith("video", true);
+    expect(answer.video()).toBe(false);
+    answer.request("voice", false);
+    runAnswerAfterUnlock(answer, accept);
+    expect(accept).toHaveBeenLastCalledWith("voice", false);
+  });
 });

@@ -277,7 +277,7 @@ export function diffCallHistory(
           peer: call.peerAccountId,
           callId: call.callId,
           endedAt: call.endedAtMs,
-          video: call.video === true,
+          video: call.video,
         },
         ext: {},
       })),
