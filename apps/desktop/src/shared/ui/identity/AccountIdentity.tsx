@@ -262,8 +262,8 @@ function hintWords(hint: AccountHint, text: IdentityText): ReactNode {
     case "sharedSpaces":
       return (
         <>
-          {text.sharedSpaces(hint.more + 1)} {name(hint.first)}
-          {hint.more > 0 && <span data-numeric=""> +{hint.more}</span>}
+          {text.sharedSpaces(hint.spaces.length)} {name(hint.spaces[0]!.name)}
+          {hint.spaces.length > 1 && <span data-numeric=""> +{hint.spaces.length - 1}</span>}
         </>
       );
     case "banned":

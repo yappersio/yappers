@@ -80,6 +80,7 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
         deps.messages().calls,
         deps.peerName(ring.peerAccountId),
         preferences.showContent && !locked,
+        ring.video,
       ),
     );
   }
@@ -99,7 +100,8 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     if (kind === "missed" && deps.missed) return;
     deps.notify({
       tone: kind === "failed" ? "warning" : "info",
-      title: dmCallNoticeText(deps.messages().calls, kind, deps.peerName(entry.peerAccountId)),
+      title: dmCallNoticeText(deps.messages().calls, kind, deps.peerName(entry.peerAccountId),
+        entry.video),
       dedupeKey: `dm-call:${entry.callId}`,
     });
   }
@@ -118,7 +120,10 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     // The call goes on across the lock, so the mute it had before deafening comes along with it.
     if (preserved !== null) {
       store.getState().applyState(nextDmCallGeneration(), preserved);
-      if (preserved.call !== null) store.getState().setMutedBeforeDeafen(previous.mutedBeforeDeafen);
+      if (preserved.call !== null) {
+        store.getState().setMutedBeforeDeafen(previous.mutedBeforeDeafen);
+        store.setState({ videoIntent: previous.videoIntent });
+      }
     }
     deps.logStore.getState().activateAccount(accountId);
     const tracked = new Set<string>(), ended = new Set<string>();

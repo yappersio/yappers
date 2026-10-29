@@ -885,8 +885,7 @@ async function capture(browser, group, options, defects, notes) {
         // A field visible at 812px can fall below the fold after resizing to 640px.
         // Keep explicitly scrolled specimens on their requested control at every size.
         for (const step of scenarioSteps) {
-          if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
-          else if (step.kind === "hover-target") {
+          if (step.kind === "hover-target") {
             // A resize moves the dock out from under the pointer. Re-establish the
             // requested hover state at each size, including its compositor morph.
             await page.locator(step.selector).first().hover();
@@ -939,6 +938,12 @@ async function capture(browser, group, options, defects, notes) {
       }
       for (const step of scenarioSteps) {
         if (step.kind === "assert-inbox") errors.push(...await auditInbox(page, step, options.mobile));
+      }
+      // Late fixture hydration can move a requested row, including at the first viewport.
+      for (const step of scenarioSteps) {
+        if (step.kind === "scroll-target") {
+          await page.locator(step.selector).first().scrollIntoViewIfNeeded();
+        }
       }
       if (await page.locator('.hub-exp-night .hub-scope-channel-list.hub-part-root').isVisible()) {
         await auditNightLines(page);

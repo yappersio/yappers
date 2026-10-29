@@ -58,6 +58,8 @@ pub(crate) struct NoticeCopy {
     mention_body: String,
     call_title: String,
     call_title_hidden: String,
+    call_video_title: String,
+    call_video_title_hidden: String,
     call_body: String,
     locked_title: String,
     locked_body: String,
@@ -565,13 +567,26 @@ pub(crate) fn channel_notice(
     }
 }
 
-pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool) -> Notice {
+pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool, video: bool) -> Notice {
     let copy = &policy.copy;
     let name = shown_caller(Some(policy), peer, locked);
+    let (title, hidden) = if video {
+        (&copy.call_video_title, &copy.call_video_title_hidden)
+    } else {
+        (&copy.call_title, &copy.call_title_hidden)
+    };
     Notice {
         title: name.map_or_else(
-            || copy.call_title_hidden.clone(),
-            |name| render(&copy.call_title, &[("name", name)]),
+            || hidden.clone(),
+            |name| {
+                if video {
+                    // Keep the kind visible within Android's 120 UTF-16-unit title bound.
+                    let short: String = name.chars().take(40).collect();
+                    render(title, &[("name", &short)])
+                } else {
+                    render(title, &[("name", name)])
+                }
+            },
         ),
         body: copy.call_body.clone(),
         target: (!locked).then(|| direct_target(peer)),
@@ -718,7 +733,7 @@ mod watcher {
                         }
                         if let (Some(view), Some(call)) = (ring, call) {
                             let peer = encode_id(view.peer_account_id.as_bytes());
-                            if ring_call(&app, &peer, &call) {
+                            if ring_call(&app, &peer, &call, view.video) {
                                 ringing = Some(call);
                             }
                         }
@@ -801,7 +816,7 @@ mod watcher {
     }
 
     /// Rings for an incoming DM call while in the background; whether it rang.
-    fn ring_call(app: &AppHandle, peer: &str, call: &str) -> bool {
+    fn ring_call(app: &AppHandle, peer: &str, call: &str, video: bool) -> bool {
         if super::background_since().is_none() {
             return false;
         }
@@ -812,10 +827,17 @@ mod watcher {
             return false;
         }
         let locked = locked(app);
-        let notice = call_notice(&policy, peer, locked);
+        let notice = call_notice(&policy, peer, locked, video);
         // The same rule as the title: a name only while content shows and the app is unlocked.
         let caller = shown_caller(Some(&*policy), peer, locked).map(String::as_str);
-        android_background::ring(&policy.account_id, call, &notice, caller);
+        android_background::ring(
+            &policy.account_id,
+            call,
+            &notice,
+            caller,
+            video,
+            &policy.copy.call_video_title_hidden,
+        );
         true
     }
 }

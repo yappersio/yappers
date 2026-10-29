@@ -20,7 +20,8 @@ import { inboxPreferencesStore } from "../app/notifications/inboxPreferences";
 /** The wording with `{space}`, `{channel}`, `{sender}`, `{text}` and `{name}` left to fill. */
 export interface BackgroundCopy {
   newMessage: string; newMention: string; channelTitle: string; channelOnlyTitle: string; channelBody: string;
-  mentionBody: string; callTitle: string; callTitleHidden: string; callBody: string; lockedTitle: string; lockedBody: string;
+  mentionBody: string; callTitle: string; callTitleHidden: string; callVideoTitle: string;
+  callVideoTitleHidden: string; callBody: string; lockedTitle: string; lockedBody: string;
 }
 
 /** The most entries of one kind pushed; Rust refuses more than 4096. */

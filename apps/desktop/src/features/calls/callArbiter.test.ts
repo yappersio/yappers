@@ -47,7 +47,8 @@ function callState(overrides: Partial<DmCall> | null): DmCallState {
     call: {
       callId: CALL_ID,
       peerAccountId: AIKO,
-      direction: "outgoing",
+      video: false,
+    direction: "outgoing",
       phase: "ringing",
       startedAtMs: 1_000,
       connectedAtMs: null,

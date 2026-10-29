@@ -1,4 +1,5 @@
 import { seedInboxPreview } from "./previewInboxSeed";
+import { refreshGroups } from "../features/groups/groupData";
 // Extends the mocked backend's `window.__HUB_PREVIEW__` (`scenario` and
 // `backend`, set by `installPreviewBackend` in e2e/preview/install-preview.mjs)
 // with what a live preview tab adds on top: a readiness signal, translated
@@ -261,6 +262,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       case "scroll-inbox": { const scroll = document.querySelector<HTMLElement>(".inbox-scroll"); if (scroll) scroll.scrollTop = scroll.scrollHeight * step.fraction; break; }
       case "seed-group-controls": {
         const created = await window.__HUB_PREVIEW__!.backend.invoke("scoped_create_group", { name: "Preview group", members: [] }) as { group: { groupId: string } };
+        refreshGroups();
         navigate(`/messages/groups/${created.group.groupId}`);
         break;
       }

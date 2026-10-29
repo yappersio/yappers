@@ -1,0 +1,30 @@
+@layer hub.mobile {
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-root:has(.hub-part-ring) {
+    max-block-size: calc(100dvh - var(--hub-layout-chrome-h) - var(--hub-space-6));
+    overflow-y: auto;
+  }
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-calls {
+    position: static;
+    margin-block-end: var(--hub-space-3);
+  }
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-root:has(.hub-part-ring)
+    .hub-scope-onboarding-card.hub-part-hero {
+    display: none;
+  }
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-ring {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-ring-actions {
+    grid-column: 1 / -1;
+  }
+  :root[data-mobile-runtime] .hub-scope-lock.hub-part-ring-actions > button {
+    flex: 1;
+    min-block-size: 48px;
+    justify-content: center;
+  }
+  @media (max-width: 360px) {
+    :root[data-mobile-runtime] .hub-scope-dm-call-card.hub-part-actions > button {
+      padding-inline: var(--hub-space-2);
+    }
+  }
+}

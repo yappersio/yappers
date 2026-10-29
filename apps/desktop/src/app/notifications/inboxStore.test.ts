@@ -31,6 +31,17 @@ const menuEvent = (id: string): InboxEvent => ({
   ext: {},
 });
 
+it.each([null, "other-account"])("owner teardown or account switch to %s releases the trigger", async (next) => {
+  await activateInbox("owner");
+  const trigger = {} as HTMLElement;
+  inboxStore.setState({ open: true, opener: trigger });
+  expect(inboxStore.getState().opener).toBe(trigger);
+  const teardown = activateInbox(next);
+  expect(inboxStore.getState().opener).toBeNull();
+  expect(inboxStore.getState().open).toBe(false);
+  await teardown;
+});
+
 it("the context menu marks resolved news unread without reversing its source outcome", async () => {
   db.read.mockResolvedValueOnce(undefined);
   await activateInbox("menu-owner");

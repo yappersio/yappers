@@ -9,6 +9,7 @@ type Scope = "dm" | "channel" | "group";
 export const sharedContentMessages = {
   // Opening and closing.
   open: "Shared media, files and links",
+  title: "Shared content",
   // Back leaves the panel for the column's own: a DM's profile, a channel's members.
   backToProfile: "Back to profile",
   backToChat: "Back to chat",

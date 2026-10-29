@@ -8,8 +8,9 @@ import { useNavigate, useParams } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { groupInfo, type GroupInfo } from "../../bridge/groupsBridge";
 import { productLocationState } from "../../app/router/routeDescriptors";
-import { NavSlot, StageHeaderSlot } from "../../app/shell/RegionSlots";
-import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
+import { NavSlot, StageHeaderSlot, useContextColumn } from "../../app/shell/RegionSlots";
+import { MobileChatHeader } from "../../mobile/MobileChatHeader";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { useCurrentSession } from "../../state/session/currentSession";
@@ -38,6 +39,9 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
   const [highlight,setHighlight]=useState<string|null>(null);
   const {localeTag}=useI18n();
   const session=useCurrentSession();
+  const mobile = isMobileRuntime(), contextColumn = useContextColumn();
+  const openDetails = () => { setSheet(true); if (mobile) contextColumn.reveal(); };
+  const closeDetails = () => { setSheet(false); if (mobile) contextColumn.hide(); };
   useEffect(()=>{setBusy(false);setError(null);setSheet(false);},[session?.epoch]);
   const current=()=>session?.accountId===accountId && session.current();
   useEffect(()=> {
@@ -76,12 +80,26 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
   const owner=members?.find(m=>m.isOwner)?.accountId ?? (info?.isOwner ? accountId : null);
   const channel=channels?.kind==="channels" ? channels.channels.find(c=>c.channelId===info?.textChannelId&&c.channelType==="text") : null;
   const call=info ? data.calls[info.groupId] : null;
-  const header=<div className="group-chat-header">{info ? <GroupPhoto info={info} size="lg"/> : <HubAvatar name={copy.groups} size="lg" icon={<Users/>}/>}<button type="button" className="group-header-identity" disabled={!info} onClick={()=>setSheet(true)}><strong dir="auto">{info?.name ?? copy.groups}</strong><span>{info ? `${new Intl.NumberFormat(localeTag).format(info.memberCount)} · ${copy.members}` : copy.syncing}</span></button><HubIconButton label={copy.call} icon={<Phone size={20}/>} disabled={!info||info.syncing||info.archived||busy} onClick={()=>void join()}/></div>;
+  const callButton = <HubIconButton label={copy.call} icon={<Phone size={20} />}
+    disabled={!info || info.syncing || info.archived || busy} onClick={() => void join()} />;
+  const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
+  const subtitle = info ? `${memberCount} · ${copy.members}` : copy.syncing;
+  const header = <div className="group-chat-header">
+    {info ? <GroupPhoto info={info} size="lg" />
+      : <HubAvatar name={copy.groups} size="lg" icon={<Users />} />}
+    <button type="button" className="group-header-identity" disabled={!info} onClick={openDetails}>
+      <strong dir="auto">{info?.name ?? copy.groups}</strong><span>{subtitle}</span>
+    </button>{callButton}
+  </div>;
   return <SpaceReplyJumpProvider value={jump}>
     <NavSlot label={copy.chats}><ChatList accountId={accountId} contacts={contacts}/></NavSlot>
-    <StageHeaderSlot>{header}</StageHeaderSlot><MobileHeaderPrimary><span className="group-mobile-title" dir="auto">{info?.name ?? copy.groups}</span></MobileHeaderPrimary>
+    <StageHeaderSlot>{!mobile && header}</StageHeaderSlot>
+    {mobile && <MobileChatHeader name={info?.name ?? copy.groups} subtitle={subtitle}
+      label={`${copy.info}: ${info?.name ?? copy.groups}`} disabled={!info}
+      onOpen={openDetails} calls={callButton}
+      avatar={info ? <GroupPhoto info={info} size="md" />
+        : <HubAvatar name={copy.groups} size="md" icon={<Users />} />} />}
     <section className="group-chat-stage" data-group-chat="" aria-label={info?.name ?? copy.groups}>
-      <div className="group-chat-inline-header">{header}</div>
       {error && <p role="alert" className="group-feedback">{error}</p>}
       {info?.ongoingCall && <div className="group-call-banner"><Phone size={18}/><span>{call?.localJoined ? copy.inCall : copy.ongoing}</span><HubButton disabled={busy||call?.localJoined} onClick={()=>void join()}>{copy.join}</HubButton></div>}
       {!info ? <div className="group-list-empty"><p>{failed ? copy.unavailable : copy.syncing}</p><HubButton icon={<ArrowLeft size={16}/>} onClick={()=>void navigate("/messages/classic",{state:productLocationState(accountId)})}>{copy.back}</HubButton></div>
@@ -94,6 +112,8 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
           canDeleteOthers={info.isOwner||info.isAdmin} canPin={info.isOwner||info.isAdmin} canAttachFiles={!info.updateRequired} canReact={!info.updateRequired}
           highlightId={highlight} onHighlightEnd={()=>setHighlight(null)} composerRef={composer}/>}
     </section>
-    {sheet&&info&&<GroupInfoSheet key={`${accountId}:${info.groupId}`} accountId={accountId} info={info} contacts={contacts} members={members ?? []} localName={localName} onClose={()=>setSheet(false)} onShared={()=>{setSheet(false);setShared(true);}}/>}
+    {sheet && info && <GroupInfoSheet key={`${accountId}:${info.groupId}`} accountId={accountId}
+      info={info} contacts={contacts} members={members ?? []} localName={localName}
+      onClose={closeDetails} onShared={() => { closeDetails(); setShared(true); }} />}
   </SpaceReplyJumpProvider>;
 }
