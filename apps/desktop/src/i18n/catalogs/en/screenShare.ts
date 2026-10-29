@@ -156,6 +156,8 @@ export const screenShareMessages = {
   flipCamera: "Flip camera",
   selfCameraLabel: "Your camera",
   peerCameraLabel: (name: string) => `${name}'s camera`,
+  cameraFull: "Camera full",
+  cameraUnavailable: "Camera unavailable",
   cameraDenied: "Camera access denied",
   cameraFailed: "The camera couldn't start",
   cameraBackground: "Camera turned off in the background",

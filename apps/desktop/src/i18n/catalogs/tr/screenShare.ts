@@ -163,6 +163,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   flipCamera: "Kamerayı çevir",
   selfCameraLabel: "Kameran",
   peerCameraLabel: (name: string) => `${name} kişisinin kamerası`,
+  cameraFull: "Kamera dolu",
+  cameraUnavailable: "Kamera kullanılamıyor",
   cameraDenied: "Kamera izni verilmedi",
   cameraFailed: "Kamera açılamadı",
   cameraBackground: "Arka planda kamera kapandı",

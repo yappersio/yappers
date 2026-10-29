@@ -188,7 +188,7 @@ pub(super) mod tests {
 
     use super::*;
 
-    fn info(generation: u64) -> StreamInfo {
+    pub(in crate::state::screen_share) fn info(generation: u64) -> StreamInfo {
         StreamInfo {
             generation,
             codec: AudioCodecProfile::H264_ANNEXB,
@@ -200,7 +200,7 @@ pub(super) mod tests {
         }
     }
 
-    fn frame(sequence: u64, keyframe: bool) -> ViewerEvent {
+    pub(in crate::state::screen_share) fn frame(sequence: u64, keyframe: bool) -> ViewerEvent {
         ViewerEvent::Frame(ViewerFrame {
             sequence,
             keyframe,

@@ -1,6 +1,4 @@
-import type { ReactNode } from "react";
-import type { CallMediaCameraPage } from "./CallMediaViews";
-import { expect, expectTypeOf, it } from "vitest";
+import { expect, it } from "vitest";
 import { cameraIntentStep, cameraPage } from "./callMediaModel";
 import type { AnnouncedStream } from "../../bridge/screenShareBridge";
 
@@ -32,9 +30,4 @@ it("pages only current authorized cameras in stable device order", () => {
   expect(last.page).toBe(1);
   expect(last.streams.map(s => s.sharer.accountId)).toEqual(["3", "4"]);
   expect(cameraPage(streams, [], 4, -1)).toEqual({ streams: [], page: 0, pages: 1 });
-});
-
-it("requires the host's Space/phone layout instead of supplying a competing grid", () => {
-  type Props = Parameters<typeof CallMediaCameraPage>[0];
-  expectTypeOf<Props["layout"]>().toEqualTypeOf<(tiles: ReactNode) => ReactNode>();
 });

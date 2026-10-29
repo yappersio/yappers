@@ -102,6 +102,10 @@ describe("what a watch that ended tells", () => {
   it.each(reasons)("tells %s, in English and in Turkish", (reason) => {
     const english = watchEndedNotice(text, reason);
     const turkish = watchEndedNotice(trCatalog.screenShare, reason);
+    if (reason === "decode_failed") {
+      expect(english.title).toBe("Video couldn't play. Try watching again.");
+      expect(turkish.title).toBe("Video oynatılamadı. Tekrar izlemeyi dene.");
+    }
     expect(english.title.length).toBeGreaterThan(5);
     expect(turkish.title.length).toBeGreaterThan(5);
     expect(turkish.title).not.toBe(english.title);

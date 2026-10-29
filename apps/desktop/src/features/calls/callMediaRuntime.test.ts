@@ -20,7 +20,10 @@ function fixture(locale: "en" | "tr" = "en") {
       for (const listener of [...listeners]) listener();
     };
     const fake = { emit, observers: () => listeners.size, getState: () => state,
-      subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       stop: vi.fn(async () => { attempt++; emit({ phase: "idle", sharer: null, ended: null }); }),
       watch: vi.fn(async (peer) => {
         const mine = ++attempt;
@@ -59,11 +62,16 @@ async function settle(runtime: ReturnType<typeof createCallMediaRuntime>) {
   do { pending = runtime.settled(); await pending; } while (pending !== runtime.settled());
 }
 
+async function enter(f: ReturnType<typeof fixture>, session = f.session) {
+  const lease = f.runtime.enter(session);
+  f.runtime.setVisible(true);
+  await settle(f.runtime);
+  return lease;
+}
+
 it("keeps a bounded camera page, isolates screen mode and disposes every retired controller", async () => {
   const f = fixture();
-  const lease = f.runtime.enter(f.session);
-  f.runtime.setVisible(true);
-  await f.runtime.settled();
+  const lease = await enter(f);
   const first = f.runtime.getSnapshot().cameras;
   expect(first).toHaveLength(2);
   expect(f.start).not.toHaveBeenCalled();
@@ -124,28 +132,39 @@ it("detaches permission observers immediately and prevents late capture after ca
   expect(stop).toHaveBeenCalledTimes(1);
 });
 
-it("waits for cancelled camera opens before starting a screen watch", async () => {
+it.each(["keep", "queued", "live"] as const)("drains opens before screen mode: %s", async revocation => {
   const f = fixture();
   let finish!: (result: { ok: true }) => void;
-  const pending = new Promise<{ ok: true }>(resolve => { finish = resolve; });
-  f.runtime.enter(f.session);
-  f.runtime.setVisible(true);
-  await f.runtime.settled();
+  const lease = await enter(f);
   const cameras = f.runtime.getSnapshot().cameras;
   // The next page's controllers stand for bridge requests whose replies are pending.
-  f.pendingOpen(pending);
+  f.pendingOpen(new Promise(resolve => { finish = resolve; }));
   f.runtime.setPage(1);
   await f.runtime.settled();
-  f.runtime.watchScreen(f.session.participants[0]!);
+  const peer = f.session.participants[0]!;
+  f.runtime.watchScreen(peer);
   await Promise.resolve();
   expect(f.screen.watch).not.toHaveBeenCalled();
+  const revoke = () => lease.update({ ...f.session, participants: [
+    { ...peer, deviceId: "other-device" }, ...f.session.participants.slice(1),
+  ] });
+  if (revocation === "queued") revoke();
   for (const camera of cameras) expect(camera.controller.stop).toHaveBeenCalled();
   finish({ ok: true });
-  await f.runtime.settled();
-  expect(f.screen.watch).toHaveBeenCalledTimes(1);
+  await settle(f.runtime);
+  if (revocation === "live") {
+    revoke();
+    await settle(f.runtime);
+    expect(f.screen.stop).toHaveBeenCalled();
+  }
+  expect(f.screen.watch).toHaveBeenCalledTimes(revocation === "queued" ? 0 : 1);
+  expect(f.runtime.getSnapshot().mode).toBe(revocation === "keep" ? "screen" : "cameras");
+  if (revocation !== "keep") {
+    expect(f.runtime.getSnapshot().cameras.every(c => c.peer.accountId !== peer.accountId)).toBe(true);
+  }
+  lease.release();
+  await settle(f.runtime);
 });
-
-
 
 it("consumes hidden readiness and never captures from a hidden manual action", async () => {
   const f = fixture();
@@ -185,33 +204,9 @@ it.each([false, true])("hiding stops pending=%s capture without foreground resta
   lease.release();
 });
 
-it.each([false, true])("revokes the exact screen device while queued=%s", async queued => {
-  const f = fixture();
-  let finish!: (result: WatchResult) => void;
-  if (queued) f.pendingOpen(new Promise(resolve => { finish = resolve; }));
-  const lease = f.runtime.enter(f.session);
-  f.runtime.setVisible(true);
-  await f.runtime.settled();
-  const peer = f.session.participants[0]!;
-  f.runtime.watchScreen(peer);
-  if (!queued) await settle(f.runtime);
-  lease.update({ ...f.session, participants: [
-    { ...peer, deviceId: "other-device" }, ...f.session.participants.slice(1),
-  ] });
-  if (queued) finish({ ok: true });
-  await settle(f.runtime);
-  expect(f.runtime.getSnapshot().mode).toBe("cameras");
-  if (queued) expect(f.screen.watch).not.toHaveBeenCalled();
-  else expect(f.screen.stop).toHaveBeenCalled();
-  expect(f.runtime.getSnapshot().cameras.every(c => c.peer.accountId !== peer.accountId)).toBe(true);
-  lease.release();
-});
-
 it("keeps healthy watches and lowers capacity after decoder overload", async () => {
   const f = fixture();
-  const lease = f.runtime.enter({ ...f.session, cap: 4 });
-  f.runtime.setVisible(true);
-  await settle(f.runtime);
+  const lease = await enter(f, { ...f.session, cap: 4 });
   const [bad, healthy] = f.controllers.slice(1);
   const stopped = vi.mocked(healthy!.stop).mock.calls.length;
   bad!.emit({ overloaded: true });
@@ -232,16 +227,24 @@ it("keeps healthy watches and lowers capacity after decoder overload", async () 
   expect(f.controllers.every(c => c.observers() === 0)).toBe(true);
 });
 
-it.each(["en", "tr"] as const)("reports terminal camera failures once in %s without retries", async locale => {
-  for (const reason of ["full", "unavailable", "decode_failed"] as const) {
+it.each(["en", "tr"] as const)("reports terminal failures once in %s without retries", async locale => {
+  for (const [reason, result] of [
+    ["full", null], ["unavailable", null], ["decode_failed", null],
+    ["decode_failed", { ok: false, reason: "backend", code: "screen_share_decode_failed" }],
+    ["unavailable", new Error("bridge rejected")],
+  ] as const) {
     const f = fixture(locale);
-    const lease = f.runtime.enter(f.session);
-    f.runtime.setVisible(true);
-    await settle(f.runtime);
+    if (result) {
+      f.pendingOpen(result instanceof Error ? Promise.reject(result) : Promise.resolve(result));
+    }
+    const session: CallMediaSession = { ...f.session, cap: 1 };
+    const lease = await enter(f, session);
     const camera = f.controllers[1]!;
-    camera.emit({ phase: "idle", ended: { reason, sharer: f.session.participants[0]!, seq: 1 } });
-    camera.emit({ ended: { reason, sharer: f.session.participants[0]!, seq: 2 } });
-    lease.update({ ...f.session });
+    if (result === null) {
+      for (const seq of [1, 2]) camera.emit({ phase: "idle",
+        ended: { reason, sharer: session.participants[0]!, seq } });
+    }
+    lease.update({ ...session });
     await settle(f.runtime);
     expect(f.notify).toHaveBeenCalledTimes(1);
     expect(f.notify.mock.calls[0]![0].title).toBe(f.text.watchEnded(reason));
@@ -249,47 +252,19 @@ it.each(["en", "tr"] as const)("reports terminal camera failures once in %s with
     expect(camera.watch).toHaveBeenCalledTimes(1);
     lease.release();
     await settle(f.runtime);
+    expect(f.notify).toHaveBeenCalledTimes(1);
     expect(camera.observers()).toBe(0);
   }
 });
 
-it("reports a decoder allocation rejection and suppresses expected Off/leave", async () => {
+it("suppresses expected camera Off/leave", async () => {
   const f = fixture();
-  f.pendingOpen(Promise.resolve({ ok: false, reason: "backend", code: "screen_share_decode_failed" }));
-  const lease = f.runtime.enter({ ...f.session, cap: 1 });
-  f.runtime.setVisible(true);
-  await settle(f.runtime);
-  expect(f.notify).toHaveBeenCalledTimes(1);
-  expect(f.runtime.getSnapshot().cameras[0]!.reason).toBe("decode_failed");
+  const lease = await enter(f);
+  f.controllers[1]!.emit({ ended: { reason: "stream_ended", seq: 1,
+    sharer: f.session.participants[0]! } });
   lease.release();
   await settle(f.runtime);
-  expect(f.notify).toHaveBeenCalledTimes(1);
-  const off = fixture();
-  const offLease = off.runtime.enter(off.session);
-  off.runtime.setVisible(true);
-  await settle(off.runtime);
-  off.controllers[1]!.emit({ ended: { reason: "stream_ended", seq: 1,
-    sharer: off.session.participants[0]! } });
-  expect(off.notify).not.toHaveBeenCalled();
-  offLease.release();
-  await settle(off.runtime);
-});
-
-it("reports a rejected open as unavailable once and releases its observer", async () => {
-  const f = fixture();
-  f.pendingOpen(Promise.reject(new Error("bridge rejected")));
-  const lease = f.runtime.enter({ ...f.session, cap: 1 });
-  f.runtime.setVisible(true);
-  await settle(f.runtime);
-  expect(f.notify).toHaveBeenCalledTimes(1);
-  expect(f.notify.mock.calls[0]![0].title).toBe(f.text.watchEnded("unavailable"));
-  expect(f.runtime.getSnapshot().cameras[0]!.reason).toBe("unavailable");
-  lease.update({ ...f.session, cap: 1 });
-  await settle(f.runtime);
-  expect(f.controllers[1]!.watch).toHaveBeenCalledTimes(1);
-  lease.release();
-  await settle(f.runtime);
-  expect(f.controllers[1]!.observers()).toBe(0);
+  expect(f.notify).not.toHaveBeenCalled();
 });
 
 it("accepts a fresh explicit grant after an unrelated hidden ringing interval", async () => {

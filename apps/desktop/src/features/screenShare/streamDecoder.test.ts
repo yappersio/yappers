@@ -166,7 +166,8 @@ function pausedWorker() {
 }
 
 it("bounds a non-consuming worker independently by message count and bytes while another watch flows", () => {
-  for (const size of [64 * 1024, MAX_DECODE_BYTES / 2]) {
+  for (let lifetime = 0; lifetime < 50; lifetime++) {
+    const size = lifetime % 2 === 0 ? 64 * 1024 : MAX_DECODE_BYTES / 2;
     const blocked = pausedWorker(), healthy = pausedWorker();
     const seen = { ...hooks(), onOverload: vi.fn() };
     const decoder = createStreamDecoder(seen, () => blocked.worker);
@@ -174,6 +175,7 @@ it("bounds a non-consuming worker independently by message count and bytes while
     for (let i = 0; i < 50; i++) {
       const frame = { ...viewerFrame(), sequence: i, message: new ArrayBuffer(size) };
       decoder.decode(frame);
+      if (i < 2) expect(frame.message.byteLength).toBe(0);
       other.decode({ ...viewerFrame(), sequence: i });
       healthy.consume();
       expect(blocked.buffers.size).toBeLessThanOrEqual(MAX_DECODE_MESSAGES);
@@ -183,9 +185,12 @@ it("bounds a non-consuming worker independently by message count and bytes while
     expect(blocked.buffers.size).toBe(size < MAX_DECODE_BYTES / 2 ? 4 : 2);
     expect(seen.onOverload).toHaveBeenCalledOnce();
     decoder.close(); other.close();
-    expect(blocked.bytes()).toBe(0);
-    expect(blocked.worker.onmessage).toBeNull();
-    expect(blocked.worker.onerror).toBeNull();
+    for (const closed of [blocked, healthy]) {
+      expect(closed.bytes()).toBe(0);
+      expect(closed.worker.terminate).toHaveBeenCalledOnce();
+      expect(closed.worker.onmessage).toBeNull();
+      expect(closed.worker.onerror).toBeNull();
+    }
   }
 });
 
@@ -203,20 +208,4 @@ it("resumes at a keyframe after worker-inbox overflow, with one coalesced reques
   decoder.decode({ ...viewerFrame(), sequence: 7, keyframe: true });
   expect(stalled.buffers.size).toBe(room + 1);
   decoder.close();
-});
-
-it("releases transferred buffers and callbacks across repeated decoder lifetimes", () => {
-  for (let i = 0; i < 50; i++) {
-    const stalled = pausedWorker(), seen = hooks();
-    const decoder = createStreamDecoder(seen, () => stalled.worker);
-    const frame = viewerFrame();
-    decoder.decode(frame);
-    expect(frame.message.byteLength).toBe(0);
-    expect(stalled.bytes()).toBeGreaterThan(0);
-    decoder.close();
-    expect(stalled.bytes()).toBe(0);
-    expect(stalled.worker.terminate).toHaveBeenCalledOnce();
-    expect(stalled.worker.onmessage).toBeNull();
-    expect(stalled.worker.onerror).toBeNull();
-  }
 });

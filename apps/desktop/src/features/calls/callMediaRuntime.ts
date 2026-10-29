@@ -187,7 +187,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
     session = next;
     receiveLimit = Math.min(receiveLimit, next.cap);
     const decision = cameraIntentStep(intent, { callId: next.key, ready: next.ready,
-      requested: next.granted, granted: next.granted && next.mayShare }, next.available, !visible && next.granted);
+      requested: next.granted, granted: next.granted && next.mayShare },
+      next.available, !visible && next.granted);
     intent = decision.intent;
     if (decision.start && visible && next.current()) {
       beginCapture();
@@ -261,7 +262,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
     cameraOff: cancelCapture,
     cameraOn() {
       cancelCapture();
-      if (!visible || !session?.ready || !session.mayShare || !session.available || !session.current()) return;
+      if (!visible || !session?.ready || !session.mayShare ||
+        !session.available || !session.current()) return;
       beginCapture();
     },
     settled: () => work,

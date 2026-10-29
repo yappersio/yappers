@@ -178,7 +178,7 @@ pub async fn screen_share_stop(state: State<'_, DesktopState>) -> Result<(), Com
 pub async fn screen_share_watch(
     sharer: StreamPeerDto,
     decoders: Vec<CodecDto>,
-    camera: Option<bool>,
+    camera: bool,
     frames: Channel<InvokeResponseBody>,
     state: State<'_, DesktopState>,
 ) -> Result<(), CommandError> {
@@ -195,7 +195,7 @@ pub async fn screen_share_watch(
         frames.send(body).is_ok()
     });
     state
-        .screen_share_watch(sharer, &decoders, channel, sink, camera.unwrap_or(false))
+        .screen_share_watch(sharer, &decoders, channel, sink, camera)
         .await
         .map_err(Into::into)
 }

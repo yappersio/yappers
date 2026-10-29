@@ -1,6 +1,7 @@
 //! Component integration through actual ShareHub authoring/assignment/control paths.
 //! No transport delivery/capacity proof is inferred from these control-only carriers.
 use super::super::carrier::{CarrierError, CarrierFuture, FrameLane};
+use super::super::frame::ShareFrame;
 use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
@@ -14,6 +15,7 @@ use hub_net::{
 use std::sync::atomic::AtomicU64;
 
 struct ControlsOnly {
+    device: Arc<DeviceKeyBundle>,
     peer: CarrierPeer,
     session: AudioSessionId,
     received: Mutex<Vec<StreamControl>>,
@@ -31,6 +33,7 @@ impl ControlsOnly {
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
             },
+            device: Arc::new(device),
             session: AudioSessionId::from_bytes([index; 16]),
             received: Mutex::new(Vec::new()),
         })
@@ -136,22 +139,22 @@ async fn settle() {
         tokio::task::yield_now().await;
     }
 }
+fn stream_info() -> StreamInfo {
+    StreamInfo {
+        generation: 7,
+        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        audio: false,
+        ext: Default::default(),
+    }
+}
 fn watch(hub: &mut ShareHub, root: &Arc<ControlsOnly>) -> mpsc::Receiver<ViewerEvent> {
     let (events, receiver) = mpsc::channel(32);
     hub.start_watch(root.peer.peer, VideoDecoders::H264_ANNEXB, events)
         .expect("watch");
-    hub.viewer_info(
-        root.peer.peer,
-        StreamInfo {
-            generation: 7,
-            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            audio: false,
-            ext: Default::default(),
-        },
-    );
+    hub.viewer_info(root.peer.peer, stream_info());
     receiver
 }
 
@@ -307,6 +310,7 @@ async fn replacing_same_device_link_rejects_old_serial_and_binds_new_session_and
     );
     let (old, _, _) = hub.upload_link(3, true).expect("first sender");
     let replacement = Arc::new(ControlsOnly {
+        device: Arc::clone(&child.device),
         peer: child.peer,
         session: AudioSessionId::from_bytes([99; 16]),
         received: Mutex::new(Vec::new()),
@@ -488,15 +492,7 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     let child = ControlsOnly::new(3);
     hub.link_up(2, root.clone(), false);
     hub.link_up(3, child.clone(), false);
-    let info = StreamInfo {
-        generation: 7,
-        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        audio: false,
-        ext: Default::default(),
-    };
+    let info = stream_info();
     // A modified sender announces without current STREAM: no stream or watch.
     hub.handle_control(2, StreamControl::Info(info.clone()));
     assert!(hub.announced.is_empty());
@@ -590,42 +586,53 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
     let mut hub = hub();
     let root = ControlsOnly::new(2);
     hub.link_up(2, root.clone(), false);
-    let _events = watch(&mut hub, &root);
-    let info = StreamInfo {
-        generation: 7,
-        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        audio: false,
-        ext: Default::default(),
-    };
-    hub.handle_control(2, StreamControl::Info(info));
+    let mut info = stream_info();
+    info.set_source(hub_core::video_media::StreamSource::CAMERA);
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    let (sender, mut events) = mpsc::channel(32);
+    hub.open_watch(0, true, root.peer.peer, VideoDecoders::H264_ANNEXB, sender)
+        .unwrap();
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    hub.handle_control(
+        2,
+        StreamControl::Parent(StreamParent {
+            generation: 7,
+            parent: None,
+            depth: 1,
+        }),
+    );
     assert!(hub.publish());
     assert_eq!(hub.publisher.state.borrow().streams.len(), 1);
-    for sequence in 0..100 {
+    let frame: Arc<_> = ShareFrame::sign(
+        &root.device,
+        (hub.scope.room_id, hub.scope.channel_id),
+        7,
+        0,
+        EncodedVideoFrame {
+            keyframe: true,
+            capture_timestamp_us: 0,
+            codec: info.codec,
+            payload: vec![42],
+        },
+    )
+    .unwrap()
+    .into();
+    for serial in [999, 2] {
         hub.receive_frame(InboundFrame {
-            serial: 999,
-            frame: super::super::frame::ShareFrame::sign(
-                &hub.scope.device,
-                (hub.scope.room_id, hub.scope.channel_id),
-                7,
-                sequence,
-                EncodedVideoFrame {
-                    keyframe: sequence == 0,
-                    capture_timestamp_us: sequence,
-                    codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
-                    payload: vec![42],
-                },
-            )
-            .unwrap()
-            .into(),
+            serial,
+            frame: Arc::clone(&frame),
         });
+        let totals = hub.with_watch(0, |hub| hub.watch_status()).unwrap().totals;
+        assert_eq!(totals.received_frames, u64::from(serial == 2));
         assert!(
             !hub.publish(),
-            "frame counters must not rebuild announcements"
+            "neither rejected nor delivered frames rebuild metadata"
         );
     }
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, ViewerEvent::Frame(frame) if frame.sequence == 0))
+    );
     hub.handle_input(HubInput::DecoderQueue(0, 3));
     let (reply, _status) = oneshot::channel();
     hub.handle_input(HubInput::Command(HubCommand::WatchStatus { id: 0, reply }));
@@ -633,7 +640,6 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
         !hub.publish(),
         "queue reports and status reads change no metadata"
     );
-    let mut info = hub.announced[&root.peer.peer].clone();
     info.generation = 8;
     hub.handle_control(2, StreamControl::Info(info));
     assert!(
