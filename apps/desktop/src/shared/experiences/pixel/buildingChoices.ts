@@ -7,13 +7,32 @@ import { createStore } from "zustand/vanilla";
 
 import { isPixelBuildingId, type PixelBuildingId } from "./buildingCatalog";
 import type { BarBuilding } from "./buildingAssignment";
-import { ART_CHOICE_LIMIT as MAX_CHOICES, ART_DOCUMENT_LENGTH as MAX_DOCUMENT_LENGTH,
-  ART_SEED_LENGTH as MAX_SPACE_ID_LENGTH, retainArtChoices } from "../../ui/art/choiceRetention";
 
 export const PIXEL_BUILDING_STORAGE_PREFIX = "hub.pixel-buildings.v1:";
 export const PIXEL_AUTOMATIC_STORAGE_PREFIX = "hub.pixel-buildings.automatic.v1:";
 type Choices = Readonly<Record<string, PixelBuildingId>>;
 type ChoiceStorage = Pick<Storage, "getItem" | "setItem">;
+
+const MAX_CHOICES = 1_000;
+const MAX_DOCUMENT_LENGTH = 256 * 1024;
+const MAX_SPACE_ID_LENGTH = 200;
+
+/** Active membership first, then departed history in stable id order. */
+function retainChoices(active: readonly (readonly [string, PixelBuildingId])[], history: Choices) {
+  const next: Record<string, PixelBuildingId> = Object.create(null);
+  let length = 2;
+  let count = 0;
+  const departed = Object.entries(history).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  for (const [id, value] of [...active, ...departed]) {
+    if (next[id] !== undefined || id.length === 0 || id.length > MAX_SPACE_ID_LENGTH) continue;
+    const cost = JSON.stringify({ [id]: value }).length - 2 + (count > 0 ? 1 : 0);
+    if (count === MAX_CHOICES || length + cost > MAX_DOCUMENT_LENGTH) continue;
+    next[id] = value;
+    length += cost;
+    count += 1;
+  }
+  return next;
+}
 
 /** The choices in a stored value: every valid entry, nothing else. */
 export function parseBuildingChoices(serialized: string | null): Choices {
@@ -65,7 +84,7 @@ export function createBuildingChoicesStore(storage: () => ChoiceStorage | null) 
       const current = get();
       if (current.accountId !== accountId) return;
       if ([...buildings].every(([id, building]) => current.automatic[id] === building.id)) return;
-      const next = retainArtChoices([...buildings].map(([id, building]) => [id, building.id]),
+      const next = retainChoices([...buildings].map(([id, building]) => [id, building.id]),
         current.automatic);
       try {
         storage()?.setItem(`${PIXEL_AUTOMATIC_STORAGE_PREFIX}${accountId}`, JSON.stringify(next));
@@ -81,7 +100,8 @@ export function createBuildingChoicesStore(storage: () => ChoiceStorage | null) 
       if (building === null) delete next[spaceId];
       else next[spaceId] = building;
       const serialized = JSON.stringify(next);
-      if (Object.keys(next).length > MAX_CHOICES || serialized.length > MAX_DOCUMENT_LENGTH) return false;
+      if (Object.keys(next).length > MAX_CHOICES
+        || serialized.length > MAX_DOCUMENT_LENGTH) return false;
       try {
         const target = storage();
         if (target === null) return false;

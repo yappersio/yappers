@@ -3,7 +3,7 @@ export const PIXEL_BUILDING_IDS = [
   "lattice-tower", "round-tower", "clock-tower", "lighthouse", "radio-mast",
   "suspension-bridge", "ferris-wheel", "observatory", "wind-turbines", "kiln",
   "water-tower", "skyscraper", "windmill", "tv-tower",
-  "harbour-crane", "castle-keep", "pagoda", "domed-mosque", "cathedral", "stadium",
+  "harbour-crane", "castle-keep", "library", "market-hall", "ferry", "stadium",
   "dam", "rocket-pad", "radio-telescope", "oil-rig", "train-station", "pyramid",
   "aqueduct", "cable-car", "coastal-beacon", "campsite",
 ] as const;

@@ -120,7 +120,7 @@ export const spaceArtStore = createSpaceArtStore(() =>
 export function useSpaceArt(spaceId: string): PlaceRef {
   const override = useStore(spaceArtStore, (state) => state.entries[spaceId]);
   const look=useStore(appliedAppearanceStore,(state)=>state.effective.look);
-  return useMemo(() => placeForLook(override??null,spaceId,look), [override, spaceId, look]);
+  return useMemo(() => placeForLook(override??null,spaceId,look), [override, spaceId,look]);
 }
 
 /** Stores (or with `null` clears) the device-local place of a Space. */

@@ -10,8 +10,7 @@ export const CATALOG_IDS = [
   "sky-cologne", "sky-copenhagen", "sky-istanbul", "sky-london", "sky-miami", "sky-new-york",
   "sky-paris", "sky-rio-de-janeiro", "sky-rome", "sky-sydney", "sky-vienna", "sky-abstract-01",
   "sky-abstract-02", "sky-abstract-03", "sky-abstract-04", "sky-abstract-05", "sky-abstract-06",
-  "sky-abstract-07",
-  "night-cologne", "night-copenhagen", "night-istanbul", "night-london",
+  "sky-abstract-07", "night-cologne", "night-copenhagen", "night-istanbul", "night-london",
   "night-miami", "night-new-york", "night-paris", "night-rio-de-janeiro", "night-rome",
   "night-sydney", "night-vienna", "night-abstract-01", "night-abstract-02", "night-abstract-03",
   "night-abstract-04", "night-abstract-05", "night-abstract-06", "night-abstract-07",
@@ -142,11 +141,8 @@ export function catalogSet(set:CatalogSet):readonly CatalogImage[] {
 export function lookSet(look:LookId):CatalogSet {
   return LOOKS[look].experience;
 }
-/**
- * A stable image of the look's own set for `seed` (a Space or an account without a choice);
- * with `kind`, only of that kind.
- */
-export function seededCatalogImage(seed:string,look:LookId,kind?:CatalogKind):CatalogImageId {
-  const options=catalogSet(lookSet(look)).filter((image)=>kind===undefined||image.kind===kind);
+/** A stable image of the look's own set for a Space or an account without a choice. */
+export function seededCatalogImage(seed:string,look:LookId):CatalogImageId {
+  const options=catalogSet(lookSet(look));
   return options[fnv1a32(seed)%options.length].id;
 }

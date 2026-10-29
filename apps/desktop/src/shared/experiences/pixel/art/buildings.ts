@@ -42,7 +42,7 @@ const TV_TOWER: LandmarkSprite = {
   ],
 };
 
-/** The full skyline library, also used by the building picker and Space peek. */
+/** The full skyline library (secular, like the landmark library), used by pickers and peeks. */
 export const PIXEL_BUILDINGS = {
   ...LANDMARK_SPRITES,
   "water-tower": WATER_TOWER,

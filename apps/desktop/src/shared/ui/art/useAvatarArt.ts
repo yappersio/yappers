@@ -15,7 +15,6 @@ import { userTextLocale } from "../../theme/userTextLang";
 import { AVATAR_CACHE_LIMIT, PICTURE_CACHE_LIMIT, avatarKey, createUrlCache, otherExperience } from "./artCache";
 import { revokeUrl, svgUrl } from "./artRaster";
 import { idInitials, initials } from "./initials";
-import { expandedArtChoices } from "./expandedArtChoices";
 
 export const avatarUrls = createUrlCache(AVATAR_CACHE_LIMIT, revokeUrl);
 export const pictureUrls = createUrlCache(PICTURE_CACHE_LIMIT, revokeUrl);
@@ -50,21 +49,12 @@ export function useAvatarArt({ seed, name, size }: AvatarArtInput): string | nul
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
   const kit = useActiveArtKit();
-  const account = useStore(expandedArtChoices, (state) => state.accountId);
-  const scene = useStore(expandedArtChoices, (state) => state.lens?.[seed]);
-  useEffect(() => {
-    if (look.startsWith("lens-") && seed !== ""
-      && expandedArtChoices.getState().accountId === account) {
-      expandedArtChoices.getState().reconcile([seed], true);
-    }
-  }, [account, look, seed]);
   if (kit === null || seed === "") return null;
   // Initials follow the name's own language, like Space codes, so the cached
   // picture never depends on the UI locale; a name without words falls back
   // to the account id (design-system 11.3).
   const drawn = initials(name, userTextLocale(name)) || idInitials(seed);
-  const cacheSeed = look.startsWith("lens-") && scene !== undefined ? `${seed}:scene-${scene}` : seed;
-  return avatarUrls.get(avatarKey(look, cacheSeed, drawn, dpr), () =>
+  return avatarUrls.get(avatarKey(look, seed, drawn, dpr), () =>
     svgUrl(kit.renderAvatar(seed, drawn, look, Math.round(size * dpr))),
   );
 }

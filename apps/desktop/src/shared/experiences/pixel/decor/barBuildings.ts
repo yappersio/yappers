@@ -19,7 +19,8 @@ export function useBarBuildings(
 ): ReadonlyMap<string, BarBuilding> {
   const entry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
   const members = entry?.kind === "spaceList" ? [...entry.spaces, ...entry.syncing] : spaces;
-  const complete = entry?.kind === "spaceList" && (entry.status === "ready" || entry.spaces.length > 0);
+  const complete = entry?.kind === "spaceList"
+    && (entry.status === "ready" || entry.spaces.length > 0);
   const choices = useBuildingChoices(accountId);
   const automatic = useStore(buildingChoicesStore, (state) =>
     state.accountId === accountId ? state.automatic : null);
@@ -31,7 +32,9 @@ export function useBarBuildings(
     [key, choices, automatic]);
   useEffect(() => {
     // Wait for this account's saved allocation before remembering any newcomers.
-    if (automatic !== null && complete) buildingChoicesStore.getState().remember(accountId, buildings);
+    if (automatic !== null && complete) {
+      buildingChoicesStore.getState().remember(accountId, buildings);
+    }
   }, [accountId, automatic, buildings, complete]);
   return buildings;
 }
