@@ -28,6 +28,8 @@ pub struct Store {
     reopen_handling: Mutex<u64>,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
+    /// Local restore capabilities cannot cross a store open/restart.
+    pub(crate) restore_activation_owner: std::sync::Arc<()>,
     /// The restored-history audit completed last (see `identity_init::marker`).
     pub(crate) restored_history_audit:
         Mutex<Option<crate::identity_init::marker::RestoredHistoryAudit>>,
@@ -144,6 +146,7 @@ impl Store {
             reopen_handling: Mutex::new(0),
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
+            restore_activation_owner: std::sync::Arc::new(()),
             restored_history_audit: Mutex::new(None),
             #[cfg(test)]
             restored_history_audits: AtomicU64::new(0),

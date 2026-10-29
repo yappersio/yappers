@@ -155,6 +155,7 @@ pub struct FinalizedAccountRestore {
 /// after joining its restore transport. The owner must still guard its current
 /// session, network generation and unlocked state when consuming the witness.
 pub struct AccountRestoreActivationWitness {
+    owner: std::sync::Arc<()>,
     identity: crate::LocalIdentity,
     status: AccountRestoreJournalStatus,
     nonce: [u8; 32],
@@ -359,7 +360,8 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let current =
             self.revalidate_account_restore_activation(witness.status.attempt_generation, binding)?;
-        if current.identity != witness.identity
+        if !std::sync::Arc::ptr_eq(&current.owner, &witness.owner)
+            || current.identity != witness.identity
             || current.status != witness.status
             || current.nonce != witness.nonce
             || current.installed != witness.installed
@@ -461,6 +463,7 @@ impl Store {
             return Err(StoreError::IdentityInitConflict);
         }
         Ok(AccountRestoreActivationWitness {
+            owner: std::sync::Arc::clone(&self.restore_activation_owner),
             identity,
             status: pending.status,
             nonce: pending.nonce,
