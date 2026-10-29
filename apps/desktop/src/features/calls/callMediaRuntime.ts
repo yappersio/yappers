@@ -8,10 +8,16 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { watchEndedNotice, watchFailureText,
   type ScreenShareNotice } from "../screenShare/screenShareNotices";
 import type { MessageCatalog } from "../../i18n/types";
-import { cameraIntentStep, cameraPage, mediaPeerKey, type CameraIntent,
+import { cameraIntentStep, cameraPage, fullRetryDelay, mediaPeerKey, type CameraIntent,
   type CallMediaSession, type CameraWatch, type CallMediaSnapshot } from "./callMediaModel";
 
-interface OwnedWatch extends CameraWatch { active: boolean; unsubscribe(): void }
+interface OwnedWatch extends CameraWatch {
+  active: boolean;
+  unsubscribe(): void;
+  /** The last wait before asking a full sharer again, while refusals follow each other. */
+  fullDelay: number | null;
+  retry?: ReturnType<typeof setTimeout>;
+}
 interface Dependencies {
   camera(): WatchController;
   screen: WatchController;
@@ -72,16 +78,28 @@ export function createCallMediaRuntime(deps: Dependencies = {
     notify();
   };
   const retire = (watch: OwnedWatch) => {
+    clearTimeout(watch.retry);
     watch.unsubscribe();
     retiring.push(stopWatch(watch.controller));
   };
 
   function fail(watch: OwnedWatch, reason: WatchEndedReason) {
     if (watches.get(mediaPeerKey(watch.peer)) !== watch || watch.reason !== null) return;
+    const repeated = reason === "full" && watch.fullDelay !== null;
     watch.reason = reason;
     watch.active = false;
     retire(watch);
-    if (visible && session?.current()) {
+    // Asks again while the camera stays wanted; retiring it (unwanted, call over) clears this.
+    if (reason === "full") {
+      watch.fullDelay = fullRetryDelay(watch.fullDelay);
+      watch.retry = setTimeout(() => {
+        if (watches.get(mediaPeerKey(watch.peer)) !== watch) return;
+        watch.reason = null;
+        openCameras();
+        publish();
+      }, watch.fullDelay);
+    }
+    if (!repeated && visible && session?.current()) {
       const notice = watchEndedNotice(deps.text(), reason);
       deps.notify({ ...notice,
         key: `${notice.key}:${mediaPeerKey(watch.peer)}:${watch.generation}` });
@@ -92,6 +110,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
   function observe(watch: OwnedWatch) {
     const state = watch.controller.getState();
     if (watch.reason !== null || watches.get(mediaPeerKey(watch.peer)) !== watch) return;
+    if (state.phase === "watching") watch.fullDelay = null;
     if (state.overloaded) {
       receiveLimit = Math.max(1, receiveLimit - 1);
       fail(watch, "decode_failed");
@@ -198,7 +217,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
     for (const [key, stream] of wanted) {
       if (watches.has(key)) continue;
       watches.set(key, { peer: stream.sharer, generation: stream.generation,
-        controller: deps.camera(), reason: null, active: false, unsubscribe: () => {} });
+        controller: deps.camera(), reason: null, active: false, unsubscribe: () => {},
+        fullDelay: null });
     }
     openCameras();
     publish();

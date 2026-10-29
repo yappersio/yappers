@@ -129,7 +129,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
       onClick={() => void join(true)} />}
   </>;
   const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
-  const subtitle = info ? `${memberCount} ? ${copy.members}` : copy.syncing;
+  const subtitle = info ? `${memberCount} · ${copy.members}` : copy.syncing;
   const header = <div className="group-chat-header">
     {info ? <GroupPhoto info={info} size="lg" />
       : <HubAvatar name={copy.groups} size="lg" icon={<Users />} />}

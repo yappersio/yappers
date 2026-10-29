@@ -18,6 +18,10 @@ export function cameraIntentStep(
   return { intent: { ...intent, consumed: true }, start: available && request.granted };
 }
 
+/** A full sharer may free a place: ask again after 15 s, doubling to a minute. */
+export const fullRetryDelay = (previous: number | null): number =>
+  previous === null ? 15_000 : Math.min(previous * 2, 60_000);
+
 export const mediaPeerKey = (peer: StreamPeer): string => `${peer.accountId}:${peer.deviceId}`;
 
 export interface CameraCandidate { sharer: StreamPeer; generation: string | null }

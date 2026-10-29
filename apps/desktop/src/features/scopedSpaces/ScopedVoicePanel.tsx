@@ -119,6 +119,14 @@ function panelLinks(
   return { direct, relayed, slowestRttMs, relayedPeer };
 }
 
+/**
+ * The voice panel in the nav footer (design-system 9.7, 10.3; the nav drawer on phones) while
+ * a voice channel is this device's active call, on every route: reads the voice store, the
+ * channel's name from its Space's cached channel list (fetched here when the
+ * Space is not the one open), the channel's participants for the relay chip
+ * and the link counts, and presence for the round trip (held while joined).
+ * Activating the channel line opens the voice stage.
+ */
 export function ScopedVoicePanelContainer({
   accountId,
   spaces,
@@ -127,8 +135,7 @@ export function ScopedVoicePanelContainer({
   spaces: readonly ScopedSpaceSummary[];
 }) {
   const owner = useActiveCallOwner();
-  if (isMobileRuntime() || owner?.kind !== "scoped" || owner.state.accountId !== accountId)
-    return null;
+  if (owner?.kind !== "scoped" || owner.state.accountId !== accountId) return null;
   const { voice, channel } = owner;
   return (
     <><CallStripPortal />
@@ -255,6 +262,11 @@ function ConnectedVoicePanel({
   );
 }
 
+/**
+ * Leaves from the panel. The panel goes with the call, so when its Leave had
+ * keyboard focus, focus moves to the channel's row in the channel list (8.2
+ * D), unless something else took it meanwhile.
+ */
 async function leaveFromPanel(fromFocus: boolean): Promise<void> {
   const row = fromFocus
     ? document.querySelector<HTMLElement>(
@@ -265,6 +277,22 @@ async function leaveFromPanel(fromFocus: boolean): Promise<void> {
   if (row !== null && row.isConnected && document.activeElement === document.body) row.focus();
 }
 
+/**
+ * The panel itself, presentational so it renders without the store: a card
+ * with the state line ("Connecting...", "Voice connected", "Connected
+ * without audio" in the panel's live token) and the call's slowest round
+ * trip, the channel line ("channel / Space", a button that opens the voice
+ * stage) with push to talk's key at its end, the relay chip while any link
+ * is relayed, the link counts, and the controls Mute, Deafen
+ * (`aria-pressed`), `shareKey`, Voice settings and Leave. The channel line is the
+ * reserved line: a notice (a media error with Try again, a large call's
+ * notice, the global shortcut's failure, a refused command) takes its place,
+ * in the panel's one alert region, and the panel never grows. In a call on
+ * forwarders a line of its own says how many people this device relays it
+ * to, or offers Try another route. Under it sits the screen sharing
+ * (`screenShare`, T13): Share screen, the live section, or the stream being
+ * watched. `shareKey` carries Camera, and Share screen for a dock that keeps it among its keys.
+ */
 export function ScopedVoicePanel({
   voice,
   channel,

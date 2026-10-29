@@ -244,7 +244,7 @@ it("keeps healthy watches and lowers capacity after decoder overload", async () 
 
 it.each(["en", "tr"] as const)("reports terminal failures once in %s without retries", async locale => {
   for (const [reason, result] of [
-    ["full", null], ["unavailable", null], ["decode_failed", null],
+    ["unavailable", null], ["decode_failed", null],
     ["decode_failed", { ok: false, reason: "backend", code: "screen_share_decode_failed" }],
     ["unavailable", new Error("bridge rejected")],
   ] as const) {
@@ -270,6 +270,39 @@ it.each(["en", "tr"] as const)("reports terminal failures once in %s without ret
     expect(f.notify).toHaveBeenCalledTimes(1);
     expect(camera.observers()).toBe(0);
   }
+});
+
+it("asks a full sharer again while wanted, tells once and admits when a place frees", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture(), session: CallMediaSession = { ...f.session, cap: 1 };
+    // Refused viewers stay starting: the sharer answers the open with Full, not with a picture.
+    f.pendingOpen(Promise.resolve({ ok: false, reason: "cancelled" }));
+    const lease = await enter(f, session);
+    const camera = f.controllers[1]!;
+    const refuse = (seq: number) => camera.emit({ phase: "idle",
+      ended: { reason: "full", sharer: session.participants[0]!, seq } });
+    for (const [seq, wait] of [[1, 15_000], [2, 30_000], [3, 60_000], [4, 60_000]] as const) {
+      if (seq === 4) f.pendingOpen(Promise.resolve({ ok: true }));
+      refuse(seq);
+      await settle(f.runtime);
+      expect(f.runtime.getSnapshot().cameras[0]!.reason).toBe("full");
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(camera.watch).toHaveBeenCalledTimes(seq);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(camera.watch).toHaveBeenCalledTimes(seq + 1);
+    }
+    expect(camera.getState().phase).toBe("watching");
+    expect(f.runtime.getSnapshot().cameras[0]!.reason).toBeNull();
+    expect(f.notify).toHaveBeenCalledTimes(1);
+    refuse(5);
+    await settle(f.runtime);
+    expect(f.notify).toHaveBeenCalledTimes(2);
+    lease.release();
+    await settle(f.runtime);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(camera.watch).toHaveBeenCalledTimes(5);
+  } finally { vi.useRealTimers(); }
 });
 
 it("suppresses expected camera Off/leave", async () => {

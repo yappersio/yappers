@@ -1,7 +1,12 @@
+// A call's camera (`cameraActions.ts`, `cameraHooks.ts`): the desktop's Camera button, the
+// person's own picture, and a friend's picture in place of their tile. The phone's call view gets
+// the pictures from the call stage, and has its own labelled button.
+
 import { SwitchCamera, Video, VideoOff } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
@@ -13,14 +18,17 @@ import { useShareState, useWatchState } from "../screenShare/useScreenShare";
 import { type WatchController } from "../screenShare/watchController";
 import "./CameraViews.css";
 
-/** The Camera toggle of the desktop call's controls; nothing where this device sends no camera. */
+/**
+ * The Camera toggle of the call's controls; nothing where this device sends no camera. A phone
+ * keeps it in its call strip: its nav drawer panel stays four touch-sized keys.
+ */
 export function CameraIconButton({ disabled = false, voicePart }: {
   disabled?: boolean; voicePart?: "panel-camera";
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
   const camera = useCamera();
-  if (!camera.available) return null;
+  if (!camera.available || (voicePart && isMobileRuntime())) return null;
   return (
     <HubIconButton
       size="md"
@@ -92,14 +100,14 @@ export function SelfCameraView() {
         disablePictureInPicture
         aria-label={text.selfCameraLabel}
       />
-        <HubIconButton
-          size="md"
-          className="hub-camera-flip"
-          label={text.flipCamera}
-          disabled={share.changing || share.phase !== "live"}
-          icon={<SwitchCamera size={18} />}
-          onClick={() => void flipCamera()}
-        />
+      <HubIconButton
+        size="md"
+        className="hub-camera-flip"
+        label={text.flipCamera}
+        disabled={share.changing || share.phase !== "live"}
+        icon={<SwitchCamera size={18} />}
+        onClick={() => void flipCamera()}
+      />
     </div>
   );
 }

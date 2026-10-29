@@ -282,9 +282,8 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
             throw new Error("Call panel actions must align in one bounded row");
           }
         }
-        if (strip && mobile && (panels.length ||
-          strip.querySelectorAll('.call-strip-actions').length !== 1)) {
-          throw new Error("Phone call actions must have one strip owner");
+        if (strip && mobile && strip.querySelectorAll('.call-strip-actions').length !== 1) {
+          throw new Error("Phone call strip must keep its quick actions");
         }
         if (strip) {
           const controls = [...strip.querySelectorAll<HTMLElement>('.call-strip-actions button')]

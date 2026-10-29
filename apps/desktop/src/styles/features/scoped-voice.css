@@ -496,10 +496,6 @@
   margin-block-start: 8px;
 }
 
-.hub-scope-voice-panel.hub-part-controls:has(> [data-voice-part="panel-camera"]) {
-  --voice-panel-icons: 4;
-}
-
 /* Each control is one glyph centred in its cell: no padding and no gap, so nothing but the glyph
    shares the box. The primitive's icon slot is 16 px and an 18 px glyph overflowed it (squeezed
    and pushed down and to the right), so here the slot takes the glyph's own size. */

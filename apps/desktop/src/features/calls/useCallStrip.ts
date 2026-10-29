@@ -58,7 +58,6 @@ export function useCallStrip() {
     if (owner?.kind !== "dm") return [];
     return dmCallPeople(owner.call, owner.state.state, accountId, selfName, peerName,
       share, streams);
-
   }, [participants, ready, naming, liveScreens, streams, channel !== undefined, call,
     accountId, selfName, peerName, adapter?.muted, adapter?.deafened, share.surface, share.phase]);
   if (!session || !adapter) return null;
@@ -66,7 +65,7 @@ export function useCallStrip() {
     channels.channels.find(c => c.channelId === channel.channelId)?.name : null)
       ?? messages.voice.panelLabel : peerName;
   return { ...adapter, name, people, scope, expanded, flagsDisabled: false,
-    sinceMs: call?.connectedAtMs ?? people[0]?.sinceMs ?? null,
+    sinceMs: channel ? people[0]?.sinceMs ?? null : call?.connectedAtMs ?? null,
     expand() { setCallExpanded(key, true);
       if (location.pathname !== target) {
         void navigate(target, { state: productLocationState(accountId) });

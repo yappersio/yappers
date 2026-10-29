@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { cameraIntentStep, cameraPage } from "./callMediaModel";
+import { cameraIntentStep, cameraPage, fullRetryDelay } from "./callMediaModel";
 import type { AnnouncedStream } from "../../bridge/screenShareBridge";
 
 it("requires local consent and consumes a request once, including failed capture", () => {
@@ -16,6 +16,11 @@ it("requires local consent and consumes a request once, including failed capture
   expect(cameraIntentStep(null, ready, true).start).toBe(false);
   expect(cameraIntentStep(initial.intent, ready, true, true).start).toBe(false);
   expect(cameraIntentStep(start.intent, null, true).intent).toBeNull();
+});
+
+it("asks a full sharer again after 15 s, doubling to a minute", () => {
+  const delays = [null, 15_000, 30_000, 60_000].map(fullRetryDelay);
+  expect(delays).toEqual([15_000, 30_000, 60_000, 60_000]);
 });
 
 it("pages only current authorized cameras in stable device order", () => {

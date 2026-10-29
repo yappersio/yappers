@@ -1,5 +1,4 @@
 import { useActiveCallOwner } from "../../calls/useCallMedia";
-import { isMobileRuntime } from "../../../shared/platform/mobileRuntime";
 import { CameraIconButton } from "../../calls/CameraViews";
 import { CallStripPortal } from "../../calls/CallStripPortal";
 import { AudioLines, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff } from "lucide-react";
@@ -35,9 +34,14 @@ import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
 import { openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
 
+/**
+ * The call panel in the nav footer (the nav drawer on phones) while a DM call rings out,
+ * connects or runs and is the active call, on every route. It reads the call store, and the
+ * voice store for push-to-talk. Activating the place line opens the conversation.
+ */
 export function DmCallPanelContainer({ accountId }: { accountId: string }) {
   const owner = useActiveCallOwner();
-  if (isMobileRuntime() || owner?.kind !== "dm" || owner.state.accountId !== accountId) return null;
+  if (owner?.kind !== "dm" || owner.state.accountId !== accountId) return null;
   const call = owner.call, held = dmCallHeldStage(call);
   if (held === null) return null;
   return <><CallStripPortal />
@@ -99,6 +103,15 @@ function ConnectedDmCallPanel({
   );
 }
 
+/**
+ * The panel itself, presentational: the voice panel's card (`voice-panel`, so every look draws
+ * it as it draws the voice channel's) with the state line ("Calling Aiko...", "Ringing Aiko...",
+ * "Connecting to Aiko...", "In call with Aiko"), the place line that opens the conversation, how
+ * long the call has run, push-to-talk's hint, the media error with Try again in the reserved
+ * notice line, and Mute, Deafen (`aria-pressed`), Camera, Voice settings and Hang up (Cancel
+ * while the call rings out). Above them sits the screen sharing (`screenShare`, T13): Share
+ * screen once the call runs, the live section while this device shares, the stream being watched.
+ */
 export function DmCallPanel({
   stage,
   display,
