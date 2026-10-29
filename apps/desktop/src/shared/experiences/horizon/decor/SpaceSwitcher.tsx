@@ -205,26 +205,28 @@ function samePose(a: BeaconPose, b: BeaconPose): boolean {
 /**
  * One arc entry at its pose. A beacon unseen where it stands and where it goes is still: it
  * keeps the pose it has, since rewriting 200 unseen poses would restyle every beacon's parts
- * on each step. One coming back into sight glides from `before`, its pose at the last commit.
+ * on each step. One coming back into sight glides from the pose it was given last.
  */
-function BeaconEntry({ pose, before, ...beacon }: BeaconProps & {
-  pose: BeaconPose;
-  before: BeaconPose;
-}) {
+function BeaconEntry({ pose, ...beacon }: BeaconProps & { pose: BeaconPose }) {
   const entry = useRef<HTMLLIElement>(null);
-  // The pose in the DOM, read while rendering so a still beacon writes nothing new.
+  // The committed pose in the DOM, written only in the layout effect and read while rendering,
+  // so a still beacon writes nothing new.
   const written = useRef<BeaconPose | null>(null);
+  // The pose this beacon was given at the last commit, shown or kept.
+  const given = useRef<BeaconPose | null>(null);
   const kept = written.current;
   const still = kept !== null && kept.opacity === 0 && pose.opacity === 0;
   const shown = still ? kept : pose;
   useLayoutEffect(() => {
-    const element = entry.current;
+    const element = entry.current, last = given.current;
     written.current = shown;
-    if (element === null || kept === null || still || kept.opacity > 0 ||
-      before.opacity > 0 || samePose(kept, before)) return;
-    // Stand at the true previous pose for one style pass, then take the pose React wrote.
+    given.current = pose;
+    // A pose it was given while seen is the one it shows; only a kept, unseen one is stale.
+    if (element === null || kept === null || last === null || still || kept.opacity > 0 ||
+      samePose(kept, last)) return;
+    // Stand at the pose it was given last for one style pass, then take the pose React wrote.
     const style = element.getAttribute("style") ?? "";
-    for (const [name, value] of Object.entries(poseProperties(before))) {
+    for (const [name, value] of Object.entries(poseProperties(last))) {
       element.style.setProperty(name, value);
     }
     element.dataset.still = "";
@@ -243,13 +245,13 @@ function BeaconEntry({ pose, before, ...beacon }: BeaconProps & {
       data-kind={item.kind}
       data-index={beacon.index}
       data-far={shown.reachable ? undefined : ""}
-      data-still={still ? "" : undefined}
       data-arc=""
       style={item.kind === "group"
         ? { ...poseStyle(shown), ...folderTintStyle(item.folderId) } : poseStyle(shown)}
       className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
     >
-      <span data-scope="horizon-beacon" data-part="halo" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-halo" />
+      <span data-scope="horizon-beacon" data-part="halo" aria-hidden="true"
+        className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-halo" />
       {shown.act > 0 && <Orbit />}
       <BeaconBody {...beacon} />
       <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
@@ -324,11 +326,6 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const rest = currentPosition >= 0 ? currentPosition : (resting.current ?? Math.floor(last / 2));
   const center = Math.min(last, moved ?? rest);
   useEffect(() => setMoved(null), [currentId]);
-  // Where the arc stood at the last commit, where a beacon coming back into sight glides from.
-  const shown = useRef({ center, width });
-  useLayoutEffect(() => {
-    shown.current = { center, width };
-  });
 
   // The backdrop's exact horizon geometry remains unchanged. Only its empty spacer goes.
   useLayoutEffect(() => {
@@ -338,7 +335,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     const measure = () => {
       let bottom = 0;
       // Exact label heights: rounded ones plus the ceil below could miss a zoomed gutter.
-      const scale = element.getBoundingClientRect().width / element.offsetWidth || 1;
+      const scale = layout.getBoundingClientRect().width / layout.offsetWidth || 1;
       const tall = (label: HTMLElement) => label.getBoundingClientRect().height / scale;
       for (const entry of element.querySelectorAll<HTMLElement>('[data-arc]:not([data-far])')) {
         const label = entry.querySelector<HTMLElement>('[data-scope="horizon-beacon"][data-part="label"]');
@@ -369,7 +366,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     for (const label of element.querySelectorAll(labels)) observer.observe(label);
     // A resize across 900 px moves the empty dock between the bar and the lane.
     observer.observe(layout);
-    let live = true; void document.fonts.ready.then(() => { if (live) measure(); }); measure();
+    let live = true;
+    if (document.fonts.status !== "loaded") {
+      void document.fonts.ready.then(() => { if (live) measure(); });
+    }
+    measure();
     return () => { live = false; observer.disconnect(); };
   }, [items, center, width]);
 
@@ -443,21 +444,16 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           </HubButton>
         </li>
       )}
-      {arc.map((itemIndex, position) => {
-        const pose = beaconPose(position - center, width);
-        const before = beaconPose(position - shown.current.center, shown.current.width);
-        return (
-          <BeaconEntry
-            key={items[itemIndex].id}
-            props={props}
-            index={itemIndex}
-            position={position}
-            pose={pose}
-            before={before}
-            onFocusBeacon={setMoved}
-          />
-        );
-      })}
+      {arc.map((itemIndex, position) => (
+        <BeaconEntry
+          key={items[itemIndex].id}
+          props={props}
+          index={itemIndex}
+          position={position}
+          pose={beaconPose(position - center, width)}
+          onFocusBeacon={setMoved}
+        />
+      ))}
       {actions.map((itemIndex, position) => {
         const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
         const tail = arc.length ? beaconPose(lastVisible, width).x : width / 2 - 84;

@@ -183,24 +183,27 @@ function collectHeaderLayout() {
     }
   }
   const stage = document.querySelector('[data-scope="shell"][data-part="stage"]');
-  if (document.documentElement.classList.contains("hub-exp-horizon") && logicalWidth >= 900) {
+  if (document.documentElement.classList.contains("hub-exp-horizon")) {
     const scale = shell.getBoundingClientRect().width / logicalWidth;
-    // The orbit's labels below the bar; the empty dock's actions sit in the bar's row from
-    // 900 px, and with no label below it the panels keep the gutter from the bar itself.
+    // What reaches below the bar: the orbit's labels, or the empty dock's actions (their framed
+    // boxes, not the names inside) in their lane below 900 px. With none, the empty dock sits
+    // in the bar's row and the panels keep the gutter from the bar itself.
     const barBottom = header.getBoundingClientRect().bottom;
     const labels = [...switcher.querySelectorAll(
       '[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
+      .map(e => e.closest("[data-switcher-item]") ?? e)
       .filter(e => e.checkVisibility({ opacityProperty: true }) &&
         parseFloat(getComputedStyle(e).opacity) > .05 &&
-        e.getBoundingClientRect().top >= barBottom);
+        e.getBoundingClientRect().bottom > barBottom);
     const bottom = labels.length ? Math.max(...labels.map(e => e.getBoundingClientRect().bottom))
       : barBottom;
     const gap = stage.getBoundingClientRect().top - bottom;
     const wanted = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-shell-gutter")) * scale;
     if (Number.isFinite(bottom) && Math.abs(gap-wanted)>2)
       issues.push({ kind: "orbit-panel-gap", gap, wanted });
+    // The curve has no 56 px lane: below 900 px the beacons stand in their own row.
     const planets = '[data-part="list"] > [data-arc]:not([data-far]) [data-switcher-item]';
-    for (const planet of switcher.querySelectorAll(planets)) {
+    if (logicalWidth >= 900) for (const planet of switcher.querySelectorAll(planets)) {
       const r = planet.getBoundingClientRect(), x=(r.left+r.right)/2/scale;
       const curve=3250-Math.sqrt(3200**2-(x-logicalWidth/2)**2);
       if (Math.abs((r.top+r.bottom)/2/scale-curve)>2)

@@ -913,7 +913,7 @@
   }
 
   /* ---------------------------------------------------------------------------------------- */
-  /* Responsive (9.8): the places row keeps its windows; the search pill and nav narrow. */
+  /* Responsive (9.8): the places row keeps its windows; the navigation narrows. */
 
   @container hub-shell (width < 1280px) and (width >= 1024px) {
     .hub-scope-shell.hub-part-layout[data-layout="sky"] {

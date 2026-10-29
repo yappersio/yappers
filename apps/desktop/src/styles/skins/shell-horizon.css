@@ -712,7 +712,8 @@
     pointer-events: none;
   }
 
-  /* A beacon unseen at both ends of a step does not glide (SpaceSwitcher). */
+  /* The one style pass a beacon coming back into sight stands at its last pose, before it
+     glides (BeaconEntry sets and clears the attribute itself). */
   .hub-scope-switcher.hub-part-entry[data-arc][data-still] {
     transition: none;
   }
