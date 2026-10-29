@@ -128,6 +128,7 @@ describe("conversation history bridge contract", () => {
         createdAtMs: 100,
         admittedAtMs: 101,
         archiveSeq: "18446744073709551614",
+        pageCursor: "1", editedAtMs: null, unreadable: false, reactions: [],
         text: "hello",
         replyTo: {
           deliveryId: "d".repeat(32),

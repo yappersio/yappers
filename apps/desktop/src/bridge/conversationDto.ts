@@ -33,19 +33,17 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   assertSafeCount(message.admittedAtMs, "Message admission time");
   assertNativeCounter(message.archiveSeq, "Message archive sequence");
   if (typeof message.text !== "string") throw new BridgeValidationError("Message text is invalid");
-  if (message.pageCursor !== undefined) assertNonEmptyString(message.pageCursor, "Message page cursor");
-  if (message.editedAtMs !== undefined && message.editedAtMs !== null)
+  assertNonEmptyString(message.pageCursor, "Message page cursor");
+  if (message.editedAtMs !== null)
     assertSafeCount(message.editedAtMs, "Message edit time");
-  if (message.unreadable !== undefined) assertBoolean(message.unreadable, "Unreadable message");
+  assertBoolean(message.unreadable, "Unreadable message");
   const replyTo = message.replyTo === null ? null : parseReply(message.replyTo);
   const attachments = array(message.attachments, "Message attachments").map(parseDmAttachment);
-  if (message.reactions !== undefined) {
-    for (const value of array(message.reactions, "Message reactions")) {
-      const reaction = record(value, "Message reaction");
-      assertNonEmptyString(reaction.emoji, "Reaction emoji");
-      assertSafeCount(reaction.count, "Reaction count");
-      assertBoolean(reaction.reactedByMe, "Local reaction");
-    }
+  for (const value of array(message.reactions, "Message reactions")) {
+    const reaction = record(value, "Message reaction");
+    assertNonEmptyString(reaction.emoji, "Reaction emoji");
+    assertSafeCount(reaction.count, "Reaction count");
+    assertBoolean(reaction.reactedByMe, "Local reaction");
   }
   return { ...message, replyTo, attachments } as unknown as ConversationMessageSnapshot;
 }

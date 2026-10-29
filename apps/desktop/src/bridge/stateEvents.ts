@@ -54,7 +54,7 @@ export function listenForInvalidations(
     let parsed: AppInvalidatedEvent;
     try { parsed = parseInvalidation(event.payload); }
     catch (error) {
-      if (error instanceof BridgeValidationError) return;
+      if (error instanceof BridgeValidationError) { console.error("Invalidation dropped", error); return; }
       throw error;
     }
     onInvalidated(parsed);
@@ -70,38 +70,41 @@ export function parseInvalidation(value: unknown): AppInvalidatedEvent {
   assertBoolean(event.full, "Invalidation full");
   if (event.fullCause !== null) assertClosedValue(event.fullCause, ["overflow", "lag", "command"], "Full cause");
   if (event.full !== (event.fullCause !== null)) throw new BridgeValidationError("Invalidation full cause mismatch");
-  const scopes = array(event.scopes, "Invalidation scopes").map(parseScope);
-  if (scopes.length > 64) throw new BridgeValidationError("Too many invalidation scopes");
+  const rows = array(event.scopes, "Invalidation scopes");
+  if (rows.length > 64) throw new BridgeValidationError("Too many invalidation scopes");
+  const scopes = rows.flatMap((scope) => {
+    try { return [parseScope(scope)]; }
+    catch (error) {
+      if (!(error instanceof BridgeValidationError)) throw error;
+      console.error("Invalidation scope dropped", error);
+      return [];
+    }
+  });
   return { revision: event.revision, accountId: event.accountId, sessionId: event.sessionId,
     full: event.full, fullCause: event.fullCause, scopes };
 }
 
+const SCOPE_FIELDS = {
+  account: [], profilePhoto: ["accountId"], dmHistory: [], conversation: ["peerAccountId"],
+  activity: [], delivery: ["peerAccountId", "deliveryId"], spaceList: [], space: ["spaceId"],
+  spaceChannel: ["spaceId", "channelId"], spacePresence: ["spaceId"],
+  spaceMemberProfiles: ["spaceId", "accountIds"], messageClock: [], mirror: [],
+} satisfies Record<InvalidationScope["kind"], readonly string[]>;
+
 function parseScope(value: unknown): InvalidationScope {
   const scope = record(value, "Invalidation scope");
-  switch (scope.kind) {
-    case "account": case "dmHistory": case "activity": case "spaceList":
-    case "messageClock": case "mirror":
-      exactKeys(scope, ["kind"], "Invalidation scope"); break;
-    case "profilePhoto":
-      exactKeys(scope, ["kind", "accountId"], "Profile photo scope");
-      assertScopedId(scope.accountId, "Profile account"); break;
-    case "conversation": case "delivery":
-      exactKeys(scope, ["kind", "peerAccountId", ...(scope.kind === "delivery" ? ["deliveryId"] : [])], "DM scope");
-      assertScopedId(scope.peerAccountId, "Conversation peer");
-      if (scope.kind === "delivery") assertShortId(scope.deliveryId, "Delivery id");
-      break;
-    case "space": case "spacePresence": case "spaceChannel": case "spaceMemberProfiles":
-      exactKeys(scope, ["kind", "spaceId", ...(scope.kind === "spaceChannel" ? ["channelId"] : []),
-        ...(scope.kind === "spaceMemberProfiles" ? ["accountIds"] : [])], "Space scope");
-      assertScopedId(scope.spaceId, "Space id");
-      if (scope.kind === "spaceChannel") assertScopedId(scope.channelId, "Channel id");
-      if (scope.kind === "spaceMemberProfiles" && scope.accountIds !== null) {
-        const ids = array(scope.accountIds, "Profile accounts");
-        if (ids.length > 64) throw new BridgeValidationError("Too many profile accounts");
-        ids.forEach((id) => assertScopedId(id, "Profile account"));
-      }
-      break;
-    default: throw new BridgeValidationError("Unknown invalidation scope");
+  if (typeof scope.kind !== "string" || !Object.hasOwn(SCOPE_FIELDS, scope.kind))
+    throw new BridgeValidationError(`Unknown invalidation scope: ${typeof scope.kind === "string" ? scope.kind : "invalid kind"}`);
+  const fields = SCOPE_FIELDS[scope.kind as InvalidationScope["kind"]];
+  exactKeys(scope, ["kind", ...fields], "Invalidation scope");
+  for (const field of fields) {
+    if (field === "accountIds") {
+      if (scope.accountIds === null) continue;
+      const ids = array(scope.accountIds, "Profile accounts");
+      if (ids.length > 64) throw new BridgeValidationError("Too many profile accounts");
+      ids.forEach((id) => assertScopedId(id, "Profile account"));
+    } else if (field === "deliveryId") assertShortId(scope[field], field);
+    else assertScopedId(scope[field], field);
   }
   return scope as unknown as InvalidationScope;
 }

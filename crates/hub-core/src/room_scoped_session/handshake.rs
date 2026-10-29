@@ -34,18 +34,59 @@ pub type RoomScopedCheckpointAttestations =
 /// `AuthorityPage` on [`RoomScopedFrameKind`]).
 pub type RoomScopedAuthorityEnvelopes =
     BoundedVec<GovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
-/// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
-/// bounded, self-asserted display name -- see [`RoomScopedFrameKind::JoinLinkRequest`].
-/// Bytes alone are bounded here; [`RoomScopedFrameKind::validate_shape`] additionally
-/// requires it nonempty with no control characters, the same split
-/// `RoomSpaceCreatedAction`'s own `name` field already uses.
-pub type RoomScopedJoinLinkDisplayName = BoundedString<ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES>;
-/// A join-link requester's optional, self-asserted note to whoever decides the request -- see
-/// [`RoomScopedFrameKind::JoinLinkRequest`]. Bytes alone are bounded here;
-/// [`RoomScopedFrameKind::validate_shape`] additionally requires it nonempty, trimmed, at most
-/// [`ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`] characters and free of control characters other than a
-/// line break.
-pub type RoomScopedJoinLinkNote = BoundedString<ROOM_SCOPED_JOIN_LINK_NOTE_BYTES>;
+#[derive(Debug, thiserror::Error)]
+pub enum JoinLinkTextError {
+    #[error(transparent)]
+    Limit(#[from] crate::bounded::LimitError),
+    #[error("join link text is malformed")]
+    Malformed,
+}
+
+macro_rules! join_link_text {
+    ($name:ident, $bound:ident, $valid:ident) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(BoundedString<$bound>);
+
+        impl $name {
+            /// Builds a bounded wire field; its carrier validates the complete shape.
+            pub fn new(value: String) -> Result<Self, crate::bounded::LimitError> {
+                BoundedString::new(value).map(Self)
+            }
+
+            /// Normalizes user input before it enters a session command.
+            pub fn typed(value: &str) -> Result<Option<Self>, JoinLinkTextError> {
+                let value = value.trim();
+                if value.is_empty() {
+                    return Ok(None);
+                }
+                let text = Self::new(value.to_owned())?;
+                if !$valid(text.as_str()) {
+                    return Err(JoinLinkTextError::Malformed);
+                }
+                Ok(Some(text))
+            }
+
+            pub fn as_str(&self) -> &str {
+                self.0.as_str()
+            }
+            pub fn into_inner(self) -> String {
+                self.0.into_inner()
+            }
+        }
+    };
+}
+
+join_link_text!(
+    RoomScopedJoinLinkDisplayName,
+    ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES,
+    is_join_link_display_name
+);
+join_link_text!(
+    RoomScopedJoinLinkNote,
+    ROOM_SCOPED_JOIN_LINK_NOTE_BYTES,
+    is_join_link_note
+);
 
 extensions! {
     /// A [`RoomScopedFrameKind::JoinLinkRequest`]'s extension region (P-FORWARD-COMPAT).

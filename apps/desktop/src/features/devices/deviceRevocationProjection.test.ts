@@ -5,7 +5,7 @@ import type { CurrentDeviceRevocation } from "../../bridge/deviceRevocationBridg
 const projection: DevicesProjection = { accountId: "a", localDeviceId: "b", localDeviceGeneration: 2, isAdmin: true,
   manifestId: "old", devices: [1, 2].map((deviceGeneration) => ({ deviceId: "b", deviceGeneration,
     isLocal: deviceGeneration === 2, status: "active", irohEndpointId: null, name: null, platform: null,
-    addedAtMs: null, lastActiveAtMs: null })) };
+    addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false })) };
 const proof: CurrentDeviceRevocation = { accountId: "a", localDeviceId: "b", localDeviceGeneration: 2,
   sessionId: "1", networkGeneration: "2", revoked: true, reason: "device_revoked" };
 describe("fresh local revocation overlay", () => {

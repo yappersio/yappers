@@ -151,6 +151,7 @@ export function createDirectMessageBackend(world, host, mock) {
       pageCursor: String(message.seq),
       text: message.text,
       editedAtMs: message.editedAtMs ?? null,
+      unreadable: false,
       replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
       reactions: structuredClone(message.reactions ?? []),

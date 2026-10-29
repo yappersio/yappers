@@ -359,10 +359,7 @@ pub(crate) use priority_runtime::SessionBudgetSnapshot;
 use reconcile_book::{RetryBook, RetryStore, RoomWork, ServingSessions};
 const CANDIDATE_EXAMINED_BUDGET: usize = 128;
 
-use hub_core::room_scoped_session::{
-    RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, is_join_link_display_name,
-    is_join_link_note,
-};
+use hub_core::room_scoped_session::{RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote};
 use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
 use hub_viewbase::SpaceDirectoryReduction;
@@ -1553,29 +1550,16 @@ impl ScopedRoomSessionClient {
         }
         let display_name = display_name
             .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(|name| RoomScopedJoinLinkDisplayName::new(name.to_owned()))
+            .map(RoomScopedJoinLinkDisplayName::typed)
             .transpose()
-            .map_err(ScopedJoinError::from)?;
+            .map_err(ScopedJoinError::from)?
+            .flatten();
         let note = note
             .as_deref()
-            .map(str::trim)
-            .filter(|note| !note.is_empty())
-            .map(|note| RoomScopedJoinLinkNote::new(note.to_owned()))
+            .map(RoomScopedJoinLinkNote::typed)
             .transpose()
-            .map_err(ScopedJoinError::from)?;
-        if display_name
-            .as_ref()
-            .is_some_and(|name| !is_join_link_display_name(name.as_str()))
-            || note
-                .as_ref()
-                .is_some_and(|note| !is_join_link_note(note.as_str()))
-        {
-            return Err(
-                ScopedJoinError::Crypto(hub_crypto::CryptoError::InvalidProtocolBody).into(),
-            );
-        }
+            .map_err(ScopedJoinError::from)?
+            .flatten();
         let reservation =
             app.reserve_space_action(join_link.room_id())
                 .map_err(|error| match error {

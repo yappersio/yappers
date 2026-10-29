@@ -1,5 +1,5 @@
-import { parseGroupInvitation, parseCreatedGroup, parseGroupsPage, parseGroupOperation,
-  parseGroupAction, parseGroupApprovals, parseApprovedGroupRequest, parseCreatedGroupLink } from "./groupDto";
+import { parseScopedOperationResponse } from "./scopedValidation";
+import { parseGroupInvitation, parseCreatedGroup, parseGroupsPage,   parseGroupAction, parseGroupApprovals, parseApprovedGroupRequest, parseCreatedGroupLink } from "./groupDto";
 import { describe, expect, it } from "vitest";
 import { parseGroupCall, parseGroupInfo, parseGroups } from "./groupDto";
 const id=(n:number)=>n.toString(16).padStart(64,"0");
@@ -21,8 +21,12 @@ it("validates group command response payloads with the existing group decoder", 
   expect(parseGroupApprovals([{ operationId: id(5), issuer: id(4), target: null, requestedAtMs: 0, kind: "link" }])).toHaveLength(1);
   expect(parseApprovedGroupRequest({ operationId: id(5), linkText: null }).linkText).toBeNull();
   expect(parseCreatedGroupLink({ linkOperationId: id(5), linkText: null, pendingApproval: true }).pendingApproval).toBe(true);
-  for (const parse of [parseGroupInvitation, parseCreatedGroup, parseGroupsPage, parseGroupOperation,
-    parseGroupAction, parseGroupApprovals, parseApprovedGroupRequest, parseCreatedGroupLink]) {
+  for (const parse of [parseGroupInvitation, parseCreatedGroup, parseGroupsPage,     parseGroupAction, parseGroupApprovals, parseApprovedGroupRequest, parseCreatedGroupLink]) {
     expect(() => parse({})).toThrow();
   }
+});
+
+it("rejects loose operation responses and empty group action results", () => {
+  expect(() => parseScopedOperationResponse({ operationId: id(5), extra: true })).toThrow();
+  expect(() => parseGroupAction({ kind: "many", result: { operationIds: [] } })).toThrow();
 });

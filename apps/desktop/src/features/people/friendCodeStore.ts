@@ -32,13 +32,13 @@ export const friendCodeStore = createStore<{ entry: FriendCodeEntry | null }>(()
 
 let requestGeneration = 0;
 let rotatingGeneration: number | null = null;
-friendCodeStore.subscribe(() => { requestGeneration++; });
 
 function isCurrent(accountId: string, generation: number): boolean {
   return generation === requestGeneration && friendCodeStore.getState().entry?.accountId === accountId;
 }
 
-function setReady(accountId: string, code: string): void {
+export function adoptFriendCode(accountId: string, code: string): void {
+  requestGeneration++;
   friendCodeStore.setState({ entry: { accountId, phase: "ready", code } });
 }
 
@@ -50,7 +50,7 @@ export async function loadFriendCode(accountId: string, retry = false): Promise<
   const generation = ++requestGeneration;
   try {
     const { code } = await friendShortCode();
-    if (isCurrent(accountId, generation)) setReady(accountId, code);
+    if (isCurrent(accountId, generation)) adoptFriendCode(accountId, code);
   } catch (error) {
     if (isCurrent(accountId, generation)) {
       friendCodeStore.setState({
@@ -69,7 +69,7 @@ export async function rotateFriendCode(accountId: string): Promise<string | null
   rotatingGeneration = generation;
   try {
     const { code } = await rotateFriendShortCode();
-    if (isCurrent(accountId, generation)) setReady(accountId, code);
+    if (isCurrent(accountId, generation)) adoptFriendCode(accountId, code);
     return null;
   } catch (error) {
     return commandErrorCode(error);
@@ -89,7 +89,7 @@ export async function refreshFriendCode(accountId: string): Promise<void> {
   const generation = ++requestGeneration;
   try {
     const { code } = await friendShortCode();
-    if (isCurrent(accountId, generation)) setReady(accountId, code);
+    if (isCurrent(accountId, generation)) adoptFriendCode(accountId, code);
   } catch {
     // The shown code stays; the next refresh, or a reopening, reads again.
   }

@@ -1,7 +1,8 @@
+import { parseScopedOperationResponse } from "./scopedValidation";
 import { parseScopedSpaceMembersPage } from "./scopedSpacesBridge";
 import {
   parseGroupInfo, parseGroups, parseGroupCall, parseGroupInvitation, parseCreatedGroup,
-  parseGroupsPage, parseGroupOperation, parseGroupAction, parseGroupApprovals,
+  parseGroupsPage, parseGroupAction, parseGroupApprovals,
   parseApprovedGroupRequest, parseCreatedGroupLink,
 } from "./groupDto";
 import type { InvalidationScope } from "./stateEvents";
@@ -47,7 +48,7 @@ export const groupInfo = async (groupId: string): Promise<GroupInfo> => { const 
 export const createGroup = (name: string, members: readonly string[]): Promise<CreatedGroup> =>
   invoke<unknown>("scoped_create_group", { name, members }).then(parseCreatedGroup);
 export const groupMembers = (groupId: string, after: string | null, limit = 50): Promise<ScopedSpaceMembersPage> => invoke<unknown>("scoped_group_members", { groupId, after, limit }).then(parseScopedSpaceMembersPage);
-export const updateGroupInfo = (groupId: string, name: string | null, description: string | null): Promise<{ operationId: string }> => invoke<unknown>("scoped_update_group_info", { groupId, name, description }).then(parseGroupOperation);
+export const updateGroupInfo = (groupId: string, name: string | null, description: string | null): Promise<{ operationId: string }> => invoke<unknown>("scoped_update_group_info", { groupId, name, description }).then(parseScopedOperationResponse);
 export const inviteToGroup = (groupId: string, accountId: string): Promise<GroupInvitation> => invoke<unknown>("scoped_group_invite", { groupId, accountId }).then(parseGroupInvitation);
 export const groupAction = (groupId: string, action: GroupAdminAction, accountId: string | null = null): Promise<{ kind: "one"; result: { operationId: string } } | { kind: "many"; result: { operationIds: string[] } }> => invoke<unknown>("scoped_group_action", { groupId, action, accountId }).then(parseGroupAction);
 export const setGroupSettings = (groupId: string, everyoneInvites: boolean, everyoneEdits: boolean, approval: boolean, fullHistory: boolean): Promise<void> => invoke("scoped_group_settings", { groupId, everyoneInvites, everyoneEdits, approval, fullHistory });
@@ -61,7 +62,7 @@ export const groupApprovals = (groupId: string): Promise<GroupApproval[]> => inv
 export const approveGroupRequest = (groupId: string, operationId: string, kind: Exclude<GroupApproval["kind"], "join">): Promise<{ operationId: string; linkText: string | null }> => invoke<unknown>("scoped_approve_group_request", { groupId, operationId, kind }).then(parseApprovedGroupRequest);
 export const createGroupLink = (groupId: string, expiresInMs: number | null, maxUses: number | null, requiresApproval: boolean): Promise<{ linkOperationId: string; linkText: string | null; pendingApproval: boolean }> => invoke<unknown>("scoped_create_group_link", { groupId, expiresInMs, maxUses, requiresApproval }).then(parseCreatedGroupLink);
 
-export const denyGroupRequest = (groupId: string, operationId: string): Promise<{ operationId: string }> => invoke<unknown>("scoped_deny_group_request", { groupId, operationId }).then(parseGroupOperation);
+export const denyGroupRequest = (groupId: string, operationId: string): Promise<{ operationId: string }> => invoke<unknown>("scoped_deny_group_request", { groupId, operationId }).then(parseScopedOperationResponse);
 export const approvedGroupLinkText = (groupId: string, requested: string, approved: string): Promise<ScopedJoinLinkResponse> => invoke<unknown>("scoped_group_approved_link_text", { groupId, requested, approved }).then(parseScopedJoinLinkResponse);
 export const groupLinks = scopedJoinLinks;
 export const revokeGroupLink = scopedRevokeJoinLink;

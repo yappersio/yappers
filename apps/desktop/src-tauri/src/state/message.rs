@@ -340,12 +340,7 @@ impl DesktopState {
             device.lock();
             draft.map_err(map_change_error)?
         };
-        self.send_packet(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-        )
-        .await
+        self.send_packet_for_request(peer, draft, None).await
     }
 
     /// P-MULTI-DEVICE-DM, D4: edits the local account's own DM delivered as
@@ -369,12 +364,8 @@ impl DesktopState {
                 .edit_draft(identity.account_id(), peer_account, target, &text)
                 .map_err(map_change_error)?
         };
-        self.send_packet(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-        )
-        .await
+        self.send_packet_for_request(peer_account, draft, None)
+            .await
     }
 
     /// P-MULTI-DEVICE-DM, D4: deletes the local account's own DM delivered as
@@ -443,12 +434,8 @@ impl DesktopState {
                 .await
                 .map_err(map_change_error)?
         };
-        self.send_packet(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-        )
-        .await
+        self.send_packet_for_request(peer_account, draft, None)
+            .await
     }
 
     pub async fn mark_conversation_read(

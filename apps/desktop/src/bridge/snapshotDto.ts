@@ -113,8 +113,7 @@ function parsePairing(value: unknown): void {
   if (pairing.state === "waiting") {
     assertNonEmptyString(pairing.pairing_code, "Pairing code");
     assertSafeCount(pairing.expires_at_ms, "Pairing expiry");
-    if (pairing.replaced_previous_session !== undefined)
-      assertBoolean(pairing.replaced_previous_session, "Pairing replacement");
+    assertBoolean(pairing.replaced_previous_session, "Pairing replacement");
   }
   if (["recovery", "discard_required", "failed"].includes(pairing.state)) {
     assertClosedValue(pairing.reason,
@@ -140,7 +139,7 @@ function parseDevices(value: unknown): void {
       if (device[key] !== null) assertSafeCount(device[key], key);
     }
     for (const key of ["unused", "inactive"]) {
-      if (device[key] !== undefined) assertBoolean(device[key], key);
+      assertBoolean(device[key], key);
     }
   }
 }

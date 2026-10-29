@@ -111,7 +111,7 @@ export type JoinerPairingSnapshot = { session_id: string } & (
       state: "waiting";
       pairing_code: string;
       expires_at_ms: number;
-      replaced_previous_session?: boolean;
+      replaced_previous_session: boolean;
     }
   | { state: "catching_up" }
   | { state: "installing" }
@@ -166,9 +166,9 @@ export interface DeviceSnapshot {
   /** The last time the device was seen active: now, for this device; another's from its signed declarations. */
   lastActiveAtMs: number | null;
   /** #34: another device not seen for 14 days (or since this restore), unless "I still use it". */
-  unused?: boolean;
+  unused: boolean;
   /** #34: another device not seen for 30 days: this device stops dialing it until it returns. */
-  inactive?: boolean;
+  inactive: boolean;
 }
 
 export interface AppSnapshot {
@@ -442,7 +442,7 @@ export interface ConversationMessageSnapshot {
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
   attachments: DmAttachmentSnapshot[];
-  /** Present participant winners; optional for old fixtures and pending rows. */
+  /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
 }
 

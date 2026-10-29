@@ -1,3 +1,4 @@
+import { parseDmAttachment } from "./dmAttachmentDto";
 import { packetFixture } from "./boundaryValidation.fixtures";
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,6 @@ import {
   dmFetchAttachment,
   dmSendAttachments,
   dmSharedContent,
-  parseDmAttachment,
   pickDmAttachments,
   previewDmAttachment,
   removeDmAttachmentSelectionFile,

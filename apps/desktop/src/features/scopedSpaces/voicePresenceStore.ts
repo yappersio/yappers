@@ -6,16 +6,8 @@ import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
 import { NO_VOICE_PRESENCE, parseVoicePresence, type VoicePresence } from "./voiceStageModel";
 
-// ---------------------------------------------------------------------------
-// This device's presence facts per Space (`scoped_space_presence`,
-// backend-dto-contract "Presence"): its measured links to the members and
-// who is online. Shared by the stage, the voice session and the voice panel,
-// so all show the same round trips from one request. Held only while this
-// device is in the channel (links exist only then); asked again when the
-// channel's voice links change, and every 15 s (the contract's refresh for a
-// live round trip) while the window is visible. One request per Space at a
-// time: a change during a request asks once more when it lands; answers are
-// kept per Space, so a request for another Space never drops this one's.
+// Shared stage/panel leases coalesce reads. Release and account activation invalidate
+// old flights so a rejoin cannot publish an earlier connection's facts.
 
 /** The contract's refresh period for a shown round-trip time. */
 const PRESENCE_REFRESH_MS = 15_000;
@@ -45,7 +37,6 @@ export function refreshVoicePresence(spaceId: string): void {
     running.again = true;
     return;
   }
-  const activation = scopedVoiceStore.getState().activation;
   const flight = { again: false };
   presenceInFlight.set(spaceId, flight);
   void (async () => {
@@ -55,8 +46,7 @@ export function refreshVoicePresence(spaceId: string): void {
     } catch {
       // No presence (an older backend, a refusal): no round trips, never a guess.
     }
-    if (presenceInFlight.get(spaceId) !== flight ||
-      scopedVoiceStore.getState().activation !== activation) return;
+    if (presenceInFlight.get(spaceId) !== flight) return;
     presenceInFlight.delete(spaceId);
     if (presenceHolders.has(spaceId)) {
       voicePresenceStore.setState((state) => ({

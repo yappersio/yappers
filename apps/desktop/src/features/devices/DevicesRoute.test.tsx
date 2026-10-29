@@ -31,7 +31,7 @@ function device(
     name: null,
     platform: null,
     addedAtMs: null,
-    lastActiveAtMs: null,
+    lastActiveAtMs: null, unused: false, inactive: false,
   };
 }
 

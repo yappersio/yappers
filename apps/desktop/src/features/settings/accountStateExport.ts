@@ -308,7 +308,7 @@ function readStatus(value: unknown): AccountBackupStatus {
     throw { code: "backup_status_unavailable" };
   }
   if (status.ownBackup !== null) {
-    if (typeof status.ownBackup !== "object" || status.ownBackup === undefined
+    if (typeof status.ownBackup !== "object"
       || Array.isArray(status.ownBackup)) throw { code: "backup_status_unavailable" };
     const own = status.ownBackup as Record<string, unknown>;
     try { assertNativeCounter(own.versionCounter, "Backup version"); }

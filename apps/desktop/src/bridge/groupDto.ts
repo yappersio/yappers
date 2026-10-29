@@ -1,5 +1,5 @@
 import type { GroupInfo, GroupCall, GroupInvitation, CreatedGroup, GroupApproval } from "./groupsBridge";
-import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalScopedId, assertOptionalString, assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
+import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalScopedId, assertOptionalString, assertSafeCount, assertScopedId, exactKeys, record, parseScopedOperationResponse, parseScopedOperationsResponse, U32_MAX } from "./scopedValidation";
 import { BridgeValidationError } from "./commandErrors";
 
 const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount", "avatarOperationId", "lastActivityMs", "previewOperationId", "unreadCount", "unreadPartial", "ongoingCall", "revision", "isOwner", "isAdmin", "canInvite", "canEditInfo", "everyoneInvites", "everyoneEdits", "requiresApproval", "history", "syncing", "archived", "updateRequired"];
@@ -53,23 +53,13 @@ export function parseGroupsPage(value: unknown): { groups: GroupInfo[]; next: st
   return { groups: parseGroups(row.groups), next: row.next };
 }
 
-export function parseGroupOperation(value: unknown): { operationId: string } {
-  const row = record(value, "Group operation");
-  assertScopedId(row.operationId, "Group operation id");
-  return { operationId: row.operationId };
-}
-
 export function parseGroupAction(value: unknown):
   | { kind: "one"; result: { operationId: string } }
   | { kind: "many"; result: { operationIds: string[] } } {
   const row = record(value, "Group action");
   assertClosedValue(row.kind, ["one", "many"], "Group action kind");
-  if (row.kind === "one") return { kind: "one", result: parseGroupOperation(row.result) };
-  const result = record(row.result, "Group action result");
-  const operationIds = array(result.operationIds, "Group operations").map((id) => {
-    assertScopedId(id, "Group operation id"); return id;
-  });
-  return { kind: "many", result: { operationIds } };
+  if (row.kind === "one") return { kind: "one", result: parseScopedOperationResponse(row.result) };
+  return { kind: "many", result: parseScopedOperationsResponse(row.result) };
 }
 
 export function parseGroupApprovals(value: unknown): GroupApproval[] {

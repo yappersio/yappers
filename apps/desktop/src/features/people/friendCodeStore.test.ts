@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { friendShortCode, rotateFriendShortCode } from "../../bridge/shortCodesBridge";
-import { friendCodeStore, loadFriendCode, refreshFriendCode, rotateFriendCode } from "./friendCodeStore";
+import { adoptFriendCode, friendCodeStore, loadFriendCode, refreshFriendCode, rotateFriendCode } from "./friendCodeStore";
 
 vi.mock("../../bridge/shortCodesBridge", () => ({
   friendShortCode: vi.fn(), rotateFriendShortCode: vi.fn(),
@@ -67,4 +67,14 @@ it("does not let a refresh started during rotation replace the rotated code", as
   rotation.resolve({ code: "rotated" });
   await changing;
   expect(friendCodeStore.getState().entry).toMatchObject({ code: "rotated" });
+});
+
+it("invalidates a refresh when the current-code owner adopts a new code", async () => {
+  const old = deferred();
+  vi.mocked(friendShortCode).mockReturnValueOnce(old.promise);
+  const refreshing = refreshFriendCode("a");
+  adoptFriendCode("a", "adopted");
+  old.resolve({ code: "old" });
+  await refreshing;
+  expect(friendCodeStore.getState().entry).toMatchObject({ code: "adopted" });
 });

@@ -722,6 +722,43 @@ mod checkpoint_page_carrier_tests {
     }
 
     #[test]
+    fn typed_join_text_normalizes_bounds_and_checks_shape() {
+        assert!(
+            RoomScopedJoinLinkDisplayName::typed("  ")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            RoomScopedJoinLinkDisplayName::typed(" Ada ")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "Ada"
+        );
+        assert!(matches!(
+            RoomScopedJoinLinkDisplayName::typed(&"x".repeat(65)),
+            Err(JoinLinkTextError::Limit(_))
+        ));
+        assert!(matches!(
+            RoomScopedJoinLinkDisplayName::typed("bad\nname"),
+            Err(JoinLinkTextError::Malformed)
+        ));
+        assert_eq!(
+            RoomScopedJoinLinkNote::typed(" Hi\nthere ")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "Hi\nthere"
+        );
+        for value in ["bad\tnote".to_owned(), "x".repeat(281)] {
+            assert!(matches!(
+                RoomScopedJoinLinkNote::typed(&value),
+                Err(JoinLinkTextError::Malformed)
+            ));
+        }
+    }
+
+    #[test]
     fn checkpoint_page_carriers_have_frozen_goldens_and_bounded_shapes() {
         let request = RoomScopedFrame {
             version: WireVersion::new(),

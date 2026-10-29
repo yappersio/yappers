@@ -11,7 +11,7 @@ import { listenForInvalidations, parseInvalidation } from "./stateEvents";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-beforeEach(() => { vi.resetAllMocks(); });
+beforeEach(() => { vi.resetAllMocks(); vi.spyOn(console, "error").mockImplementation(() => {}); });
 
 it.each([null, [], {}, { account: null }, { account: { state: "unknown" } }])(
   "rejects malformed snapshots at IPC with a bridge error: %j", async (value) => {
@@ -44,8 +44,7 @@ it("drops malformed invalidations while delivering valid events and preserving u
   const event = { revision: 1, accountId: null, sessionId: 1, full: false, fullCause: null, scopes: [{ kind: "account" }] };
   for (const payload of [null, {}, { ...event, revision: -1 },
     { ...event, sessionId: NaN }, { ...event, fullCause: "command" },
-    { ...event, scopes: [{ kind: "spaceChannel", spaceId: "a".repeat(64) }] },
-    { ...event, scopes: [{ kind: "unknown" }] }]) accept({ payload });
+    ]) accept({ payload });
   expect(received).not.toHaveBeenCalled();
   accept({ payload: event });
   expect(received).toHaveBeenCalledExactlyOnceWith(event);
@@ -71,7 +70,8 @@ it.each(["accountId", "state", "requestId", "profile", "canAccept", "canIgnore",
 
 it("validates nested ready-account data and optional device flags", () => {
   const device = { deviceId: "b".repeat(64), deviceGeneration: 1, status: "active", isLocal: true,
-    irohEndpointId: null, name: null, platform: null, addedAtMs: 0, lastActiveAtMs: null };
+    irohEndpointId: null, name: null, platform: null, addedAtMs: 0, lastActiveAtMs: null,
+    unused: false, inactive: false };
   const account = { ...snapshotFixture.account, contacts: [contact],
     profile: { ...contact.profile, revision: 0 }, devices: { manifestId: "c".repeat(64), items: [device] } };
   const value = { ...snapshotFixture, account };
@@ -80,13 +80,15 @@ it("validates nested ready-account data and optional device flags", () => {
     { devices: { ...account.devices, items: [{ ...device, deviceGeneration: 0 }] } },
     { devices: { ...account.devices, items: [{ ...device, inactive: "yes" }] } },
     { devices: { ...account.devices, items: [{ ...device, lastActiveAtMs: NaN }] } },
+    { devices: { ...account.devices, items: [{ ...device, unused: undefined }] } },
+    { devices: { ...account.devices, items: [{ ...device, inactive: undefined }] } },
     { mailboxRecovery: { retrying: 1 } }]) {
     expect(() => parseAppSnapshot({ ...value, account: { ...account, ...patch } })).toThrow();
   }
 });
 
 it("accepts all pairing phases and rejects missing phase payloads", () => {
-  const pairings = [null, { session_id: "1", state: "waiting", pairing_code: "123", expires_at_ms: 0 },
+  const pairings = [null, { session_id: "1", state: "waiting", pairing_code: "123", expires_at_ms: 0, replaced_previous_session: false },
     ...["catching_up", "installing", "cancelling"].map((state) => ({ session_id: "1", state })),
     { session_id: "1", state: "recovery", reason: "interrupted", history_unavailable: true },
     { session_id: "1", state: "discard_required", reason: "failed", discard_started: false },
@@ -129,3 +131,24 @@ it("accepts every native invalidation scope and full cause", () => {
     expect(parseInvalidation(event)).toEqual(event);
   }
 });
+
+it("keeps known scopes in a mixed invalidation batch and logs each dropped scope", () => {
+  const event = { revision: 3, accountId: null, sessionId: 1, full: false, fullCause: null,
+    scopes: [{ kind: "account" }, { kind: "spaceReports", spaceId: "a".repeat(64) },
+      { kind: "spaceChannel", spaceId: "a".repeat(64) }, { kind: "dmHistory" }] };
+  expect(parseInvalidation(event).scopes).toEqual([{ kind: "account" }, { kind: "dmHistory" }]);
+  expect(console.error).toHaveBeenCalledTimes(2);
+});
+
+it.each(["pageCursor", "editedAtMs", "unreadable", "reactions"])(
+  "requires native conversation field %s", async (field) => {
+    const message: Record<string, unknown> = { direction: "incoming", peerAccountId: "a".repeat(64),
+      deliveryId: "b".repeat(32), packetId: "c".repeat(64), createdAtMs: 0, admittedAtMs: 0,
+      archiveSeq: "1", pageCursor: "1", text: "hello", editedAtMs: null, unreadable: false,
+      replyTo: null, attachments: [], reactions: [] };
+    delete message[field];
+    vi.mocked(invoke).mockResolvedValue({ revision: 1, messages: [message], nextBeforeSeq: null,
+      readThroughSeq: null, readThroughCreatedAtMs: null });
+    await expect(getConversationPage("a".repeat(64), null)).rejects.toMatchObject({ code: "bridge_validation_failed" });
+  },
+);

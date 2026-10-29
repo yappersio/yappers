@@ -1,5 +1,4 @@
 import { parseDmAttachment } from "./dmAttachmentDto";
-export { parseDmAttachment, DM_ATTACHMENT_STATES } from "./dmAttachmentDto";
 import { parsePacketDelivery } from "./snapshotDto";
 import { BridgeValidationError } from "./commandErrors";
 // DM files (test round 1, T29h) and shared content (T23). Mirrors the Tauri

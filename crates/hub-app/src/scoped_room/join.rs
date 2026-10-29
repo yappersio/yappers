@@ -319,6 +319,17 @@ pub enum ScopedJoinError {
     WorkUnavailable,
 }
 
+impl From<hub_core::room_scoped_session::JoinLinkTextError> for ScopedJoinError {
+    fn from(error: hub_core::room_scoped_session::JoinLinkTextError) -> Self {
+        match error {
+            hub_core::room_scoped_session::JoinLinkTextError::Limit(error) => Self::Limit(error),
+            hub_core::room_scoped_session::JoinLinkTextError::Malformed => {
+                Self::Crypto(hub_crypto::CryptoError::InvalidProtocolBody)
+            }
+        }
+    }
+}
+
 /// Runs the S11b2 join exchange (if `session`'s visibility or a ticket calls
 /// for one) over the exact stream [`sync::establish_sync_stream`]
 /// establishes, then falls through to the ordinary S11b1 sync loop on the
