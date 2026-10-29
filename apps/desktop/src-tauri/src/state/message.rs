@@ -403,10 +403,7 @@ impl DesktopState {
         };
         if pending {
             // This path captures the mailbox copy under the retry lock before cancelling it.
-            if let Err(error) = self
-                .cancel_delivery(peer_account_id.clone(), delivery_id)
-                .await
-            {
+            if let Err(error) = self.cancel_delivery_typed(peer_account, target).await {
                 let status = self
                     .app
                     .store()

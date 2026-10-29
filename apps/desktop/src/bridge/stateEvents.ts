@@ -54,7 +54,10 @@ export function listenForInvalidations(
     let parsed: AppInvalidatedEvent;
     try { parsed = parseInvalidation(event.payload); }
     catch (error) {
-      if (error instanceof BridgeValidationError) { console.error("Invalidation dropped", error); return; }
+      if (error instanceof BridgeValidationError) {
+        console.error("Invalidation dropped", error);
+        return;
+      }
       throw error;
     }
     onInvalidated(parsed);
@@ -89,12 +92,17 @@ const SCOPE_FIELDS = {
   activity: [], delivery: ["peerAccountId", "deliveryId"], spaceList: [], space: ["spaceId"],
   spaceChannel: ["spaceId", "channelId"], spacePresence: ["spaceId"],
   spaceMemberProfiles: ["spaceId", "accountIds"], messageClock: [], mirror: [],
-} satisfies Record<InvalidationScope["kind"], readonly string[]>;
+} satisfies {
+  [K in InvalidationScope["kind"]]:
+    readonly Exclude<keyof Extract<InvalidationScope, { kind: K }>, "kind">[];
+};
 
 function parseScope(value: unknown): InvalidationScope {
   const scope = record(value, "Invalidation scope");
-  if (typeof scope.kind !== "string" || !Object.hasOwn(SCOPE_FIELDS, scope.kind))
-    throw new BridgeValidationError(`Unknown invalidation scope: ${typeof scope.kind === "string" ? scope.kind : "invalid kind"}`);
+  if (typeof scope.kind !== "string" || !Object.hasOwn(SCOPE_FIELDS, scope.kind)) {
+    const kind = typeof scope.kind === "string" ? scope.kind : "invalid kind";
+    throw new BridgeValidationError(`Unknown invalidation scope: ${kind}`);
+  }
   const fields = SCOPE_FIELDS[scope.kind as InvalidationScope["kind"]];
   exactKeys(scope, ["kind", ...fields], "Invalidation scope");
   for (const field of fields) {

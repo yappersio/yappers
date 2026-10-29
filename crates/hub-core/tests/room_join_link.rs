@@ -8,7 +8,7 @@ mod region_growth;
 use region_growth::encode_canonical_body;
 
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body},
     governance::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody,
@@ -33,8 +33,8 @@ use hub_core::{
         RoomTargetInviteAction, RoomTargetInviteExt,
     },
     room_scoped_session::{
-        JoinLinkRequestExt, RoomScopedFrame, RoomScopedFrameKind, RoomScopedJoinLinkDisplayName,
-        RoomScopedJoinLinkNote, RoomScopedJoinLinkResult, RoomScopedRelayedJoinRequest,
+        JoinLinkRequestExt, RoomScopedFrame, RoomScopedFrameKind, RoomScopedJoinLinkResult,
+        RoomScopedRelayedJoinRequest,
     },
     wire::{
         Ed25519PublicKey, Ed25519Signature, GovernanceActionKind,
@@ -180,8 +180,8 @@ fn signed(account: u8, note: Option<&str>) -> SignedRoomJoinLinkRequest {
             device_generation: 1,
             link_operation_id: RoomOperationId::from_bytes([6; 32]),
             requested_at_ms: 1_000,
-            display_name: Some(RoomScopedJoinLinkDisplayName::new("Ada".to_owned()).unwrap()),
-            note: note.map(|note| RoomScopedJoinLinkNote::new(note.to_owned()).unwrap()),
+            display_name: Some(BoundedString::new("Ada".to_owned()).unwrap()),
+            note: note.map(|note| BoundedString::new(note.to_owned()).unwrap()),
         },
         device_signature: Ed25519Signature::from_bytes([14; 64]),
         device_authorization: authorization(account, 1),
@@ -407,7 +407,7 @@ fn a_join_link_request_carries_its_signed_request_in_field_seven() {
     let request = |signed: SignedRoomJoinLinkRequest| RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::JoinLinkRequest {
-            display_name: Some(RoomScopedJoinLinkDisplayName::new("Ada".to_owned()).unwrap()),
+            display_name: Some(BoundedString::new("Ada".to_owned()).unwrap()),
             ext: JoinLinkRequestExt {
                 request: Some(Box::new(signed)),
                 ..JoinLinkRequestExt::default()
@@ -505,8 +505,7 @@ fn a_join_request_relay_round_trips_and_refuses_bad_lists() {
     assert!(encode_canonical_body(&relay(vec![zero_link])).is_err());
     assert!(encode_canonical_body(&relay(vec![relayed(2, Some(" padded"))])).is_err());
     let mut unnamed = relayed(2, None);
-    unnamed.request.statement.display_name =
-        Some(RoomScopedJoinLinkDisplayName::new(String::new()).unwrap());
+    unnamed.request.statement.display_name = Some(BoundedString::new(String::new()).unwrap());
     assert!(encode_canonical_body(&relay(vec![unnamed])).is_err());
     // TH-36: an entry is its requester's signed request, carrying the root's
     // authorization of the very device that signed, of the very account.

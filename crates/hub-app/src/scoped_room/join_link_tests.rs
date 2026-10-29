@@ -1054,8 +1054,8 @@ async fn an_approval_reaches_every_gatekeeper() {
 #[tokio::test(start_paused = true)]
 async fn a_relayed_request_its_requester_never_signed_is_refused() {
     use hub_core::{
-        room_scope::derive_room_scope_id, room_scoped_session::RoomScopedRelayedJoinRequest,
-        wire::Ed25519Signature,
+        bounded::BoundedString, room_scope::derive_room_scope_id,
+        room_scoped_session::RoomScopedRelayedJoinRequest, wire::Ed25519Signature,
     };
     let base = test_now_ms();
     let owner = TestAccount::create("th36-owner-forged").await;
@@ -1104,8 +1104,7 @@ async fn a_relayed_request_its_requester_never_signed_is_refused() {
     assert!(!has_pending(&owner, room_id));
     // The requester's own request, its note changed on the way.
     let mut altered = sign(&requester, room_id, Some("let me in"));
-    altered.statement.note =
-        Some(RoomScopedJoinLinkNote::new("the owner said yes".to_owned()).unwrap());
+    altered.statement.note = Some(BoundedString::new("the owner said yes".to_owned()).unwrap());
     relay(altered, false);
     assert!(!has_pending(&owner, room_id));
     // The requester's own request, for another Space.

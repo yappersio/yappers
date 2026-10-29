@@ -1127,7 +1127,7 @@ export function installTauriMock(initial) {
         },
       };
     },
-    setDevices(devices, revision, manifestId = `manifest-${revision}`) {
+    setDevices(devices, revision, manifestId = mockId(0x2000 + revision)) {
       snapshot = {
         ...snapshot,
         revision,

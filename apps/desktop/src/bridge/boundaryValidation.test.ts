@@ -3,7 +3,7 @@ import { parseAppSnapshot } from "./snapshotDto";
 import { parseContact } from "./contactDto";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getAppSnapshot, getConversationPage } from "./backend";
 import { blockContact, requestFriend } from "./contactsBridge";
 import { groupMembers } from "./groupsBridge";
@@ -11,7 +11,8 @@ import { listenForInvalidations, parseInvalidation } from "./stateEvents";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-beforeEach(() => { vi.resetAllMocks(); vi.spyOn(console, "error").mockImplementation(() => {}); });
+beforeEach(() => { vi.resetAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 it.each([null, [], {}, { account: null }, { account: { state: "unknown" } }])(
   "rejects malformed snapshots at IPC with a bridge error: %j", async (value) => {
@@ -33,6 +34,7 @@ it("uses the existing member decoder for group member pages", async () => {
 });
 
 it("drops malformed invalidations while delivering valid events and preserving unsubscribe", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
   let accept!: (event: { payload: unknown }) => void;
   const stop = vi.fn();
   vi.mocked(listen).mockImplementation(async (_name, callback) => {
@@ -43,9 +45,9 @@ it("drops malformed invalidations while delivering valid events and preserving u
   const unsubscribe = await listenForInvalidations(received);
   const event = { revision: 1, accountId: null, sessionId: 1, full: false, fullCause: null, scopes: [{ kind: "account" }] };
   for (const payload of [null, {}, { ...event, revision: -1 },
-    { ...event, sessionId: NaN }, { ...event, fullCause: "command" },
-    ]) accept({ payload });
+    { ...event, sessionId: NaN }, { ...event, fullCause: "command" }]) accept({ payload });
   expect(received).not.toHaveBeenCalled();
+  expect(consoleError).toHaveBeenCalledTimes(5);
   accept({ payload: event });
   expect(received).toHaveBeenCalledExactlyOnceWith(event);
   unsubscribe();
@@ -133,11 +135,12 @@ it("accepts every native invalidation scope and full cause", () => {
 });
 
 it("keeps known scopes in a mixed invalidation batch and logs each dropped scope", () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
   const event = { revision: 3, accountId: null, sessionId: 1, full: false, fullCause: null,
-    scopes: [{ kind: "account" }, { kind: "spaceReports", spaceId: "a".repeat(64) },
+    scopes: [{ kind: "account" }, { kind: "futureScope", spaceId: "a".repeat(64) },
       { kind: "spaceChannel", spaceId: "a".repeat(64) }, { kind: "dmHistory" }] };
   expect(parseInvalidation(event).scopes).toEqual([{ kind: "account" }, { kind: "dmHistory" }]);
-  expect(console.error).toHaveBeenCalledTimes(2);
+  expect(consoleError).toHaveBeenCalledTimes(2);
 });
 
 it.each(["pageCursor", "editedAtMs", "unreadable", "reactions"])(

@@ -647,8 +647,8 @@ impl DesktopState {
 
     /// The staging and sending half of [`Self::dm_send_attachments`]. Stages
     /// with no lock held -- a large file makes it slow -- and frames the DM
-    /// under `operations`, then queues the typed draft through `send_packet_for_request`, which takes
-    /// what it needs itself.
+    /// under `operations`, then queues the typed draft through `send_packet_for_request`,
+    /// which takes what it needs itself.
     async fn author_dm_attachments(
         &self,
         peer_account: AccountId,

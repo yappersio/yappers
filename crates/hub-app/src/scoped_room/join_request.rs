@@ -724,7 +724,7 @@ pub(super) fn test_request(
     requested_at_ms: u64,
 ) -> SignedRoomJoinLinkRequest {
     use hub_core::{
-        bounded::{BoundedBytes, BoundedVec},
+        bounded::{BoundedBytes, BoundedString, BoundedVec},
         codec::encode_canonical_body,
         governance::{
             DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceSigner,
@@ -732,17 +732,16 @@ pub(super) fn test_request(
         },
         ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
         room_join_link::RoomJoinLinkRequestStatement,
-        room_scoped_session::{RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote},
         wire::{Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, X25519PublicKey},
     };
     let display_name = display_name
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(|name| RoomScopedJoinLinkDisplayName::new(name.to_owned()).unwrap());
+        .map(|name| BoundedString::new(name.to_owned()).unwrap());
     let note = note
         .map(str::trim)
         .filter(|note| !note.is_empty())
-        .map(|note| RoomScopedJoinLinkNote::new(note.to_owned()).unwrap());
+        .map(|note| BoundedString::new(note.to_owned()).unwrap());
     let device_id = DeviceId::from_bytes([0x71; 32]);
     let payload = encode_canonical_body(&DeviceAuthorizedPayload {
         ext: Default::default(),
