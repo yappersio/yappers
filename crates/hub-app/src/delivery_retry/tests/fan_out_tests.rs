@@ -163,7 +163,12 @@ struct FanOutFixture {
 
 impl FanOutFixture {
     fn new() -> Self {
-        let local = RelationshipAccountFixture::new(LOCAL_MNEMONIC, 101);
+        Self::with_sender(101)
+    }
+
+    /// The fixture whose sending device, and so its endpoint id, `marker` makes.
+    fn with_sender(marker: u8) -> Self {
+        let local = RelationshipAccountFixture::new(LOCAL_MNEMONIC, marker);
         let mut peer = RelationshipAccountFixture::new(PEER_MNEMONIC, 81);
         let siblings = add_devices(&mut peer, &SIBLING_MARKERS);
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
@@ -979,7 +984,9 @@ fn connection_queued(listener: &std::net::TcpListener) -> bool {
 /// would have shown a connection.
 #[tokio::test(start_paused = true)]
 async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mailbox() {
-    let fixture = FanOutFixture::new();
+    // The relay policy is process-wide per endpoint id and any bind of that id resets it, so
+    // this sender's id is one no other test binds.
+    let fixture = FanOutFixture::with_sender(111);
     // The peer's relay: a port that takes connections and answers none.
     let untrusted = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     untrusted.set_nonblocking(true).unwrap();
