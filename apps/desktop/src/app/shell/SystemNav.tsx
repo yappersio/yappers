@@ -231,11 +231,14 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const navigate = useNavigate();
   const experience = useStore(appliedAppearanceStore, state => state.effective.experience);
   const vertical = experience === "horizon";
+  // Relay may keep its row to icons at every width (Settings > Appearance).
+  const labels = useStore(appliedAppearanceStore, state =>
+    state.effective.experience !== "relay" || state.effective.relayLabels === "on");
   const root = useRef<HTMLElement>(null);
   const capacity = useVerticalNavFit(root, vertical, DESTINATIONS.length + 1);
   const bell = useInboxBell();
   const counts = useNavCounts(bell.count);
-  const fit = useHorizontalNavFit(root, !vertical, [locale, experience, pathname,
+  const fit = useHorizontalNavFit(root, !vertical, labels, [locale, experience, pathname,
     counts.people, counts.messages, counts.activity].join(":"));
   const compact = vertical ? compactNav : fit.icons;
   const text = messages.shell;

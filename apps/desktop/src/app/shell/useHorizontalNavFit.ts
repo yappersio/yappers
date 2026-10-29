@@ -113,9 +113,10 @@ function styleKey(nav: HTMLElement): string {
     })].join(";");
 }
 
-/** Names while every name fits, then icons, then "More" takes destinations one at a time. */
+/** Names while `labels` allows them and every name fits, then icons, then "More" takes
+ * destinations one at a time. */
 export function useHorizontalNavFit(
-  root: RefObject<HTMLElement | null>, enabled: boolean, content: string,
+  root: RefObject<HTMLElement | null>, enabled: boolean, labels: boolean, content: string,
 ): Fit {
   const [fit, setFit] = useState<Fit>(FULL);
   const restoreFocus = useRef<string | null>(null);
@@ -161,7 +162,7 @@ export function useHorizontalNavFit(
       const budget = readBudget(nav, middle, docked ? dock : null, floor, scale);
       const gap = px(getComputedStyle(nav.querySelector('[data-part="list"]')!).columnGap);
       const named = widths.labels.reduce((sum, item) => sum + item.width + gap, -gap);
-      const icons = named > budget + FIT_TOLERANCE;
+      const icons = !labels || named > budget + FIT_TOLERANCE;
       const next: Fit = {
         icons, hidden: icons ? fitNav(widths.icons, budget, widths.trigger, gap) : [],
       };
@@ -197,7 +198,7 @@ export function useHorizontalNavFit(
       media.forEach(query => query.removeEventListener("change", restyled));
       dock?.style.removeProperty("min-inline-size");
     };
-  }, [root, enabled]);
+  }, [root, enabled, labels]);
   useLayoutEffect(() => {
     if (measuredContent.current === content) return;
     measuredContent.current = content;

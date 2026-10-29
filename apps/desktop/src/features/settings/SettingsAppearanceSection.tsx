@@ -2,13 +2,16 @@ import { Check, Play, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
+import { LOOKS } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import {
   appearanceStore,
   currentDocument,
@@ -84,6 +87,11 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const previewActive = useAppearanceStore((state) => state.preview !== null);
   const saveFailed = useAppearanceStore((state) => state.saveFailed);
   const homePlace = useHomePlace();
+  // Relay's header row, a desktop setting; either side of a day-and-night pair counts.
+  const { selection } = document;
+  const looks = selection.kind === "fixed" ? [selection.look] : [selection.day, selection.night];
+  const relayLabelsShown = !isMobileRuntime() &&
+    looks.some((id) => LOOKS[id].experience === "relay");
   const {effective:{look}}=useAppearance();
   const [homeIntent,setHomeIntent]=useState<{accountId:string;look:string;key:string}|null>(null);
   const homeIntentRef=useRef<{accountId:string;look:string;key:string}|null>(null);
@@ -221,6 +229,15 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
+        {relayLabelsShown && (
+          <HubSwitch
+            checked={document.relayLabels === "on"}
+            label={text.relayLabels}
+            onCheckedChange={(on) =>
+              appearanceStore.getState().previewPatch({ relayLabels: on ? "on" : "off" })
+            }
+          />
+        )}
       </SettingsGroup>
 
       {saveFailed && <SettingsResult tone="error">{text.appearanceSaveError}</SettingsResult>}

@@ -201,7 +201,11 @@ export async function collectHeaderIntegrity() {
     if (hidden.length && (record.labelled <= budget + .1 || record.icons <= budget + .1)) {
       issues.push({ kind: 'premature-nav-overflow', ...record });
     }
-    if (nav.dataset.navMode === 'icons' && record.labelled <= budget + .1) {
+    // Relay with its tab labels off keeps the row to icons at every width.
+    const root = document.documentElement;
+    const iconsChosen = root.classList.contains('hub-exp-relay') &&
+      root.dataset.hubRelayLabels === 'off';
+    if (nav.dataset.navMode === 'icons' && !iconsChosen && record.labelled <= budget + .1) {
       issues.push({ kind: 'premature-nav-icons', ...record });
     }
     for (const item of hidden) {

@@ -158,6 +158,7 @@ export const settingsMessages = {
   density: "Density",
   densityComfortable: "Comfortable",
   densityCompact: "Compact",
+  relayLabels: "Tab labels",
 
   homePlace: "Home place",
 

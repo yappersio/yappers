@@ -17,6 +17,7 @@ import type {
   AppearanceDocument,
   AppearanceMaterial,
   AppearancePortals,
+  AppearanceRelayLabels,
 } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
 import { resolveLook } from "../../state/appearance/resolveLook";
@@ -40,6 +41,7 @@ export interface EffectiveAppearance {
   portals: AppearancePortals;
   ambient: AppearanceAmbient;
   density: AppearanceDensity;
+  relayLabels: AppearanceRelayLabels;
   dpr: number;
 }
 
@@ -95,6 +97,7 @@ export function resolveEffective(document: AppearanceDocument, env: AppearanceEn
     portals: motion === "reduced" ? "off" : document.portals,
     ambient,
     density: document.density,
+    relayLabels: document.relayLabels,
     dpr: env.dpr,
   };
 }
@@ -107,6 +110,7 @@ export function effectiveEqual(a: EffectiveAppearance, b: EffectiveAppearance): 
     a.portals === b.portals &&
     a.ambient === b.ambient &&
     a.density === b.density &&
+    a.relayLabels === b.relayLabels &&
     a.dpr === b.dpr
   );
 }
@@ -124,6 +128,7 @@ export function writeEffective(effective: EffectiveAppearance, root: HTMLElement
   root.dataset.hubPortals = effective.portals;
   root.dataset.hubAmbient = effective.ambient;
   root.dataset.hubDensity = effective.density;
+  root.dataset.hubRelayLabels = effective.relayLabels;
   root.style.colorScheme = effective.scheme;
   root.style.setProperty("--hub-dpr", String(effective.dpr));
 }

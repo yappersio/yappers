@@ -49,7 +49,7 @@ export interface AppearanceStoreOptions {
  * user's own choice.
  */
 function clearTunedFlags(base: AppearanceDocument, patch: AppearancePatch): AppearanceDocument {
-  const next: AppearanceDocument = { ...base, ...patch, version: 1 };
+  const next: AppearanceDocument = { ...base, ...patch, version: 2 };
   if (patch.autoTuned !== undefined) return next;
   return {
     ...next,
@@ -100,7 +100,9 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
         const { committed, preview } = get();
         const next = { ...committed, ...choice, pickedAt: options.now() };
         const pending = preview === null ? null : { ...preview, ...choice, pickedAt: next.pickedAt };
-        const rendering = ["material", "motion", "portals", "ambient", "density"] as const;
+        const rendering = [
+          "material", "motion", "portals", "ambient", "density", "relayLabels",
+        ] as const;
         const hasPreview = pending !== null && (
           rendering.some((key) => pending[key] !== next[key]) ||
           pending.autoTuned.material !== next.autoTuned.material ||

@@ -6,7 +6,7 @@
 // `seedPreviewDock`, `seedPreviewPushToTalkKey`, near the end of this file).
 //
 // `seedPreviewLook` runs before the app mounts and writes straight to
-// `appearanceStore`. Seeding `localStorage["hub.appearance.v1"]` alone is
+// `appearanceStore`. Seeding `localStorage["hub.appearance.v2"]` alone is
 // not enough: `main.tsx`'s static `import { mountDesktopApp }` (and so
 // `appearanceStore`'s whole transitive import graph, `HubMotionProvider`
 // among it) fully evaluates before this module's *dynamic* import even
