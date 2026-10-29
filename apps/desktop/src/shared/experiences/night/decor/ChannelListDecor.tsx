@@ -1,9 +1,4 @@
-// Night Transit channel line decoration (design-system 4.2 "Transit line"):
-// over the channel rows and their stops (the mockup's z 2), the train light
-// that runs down the Space's line to the open channel's stop when a message
-// arrives there. The line itself
-// and its stops are the rows' own skin, drawn once; nothing here draws per
-// frame, and the rows' geometry never changes.
+// The arrival light follows the category-owned track to the current station.
 
 import { useEffect, useRef, type CSSProperties } from "react";
 import { useStore } from "zustand";
@@ -26,12 +21,13 @@ export function ChannelListDecor({ accent }: DecorSlotProps["ChannelListDecor"])
     const stop = onNightArrival(() => {
       const element = root.current;
       const light = train.current;
-      const list = element?.parentElement ?? null;
-      if (element === null || light === null || list === null) return;
+      const list = element?.closest('[data-scope="channel-list"][data-part="root"]');
+      if (element === null || light === null || list == null) return;
       const row = list.querySelector<HTMLElement>('[aria-current="page"]');
+      if (row === null) return;
       const top = element.getBoundingClientRect().top;
-      const y =
-        row === null ? 300 : (row.getBoundingClientRect().top - top) / rootZoom() + row.offsetHeight / 2 - TRAIN_PX;
+      const y = (row.getBoundingClientRect().top - top) / rootZoom()
+        + row.offsetHeight / 2 - TRAIN_PX;
       running?.cancel();
       running = railTrainAnimation(light, Math.max(0, y));
     });

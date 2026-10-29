@@ -195,7 +195,7 @@ export function ScopedVoiceChannelItem({
           data-part="participants"
           aria-label={text.participantsLabel(channel.name)} className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-participants"
         >
-          {ordered.map((participant, index) => {
+          {ordered.map((participant) => {
             const key = scopedVoiceDeviceKey(participant.accountId, participant.deviceId);
             return (
               <ScopedVoiceParticipantRow
@@ -203,7 +203,6 @@ export function ScopedVoiceChannelItem({
                 participant={participant}
                 name={participantName(participant)}
                 speaking={speaking.has(key)}
-                last={index === ordered.length - 1}
                 spaceId={spaceId}
                 live={live.has(key)}
                 onWatch={onWatch === undefined ? undefined : () => onWatch(participant)}
@@ -233,8 +232,7 @@ export function ScopedVoiceChannelItem({
  * and deafen flags, and how this device's voice link to it stands. Only a
  * relayed link warns, with a tooltip saying why; a link still connecting or
  * reconnecting shows a quiet dot. Someone the reader blocked carries the
- * Blocked notice by the name. `last` marks the list's last row (Night
- * Transit's branch ends there). Anyone but this device opens a menu of the
+ * Blocked notice by the name. Anyone but this device opens a menu of the
  * person (right-click, the Menu key or Shift+F10): their volume here, Mute
  * for me, and the person actions of `spaceId`; a person muted for me wears a
  * flag. A device that shares its screen wears the LIVE badge (T13): a click on it watches.
@@ -243,7 +241,6 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
   participant,
   name,
   speaking,
-  last = false,
   spaceId,
   live = false,
   onWatch,
@@ -251,7 +248,6 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
   participant: ScopedVoiceParticipant;
   name: string;
   speaking: boolean;
-  last?: boolean;
   spaceId?: string;
   live?: boolean;
   onWatch?(): void;
@@ -282,7 +278,6 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
 "data-part": "root",
 "data-speaking": speaking ? "true" : "false",
 "data-local": participant.isLocal ? "" : undefined,
-"data-last": last ? "" : undefined,
 ...(menu.targetProps)
 })}
     >
