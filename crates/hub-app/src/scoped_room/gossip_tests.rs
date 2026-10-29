@@ -3651,7 +3651,7 @@ async fn reporting_two_account_session_dispatches_live_report_and_receipt() {
 }
 
 #[tokio::test]
-async fn reporting_tick_does_not_reoffer_acknowledged_reports_and_unsupported_stops_admissions() {
+async fn reporting_tick_does_not_reoffer_and_older_peer_unsupported_stops_admissions() {
     use hub_core::{
         bounded::{BoundedString, BoundedVec},
         reporting::ReportStatement,
@@ -3721,13 +3721,6 @@ async fn reporting_tick_does_not_reoffer_acknowledged_reports_and_unsupported_st
     })
     .await
     .expect("local admission offers its id");
-    peer.write(RoomScopedFrameKind::ReportReceipt {
-        topic: derive_room_scope_id(&authoring::space_scope(room)).unwrap(),
-        reports: BoundedVec::new(vec![first]).unwrap(),
-        ext: Default::default(),
-    })
-    .await;
-    settle().await;
     assert!(!peer.owner_session.is_finished());
     while peer.frames.try_recv().is_ok() {}
     tokio::time::pause();

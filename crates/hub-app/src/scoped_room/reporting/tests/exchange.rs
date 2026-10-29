@@ -15,43 +15,33 @@ fn reporting_exchange_pages_batch_offers_and_wants_and_deduplicate_versions() {
         bytes[..8].copy_from_slice(&n.to_be_bytes());
         ReportId::from_bytes(bytes)
     };
-    let offers: Vec<_> = (0..4096)
-        .filter_map(|n| {
-            let id = id(n);
-            queue.reports().offer(id, None).then_some(ReportOffer {
-                id,
-                reporter: AccountId::from_bytes([1; 32]),
-                target: None,
-                status: None,
-            })
-        })
-        .collect();
+    let offer = |n, status| ReportOffer {
+        id: id(n),
+        reporter: AccountId::from_bytes([1; 32]),
+        target: None,
+        status,
+    };
     let topic = RoomScopeId::from_bytes([8; 32]);
-    exchange_frames(&queue, topic, offers, vec![]);
-    let mut count = 0;
-    while let Ok(frame) = frames.try_recv() {
-        if let RoomScopedFrameKind::ReportExchange { offers, .. } = frame.frame.kind {
-            assert_eq!(offers.len(), 4);
-            count += offers.len();
-            assert!(queue.reports().charge(REPORT_EXCHANGE_BYTES));
+    let mut offered = |offers: Vec<ReportOffer>| {
+        queue.exchange(topic, offers, 0);
+        let mut count = 0;
+        while let Ok(frame) = frames.try_recv() {
+            if let RoomScopedFrameKind::ReportExchange { offers, want, .. } = frame.frame.kind {
+                assert!(offers.len() == 4 || want.len() == 16);
+                count += offers.len() + want.len();
+                assert!(queue.reports().charge(REPORT_EXCHANGE_BYTES));
+            }
         }
-    }
-    assert_eq!(count, 4096);
-    assert!(!queue.reports().offer(id(0), None));
-    assert!(queue.reports().offer(id(0), Some(id(5000))));
+        count
+    };
+    assert_eq!(offered((0..4096).map(|n| offer(n, None)).collect()), 4096);
+    assert_eq!(offered(vec![offer(0, None)]), 0);
     let wants: Vec<_> = (0..32)
-        .filter_map(|n| queue.reports().request(id(n), None).then_some(id(n)))
+        .filter(|n| queue.reports().request(id(*n), None))
         .collect();
-    assert_eq!(queue.reports().take_wants(), wants);
-    exchange_frames(&queue, topic, vec![], wants);
-    let mut pages = 0;
-    while let Ok(frame) = frames.try_recv() {
-        if let RoomScopedFrameKind::ReportExchange { want, .. } = frame.frame.kind {
-            assert_eq!(want.len(), 16);
-            pages += 1;
-        }
-    }
-    assert_eq!(pages, 2);
+    let terminal = (0..4).map(|n| offer(n, Some(id(5000)))).collect();
+    assert_eq!(offered(terminal), 4 + wants.len());
+    assert_eq!(offered(vec![]), 0);
     assert!(!queue.reports().request(id(0), None));
 }
 
@@ -122,6 +112,7 @@ fn reporting_successful_relay_is_not_offered_back() {
         member.id,
         &queue,
         Some(vec![report.report_id]),
+        1100,
     )
     .unwrap();
     assert!(
@@ -168,7 +159,7 @@ fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
         at,
     )
     .unwrap();
-    offer_changes(&owner.app, room, member.id, &queue, Some(vec![id])).unwrap();
+    offer_changes(&owner.app, room, member.id, &queue, Some(vec![id]), at).unwrap();
     for report_id in [id, ReportId::from_bytes([88; 32])] {
         let status = signed_status(&owner, room, report_id, ReportState::Resolved, at);
         receive_stored(
@@ -205,12 +196,12 @@ fn reporting_terminal_holder_repairs_a_later_stale_body_on_the_same_session() {
     let (b, mut bf) = WriterQueue::new_for_test();
     access(&a, &owner, &member, room);
     access(&b, &member, &owner, room);
-    offer_changes(&owner.app, room, member.id, &a, None).unwrap();
+    offer_changes(&owner.app, room, member.id, &a, None, at + 2).unwrap();
     assert_eq!(forward(&mut af, &member, &owner, room, &b, at + 2), 1);
-    offer_changes(&member.app, room, owner.id, &b, Some(vec![])).unwrap();
+    offer_changes(&member.app, room, owner.id, &b, Some(vec![]), at + 2).unwrap();
     assert!(bf.try_recv().is_err());
     assert!(b_store.private_report_meta(room, id).unwrap().is_none());
-    offer_changes(&owner.app, room, member.id, &a, Some(vec![id])).unwrap();
+    offer_changes(&owner.app, room, member.id, &a, Some(vec![id]), at + 2).unwrap();
     assert!(
         af.try_recv().is_err(),
         "the original terminal offer is already cached"
@@ -222,7 +213,7 @@ fn reporting_terminal_holder_repairs_a_later_stale_body_on_the_same_session() {
         .receive_report(room, owner.id, topic(room).unwrap(), stale, at + 3)
         .unwrap();
     assert!(b_store.private_report(room, id).unwrap().is_some());
-    offer_changes(&member.app, room, owner.id, &b, Some(vec![id])).unwrap();
+    offer_changes(&member.app, room, owner.id, &b, Some(vec![id]), at + 3).unwrap();
     assert_eq!(forward(&mut bf, &owner, &member, room, &a, at + 3), 1);
     assert!(forward(&mut af, &member, &owner, room, &b, at + 3) > 0);
     forward(&mut bf, &owner, &member, room, &a, at + 3);
@@ -272,17 +263,19 @@ fn reporting_matching_terminal_offer_receipts_stop_tick_retries() {
     let (b, mut bf) = WriterQueue::new_for_test();
     access(&a, &owner, &member, room);
     access(&b, &member, &owner, room);
-    offer_changes(&owner.app, room, member.id, &a, Some(vec![id])).unwrap();
+    offer_changes(&owner.app, room, member.id, &a, Some(vec![id]), at).unwrap();
     assert_eq!(forward(&mut af, &member, &owner, room, &b, at), 1);
     assert_eq!(forward(&mut bf, &owner, &member, room, &a, at), 1);
     assert!(a.reports().has_report(id));
-    a.reports().tick(at + u64::from(transport::RETRY_MIN_MS));
+    let later = at + u64::from(transport::RETRY_MIN_MS);
+    a.reports().tick(later);
     offer_changes(
         &owner.app,
         room,
         member.id,
         &a,
-        a.reports().take_changes(false),
+        a.reports().take_changes(),
+        later,
     )
     .unwrap();
     assert!(af.try_recv().is_err());

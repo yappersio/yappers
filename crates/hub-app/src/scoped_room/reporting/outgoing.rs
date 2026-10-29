@@ -1,76 +1,185 @@
 use super::*;
 
+fn frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
+    RoomScopedFrame {
+        version: WireVersion::new(),
+        kind,
+    }
+}
+fn exchange_frame(
+    topic: RoomScopeId,
+    offers: &[ReportOffer],
+    want: &[ReportId],
+) -> RoomScopedFrame {
+    frame(RoomScopedFrameKind::ReportExchange {
+        topic,
+        offers: BoundedVec::new(offers.to_vec()).expect("offer page"),
+        want: BoundedVec::new(want.to_vec()).expect("want page"),
+        ext: Default::default(),
+    })
+}
+
 impl WriterQueue {
-    pub(crate) fn report_frame(&self, frame: RoomScopedFrame, at: u64) -> bool {
-        // Decode body metadata once, before taking either lock.
-        let authors = match &frame.kind {
-            RoomScopedFrameKind::ReportRelay { entries, .. } => entries
-                .as_slice()
-                .iter()
-                .map(|r| {
-                    r.decode().and_then(|r| {
-                        r.statement
-                            .decode()
-                            .map(|s| (r.report_id, s.reporter, s.target_account))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>(),
-            RoomScopedFrameKind::ReportExchange { offers, .. } => Ok(offers
-                .as_slice()
-                .iter()
-                .map(|o| (o.id, o.reporter, o.target))
-                .collect()),
-            _ => Ok(vec![]),
-        };
-        let Ok(authors) = authors else {
+    /// The session's privacy gate and byte budget, under its report guard `s`; the writer queue
+    /// is taken inside it.
+    fn admit_report(
+        &self,
+        s: &mut PeerState,
+        frame: RoomScopedFrame,
+        authors: &[(AccountId, Option<AccountId>)],
+    ) -> bool {
+        let Some(a) = s.access.filter(|a| a.member && !s.unsupported) else {
             return false;
         };
-        let class = if matches!(frame.kind, RoomScopedFrameKind::ReportReceipt { .. }) {
-            FrameClass::Repair
-        } else {
-            FrameClass::Bulk
-        };
-        let Ok(queued) = QueuedFrame::new(frame, class) else {
-            return false;
-        };
-        let mut s = self.reports().state();
-        if s.unsupported {
-            return false;
-        }
-        let Some(a) = s.access.filter(|a| a.member) else {
-            return false;
-        };
-        if !permits(&queued.frame.kind, a.local_mod, a.peer_mod)
+        if !permits(&frame.kind, a.local_mod, a.peer_mod)
             || !authors
                 .iter()
-                .all(|(_, r, t)| sharing(a.local, a.local_mod, a.peer, *r, *t))
+                .all(|(r, t)| sharing(a.local, a.local_mod, a.peer, *r, *t))
         {
             return false;
         }
-        let body = matches!(queued.frame.kind, RoomScopedFrameKind::ReportRelay { .. });
-        if body && authors.iter().any(|(id, _, _)| !s.ready(*id, at)) {
-            return true;
-        }
-        let bytes = queued.encoded_len;
+        let Ok(bytes) = postcard::experimental::serialized_size(&frame) else {
+            return false;
+        };
         if s.outbound + bytes > SESSION_BYTES {
-            s.rate_limited = true;
             return false;
         }
-        let mut state = self.shared().state();
-        let accepted = state.admit(queued, false);
-        if accepted {
+        let admitted = if matches!(frame.kind, RoomScopedFrameKind::ReportReceipt { .. }) {
+            self.enqueue_required(frame)
+        } else {
+            self.enqueue_bulk(frame)
+        };
+        let admitted = admitted.unwrap_or(false);
+        if admitted {
             s.outbound += bytes;
-            if body {
-                for (id, _, _) in authors {
-                    s.peer(id).in_flight = true;
+        }
+        admitted
+    }
+    pub(in crate::scoped_room::reporting) fn send_report(
+        &self,
+        topic: RoomScopeId,
+        report: ReportBytes,
+        at: u64,
+    ) -> bool {
+        let Ok((id, author)) = report.decode().and_then(|r| {
+            let s = r.statement.decode()?;
+            Ok((r.report_id, (s.reporter, s.target_account)))
+        }) else {
+            return false;
+        };
+        let body = frame(RoomScopedFrameKind::ReportRelay {
+            topic,
+            entries: BoundedVec::new(vec![report]).expect("one report"),
+            ext: Default::default(),
+        });
+        let mut s = self.reports().state();
+        let sent = s.view.get(&id).is_some_and(|v| v.in_flight) || self.holds(&body);
+        if !sent && !self.admit_report(&mut s, body, &[author]) {
+            return false;
+        }
+        let v = s.peer(id);
+        v.in_flight = true;
+        v.arm(at);
+        true
+    }
+    pub(in crate::scoped_room::reporting) fn send_statuses(
+        &self,
+        topic: RoomScopeId,
+        statuses: Vec<ReportStatusBytes>,
+        at: u64,
+    ) {
+        let rows: Vec<_> = {
+            let s = self.reports().state();
+            statuses
+                .into_iter()
+                .filter_map(|row| {
+                    let signed = row.decode().ok()?;
+                    let id = signed.statement.decode().ok()?.report_id;
+                    let hash = report_status_id(signed.statement.as_bytes());
+                    let fresh = s.view.get(&id).is_some_and(|v| {
+                        v.received && !v.holds(Some(hash)) && v.pending_status != Some(hash)
+                    });
+                    fresh.then_some((id, hash, row))
+                })
+                .collect()
+        };
+        for page in rows.chunks(REPORT_WANTS) {
+            let entries = page.iter().map(|(_, _, row)| row.clone()).collect();
+            let mut s = self.reports().state();
+            let status = frame(RoomScopedFrameKind::ReportStatusRelay {
+                topic,
+                entries: BoundedVec::new(entries).expect("status page"),
+                ext: Default::default(),
+            });
+            if self.admit_report(&mut s, status, &[]) {
+                for (id, hash, _) in page {
+                    s.statuses.insert(*hash, *id);
+                    let v = s.peer(*id);
+                    v.pending_status = Some(*hash);
+                    v.arm(at);
                 }
             }
         }
-        #[cfg(test)]
-        self.shared().pump_for_test(&mut state);
-        drop(state);
-        self.shared().ready.notify_one();
-        accepted
+    }
+    /// Offers what the peer may lack and asks for what this side still wants.
+    pub(in crate::scoped_room::reporting) fn exchange(
+        &self,
+        topic: RoomScopeId,
+        offers: Vec<ReportOffer>,
+        at: u64,
+    ) {
+        let (offers, wants): (Vec<_>, Vec<_>) = {
+            let s = self.reports().state();
+            let offers = offers.into_iter().filter(|o| {
+                s.view
+                    .get(&o.id)
+                    .is_none_or(|v| !v.holds(o.status) && v.offered != Some(o.status))
+            });
+            (offers.collect(), s.wants.iter().copied().collect())
+        };
+        for page in offers.chunks(REPORT_OFFERS) {
+            let authors: Vec<_> = page.iter().map(|o| (o.reporter, o.target)).collect();
+            let mut s = self.reports().state();
+            if self.admit_report(&mut s, exchange_frame(topic, page, &[]), &authors) {
+                for o in page {
+                    let v = s.peer(o.id);
+                    v.offered = Some(o.status);
+                    if o.status.is_none() {
+                        v.arm(at);
+                    }
+                }
+            }
+        }
+        for page in wants.chunks(REPORT_WANTS) {
+            let mut s = self.reports().state();
+            if self.admit_report(&mut s, exchange_frame(topic, &[], page), &[]) {
+                for id in page {
+                    s.wants.remove(id);
+                    s.peer(*id).arm(at);
+                }
+            }
+        }
+    }
+    pub(in crate::scoped_room::reporting) fn send_receipts(
+        &self,
+        topic: RoomScopeId,
+        mut ids: Vec<ReportId>,
+        status: bool,
+        retry: Option<u32>,
+    ) {
+        ids.sort_unstable();
+        ids.dedup();
+        let mut ext = ReportReceiptExt::default();
+        ext.status_receipt = status.then_some(true);
+        ext.retry_after_ms = retry;
+        for part in ids.chunks(REPORT_WANTS) {
+            let receipt = frame(RoomScopedFrameKind::ReportReceipt {
+                topic,
+                reports: BoundedVec::new(part.to_vec()).expect("receipt page"),
+                ext: ext.clone(),
+            });
+            self.admit_report(&mut self.reports().state(), receipt, &[]);
+        }
     }
     pub(crate) fn mark_report_unsupported(&self) {
         let mut s = self.reports().state();
@@ -97,7 +206,8 @@ impl WriterQueue {
             return false;
         }
         s.access = Some(access);
-        // Knowledge is permission-dependent. Rates and refusal backoff are not.
+        // Knowledge is permission-dependent. Rates and backoff are not.
+        s.wants.clear();
         for (_, v) in s.view.iter_mut() {
             *v = PeerView {
                 retry_at: v.retry_at,

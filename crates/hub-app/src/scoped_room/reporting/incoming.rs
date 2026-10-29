@@ -24,8 +24,8 @@ impl Incoming<'_> {
         }
         let (receipts, mut statuses) = self.offers(offers)?;
         statuses.extend(self.wants(remote, wants)?);
-        send_statuses(self.queue, remote, statuses);
-        send_receipts(self.queue, remote, receipts, false, None);
+        self.queue.send_statuses(remote, statuses, self.at);
+        self.queue.send_receipts(remote, receipts, false, None);
         Ok(())
     }
     fn offers(
@@ -34,30 +34,18 @@ impl Incoming<'_> {
     ) -> Result<(Vec<ReportId>, Vec<ReportStatusBytes>), ReportError> {
         let mut receipts = Vec::new();
         let mut statuses = Vec::new();
+        let peer_mod = is_report_moderator(&self.state, self.peer);
+        let shared = |reporter, target| {
+            transport::sharing(self.peer, peer_mod, self.local, reporter, target)
+        };
         for o in offers {
-            if o.target == Some(self.peer)
-                || !transport::sharing(
-                    self.peer,
-                    is_report_moderator(&self.state, self.peer),
-                    self.local,
-                    o.reporter,
-                    o.target,
-                )
-            {
+            if !shared(o.reporter, o.target) {
                 continue;
             }
             let held = self.uc.app.store().private_report_meta(self.room, o.id)?;
             let mut need = o.status.is_none();
             if let Some(m) = held {
-                if m.target_account == Some(self.peer)
-                    || !transport::sharing(
-                        self.peer,
-                        is_report_moderator(&self.state, self.peer),
-                        self.local,
-                        m.reporter,
-                        m.target_account,
-                    )
-                {
+                if !shared(m.reporter, m.target_account) {
                     continue;
                 }
                 self.queue.reports().received(o.id);
@@ -68,7 +56,7 @@ impl Incoming<'_> {
                     .transpose()?;
                 need = o.status.is_some_and(|remote| Some(remote) != hash);
                 receipts.push(o.id);
-                if is_report_moderator(&self.state, self.peer)
+                if peer_mod
                     && o.status != hash
                     && let Some(row) = status
                 {
@@ -104,7 +92,7 @@ impl Incoming<'_> {
             if !self.queue.reports().has_report(id)
                 && let Some(row) = self.uc.app.store().private_report(self.room, id)?
             {
-                send_report(self.queue, remote, row);
+                self.queue.send_report(remote, row, self.at);
             }
             if is_report_moderator(&self.state, self.local)
                 && let Some(row) = self.uc.app.store().private_report_status(self.room, id)?
@@ -144,7 +132,7 @@ impl Incoming<'_> {
             if let Some(delay) = retry {
                 retry = Some(self.queue.reports().refused(id, self.at, delay));
             }
-            send_receipts(self.queue, topic, vec![id], false, retry);
+            self.queue.send_receipts(topic, vec![id], false, retry);
         }
         Ok(())
     }
@@ -165,7 +153,9 @@ impl Incoming<'_> {
                 .app
                 .store()
                 .private_report_meta(self.room, st.report_id)?
-                .is_none_or(|m| m.target_account == Some(self.peer))
+                .is_none_or(|m| {
+                    !transport::sharing(self.peer, true, self.local, m.reporter, m.target_account)
+                })
             {
                 continue;
             }
@@ -185,14 +175,9 @@ impl Incoming<'_> {
                 refused.push(hash);
             }
         }
-        send_receipts(self.queue, topic, receipts, true, None);
-        send_receipts(
-            self.queue,
-            topic,
-            refused,
-            true,
-            Some(transport::RETRY_MIN_MS),
-        );
+        self.queue.send_receipts(topic, receipts, true, None);
+        self.queue
+            .send_receipts(topic, refused, true, Some(transport::RETRY_MIN_MS));
         Ok(())
     }
     pub(super) fn receipts(

@@ -15,35 +15,27 @@ impl ScopedRoomUseCases {
                 return Err(ReportError::Denied);
             }
             let id = report.peek_id()?;
-            if let Some(m) = store.private_report_meta(room, id)? {
-                if !state.is_member(peer)
-                    || !is_report_moderator(&state, local)
-                    || m.target_account == Some(local)
-                    || !transport::sharing(
+            let shared = |reporter, target| {
+                state.is_member(peer)
+                    && is_report_moderator(&state, local)
+                    && transport::sharing(
                         peer,
                         is_report_moderator(&state, peer),
                         local,
-                        m.reporter,
-                        m.target_account,
+                        reporter,
+                        target,
                     )
-                    || m.target_account == Some(peer)
-                {
-                    return Err(ReportError::Denied);
-                }
-                return Ok(id);
+            };
+            if let Some(m) = store.private_report_meta(room, id)? {
+                return if shared(m.reporter, m.target_account) {
+                    Ok(id)
+                } else {
+                    Err(ReportError::Denied)
+                };
             }
             let report = report.decode()?;
             let unverified = report.statement.decode()?;
-            if !recipient(&state, local, unverified.target_account)
-                || !state.is_member(peer)
-                || !transport::sharing(
-                    peer,
-                    is_report_moderator(&state, peer),
-                    local,
-                    unverified.reporter,
-                    unverified.target_account,
-                )
-                || unverified.target_account == Some(peer)
+            if !shared(unverified.reporter, unverified.target_account)
                 || state.is_banned(unverified.reporter)
             {
                 return Err(ReportError::Denied);
@@ -153,15 +145,11 @@ impl ScopedRoomUseCases {
                 .chain((!m.receipts.as_slice().contains(&peer)).then_some(peer))
                 .filter(|id| *id != local && recipient(&state, *id, m.target_account))
                 .count();
+            // A moderator reporter keeps the full row it shares with the other moderators.
+            let delivered = needed > 0 && received >= needed && !is_report_moderator(&state, local);
             if m.reporter == local
                 && peer != local
-                && store.receipt_private_report_by(
-                    room,
-                    id,
-                    local,
-                    peer,
-                    needed > 0 && received >= needed,
-                )?
+                && store.receipt_private_report_by(room, id, local, peer, delivered)?
             {
                 invalidate_reports(&self.app, room, None);
             }

@@ -2155,7 +2155,7 @@ async fn run_scoped_sync_loop_body(
     viewing.tell(queue);
     mention_notice::session_started(app, room_id, peer_account_id, queue)?;
     join_request_relay::session_started(app, room_id, peer_account_id, queue);
-    super::reporting::session_changed(app, room_id, peer_account_id, queue, true).await;
+    super::reporting::session_changed(app, room_id, peer_account_id, queue, true);
     // ADR 0055 plan slice S46g: the channel objects this device reads and
     // does not hold, which its history's widening leaves it without.
     want_objects(app, room_id, peer_account_id, &mut peer)?;
@@ -2347,8 +2347,7 @@ async fn run_scoped_sync_loop_body(
                 )?;
             }
             LoopStep::ReportChanged => {
-                super::reporting::session_changed(app, room_id, peer_account_id, queue, false)
-                    .await;
+                super::reporting::session_changed(app, room_id, peer_account_id, queue, false);
             }
             LoopStep::Tick => {
                 queue

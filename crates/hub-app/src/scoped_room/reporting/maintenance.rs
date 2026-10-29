@@ -2,20 +2,19 @@ use super::*;
 use hub_store::reporting::ReportMaintenance;
 use std::{collections::VecDeque, sync::Condvar};
 
-pub(super) const PENDING_ROOMS: usize = 128;
 #[derive(Clone, Copy)]
 pub(super) struct Request {
     pub local: AccountId,
     pub purge: bool,
     pub invalidate: bool,
 }
-pub(super) struct Maintenance {
-    pub pending: Arc<Mutex<Option<VecDeque<(RoomId, Request)>>>>,
+pub(in crate::scoped_room) struct Maintenance {
+    pub(super) pending: Arc<Mutex<Option<VecDeque<(RoomId, Request)>>>>,
     changed: Arc<Condvar>,
     #[cfg(test)]
-    pub gate: Arc<Mutex<()>>,
+    pub(super) gate: Arc<Mutex<()>>,
     #[cfg(test)]
-    pub running: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) running: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Maintenance {
     pub(super) fn new(app: &HubApp) -> Self {
@@ -25,7 +24,6 @@ impl Maintenance {
         let store = Arc::downgrade(&app.store);
         let governances = Arc::downgrade(app.scoped_room_runtime.governances());
         let publisher = Arc::downgrade(&app.state_invalidations);
-        let seen = Arc::downgrade(&app.scoped_room_runtime.reporting.seen);
         #[cfg(test)]
         let gate = Arc::new(Mutex::new(()));
         #[cfg(test)]
@@ -45,7 +43,6 @@ impl Maintenance {
                 };
                 #[cfg(test)]
                 active.store(true, std::sync::atomic::Ordering::SeqCst);
-                wake.notify_all();
                 drop(pending);
                 #[cfg(test)]
                 let _pause = pause.lock().unwrap_or_else(PoisonError::into_inner);
@@ -53,15 +50,7 @@ impl Maintenance {
                     return;
                 };
                 let state = governances.upgrade().and_then(|g| g.current_state(room));
-                let complete = clean(&store, &publisher, room, request, state);
-                if let Some(seen) = seen.upgrade() {
-                    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-                    if complete {
-                        seen.insert(room, ());
-                    } else {
-                        seen.remove(&room);
-                    }
-                }
+                clean(&store, &publisher, room, request, state);
                 #[cfg(test)]
                 active.store(false, std::sync::atomic::Ordering::SeqCst);
             }
@@ -75,26 +64,18 @@ impl Maintenance {
             running,
         }
     }
+    /// Never waits: requests coalesce per room, and only rooms with an evaluator ask.
     pub(super) fn request(&self, room: RoomId, request: Request) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            let rooms = pending.as_mut().expect("dispatcher lives during admission");
-            if let Some((_, held)) = rooms.iter_mut().find(|(id, _)| *id == room) {
-                held.local = request.local;
-                held.purge |= request.purge;
-                held.invalidate |= request.invalidate;
-                return;
-            }
-            if rooms.len() < PENDING_ROOMS {
-                rooms.push_back((room, request));
-                self.changed.notify_all();
-                return;
-            }
-            pending = self
-                .changed
-                .wait(pending)
-                .unwrap_or_else(PoisonError::into_inner);
+        let rooms = pending.as_mut().expect("dispatcher lives during admission");
+        if let Some((_, held)) = rooms.iter_mut().find(|(id, _)| *id == room) {
+            held.local = request.local;
+            held.purge |= request.purge;
+            held.invalidate |= request.invalidate;
+        } else {
+            rooms.push_back((room, request));
         }
+        self.changed.notify_all();
     }
 }
 impl Drop for Maintenance {
@@ -110,9 +91,9 @@ fn clean(
     room: RoomId,
     request: Request,
     state: Option<Arc<GovernanceState>>,
-) -> bool {
+) {
     if state.is_none() && !request.purge {
-        return false;
+        return;
     }
     let moderator = state
         .as_ref()
@@ -127,7 +108,6 @@ fn clean(
         &banned,
         (request.purge || !moderator).then_some(request.local),
     );
-    let success = result.is_ok();
     if result.is_ok_and(|change| change == ReportMaintenance::ReportsChanged || request.invalidate)
     {
         let _ = publisher.publish(
@@ -135,5 +115,4 @@ fn clean(
             [StateInvalidationScope::SpaceReports { room_id: room }],
         );
     }
-    success
 }

@@ -191,7 +191,7 @@ pub(super) const SCOPED_SYNC_WRITE_STALL_LIMIT: Duration = Duration::from_secs(3
 
 /// A frame's class (see the module doc's "Classes").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::scoped_room) enum FrameClass {
+enum FrameClass {
     Control,
     Repair,
     Live,
@@ -302,7 +302,7 @@ impl FrameKey {
 /// push, when it expires unsent.
 pub(super) struct QueuedFrame {
     pub(super) frame: RoomScopedFrame,
-    pub(in crate::scoped_room) encoded_len: usize,
+    encoded_len: usize,
     class: FrameClass,
     key: Option<FrameKey>,
     expires_at: Option<Instant>,
@@ -313,10 +313,7 @@ pub(super) struct QueuedFrame {
 }
 
 impl QueuedFrame {
-    pub(in crate::scoped_room) fn new(
-        frame: RoomScopedFrame,
-        class: FrameClass,
-    ) -> Result<Self, ScopedSyncError> {
+    fn new(frame: RoomScopedFrame, class: FrameClass) -> Result<Self, ScopedSyncError> {
         let encoded_len = encode_canonical_body(&frame)?.len();
         let key = match class {
             FrameClass::Control | FrameClass::Ephemeral => FrameKey::of(&frame),
@@ -335,7 +332,7 @@ impl QueuedFrame {
 
 /// What one queue holds; see the module doc.
 #[derive(Default)]
-pub(in crate::scoped_room) struct QueueState {
+struct QueueState {
     /// Waiting frames, per class, oldest first.
     queues: [VecDeque<QueuedFrame>; CLASSES],
     /// Bytes queued and not yet written, per class: a frame the writer took
@@ -370,7 +367,7 @@ impl QueueState {
     /// whether it was taken. `requested` marks a graft's answer. A frame
     /// showing a withheld topic is never taken (module doc "Authority
     /// loss").
-    pub(in crate::scoped_room) fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
+    fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
         if self.closing {
             return false;
         }
@@ -861,12 +858,12 @@ fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
     })
 }
 
-pub(in crate::scoped_room) struct QueueShared {
-    pub(in crate::scoped_room) reports: super::reporting::transport::Session,
+struct QueueShared {
+    reports: super::reporting::transport::Session,
     #[cfg(feature = "swarm-hooks")]
     trace_context: OnceLock<super::sync_trace::Context>,
     state: Mutex<QueueState>,
-    pub(in crate::scoped_room) ready: Notify,
+    ready: Notify,
     capacity: Notify,
     /// SP-4: set once a session of another account starts its writer
     /// ([`WriterQueue::gate_evidence`]).
@@ -876,14 +873,14 @@ pub(in crate::scoped_room) struct QueueShared {
 }
 
 impl QueueShared {
-    pub(in crate::scoped_room) fn state(&self) -> MutexGuard<'_, QueueState> {
+    fn state(&self) -> MutexGuard<'_, QueueState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes `queued` (see [`QueueState::admit`]) and wakes the writer.
     /// Delivery evidence is stamped with the relayed commits it waits for
     /// (module doc "Delivery evidence waits for the disk").
-    pub(in crate::scoped_room) fn admit(&self, mut queued: QueuedFrame, requested: bool) -> bool {
+    fn admit(&self, mut queued: QueuedFrame, requested: bool) -> bool {
         #[cfg(feature = "swarm-hooks")]
         let trace = self.trace_context.get().and_then(|context| {
             super::sync_trace::metadata(&queued.frame).map(|metadata| (*context, metadata))
@@ -984,7 +981,7 @@ impl QueueShared {
     /// Test-only: a stand-in queue hands every frame it takes to its test at
     /// once, still charged until the test writes it.
     #[cfg(test)]
-    pub(in crate::scoped_room) fn pump_for_test(&self, state: &mut QueueState) {
+    fn pump_for_test(&self, state: &mut QueueState) {
         let Some(sink) = &self.test_sink else {
             return;
         };
@@ -1034,11 +1031,21 @@ pub(super) struct WriterQueue {
 }
 
 impl WriterQueue {
-    pub(crate) fn reports(&self) -> &super::reporting::transport::Session {
+    pub(super) fn reports(&self) -> &super::reporting::transport::Session {
         &self.shared().reports
     }
 
-    pub(in crate::scoped_room) fn discard_report_frames(&self) {
+    /// Whether `frame` still waits for the writer.
+    pub(super) fn holds(&self, frame: &RoomScopedFrame) -> bool {
+        self.shared()
+            .state()
+            .queues
+            .iter()
+            .flatten()
+            .any(|queued| queued.frame == *frame)
+    }
+
+    pub(super) fn discard_report_frames(&self) {
         let mut state = self.shared().state();
         let mut dropped = [0_usize; CLASSES];
         for (queue, bytes) in state.queues.iter_mut().zip(&mut dropped) {
@@ -1165,7 +1172,7 @@ impl WriterQueue {
         self.shared().capacity.notified().await;
     }
 
-    pub(in crate::scoped_room) fn shared(&self) -> &QueueShared {
+    fn shared(&self) -> &QueueShared {
         &self.handle.shared
     }
 

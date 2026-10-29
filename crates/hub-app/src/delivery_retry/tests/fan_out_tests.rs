@@ -30,7 +30,7 @@ use hub_core::{
     receipt::ReceiptUnsigned,
     wire::{ContentType, ReceiptStatus, WireVersion},
 };
-use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::DeviceKeyBundle;
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, IrohEndpoint, IrohEndpointAddr, IrohSecretKey,
 };
@@ -163,9 +163,7 @@ struct FanOutFixture {
 
 impl FanOutFixture {
     fn new() -> Self {
-        Self::with_local(RelationshipAccountFixture::new(LOCAL_MNEMONIC, 101))
-    }
-    fn with_local(local: RelationshipAccountFixture) -> Self {
+        let local = RelationshipAccountFixture::new(LOCAL_MNEMONIC, 101);
         let mut peer = RelationshipAccountFixture::new(PEER_MNEMONIC, 81);
         let siblings = add_devices(&mut peer, &SIBLING_MARKERS);
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
@@ -981,14 +979,7 @@ fn connection_queued(listener: &std::net::TcpListener) -> bool {
 /// would have shown a connection.
 #[tokio::test(start_paused = true)]
 async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mailbox() {
-    // Privacy policies are keyed by endpoint id; concurrent fixtures must not rebind this one.
-    let mut endpoint_key = [0; 32];
-    OsEntropy.fill(&mut endpoint_key).unwrap();
-    let fixture = FanOutFixture::with_local(RelationshipAccountFixture::with_endpoint(
-        LOCAL_MNEMONIC,
-        101,
-        IrohSecretKey::from_bytes(&endpoint_key),
-    ));
+    let fixture = FanOutFixture::new();
     // The peer's relay: a port that takes connections and answers none.
     let untrusted = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     untrusted.set_nonblocking(true).unwrap();

@@ -29,7 +29,7 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
     let sibling = WriterQueue::new();
     for queue in [&first, &sibling] {
         queue.set_report_access(owner.id, member.id, true, true, true);
-        assert!(send_report(queue, topic(room).unwrap(), report.clone()));
+        assert!(queue.send_report(topic(room).unwrap(), report.clone(), at));
         assert!(!queue.reports().has_report(id));
     }
     owner
@@ -44,7 +44,7 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         .unwrap()
         .unwrap();
     let hash = report_status_id(status.decode().unwrap().statement.as_bytes());
-    send_statuses(&first, topic(room).unwrap(), vec![status.clone()]);
+    first.send_statuses(topic(room).unwrap(), vec![status.clone()], at);
     assert_eq!(first.reports().pending_status(hash), None);
     receive_stored(
         &owner.app,
@@ -101,17 +101,7 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
     assert!(first.reports().has_version(id, Some(hash)));
     assert!(!sibling.reports().has_version(id, Some(hash)));
     first.mark_report_unsupported();
-    assert!(!first.report_frame(
-        RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportRelay {
-                topic: topic(room).unwrap(),
-                entries: BoundedVec::new(vec![report]).unwrap(),
-                ext: Default::default()
-            }
-        },
-        0
-    ));
+    assert!(!first.send_report(topic(room).unwrap(), report, at));
 }
 
 #[test]

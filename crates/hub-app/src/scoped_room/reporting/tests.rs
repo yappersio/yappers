@@ -1,4 +1,4 @@
-use super::session::{exchange as exchange_frames, offer_changes, receive_stored, session_context};
+use super::session::{offer_changes, receive_stored, session_context};
 use super::*;
 use crate::{InitialVaultProtector, UnlockedLocalDevice};
 use hub_core::bounded::BoundedString;
@@ -58,6 +58,10 @@ fn joined(owner: &Account, member: &Account) -> RoomId {
         .create_space(owner.device(), "Reports", 1000)
         .unwrap()
         .room_id;
+    join(owner, member, room, 1010);
+    room
+}
+fn join(owner: &Account, member: &Account, room: RoomId, at: u64) {
     for (a, b) in [(owner, member), (member, owner)] {
         a.app.scoped_rooms().register_account_authority(
             b.app.scoped_rooms().local_account_authority(room).unwrap(),
@@ -66,18 +70,18 @@ fn joined(owner: &Account, member: &Account) -> RoomId {
     let ticket = owner
         .app
         .scoped_rooms()
-        .invite(owner.device(), room, member.id, 1010)
+        .invite(owner.device(), room, member.id, at)
         .unwrap();
     exchange(owner, member, room);
     let request = member
         .app
         .scoped_rooms()
-        .request_join(member.device(), &ticket, 1020)
+        .request_join(member.device(), &ticket, at + 10)
         .unwrap();
     let accepted = member
         .app
         .scoped_rooms()
-        .accept_join(member.device(), &ticket, request, 1030)
+        .accept_join(member.device(), &ticket, request, at + 20)
         .unwrap();
     owner
         .app
@@ -85,7 +89,6 @@ fn joined(owner: &Account, member: &Account) -> RoomId {
         .import_operations(room, vec![accepted], vec![])
         .unwrap();
     exchange(owner, member, room);
-    room
 }
 fn statement(author: &Account, room: RoomId, target: AccountId) -> ReportStatement {
     ReportStatement {

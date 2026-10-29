@@ -117,6 +117,8 @@ pub(super) struct RoomGovernance {
     last_state: Option<Arc<GovernanceState>>,
     /// The writer whose changes have not landed yet, if any.
     uncommitted: Option<Uncommitted>,
+    /// Reporting checked this evaluator's committed state once since it was loaded.
+    reports_seen: bool,
     /// The records this device authored and inserted but has not committed
     /// yet, and every stored record whose standing their insertion changed.
     authored: BTreeMap<RoomOperationId, GovernanceInput>,
@@ -966,6 +968,7 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         #[cfg(test)]
         last_state: None,
         uncommitted: None,
+        reports_seen: false,
         authored: BTreeMap::new(),
         authored_changed: BTreeSet::new(),
         line_cache: BTreeMap::new(),
@@ -1078,7 +1081,13 @@ fn with<T>(
 ) -> Result<T, ScopedRoomError> {
     let slot = app.scoped_room_runtime.governances().slot(room_id);
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cold = None;
     let result = current(app, room_id, &mut guard).and_then(|governance| {
+        if governance.uncommitted.is_none()
+            && !std::mem::replace(&mut governance.reports_seen, true)
+        {
+            cold = Some(governance.state());
+        }
         let result = f(governance);
         if result.is_ok() {
             let kind = governance.uncommitted.as_ref().map_or_else(
@@ -1101,6 +1110,10 @@ fn with<T>(
     }) {
         *guard = None;
     }
+    drop(guard);
+    if let Some(state) = cold {
+        super::reporting::permissions_changed(app, room_id, None, &state, true);
+    }
     result
 }
 
@@ -1118,11 +1131,7 @@ pub(super) fn state(
     app: &HubApp,
     room_id: RoomId,
 ) -> Result<Arc<GovernanceState>, ScopedRoomError> {
-    let (state, committed) = with(app, room_id, |g| Ok((g.read(), g.uncommitted.is_none())))?;
-    if committed {
-        super::reporting::permissions_changed(app, room_id, None, &state);
-    }
-    Ok(state)
+    with(app, room_id, |governance| Ok(governance.read()))
 }
 
 /// Whether an anchor naming `heads` holds the loss `loss` in `room_id`'s
@@ -1595,9 +1604,10 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
             .relay_pin_changes()
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
+    let cold = !std::mem::replace(&mut governance.reports_seen, true);
     let state = governance.read();
     drop(guard);
-    super::reporting::permissions_changed(app, room_id, before.as_deref(), &state);
+    super::reporting::permissions_changed(app, room_id, before.as_deref(), &state, cold);
 }
 
 /// Records that the commit of an admission that went through [`admit`]
@@ -1614,9 +1624,10 @@ pub(super) fn landed(app: &HubApp, room_id: RoomId) {
             .relay_pin_changes()
             .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
+    let cold = !std::mem::replace(&mut governance.reports_seen, true);
     let state = governance.read();
     drop(guard);
-    super::reporting::permissions_changed(app, room_id, before.as_deref(), &state);
+    super::reporting::permissions_changed(app, room_id, before.as_deref(), &state, cold);
 }
 
 /// How admission's stage 2 judged one governance candidate.

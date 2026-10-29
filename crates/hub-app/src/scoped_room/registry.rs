@@ -487,7 +487,7 @@ const KEYS_WANTED: usize = 1_024;
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
-    pub(super) reporting: super::reporting::ReportRuntime,
+    pub(super) report_maintenance: OnceLock<super::reporting::Maintenance>,
     #[cfg(test)]
     pub(super) first_control: Mutex<Option<hub_core::room_scoped_session::RoomScopedFrame>>,
     #[cfg(test)]
@@ -1509,7 +1509,6 @@ impl ScopedRoomRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        self.reporting.forget_history();
         self.epoch_key_failures.forget_what_the_store_lost();
         self.authority_cache.forget_what_the_store_lost();
         self.member_profiles.forget_what_the_store_lost();

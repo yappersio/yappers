@@ -30,9 +30,9 @@ pub use authority::is_report_moderator;
 use authority::{key_at, moderator_at, recipient, required, verified};
 use incoming::Incoming;
 use lifecycle::invalidate_reports;
-pub(super) use lifecycle::{ReportRuntime, permissions_changed};
+pub(super) use lifecycle::permissions_changed;
+pub(super) use maintenance::Maintenance;
 pub(super) use session::{received, session_changed};
-use session::{send_receipts, send_report, send_statuses};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReportError {

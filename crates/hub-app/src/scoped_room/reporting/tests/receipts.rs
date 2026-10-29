@@ -93,7 +93,7 @@ fn reporting_receipt_resumes_after_actual_writer_saturation() {
         .private_report(room, id)
         .unwrap()
         .unwrap();
-    assert!(send_report(&sender, topic(room).unwrap(), body));
+    assert!(sender.send_report(topic(room).unwrap(), body, at));
     let payload = outgoing.try_recv().unwrap().frame;
     let filler = RoomScopedFrame {
         version: WireVersion::new(),
@@ -116,7 +116,15 @@ fn reporting_receipt_resumes_after_actual_writer_saturation() {
     );
     receiver.drain_queued_for_test();
     sender.reports().tick(at + 60_000);
-    offer_changes(&member.app, room, owner.id, &sender, Some(vec![id])).unwrap();
+    offer_changes(
+        &member.app,
+        room,
+        owner.id,
+        &sender,
+        Some(vec![id]),
+        at + 60_000,
+    )
+    .unwrap();
     while let Ok(frame) = outgoing.try_recv() {
         deliver(&owner, &member, room, &receiver, frame.frame, at + 60_000);
     }
@@ -166,4 +174,54 @@ fn reporting_required_receipts_compact_outbox_and_allow_a_seventeenth_report() {
         );
         assert!(uc.report_delivery(room, id).unwrap().0);
     }
+}
+
+#[test]
+fn reporting_moderator_reporter_keeps_the_row_it_shares() {
+    let (owner, member, room) = moderators();
+    let id = submit(&owner, room, 1, now().unwrap());
+    let uc = owner.app.scoped_rooms();
+    uc.receive_report_receipt(room, member.id, topic(room).unwrap(), id)
+        .unwrap();
+    assert!(uc.report_delivery(room, id).unwrap().0);
+    let store = owner.app.store();
+    assert_eq!(
+        store.private_report_meta(room, id).unwrap().unwrap().state,
+        ReportState::Open
+    );
+    assert!(store.private_report(room, id).unwrap().is_some());
+}
+
+#[test]
+fn reporting_compacted_outbox_is_not_offered_when_more_moderators_are_required() {
+    let owner = Account::new();
+    let member = Account::new();
+    let third = Account::new();
+    let room = joined(&owner, &member);
+    for (a, b) in [(&member, &third), (&third, &member)] {
+        a.app.scoped_rooms().register_account_authority(
+            b.app.scoped_rooms().local_account_authority(room).unwrap(),
+        );
+    }
+    join(&owner, &third, room, 1040);
+    let at = now().unwrap();
+    let id = submit(&member, room, 1, at);
+    member
+        .app
+        .scoped_rooms()
+        .receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, third.id, 1080)
+        .unwrap();
+    exchange(&owner, &member, room);
+    let (queue, mut frames) = WriterQueue::new_for_test();
+    access(&queue, &member, &third, room);
+    offer_changes(&member.app, room, third.id, &queue, None, at).unwrap();
+    assert!(
+        frames.try_recv().is_err(),
+        "no body is left to serve the new moderator"
+    );
 }

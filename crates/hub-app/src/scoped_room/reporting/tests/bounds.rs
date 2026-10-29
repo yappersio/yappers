@@ -1,32 +1,38 @@
-use super::super::{
-    lifecycle::HISTORY_LIMIT,
-    maintenance::{Maintenance, PENDING_ROOMS, Request},
-};
+use super::super::maintenance::{Maintenance, Request};
 use super::*;
 
+fn maintenance(app: &Arc<HubApp>) -> &Maintenance {
+    app.scoped_room_runtime
+        .report_maintenance
+        .get_or_init(|| Maintenance::new(app))
+}
+/// Holds the dispatcher at its test gate, so later requests stay pending.
+fn park(maintenance: &Maintenance) -> std::sync::MutexGuard<'_, ()> {
+    eventually(|| maintenance_idle(maintenance));
+    let gate = maintenance.gate.lock().unwrap();
+    maintenance.request(room_id(0), request(AccountId::from_bytes([1; 32])));
+    eventually(|| pending_count(maintenance) == 0);
+    gate
+}
+
 #[test]
-fn reporting_cold_history_is_capped_and_retains_no_governance() {
+fn reporting_cold_check_runs_once_per_loaded_evaluator() {
     let owner = Account::new();
     let member = Account::new();
     let room = joined(&owner, &member);
-    let state = governance::state(&owner.app, room).unwrap();
-    let strong = Arc::strong_count(&state);
-    let runtime = &owner.app.scoped_room_runtime.reporting;
-    for n in 0..4 * HISTORY_LIMIT {
-        permissions_changed(&owner.app, room_id(n), None, &state);
+    submit(&member, room, 1, now().unwrap());
+    let maintenance = maintenance(&member.app);
+    for reload in [true, false, true] {
+        let gate = park(maintenance);
+        if reload {
+            governance::reload(&member.app, room);
+        }
+        for _ in 0..3 {
+            governance::state(&member.app, room).unwrap();
+        }
+        assert_eq!(pending_count(maintenance), usize::from(reload));
+        drop(gate);
     }
-    let seen = runtime.seen.lock().unwrap();
-    assert_eq!(
-        (0..4 * HISTORY_LIMIT)
-            .filter(|n| seen.contains(&room_id(*n)))
-            .count(),
-        HISTORY_LIMIT
-    );
-    assert!(!seen.contains(&room_id(0)));
-    drop(seen);
-    assert_eq!(Arc::strong_count(&state), strong);
-    runtime.forget_history();
-    assert!((0..4 * HISTORY_LIMIT).all(|n| !runtime.seen.lock().unwrap().contains(&room_id(n))));
 }
 
 #[test]
@@ -46,12 +52,9 @@ fn reporting_cold_cleanup_recovers_an_interrupted_purge_after_reopen() {
             at,
         )
         .unwrap();
-    let runtime = &member.app.scoped_room_runtime.reporting;
-    let maintenance = runtime
-        .maintenance
-        .get_or_init(|| Maintenance::new(&member.app));
-    eventually(|| maintenance_idle(maintenance));
+    let maintenance = maintenance(&member.app);
     let gate = maintenance.gate.clone();
+    eventually(|| maintenance_idle(maintenance));
     let held = gate.lock().unwrap();
     maintenance.request(room_id(0), request(member.id));
     eventually(|| pending_count(maintenance) == 0);
@@ -127,16 +130,10 @@ fn reporting_maintenance_coalesces_churn_and_preserves_purge_across_repromotion(
     member_rooms
         .receive_report(room, owner.id, topic(room).unwrap(), bytes, at)
         .unwrap();
-    let runtime = &member.app.scoped_room_runtime.reporting;
-    let maintenance = runtime
-        .maintenance
-        .get_or_init(|| Maintenance::new(&member.app));
+    let maintenance = maintenance(&member.app);
     let store = member.app.store();
     let owner_rooms = owner.app.scoped_rooms();
-    eventually(|| maintenance_idle(maintenance));
-    let gate = maintenance.gate.lock().unwrap();
-    maintenance.request(room_id(0), request(member.id));
-    eventually(|| pending_count(maintenance) == 0);
+    let gate = park(maintenance);
     owner_rooms
         .remove_admin(owner.device(), room, member.id, at + 1)
         .unwrap();
@@ -160,55 +157,6 @@ fn reporting_maintenance_coalesces_churn_and_preserves_purge_across_repromotion(
     assert!(store.private_report(room, id).unwrap().is_none());
 }
 #[test]
-fn reporting_maintenance_cross_room_saturation_releases_admission() {
-    let account = Account::new();
-    let maintenance = Arc::new(Maintenance::new(&account.app));
-    let gate = maintenance.gate.lock().unwrap();
-    maintenance.request(room_id(0), request(account.id));
-    eventually(|| pending_count(&maintenance) == 0);
-    for n in 1..=PENDING_ROOMS {
-        maintenance.request(room_id(n), request(account.id));
-    }
-    let (sent, received) = std::sync::mpsc::channel();
-    let worker = maintenance.clone();
-    let local = account.id;
-    let producer = std::thread::spawn(move || {
-        sent.send(()).unwrap();
-        for n in PENDING_ROOMS + 1..=2 * PENDING_ROOMS {
-            worker.request(room_id(n), request(local));
-        }
-        sent.send(()).unwrap();
-    });
-    received
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    assert!(
-        received
-            .recv_timeout(std::time::Duration::from_millis(20))
-            .is_err()
-    );
-    assert_eq!(pending_count(&maintenance), PENDING_ROOMS);
-    // Coalescing a privacy purge must also work while new rooms wait for capacity.
-    maintenance.request(
-        room_id(1),
-        Request {
-            purge: true,
-            ..request(local)
-        },
-    );
-    {
-        let pending = maintenance.pending.lock().unwrap();
-        assert!(pending.as_ref().unwrap().front().unwrap().1.purge);
-    }
-    drop(gate);
-    received
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    producer.join().unwrap();
-    eventually(|| pending_count(&maintenance) == 0);
-}
-
-#[test]
 fn reporting_empty_demotion_starts_no_background_store_owner() {
     let (owner, member, room) = moderators();
     owner
@@ -221,8 +169,7 @@ fn reporting_empty_demotion_starts_no_background_store_owner() {
         member
             .app
             .scoped_room_runtime
-            .reporting
-            .maintenance
+            .report_maintenance
             .get()
             .is_none()
     );

@@ -9,7 +9,7 @@ mod reporting_tests {
         ids::{DeviceId, RoomId},
         wire::Ed25519Signature,
     };
-    pub(super) fn frame(reporter: AccountId) -> RoomScopedFrame {
+    pub(super) fn report(reporter: AccountId) -> ReportBytes {
         let statement = CanonicalBytes::from_value(&ReportStatement {
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([7; 32]),
@@ -35,68 +35,85 @@ mod reporting_tests {
             signature: Ed25519Signature::from_bytes([1; 64]),
             ext: Default::default(),
         };
-        RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportRelay {
-                topic: RoomScopeId::from_bytes([7; 32]),
-                entries: BoundedVec::new(vec![ReportBytes::from_value(&report).unwrap()]).unwrap(),
-                ext: Default::default(),
-            },
-        }
+        ReportBytes::from_value(&report).unwrap()
     }
+    pub(super) const TOPIC: RoomScopeId = RoomScopeId::from_bytes([7; 32]);
     #[test]
     fn reporting_queue_revokes_waiting_frames_and_refuses_ordinary_recipients() {
         let local = AccountId::from_bytes([1; 32]);
         let peer = AccountId::from_bytes([3; 32]);
         let reporter = AccountId::from_bytes([2; 32]);
         let queue = WriterQueue::new();
-        assert!(!queue.report_frame(frame(reporter), 0));
+        assert!(!queue.send_report(TOPIC, report(reporter), 0));
         queue.set_report_access(local, peer, true, true, true);
-        assert!(queue.report_frame(frame(reporter), 0));
+        assert!(queue.send_report(TOPIC, report(reporter), 0));
         queue.set_report_access(local, peer, true, true, false);
         assert!(queue.drain_queued_for_test().is_empty());
-        assert!(!queue.report_frame(frame(reporter), 0));
+        assert!(!queue.send_report(TOPIC, report(reporter), 0));
         queue.set_report_access(local, peer, true, false, true);
-        assert!(!queue.report_frame(frame(reporter), 0));
-        assert!(queue.report_frame(frame(local), 0));
-        queue.withhold_topics(&[RoomScopeId::from_bytes([7; 32])]);
+        assert!(!queue.send_report(TOPIC, report(reporter), 0));
+        assert!(queue.send_report(TOPIC, report(local), 0));
+        queue.withhold_topics(&[TOPIC]);
         assert!(queue.drain_queued_for_test().is_empty());
+    }
+    #[test]
+    fn reporting_queued_or_unanswered_bodies_are_not_enqueued_twice() {
+        let (local, peer) = (
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([3; 32]),
+        );
+        let due = u64::from(RETRY_MIN_MS);
+        let queue = WriterQueue::new();
+        queue.set_report_access(local, peer, true, true, true);
+        assert!(queue.send_report(TOPIC, report(local), 0));
+        queue.reports().tick(due);
+        assert!(queue.send_report(TOPIC, report(local), due));
+        assert_eq!(
+            queue.drain_queued_for_test().len(),
+            1,
+            "a queued body is kept once"
+        );
+        assert!(queue.send_report(TOPIC, report(local), due));
+        assert!(
+            queue.drain_queued_for_test().is_empty(),
+            "an unanswered body waits"
+        );
     }
 }
 
 #[cfg(test)]
 mod reporting_exchange_gate_tests {
     use super::*;
-    use hub_core::{
-        bounded::BoundedVec,
-        reporting::{ReportId, ReportOffer},
-    };
+    use hub_core::reporting::{ReportId, ReportOffer};
     #[test]
     fn reporting_metadata_and_wants_require_the_receiving_and_requesting_moderator() {
         let queue = WriterQueue::new();
         let local = AccountId::from_bytes([1; 32]);
         let peer = AccountId::from_bytes([2; 32]);
-        let frame = |offers, want| RoomScopedFrame {
-            version: hub_core::wire::WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportExchange {
-                topic: RoomScopeId::from_bytes([3; 32]),
-                offers: BoundedVec::new(offers).unwrap(),
-                want: BoundedVec::new(want).unwrap(),
-                ext: Default::default(),
-            },
-        };
+        let topic = RoomScopeId::from_bytes([3; 32]);
         let offer = ReportOffer {
             id: ReportId::from_bytes([4; 32]),
             reporter: local,
             target: None,
             status: None,
         };
-        queue.set_report_access(local, peer, true, true, false);
-        assert!(!queue.report_frame(frame(vec![offer.clone()], vec![]), 0));
-        assert!(queue.report_frame(frame(vec![], vec![offer.id]), 0));
-        queue.set_report_access(local, peer, true, false, true);
-        assert!(queue.report_frame(frame(vec![offer.clone()], vec![]), 0));
-        assert!(!queue.report_frame(frame(vec![], vec![offer.id]), 0));
+        let sent = || queue.drain_queued_for_test().len();
+        for (local_mod, peer_mod) in [(true, false), (false, true)] {
+            queue.set_report_access(local, peer, true, local_mod, peer_mod);
+            queue.exchange(topic, vec![offer.clone()], 0);
+            assert_eq!(
+                sent(),
+                usize::from(peer_mod),
+                "offers need a moderator peer"
+            );
+            queue.reports().request(offer.id, None);
+            queue.exchange(topic, vec![], 0);
+            assert_eq!(
+                sent(),
+                usize::from(local_mod),
+                "wants need a moderator here"
+            );
+        }
     }
     #[test]
     fn reporting_receipt_cache_evicts_the_oldest_arrival_not_the_smallest_id() {
@@ -122,16 +139,18 @@ mod reporting_exchange_gate_tests {
             queue.reports().changed(Some(ReportId::from_bytes(id)));
             queue.reports().changed(Some(ReportId::from_bytes(id)));
         }
-        assert_eq!(queue.reports().take_changes(false).unwrap().len(), 300);
-        assert!(other.reports().take_changes(false).unwrap().is_empty());
+        assert_eq!(queue.reports().take_changes().unwrap().len(), 300);
+        assert!(other.reports().take_changes().unwrap().is_empty());
+        assert!(queue.reports().begin_refresh(false));
         for n in 0u64..10_000 {
             let mut id = [3; 32];
             id[..8].copy_from_slice(&n.to_be_bytes());
             queue.reports().changed(Some(ReportId::from_bytes(id)));
+            assert!(!queue.reports().begin_refresh(false));
         }
         assert!(queue.reports().state().dirty.len() <= hub_store::reporting::MAX_ROOM_ENTRIES);
         queue.reports().changed(None);
-        assert!(queue.reports().take_changes(false).is_none());
+        assert!(queue.reports().take_changes().is_none());
     }
     #[test]
     fn reporting_full_request_cache_accepts_a_new_version_of_an_existing_id() {
@@ -273,13 +292,14 @@ mod reporting_exchange_gate_tests {
             ReportId::from_bytes(b)
         };
         for n in 0..9000 {
-            assert!(queue.reports().offer(id(n), None));
+            queue.reports().received(id(n));
             assert!(queue.reports().request(id(n), None));
         }
         let state = queue.reports().state();
         assert!(state.view.get(&id(0)).is_none());
         let v = state.view.get(&id(8999)).unwrap();
-        assert!(v.offered.is_some() && v.requested.is_some());
+        assert!(v.received && v.requested.is_some());
+        assert!(state.wants.len() <= hub_store::reporting::MAX_ROOM_ENTRIES);
     }
     #[test]
     fn reporting_idle_workers_leave_the_blocking_pool_available() {
@@ -314,6 +334,7 @@ fn reporting_rates_refill_on_tick_and_refusals_back_off_without_reconnect() {
     let local = AccountId::from_bytes([1; 32]);
     let peer = AccountId::from_bytes([2; 32]);
     let id = ReportId::from_bytes([3; 32]);
+    let retry_at = || queue.reports().state().view.get(&id).unwrap().retry_at;
     queue.set_report_access(local, peer, true, true, false);
     let mut at = 1;
     for round in 0..70 {
@@ -326,30 +347,33 @@ fn reporting_rates_refill_on_tick_and_refusals_back_off_without_reconnect() {
             !queue.reports().charge(1),
             "access changes must not reset rates"
         );
-        let delay = queue.reports().refused(id, at, RETRY_MIN_MS);
+        let delay = u64::from(queue.reports().refused(id, at, RETRY_MIN_MS));
         assert_eq!(
             delay,
-            RETRY_MIN_MS
-                .saturating_mul(1 << round.min(6))
-                .min(RETRY_MAX_MS)
+            u64::from(
+                RETRY_MIN_MS
+                    .saturating_mul(1 << round.min(6))
+                    .min(RETRY_MAX_MS)
+            )
         );
-        assert!(
-            queue
-                .reports()
-                .retries(at + u64::from(delay) - 1)
-                .is_empty()
-        );
-        at += u64::from(delay);
+        queue.reports().tick(at + delay - 1);
+        assert_eq!(retry_at(), at + delay);
+        at += delay;
         queue.reports().tick(at);
-        assert!(queue.reports().state().ready(id, at));
+        assert!(retry_at() > at, "a due retry backs off further");
     }
-    queue.reports().state().outbound = SESSION_BYTES;
+    assert!(
+        !queue.reports().charge(REPORTER_BYTES + 1),
+        "a reporter's refill is capped"
+    );
     queue.set_report_access(local, peer, true, true, true);
-    let frame = reporting_tests::frame(local);
-    assert!(!queue.report_frame(frame.clone(), at));
+    assert!(queue.reports().charge(REPORTER_BYTES + 1));
+    queue.reports().state().outbound = SESSION_BYTES;
+    let report = reporting_tests::report(local);
+    assert!(!queue.send_report(reporting_tests::TOPIC, report.clone(), at));
     queue.reports().tick(at + 1);
     assert!(
-        queue.report_frame(frame, at + 1),
+        queue.send_report(reporting_tests::TOPIC, report, at + 1),
         "outbound rate refills too"
     );
 }

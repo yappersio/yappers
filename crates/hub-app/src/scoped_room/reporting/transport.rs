@@ -1,8 +1,10 @@
 //! One session's private report policy, bounded peer view, rates and worker.
 use super::*;
-use crate::scoped_room::writer::{FrameClass, QueuedFrame};
-use privileged_relay::{BoundedSet, REPORTER_FRAMES, SESSION_BYTES, SESSION_FRAMES};
-use std::sync::OnceLock;
+use hub_store::reporting::MAX_ROOM_ENTRIES;
+use privileged_relay::{
+    BoundedSet, REPORTER_BYTES, REPORTER_FRAMES, SESSION_BYTES, SESSION_FRAMES,
+};
+use std::{collections::BTreeSet, sync::OnceLock};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -10,6 +12,7 @@ pub(super) const REPORT_WORK_BACKLOG: usize = 7;
 static REPORT_BLOCKING_JOBS: Semaphore = Semaphore::const_new(REPORT_WORK_BACKLOG + 1);
 pub(super) const RETRY_MIN_MS: u32 = 60_000;
 pub(super) const RETRY_MAX_MS: u32 = 3_600_000;
+type Job = Box<dyn FnOnce() + Send>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Access {
     local: AccountId,
@@ -18,6 +21,7 @@ struct Access {
     local_mod: bool,
     peer_mod: bool,
 }
+/// What the peer holds, and what still waits for its answer.
 #[derive(Default)]
 struct PeerView {
     offered: Option<Option<ReportId>>,
@@ -26,28 +30,55 @@ struct PeerView {
     status: Option<ReportId>,
     pending_status: Option<ReportId>,
     in_flight: bool,
+    /// Zero until an unanswered send arms the row; only `tick` moves an armed row on.
     retry_at: u64,
     retry_ms: u32,
-    want: bool,
+}
+impl PeerView {
+    fn holds(&self, status: Option<ReportId>) -> bool {
+        self.status == status && (status.is_some() || self.received)
+    }
+    // A status-carrying offer needs no receipt: a peer without the row has nothing to want.
+    fn waits(&self) -> bool {
+        (self.offered == Some(None) && !self.received)
+            || self.requested.is_some()
+            || self.pending_status.is_some()
+            || self.in_flight
+    }
+    fn arm(&mut self, at: u64) {
+        if self.retry_at == 0 {
+            self.retry_ms = self.retry_ms.max(RETRY_MIN_MS);
+            self.retry_at = at.saturating_add(self.retry_ms.into());
+        }
+    }
+    fn settle(&mut self) {
+        if !self.waits() {
+            self.retry_at = 0;
+            self.retry_ms = 0;
+        }
+    }
 }
 #[derive(Default)]
 struct PeerState {
     view: BoundedSet<ReportId, PeerView>,
+    /// Status hash to its report, for status receipts.
+    statuses: BoundedSet<ReportId, ReportId>,
+    wants: BTreeSet<ReportId>,
+    dirty: BTreeSet<ReportId>,
+    full: bool,
+    refreshing: bool,
     inbound: usize,
     inbound_frames: usize,
     outbound: usize,
     access: Option<Access>,
     unsupported: bool,
-    dirty: std::collections::BTreeSet<ReportId>,
-    full: bool,
-    rate_limited: bool,
-    changes: Arc<Notify>,
 }
 #[derive(Default)]
 pub(crate) struct Session {
     // Sending and access changes take this before the writer queue mutex.
     state: Mutex<PeerState>,
-    worker: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>>,
+    changes: Notify,
+    worker: OnceLock<mpsc::Sender<Job>>,
     pub(crate) stop: CancellationToken,
 }
 impl PeerState {
@@ -57,10 +88,23 @@ impl PeerState {
         }
         self.view.get_mut(&id).expect("inserted peer view")
     }
-    fn ready(&self, id: ReportId, at: u64) -> bool {
-        self.view
-            .get(&id)
-            .is_none_or(|v| !v.in_flight && v.retry_at <= at)
+    fn want(&mut self, id: ReportId) {
+        if self.wants.len() < MAX_ROOM_ENTRIES {
+            self.wants.insert(id);
+        }
+    }
+    fn mark(&mut self, id: Option<ReportId>) -> bool {
+        if !self.access.is_some_and(|a| a.member && a.peer_mod) {
+            return false;
+        }
+        if let Some(id) = id.filter(|_| !self.full) {
+            self.dirty.insert(id);
+        }
+        if id.is_none() || self.dirty.len() >= MAX_ROOM_ENTRIES {
+            self.full = true;
+            self.dirty.clear();
+        }
+        true
     }
 }
 pub(in crate::scoped_room) fn is_report(frame: &RoomScopedFrameKind) -> bool {
@@ -85,15 +129,16 @@ fn permits(frame: &RoomScopedFrameKind, local_mod: bool, peer_mod: bool) -> bool
         _ => false,
     }
 }
-/// Both ends use the same rule; the receiver must independently hold report rights.
+/// Both ends use one rule: neither party is the target, and the sender moderates or reported it.
+/// The receiver must independently hold report rights.
 pub(super) fn sharing(
-    local: AccountId,
-    moderator: bool,
-    peer: AccountId,
+    sender: AccountId,
+    sender_mod: bool,
+    receiver: AccountId,
     reporter: AccountId,
     target: Option<AccountId>,
 ) -> bool {
-    target != Some(peer) && (moderator || reporter == local)
+    target != Some(sender) && target != Some(receiver) && (sender_mod || reporter == sender)
 }
 impl Session {
     fn state(&self) -> std::sync::MutexGuard<'_, PeerState> {
@@ -108,13 +153,9 @@ impl Session {
     }
 
     /// Seven queued jobs plus one running job; frame size is already wire-bounded.
-    pub(crate) async fn work(&self, run: impl FnOnce() + Send + 'static) -> bool {
-        if self.stop.is_cancelled() {
-            return false;
-        }
-        let sender = self.worker.get_or_init(|| {
-            let (sender, mut receiver) =
-                mpsc::channel::<Box<dyn FnOnce() + Send>>(REPORT_WORK_BACKLOG);
+    fn worker(&self) -> &mpsc::Sender<Job> {
+        self.worker.get_or_init(|| {
+            let (sender, mut receiver) = mpsc::channel::<Job>(REPORT_WORK_BACKLOG);
             let stop = self.stop.clone();
             tokio::spawn(async move {
                 loop {
@@ -154,49 +195,56 @@ impl Session {
                 }
             });
             sender
-        });
+        })
+    }
+    pub(crate) async fn work(&self, run: impl FnOnce() + Send + 'static) -> bool {
+        if self.stop.is_cancelled() {
+            return false;
+        }
+        let worker = self.worker();
         tokio::select! {
             biased;
             _ = self.stop.cancelled() => false,
-            result = sender.send(Box::new(run)) => result.is_ok(),
+            result = worker.send(Box::new(run)) => result.is_ok(),
         }
     }
+    pub(crate) fn try_work(&self, run: impl FnOnce() + Send + 'static) -> bool {
+        !self.stop.is_cancelled() && self.worker().try_send(Box::new(run)).is_ok()
+    }
     pub(crate) fn changed(&self, id: Option<ReportId>) {
+        if self.state().mark(id) {
+            self.changes.notify_one();
+        }
+    }
+    pub(crate) async fn changes(&self) {
+        self.changes.notified().await;
+    }
+    /// Whether the caller schedules the refresh; one already scheduled takes these changes too.
+    pub(crate) fn begin_refresh(&self, snapshot: bool) -> bool {
         let mut s = self.state();
-        if !s.access.is_some_and(|a| a.member && a.peer_mod) {
-            return;
-        }
-        if let Some(id) = id.filter(|_| !s.full) {
-            s.dirty.insert(id);
-        }
-        if id.is_none() || s.dirty.len() >= hub_store::reporting::MAX_ROOM_ENTRIES {
+        if snapshot {
             s.full = true;
             s.dirty.clear();
         }
-        s.changes.notify_one();
+        !std::mem::replace(&mut s.refreshing, true)
     }
-    pub(crate) async fn changes(&self) {
-        let changes = self.state().changes.clone();
-        changes.notified().await;
+    /// A refresh that ran wakes the session again for changes made meanwhile.
+    pub(crate) fn finish_refresh(&self, ran: bool) {
+        let mut s = self.state();
+        s.refreshing = false;
+        if ran && (s.full || !s.dirty.is_empty()) {
+            self.changes.notify_one();
+        }
     }
-    pub(crate) fn take_changes(&self, snapshot: bool) -> Option<Vec<ReportId>> {
+    pub(crate) fn take_changes(&self) -> Option<Vec<ReportId>> {
         let mut s = self.state();
         let ids = std::mem::take(&mut s.dirty).into_iter().collect();
-        (!(std::mem::take(&mut s.full) || snapshot)).then_some(ids)
+        (!std::mem::take(&mut s.full)).then_some(ids)
     }
     pub(crate) fn accepts(&self, frame: &RoomScopedFrameKind) -> bool {
         self.state()
             .access
             .is_none_or(|a| a.member && permits(frame, a.peer_mod, a.local_mod))
-    }
-    pub(crate) fn offer(&self, id: ReportId, status: Option<ReportId>) -> bool {
-        let mut s = self.state();
-        let v = s.peer(id);
-        if v.offered == Some(status) {
-            return false;
-        }
-        v.offered = Some(status);
-        true
     }
     pub(crate) fn request(&self, id: ReportId, status: Option<ReportId>) -> bool {
         let mut s = self.state();
@@ -205,28 +253,18 @@ impl Session {
             return false;
         }
         v.requested = Some(status);
-        v.want = true;
-        s.changes.notify_one();
+        s.want(id);
+        self.changes.notify_one();
         true
-    }
-    pub(crate) fn take_wants(&self) -> Vec<ReportId> {
-        let mut wants: Vec<_> = self
-            .state()
-            .view
-            .iter_mut()
-            .filter_map(|(id, v)| std::mem::take(&mut v.want).then_some(*id))
-            .collect();
-        wants.sort_unstable();
-        wants
     }
     pub(crate) fn charge(&self, bytes: usize) -> bool {
         let mut s = self.state();
-        let limit = if s.access.is_some_and(|a| !a.peer_mod) {
-            REPORTER_FRAMES
+        let (frames, budget) = if s.access.is_some_and(|a| !a.peer_mod) {
+            (REPORTER_FRAMES, REPORTER_BYTES)
         } else {
-            SESSION_FRAMES
+            (SESSION_FRAMES, SESSION_BYTES)
         };
-        if s.inbound_frames >= limit || s.inbound.saturating_add(bytes) > SESSION_BYTES {
+        if s.inbound_frames >= frames || s.inbound.saturating_add(bytes) > budget {
             return false;
         }
         s.inbound_frames += 1;
@@ -235,120 +273,80 @@ impl Session {
     }
     pub(crate) fn refused(&self, id: ReportId, at: u64, minimum: u32) -> u32 {
         let mut s = self.state();
+        s.wants.remove(&id);
         let v = s.peer(id);
         v.in_flight = false;
         v.pending_status = None;
-        v.offered = None;
         v.requested = None;
-        v.want = false;
-        v.retry_ms = v
-            .retry_ms
-            .saturating_mul(2)
-            .max(minimum)
-            .clamp(RETRY_MIN_MS, RETRY_MAX_MS);
-        v.retry_at = at.saturating_add(u64::from(v.retry_ms));
+        v.retry_ms = v.retry_ms.max(minimum).clamp(RETRY_MIN_MS, RETRY_MAX_MS);
+        v.retry_at = at.saturating_add(v.retry_ms.into());
         v.retry_ms
     }
-    #[cfg(test)]
-    pub(crate) fn retries(&self, at: u64) -> Vec<ReportId> {
-        self.state()
-            .view
-            .iter_mut()
-            .filter_map(|(id, v)| {
-                let due = v.retry_at != 0 && v.retry_at <= at;
-                if due {
-                    v.retry_at = 0;
-                }
-                due.then_some(*id)
-            })
-            .collect()
-    }
+    /// Refills rates and retries each due row, doubling its backoff up to the maximum.
     pub(crate) fn tick(&self, at: u64) {
-        let ids = {
-            let mut s = self.state();
-            s.inbound = 0;
-            s.inbound_frames = 0;
-            s.outbound = 0;
-            s.rate_limited = false;
-            s.view
-                .iter_mut()
-                .filter_map(|(id, v)| {
-                    if v.retry_at > at {
-                        return None;
-                    }
-                    let due = v.retry_at != 0
-                        || v.in_flight
-                        || v.pending_status.is_some()
-                        || (v.offered.is_some() && !v.received)
-                        || v.requested.is_some();
-                    v.retry_at = 0;
-                    v.in_flight = false;
-                    v.pending_status = None;
-                    if due {
-                        v.offered = None;
-                        if v.requested.is_some() {
-                            v.want = true;
-                        }
-                    }
-                    due.then_some(*id)
-                })
-                .collect::<Vec<_>>()
-        };
-        if ids.is_empty() {
-            return;
+        let mut s = self.state();
+        (s.inbound, s.inbound_frames, s.outbound) = (0, 0, 0);
+        let mut due = Vec::new();
+        for (id, v) in s.view.iter_mut() {
+            if v.retry_at == 0 || v.retry_at > at {
+                continue;
+            }
+            v.retry_ms = v
+                .retry_ms
+                .saturating_mul(2)
+                .clamp(RETRY_MIN_MS, RETRY_MAX_MS);
+            v.retry_at = at.saturating_add(v.retry_ms.into());
+            v.offered = None;
+            v.in_flight = false;
+            v.pending_status = None;
+            due.push((*id, v.requested.is_some()));
         }
-        for id in ids {
-            self.changed(Some(id));
+        for (id, wanted) in &due {
+            if *wanted {
+                s.want(*id);
+            }
+            s.mark(Some(*id));
         }
-        self.state().changes.notify_one();
+        if !due.is_empty() || s.full || !s.dirty.is_empty() {
+            self.changes.notify_one();
+        }
     }
     pub(crate) fn has_report(&self, id: ReportId) -> bool {
-        let s = self.state();
-        s.view.get(&id).is_some_and(|v| v.received)
+        self.state().view.get(&id).is_some_and(|v| v.received)
     }
     pub(crate) fn received(&self, id: ReportId) {
         let mut s = self.state();
         let v = s.peer(id);
-        if !v.received {
-            v.retry_at = 0;
-            v.retry_ms = 0;
-        }
         v.received = true;
         v.in_flight = false;
+        v.settle();
     }
+    #[cfg(test)]
     pub(crate) fn has_version(&self, id: ReportId, status: Option<ReportId>) -> bool {
-        self.state()
-            .view
-            .get(&id)
-            .is_some_and(|v| v.status == status && (status.is_some() || v.received))
+        self.state().view.get(&id).is_some_and(|v| v.holds(status))
     }
     pub(crate) fn version(&self, id: ReportId, status: Option<ReportId>) {
         let mut s = self.state();
+        if let Some(hash) = status {
+            s.statuses.remove(&hash);
+        }
         let v = s.peer(id);
         v.received = true;
         v.status = status;
         if status.is_some() && v.pending_status == status {
             v.pending_status = None;
-            v.retry_at = 0;
-            v.retry_ms = 0;
         }
+        v.settle();
     }
     pub(crate) fn accepted(&self, id: ReportId) {
         let mut s = self.state();
+        s.wants.remove(&id);
         let v = s.peer(id);
         v.requested = None;
-        v.want = false;
-        v.retry_at = 0;
-        v.retry_ms = 0;
+        v.settle();
     }
     pub(crate) fn pending_status(&self, hash: ReportId) -> Option<ReportId> {
-        self.state()
-            .view
-            .iter()
-            .find_map(|(id, v)| (v.pending_status == Some(hash)).then_some(*id))
-    }
-    pub(crate) fn sending_status(&self, id: ReportId, hash: ReportId) {
-        self.state().peer(id).pending_status = Some(hash);
+        self.state().statuses.get(&hash).copied()
     }
 }
 #[path = "outgoing.rs"]
