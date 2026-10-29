@@ -495,8 +495,11 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
+        // A fresh key: the relay policy is process-wide per endpoint id and any bind of that id
+        // resets it, so no other test may bind this one's.
+        let key = IrohEndpointSecret::generate(&mut OsEntropy).unwrap();
         let endpoint = hub_net::EndpointConfig::new(
-            iroh::SecretKey::from_bytes(&[0x9d; 32]),
+            iroh::SecretKey::from_bytes(&key.to_bytes()),
             hub_net::EndpointMode::RelayOnly,
         )
         .relays(hub_net::RelayChoice::Custom(
