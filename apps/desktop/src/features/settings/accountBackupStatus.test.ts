@@ -34,7 +34,7 @@ it.each([-1, NaN, Infinity, 0.5])("rejects invalid backup numeric domains: %s", 
   }
 });
 
-it.each([undefined, {}, [], { versionCounter: "0", createdAtMs: 0 },
+it.each([undefined, {}, [], { versionCounter: "1", createdAtMs: 0 },
   { versionCounter: "-1", createdAtMs: 0, bytes: 0 }])("rejects malformed ownBackup %j", async (ownBackup) => {
   vi.mocked(invoke).mockResolvedValue({ ...status, ownBackup });
   await expect(loadAccountBackupStatus()).rejects.toMatchObject({ code: "backup_status_unavailable" });

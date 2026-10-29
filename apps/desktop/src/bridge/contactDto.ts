@@ -2,12 +2,16 @@ import { BridgeValidationError } from "./commandErrors";
 import type { ContactSnapshot, ContactProfileSnapshot } from "./contactsBridge";
 import {
   assertBoolean, assertClosedValue, assertOptionalScopedId, assertOptionalString,
-  assertSafeCount, assertScopedId, assertShortId, record,
+  assertSafeCount, assertScopedId, assertShortId, exactKeys, record,
 } from "./scopedValidation";
 
 export function parseContactProfile(value: unknown): ContactProfileSnapshot {
   const profile = record(value, "Contact profile");
-  if (typeof profile.displayName !== "string") throw new BridgeValidationError("Profile name is invalid");
+  exactKeys(profile, ["displayName", "about", "status", "hasAvatar", "photoHash", "banner",
+    "revision"], "Contact profile");
+  if (typeof profile.displayName !== "string") {
+    throw new BridgeValidationError("Profile name is invalid");
+  }
   for (const key of ["about", "status", "banner"]) assertOptionalString(profile[key], key);
   assertBoolean(profile.hasAvatar, "Profile avatar");
   assertOptionalScopedId(profile.photoHash, "Profile photo");
@@ -17,6 +21,8 @@ export function parseContactProfile(value: unknown): ContactProfileSnapshot {
 
 export function parseContact(value: unknown): ContactSnapshot {
   const contact = record(value, "Contact");
+  exactKeys(contact, ["accountId", "state", "requestId", "profile", "canAccept", "canIgnore",
+    "canBlock"], "Contact");
   assertScopedId(contact.accountId, "Contact account");
   assertClosedValue(contact.state, ["pending", "ignored", "accepted", "blocked"], "Contact state");
   if (contact.requestId !== null) assertShortId(contact.requestId, "Contact request");

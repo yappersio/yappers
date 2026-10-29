@@ -1,10 +1,13 @@
-import type { AppSnapshot, AccountBackupResponse, ApprovedPairingResponse, PacketDeliveryResponse, DeviceRevokeResponse, DevicesRemoveResponse } from "./backend";
+import type {
+  AppSnapshot, AccountBackupResponse, ApprovedPairingResponse, PacketDeliveryResponse,
+  DeviceRevokeResponse, DevicesRemoveResponse,
+} from "./backend";
 import { BridgeValidationError } from "./commandErrors";
 import { parseNativeSessionBinding, assertNativeCounter } from "./sessionBinding";
 import {
-  array, assertBoolean, assertClosedValue, assertOptionalScopedId, assertOptionalString,
-  assertSafeCount, assertScopedId, assertShortId, assertNonEmptyString, record as scopedRecord,
-  exactKeys as scopedExactKeys, U32_MAX,
+  array, assertBoolean, assertClosedValue, assertGeneration, assertOptionalScopedId,
+  assertOptionalString, assertSafeCount, assertScopedId, assertShortId, assertNonEmptyString,
+  exactKeys, record,
 } from "./scopedValidation";
 import { parseContact, parseContactProfile } from "./contactDto";
 
@@ -13,17 +16,44 @@ export const ACCOUNT_RESTORE_REASONS = [
   "discovery_unavailable", "activation_failed", "device_limit",
 ] as const;
 
+const READY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration", "profile",
+  "friendInvite", "contacts", "devices", "isAdmin", "backupPending"];
+const RECOVERY_ACCOUNT_KEYS = ["state", "accountId", "deviceId", "deviceGeneration",
+  "backupPending"];
+const DEVICE_KEYS = ["deviceId", "deviceGeneration", "status", "isLocal", "irohEndpointId", "name",
+  "platform", "addedAtMs", "lastActiveAtMs", "unused", "inactive"];
+/** Each pairing state's fields besides `state` and `session_id`. */
+const PAIRING_FIELDS = {
+  waiting: ["pairing_code", "expires_at_ms", "replaced_previous_session"],
+  catching_up: [],
+  installing: [],
+  cancelling: [],
+  recovery: ["history_unavailable", "reason"],
+  discard_required: ["discard_started", "reason"],
+  failed: ["reason"],
+} as const;
+const PAIRING_STATES = Object.keys(PAIRING_FIELDS) as (keyof typeof PAIRING_FIELDS)[];
+
+/** `keys`, and `optional` when native sent it: it leaves that field out when it has none. */
+function withOptional(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  optional: string,
+): readonly string[] {
+  return Object.hasOwn(value, optional) ? [...keys, optional] : keys;
+}
+
 function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
-  // Older native builds and existing preview fixtures omit this optional field.
+  // Native leaves both restore fields out (`skip_serializing_if`) while no restore runs.
   if (snapshot.account.state === "ready" && snapshot.account.mailboxRecovery != null) {
-    const mailbox = scopedRecord(snapshot.account.mailboxRecovery, "Mailbox recovery");
-    scopedExactKeys(mailbox, ["retrying"], "Mailbox recovery");
+    const mailbox = record(snapshot.account.mailboxRecovery, "Mailbox recovery");
+    exactKeys(mailbox, ["retrying"], "Mailbox recovery");
     assertBoolean(mailbox.retrying, "Mailbox recovery retry ownership");
   }
   if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null)
     return snapshot;
-  const status = scopedRecord(snapshot.account.restoreStatus, "Account restore status");
-  scopedExactKeys(status, ["phase", "reason", "retrying", "binding"], "Account restore status");
+  const status = record(snapshot.account.restoreStatus, "Account restore status");
+  exactKeys(status, ["phase", "reason", "retrying", "binding"], "Account restore status");
   assertClosedValue(
     status.phase,
     ["pending", "fetching_history", "authorizing_device", "activating", "incomplete"] as const,
@@ -36,8 +66,8 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
       "Restore reason",
     );
   assertBoolean(status.retrying, "Restore retry ownership");
-  const binding = scopedRecord(status.binding, "Restore binding");
-  scopedExactKeys(
+  const binding = record(status.binding, "Restore binding");
+  exactKeys(
     binding,
     [
       "accountId",
@@ -64,74 +94,94 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
 }
 
 export function parseAppSnapshot(value: unknown): AppSnapshot {
-  const snapshot = scopedRecord(value, "App snapshot");
+  const snapshot = record(value, "App snapshot");
+  exactKeys(snapshot, ["revision", "backend", "account"], "App snapshot");
   assertSafeCount(snapshot.revision, "Snapshot revision");
-  const backend = scopedRecord(snapshot.backend, "Snapshot backend");
-  for (const key of ["storeOpen", "contentStorageDegraded"]) assertBoolean(backend[key], key);
-  for (const key of ["schemaVersion", "supportedSchemaVersion"]) assertSafeCount(backend[key], key);
-  const network = scopedRecord(backend.network, "Snapshot network");
-  assertClosedValue(network.state,
-    ["unconfigured", "waiting_for_account", "starting", "ready", "error", "stopped"], "Network state");
-  const mailbox = scopedRecord(backend.mailbox, "Snapshot mailbox");
-  assertClosedValue(mailbox.state, ["disabled", "starting", "ready", "degraded", "stopped"], "Mailbox state");
-  const account = scopedRecord(snapshot.account, "Snapshot account");
-  assertClosedValue(account.state, ["uninitialized", "ready", "recovery_required"], "Account state");
+  parseBackend(snapshot.backend);
+  const account = record(snapshot.account, "Snapshot account");
+  assertClosedValue(account.state,
+    ["uninitialized", "ready", "recovery_required"], "Account state");
   if (account.state === "uninitialized") {
+    exactKeys(account, ["state", "pairing"], "Snapshot account");
     if (account.pairing !== null) parsePairing(account.pairing);
+    return snapshot as unknown as AppSnapshot;
+  }
+  const ready = account.state === "ready";
+  const keys = ready
+    ? withOptional(account, READY_ACCOUNT_KEYS, "mailboxRecovery")
+    : withOptional(account, RECOVERY_ACCOUNT_KEYS, "restoreStatus");
+  exactKeys(account, keys, "Snapshot account");
+  assertBoolean(account.backupPending, "Backup pending");
+  if (!ready && account.accountId === null) {
+    if (account.deviceId !== null || account.deviceGeneration !== null)
+      throw new BridgeValidationError("Partial recovery identity");
   } else {
-    assertBoolean(account.backupPending, "Backup pending");
-    const empty = account.state === "recovery_required" && account.accountId === null;
-    if (empty) {
-      if (account.deviceId !== null || account.deviceGeneration !== null)
-        throw new BridgeValidationError("Partial recovery identity");
-    } else {
-      assertScopedId(account.accountId, "Account id");
-      assertScopedId(account.deviceId, "Device id");
-      assertSafeCount(account.deviceGeneration, "Device generation", U32_MAX);
-      if (account.deviceGeneration === 0) throw new BridgeValidationError("Device generation is zero");
+    assertScopedId(account.accountId, "Account id");
+    assertScopedId(account.deviceId, "Device id");
+    assertGeneration(account.deviceGeneration, "Device generation");
+  }
+  if (ready) {
+    if (account.profile !== null) {
+      assertSafeCount(parseContactProfile(account.profile).revision, "Profile revision");
     }
-    if (account.state === "ready") {
-      if (account.profile !== null) {
-        const profile = parseContactProfile(account.profile);
-        assertSafeCount(profile.revision, "Profile revision");
-      }
-      assertOptionalString(account.friendInvite, "Friend invite");
-      array(account.contacts, "Contacts").forEach(parseContact);
-      assertBoolean(account.isAdmin, "Account admin");
-      parseDevices(account.devices);
-    }
+    assertOptionalString(account.friendInvite, "Friend invite");
+    array(account.contacts, "Contacts").forEach(parseContact);
+    assertBoolean(account.isAdmin, "Account admin");
+    parseDevices(account.devices);
   }
   return validateRestoreSnapshot(snapshot as unknown as AppSnapshot);
 }
 
+function parseBackend(value: unknown): void {
+  const backend = record(value, "Snapshot backend");
+  exactKeys(backend, ["storeOpen", "schemaVersion", "supportedSchemaVersion",
+    "contentStorageDegraded", "network", "mailbox"], "Snapshot backend");
+  for (const key of ["storeOpen", "contentStorageDegraded"]) assertBoolean(backend[key], key);
+  for (const key of ["schemaVersion", "supportedSchemaVersion"]) {
+    assertSafeCount(backend[key], key);
+  }
+  const network = record(backend.network, "Snapshot network");
+  exactKeys(network, ["state"], "Snapshot network");
+  assertClosedValue(network.state,
+    ["unconfigured", "waiting_for_account", "starting", "ready", "error", "stopped"],
+    "Network state");
+  const mailbox = record(backend.mailbox, "Snapshot mailbox");
+  exactKeys(mailbox, ["state"], "Snapshot mailbox");
+  assertClosedValue(mailbox.state,
+    ["disabled", "starting", "ready", "degraded", "stopped"], "Mailbox state");
+}
+
 function parsePairing(value: unknown): void {
-  const pairing = scopedRecord(value, "Pairing");
+  const pairing = record(value, "Pairing");
+  const state = pairing.state;
+  assertClosedValue(state, PAIRING_STATES, "Pairing state");
+  exactKeys(pairing, ["state", "session_id", ...PAIRING_FIELDS[state]], "Pairing");
   assertNonEmptyString(pairing.session_id, "Pairing session");
-  assertClosedValue(pairing.state,
-    ["waiting", "catching_up", "installing", "cancelling", "recovery", "discard_required", "failed"],
-    "Pairing state");
-  if (pairing.state === "waiting") {
+  if (state === "waiting") {
     assertNonEmptyString(pairing.pairing_code, "Pairing code");
     assertSafeCount(pairing.expires_at_ms, "Pairing expiry");
     assertBoolean(pairing.replaced_previous_session, "Pairing replacement");
   }
-  if (["recovery", "discard_required", "failed"].includes(pairing.state)) {
+  if (state === "recovery" || state === "discard_required" || state === "failed") {
     assertClosedValue(pairing.reason,
-      ["timed_out", "source_unavailable", "device_limit", "interrupted", "failed"], "Pairing failure");
-    if (pairing.state === "recovery") assertBoolean(pairing.history_unavailable, "Pairing history");
-    if (pairing.state === "discard_required") assertBoolean(pairing.discard_started, "Pairing discard");
+      ["timed_out", "source_unavailable", "device_limit", "interrupted", "failed"],
+      "Pairing failure");
   }
+  if (state === "recovery") assertBoolean(pairing.history_unavailable, "Pairing history");
+  if (state === "discard_required") assertBoolean(pairing.discard_started, "Pairing discard");
 }
 
 function parseDevices(value: unknown): void {
-  const devices = scopedRecord(value, "Devices");
+  const devices = record(value, "Devices");
+  exactKeys(devices, ["manifestId", "items"], "Devices");
   assertScopedId(devices.manifestId, "Device manifest");
   for (const value of array(devices.items, "Device items")) {
-    const device = scopedRecord(value, "Device");
+    const device = record(value, "Device");
+    exactKeys(device, DEVICE_KEYS, "Device");
     assertScopedId(device.deviceId, "Device id");
-    assertSafeCount(device.deviceGeneration, "Device generation", U32_MAX);
-    if (device.deviceGeneration === 0) throw new BridgeValidationError("Device generation is zero");
-    assertClosedValue(device.status, ["active", "pending", "revoked", "conflict", "inactive"], "Device status");
+    assertGeneration(device.deviceGeneration, "Device generation");
+    assertClosedValue(device.status,
+      ["active", "pending", "revoked", "conflict", "inactive"], "Device status");
     assertBoolean(device.isLocal, "Local device");
     assertOptionalScopedId(device.irohEndpointId, "Device endpoint");
     for (const key of ["name", "platform"]) assertOptionalString(device[key], key);
@@ -145,49 +195,64 @@ function parseDevices(value: unknown): void {
 }
 
 export function parseAccountBackupResponse(value: unknown): AccountBackupResponse {
-  const response = scopedRecord(value, "Account backup response");
+  const response = record(value, "Account backup response");
+  exactKeys(response, ["snapshot", "verificationPositions", "backupWords"],
+    "Account backup response");
   const snapshot = parseAppSnapshot(response.snapshot);
   assertNonEmptyString(response.backupWords, "Backup words");
   const positions = array(response.verificationPositions, "Verification positions");
-  if (positions.length !== 3) throw new BridgeValidationError("Verification positions are invalid");
+  if (positions.length !== 3) {
+    throw new BridgeValidationError("Verification positions are invalid");
+  }
   positions.forEach((position) => assertSafeCount(position, "Verification position"));
-  return { snapshot, backupWords: response.backupWords, verificationPositions: positions as [number, number, number] };
+  return { snapshot, backupWords: response.backupWords,
+    verificationPositions: positions as [number, number, number] };
 }
 
 export function parseApprovedPairing(value: unknown): ApprovedPairingResponse {
-  const response = scopedRecord(value, "Approved pairing");
+  const response = record(value, "Approved pairing");
+  exactKeys(response, ["snapshot", "pairedDeviceId", "pairedDeviceGeneration"],
+    "Approved pairing");
   const snapshot = parseAppSnapshot(response.snapshot);
   assertScopedId(response.pairedDeviceId, "Paired device");
-  assertSafeCount(response.pairedDeviceGeneration, "Paired generation", U32_MAX);
-  if (response.pairedDeviceGeneration === 0) throw new BridgeValidationError("Paired generation is zero");
-  return { snapshot, pairedDeviceId: response.pairedDeviceId, pairedDeviceGeneration: response.pairedDeviceGeneration };
+  assertGeneration(response.pairedDeviceGeneration, "Paired generation");
+  return { snapshot, pairedDeviceId: response.pairedDeviceId,
+    pairedDeviceGeneration: response.pairedDeviceGeneration };
 }
 
 export function parsePacketDelivery(value: unknown): PacketDeliveryResponse {
-  const row = scopedRecord(value, "Packet delivery");
+  const row = record(value, "Packet delivery");
+  exactKeys(row, ["revision", "snapshot", "accountId", "peerAccountId", "deliveryId", "packetId",
+    "deliveryPath", "receiptVerified", "outboxPending", "deliveryStateDegraded",
+    "snapshotRefreshFailed"], "Packet delivery");
   assertSafeCount(row.revision, "Delivery revision");
   const snapshot = row.snapshot === null ? null : parseAppSnapshot(row.snapshot);
   for (const key of ["accountId", "peerAccountId", "packetId"]) assertScopedId(row[key], key);
   assertShortId(row.deliveryId, "Delivery id");
-  assertClosedValue(row.deliveryPath, ["direct_receipt", "mailbox_submitted", "deferred"], "Delivery path");
-  for (const key of ["receiptVerified", "outboxPending", "deliveryStateDegraded", "snapshotRefreshFailed"])
-    assertBoolean(row[key], key);
+  assertClosedValue(row.deliveryPath,
+    ["direct_receipt", "mailbox_submitted", "deferred"], "Delivery path");
+  for (const key of ["receiptVerified", "outboxPending", "deliveryStateDegraded",
+    "snapshotRefreshFailed"]) assertBoolean(row[key], key);
   return { ...row, snapshot } as unknown as PacketDeliveryResponse;
 }
 
 export function parseDeviceRevoke(value: unknown): DeviceRevokeResponse {
-  const row = scopedRecord(value, "Device revocation");
+  const row = record(value, "Device revocation");
+  exactKeys(row, ["revision", "snapshot", "deviceId", "deviceGeneration", "manifestId",
+    "frozenSeq", "viewRefreshDegraded", "networkRefreshFailed", "snapshotRefreshFailed"],
+  "Device revocation");
   const snapshot = row.snapshot === null ? null : parseAppSnapshot(row.snapshot);
   for (const key of ["deviceId", "manifestId"]) assertScopedId(row[key], key);
   for (const key of ["revision", "frozenSeq"]) assertSafeCount(row[key], key);
-  assertSafeCount(row.deviceGeneration, "Revoked generation", U32_MAX);
+  assertGeneration(row.deviceGeneration, "Revoked generation");
   for (const key of ["viewRefreshDegraded", "networkRefreshFailed", "snapshotRefreshFailed"])
     assertBoolean(row[key], key);
   return { ...row, snapshot } as unknown as DeviceRevokeResponse;
 }
 
 export function parseDevicesRemove(value: unknown): DevicesRemoveResponse {
-  const row = scopedRecord(value, "Removed devices");
+  const row = record(value, "Removed devices");
+  exactKeys(row, ["revision", "snapshot", "removed", "incomplete"], "Removed devices");
   const snapshot = row.snapshot === null ? null : parseAppSnapshot(row.snapshot);
   assertSafeCount(row.revision, "Removal revision");
   assertSafeCount(row.removed, "Removed devices");

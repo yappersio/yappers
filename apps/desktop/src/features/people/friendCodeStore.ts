@@ -34,7 +34,9 @@ let requestGeneration = 0;
 let rotatingGeneration: number | null = null;
 
 function isCurrent(accountId: string, generation: number): boolean {
-  return generation === requestGeneration && friendCodeStore.getState().entry?.accountId === accountId;
+  return (
+    generation === requestGeneration && friendCodeStore.getState().entry?.accountId === accountId
+  );
 }
 
 export function adoptFriendCode(accountId: string, code: string): void {

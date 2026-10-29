@@ -66,13 +66,18 @@ export function listenForInvalidations(
 
 export function parseInvalidation(value: unknown): AppInvalidatedEvent {
   const event = record(value, "Invalidation");
-  exactKeys(event, ["revision", "accountId", "sessionId", "full", "fullCause", "scopes"], "Invalidation");
+  exactKeys(event, ["revision", "accountId", "sessionId", "full", "fullCause", "scopes"],
+    "Invalidation");
   assertSafeCount(event.revision, "Invalidation revision");
   assertSafeCount(event.sessionId, "Invalidation session");
   assertOptionalScopedId(event.accountId, "Invalidation account");
   assertBoolean(event.full, "Invalidation full");
-  if (event.fullCause !== null) assertClosedValue(event.fullCause, ["overflow", "lag", "command"], "Full cause");
-  if (event.full !== (event.fullCause !== null)) throw new BridgeValidationError("Invalidation full cause mismatch");
+  if (event.fullCause !== null) {
+    assertClosedValue(event.fullCause, ["overflow", "lag", "command"], "Full cause");
+  }
+  if (event.full !== (event.fullCause !== null)) {
+    throw new BridgeValidationError("Invalidation full cause mismatch");
+  }
   const rows = array(event.scopes, "Invalidation scopes");
   if (rows.length > 64) throw new BridgeValidationError("Too many invalidation scopes");
   const scopes = rows.flatMap((scope) => {

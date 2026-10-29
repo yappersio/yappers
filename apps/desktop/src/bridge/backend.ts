@@ -28,10 +28,6 @@ import {
   parseContentResourceSettings,
   validateContentResourceInput,
 } from "./contentResourceBridge";
-import {
-  exactKeys as scopedExactKeys,
-  record as scopedRecord,
-} from "./scopedValidation";
 
 /** Subscribe before the initial read so a finishing compaction cannot leave a stale phase. */
 export function observeStartupPhase(onPhase: (optimizing: boolean) => void): () => void {
@@ -594,10 +590,12 @@ export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {
 }
 
 export function approvePairing(pairingCode: string): Promise<ApprovedPairingResponse> {
-  return invoke<unknown>("approve_pairing", { pairingCode }).then(parseApprovedPairing).then((result) => {
-    suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`);
-    return result;
-  });
+  return invoke<unknown>("approve_pairing", { pairingCode })
+    .then(parseApprovedPairing)
+    .then((result) => {
+      suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`);
+      return result;
+    });
 }
 
 export function revokeDevice(
@@ -863,7 +861,8 @@ export function getConversationPage(
   peerAccountId: string,
   beforeSeq: string | null,
 ): Promise<ConversationPageResponse> {
-  return invoke<unknown>("get_conversation_page", { peerAccountId, beforeSeq }).then(parseConversationPage);
+  return invoke<unknown>("get_conversation_page", { peerAccountId, beforeSeq })
+    .then(parseConversationPage);
 }
 
 /**
@@ -876,7 +875,8 @@ export function getConversationPageAround(
   peerAccountId: string,
   deliveryId: string,
 ): Promise<ConversationAroundResponse> {
-  return invoke<unknown>("get_conversation_page_around", { peerAccountId, deliveryId }).then(parseConversationAround);
+  return invoke<unknown>("get_conversation_page_around", { peerAccountId, deliveryId })
+    .then(parseConversationAround);
 }
 
 /**

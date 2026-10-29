@@ -1,4 +1,3 @@
-import { parseFriendControlResponse } from "./contactsBridge";
 import { BridgeValidationError } from "./commandErrors";
 // Short codes (plan slice FF1, R-FRIEND-1): the short and permanent friend
 // codes, Space codes for a join link, what a code stands for, and the
@@ -25,6 +24,7 @@ import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { FriendControlResponse } from "./backend";
+import { parseFriendControlResponse } from "./contactsBridge";
 import type { ScopedRedeemJoinLinkResponse } from "./scopedJoinBridge";
 import {
   array,
@@ -221,7 +221,8 @@ export async function requestFriendByCode(
   expectedAccountId: string,
 ): Promise<FriendControlResponse> {
   assertScopedId(expectedAccountId, "expectedAccountId");
-  return invoke<unknown>("request_friend_by_code", { code, displayName, expectedAccountId }).then(parseFriendControlResponse);
+  return invoke<unknown>("request_friend_by_code", { code, displayName, expectedAccountId })
+    .then(parseFriendControlResponse);
 }
 
 /** A friend request to a Space member, through the friend code on the member's card. */
@@ -232,7 +233,8 @@ export async function requestFriendFromSpace(
 ): Promise<FriendControlResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(accountId, "accountId");
-  return invoke<unknown>("request_friend_from_space", { spaceId, accountId, displayName }).then(parseFriendControlResponse);
+  return invoke<unknown>("request_friend_from_space", { spaceId, accountId, displayName })
+    .then(parseFriendControlResponse);
 }
 
 /**

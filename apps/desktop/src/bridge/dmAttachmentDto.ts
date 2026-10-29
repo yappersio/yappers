@@ -3,7 +3,7 @@ import { BridgeValidationError } from "./commandErrors";
 import { assertClosedValue, assertNonEmptyString, assertSafeCount, assertScopedId,
   assertShortId, exactKeys, record } from "./scopedValidation";
 
-export const DM_ATTACHMENT_STATES: readonly DmAttachmentState[] = [
+const DM_ATTACHMENT_STATES: readonly DmAttachmentState[] = [
   "available",
   "downloading",
   "not_downloaded",

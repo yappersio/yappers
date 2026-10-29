@@ -70,6 +70,19 @@ it.each(["accountId", "state", "requestId", "profile", "canAccept", "canIgnore",
   },
 );
 
+it("rejects fields native never sends and accepts the ones it leaves out", () => {
+  const recovering = { ...snapshotFixture.account, mailboxRecovery: { retrying: true } };
+  expect(parseAppSnapshot({ ...snapshotFixture, account: recovering }).account).toEqual(recovering);
+  for (const value of [{ ...snapshotFixture, extra: 1 },
+    { ...snapshotFixture, account: { ...recovering, extra: 1 } },
+    { ...snapshotFixture, account: { ...snapshotFixture.account, restoreStatus: null } },
+    { ...snapshotFixture, backend: { ...snapshotFixture.backend, extra: 1 } }]) {
+    expect(() => parseAppSnapshot(value)).toThrow();
+  }
+  expect(() => parseContact({ ...contact, extra: 1 })).toThrow();
+  expect(() => parseContact({ ...contact, profile: { ...contact.profile, extra: 1 } })).toThrow();
+});
+
 it("validates nested ready-account data and optional device flags", () => {
   const device = { deviceId: "b".repeat(64), deviceGeneration: 1, status: "active", isLocal: true,
     irohEndpointId: null, name: null, platform: null, addedAtMs: 0, lastActiveAtMs: null,
@@ -109,6 +122,15 @@ it("accepts empty recovery identity and rejects partial identities", () => {
   expect(parseAppSnapshot({ ...snapshotFixture, account }).account).toEqual(account);
   expect(() => parseAppSnapshot({ ...snapshotFixture,
     account: { ...account, deviceGeneration: 1 } })).toThrow();
+});
+
+it("accepts the native device_limit restore reason", () => {
+  const account = { state: "recovery_required", accountId: "a".repeat(64),
+    deviceId: "b".repeat(64), deviceGeneration: 1, backupPending: false,
+    restoreStatus: { phase: "incomplete", reason: "device_limit", retrying: false,
+      binding: { accountId: "a".repeat(64), localDeviceId: "b".repeat(64),
+        localDeviceGeneration: 1, sessionId: "1", networkGeneration: "0", attemptGeneration: "1" } } };
+  expect(parseAppSnapshot({ ...snapshotFixture, account }).account).toEqual(account);
 });
 
 it("rejects malformed conversation rows before returning a typed page", async () => {

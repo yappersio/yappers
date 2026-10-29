@@ -179,6 +179,12 @@ export function assertSafeCount(
   }
 }
 
+/** A device generation: a nonzero `u32`. */
+export function assertGeneration(value: unknown, field: string): asserts value is number {
+  assertSafeCount(value, field, U32_MAX);
+  if (value === 0) throw new BridgeValidationError(`${field} is invalid`);
+}
+
 export function assertClosedValue<Value extends string>(
   value: unknown,
   allowed: readonly Value[],

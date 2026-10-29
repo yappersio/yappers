@@ -304,7 +304,8 @@ function readStatus(value: unknown): AccountBackupStatus {
   const status = value as Record<string, unknown>;
   if (typeof status.importPending !== "boolean" || !Array.isArray(status.buddies) || typeof status.unverified !== "boolean"
     || typeof status.enabled !== "boolean" || typeof status.waitingForUnlock !== "boolean"
-    || !backupCount(status.heldForOthers) || !backupCount(status.heldBytes) || status.buddies.length > 65_536) {
+    || !backupCount(status.heldForOthers) || !backupCount(status.heldBytes)
+    || status.buddies.length > 65_536) {
     throw { code: "backup_status_unavailable" };
   }
   if (status.ownBackup !== null) {
@@ -320,7 +321,8 @@ function readStatus(value: unknown): AccountBackupStatus {
   for (const buddy of status.buddies as unknown[]) {
     if (typeof buddy !== "object" || buddy === null) throw { code: "backup_status_unavailable" };
     const entry = buddy as Record<string, unknown>;
-    if (typeof entry.accountId !== "string" || typeof entry.trusted !== "boolean" || typeof entry.trustsBack !== "boolean"
+    if (typeof entry.accountId !== "string" || typeof entry.trusted !== "boolean"
+      || typeof entry.trustsBack !== "boolean"
       || (entry.verifiedAtMs !== null && !backupCount(entry.verifiedAtMs))
       || (entry.holdingBytes !== null && !backupCount(entry.holdingBytes))) {
       throw { code: "backup_status_unavailable" };

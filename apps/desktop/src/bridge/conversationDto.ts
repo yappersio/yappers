@@ -4,27 +4,44 @@ import { parseDmAttachment } from "./dmAttachmentDto";
 import { assertNativeCounter } from "./sessionBinding";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalString,
-  assertSafeCount, assertScopedId, assertShortId, record } from "./scopedValidation";
+  assertSafeCount, assertScopedId, assertShortId, exactKeys, record } from "./scopedValidation";
+
+const PAGE_KEYS = ["revision", "messages", "nextBeforeSeq", "readThroughSeq",
+  "readThroughCreatedAtMs"];
+const MESSAGE_KEYS = ["direction", "peerAccountId", "deliveryId", "packetId", "createdAtMs",
+  "admittedAtMs", "archiveSeq", "pageCursor", "text", "editedAtMs", "unreadable", "replyTo",
+  "attachments", "reactions"];
 
 export function parseConversationPage(value: unknown): ConversationPageResponse {
   const page = record(value, "Conversation page");
+  exactKeys(page, PAGE_KEYS, "Conversation page");
+  return pageFields(page);
+}
+
+export function parseConversationAround(value: unknown): ConversationAroundResponse {
+  const row = record(value, "Conversation around page");
+  exactKeys(row, [...PAGE_KEYS, "hasNewer"], "Conversation around page");
+  assertBoolean(row.hasNewer, "Conversation newer flag");
+  return { ...pageFields(row), hasNewer: row.hasNewer };
+}
+
+function pageFields(page: Record<string, unknown>): ConversationPageResponse {
   assertSafeCount(page.revision, "Conversation revision");
   assertOptionalString(page.nextBeforeSeq, "Conversation cursor");
-  if (page.readThroughSeq !== null) assertNativeCounter(page.readThroughSeq, "Read through sequence");
-  if (page.readThroughCreatedAtMs !== null) assertSafeCount(page.readThroughCreatedAtMs, "Read through time");
+  if (page.readThroughSeq !== null) {
+    assertNativeCounter(page.readThroughSeq, "Read through sequence");
+  }
+  if (page.readThroughCreatedAtMs !== null) {
+    assertSafeCount(page.readThroughCreatedAtMs, "Read through time");
+  }
   const messages = array(page.messages, "Conversation messages").map(parseMessage);
   return { revision: page.revision, messages, nextBeforeSeq: page.nextBeforeSeq,
     readThroughSeq: page.readThroughSeq, readThroughCreatedAtMs: page.readThroughCreatedAtMs };
 }
 
-export function parseConversationAround(value: unknown): ConversationAroundResponse {
-  const row = record(value, "Conversation around page");
-  assertBoolean(row.hasNewer, "Conversation newer flag");
-  return { ...parseConversationPage(row), hasNewer: row.hasNewer };
-}
-
 function parseMessage(value: unknown): ConversationMessageSnapshot {
   const message = record(value, "Conversation message");
+  exactKeys(message, MESSAGE_KEYS, "Conversation message");
   assertClosedValue(message.direction, ["incoming", "outgoing"], "Message direction");
   assertScopedId(message.peerAccountId, "Message peer");
   assertShortId(message.deliveryId, "Message delivery");
@@ -41,6 +58,7 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
   const attachments = array(message.attachments, "Message attachments").map(parseDmAttachment);
   for (const value of array(message.reactions, "Message reactions")) {
     const reaction = record(value, "Message reaction");
+    exactKeys(reaction, ["emoji", "count", "reactedByMe"], "Message reaction");
     assertNonEmptyString(reaction.emoji, "Reaction emoji");
     assertSafeCount(reaction.count, "Reaction count");
     assertBoolean(reaction.reactedByMe, "Local reaction");
@@ -50,6 +68,8 @@ function parseMessage(value: unknown): ConversationMessageSnapshot {
 
 function parseReply(value: unknown): ConversationReplySnapshot {
   const reply = record(value, "Message reply");
+  exactKeys(reply, ["deliveryId", "state", "authorAccountId", "excerpt", "mentionsReader"],
+    "Message reply");
   assertShortId(reply.deliveryId, "Reply delivery");
   assertClosedValue(reply.state, ["available", "missing"], "Reply state");
   assertBoolean(reply.mentionsReader, "Reply mention");

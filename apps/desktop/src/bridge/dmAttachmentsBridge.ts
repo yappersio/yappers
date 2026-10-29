@@ -1,5 +1,3 @@
-import { parseDmAttachment } from "./dmAttachmentDto";
-import { parsePacketDelivery } from "./snapshotDto";
 import { BridgeValidationError } from "./commandErrors";
 // DM files (test round 1, T29h) and shared content (T23). Mirrors the Tauri
 // commands registered from `src-tauri/src/dm_attachment_commands.rs`, whose
@@ -49,6 +47,8 @@ import {
   type SpaceAttachmentSelection,
 } from "./backend";
 import { parseScopedMessageAttachment, type ScopedMessageAttachment } from "./scopedMessageDto";
+import { parseDmAttachment } from "./dmAttachmentDto";
+import { parsePacketDelivery } from "./snapshotDto";
 import {
   array,
   assertBoolean,

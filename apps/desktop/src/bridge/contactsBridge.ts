@@ -1,5 +1,7 @@
 import { parseAppSnapshot } from "./snapshotDto";
-import { assertBoolean, assertClosedValue, assertNonEmptyString, assertShortId, assertScopedId, record } from "./scopedValidation";
+import {
+  assertBoolean, assertClosedValue, assertShortId, assertScopedId, exactKeys, record,
+} from "./scopedValidation";
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSnapshot } from "./backend";
 
@@ -46,7 +48,8 @@ export function requestFriend(
   friendInvite: string,
   displayName: string,
 ): Promise<FriendControlResponse> {
-  return invoke<unknown>("request_friend", { friendInvite, displayName }).then(parseFriendControlResponse);
+  return invoke<unknown>("request_friend", { friendInvite, displayName })
+    .then(parseFriendControlResponse);
 }
 
 export function acceptContact(
@@ -86,6 +89,9 @@ export function removeFriend(peerAccountId: string): Promise<AppSnapshot> {
 
 export function parseFriendControlResponse(value: unknown): FriendControlResponse {
   const response = record(value, "Friend control response");
+  exactKeys(response, ["snapshot", "requestId", "deliveryId", "packetId", "deliveryPath",
+    "receiptVerified", "outboxPending", "localFriendInvitePrepared", "deliveryStateDegraded",
+    "networkRefreshFailed"], "Friend control response");
   const snapshot = parseAppSnapshot(response.snapshot);
   for (const key of ["requestId", "deliveryId"]) assertShortId(response[key], key);
   assertScopedId(response.packetId, "Friend packet");
