@@ -22,6 +22,7 @@ pub struct GroupInfoDto {
     pub is_admin: bool,
     pub can_invite: bool,
     pub can_edit_info: bool,
+    pub can_stream: bool,
     pub everyone_invites: bool,
     pub everyone_edits: bool,
     pub requires_approval: bool,
@@ -50,6 +51,7 @@ impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
             is_admin: info.is_admin,
             can_invite: info.can_invite,
             can_edit_info: info.can_edit_info,
+            can_stream: info.can_stream,
             everyone_invites: info
                 .member_permissions
                 .contains(hub_core::room_permissions::RoomPermissions::INVITE),

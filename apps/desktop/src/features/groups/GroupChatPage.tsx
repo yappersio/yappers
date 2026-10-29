@@ -1,6 +1,5 @@
-import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { GroupCallStage } from "./GroupCallStage";
-import { useCamera } from "../calls/cameraHooks";
+import { useCameraJoin } from "../calls/cameraHooks";
 import { toast } from "../../shared/ui/overlay/toast";
 import { joinGroupConversationCall } from "./groupVoice";
 import { scopedSetOnScreen } from "../../bridge/scopedSpacesBridge";
@@ -113,7 +112,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     } catch { if (current()) void toast.show({ tone: "warning", title: copy.callBusy }); }
     finally { if (current()) setBusy(false); }
   }
-  const camera = useCamera(), voiceChannel = useScopedVoiceStore(state => state.voice?.channel);
+  const cameraJoin = useCameraJoin(info?.canStream === true);
   const members = memberEntry?.kind === "members" ? memberEntry.members : null;
   const owner = members?.find(m => m.isOwner)?.accountId ?? (info?.isOwner ? accountId : null);
   const channel = channels?.kind === "channels" ? channels.channels.find(
@@ -123,10 +122,8 @@ export function GroupChatPage({ accountId, contacts, localName }: {
   const callButton = <>
     <HubIconButton label={copy.call} icon={<Phone size={20} />}
       disabled={callDisabled} onClick={() => void join()} />
-    {camera.available && <HubIconButton label={copy.videoCall} icon={<Video size={20} />}
-      disabled={callDisabled || (voiceChannel?.spaceId === info?.groupId &&
-        !voiceChannel?.canShare)}
-      onClick={() => void join(true)} />}
+    {cameraJoin && <HubIconButton label={copy.videoCall} icon={<Video size={20} />}
+      disabled={callDisabled} onClick={() => void join(true)} />}
   </>;
   const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
   const subtitle = info ? `${memberCount} · ${copy.members}` : copy.syncing;
@@ -153,7 +150,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
         <Phone size={18} /><span>{call?.video ? copy.ongoingVideo : copy.ongoing}</span>
         <HubButton disabled={busy} onClick={() => void join()}>
           {call?.video ? copy.joinVideo : copy.join}</HubButton>
-        {camera.available && <HubButton disabled={busy} onClick={() => void join(true)}>
+        {cameraJoin && <HubButton disabled={busy} onClick={() => void join(true)}>
           {copy.joinWithCamera}</HubButton>}
       </div>}
       {!info ? <div className="group-list-empty">

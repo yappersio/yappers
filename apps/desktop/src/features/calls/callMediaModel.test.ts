@@ -37,6 +37,21 @@ it("pages only current authorized cameras in stable device order", () => {
   expect(cameraPage(streams, [], 4, -1)).toEqual({ streams: [], page: 0, pages: 1 });
 });
 
+it("spreads a full all-camera call so no sharer is asked by more than four viewers", () => {
+  const peers = Array.from({ length: 6 }, (_, i) => ({ accountId: String(i), deviceId: "d" }));
+  const streams = peers.map(sharer => ({ sharer, info: { source: "camera", generation: "1" } }));
+  const asked = new Map<string, number>();
+  for (const self of peers) {
+    const others = peers.filter(peer => peer !== self);
+    const page = cameraPage(streams as AnnouncedStream[], others, 4, 0, [], self);
+    for (const { sharer } of page.streams) {
+      asked.set(sharer.accountId, (asked.get(sharer.accountId) ?? 0) + 1);
+    }
+  }
+  expect(asked.size).toBe(6);
+  expect(Math.max(...asked.values())).toBeLessThanOrEqual(4);
+});
+
 it("pages signed camera hints before stream info exists without inventing stream metadata", () => {
   const peers = Array.from({ length: 5 }, (_, i) => ({ accountId: String(i), deviceId: "d" }));
   const page = cameraPage([], peers, 2, 1, peers);

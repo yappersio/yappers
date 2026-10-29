@@ -18,7 +18,7 @@ export function groupHandlers(context, spaces, voice) {
       memberCount:group.members.length, avatarOperationId:group.avatar?.operationId ?? null,
       lastActivityMs:newest?.createdAtMs ?? group.createdAtMs ?? BASE_TIME_MS, previewOperationId:newest?.createOperationId ?? null,
       unreadCount:text.unreadCount, unreadPartial:false, ongoingCall:call.participants.length > 0, revision:group.revision ?? 1,
-      isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true,
+      isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true, canStream:owner || admin,
       everyoneInvites:group.everyoneInvites !== false, everyoneEdits:group.everyoneEdits === true, requiresApproval:group.joinPolicy === "approval",
       history:group.historyPolicy === "from_grant" ? "from_join" : "full", syncing:group.syncing === true, archived:group.archived, updateRequired:false };
   }

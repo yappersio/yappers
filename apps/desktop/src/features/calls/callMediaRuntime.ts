@@ -30,14 +30,14 @@ interface Dependencies {
 export function createCallMediaRuntime(deps: Dependencies = {
   camera: createCameraWatchController, screen: watchController,
   start: startCamera, stop: stopCamera,
-  text: () => callMessages().screenShare, notify: notice => void toast.show(notice),
+  text: () => callMessages().screenShare,
+  notify: ({ tone, title, key }) => void toast.show({ tone, title, dedupeKey: key }),
 }) {
   let session: CallMediaSession | null = null;
   let lease: object | null = null;
   let intent: CameraIntent | null = null;
   let visible = false;
   let backgroundStopped = false;
-  let stageShown = true;
   const stageHolds = new Map<object, string>();
   let receiveLimit = 1;
   let page = 0;
@@ -110,7 +110,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
   function observe(watch: OwnedWatch) {
     const state = watch.controller.getState();
     if (watch.reason !== null || watches.get(mediaPeerKey(watch.peer)) !== watch) return;
-    if (state.phase === "watching") watch.fullDelay = null;
+    // Only a drawn picture proves admission: the handle opens before a sharer refuses as full.
+    if (state.playing) watch.fullDelay = null;
     if (state.overloaded) {
       receiveLimit = Math.max(1, receiveLimit - 1);
       fail(watch, "decode_failed");
@@ -154,7 +155,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
 
   function sync() {
     const mine = ++revision;
-    const shown = stageShown || [...stageHolds.values()].includes(session?.requestKey ?? "");
+    const shown = [...stageHolds.values()].includes(session?.requestKey ?? "");
     const selectedScreen = screen;
     if (selectedScreen && (!authorized(selectedScreen) || session?.streams.some(stream =>
       mediaPeerKey(stream.sharer) === mediaPeerKey(selectedScreen) &&
@@ -162,7 +163,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
       screen = null;
     }
     const selected = session === null ? { streams: [], page: 0, pages: 1 }
-      : cameraPage(session.streams, session.participants, session.cap, page, session.cameraHints);
+      : cameraPage(session.streams, session.participants, session.cap, page,
+        session.cameraHints, session.self);
     page = selected.page;
     const cameras = visible && shown && session?.ready && session.current() && screen === null
       ? selected.streams : [];
@@ -316,9 +318,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       stageHolds.set(token, requestKey); sync();
       return () => { stageHolds.delete(token); sync(); };
     },
-    setStageShown(shown: boolean) { stageShown = shown; if (session) sync(); },
     setPage(next: number) { page = next; sync(); },
-    active: () => session !== null,
     async watchScreen(peer: StreamPeer) {
       if (!authorized(peer)) return false;
       screenOpened = false;
@@ -342,11 +342,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
         !session.available || !session.current()) return;
       beginCapture();
     },
-    settled: () => work,
   };
 }
 
 export type CallMediaRuntime = ReturnType<typeof createCallMediaRuntime>;
 
 export const callMediaRuntime = createCallMediaRuntime();
-callMediaRuntime.setStageShown(false);

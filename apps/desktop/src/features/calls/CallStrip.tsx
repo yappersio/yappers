@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff,
-  PhoneOff, ScreenShare, Video } from "lucide-react";
+  PhoneOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -50,11 +50,8 @@ export function CallStrip({ model, floatingTile, auxiliary, talk, localSpeaking 
       <HubIconButton label={messages.voice.deafen} pressed={model.deafened} disabled={flagsDisabled}
         icon={model.deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
         onClick={() => model.toggle("deafen")} />
-      {camera.available ? <CameraIconButton
-        disabled={model.busy || (!camera.on && (!model.ready || !model.canShare))} /> :
-        <HubIconButton label={messages.screenShare.cameraOn} disabled icon={<Video size={18} />} />}
-      <HubIconButton label={messages.screenShare.shareScreen} disabled
-        icon={<ScreenShare size={18} />} />
+      <CameraIconButton
+        disabled={model.busy || (!camera.on && (!model.ready || !model.canShare))} />
       <HubIconButton label={messages.voice.leaveShort} tone="danger" disabled={model.busy}
         icon={<PhoneOff size={18} />} onClick={model.leave} />
     </div>}

@@ -14,3 +14,8 @@ export function useCamera(): { available: boolean; on: boolean; busy: boolean } 
       : share.phase !== "idle" && share.phase !== "live",
   };
 }
+
+/** Whether a call offers Join with camera: this device sends a camera and may stream there. */
+export function useCameraJoin(canStream: boolean): boolean {
+  return useCamera().available && canStream;
+}

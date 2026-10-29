@@ -20,7 +20,8 @@ import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge
 
 export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaRuntime,
   facts: () => { available: boolean | null; visible: boolean; participants: readonly StreamPeer[];
-    streams: readonly AnnouncedStream[]; cameraHints?: readonly StreamPeer[]; cap: 2 | 4 },
+    streams: readonly AnnouncedStream[]; cameraHints?: readonly StreamPeer[]; self?: StreamPeer;
+    cap: 2 | 4 },
   publish: typeof scopedVoiceSetVideo = scopedVoiceSetVideo,
   prepare: typeof prepareCameraWatches = prepareCameraWatches) {
   let queued = Promise.resolve(), observedJoin: string | null = null;
@@ -93,6 +94,8 @@ function bindScopedMedia(available: () => boolean | null) {
       streams: screenShareStore.getState().state.streams,
       cameraHints: entry?.kind === "voiceParticipants" ? entry.participants
         .filter(person => person.video && !person.isLocal && !person.blocked) : [],
+      self: entry?.kind === "voiceParticipants"
+        ? entry.participants.find(person => person.isLocal) : undefined,
       cap: isMobileRuntime() ? 2 : 4 };
   });
   const stopQueries = scopedSpaceQueryStore.subscribe((next, previous) => {

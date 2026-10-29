@@ -41,7 +41,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { registerAmbientLoop } from "../../shared/ui/motion/ambientPolicy";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import { useCamera } from "../calls/cameraHooks";
+import { useCameraJoin } from "../calls/cameraHooks";
 import { StreamStage } from "../calls/StreamStage";
 import { streamers, useLiveKeys } from "../screenShare/streamersStore";
 import { useWatchState } from "../screenShare/useScreenShare";
@@ -60,7 +60,8 @@ import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQuerySt
 import { watchVoiceTile } from "./scopedScreenShareActions";
 import { scopedAuthor } from "./scopedTimelineAdapter";
 import { useScopedNaming } from "./useScopedNaming";
-import { joinScopedVoiceWithCamera, joinScopedVoiceChannel, retryScopedVoiceMedia } from "./scopedVoiceActions";
+import { joinScopedVoiceWithCamera, joinScopedVoiceChannel,
+  retryScopedVoiceMedia } from "./scopedVoiceActions";
 import { scopedVoiceBindingLabel } from "./scopedVoiceKeyBinding";
 import { scopedVoiceSpeaksIn } from "./scopedVoiceModel";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
@@ -561,7 +562,7 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
   const view = useVoiceChannelView(accountId, spaceId, channelId);
   const binding = useScopedVoiceStore((state) => state.shortcut.binding);
   const chatChannel = view.chatChannel;
-  const camera = useCamera();
+  const cameraJoin = useCameraJoin(canStream);
   return (
     <ScopedVoiceStageView
       view={view}
@@ -578,8 +579,8 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
                 state: productLocationState(accountId),
               })
       }
-      onJoinWithCamera={canStream && camera.available ? () =>
-        void joinScopedVoiceWithCamera(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId) : undefined}
+      onJoinWithCamera={cameraJoin ? () => void joinScopedVoiceWithCamera(
+        scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId) : undefined}
       onJoin={() =>
         void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)
       }

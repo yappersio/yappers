@@ -17,7 +17,7 @@ import { useScopedNaming } from "../features/scopedSpaces/useScopedNaming";
 import { scopedAuthor } from "../features/scopedSpaces/scopedTimelineAdapter";
 import { VOICE_STAGE_MAX_TILES } from "../features/scopedSpaces/voiceStageModel";
 import type { ScopedVoiceParticipant } from "../bridge/scopedVoiceBridge";
-import { useCamera } from "../features/calls/cameraHooks";
+import { useCameraJoin } from "../features/calls/cameraHooks";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
@@ -61,11 +61,14 @@ const MobileVoiceCard = memo(function MobileVoiceCard({
 export function MobileVoiceView({ accountId, spaceId, channelId, channelName, canStream }: {
   accountId: string; spaceId: string; channelId: string; channelName: string; canStream: boolean;
 }) {
-  const camera = useCamera(), { messages } = useI18n(), copy = useMobileVoiceCopy();
+  const cameraJoin = useCameraJoin(canStream), { messages } = useI18n();
+  const copy = useMobileVoiceCopy();
   const navigate = useNavigate();
   const bound = useScopedVoiceStore(state => state.accountId === accountId);
-  const pending = useScopedVoiceStore(state => state.accountId === accountId ? state.pending : null);
-  const error = useScopedVoiceStore(state => state.accountId === accountId ? state.errorCode : null);
+  const pending = useScopedVoiceStore(state =>
+    state.accountId === accountId ? state.pending : null);
+  const error = useScopedVoiceStore(state =>
+    state.accountId === accountId ? state.errorCode : null);
   const entry = useScopedSpaceQuery(accountId, scopedVoiceParticipantsKey(spaceId, channelId));
   const participants = entry?.kind === "voiceParticipants" ? entry.participants : EMPTY;
   const naming = useScopedNaming(spaceId, participants);
@@ -146,7 +149,7 @@ export function MobileVoiceView({ accountId, spaceId, channelId, channelName, ca
         {participants.some(person => person.video)
           ? messages.voice.joinVideo : messages.voice.joinVoice}
       </HubButton>
-      {camera.available && canStream && <HubButton disabled={busy} onClick={() =>
+      {cameraJoin && <HubButton disabled={busy} onClick={() =>
         void joinScopedVoiceWithCamera(
           scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)}>
         {messages.voice.joinWithCamera}

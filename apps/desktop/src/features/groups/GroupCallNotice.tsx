@@ -1,5 +1,5 @@
 import { takeRingNotification } from "./groupVoice";
-import { useCamera } from "../calls/cameraHooks";
+import { useCameraJoin } from "../calls/cameraHooks";
 import { toast } from "../../shared/ui/overlay/toast";
 import { joinGroupConversationCall } from "./groupVoice";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -27,7 +27,7 @@ import { useGroupsCopy } from "./groupsCopy";
 export function GroupCallNotice({ accountId }: { accountId: string }) {
   const session = useSyncExternalStore(currentSessions.subscribe, currentSessions.getSnapshot);
   const data = useGroups(accountId), copy = useGroupsCopy(), prefs = useChatPreferences(accountId);
-  const navigate = useNavigate(), camera = useCamera();
+  const navigate = useNavigate();
   const notices = useSyncExternalStore(notificationPreferencesStore.subscribe,
     () => notificationPreferencesStore.getState().preferences);
   const dm = useSyncExternalStore(dmCallStore.subscribe, () => dmCallStore.getState().state.call);
@@ -52,6 +52,7 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
     ? createAndroidOsNotifier() : createOsNotifier(), []);
   const deadline = group ? data.calls[group.groupId]?.ringUntilMs : null;
   const video = group !== null && data.calls[group.groupId]?.video === true;
+  const cameraJoin = useCameraJoin(group?.canStream === true);
   useEffect(() => {
     if (!group || !incomingCallToast(notices, windowAttention.attended())) return;
     const key = `${accountId}:${group.groupId}:${deadline}`;
@@ -96,7 +97,7 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
         {copy.decline}</HubButton>
       <HubButton variant="primary" disabled={busy} onClick={() => void act(true)}>
         {video ? copy.joinVideo : copy.join}</HubButton>
-      {camera.available && <HubButton disabled={busy} onClick={() => void act(true, true)}>
+      {cameraJoin && <HubButton disabled={busy} onClick={() => void act(true, true)}>
         {copy.joinWithCamera}</HubButton>}
     </div>
   </aside>;

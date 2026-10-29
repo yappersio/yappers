@@ -1104,6 +1104,44 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn camera_join_without_stream_standing_joins_voice_without_the_camera() {
+    let owner = TestAccount::create("camera-listen-owner").await;
+    let listener = TestAccount::create("camera-listen-member").await;
+    let (room_id, memberships) = space_with_members(&owner, &[&listener], 1_000);
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: listener.account_id(),
+        membership_operation_id: memberships[0],
+    };
+    let voice = owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            &owner.device,
+            room_id,
+            "stage",
+            &[(grantee, RoomChannelAccessMode::READ_ONLY)],
+            1_500,
+        )
+        .expect("create the voice channel");
+    let network = MemoryNetwork::new();
+    let (listener_session, owner_session) =
+        session_with_owner(&network, &listener, &owner, room_id, (24, 25)).await;
+    let sessions = [&listener_session, &owner_session];
+    let knows = || knows_channel(&listener, room_id, voice);
+    assert!(eventually(LIVE_BOUND, &sessions, knows).await);
+    listener
+        .app
+        .scoped_rooms()
+        .join_voice_with_video(&listener.device, room_id, voice, true)
+        .expect("a listener asking for its camera still joins voice");
+    let presence = listener.app.scoped_room_runtime.voice_presence();
+    let (_, state) = presence.own_state(room_id).unwrap();
+    assert!(state.unsigned.ext.video.is_none());
+    let _ = listener_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn camera_presence_is_atomic_source_aware_and_guarded_by_join_incarnation() {
     let owner = TestAccount::create("camera-presence-owner").await;
     let (room, _) = space_with_members(&owner, &[], 1_000);

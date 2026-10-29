@@ -1562,13 +1562,8 @@ impl ScopedRoomUseCases {
                 account_id,
             });
         }
-        if video && !state.stream_standing(account_id, channel_id) {
-            return Err(ScopedRoomError::NoVoiceStanding {
-                room_id,
-                channel_id,
-                account_id,
-            });
-        }
+        // Only the camera needs stream standing: a listener asking for it still joins voice.
+        let video = video && state.stream_standing(account_id, channel_id);
         let presence = self.app.scoped_room_runtime.voice_presence();
         let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
         let capacity = voice_links::local_capacity(&self.app, 2);
