@@ -210,19 +210,24 @@ function collectHeaderLayout() {
 }
 
 const results = [], jobs = [...looks];
+// Relay also runs with its tab labels off (Settings > Appearance), the icon-only row.
+const variants = look => look === "relay-dark" ? [{}, { relayLabels: "off" }] : [{}];
 async function worker() {
   const browser = await chromium.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true });
   try {
     for (;;) {
       const look = jobs.shift();
       if (!look) break;
-      for (const scenario of scenarios) for (const locale of ["en", "tr"]) for (const zoom of [1, 1.5]) {
+      for (const scenario of scenarios) for (const variant of variants(look))
+      for (const locale of ["en", "tr"]) for (const zoom of [1, 1.5]) {
         const context = await browser.newContext({ viewport: { width: minimumWidth, height: 900 } });
         // The audit never contacts a remote source or starts a preview service.
         await context.route("**/*", route => route.request().url().startsWith(previewUrl) ? route.continue() : route.abort());
         try {
           const page = await context.newPage();
-          await page.goto(previewUrl + "?" + new URLSearchParams({ scenario, route: "/workspaces", look, locale, chatMode: "spaces" }));
+          const params = { scenario, route: "/workspaces", look, locale, chatMode: "spaces",
+            ...variant };
+          await page.goto(previewUrl + "?" + new URLSearchParams(params));
           await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
           await page.evaluate(() => window.__HUB_PREVIEW__.ready);
           await page.evaluate(value => { document.documentElement.style.zoom = String(value); }, zoom);
@@ -244,7 +249,7 @@ async function worker() {
             const logo = await page.evaluate(collectHeaderLogo);
             const content = await page.evaluate(collectHeaderContent);
             const integrity = await page.evaluate(collectHeaderIntegrity);
-            results.push({ look, locale, scenario, zoom, width, height, ...layout,
+            results.push({ look, ...variant, locale, scenario, zoom, width, height, ...layout,
               gaps: gaps.gaps, badges: badges.badges, logo: logo.marks,
               issues: [...stuck ? [{ kind: "header-animation-stuck" }] : [], ...layout.issues,
                 ...gaps.issues, ...badges.issues, ...logo.issues,
@@ -278,5 +283,6 @@ await writeFile(`${root}/summary.json`, JSON.stringify(summary, null, 2));
 console.log(JSON.stringify(summary));
 const failures = workers.filter(result => result.status === "rejected");
 for (const failure of failures) console.error(failure.reason);
-if (failures.length || results.some(result => result.issues.length) || results.length !== looks.length * scenarios.reduce((total, scenario) =>
+const runs = looks.reduce((total, look) => total + variants(look).length, 0);
+if (failures.length || results.some(result => result.issues.length) || results.length !== runs * scenarios.reduce((total, scenario) =>
   total + (process.argv[6] || scenario === "workspaces-three" ? widths.length : 7),0) * 8) process.exitCode = 1;

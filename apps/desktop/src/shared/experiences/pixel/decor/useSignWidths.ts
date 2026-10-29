@@ -52,9 +52,9 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
       setWidths(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     };
     const fontsChanged = () => { cache.clear(); schedule(); };
-    // Measured before the first paint, again once the fonts are in.
+    // The signs present at mount are measured before the first paint, again if fonts arrive.
     measure();
-    void document.fonts.ready.then(fontsChanged);
+    if (document.fonts.status !== "loaded") void document.fonts.ready.then(fontsChanged);
     document.fonts.addEventListener("loadingdone", fontsChanged);
     return () => {
       live = false;

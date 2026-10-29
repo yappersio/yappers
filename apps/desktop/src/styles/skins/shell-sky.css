@@ -317,7 +317,6 @@
     --hub-chrome-badge-ring: var(--hub-surface-raised);
     --hub-chrome-text-muted: var(--hub-text-secondary);
     grid-area: 1 / 1 / 2 / -1;
-    gap: var(--hub-space-3);
     height: var(--hub-layout-chrome-h);
     padding: 0 var(--hub-layout-gutter);
     background: transparent;
