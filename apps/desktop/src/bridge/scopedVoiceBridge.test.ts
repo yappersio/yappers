@@ -44,7 +44,8 @@ const PEER_ACCOUNT_ID = "5".repeat(64);
 const PEER_DEVICE_ID = "6".repeat(64);
 
 const joinedState = {
-  channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
+  channel: { joinId: "1".repeat(32), video: false, canShare: true,
+    spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
   mediaActive: true,
   mediaError: null,
   deviceState: "ready",

@@ -87,7 +87,8 @@ function inChannel(
   overrides: Partial<ScopedVoiceState> = {},
 ): ScopedVoiceState {
   return voiceState({
-    channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: SPACE_ID, channelId, ...flags },
+    channel: { joinId: "1".repeat(32), video: false, canShare: true,
+      spaceId: SPACE_ID, channelId, ...flags },
     mediaActive: true,
     ...overrides,
   });

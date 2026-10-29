@@ -473,7 +473,8 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   });
 
   /** Asks the sharer to send once; a session comes of it or a refusal. */
-  const openOnce = async (sharer: StreamPeer, attempt: number, auto: boolean, restartOld:readonly string[]|null, call: string | null): Promise<Opened> => {
+  const openOnce = async (sharer: StreamPeer, attempt: number, auto: boolean,
+    restartOld: readonly string[] | null, call: string | null): Promise<Opened> => {
     let decoders: readonly ScreenShareCodec[];
     try {
       decoders = await dependencies.decoders();
@@ -582,7 +583,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
    */
   const rewatch = async (sharer: StreamPeer, restartOld:readonly string[]|null=null): Promise<void> => {
     attempts += 1;
-      cancelWaits();
+    cancelWaits();
     const attempt = attempts;
     const call=dependencies.callKey();
     if (restartOld === null) update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });

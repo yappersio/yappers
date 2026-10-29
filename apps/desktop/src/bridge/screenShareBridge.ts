@@ -1033,16 +1033,16 @@ export async function watchScreenShare(
     sharer: peer,
     async setVideo(video) {
       assertBoolean(video, "video");
-      await invoke<unknown>("screen_share_watch_video", { video, channel: frames.id }).catch(ifOver);
+      await invoke<unknown>("screen_share_watch_video", { video, channel: frames.id })
+        .catch(ifOver);
     },
     async requestKeyframe() {
       await invoke<unknown>("screen_share_request_keyframe", { channel: frames.id }).catch(ifOver);
     },
     reportDecoderQueue(queued) {
       const count = Math.min(Math.max(Math.trunc(queued), 0), 65_535);
-      void invoke<unknown>("screen_share_report_decoder", { frames: count, channel: frames.id }).catch(
-        () => undefined,
-      );
+      void invoke<unknown>("screen_share_report_decoder", { frames: count, channel: frames.id })
+        .catch(() => undefined);
     },
     async stop() {
       over = true;
@@ -1054,7 +1054,9 @@ export async function watchScreenShare(
 }
 
 /** Select bounded camera links before their stream info arrives in a forwarded voice call. */
-export async function prepareCameraWatches(joinId: string, peers: readonly StreamPeer[]): Promise<void> {
+export async function prepareCameraWatches(
+  joinId: string, peers: readonly StreamPeer[],
+): Promise<void> {
   if (!/^[a-f0-9]{32}$/u.test(joinId)) throw new Error("Invalid voice join id");
   await invoke("screen_share_prepare_cameras", { joinId, peers: [...peers] });
 }

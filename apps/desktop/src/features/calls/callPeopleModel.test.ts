@@ -25,7 +25,7 @@ it("retains every camera-off and off-page participant when a remote or local pic
   expect(self.compact).toBe(true);
 });
 
-it("uses one large-call list independently of decoder selection, and selects speaking per peer", () => {
+it("uses one large-call list apart from decoder selection and selects speaking per peer", () => {
   const members = people(30), roster = callRoster(members, [], false);
   expect(roster.compact).toBe(true);
   expect(roster.pictures).toHaveLength(0);

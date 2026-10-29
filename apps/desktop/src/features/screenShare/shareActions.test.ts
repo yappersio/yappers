@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-
 import { enCatalog } from "../../i18n/catalogs/en";
 
 import {
@@ -11,7 +10,6 @@ import {
   type ShareActionDependencies,
 } from "./shareActions";
 import type { ShareController, ShareResult } from "./shareController";
-
 
 function setup(answers: { share?: ShareResult } = {}) {
   const notices: { tone: string; title: string; action?: { label: string; onAction(): void } }[] =

@@ -57,7 +57,8 @@ describe("this device's own voice cues", () => {
     await join(harness);
     harness.sounds.play.mockClear();
     harness.voiceStore.getState().applyVoice(999, {
-      channel: { joinId: "1".repeat(32), video: false, canShare: true, ...room, muted: true, deafened: false },
+      channel: { joinId: "1".repeat(32), video: false, canShare: true,
+        ...room, muted: true, deafened: false },
       mediaActive: true,
       mediaError: null,
       deviceState: "ready",

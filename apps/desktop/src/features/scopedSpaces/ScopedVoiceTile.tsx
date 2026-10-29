@@ -183,7 +183,8 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       data-speaking={shownSpeaking || undefined} aria-label={tile.name} {...menu.targetProps}>
       {picture}
       <span className="call-media-name" dir="auto" style={look.style}>
-        {tile.name}{tile.isLocal && <small>{text.youSuffix}</small>}<VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-tile" />
+        {tile.name}{tile.isLocal && <small>{text.youSuffix}</small>}
+        <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-tile" />
       </span>
       <span className="call-media-flags">
         {tile.muted && <MicOff size={14} aria-label={text.muted} />}

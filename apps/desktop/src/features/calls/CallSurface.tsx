@@ -46,9 +46,9 @@ function CallStage({ model }: { model: CallStripModel }) {
       <CallCameraPager />
     </>}
     <ul className={`hub-scope-voice-stage ${list ? "hub-part-list" : "hub-part-tiles"}`}
-        data-call-roster="" aria-label={messages.voice.callPeople(model.people.length)}>
-        {roster.map(person => <CallParticipant key={person.key} person={person}
-          scope={model.scope} compact={list} />)}
+      data-call-roster="" aria-label={messages.voice.callPeople(model.people.length)}>
+      {roster.map(person => <CallParticipant key={person.key} person={person}
+        scope={model.scope} compact={list} />)}
     </ul>
   </div>;
 }

@@ -4,9 +4,13 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { CallStrip } from "./CallStrip";
 import { useCallStrip } from "./useCallStrip";
 
+/** The desktop's call strip over the stage; a phone shows its own in the voice bar. */
 export function CallStripPortal() {
+  return isMobileRuntime() ? null : <DesktopCallStrip />;
+}
+
+function DesktopCallStrip() {
   const model = useCallStrip();
-  const shown = model !== null && !isMobileRuntime();
-  useStageNotices(shown);
-  return shown ? <StageNoticeSlot><CallStrip model={model} /></StageNoticeSlot> : null;
+  useStageNotices(model !== null);
+  return model && <StageNoticeSlot><CallStrip model={model} /></StageNoticeSlot>;
 }

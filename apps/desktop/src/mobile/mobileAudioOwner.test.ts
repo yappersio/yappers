@@ -9,9 +9,12 @@ function fixture() {
     notificationVisible: true, captureActive: true, speechActivity: 0, error: null };
   let visible = true;
   const subscriptions = new Set<() => void>(), timers = new Set<() => void>();
-  const add = (set: Set<() => void>, tick: () => void) => { set.add(tick); return () => { set.delete(tick); }; };
+  const add = (set: Set<() => void>, tick: () => void) => {
+    set.add(tick); return () => { set.delete(tick); };
+  };
   const read = vi.fn(async () => ({ ...native }));
-  const speaker = vi.fn(async (on: boolean, session: number): Promise<MobileAudioState> => ({ ...native, speaker: on, sessionKey: session }));
+  const speaker = vi.fn(async (on: boolean, session: number): Promise<MobileAudioState> =>
+    ({ ...native, speaker: on, sessionKey: session }));
   const owner = createMobileAudioOwner(true, { read, speaker, visible: () => visible,
     onVisibility: changed => add(subscriptions, changed), every: tick => add(timers, tick),
     later: tick => add(timers, tick) });
@@ -20,7 +23,7 @@ function fixture() {
 }
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
 
-it("uses actual mute readback, waits for synchronization and reports read/output/capture failures", async () => {
+it("uses mute readback, waits for sync and reports read/output/capture failures", async () => {
   const f = fixture(), stop = f.owner.start(); await settle();
   expect(mobileCallAudio(f.owner.getSnapshot(), true, false)).toMatchObject({
     muted: true, flagsDisabled: true, notice: null });

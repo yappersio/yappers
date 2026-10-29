@@ -1,6 +1,7 @@
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import type { ScopedVoiceParticipant, ScopedVoiceSpeakers } from "../../bridge/scopedVoiceBridge";
-import { VOICE_STAGE_MAX_TILES, voiceTiles, type VoiceTileModel } from "../scopedSpaces/voiceStageModel";
+import { VOICE_STAGE_MAX_TILES, voiceTiles,
+  type VoiceTileModel } from "../scopedSpaces/voiceStageModel";
 import { scopedVoiceSpeaksIn } from "../scopedSpaces/scopedVoiceModel";
 import { mediaPeerKey } from "./callMediaModel";
 import type { CameraWatch } from "./callMediaModel";

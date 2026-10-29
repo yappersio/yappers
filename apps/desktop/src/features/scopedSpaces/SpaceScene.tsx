@@ -109,7 +109,8 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
-import { viewedSceneChannel, landingChannel, rememberChannel, rememberedChannel } from "./spaceLanding";
+import { viewedSceneChannel, landingChannel, rememberChannel,
+  rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 import { useStageContextControls } from "../../app/shell/StageFrame";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
@@ -810,12 +811,13 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         members={membersEntry?.kind === "members" ? membersEntry.members : null}
         roles={rolesEntry?.kind === "roles" ? rolesEntry.roles : null}
         canDeleteOthers={canDeleteOthers} canPin={false}
-        canAttachFiles={permissions.includes("attach_files")} canReact={permissions.includes("add_reactions")} />}
+        canAttachFiles={permissions.includes("attach_files")}
+        canReact={permissions.includes("add_reactions")} />}
     </div> : active ? (isMobileRuntime() ? (
       <Suspense fallback={null}>
         <LazyMobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
-          channelName={channel.name} canStream={channelCapabilities.stream && channel.mode !== "read_only"}
-          />
+          channelName={channel.name}
+          canStream={channelCapabilities.stream && channel.mode !== "read_only"} />
       </Suspense>
     ) : (
       <ScopedVoiceStage

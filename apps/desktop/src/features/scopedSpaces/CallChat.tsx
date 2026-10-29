@@ -5,10 +5,12 @@ import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQuerySt
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
 import { useScopedRouteQuerySync } from "./scopedRouteQuerySync";
 
-type Props = Omit<ScopedChannelViewProps, "entry" | "composerRef" | "highlightId" | "onHighlightEnd">;
+type Props = Omit<ScopedChannelViewProps,
+  "entry" | "composerRef" | "highlightId" | "onHighlightEnd">;
 export function CallChat(props: Props) {
   const composer = useRef<HTMLTextAreaElement>(null);
-  const permissions = useScopedChannelPermissions(props.accountId, props.spaceId, props.channel.channelId);
+  const permissions = useScopedChannelPermissions(props.accountId, props.spaceId,
+    props.channel.channelId);
   const entry = useScopedSpaceQuery(props.accountId,
     scopedChannelMessagesKey(props.spaceId, props.channel.channelId));
   useScopedRouteQuerySync(scopedSpaceQueryStore, { kind: "channel", spaceId: props.spaceId,

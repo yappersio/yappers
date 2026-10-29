@@ -60,9 +60,12 @@ export type PreviewStep =
   | { readonly kind: "assert-call-layout" }
   | { readonly kind: "assert-call-roster"; readonly count: number }
   | { readonly kind: "navigate"; readonly route: string }
-  | { readonly kind: "assert-call-media"; readonly cameras: number; readonly page?: number; readonly collapsed?: boolean; readonly dm?: boolean }
+  | { readonly kind: "assert-call-media"; readonly cameras: number; readonly page?: number;
+      readonly collapsed?: boolean; readonly dm?: boolean }
   | { readonly kind: "seed-group-controls" }
-  | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number; readonly ptt?: boolean; readonly group?: boolean; readonly dm?: boolean; readonly joined?: boolean }
+  | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number;
+      readonly ptt?: boolean; readonly group?: boolean; readonly dm?: boolean;
+      readonly joined?: boolean }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
   | { readonly kind: "pairing-script"; readonly name: string }
@@ -288,17 +291,21 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         if (strip) {
           const controls = [...strip.querySelectorAll<HTMLElement>('.call-strip-actions button')]
             .map(button => button.getBoundingClientRect());
-          if (document.querySelector('[data-platform="mobile"]') && controls.some(r => r.width < 47.5 || r.height < 47.5)) {
+          if (mobile && controls.some(r => r.width < 47.5 || r.height < 47.5)) {
             throw new Error("Call quick action below 48px");
           }
           if (controls.some((a, i) => controls.slice(i + 1).some(b =>
             Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
-            Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1))) throw new Error("Call controls overlap");
+            Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1))) {
+            throw new Error("Call controls overlap");
+          }
           for (const button of strip.querySelectorAll<HTMLElement>(
             '.call-strip-actions button:not([aria-disabled="true"]), ' +
-            '.call-strip-auxiliary button:not([aria-disabled="true"]), .mobile-voice-ptt:not(:disabled)')) {
+            '.call-strip-auxiliary button:not([aria-disabled="true"]), ' +
+            '.mobile-voice-ptt:not(:disabled)')) {
             const rect = button.getBoundingClientRect();
-            if (!button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2))) {
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2);
+            if (!button.contains(hit)) {
               throw new Error("Call action is covered by another region");
             }
           }
@@ -310,20 +317,25 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
             throw new Error("Header artwork overlaps call strip title");
           }
           const composer = document.querySelector<HTMLElement>('[data-chat-surface] textarea');
-          const gallery = document.querySelector<HTMLElement>('[data-call-expansion][data-expanded="true"]');
-          if (composer && gallery && gallery.getBoundingClientRect().bottom > composer.getBoundingClientRect().top + 1) {
+          const gallery = document.querySelector<HTMLElement>(
+            '[data-call-expansion][data-expanded="true"]');
+          if (composer && gallery &&
+            gallery.getBoundingClientRect().bottom > composer.getBoundingClientRect().top + 1) {
             throw new Error("Call covers chat composer");
           }
         }
         const incoming = document.querySelector<HTMLElement>(".group-incoming-call");
         const header = document.querySelector<HTMLElement>(".mobile-header");
-        if (incoming && header && incoming.getBoundingClientRect().top < header.getBoundingClientRect().bottom) {
+        if (incoming && header &&
+          incoming.getBoundingClientRect().top < header.getBoundingClientRect().bottom) {
           throw new Error("Incoming group consent covers phone header");
         }
         const surface = document.querySelector<HTMLElement>('[data-expanded="true"] .call-surface');
         if (surface) {
           const bounds = surface.getBoundingClientRect();
-          for (const tile of surface.querySelectorAll<HTMLElement>('.call-media-tile, .call-media-pager')) {
+          const tiles = surface.querySelectorAll<HTMLElement>(
+            '.call-media-tile, .call-media-pager');
+          for (const tile of tiles) {
             const rect = tile.getBoundingClientRect();
             if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
               throw new Error("Camera tile or pager clipped");
@@ -338,7 +350,9 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           const count = document.querySelectorAll(
             ".call-media-tile, [data-call-roster] > li").length;
           if (count === step.count) break;
-          if (performance.now() >= deadline) throw new Error(`Roster ${count}, expected ${step.count}`);
+          if (performance.now() >= deadline) {
+            throw new Error(`Roster ${count}, expected ${step.count}`);
+          }
           await new Promise(resolve => window.setTimeout(resolve, 50));
         }
         break;
@@ -346,16 +360,23 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       case "navigate": navigate(step.route); break;
       case "assert-call-media": {
         const cap = step.dm ? 1 : document.querySelector('[data-platform="mobile"]') ? 2 : 4;
-        const expected = step.collapsed ? 0 : Math.min(cap, Math.max(0, step.cameras - (step.page ?? 0) * cap));
+        const expected = step.collapsed ? 0
+          : Math.min(cap, Math.max(0, step.cameras - (step.page ?? 0) * cap));
         const deadline = performance.now() + 15_000;
         while (true) {
-          const playing = document.querySelectorAll('[data-call-camera-grid] .hub-camera-peer[data-playing]').length;
+          const playing = document.querySelectorAll(
+            '[data-call-camera-grid] .hub-camera-peer[data-playing]').length;
           const watches = window.__HUB_PREVIEW__!.backend.screenShare.watchCount();
           if (playing === expected && watches === expected) {
-            if (document.querySelector('.call-screen-invites button')) throw new Error("Camera advertised as a screen");
+            if (document.querySelector('.call-screen-invites button')) {
+              throw new Error("Camera advertised as a screen");
+            }
             break;
           }
-          if (performance.now() >= deadline) throw new Error(`Camera bound: ${playing} pictures / ${watches} watches, expected ${expected}`);
+          if (performance.now() >= deadline) {
+            throw new Error(`Camera bound: ${playing} pictures / ${watches} watches, ` +
+              `expected ${expected}`);
+          }
           await new Promise(resolve => window.setTimeout(resolve, 50));
         }
         break;
@@ -364,12 +385,14 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const backend = window.__HUB_PREVIEW__!.backend;
         let groupId: string | undefined;
         if (step.group) {
-          const created = await backend.invoke("scoped_create_group", { name: "Weekend friends", members: [] }) as { group: { groupId: string } };
+          const created = await backend.invoke("scoped_create_group",
+            { name: "Weekend friends", members: [] }) as { group: { groupId: string } };
           groupId = created.group.groupId;
           if (step.joined === false) backend.groups.ring(groupId);
         }
-        const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras, groupId,
-          joined: step.joined, dm: step.dm, roster: step.roster, ptt: step.ptt }) as { route: string };
+        const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras,
+          groupId, joined: step.joined, dm: step.dm, roster: step.roster, ptt: step.ptt,
+        }) as { route: string };
         refreshGroups(); navigate(seeded.route);
         break;
       }

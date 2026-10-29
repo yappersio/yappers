@@ -165,7 +165,7 @@ function pausedWorker() {
   };
 }
 
-it("bounds a non-consuming worker independently by message count and bytes while another watch flows", () => {
+it("bounds a stalled worker by message count and bytes while another watch flows", () => {
   for (let lifetime = 0; lifetime < 50; lifetime++) {
     const size = lifetime % 2 === 0 ? 64 * 1024 : MAX_DECODE_BYTES / 2;
     const blocked = pausedWorker(), healthy = pausedWorker();

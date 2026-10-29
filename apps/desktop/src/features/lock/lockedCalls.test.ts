@@ -32,7 +32,8 @@ function dm(overrides: Partial<DmCallState> = {}): DmCallState {
 
 function voice(muted = false): ScopedVoiceState {
   return {
-    channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: "space-1", channelId: "channel-1", muted, deafened: false },
+    channel: { joinId: "1".repeat(32), video: false, canShare: true,
+      spaceId: "space-1", channelId: "channel-1", muted, deafened: false },
     mediaActive: true,
     mediaError: null,
     deviceState: "ready",

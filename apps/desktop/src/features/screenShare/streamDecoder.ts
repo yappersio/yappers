@@ -139,7 +139,8 @@ export function createStreamDecoder(
     },
     decode(frame) {
       if (closed) return;
-      if (pending.size >= MAX_DECODE_MESSAGES || bytes + frame.message.byteLength > MAX_DECODE_BYTES) {
+      const full = bytes + frame.message.byteLength > MAX_DECODE_BYTES;
+      if (pending.size >= MAX_DECODE_MESSAGES || full) {
         awaitingKeyframe = true;
         if (++dropped === OVERLOAD_DROPS) hooks.onOverload?.();
         return;

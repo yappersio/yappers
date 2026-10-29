@@ -305,7 +305,7 @@ describe("settings and state", () => {
     ]);
   });
 
-  it("resets orphaned watches even when legacy state is empty, and ignores already-gone state", async () => {
+  it("resets orphaned watches with empty legacy state and ignores already-gone state", async () => {
     vi.mocked(invoke).mockResolvedValue(idleState);
     await stopOrphanedScreenShares();
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([

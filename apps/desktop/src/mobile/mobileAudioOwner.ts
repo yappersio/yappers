@@ -18,7 +18,9 @@ interface Dependencies {
 
 /** One native session's readback, route switch and speech hold; no optimistic audio state. */
 export function createMobileAudioOwner(live: boolean, deps: Dependencies) {
-  let value: Snapshot = { state: null, busy: false, failure: null, localSpeaking: false, result: 0 };
+  let value: Snapshot = {
+    state: null, busy: false, failure: null, localSpeaking: false, result: 0,
+  };
   let disposed = false, reading = false, ticket = 0, epoch = 0;
   let wanted: boolean | null = null;
   let baseline: { session: number; counter: number } | null = null;

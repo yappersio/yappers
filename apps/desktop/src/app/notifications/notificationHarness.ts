@@ -278,7 +278,8 @@ export function createHarness(options: HarnessOptions = {}) {
     /** Reads this device's voice state, in `channel` or none. */
     setVoice(channel: { spaceId: string; channelId: string } | null) {
       const voice: ScopedVoiceState = {
-        channel: channel === null ? null : { joinId: "1".repeat(32), video: false, canShare: true, ...channel, muted: false, deafened: false },
+        channel: channel === null ? null : { joinId: "1".repeat(32), video: false,
+          canShare: true, ...channel, muted: false, deafened: false },
         mediaActive: false,
         mediaError: null,
         deviceState: null,

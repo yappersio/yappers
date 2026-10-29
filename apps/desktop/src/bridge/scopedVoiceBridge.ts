@@ -301,7 +301,8 @@ function parseScopedVoiceDevicesResponse(value: unknown): ScopedVoiceDevicesResp
 
 function parseScopedVoiceChannel(value: unknown): ScopedVoiceChannel {
   const channel = record(value, "Scoped voice channel");
-  exactKeys(channel, ["spaceId", "channelId", "muted", "deafened", "joinId", "video", "canShare"], "Scoped voice channel");
+  exactKeys(channel, ["spaceId", "channelId", "muted", "deafened", "joinId", "video", "canShare"],
+    "Scoped voice channel");
   assertScopedId(channel.spaceId, "spaceId");
   assertScopedId(channel.channelId, "channelId");
   if (typeof channel.joinId !== "string" || !/^[a-f0-9]{32}$/u.test(channel.joinId)) {
@@ -590,10 +591,13 @@ export async function scopedVoiceJoin(
 ): Promise<ScopedVoiceState> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
-  return invoke<unknown>("scoped_voice_join", { spaceId, channelId, video }).then(parseScopedVoiceState);
+  return invoke<unknown>("scoped_voice_join", { spaceId, channelId, video })
+    .then(parseScopedVoiceState);
 }
 
-export async function scopedVoiceSetVideo(joinId: string, video: boolean): Promise<ScopedVoiceState> {
+export async function scopedVoiceSetVideo(
+  joinId: string, video: boolean,
+): Promise<ScopedVoiceState> {
   if (!/^[a-f0-9]{32}$/u.test(joinId)) throw new BridgeValidationError("Invalid voice join id");
   assertBoolean(video, "voice video");
   return invoke<unknown>("scoped_voice_set_video", { joinId, video }).then(parseScopedVoiceState);

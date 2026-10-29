@@ -19,7 +19,8 @@ const CHANNEL_ID = "2".repeat(64);
 
 function voice(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState {
   return {
-    channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
+    channel: { joinId: "1".repeat(32), video: false, canShare: true,
+      spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
     mediaActive: true,
     mediaError: null,
     deviceState: "ready",
@@ -128,7 +129,8 @@ describe("ScopedVoicePanel", () => {
   it("marks mute and deafen pressed while they are on", () => {
     const html = render({
       state: voice({
-        channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: true, deafened: true },
+        channel: { joinId: "1".repeat(32), video: false, canShare: true,
+          spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: true, deafened: true },
       }),
     });
     expect(isPressed(html, "Mute")).toBe(true);
