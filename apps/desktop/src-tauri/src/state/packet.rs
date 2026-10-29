@@ -231,24 +231,26 @@ impl DesktopState {
         .await
     }
 
-    /// [`Self::send_packet`] for the send request `request_id` of this
-    /// device's user, when given (FE-02): the enqueue drops the request's
-    /// unsent row and keeps the delivery as its receipt in one write, and a
-    /// request that committed already answers with its delivery and queues
-    /// nothing.
+    /// The typed send every DM send reaches, [`Self::send_packet`] after its
+    /// IPC parse and each internal send alike: it holds the payload to its
+    /// bound and a text DM to its characters. With the send request
+    /// `request_id` of this device's user (FE-02), the enqueue drops the
+    /// request's unsent row and keeps the delivery as its receipt in one
+    /// write, and a request that committed already answers with its delivery
+    /// and queues nothing.
     pub(super) async fn send_packet_for_request(
         &self,
         peer_account: hub_core::ids::AccountId,
         draft: hub_app::DirectMessageDraft,
         request_id: Option<hub_store::SendRequestId>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
-        if draft.payload.len() > INLINE_PLAINTEXT_PAYLOAD_BYTES {
-            return Err(DesktopStateError::PacketPayloadTooLarge);
-        }
         let hub_app::DirectMessageDraft {
             content_type,
             payload,
         } = draft;
+        if payload.len() > INLINE_PLAINTEXT_PAYLOAD_BYTES {
+            return Err(DesktopStateError::PacketPayloadTooLarge);
+        }
         // A new text DM is at most `MESSAGE_TEXT_CHARS` characters; a stored longer one still
         // reads.
         if content_type.as_str() == hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE

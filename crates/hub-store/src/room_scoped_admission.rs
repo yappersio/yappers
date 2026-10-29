@@ -1800,6 +1800,8 @@ pub(crate) fn check_work_limit(
     Ok(())
 }
 
+/// A batch whose objects were checked, hashed and encoded before the writer was taken, so that
+/// work never holds it.
 pub(crate) struct PreparedRoomScopedAdmission<'a> {
     batch: &'a RoomScopedAdmissionBatch,
     objects: Vec<PreparedChannelObject<'a>>,
@@ -1812,6 +1814,7 @@ struct PreparedChannelObject<'a> {
     encoded: Vec<u8>,
 }
 
+/// Checks `batch`'s room and objects, and hashes and encodes each object row, outside the writer.
 pub(crate) fn prepare_admission_batch(
     batch: &RoomScopedAdmissionBatch,
 ) -> Result<PreparedRoomScopedAdmission<'_>, RoomScopedAdmissionError> {
@@ -2041,10 +2044,7 @@ fn commit_batch_in_transaction(
 
     let mut object_outcomes = Vec::with_capacity(batch.objects.len());
     for object in &prepared.objects {
-        let PreparedChannelObject {
-            object_id, encoded, ..
-        } = object;
-        let object_id = *object_id;
+        let object_id = object.object_id;
         let existing: Option<Vec<u8>> = {
             let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
             table
@@ -2052,13 +2052,13 @@ fn commit_batch_in_transaction(
                 .map(|value| value.value().to_vec())
         };
         match existing {
-            Some(bytes) if bytes == *encoded => {
+            Some(bytes) if bytes == object.encoded => {
                 object_outcomes.push(RoomScopedAdmissionItem::AlreadyPresent);
             }
             Some(_) => return Err(RoomScopedAdmissionError::ObjectConflict { object_id }),
             None => {
                 let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
-                table.insert(object_id.as_bytes().as_slice(), encoded.as_slice())?;
+                table.insert(object_id.as_bytes().as_slice(), object.encoded.as_slice())?;
                 object_outcomes.push(RoomScopedAdmissionItem::Inserted);
                 changed = true;
             }
