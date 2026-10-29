@@ -152,5 +152,4 @@ limitations.
 
 ## License
 
-Licensed under either the [Apache License 2.0](LICENSE-APACHE) or the
-[MIT License](LICENSE-MIT), at your option.
+Licensed under [AGPL-3.0-only](LICENSE).

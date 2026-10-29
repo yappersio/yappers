@@ -17,6 +17,8 @@ import { useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../i18n/I18nProvider";
 import { SwitcherHost, useSwitcherItems } from "../app/shell/SwitcherHost";
 import { MobileDock } from "./MobileDock";
+import { BarBuildingsContext, useBarBuildings }
+  from "../shared/experiences/pixel/decor/barBuildings";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
 import { useMobileCopy } from "./mobileCopy";
 import { setMobileDrawerGestureEligible } from "./nativeMetrics";
@@ -93,6 +95,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
+  const buildings = useBarBuildings(accountId, spaces);
   const voiceOwner = useMemo(() => ({ accountId, spaces }), [accountId, spaces]);
   const messagesList = path === "/messages" || path === "/messages/classic";
   const homeOpen = path === productRoutePaths.home;
@@ -213,6 +216,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileHeaderSearchContext.Provider value={searchControl}>
     <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
+    <BarBuildingsContext.Provider value={buildings}>
     <MobileVoiceContext.Provider value={voiceOwner}>
     <MobileTabContext.Provider value={tab}>
       <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
@@ -292,6 +296,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
       </div>
     </MobileTabContext.Provider>
     </MobileVoiceContext.Provider>
+    </BarBuildingsContext.Provider>
     </ScenePlacementContext.Provider>
     </MobileHeaderBackContext.Provider>
     </MobileHeaderSearchContext.Provider>

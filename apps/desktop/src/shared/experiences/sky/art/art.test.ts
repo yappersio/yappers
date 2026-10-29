@@ -38,6 +38,13 @@ describe("Open Sky avatars", () => {
 });
 
 describe("Open Sky empty-state art", () => {
+  it.each(LOOKS)("distinguishes the common empty screens in %s", (look) => {
+    const kinds = ["no-messages-dm", "voice-empty", "blank-canvas", "no-results",
+      "no-activity"] as const;
+    expect(new Set(kinds.map((kind) => renderEmpty(kind, look, "panel"))).size)
+      .toBe(kinds.length);
+  });
+
   it.each(LOOKS)("draws every kind within 300 elements and without words in %s", (look) => {
     for (const kind of EMPTY_ART_KINDS as readonly EmptyArtKind[]) {
       for (const size of ["inline", "panel", "page"] as const) {
