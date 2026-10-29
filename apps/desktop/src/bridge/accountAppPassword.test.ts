@@ -1,3 +1,4 @@
+import { snapshotFixture } from "./boundaryValidation.fixtures";
 // Onboarding with and without an app password (test round 1, T30): the two account commands take
 // the password only when one was chosen, so an account made without one is created exactly as it
 // always was.
@@ -13,7 +14,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
-  vi.mocked(invoke).mockResolvedValue({ account: { state: "uninitialized", pairing: null } });
+  vi.mocked(invoke).mockImplementation(async (command) => command === "create_account"
+      ? { snapshot: snapshotFixture, verificationPositions: [0, 1, 2], backupWords: "test words" }
+      : snapshotFixture);
 });
 
 describe("creating an account", () => {

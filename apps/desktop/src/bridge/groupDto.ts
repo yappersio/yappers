@@ -1,4 +1,4 @@
-import type { GroupInfo, GroupCall } from "./groupsBridge";
+import type { GroupInfo, GroupCall, GroupInvitation, CreatedGroup, GroupApproval } from "./groupsBridge";
 import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalScopedId, assertOptionalString, assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
 import { BridgeValidationError } from "./commandErrors";
 
@@ -28,4 +28,75 @@ export function parseGroupCall(value: unknown): GroupCall {
   if(new Set(people).size!==people.length)throw new BridgeValidationError("Duplicate call participant");
   assertBoolean(row.ringing,"Group ringing");assertBoolean(row.localJoined,"Group joined");if(row.ringUntilMs!==null)assertSafeCount(row.ringUntilMs,"Group ring deadline");
   return row as unknown as GroupCall;
+}
+
+export function parseGroupInvitation(value: unknown): GroupInvitation {
+  const row = record(value, "Group invitation");
+  assertScopedId(row.accountId, "Invitation account");
+  assertOptionalScopedId(row.operationId, "Invitation operation");
+  assertOptionalString(row.linkText, "Invitation link");
+  assertBoolean(row.pendingApproval, "Invitation pending");
+  assertBoolean(row.failed, "Invitation failed");
+  return row as unknown as GroupInvitation;
+}
+
+export function parseCreatedGroup(value: unknown): CreatedGroup {
+  const row = record(value, "Created group");
+  assertScopedId(row.genesisOperationId, "Group genesis");
+  return { genesisOperationId: row.genesisOperationId, group: parseGroupInfo(row.group),
+    invitations: array(row.invitations, "Group invitations").map(parseGroupInvitation) };
+}
+
+export function parseGroupsPage(value: unknown): { groups: GroupInfo[]; next: string | null } {
+  const row = record(value, "Groups page");
+  assertOptionalScopedId(row.next, "Groups cursor");
+  return { groups: parseGroups(row.groups), next: row.next };
+}
+
+export function parseGroupOperation(value: unknown): { operationId: string } {
+  const row = record(value, "Group operation");
+  assertScopedId(row.operationId, "Group operation id");
+  return { operationId: row.operationId };
+}
+
+export function parseGroupAction(value: unknown):
+  | { kind: "one"; result: { operationId: string } }
+  | { kind: "many"; result: { operationIds: string[] } } {
+  const row = record(value, "Group action");
+  assertClosedValue(row.kind, ["one", "many"], "Group action kind");
+  if (row.kind === "one") return { kind: "one", result: parseGroupOperation(row.result) };
+  const result = record(row.result, "Group action result");
+  const operationIds = array(result.operationIds, "Group operations").map((id) => {
+    assertScopedId(id, "Group operation id"); return id;
+  });
+  return { kind: "many", result: { operationIds } };
+}
+
+export function parseGroupApprovals(value: unknown): GroupApproval[] {
+  return array(value, "Group approvals").map((value) => {
+    const row = record(value, "Group approval");
+    assertScopedId(row.operationId, "Approval operation");
+    assertScopedId(row.issuer, "Approval issuer");
+    assertOptionalScopedId(row.target, "Approval target");
+    assertSafeCount(row.requestedAtMs, "Approval time");
+    assertClosedValue(row.kind, ["invite", "link", "join"], "Approval kind");
+    return row as unknown as GroupApproval;
+  });
+}
+
+export function parseApprovedGroupRequest(value: unknown): { operationId: string; linkText: string | null } {
+  const row = record(value, "Approved group request");
+  assertScopedId(row.operationId, "Approval operation");
+  assertOptionalString(row.linkText, "Approval link");
+  return { operationId: row.operationId, linkText: row.linkText };
+}
+
+export function parseCreatedGroupLink(value: unknown): {
+  linkOperationId: string; linkText: string | null; pendingApproval: boolean;
+} {
+  const row = record(value, "Created group link");
+  assertScopedId(row.linkOperationId, "Link operation");
+  assertOptionalString(row.linkText, "Group link");
+  assertBoolean(row.pendingApproval, "Link pending approval");
+  return { linkOperationId: row.linkOperationId, linkText: row.linkText, pendingApproval: row.pendingApproval };
 }

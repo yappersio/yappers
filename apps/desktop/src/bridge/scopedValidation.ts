@@ -12,15 +12,8 @@ import { BridgeValidationError } from "./commandErrors";
 // `crates/hub-app/src/scoped_room`, always handed back to the backend
 // unchanged).
 //
-// `commandErrorCode`/`BackendCommandError` are reused directly from
-// `backend.ts` (re-exported here so every scoped bridge module has one place
-// to import error helpers from) since they are already protocol-agnostic:
-// `CommandError`'s `{code}` shape in `src-tauri/src/commands.rs` is shared
-// by every command family, and `DesktopStateError::Scoped(kind) =>
-// kind.code()` feeds the exact same struct every other command's error
-// already does.
-
-export { commandErrorCode, type BackendCommandError } from "./backend";
+export { commandErrorCode } from "./commandErrors";
+export type { BackendCommandError } from "./backend";
 
 /**
  * Every stable error code a scoped command's own `ScopedErrorKind` can
@@ -100,6 +93,13 @@ const SCOPED_ID_PATTERN = /^[0-9a-f]{64}$/u;
  */
 export function assertScopedId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !SCOPED_ID_PATTERN.test(value)) {
+    throw new BridgeValidationError(`${field} is invalid`);
+  }
+}
+
+/** A native 16-byte delivery or friend-request id. */
+export function assertShortId(value: unknown, field: string): asserts value is string {
+  if (typeof value !== "string" || !/^[0-9a-f]{32}$/.test(value)) {
     throw new BridgeValidationError(`${field} is invalid`);
   }
 }

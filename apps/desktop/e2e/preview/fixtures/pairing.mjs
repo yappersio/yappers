@@ -53,12 +53,13 @@ export function pairedAccount() {
       status: null,
       hasAvatar: false,
       photoHash: null,
+      banner: null,
       revision: 1,
     },
     friendInvite: null,
     contacts: [],
     devices: {
-      manifestId: "preview-paired-manifest",
+      manifestId: hexId("manifest:preview-paired"),
       items: [
         {
           deviceId,

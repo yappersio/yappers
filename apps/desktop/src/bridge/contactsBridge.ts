@@ -1,3 +1,5 @@
+import { parseAppSnapshot } from "./snapshotDto";
+import { assertBoolean, assertClosedValue, assertNonEmptyString, assertShortId, assertScopedId, record } from "./scopedValidation";
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSnapshot } from "./backend";
 
@@ -37,34 +39,31 @@ export interface FriendControlResponse {
 }
 
 export function prepareFriendInvite(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("prepare_friend_invite");
+  return invoke<unknown>("prepare_friend_invite").then(parseAppSnapshot);
 }
 
 export function requestFriend(
   friendInvite: string,
   displayName: string,
 ): Promise<FriendControlResponse> {
-  return invoke<FriendControlResponse>("request_friend", {
-    friendInvite,
-    displayName,
-  });
+  return invoke<unknown>("request_friend", { friendInvite, displayName }).then(parseFriendControlResponse);
 }
 
 export function acceptContact(
   requestId: string,
 ): Promise<FriendControlResponse> {
-  return invoke<FriendControlResponse>("accept_contact", { requestId });
+  return invoke<unknown>("accept_contact", { requestId }).then(parseFriendControlResponse);
 }
 
 export function ignoreContact(
   peerAccountId: string,
   requestId: string,
 ): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("ignore_contact", { peerAccountId, requestId });
+  return invoke<unknown>("ignore_contact", { peerAccountId, requestId }).then(parseAppSnapshot);
 }
 
 export function blockContact(peerAccountId: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("block_contact", { peerAccountId });
+  return invoke<unknown>("block_contact", { peerAccountId }).then(parseAppSnapshot);
 }
 
 /**
@@ -73,7 +72,7 @@ export function blockContact(peerAccountId: string): Promise<AppSnapshot> {
  * the contact is not blocked.
  */
 export function unblockContact(peerAccountId: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("unblock_contact", { peerAccountId });
+  return invoke<unknown>("unblock_contact", { peerAccountId }).then(parseAppSnapshot);
 }
 
 /**
@@ -82,5 +81,17 @@ export function unblockContact(peerAccountId: string): Promise<AppSnapshot> {
  * contact is not an accepted friend; otherwise with block's error codes.
  */
 export function removeFriend(peerAccountId: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("remove_friend", { peerAccountId });
+  return invoke<unknown>("remove_friend", { peerAccountId }).then(parseAppSnapshot);
+}
+
+export function parseFriendControlResponse(value: unknown): FriendControlResponse {
+  const response = record(value, "Friend control response");
+  const snapshot = parseAppSnapshot(response.snapshot);
+  for (const key of ["requestId", "deliveryId"]) assertShortId(response[key], key);
+  assertScopedId(response.packetId, "Friend packet");
+  assertClosedValue(response.deliveryPath,
+    ["direct_receipt", "mailbox_submitted", "deferred", "retry_later"], "Friend delivery path");
+  for (const key of ["receiptVerified", "outboxPending", "localFriendInvitePrepared",
+    "deliveryStateDegraded", "networkRefreshFailed"]) assertBoolean(response[key], key);
+  return { ...response, snapshot } as unknown as FriendControlResponse;
 }

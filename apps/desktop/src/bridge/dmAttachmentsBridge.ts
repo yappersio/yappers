@@ -1,3 +1,6 @@
+import { parseDmAttachment } from "./dmAttachmentDto";
+export { parseDmAttachment, DM_ATTACHMENT_STATES } from "./dmAttachmentDto";
+import { parsePacketDelivery } from "./snapshotDto";
 import { BridgeValidationError } from "./commandErrors";
 // DM files (test round 1, T29h) and shared content (T23). Mirrors the Tauri
 // commands registered from `src-tauri/src/dm_attachment_commands.rs`, whose
@@ -42,7 +45,6 @@ import {
   parseRemoveSpaceAttachmentSelectionFileResponse,
   parseSpaceAttachmentSelection,
   type DmAttachmentSnapshot,
-  type DmAttachmentState,
   type PacketDeliveryResponse,
   type RemoveSpaceAttachmentSelectionFileResponse,
   type SpaceAttachmentSelection,
@@ -56,6 +58,7 @@ import {
   assertOptionalScopedCursor,
   assertSafeCount,
   assertScopedId,
+  assertShortId,
   exactKeys,
   record,
   U32_MAX,
@@ -95,13 +98,6 @@ export const SHARED_CONTENT_PAGE_MAX = 100;
 
 /** The code a `dmFetchAttachment` that `dmCancelAttachmentFetch` stopped rejects with. */
 export const DM_FETCH_CANCELLED_CODE = "attachment_fetch_cancelled";
-
-export const DM_ATTACHMENT_STATES: readonly DmAttachmentState[] = [
-  "available",
-  "downloading",
-  "not_downloaded",
-  "failed",
-];
 
 /** Mirrors `DmAttachmentSelectionRef`: pick these two fields out of the DM picker's `SpaceAttachmentSelection`. */
 export interface DmAttachmentSelectionRef {
@@ -163,22 +159,7 @@ export interface ScopedSharedContentPage {
   nextCursor: string | null;
 }
 
-const DELIVERY_ID_PATTERN = /^[0-9a-f]{32}$/u;
-/** A fetch's cancel id: 16 random bytes in lowercase hex. */
-const FETCH_CANCEL_ID_PATTERN = /^[0-9a-f]{32}$/u;
 const ARCHIVE_SEQ_PATTERN = /^[1-9][0-9]*$/u;
-
-function assertDeliveryId(value: unknown, field: string): asserts value is string {
-  if (typeof value !== "string" || !DELIVERY_ID_PATTERN.test(value)) {
-    throw new BridgeValidationError(`${field} is invalid`);
-  }
-}
-
-function assertFetchCancelId(value: unknown, field: string): asserts value is string {
-  if (typeof value !== "string" || !FETCH_CANCEL_ID_PATTERN.test(value)) {
-    throw new BridgeValidationError(`${field} is invalid`);
-  }
-}
 
 function assertArchiveSeq(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !ARCHIVE_SEQ_PATTERN.test(value)) {
@@ -195,39 +176,6 @@ function assertPageLimit(limit: number): void {
   if (!Number.isInteger(limit) || limit < 1 || limit > SHARED_CONTENT_PAGE_MAX) {
     throw new BridgeValidationError("limit is invalid");
   }
-}
-
-/** One DM file as a conversation page or a shared content page carries it. */
-export function parseDmAttachment(value: unknown): DmAttachmentSnapshot {
-  const attachment = record(value, "DM attachment");
-  exactKeys(
-    attachment,
-    ["contentId", "fileName", "mediaType", "plaintextBytes", "state", "failure", "fetchCancelId"],
-    "DM attachment",
-  );
-  assertScopedId(attachment.contentId, "DM attachment contentId");
-  assertNonEmptyString(attachment.fileName, "DM attachment fileName");
-  assertNonEmptyString(attachment.mediaType, "DM attachment mediaType");
-  assertSafeCount(attachment.plaintextBytes, "DM attachment plaintextBytes");
-  assertClosedValue(attachment.state, DM_ATTACHMENT_STATES, "DM attachment state");
-  const failure = attachment.failure;
-  if (attachment.state === "failed") {
-    assertNonEmptyString(failure, "DM attachment failure");
-  } else if (failure !== null) {
-    throw new BridgeValidationError("DM attachment failure is invalid");
-  }
-  if (attachment.fetchCancelId !== null) {
-    assertFetchCancelId(attachment.fetchCancelId, "DM attachment fetchCancelId");
-  }
-  return {
-    contentId: attachment.contentId,
-    fileName: attachment.fileName,
-    mediaType: attachment.mediaType,
-    plaintextBytes: attachment.plaintextBytes,
-    state: attachment.state,
-    failure,
-    fetchCancelId: attachment.fetchCancelId,
-  };
 }
 
 function parseLink(item: Record<string, unknown>, context: string): { kind: "link"; url: string } {
@@ -253,7 +201,7 @@ function parseDmSharedContentPage(value: unknown): DmSharedContentPage {
   const entries = array(page.entries, "DM shared content entries").map((value) => {
     const entry = record(value, "DM shared entry");
     exactKeys(entry, ["deliveryId", "direction", "createdAtMs", "item"], "DM shared entry");
-    assertDeliveryId(entry.deliveryId, "DM shared entry deliveryId");
+    assertShortId(entry.deliveryId, "DM shared entry deliveryId");
     assertClosedValue(entry.direction, ["incoming", "outgoing"], "DM shared entry direction");
     assertSafeCount(entry.createdAtMs, "DM shared entry createdAtMs");
     return {
@@ -329,7 +277,7 @@ function parsePreviewResponse(value: unknown): ArrayBuffer {
 
 function assertFileArguments(peerAccountId: string, deliveryId: string, contentId: string): void {
   assertScopedId(peerAccountId, "peerAccountId");
-  assertDeliveryId(deliveryId, "deliveryId");
+  assertShortId(deliveryId, "deliveryId");
   assertScopedId(contentId, "contentId");
 }
 
@@ -398,11 +346,11 @@ export async function dmSendAttachments(
 ): Promise<PacketDeliveryResponse> {
   assertScopedId(peerAccountId, "peerAccountId");
   assertSelectionRef(attachmentSelection);
-  if (replyTo !== null) assertDeliveryId(replyTo, "replyTo");
+  if (replyTo !== null) assertShortId(replyTo, "replyTo");
   if (text !== null && !fitsDmCaption(text)) {
     throw new BridgeValidationError("text is too long");
   }
-  return invoke<PacketDeliveryResponse>("dm_send_attachments", {
+  return invoke<unknown>("dm_send_attachments", {
     peerAccountId,
     text,
     replyTo,
@@ -411,7 +359,7 @@ export async function dmSendAttachments(
       generation: attachmentSelection.generation,
       ...(attachmentSelection.allowUnstrippedPhotos === true ? { allowUnstrippedPhotos: true } : {}),
     },
-  });
+  }).then(parsePacketDelivery);
 }
 
 /** Downloads a file of a DM this device received from its sender's device. */
@@ -441,7 +389,7 @@ export async function dmCancelAttachmentFetch(
   fetchCancelId: string,
 ): Promise<boolean> {
   assertFileArguments(peerAccountId, deliveryId, contentId);
-  assertFetchCancelId(fetchCancelId, "fetchCancelId");
+  assertShortId(fetchCancelId, "fetchCancelId");
   return invoke<unknown>("dm_cancel_attachment_fetch", {
     peerAccountId,
     deliveryId,
