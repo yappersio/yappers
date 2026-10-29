@@ -50,8 +50,8 @@ function fixture(locale: "en" | "tr" = "en") {
     sharer: { accountId: String(i), deviceId: "d" },
     info: { source: "camera", generation: "1" },
   })) as AnnouncedStream[];
-  const session: CallMediaSession = { key: "account:join", ready: true, mayShare: true,
-    granted: false, available: true, current: () => true, streams,
+  const session: CallMediaSession = { key: "account:join", requestKey: "account:request", ready: true, mayShare: true,
+    requested: true, granted: false, available: true, current: () => true, streams,
     participants: streams.map(s => s.sharer), cap: 2 };
   return { runtime, screen, controllers, start, stop, session, notify, text,
     pendingOpen(value: Promise<WatchResult>) { opening = value; } };
@@ -79,13 +79,15 @@ it("keeps a bounded camera page, isolates screen mode and disposes every retired
   await f.runtime.settled();
   expect(f.runtime.getSnapshot().cameras).toHaveLength(1);
   for (const watch of first) expect(watch.controller.stop).toHaveBeenCalled();
+  lease.update({ ...f.session, streams: f.session.streams.map((s, i) =>
+    i === 0 ? { ...s, info: { ...s.info, source: "screen" } } : s) });
   f.runtime.watchScreen(f.session.participants[0]!);
   await f.runtime.settled();
   expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
   expect(f.screen.watch).toHaveBeenCalledTimes(1);
   f.runtime.showCameras();
   await f.runtime.settled();
-  expect(f.runtime.getSnapshot().cameras).toHaveLength(1);
+  expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
   lease.release();
   await f.runtime.settled();
   for (const controller of f.controllers) expect(controller.stop).toHaveBeenCalled();
@@ -102,7 +104,7 @@ it("consumes capture intent and ignores an old owner's release after account rep
   f.runtime.cameraOff();
   old.update({ ...f.session, granted: true });
   expect(f.start).toHaveBeenCalledTimes(1);
-  const next = f.runtime.enter({ ...f.session, key: "new-account:join" });
+  const next = f.runtime.enter({ ...f.session, key: "new-account:join", requestKey: "new-account:request" });
   f.runtime.setVisible(true);
   old.release();
   await f.runtime.settled();
@@ -142,10 +144,13 @@ it.each(["keep", "queued", "live"] as const)("drains opens before screen mode: %
   f.runtime.setPage(1);
   await f.runtime.settled();
   const peer = f.session.participants[0]!;
+  const session = { ...f.session, streams: f.session.streams.map((s, i) =>
+    i === 0 ? { ...s, info: { ...s.info, source: "screen" as const } } : s) };
+  lease.update(session);
   f.runtime.watchScreen(peer);
   await Promise.resolve();
   expect(f.screen.watch).not.toHaveBeenCalled();
-  const revoke = () => lease.update({ ...f.session, participants: [
+  const revoke = () => lease.update({ ...session, participants: [
     { ...peer, deviceId: "other-device" }, ...f.session.participants.slice(1),
   ] });
   if (revocation === "queued") revoke();
@@ -197,6 +202,10 @@ it.each([false, true])("hiding stops pending=%s capture without foreground resta
   expect(guard()).toBe(false);
   expect(f.stop).toHaveBeenCalledTimes(1);
   f.runtime.setVisible(true);
+  f.runtime.setVisible(true);
+  expect(f.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    title: f.text.cameraBackground,
+  }));
   lease.update({ ...f.session, granted: true });
   if (pending) finish(false);
   await settle(f.runtime);
@@ -278,4 +287,21 @@ it("accepts a fresh explicit grant after an unrelated hidden ringing interval", 
   expect(f.start).toHaveBeenCalledTimes(1);
   lease.release();
   await settle(f.runtime);
+});
+
+it.each(["en", "tr"] as const)("reports a refused screen watch once in %s and restores cameras", async locale => {
+  const f = fixture(locale);
+  const lease = await enter(f);
+  lease.update({ ...f.session, streams: f.session.streams.map((s, i) =>
+    i === 0 ? { ...s, info: { ...s.info, source: "screen" } } : s) });
+  vi.mocked(f.screen.watch).mockResolvedValueOnce({
+    ok: false, reason: "backend", code: "screen_share_sharer_unreachable",
+  });
+  expect(await f.runtime.watchScreen(f.session.participants[0]!)).toBe(false);
+  expect(f.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    title: f.text.watchFailure("screen_share_sharer_unreachable"),
+  }));
+  expect(f.runtime.getSnapshot().mode).toBe("cameras");
+  expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
+  lease.release(); await settle(f.runtime);
 });

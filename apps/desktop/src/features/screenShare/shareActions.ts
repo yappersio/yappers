@@ -15,6 +15,9 @@ import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
 import { callMessages } from "../calls/callMessages";
 
+import { callMediaRuntime } from "../calls/callMediaRuntime";
+import { isCameraShare } from "./cameraActions";
+
 import { watchFailureText } from "./screenShareNotices";
 import { shareController, type ShareController, type ShareResult } from "./shareController";
 import { watchController, type WatchController } from "./watchController";
@@ -111,6 +114,9 @@ export async function startWatching(
   sharer: StreamPeer,
   dependencies: ShareActionDependencies = productionDependencies,
 ): Promise<boolean> {
+  if (dependencies === productionDependencies && callMediaRuntime.active()) {
+    return callMediaRuntime.watchScreen(sharer);
+  }
   const result = await dependencies.watch.watch(sharer);
   if (result.ok) return true;
   const message = watchFailureText(dependencies.text(), result);
@@ -122,5 +128,20 @@ export async function startWatching(
 export function stopWatching(
   dependencies: ShareActionDependencies = productionDependencies,
 ): Promise<void> {
+  if (dependencies === productionDependencies && callMediaRuntime.active()) {
+    callMediaRuntime.showCameras();
+    return callMediaRuntime.settled();
+  }
   return dependencies.watch.stop();
+}
+
+/** Consume camera consent before the screen picker, including pending permission. */
+export async function prepareScreenShare(
+  dependencies: ShareActionDependencies = productionDependencies,
+): Promise<void> {
+  const camera = isCameraShare(dependencies.share.getState());
+  if (dependencies === productionDependencies && callMediaRuntime.active()) {
+    await callMediaRuntime.cameraOff();
+  } else if (camera) await dependencies.share.stop();
+  if (camera) dependencies.notify({ tone: "info", title: dependencies.text().cameraStoppedForScreen });
 }

@@ -16,11 +16,12 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
+import { useCallMediaStage } from "../../calls/useCallMedia";
 import { PeerStream } from "../../screenShare/PeerStream";
 import { ShareScreenIconButton } from "../../screenShare/ScreenSharePanelSection";
 import { useAnnouncedScreenSharer } from "../../screenShare/screenShareStore";
 import { CameraIconButton, PeerCameraView, SelfCameraView } from "../../screenShare/CameraViews";
-import { useWatchPeerCamera, useWatchingCamera } from "../../screenShare/cameraHooks";
+import { useWatchingCamera } from "../../screenShare/cameraHooks";
 import { useShareScreenAvailable } from "../../screenShare/useScreenShare";
 import {
   VoiceLocalMuteFlag,
@@ -66,6 +67,7 @@ export function DmCallStageSlot({
   const starting = useDmCallStore((state) => state.accountId === accountId && call === null
     && state.outgoing?.peerAccountId === peerAccountId ? state.outgoing : null);
   const shown = held !== null || starting !== null;
+  useCallMediaStage(shown);
   useStageNotices(shown);
   // The call takes the conversation: the side panel steps aside while it shows (#8), and comes
   // back as it was when the call ends.
@@ -146,7 +148,6 @@ function ConnectedDmCallStage({
   const { muted, deafened, mediaError, mediaActive } = useDmCallStore((state) => state.state);
   const pending = useDmCallStore((state) => state.pending);
   const sharer = useAnnouncedScreenSharer(call.peerAccountId);
-  useWatchPeerCamera(call.peerAccountId);
   const cameraShown = useWatchingCamera();
   const speakers = useDmCallSpeakers(call.callId);
   const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;

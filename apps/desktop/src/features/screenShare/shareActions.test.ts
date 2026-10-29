@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { callMediaRuntime } from "../calls/callMediaRuntime";
+import { shareController } from "./shareController";
+
 import { enCatalog } from "../../i18n/catalogs/en";
 
 import {
@@ -9,6 +12,7 @@ import {
   startWatching,
   stopShare,
   stopWatching,
+  prepareScreenShare,
   type ShareActionDependencies,
 } from "./shareActions";
 import type { ShareController, ShareResult } from "./shareController";
@@ -21,6 +25,7 @@ function setup(answers: { share?: ShareResult; watch?: WatchResult } = {}) {
     [];
   const openCaptureSettings = vi.fn();
   const share = {
+    getState: vi.fn(() => ({ phase: "idle", surface: "monitor" })),
     changeSource: vi.fn(async () => answers.share ?? { ok: true }),
     setQuality: vi.fn(async () => answers.share ?? { ok: true }),
     setSound: vi.fn(async () => answers.share ?? { ok: true }),
@@ -176,4 +181,30 @@ describe("watching", () => {
     expect(await startWatching(AIKO, dependencies)).toBe(false);
     expect(notices).toEqual([]);
   });
+});
+
+it("stops camera capture before the screen picker and uses the existing replacement toast", async () => {
+  const { dependencies, share, notices } = setup();
+  vi.mocked(share.getState).mockReturnValue({ phase: "live", surface: "camera" } as never);
+  await prepareScreenShare(dependencies);
+  expect(share.stop).toHaveBeenCalledOnce();
+  expect(notices).toEqual([{ tone: "info", title: enCatalog.screenShare.cameraStoppedForScreen }]);
+});
+
+it("routes production screen Watch/Stop/picker through the existing media owner", async () => {
+  const active = vi.spyOn(callMediaRuntime, "active").mockReturnValue(true);
+  const watch = vi.spyOn(callMediaRuntime, "watchScreen").mockResolvedValue(true);
+  const cameras = vi.spyOn(callMediaRuntime, "showCameras").mockImplementation(() => {});
+  const off = vi.spyOn(callMediaRuntime, "cameraOff").mockResolvedValue();
+  const state = vi.spyOn(shareController, "getState");
+  try {
+    expect(await startWatching(AIKO)).toBe(true);
+    expect(watch).toHaveBeenCalledExactlyOnceWith(AIKO);
+    await stopWatching();
+    expect(cameras).toHaveBeenCalledOnce();
+    await prepareScreenShare();
+    expect(off).toHaveBeenCalledOnce();
+    expect(state).toHaveBeenCalled();
+  } finally { active.mockRestore(); watch.mockRestore(); cameras.mockRestore();
+    off.mockRestore(); state.mockRestore(); }
 });
