@@ -174,26 +174,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
             .unwrap();
     let phone_push = phone_net.push_network().unwrap();
     mailbox.lookup(&phone_push.endpoint);
-    let card = phone
-        .app
-        .prepare_local_hub_card_for_active_device(
-            phone.identity,
-            &phone_push.endpoint,
-            &phone.device,
-            test_now_ms(),
-        )
-        .unwrap();
-    phone
-        .app
-        .publish_local_hub_card_for_active_device(
-            phone.identity,
-            &phone_push.endpoint,
-            &phone.device,
-            &card,
-            test_now_ms(),
-        )
-        .await
-        .unwrap();
+    crate::local_hub_card::publish_for_test(&phone.app, &phone_net).await;
     let descriptor = hub_net::push::PushGatewayDescriptor {
         key_id: hub_crypto::push::push_gateway_key_id(key.public_key()),
         public_key: key.public_key(),

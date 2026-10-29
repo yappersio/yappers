@@ -10,9 +10,13 @@ use hub_net::{
 };
 use std::{num::NonZeroU16, sync::Arc};
 
+// Loopback route hints are process-wide, so service fixtures own them exclusively.
+static SERVICE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) const ACCOUNT_PASSWORD: &str = "current-service-account";
 
 pub(crate) struct CurrentService {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
     _directory: tempfile::TempDir,
     identity: Arc<HostIdentity>,
     host: Option<HostedService>,
@@ -52,6 +56,7 @@ impl CurrentService {
         (directory, app, node)
     }
     pub(crate) async fn new(gateway: Option<String>) -> Self {
+        let guard = SERVICE_TEST.lock().await;
         let directory = tempfile::tempdir().unwrap();
         let identity =
             Arc::new(HostIdentity::open(directory.path(), StoreId::from_bytes([71; 16])).unwrap());
@@ -64,6 +69,7 @@ impl CurrentService {
         assert!(load.issues.is_empty());
         let address = host.endpoint_addr();
         Self {
+            _guard: guard,
             _directory: directory,
             identity,
             host: Some(host),

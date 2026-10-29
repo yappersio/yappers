@@ -201,5 +201,35 @@ impl LocalHubCardError {
     }
 }
 
+/// Waits for the current account actor and foreground caller to confirm the same publication.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) async fn publish_for_test(app: &HubApp, network: &crate::AccountNetworkSupervisor) {
+    let runtime = network.active_runtime().unwrap();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let now = hub_core::time::unix_now_ms_saturating();
+        let card = app.prepared_local_hub_card(now).unwrap().unwrap();
+        if app
+            .publish_local_hub_card_for_active_device(
+                runtime.identity(),
+                runtime.endpoint(),
+                &runtime.signing_device(),
+                &card,
+                now,
+            )
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "actual publication must converge"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests;

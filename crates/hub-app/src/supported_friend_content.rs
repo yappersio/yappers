@@ -226,10 +226,12 @@ mod tests {
     /// schema version, never parked as unknown.
     #[test]
     fn retired_content_types_are_reserved_and_refused_in_every_build() {
-        assert_eq!(
-            RETIRED_FRIEND_CONTENT_TYPES[1],
-            "application/vnd.hub.content-provider-claim.v1"
-        );
+        for label in [
+            "application/vnd.hub.content-provider-claim.v1",
+            "application/vnd.hub.friend-request.v1",
+        ] {
+            assert!(RETIRED_FRIEND_CONTENT_TYPES.contains(&label));
+        }
         for label in RETIRED_FRIEND_CONTENT_TYPES {
             assert_eq!(SupportedFriendPacketContent::from_content_type(label), None);
             assert!(!OWN_ACCOUNT_CONTENT_TYPES.contains(&label));

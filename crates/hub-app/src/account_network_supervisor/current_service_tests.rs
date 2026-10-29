@@ -1,5 +1,6 @@
 //! Real supervisor actions and current custody work after the accepting root device is offline.
 use super::*;
+use crate::local_hub_card::publish_for_test as publish;
 use crate::paired_account_test_support as paired;
 use crate::{
     FriendDeliveryPath,
@@ -204,32 +205,6 @@ async fn start(app: &Arc<HubApp>, service: &CurrentService) -> AccountNetworkSup
     service.lookup(network.active_runtime().unwrap().endpoint());
     network.refresh_after_mutation().await.unwrap();
     network
-}
-async fn publish(app: &HubApp, network: &AccountNetworkSupervisor) {
-    let runtime = network.active_runtime().unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let now = now();
-        let card = app.prepared_local_hub_card(now).unwrap().unwrap();
-        if app
-            .publish_local_hub_card_for_active_device(
-                runtime.identity(),
-                runtime.endpoint(),
-                &runtime.signing_device(),
-                &card,
-                now,
-            )
-            .await
-            .is_ok()
-        {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "actual publication must converge"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
 }
 async fn wait_contact(
     app: &HubApp,
