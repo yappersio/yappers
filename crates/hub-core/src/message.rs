@@ -23,7 +23,6 @@ pub enum MessageType {
     Receipt = 0x0009,
     DeviceSync = 0x000a,
     Pairing = 0x000b,
-    MailboxCommand = 0x000c,
     DeviceCatalog = 0x000d,
     PeerGovernance = 0x000e,
     ManifestRefresh = 0x000f,
@@ -32,7 +31,6 @@ pub enum MessageType {
     Content = 0x0015,
     ByteStream = 0x0016,
     LiveAudio = 0x0017,
-    MailboxResolverGovernance = 0x0018,
     ManifestAuthority = 0x0019,
     AccountRecovery = 0x001a,
     ArtifactAuthority = 0x0020,
@@ -57,8 +55,9 @@ impl MessageType {
     /// The retired message types' codes, which no frame carries and no type takes again: the
     /// legacy room session, live, bootstrap, sibling session and bootstrap and terminal governance
     /// protocols, and the Space blob preflight.
-    pub const RESERVED_CODES: &'static [u16] =
-        &[0x0011, 0x0012, 0x0014, 0x001b, 0x001c, 0x001d, 0x001e];
+    pub const RESERVED_CODES: &'static [u16] = &[
+        0x000c, 0x0011, 0x0012, 0x0014, 0x0018, 0x001b, 0x001c, 0x001d, 0x001e,
+    ];
 
     /// Whether `code` is a retired message type's.
     #[must_use]
@@ -81,7 +80,6 @@ impl MessageType {
             0x0009 => Some(Self::Receipt),
             0x000a => Some(Self::DeviceSync),
             0x000b => Some(Self::Pairing),
-            0x000c => Some(Self::MailboxCommand),
             0x000d => Some(Self::DeviceCatalog),
             0x000e => Some(Self::PeerGovernance),
             0x000f => Some(Self::ManifestRefresh),
@@ -90,7 +88,6 @@ impl MessageType {
             0x0015 => Some(Self::Content),
             0x0016 => Some(Self::ByteStream),
             0x0017 => Some(Self::LiveAudio),
-            0x0018 => Some(Self::MailboxResolverGovernance),
             0x0019 => Some(Self::ManifestAuthority),
             0x001a => Some(Self::AccountRecovery),
             0x0020 => Some(Self::ArtifactAuthority),

@@ -26,7 +26,7 @@ fn replace_raw(store: &Store, old: &[u8], key: &[u8], value: &[u8]) {
     write.commit().unwrap();
 }
 
-fn quarantined_reactions(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn quarantined_reactions(store: &Store) -> Vec<crate::OwnedRow> {
     let read = store.database().begin_read().unwrap();
     let table = read.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE).unwrap();
     let mut sources = Vec::new();

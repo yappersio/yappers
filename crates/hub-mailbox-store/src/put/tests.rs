@@ -5,7 +5,7 @@ use crate::test_support::Fixture;
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBytes, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         copy::{CopyHeader, SizeClass},
         grants::{GrantKind, GrantUpdate},
         ids::{CopyId, GrantId},
@@ -111,6 +111,8 @@ fn ack_is_slot_isolated_and_retained_identity_is_uniform() {
     let f = Fixture::new(2);
     let original = copy_request(&f, 11, Wake::NONE);
     submit(&f, &original);
+    let stats = f.store.statistics().unwrap();
+    assert_eq!((stats.resident_items, stats.retained_identities), (1, 1));
     let row = meta(&f, 11).unwrap();
     assert_eq!(row.pending_bitmap.count_ones(), 2);
     let usage = f
@@ -140,7 +142,17 @@ fn ack_is_slot_isolated_and_retained_identity_is_uniform() {
     let row = meta(&f, 11).unwrap();
     assert_eq!(row.pending_bitmap.count_ones(), 1);
     assert!(!row.holder_evidence);
+    assert_eq!(f.store.statistics().unwrap(), stats);
     ack(&f, 1, 11, AckDisposition::STORED);
+    let terminal_stats = f.store.statistics().unwrap();
+    assert_eq!(
+        (
+            terminal_stats.resident_items,
+            terminal_stats.retained_identities
+        ),
+        (0, 1)
+    );
+    assert_eq!(terminal_stats.terminal_bytes, stats.terminal_bytes);
     assert!(meta(&f, 11).is_none());
     assert_eq!(status(&f, 11), StatusState::COMMITTED);
     submit(&f, &changed);

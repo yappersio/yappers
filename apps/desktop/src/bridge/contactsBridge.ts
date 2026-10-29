@@ -26,8 +26,8 @@ export interface ContactProfileSnapshot {
 export interface FriendControlResponse {
   snapshot: AppSnapshot;
   requestId: string;
-  deliveryId: string;
-  packetId: string;
+  deliveryId: string | null;
+  packetId: string | null;
   deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred" | "retry_later";
   receiptVerified: boolean;
   outboxPending: boolean;

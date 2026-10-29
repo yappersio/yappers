@@ -75,7 +75,9 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         manifest_proof(&approver_app, fixture.root.account_id()).as_slice(),
     )
     .unwrap()
-    .manifest;
+    .manifest
+    .decode()
+    .unwrap();
     let mut pre_pairing_catalog = ManifestCatalog::new();
     pre_pairing_catalog
         .validate_and_insert(
@@ -222,7 +224,12 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     assert_eq!(report.device_id, fixture.initiator.device_id());
     assert_eq!(report.device_generation, fixture.initiator.generation());
     assert_eq!(
-        installed_before_retry.bundle.manifest.manifest_id,
+        installed_before_retry
+            .bundle
+            .manifest
+            .decode()
+            .unwrap()
+            .manifest_id,
         report.manifest_id
     );
     assert_eq!(
@@ -250,7 +257,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     assert_eq!(approver_authority.manifest(), joiner_authority.manifest());
     assert_ne!(
         approver_authority.manifest(),
-        &installed_before_retry.bundle.manifest
+        &installed_before_retry.bundle.manifest.decode().unwrap()
     );
     let generation = approver_authority
         .governance()
@@ -337,13 +344,16 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     let stale_fetched = fetched.clone();
     // The document was published after pending authorization and before ready.
     // Its historical manifest remains evidence after ACT creates the current one.
-    assert_eq!(
-        fetched.manifests(),
-        &[
-            pre_pairing_manifest.clone(),
-            installed_before_retry.bundle.manifest.clone()
-        ]
-    );
+    let mut expected_manifests = vec![
+        pre_pairing_manifest.clone(),
+        installed_before_retry.bundle.manifest.decode().unwrap(),
+    ];
+    expected_manifests.sort_by_key(|manifest| manifest.manifest_id);
+    expected_manifests.dedup_by_key(|manifest| manifest.manifest_id);
+    assert_eq!(fetched.manifests(), expected_manifests.as_slice());
+    assert!(fetched.evidence().pages.iter().all(
+        |page| page.unsigned.responder_manifest_id == approver_authority.manifest().manifest_id
+    ));
     assert_eq!(fetched.entries().len(), 1);
     assert!(!fetched.entries()[0].heads.as_slice().is_empty());
     assert!(matches!(
@@ -943,7 +953,13 @@ async fn an_unrelated_governance_advance_does_not_fail_the_frozen_delivery() {
         .unwrap();
     assert_eq!(
         report.manifest_id,
-        delivery.source.bundle().manifest.manifest_id
+        delivery
+            .source
+            .bundle()
+            .manifest
+            .decode()
+            .unwrap()
+            .manifest_id
     );
     assert_eq!(
         new_device_store
@@ -1017,7 +1033,6 @@ fn append_unrelated_pending_authorization(
         .authorize_pending_device(
             &other,
             hub_core::ids::IrohEndpointId::from_bytes([161; 32]),
-            complete.reduction().mailbox_inbox_id.unwrap(),
             GovernanceRefs::new(manifest.id_body.governance_heads.clone().into_inner()).unwrap(),
             height,
         )
@@ -1129,7 +1144,10 @@ fn manifest_proof(app: &HubApp, account_id: hub_core::ids::AccountId) -> Manifes
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.authority_snapshot().unwrap().manifest().clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(manifest.authority_snapshot().unwrap().manifest().clone()),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(governance).unwrap(),
         checkpoint: None,
     };
@@ -1266,7 +1284,9 @@ async fn activate_installed_target_and_admit_route(
             .as_slice(),
     )
     .unwrap()
-    .manifest;
+    .manifest
+    .decode()
+    .unwrap();
     let identity = hub_store::PairedIdentity::new_with_verified_approver_manifest(
         vault,
         fixture.transcript.clone(),

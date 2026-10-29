@@ -19,7 +19,7 @@ impl FriendRequestIngress {
             .admit(crate::responder_work::ResponderProtocol::FriendRequest)
             .await
             .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
-        crate::run_store_work(|| -> Result<(), hub_store::mailbox_next::MailboxError> {
+        crate::run_store_work(|| -> Result<(), hub_store::mailbox::MailboxError> {
             let now = self.app.message_clock().now_ms((self.clock)());
             let request = body.request.decode()?;
             let account = self.recipient_manifest.id_body.account_id;
@@ -32,7 +32,10 @@ impl FriendRequestIngress {
                 .accepted_contact_since_published(account, request.sender)?;
             let admit = known
                 || self.admits_request_source(account, request.sender, body.ext.work.as_ref(), now);
-            repo.stage_live_request(prepared, admit)?;
+            let staged = repo.stage_live_request(prepared, admit)?;
+            if admit && staged == hub_store::mailbox::requests::LiveRequestStage::Staged {
+                self.app.signal_mailbox_work(account);
+            }
             // Only durable local evidence exists here. Foreground latest-authority
             // admission produces the document node; EOF never produces UI state.
             Ok(())

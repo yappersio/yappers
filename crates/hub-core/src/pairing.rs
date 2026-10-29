@@ -850,6 +850,14 @@ impl CanonicalBody for PairingAuthorizationRequest {
     }
 }
 
+impl PairingStableDeviceProof {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod relay_url_tests {
     use super::canonical_relay_url;
@@ -865,13 +873,5 @@ mod relay_url_tests {
         assert!(!canonical_relay_url("http://relay.example.org/"));
         assert!(!canonical_relay_url("http://192.168.1.2:3340/"));
         assert!(!canonical_relay_url("https://relay.example.org"));
-    }
-}
-
-impl PairingStableDeviceProof {
-    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
-        let value = self;
-        crate::codec::validate_nested_body(&value.unsigned)?;
-        Ok(())
     }
 }

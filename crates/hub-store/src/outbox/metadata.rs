@@ -9,15 +9,11 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use hub_core::mailbox_next::storage_types::client_outbox::{
+use hub_core::mailbox::storage_types::client_outbox::{
     HouseOutboxMetadata, OUTBOX_METADATA_VERSION,
 };
 
 /// Encodes the current metadata layout, retaining its original extension region.
-#[expect(
-    clippy::result_large_err,
-    reason = "Preserves the existing shared house outbox error ABI."
-)]
 pub(super) fn encode_meta(meta: &DeliveryMeta) -> Result<Vec<u8>, OutboxStoreError> {
     Ok(encode_canonical_body(&HouseOutboxMetadata {
         version: OUTBOX_METADATA_VERSION,
@@ -43,10 +39,6 @@ pub(super) fn encode_meta(meta: &DeliveryMeta) -> Result<Vec<u8>, OutboxStoreErr
     })?)
 }
 /// Reads only the canonical current layout; unknown semantics have no effects.
-#[expect(
-    clippy::result_large_err,
-    reason = "Preserves the existing shared house outbox error ABI."
-)]
 pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError> {
     note_history_row_read();
     let body: HouseOutboxMetadata = decode_canonical_body(bytes)?;

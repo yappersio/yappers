@@ -174,25 +174,13 @@ async fn a_single_device_account_does_no_sibling_wake_work_for_messages_and_read
             vec![],
         )
         .unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let mailbox = hub_mailbox::MailboxService::start(
-        hub_mailbox::MailboxServiceConfig::load_or_create(
-            Some(dir.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     a.app
         .unlock_app_password(VaultPassword::new(&a.password), test_now_ms())
         .await
         .unwrap();
-    let network =
-        crate::AccountNetworkSupervisor::start(a.app.clone(), EndpointMode::LocalOnly, route)
-            .await
-            .unwrap();
+    let network = crate::AccountNetworkSupervisor::start(a.app.clone(), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     send(
         &writer,
         room,
@@ -241,7 +229,6 @@ async fn a_single_device_account_does_no_sibling_wake_work_for_messages_and_read
     );
     assert!(!a.app.sibling_wake.sibling_interests());
     network.shutdown().await.unwrap();
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]

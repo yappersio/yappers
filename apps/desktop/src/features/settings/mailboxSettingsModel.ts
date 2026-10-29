@@ -1,18 +1,18 @@
 import { commandErrorCode } from "../../bridge/backend";
 import {
-  parseMailboxRoute,
+  parseMailboxSources,
   setMailboxSettings,
   testMailbox,
   type MailboxChoice,
-  type MailboxRoute,
+  type MailboxCatalogSource,
   type MailboxSettingInput,
   type MailboxSettings,
   type MailboxTestError,
   type MailboxTestResult,
 } from "../../bridge/mailboxSettingsBridge";
 
-/** The largest route file the backend reads (`MAX_MAILBOX_ROUTE_FILE_BYTES` in `hub-mailbox`). */
-export const MAX_MAILBOX_ROUTE_BYTES = 16 * 1024;
+/** Complete JSON configuration shares the native one-MiB input bound. */
+export const MAX_MAILBOX_ROUTE_BYTES = 1024 * 1024;
 
 /** The mailbox section's form: the chosen mailbox, and the custom route as the user pasted it. */
 export interface MailboxDraft {
@@ -24,7 +24,7 @@ export interface MailboxDraft {
 export type MailboxRouteTextError = "empty" | "too_large" | "not_json" | "shape";
 
 export type MailboxRouteText =
-  | { ok: true; route: MailboxRoute }
+  | { ok: true; sources: MailboxCatalogSource[] }
   | { ok: false; error: MailboxRouteTextError };
 
 /** What applying a draft came to: applied, never sent because its custom route is malformed, or refused by the backend with its stable code. */
@@ -37,7 +37,7 @@ export function toMailboxDraft(settings: MailboxSettings): MailboxDraft {
   return {
     choice: settings.choice,
     customText:
-      settings.customRoute === null ? "" : JSON.stringify(settings.customRoute, null, 2),
+      settings.customSources === null ? "" : JSON.stringify(settings.customSources, null, 2),
   };
 }
 
@@ -50,36 +50,23 @@ export function mailboxDraftDirty(draft: MailboxDraft, settings: MailboxSettings
   );
 }
 
-/**
- * A pasted route file, in the shape `hub-mailbox --write-client-config`
- * writes: an object with a 64-character lowercase hex `endpoint_id` and
- * `direct_addresses`/`relay_urls` string lists, which default to empty as
- * the backend reads them, and no other key. Whether the hints themselves
- * reach a mailbox is the backend's to check.
- */
+/** Bounded exact sources; the native catalog verifies each signature against its configured pin. */
 export function parseMailboxRouteText(text: string): MailboxRouteText {
-  const trimmed = text.trim();
-  if (trimmed === "") return { ok: false, error: "empty" };
-  if (new TextEncoder().encode(trimmed).length > MAX_MAILBOX_ROUTE_BYTES) {
+  if (new TextEncoder().encode(text).length > MAX_MAILBOX_ROUTE_BYTES) {
     return { ok: false, error: "too_large" };
   }
+  const trimmed = text.trim();
+  if (trimmed === "") return { ok: false, error: "empty" };
   let value: unknown;
   try {
     value = JSON.parse(trimmed);
   } catch {
     return { ok: false, error: "not_json" };
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { ok: false, error: "shape" };
-  }
   try {
-    return {
-      ok: true,
-      route: parseMailboxRoute({ direct_addresses: [], relay_urls: [], ...value }, "route"),
-    };
-  } catch {
-    return { ok: false, error: "shape" };
-  }
+    const sources = parseMailboxSources(value, "Mailbox sources");
+    return { ok: true, sources };
+  } catch { return { ok: false, error: "shape" }; }
 }
 
 /** The command input `draft` asks for, its custom route checked first. */
@@ -89,7 +76,7 @@ export function mailboxSettingInput(
   if (draft.choice !== "custom") return { ok: true, input: { choice: draft.choice } };
   const parsed = parseMailboxRouteText(draft.customText);
   return parsed.ok
-    ? { ok: true, input: { choice: "custom", route: parsed.route } }
+    ? { ok: true, input: { choice: "custom", sources: parsed.sources } }
     : parsed;
 }
 
@@ -130,12 +117,13 @@ export function routeTestFor(test: MailboxRouteTest, text: string): MailboxRoute
  */
 export async function testMailboxRouteText(
   text: string,
-  test: (route: MailboxRoute) => Promise<MailboxTestResult> = testMailbox,
+  test: (route: MailboxCatalogSource) => Promise<MailboxTestResult> = testMailbox,
 ): Promise<MailboxRouteTest> {
   const parsed = parseMailboxRouteText(text);
   if (!parsed.ok) return { kind: "refused", text, error: parsed.error };
   try {
-    const answer = await test(parsed.route);
+    if (parsed.sources.length !== 1) return { kind: "failed", text, error: "unavailable" };
+    const answer = await test(parsed.sources[0]!);
     return answer.ok
       ? { kind: "connected", text, connectMs: answer.connectMs }
       : { kind: "failed", text, error: answer.error };

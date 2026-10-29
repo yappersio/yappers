@@ -120,23 +120,32 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
 async fn bootstrap_crash_retry() {
     let fixture = Fixture::new();
     let (bundle, governance) = bootstrap_bundle(&fixture);
-    assert_eq!(bundle.manifest.id_body.active_devices.len(), 1);
+    assert_eq!(
+        bundle
+            .manifest
+            .decode()
+            .unwrap()
+            .id_body
+            .active_devices
+            .len(),
+        1
+    );
     let approver_directory = tempfile::tempdir().unwrap();
     let activation_store = Arc::new(Store::open(Some(approver_directory.path())).unwrap());
     let mut catalog = hub_viewbase::ManifestCatalog::new();
     catalog
-        .validate_and_insert(&bundle.manifest, &governance)
+        .validate_and_insert(&bundle.manifest.decode().unwrap(), &governance)
         .unwrap();
     activation_store
         .merge_governance_with_manifest(
             &governance,
             &catalog
-                .validated_manifest(bundle.manifest.manifest_id)
+                .validated_manifest(bundle.manifest.decode().unwrap().manifest_id)
                 .unwrap(),
         )
         .unwrap();
     let governance_len = governance.len();
-    let account_id = bundle.manifest.id_body.account_id;
+    let account_id = bundle.manifest.decode().unwrap().id_body.account_id;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(Some(directory.path())).unwrap());
     // The joiner signs its initial route at the pairing wall clock, which must be nonzero.
@@ -201,7 +210,7 @@ async fn bootstrap_crash_retry() {
 
     let tampered = GovernanceProvider {
         approver: &fixture.approver,
-        manifest: bundle.manifest.clone(),
+        manifest: bundle.manifest.decode().unwrap(),
         governance: governance.clone(),
         tamper_signature: true,
         activation_store: Some(Arc::clone(&activation_store)),
@@ -236,7 +245,7 @@ async fn bootstrap_crash_retry() {
 
     let provider = GovernanceProvider {
         approver: &fixture.approver,
-        manifest: bundle.manifest.clone(),
+        manifest: bundle.manifest.decode().unwrap(),
         governance,
         tamper_signature: false,
         activation_store: Some(Arc::clone(&activation_store)),
@@ -349,7 +358,7 @@ async fn bootstrap_crash_retry() {
 async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() {
     let fixture = Fixture::new();
     let (bundle, governance) = bootstrap_bundle(&fixture);
-    let account_id = bundle.manifest.id_body.account_id;
+    let account_id = bundle.manifest.decode().unwrap().id_body.account_id;
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(Some(directory.path())).unwrap());
     let clock = FixedClock::new(PairingNow::new(1, 0));
@@ -399,19 +408,19 @@ async fn a_late_bootstrap_for_an_authorization_already_installed_is_confirmed() 
     let activation_store = Arc::new(Store::open(Some(approver_directory.path())).unwrap());
     let mut catalog = hub_viewbase::ManifestCatalog::new();
     catalog
-        .validate_and_insert(&bundle.manifest, &governance)
+        .validate_and_insert(&bundle.manifest.decode().unwrap(), &governance)
         .unwrap();
     activation_store
         .merge_governance_with_manifest(
             &governance,
             &catalog
-                .validated_manifest(bundle.manifest.manifest_id)
+                .validated_manifest(bundle.manifest.decode().unwrap().manifest_id)
                 .unwrap(),
         )
         .unwrap();
     let provider = GovernanceProvider {
         approver: &fixture.approver,
-        manifest: bundle.manifest.clone(),
+        manifest: bundle.manifest.decode().unwrap(),
         governance,
         tamper_signature: false,
         activation_store: Some(Arc::clone(&activation_store)),
@@ -611,7 +620,6 @@ fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<Governanc
         .authorize_pending_device(
             &fixture.initiator,
             fixture.transcript.offer.initiator_endpoint_id,
-            proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![authorize_approver.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -631,7 +639,8 @@ fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<Governanc
         transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),
         authorization_operation_id: authorization.unsigned.governance_op_id,
         authorization_operation: authorization,
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         source_device_id: fixture.transcript.challenge.approver_device_id,
         source_device_generation: fixture.transcript.challenge.approver_device_generation,
         source_endpoint_id: fixture.transcript.challenge.approver_endpoint_id,

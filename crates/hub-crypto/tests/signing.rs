@@ -22,7 +22,7 @@ use hub_core::{
     message::MessageType,
     receipt::ReceiptUnsigned,
     relationship::{
-        RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+        RelationshipContactRemoved, RelationshipEventIdBody, RelationshipEventUnsigned,
         derive_relationship_event_id,
     },
     sender_authority::{ArtifactSubject, CurrentCarriageProofUnsigned},
@@ -50,13 +50,12 @@ fn relationship_event_signature_is_device_and_domain_bound() {
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let account_id = AccountId::from_bytes([1; 32]);
     let peer_account = AccountId::from_bytes([2; 32]);
-    let selected = RelationshipContactRequested {
+    let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account,
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -68,9 +67,12 @@ fn relationship_event_signature_is_device_and_domain_bound() {
         author_manifest_id: ManifestId::from_bytes([4; 32]),
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        causal_parents: BoundedVec::new(vec![hub_core::ids::RelationshipEventId::from_bytes(
+            [99; 32],
+        )])
+        .unwrap(),
         created_at_ms: 5,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();

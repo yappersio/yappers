@@ -10,7 +10,7 @@ use crate::{
 };
 use hub_core::{
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         ids::{AllocationId, CopyId},
         storage_types::{
             counters::AllocationUsage,
@@ -46,7 +46,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         if roster.allocation != allocation {
             return Err(StoreError::Integrity);
         }
-        hub_crypto::mailbox_next::verify_roster(
+        hub_crypto::mailbox::verify_roster(
             &roster,
             config.service_key,
             config.store_id,
@@ -80,7 +80,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
     })?;
     let mut observed_bodies = 0;
     walk(&tx, schema::COPY_META, b"", |key, bytes| {
-        let row: hub_core::mailbox_next::storage_types::data_rows::CopyMetaRow = decode(bytes)?;
+        let row: hub_core::mailbox::storage_types::data_rows::CopyMetaRow = decode(bytes)?;
         if row.header.decode()?.copy_id.as_bytes() != key {
             return Err(StoreError::Integrity);
         }

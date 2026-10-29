@@ -204,7 +204,6 @@ async fn dm_call_current_winner_device_revoke_wakes_the_call_without_waiting_for
         .authorize_device(
             &sibling,
             IrohEndpointId::from_bytes(*endpoint.public().as_bytes()),
-            original.proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -231,7 +230,8 @@ async fn dm_call_current_winner_device_revoke_wakes_the_call_without_waiting_for
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest,
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(operations).unwrap(),
         checkpoint: None,
     };

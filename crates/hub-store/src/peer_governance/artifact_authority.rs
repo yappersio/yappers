@@ -18,6 +18,8 @@ use super::{
     PreparedPeerGovernanceDelta, frontier_in_write, prepared_delta::apply_prepared_in_write,
 };
 
+mod portable;
+
 /// Verified artifact authority and an optional durable peer-governance transition.
 ///
 /// This value performs no write. Its peer delta, when present, is applied only by
@@ -198,29 +200,10 @@ impl PeerGovernanceRepository<'_> {
         if delta.proposed_governance().operations() != current.operations() {
             return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
         }
-        if evaluation.governance_cas().expected() != delta.expected_cas()
-            || evaluation.governance_cas().proposed() != delta.proposed_cas()
-        {
-            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
-        }
-        let proposed_frontier = delta.proposed_frontier().clone();
-        let peer_delta = (delta.expected_cas() != delta.proposed_cas()).then_some(delta);
         if artifact_governance.subject() != ArtifactSubject::packet(packet_id) {
             return Err(ArtifactAuthorityIngressPrepareError::InvalidScope);
         }
-        let mut prepared = PreparedArtifactAuthorityIngress {
-            evaluation,
-            peer_delta,
-            local_account,
-            peer_account,
-            artifact_subject: ArtifactSubject::packet(packet_id),
-            packet_id,
-            proposed_frontier,
-            digest: [0; 32],
-            _seal: PreparedArtifactAuthorityIngressSeal,
-        };
-        prepared.digest = derive_prepared_artifact_authority_ingress_digest(&prepared)?;
-        Ok(prepared)
+        close_ingress(local_account, peer_account, packet_id, delta, evaluation)
     }
 
     pub(crate) fn apply_prepared_artifact_authority_in_write(
@@ -271,6 +254,34 @@ impl PeerGovernanceRepository<'_> {
     }
 }
 
+fn close_ingress(
+    local_account: AccountId,
+    peer_account: AccountId,
+    packet_id: hub_core::ids::PacketId,
+    delta: PreparedPeerGovernanceDelta,
+    evaluation: PreparedArtifactAuthorityEvaluation,
+) -> Result<PreparedArtifactAuthorityIngress, ArtifactAuthorityIngressPrepareError> {
+    if evaluation.governance_cas().expected() != delta.expected_cas()
+        || evaluation.governance_cas().proposed() != delta.proposed_cas()
+    {
+        return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
+    }
+    let proposed_frontier = delta.proposed_frontier().clone();
+    let peer_delta = (delta.expected_cas() != delta.proposed_cas()).then_some(delta);
+    let mut prepared = PreparedArtifactAuthorityIngress {
+        evaluation,
+        peer_delta,
+        local_account,
+        peer_account,
+        artifact_subject: ArtifactSubject::packet(packet_id),
+        packet_id,
+        proposed_frontier,
+        digest: [0; 32],
+        _seal: PreparedArtifactAuthorityIngressSeal,
+    };
+    prepared.digest = derive_prepared_artifact_authority_ingress_digest(&prepared)?;
+    Ok(prepared)
+}
 fn derive_prepared_artifact_authority_ingress_digest(
     prepared: &PreparedArtifactAuthorityIngress,
 ) -> Result<[u8; 32], ArtifactAuthorityIngressPrepareError> {

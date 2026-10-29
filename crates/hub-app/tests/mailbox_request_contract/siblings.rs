@@ -124,7 +124,7 @@ async fn paired_sibling_accepts_the_document_request_and_all_three_devices_agree
                 .is_some()
         );
         assert_eq!(bob.state(alice.id), Some(ContactState::PENDING));
-        sync_decision(&bob, &sibling, &device, &node, alice.id, &password).await;
+        sync_relationship(&bob, &sibling, &device, &node, alice.id, &password).await;
         assert_eq!(bob.state(alice.id), Some(ContactState::ACCEPTED));
         let evidence = finalize(&accepted);
         FriendRequestIngress::new_with_authority(
@@ -161,7 +161,7 @@ fn state(
         .map(|contact| contact.state)
 }
 
-async fn sync_decision(
+pub(super) async fn sync_relationship(
     owner: &Account,
     sibling: &Arc<HubApp>,
     device: &Arc<DeviceKeyBundle>,

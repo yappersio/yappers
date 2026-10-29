@@ -430,7 +430,7 @@ impl ManifestRefreshUseCases {
             };
             let before = card_manifest();
             app.adopt_accepted_contact_manifest_refresh(connection, &request, &pages, now_ms)
-                .map(|report| {
+                .inspect(|_report| {
                     // Test round #13: the contact's device list changed, so our profile card
                     // is due to it again and reaches the new device (`ProfilePublication`).
                     if card_manifest() != before
@@ -441,7 +441,6 @@ impl ManifestRefreshUseCases {
                         tracing::debug!(?error, "manifest refresh: profile resend not armed");
                     }
                     app.notify_peer_account_state_changed(local_account, peer_account);
-                    report
                 })
                 .map_err(ManifestRefreshNetworkError::from)
         })

@@ -8,15 +8,13 @@ use hub_core::{
         CanonicalWireError, OpaqueExtensions, decode_canonical_body, decode_wire_frame,
         encode_wire_frame,
     },
-    control::{ControlPayload, MailboxCommand, MailboxCommandPayload, PairingBody},
+    control::{ControlPayload, PairingBody},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
     limits::CONTROL_PAYLOAD_BYTES,
     manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
     receipt::{Receipt, ReceiptAuthorDevice, ReceiptUnsigned, ReceiptUnsignedExt},
-    wire::{
-        Ed25519Signature, MailboxCommandCarrierKind, PairingCarrierKind, ReceiptStatus, WireVersion,
-    },
+    wire::{Ed25519Signature, PairingCarrierKind, ReceiptStatus, WireVersion},
 };
 use serde::{Deserialize, Serialize};
 
@@ -103,10 +101,6 @@ fn payload(bytes: Vec<u8>) -> ControlPayload {
     BoundedBytes::new(bytes).unwrap()
 }
 
-fn mailbox_payload(bytes: Vec<u8>) -> MailboxCommandPayload {
-    BoundedBytes::new(bytes).unwrap()
-}
-
 fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBody {
     PairingBody {
         ext: Default::default(),
@@ -116,16 +110,6 @@ fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBody {
         expires_at_ms,
         schema_version,
         payload: payload(vec![9, 10]),
-    }
-}
-
-fn mailbox(schema_version: u16) -> MailboxCommand {
-    MailboxCommand {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
-        schema_version,
-        payload: mailbox_payload(vec![11, 12]),
     }
 }
 
@@ -242,18 +226,12 @@ fn receipt_rejects_a_zero_author_generation() {
 #[test]
 fn control_carriers_round_trip_with_exact_message_types() {
     let pair = pairing(1, 42);
-    let mailbox = mailbox(1);
 
     assert_eq!(
         decode_wire_frame::<PairingBody>(&encode_wire_frame(&pair).unwrap()).unwrap(),
         pair
     );
-    assert_eq!(
-        decode_wire_frame::<MailboxCommand>(&encode_wire_frame(&mailbox).unwrap()).unwrap(),
-        mailbox
-    );
     assert_eq!(MessageType::Pairing.code(), 0x000b);
-    assert_eq!(MessageType::MailboxCommand.code(), 0x000c);
 }
 
 #[test]
@@ -261,8 +239,6 @@ fn control_carriers_reject_wrong_version_zero_schema_and_zero_expiry() {
     for result in [
         encode_canonical_body(&pairing(0, 1)),
         encode_canonical_body(&pairing(2, 1)),
-        encode_canonical_body(&mailbox(0)),
-        encode_canonical_body(&mailbox(2)),
     ] {
         assert!(matches!(
             result,

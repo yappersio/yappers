@@ -9,10 +9,7 @@ fn queued_receipt(
     receiver: &AccountFixture,
     marker: u8,
 ) -> (hub_store::OutboxDelivery, hub_core::receipt::Receipt) {
-    let payload = encode_canonical_body(&request_payload_with_preview(
-        sender, receiver, "Sender", "Sender",
-    ))
-    .unwrap();
+    let payload = b"ordinary historical payload".to_vec();
     let selector = SenderSelector {
         account_id: sender.root.account_id(),
         device_id: sender.device.device_id(),
@@ -28,16 +25,16 @@ fn queued_receipt(
             |allocation, entropy| {
                 let envelope = encrypt_packet_with_nonce(
                     &sender.device,
-                    &sender.proof.manifest,
-                    &receiver.proof.manifest,
+                    &sender.proof.manifest.decode().unwrap(),
+                    &receiver.proof.manifest.decode().unwrap(),
                     PacketMetadata {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
                         packet_seq: allocation.packet_seq,
                         created_at_ms: 1_000,
                         expires_at_ms: None,
-                        kind: PacketKind::FRIEND_REQUEST,
-                        content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned())
+                        kind: PacketKind::GENERIC,
+                        content_type: ContentType::new("application/octet-stream".to_owned())
                             .unwrap(),
                         schema_version: 1,
                         payload_class: PayloadClass::INLINE,
@@ -61,7 +58,7 @@ fn queued_receipt(
             receiver_account: receiver.root.account_id(),
             receiving_device: receiver.device.device_id(),
             receiving_device_generation: receiver.device.generation(),
-            recipient_manifest_id: receiver.proof.manifest.manifest_id,
+            recipient_manifest_id: receiver.proof.manifest.decode().unwrap().manifest_id,
             receipt_seq: 1,
             status: hub_core::wire::ReceiptStatus::RECEIVED,
             received_at_ms: 2_000,
@@ -117,6 +114,14 @@ impl std::fmt::Debug for CapturingFriendRequestIngress {
 }
 
 impl hub_net::FriendRequestService for CapturingFriendRequestIngress {
+    async fn stage_request(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendRequestBody,
+    ) -> Result<(), hub_net::FriendRequestServiceError> {
+        hub_net::FriendRequestService::stage_request(&self.inner, peer, body).await
+    }
+
     async fn handle(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -133,131 +138,9 @@ impl hub_net::FriendRequestService for CapturingFriendRequestIngress {
 }
 
 #[tokio::test]
-async fn initial_friend_request_recaptures_guard_after_hub_card_authority_import() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 22);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 52);
-    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
-    let receiver_account = receiver.root.account_id();
-    let sender_account = sender.root.account_id();
-    let body = request_body(&sender, &receiver);
-    let packet_id = body.packet.packet_id;
-    let receiver_proof = receiver.proof_bytes();
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 52);
-    assert!(
-        app.store()
-            .peer_governance()
-            .snapshot(receiver_account, sender_account)
-            .unwrap()
-            .is_none()
-    );
-
-    let receipt = FriendRequestIngress::with_clock(
-        Arc::clone(&app),
-        Arc::new(receiver.device),
-        receiver_proof,
-        fixed_time,
-    )
-    .unwrap()
-    .receive_test(sender_live.peer(), FriendControlBody::Request(body))
-    .unwrap();
-
-    let current = app
-        .store()
-        .peer_governance()
-        .snapshot(receiver_account, sender_account)
-        .unwrap()
-        .unwrap();
-    assert!(!current.frontier.refresh_required);
-    assert_eq!(
-        current.operations,
-        sender.proof.governance_operations.as_slice()
-    );
-    let current = validate_complete_governance(sender_account, &current.operations).unwrap();
-    assert_eq!(
-        current.reduction().manifest.as_ref().unwrap().manifest_id,
-        sender.proof.manifest.manifest_id
-    );
-    assert_eq!(
-        app.store().inbox().lookup_receipt(packet_id).unwrap(),
-        Some(receipt.receipt)
-    );
-    let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(receiver_account)
-        .unwrap()
-        .unwrap();
-    let contact = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .binary_search_by_key(&sender_account, |contact| contact.peer_account)
-        .map(|index| &checkpoint.snapshot.id_body.contacts.as_slice()[index])
-        .unwrap();
-    assert_eq!(contact.state, hub_core::wire::ContactState::PENDING);
-}
-
-#[tokio::test]
-async fn stale_friend_request_is_rejected_before_decrypt_or_durable_effects() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 23);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 53);
-    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
-    let receiver_account = receiver.root.account_id();
-    let sender_account = sender.root.account_id();
-    let body = request_body(&sender, &receiver);
-    let packet_id = body.packet.packet_id;
-    let receiver_proof = receiver.proof_bytes();
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 53);
-    app.store()
-        .peer_governance()
-        .merge_verified_closure(
-            receiver_account,
-            sender_account,
-            &governance_after_sender_revoke(&sender),
-        )
-        .unwrap();
-
-    let error = FriendRequestIngress::with_clock(
-        Arc::clone(&app),
-        Arc::new(receiver.device),
-        receiver_proof,
-        fixed_time,
-    )
-    .unwrap()
-    .receive_test(sender_live.peer(), FriendControlBody::Request(body))
-    .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            FriendIngressError::ArtifactAuthority(
-                hub_store::ArtifactAuthorityIngressPrepareError::Evaluation(
-                    hub_viewbase::ArtifactAuthorityEvaluationError::AuthorityRefreshRequired
-                )
-            )
-        ),
-        "unexpected stale-request error: {error:?}"
-    );
-    assert_eq!(app.store().inbox().lookup_packet(packet_id).unwrap(), None);
-    assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
-    assert!(
-        app.store()
-            .hub_cards()
-            .current(sender_account)
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effects() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 25);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 55);
-    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
     let sender_account = sender.root.account_id();
     let receiver_account = receiver.root.account_id();
@@ -272,6 +155,8 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
     let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
     install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 25);
     install_initial_account(&receiver_app, &receiver, RECEIVER_MNEMONIC, 55);
+    know_peer(&sender_app, &receiver);
+    know_peer(&receiver_app, &sender);
     let sender_device = Arc::new(sender.device);
     let receiver_device = Arc::new(receiver.device);
     let authored = sender_app
@@ -282,27 +167,19 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
             &sender_card,
             &receiver_card,
             FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            None,
             1_000,
             &mut PatternEntropy(201),
         )
         .unwrap();
-    let receipt = FriendRequestIngress::with_clock(
+    current_admission::admit(
         Arc::clone(&receiver_app),
-        Arc::clone(&receiver_device),
-        receiver_proof.clone(),
-        fixed_time,
+        &receiver_device,
+        &authored.request,
+        sender.proof.governance_operations.as_slice(),
+        2_000,
     )
-    .unwrap()
-    .receive_test(
-        sender_live.peer(),
-        FriendControlBody::Request(authored.request),
-    )
+    .await
     .unwrap();
-    sender_app
-        .deliveries()
-        .apply_test_receipt_exchange(&receipt, 2_000)
-        .unwrap();
     let accepted = receiver_app
         .friend_authoring()
         .accept(
@@ -364,45 +241,28 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
 async fn historical_receipt_completes_pending_outbox_delivery_after_receiver_revoke() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 26);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 56);
-    let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let sender_account = sender.root.account_id();
     let receiver_account = receiver.root.account_id();
-    let sender_proof = sender.proof_bytes();
-    let sender_card = sender.card();
-    let receiver_proof = receiver.proof_bytes();
-    let receiver_card = receiver.card();
     let receiver_revoked_governance = governance_after_sender_revoke(&receiver);
     let sender_directory = tempfile::tempdir().unwrap();
-    let receiver_directory = tempfile::tempdir().unwrap();
     let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
-    let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
     install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 26);
-    install_initial_account(&receiver_app, &receiver, RECEIVER_MNEMONIC, 56);
-    let sender_device = Arc::new(sender.device);
-    let authored = sender_app
-        .friend_authoring()
-        .request(
-            Arc::clone(&sender_device),
-            sender_proof,
-            &sender_card,
-            &receiver_card,
-            FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            None,
-            1_000,
-            &mut PatternEntropy(203),
-        )
+    know_peer(&sender_app, &receiver);
+    let (delivery, receipt) = queued_receipt(&sender_app, &sender, &receiver, 203);
+    let receiver_directory = tempfile::tempdir().unwrap();
+    let receiver_app = HubApp::open(Some(receiver_directory.path())).unwrap();
+    install_local_account(&receiver_app, &receiver);
+    let authority = receiver_app
+        .prepare_receipt_authority(&receipt, &receiver.device)
         .unwrap();
-    let receipt = FriendRequestIngress::with_clock(
-        Arc::clone(&receiver_app),
-        Arc::new(receiver.device),
-        receiver_proof,
-        fixed_time,
-    )
-    .unwrap()
-    .receive_test(
-        sender_live.peer(),
-        FriendControlBody::Request(authored.request),
-    )
+    let receipt = completed_test_receipt(PreparedFriendReceipt {
+        body: ReceiptBody {
+            version: WireVersion::new(),
+            authority: authority.carrier,
+            receipt,
+        },
+        authority_plan: authority.page_plan,
+    })
     .unwrap();
     sender_app
         .store()
@@ -422,7 +282,7 @@ async fn historical_receipt_completes_pending_outbox_delivery_after_receiver_rev
             .state,
         OutboxState::Delivered
     );
-    let delivery_id = authored.delivery.envelope.delivery_id;
+    let delivery_id = delivery.envelope.delivery_id;
     assert_eq!(
         sender_app
             .store()
@@ -440,8 +300,8 @@ async fn historical_receipt_completes_pending_outbox_delivery_after_receiver_rev
             .archived_received_receipt_identity(delivery_id)
             .unwrap(),
         Some(hub_store::OutboxReceivedReceiptIdentity {
-            delivery_revision: authored.delivery.envelope.delivery_revision,
-            packet_id: authored.delivery.envelope.packet_id,
+            delivery_revision: delivery.envelope.delivery_revision,
+            packet_id: delivery.envelope.packet_id,
         })
     );
     assert_eq!(
@@ -480,10 +340,7 @@ fn historical_receipt_settles_after_revoke_committed_between_validation_and_appl
         )
         .unwrap();
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 212);
-    let payload = encode_canonical_body(&request_payload_with_preview(
-        &sender, &receiver, "Sender", "Sender",
-    ))
-    .unwrap();
+    let payload = b"ordinary historical payload".to_vec();
     assert_pending_receipt_state(&app, &delivery, &payload);
 
     let validated = Arc::new(Barrier::new(2));
@@ -494,13 +351,19 @@ fn historical_receipt_settles_after_revoke_committed_between_validation_and_appl
     let receiver_manifest = receiver.proof.manifest.clone();
     let receipt_for_apply = receipt.clone();
     let apply = std::thread::spawn(move || {
-        let verified = verify_receipt_for_manifest(&receipt_for_apply, &receiver_manifest).unwrap();
+        let verified =
+            verify_receipt_for_manifest(&receipt_for_apply, &receiver_manifest.decode().unwrap())
+                .unwrap();
         apply_validated.wait();
         apply_revoke_committed.wait();
         apply_app
             .store()
             .outbox()
-            .apply_receipt_with_historical_authority(verified, &receiver_manifest, 3_000)
+            .apply_receipt_with_historical_authority(
+                verified,
+                &receiver_manifest.decode().unwrap(),
+                3_000,
+            )
     });
 
     validated.wait();
@@ -531,11 +394,16 @@ fn historical_receipt_settles_after_revoke_committed_between_validation_and_appl
             .unwrap(),
         None
     );
-    let replay = verify_receipt_for_manifest(&receipt, &receiver.proof.manifest).unwrap();
+    let replay =
+        verify_receipt_for_manifest(&receipt, &receiver.proof.manifest.decode().unwrap()).unwrap();
     assert_eq!(
         app.store()
             .outbox()
-            .apply_receipt_with_historical_authority(replay, &receiver.proof.manifest, 4_000)
+            .apply_receipt_with_historical_authority(
+                replay,
+                &receiver.proof.manifest.decode().unwrap(),
+                4_000
+            )
             .unwrap()
             .state,
         OutboxState::Delivered
@@ -599,13 +467,18 @@ fn historical_receipt_settles_after_benign_frontier_advance() {
     let apply_advance_committed = Arc::clone(&advance_committed);
     let receiver_manifest = receiver.proof.manifest.clone();
     let apply = std::thread::spawn(move || {
-        let verified = verify_receipt_for_manifest(&receipt, &receiver_manifest).unwrap();
+        let verified =
+            verify_receipt_for_manifest(&receipt, &receiver_manifest.decode().unwrap()).unwrap();
         apply_validated.wait();
         apply_advance_committed.wait();
         apply_app
             .store()
             .outbox()
-            .apply_receipt_with_historical_authority(verified, &receiver_manifest, 3_000)
+            .apply_receipt_with_historical_authority(
+                verified,
+                &receiver_manifest.decode().unwrap(),
+                3_000,
+            )
     });
 
     validated.wait();
@@ -641,11 +514,17 @@ fn historical_receipt_settles_after_benign_frontier_advance() {
             &governance_after_sender_revoke(&receiver),
         )
         .unwrap();
-    let replay = verify_receipt_for_manifest(&replay_receipt, &receiver.proof.manifest).unwrap();
+    let replay =
+        verify_receipt_for_manifest(&replay_receipt, &receiver.proof.manifest.decode().unwrap())
+            .unwrap();
     assert_eq!(
         app.store()
             .outbox()
-            .apply_receipt_with_historical_authority(replay, &receiver.proof.manifest, 4_000)
+            .apply_receipt_with_historical_authority(
+                replay,
+                &receiver.proof.manifest.decode().unwrap(),
+                4_000
+            )
             .unwrap()
             .state,
         OutboxState::Delivered
@@ -683,10 +562,7 @@ fn historical_receipt_authority_does_not_mask_packet_or_manifest_mismatch() {
         )
         .unwrap();
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 215);
-    let payload = encode_canonical_body(&request_payload_with_preview(
-        &sender, &receiver, "Sender", "Sender",
-    ))
-    .unwrap();
+    let payload = b"ordinary historical payload".to_vec();
     let (new_governance, new_manifest) = governance_after_additional_device(&receiver);
     app.store()
         .peer_governance()
@@ -701,13 +577,14 @@ fn historical_receipt_authority_does_not_mask_packet_or_manifest_mismatch() {
         })
         .unwrap();
     let wrong_packet =
-        verify_receipt_for_manifest(&wrong_packet, &receiver.proof.manifest).unwrap();
+        verify_receipt_for_manifest(&wrong_packet, &receiver.proof.manifest.decode().unwrap())
+            .unwrap();
     assert!(matches!(
         app.store()
             .outbox()
             .apply_receipt_with_historical_authority(
                 wrong_packet,
-                &receiver.proof.manifest,
+                &receiver.proof.manifest.decode().unwrap(),
                 3_000,
             ),
         Err(OutboxStoreError::ReceiptMismatch)
@@ -758,14 +635,15 @@ fn historical_receipt_settles_after_benign_manifest_advance() {
         .peer_governance()
         .merge_verified_closure(sender_account, receiver_account, &new_governance)
         .unwrap();
-    let stale_verified = verify_receipt_for_manifest(&receipt, &receiver.proof.manifest).unwrap();
+    let stale_verified =
+        verify_receipt_for_manifest(&receipt, &receiver.proof.manifest.decode().unwrap()).unwrap();
 
     assert_eq!(
         app.store()
             .outbox()
             .apply_receipt_with_historical_authority(
                 stale_verified,
-                &receiver.proof.manifest,
+                &receiver.proof.manifest.decode().unwrap(),
                 3_000,
             )
             .unwrap()
@@ -789,11 +667,16 @@ fn historical_receipt_settles_after_benign_manifest_advance() {
             .unwrap(),
         None
     );
-    let replay = verify_receipt_for_manifest(&receipt, &receiver.proof.manifest).unwrap();
+    let replay =
+        verify_receipt_for_manifest(&receipt, &receiver.proof.manifest.decode().unwrap()).unwrap();
     assert_eq!(
         app.store()
             .outbox()
-            .apply_receipt_with_historical_authority(replay, &receiver.proof.manifest, 3_100)
+            .apply_receipt_with_historical_authority(
+                replay,
+                &receiver.proof.manifest.decode().unwrap(),
+                3_100
+            )
             .unwrap()
             .state,
         OutboxState::Delivered
@@ -847,17 +730,14 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
     install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 54);
     let receiver_device = Arc::new(receiver.device);
 
-    FriendRequestIngress::with_clock(
+    current_admission::admit(
         Arc::clone(&app),
-        Arc::clone(&receiver_device),
-        receiver_proof.clone(),
-        fixed_time,
+        &receiver_device,
+        &friend_request,
+        sender.proof.governance_operations.as_slice(),
+        2_000,
     )
-    .unwrap()
-    .receive_test(
-        sender_live.peer(),
-        FriendControlBody::Request(friend_request),
-    )
+    .await
     .unwrap();
     app.friend_authoring()
         .accept(
@@ -886,7 +766,7 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
     let invalid_payload = packet_body(
         &sender.device,
         &sender.proof,
-        &receiver.proof.manifest,
+        &receiver.proof.manifest.decode().unwrap(),
         80,
         2,
         &[0xff],
@@ -911,7 +791,7 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
     let undecryptable = packet_body(
         &sender.device,
         &sender.proof,
-        &alternate_receiver.proof.manifest,
+        &alternate_receiver.proof.manifest.decode().unwrap(),
         81,
         3,
         b"would fail recipient-manifest validation",
@@ -966,6 +846,8 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
     let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
     install_local_account(&sender_app, &sender);
     install_local_account(&receiver_app, &receiver);
+    know_peer(&sender_app, &receiver);
+    know_peer(&receiver_app, &sender);
     let sender_device = Arc::new(sender.device);
     let receiver_device = Arc::new(receiver.device);
 
@@ -1022,69 +904,27 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
             &sender_card,
             &receiver_card,
             FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            None,
             ACTIVITY_BASE_MS + 1_000,
             &mut PatternEntropy(230),
         )
         .unwrap();
-    let sender_historical_manifest = &sender.proof.manifest;
-    let sender_historical_device = sender_historical_manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| entry.device_id == authored.request.packet.from_device)
-        .unwrap();
-    assert_eq!(
-        sender_card.unsigned.account_id,
-        authored.request.packet.from_account
-    );
-    assert_eq!(
-        sender_card.unsigned.manifest_id,
-        authored.request.packet.sender_manifest_id
-    );
-    assert_eq!(
-        sender_card.unsigned.manifest_generation,
-        sender_historical_manifest.id_body.generation
-    );
-    assert_eq!(
-        sender_card.unsigned.signer_device_id,
-        authored.request.packet.from_device
-    );
-    assert_eq!(
-        sender_card.unsigned.signer_device_generation,
-        authored.request.packet.from_device_generation
-    );
-    assert_eq!(
-        sender_card.unsigned.signer_public_key,
-        sender_historical_device.signing_public_key
-    );
-    assert_eq!(
-        sender_card.unsigned.iroh_endpoint_id,
-        sender_historical_device.iroh_endpoint_id
-    );
-    assert_eq!(
-        sender_card.unsigned.mailbox_inbox_id,
-        sender_historical_manifest.id_body.mailbox_inbox_id
-    );
-    let request_result = control_client
-        .send(
+    control_client
+        .send_request(
             sender_router.endpoint(),
             receiver_router.endpoint().addr(),
-            &FriendControlBody::Request(authored.request.clone()),
-            &authored.authority_plan,
+            &authored.request,
         )
-        .await;
-    let request_error = receiver_request_error.lock().unwrap().clone();
-    let request_receipt = request_result.unwrap_or_else(|error| {
-        panic!(
-            "friend request transport error: {error:?}; receiver ingress error: {request_error:?}"
-        )
-    });
-    sender_app
-        .deliveries()
-        .apply_receipt_exchange(&request_receipt, ACTIVITY_BASE_MS + 2_100)
+        .await
         .unwrap();
+    current_admission::admit(
+        Arc::clone(&receiver_app),
+        &receiver_device,
+        &authored.request,
+        sender.proof.governance_operations.as_slice(),
+        ACTIVITY_BASE_MS + 2_100,
+    )
+    .await
+    .unwrap();
     let accepted = receiver_app
         .friend_authoring()
         .accept(
@@ -1157,7 +997,10 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
     let ciphertext = envelope.ciphertext.clone();
     let canonical_envelope = encode_canonical_body(&envelope).unwrap();
     let original_sender_manifest = envelope.sender_manifest_id;
-    assert_eq!(original_sender_manifest, sender.proof.manifest.manifest_id);
+    assert_eq!(
+        original_sender_manifest,
+        sender.proof.manifest.decode().unwrap().manifest_id
+    );
     assert_eq!(envelope.from_device, sender_device.device_id());
 
     let sender_advanced =
@@ -1896,7 +1739,6 @@ fn governance_after_sender_revoke(
         .authorize_device(
             &device,
             endpoint_id,
-            sender.proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -1932,7 +1774,6 @@ fn governance_after_additional_device(
         .authorize_device(
             &device,
             endpoint_id,
-            account.proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -1963,7 +1804,6 @@ fn governance_after_additional_device_then_revoke_original(
         .authorize_device(
             &device,
             endpoint_id,
-            account.proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -2023,8 +1863,8 @@ fn card_for_endpoint_route(
             relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
-    let entry = proof
-        .manifest
+    let manifest = proof.manifest.decode().unwrap();
+    let entry = manifest
         .id_body
         .active_devices
         .as_slice()
@@ -2044,16 +1884,11 @@ fn card_for_endpoint_route(
             signer_public_key: device.signing_key().public_key(),
             iroh_endpoint_id: entry.iroh_endpoint_id,
             route: Some(route),
-            manifest_id: proof.manifest.manifest_id,
-            manifest_generation: proof.manifest.id_body.generation,
+            manifest_id: proof.manifest.decode().unwrap().manifest_id,
+            manifest_generation: proof.manifest.decode().unwrap().id_body.generation,
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
             ),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: proof.manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
         })
         .unwrap()
 }
@@ -2068,7 +1903,7 @@ fn packet_body(
 ) -> FriendPacketBody {
     let packet = encrypt_packet(
         sender,
-        &sender_proof.manifest,
+        &sender_proof.manifest.decode().unwrap(),
         recipient_manifest,
         PacketMetadata {
             delivery_id: DeliveryId::from_bytes([marker; 16]),
@@ -2086,7 +1921,7 @@ fn packet_body(
     )
     .unwrap();
     let source = ArtifactAuthorityEvidenceSource::new(
-        sender_proof.manifest.clone(),
+        sender_proof.manifest.decode().unwrap(),
         Arc::from(sender_proof.governance_operations.as_slice().to_vec()),
         Some(ManifestProofBytes::new(encode_canonical_body(sender_proof).unwrap()).unwrap()),
     )

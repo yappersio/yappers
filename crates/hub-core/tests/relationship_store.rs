@@ -68,13 +68,12 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn signed_event() -> SignedRelationshipEvent {
-    let selected = hub_core::relationship::RelationshipContactRequested {
+    let selected = hub_core::relationship::RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: hub_core::ids::FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -86,9 +85,12 @@ fn signed_event() -> SignedRelationshipEvent {
         author_manifest_id: ManifestId::from_bytes([5; 32]),
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+        causal_parents: RelationshipCausalParents::new(vec![
+            hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
+        ])
+        .unwrap(),
         created_at_ms: 6,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     SignedRelationshipEvent {
@@ -207,7 +209,7 @@ fn digest_and_event_set_hash_vectors_are_stable() {
     let digest = derive_relationship_signed_event_digest(&event).unwrap();
     assert_eq!(
         hex(digest.as_bytes()),
-        "4d0a2f75e3394e10c662ef84b4e88b44f4af3c33aae18855d9dfb10e4a9cd3e1"
+        "4c6eeeedc332ca49ca0646fec46d44e48d4737e84b9c258c3fb9b93b9a824cba"
     );
 
     let body = RelationshipLaneEventSetHashBody::from_events(
@@ -221,7 +223,7 @@ fn digest_and_event_set_hash_vectors_are_stable() {
     let hash = derive_relationship_lane_event_set_hash(&body).unwrap();
     assert_eq!(
         hex(hash.as_bytes()),
-        "abf20fed0ce767f4e4432e9246caceb95e4b735fb5ce0e52a005af53ba99dadb"
+        "b52a0eb1cf027ff5d505be1328f05c4a0478e81685c3df71b5cdee87c9a2c285"
     );
 
     let encoded = encode_canonical_body(&body).unwrap();

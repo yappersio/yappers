@@ -14,7 +14,7 @@ mod decode;
 use crate::{
     bounded::BoundedBytes,
     codec::{CanonicalBody, CanonicalShapeError},
-    mailbox_next::mailbox_body,
+    mailbox::mailbox_body,
 };
 pub use bodies::*;
 pub use decode::{DecodedFriendRecoveryFrame, PayloadStatus};
@@ -24,7 +24,7 @@ crate::wire::open_u16_registry!(
     FriendRecoveryKind { NONE=0, READ=1, SNAPSHOT=129, PAGE=130, OUTCOME=255 }
 );
 impl crate::codec::ValidateField for FriendRecoveryKind {}
-impl crate::mailbox_next::limits::WireMaximum for FriendRecoveryKind {
+impl crate::mailbox::limits::WireMaximum for FriendRecoveryKind {
     const MAX: usize = 3;
 }
 crate::wire::open_u16_registry!(
@@ -32,7 +32,7 @@ crate::wire::open_u16_registry!(
     FriendRecoveryOutcomeCode { NONE=0, NOT_FOUND=1, RETRY_LATER=2, REJECTED=3, UNSUPPORTED=4 }
 );
 impl crate::codec::ValidateField for FriendRecoveryOutcomeCode {}
-impl crate::mailbox_next::limits::WireMaximum for FriendRecoveryOutcomeCode {
+impl crate::mailbox::limits::WireMaximum for FriendRecoveryOutcomeCode {
     const MAX: usize = 3;
 }
 

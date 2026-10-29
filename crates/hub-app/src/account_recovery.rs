@@ -229,15 +229,13 @@ async fn respond(
 ) -> Result<(), AccountRecoveryError> {
     let limits = ProtocolLimits::for_protocol(HubProtocol::AccountRecoveryPaged);
     let remote_endpoint = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
-    let mut stream = stream;
-    let mut budget = budget;
     let probe: RecoveryProbe = budget.io.read(stream.recv_mut()).await?;
     validate_probe(context, &probe, remote_endpoint)?;
     let context = crate::run_store_work(|| AccountRecoveryContext::load(app, context.material()))?;
     let local_endpoint = IrohEndpointId::from_bytes(*connection.local_id().as_bytes());
     paging::send_claim(
-        &mut stream,
-        &mut budget,
+        stream,
+        budget,
         &context,
         RecoveryClaimKind::Response,
         local_endpoint,
@@ -245,8 +243,8 @@ async fn respond(
     )
     .await?;
     let mut request = paging::receive_claim(
-        &mut stream,
-        &mut budget,
+        stream,
+        budget,
         &context,
         RecoveryClaimKind::Request,
         remote_endpoint,
@@ -254,8 +252,8 @@ async fn respond(
     )
     .await?;
     paging::serve_ancestry(
-        &mut stream,
-        &mut budget,
+        stream,
+        budget,
         app,
         &context,
         local_endpoint,
@@ -264,8 +262,8 @@ async fn respond(
     )
     .await?;
     paging::request_ancestry(
-        &mut stream,
-        &mut budget,
+        stream,
+        budget,
         app,
         &context,
         &mut request,
@@ -512,7 +510,7 @@ mod tests {
     use hub_net::EndpointMode;
 
     use super::*;
-    use crate::{AccountProtocolServer, DefaultMailboxRoute};
+    use crate::AccountProtocolServer;
     use hub_crypto::VaultPassword;
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -555,7 +553,7 @@ mod tests {
             let first = Arc::new(HubApp::open(Some(first_directory.path())).unwrap());
             let second = Arc::new(HubApp::open(Some(second_directory.path())).unwrap());
             for app in [&first, &second] {
-                seeded(&app);
+                seeded(app);
             }
             let first_context = AccountRecoveryContext::load(&first, material.clone()).unwrap();
             let first_server =
@@ -595,8 +593,6 @@ mod tests {
             .bind(EndpointMode::LocalOnly)
             .await
             .unwrap();
-        let mailbox_address = IrohEndpointAddr::new(node.endpoint().id());
-        let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_address).unwrap();
         let now_ms = u64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -1,7 +1,7 @@
 //! Dedicated-host command inputs; no protocol policy or stored-body decoder lives here.
 
 use clap::Parser;
-use hub_core::mailbox_next::ids::StoreId;
+use hub_core::mailbox::ids::StoreId;
 use hub_mailbox::hosting::ServeOptions;
 use hub_net::{CustomRelays, CustomRelaysError, EndpointMode, RelayChoice};
 use std::{ffi::OsStr, num::NonZeroU16, path::PathBuf};

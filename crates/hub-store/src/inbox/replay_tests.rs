@@ -483,7 +483,8 @@ fn compacted_exact_envelope_receipt_recovery_survives_restart_and_rejects_substi
 #[test]
 fn compacted_receipt_commitment_corruption_never_returns_the_receipt() {
     // Receipt evidence layout: version(2), receipt length(4), commitment(32), receipt.
-    for (case, corrupt_at) in [("envelope commitment", 6_usize)] {
+    {
+        let (case, corrupt_at) = ("envelope commitment", 6_usize);
         let temp = tempfile::tempdir().unwrap();
         let fixture = Fixture::new();
         let packet = fixture.packet(1, 25, 0);

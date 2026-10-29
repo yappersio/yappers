@@ -126,7 +126,7 @@ pub use sender_authority::{
     ValidatedArtifactGovernance, ValidatedArtifactGovernanceError,
     ValidatedHistoricalArtifactGovernance, ValidatedHistoricalArtifactGovernanceError,
     evaluate_historical_packet_artifact_authority, evaluate_packet_artifact_authority,
-    evaluate_standalone_receipt_authorship,
+    evaluate_portable_packet_artifact_authority, evaluate_standalone_receipt_authorship,
 };
 pub use served_devices::served_devices;
 pub use source::{
@@ -139,3 +139,6 @@ pub use validated_governance::{
     ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
     ValidatedGovernanceClosureUnionError,
 };
+
+#[cfg(test)]
+mod relationship_test_support;

@@ -165,11 +165,6 @@ fixed_id!(
     32
 );
 fixed_id!(
-    /// Account-stable, domain-separated mailbox inbox identity.
-    MailboxInboxId,
-    32
-);
-fixed_id!(
     /// Opaque public rendezvous namespace for same-account recovery.
     RecoveryTopicId,
     32
@@ -208,21 +203,6 @@ fixed_id!(
     /// Random identity of one live-audio session.
     AudioSessionId,
     16
-);
-fixed_id!(
-    /// Random correlation identity of one mailbox command stream.
-    MailboxRequestId,
-    16
-);
-fixed_id!(
-    /// Random identity of one bounded mailbox fetch lease.
-    MailboxLeaseId,
-    16
-);
-fixed_id!(
-    /// Domain-separated identity of one queued mailbox item.
-    MailboxItemId,
-    32
 );
 fixed_id!(
     /// Domain-separated identity of one signed catalog request.

@@ -2173,11 +2173,11 @@ mod tests {
             let open = |directory: &tempfile::TempDir| {
                 let path = directory.path().to_owned();
                 async move {
-                    let state = DesktopState::open_embedded_with_options(
+                    let state = DesktopState::open_runtime_with_options(
                         Some(&path),
                         false,
                         EndpointMode::LocalOnly,
-                        None,
+                        Default::default(),
                     )
                     .await
                     .unwrap();

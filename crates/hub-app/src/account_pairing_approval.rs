@@ -535,8 +535,7 @@ mod tests {
     #[tokio::test]
     async fn pairing_approval_waits_for_a_late_joiner_without_harness_retry() {
         use crate::{
-            DefaultMailboxRoute, HubApp, InitialVaultProtector, PairingConfirmationService,
-            SystemPairingClock,
+            HubApp, InitialVaultProtector, PairingConfirmationService, SystemPairingClock,
         };
         use hub_core::{bounded::BoundedString, ids::PairingSessionId, pairing::*, wire::*};
         use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret};
@@ -552,8 +551,7 @@ mod tests {
                 InitialVaultProtector::WindowsUser,
             ).unwrap();
             let mailbox = EndpointConfig::new(iroh::SecretKey::from_bytes(&[91; 32]), EndpointMode::LocalOnly).bind().await.unwrap();
-            let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&owner), EndpointMode::LocalOnly,
-                DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap()).await.unwrap();
+            let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&owner), EndpointMode::LocalOnly).await.unwrap();
             let joiner = Arc::new(HubApp::open(Some(joiner_dir.path())).unwrap());
             let device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
             let secret = IrohEndpointSecret::from_bytes([92; 32]);
@@ -607,7 +605,7 @@ mod tests {
         use hub_net::{EndpointConfig, EndpointMode};
         use iroh::SecretKey;
 
-        use crate::{DefaultMailboxRoute, HubApp, InitialVaultProtector, PendingDevicePairing};
+        use crate::{HubApp, InitialVaultProtector, PendingDevicePairing};
 
         const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
             abandon abandon abandon about";
@@ -619,6 +617,7 @@ mod tests {
             approver
                 .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
                 .unwrap();
+            crate::friend_test_support::install_windows(&approver);
             let account_id = approver
                 .store()
                 .local_identity()
@@ -630,14 +629,10 @@ mod tests {
                     .bind()
                     .await
                     .unwrap();
-            let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-            let mut supervisor = AccountNetworkSupervisor::start(
-                Arc::clone(&approver),
-                EndpointMode::LocalOnly,
-                mailbox_route,
-            )
-            .await
-            .unwrap();
+            let mut supervisor =
+                AccountNetworkSupervisor::start(Arc::clone(&approver), EndpointMode::LocalOnly)
+                    .await
+                    .unwrap();
 
             let initial_card = approver
                 .prepared_local_hub_card(wall_time_ms().unwrap())
@@ -647,6 +642,11 @@ mod tests {
                 .clone();
             let initial_endpoint_id = supervisor.active_runtime().unwrap().endpoint().id();
             let initial_restart_count = supervisor.restart_count();
+            let initial_code = approver
+                .short_codes()
+                .current_permanent_friend_code()
+                .unwrap()
+                .map(|code| code.encode());
             let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
             let pending = PendingDevicePairing::start(
                 Arc::clone(&joiner),
@@ -711,18 +711,12 @@ mod tests {
                 initial_endpoint_id
             );
             assert_eq!(supervisor.restart_count(), initial_restart_count);
-            assert_eq!(
-                published.card().unsigned.friend_submission_secret,
-                initial_card.unsigned.friend_submission_secret
-            );
+
             assert_eq!(
                 published.card().unsigned.rotation_epoch,
                 initial_card.unsigned.rotation_epoch
             );
-            assert_eq!(
-                published.card().unsigned.mailbox_service_endpoint_id,
-                initial_card.unsigned.mailbox_service_endpoint_id
-            );
+
             let projection = approver
                 .project_ready_account(account_id, wall_time_ms().unwrap())
                 .unwrap();
@@ -730,10 +724,7 @@ mod tests {
                 projection.account.manifest_id,
                 Some(authority.manifest().manifest_id)
             );
-            assert_eq!(
-                projection.account.friend_code,
-                Some(published.friend_code().encode())
-            );
+            assert_eq!(projection.account.friend_code, initial_code);
 
             let joined = joiner_task.await.unwrap().unwrap();
             assert_eq!(joined.identity.account_id(), account_id);

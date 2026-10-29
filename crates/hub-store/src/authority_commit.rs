@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod append;
 
@@ -115,13 +115,19 @@ impl Store {
             let quarantine_frontier = quarantine::validate_frontier_in_write(&write, account_id)?;
             let mut account_usage = read_account_usage(&write, account_id)?;
             let mut directory_usage = read_directory_usage(&write)?;
+            let mut revisions = BTreeMap::new();
             for publication in input.relationship_publications {
+                let offset = revisions
+                    .entry(publication.descriptor.document_id)
+                    .or_insert(0_u64);
                 commit_freeze_publication(
                     &write,
                     &mut account_usage,
                     &mut directory_usage,
                     publication,
+                    *offset,
                 )?;
+                *offset += 1;
             }
             persist_usage(&write, &account_usage, &directory_usage)?;
             quarantine::advance_frontier(&write, quarantine_frontier)?;
@@ -189,21 +195,37 @@ fn validate_freeze_publications(
     .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?;
     let account_id = operation.unsigned.id_body.account_id;
     let operation_id = operation.unsigned.governance_op_id;
-    let mut documents = BTreeSet::new();
+    let mut documents = BTreeMap::new();
+    let mut keys = BTreeSet::new();
     let mut heads = Vec::with_capacity(relationship_publications.len());
     for publication in relationship_publications {
         let opening = &publication.opening;
+        let head = &opening.lane_head;
+        let own = head.account_id == account_id;
+        let peer = if own {
+            head.peer_account
+        } else {
+            head.account_id
+        };
+        let document = (
+            publication.descriptor.clone(),
+            publication.expected_revision,
+        );
         if publication.expected_revision == 0
             || publication.descriptor.account_id() != account_id
-            || publication.descriptor.id_body.peer_account != opening.lane_head.peer_account
+            || publication.descriptor.id_body.peer_account != peer
             || opening.revoke_governance_op_id != operation_id
-            || opening.lane_head.account_id != account_id
-            || opening.lane_head.device_id != payload.device_id
-            || opening.lane_head.device_generation != payload.device_generation
+            || (!own && head.peer_account != account_id)
+            || (own
+                && (head.device_id != payload.device_id
+                    || head.device_generation != payload.device_generation))
             || !opening
                 .verify_membership_for_root(payload.relationship_lane_map_root)
                 .map_err(|_| GovernanceManifestCommitError::InvalidFreezePublication)?
-            || !documents.insert(publication.descriptor.document_id)
+            || !keys.insert(opening.map_key)
+            || documents
+                .insert(publication.descriptor.document_id, document.clone())
+                .is_some_and(|previous| previous != document)
         {
             return Err(GovernanceManifestCommitError::InvalidFreezePublication);
         }
@@ -224,6 +246,7 @@ fn commit_freeze_publication(
     account_usage: &mut crate::repository_usage::RelationshipUsage,
     directory_usage: &mut crate::repository_usage::RelationshipDirectoryUsage,
     publication: &RelationshipFreezePublication,
+    revision_offset: u64,
 ) -> Result<(), GovernanceManifestCommitError> {
     let descriptor = &publication.descriptor;
     let reservation_key = keys::reservation_key(descriptor.account_id(), descriptor.document_id);
@@ -244,10 +267,14 @@ fn commit_freeze_publication(
     let baseline = load_relationship_document_in_write(write, descriptor)
         .map_err(RelationshipStoreError::from)?
         .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
-    if baseline.revision != publication.expected_revision {
+    let expected_revision = publication
+        .expected_revision
+        .checked_add(revision_offset)
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    if baseline.revision != expected_revision {
         return Err(
             RelationshipStoreError::from(crate::DocumentStoreError::DocumentConflict {
-                expected: Some(publication.expected_revision),
+                expected: Some(expected_revision),
                 actual: Some(baseline.revision),
             })
             .into(),
@@ -285,7 +312,7 @@ fn commit_freeze_publication(
     let document = replace_relationship_document_in_transaction(
         write,
         descriptor,
-        Some(publication.expected_revision),
+        Some(expected_revision),
         &snapshot.heads,
         &snapshot.bytes,
     )

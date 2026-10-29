@@ -162,7 +162,7 @@ pub(crate) fn build_friend_request_envelope(
     entropy: &mut impl EntropySource,
 ) -> Result<PacketEnvelope, CryptoError> {
     let mut envelope = build_envelope(allocation, entropy)?;
-    envelope.kind = PacketKind::FRIEND_REQUEST;
+    envelope.kind = PacketKind::FRIEND_DECISION;
     envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
     Ok(envelope)
 }

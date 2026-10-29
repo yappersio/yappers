@@ -229,8 +229,8 @@ pub struct SpamLedger {
     pub dms: Vec<DmRecord>,
     pub block: BlockSpan,
     pub mailbox_target: OfflineSpan,
-    /// `(at, queue items, queue bytes)` of the run's own mailbox.
-    pub mailbox_queue: Vec<(u64, u64, u64)>,
+    /// `(at, resident bodies, retained identities)` of the run's own mailbox.
+    pub mailbox_custody: Vec<(u64, u64, u64)>,
     pub honest_samples: Vec<ProcSample>,
     /// `(at, device, ms)`: a target's `contacts` read during the Sybil farm.
     pub responsiveness: Vec<(u64, String, u64)>,

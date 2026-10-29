@@ -284,23 +284,10 @@ impl Fixture {
             },
         )
         .unwrap();
-        let mailbox = self
-            .app()
-            .current_manifest_authority(self.account_id)
-            .unwrap()
-            .manifest()
-            .id_body
-            .mailbox_inbox_id;
         let (parents, height) = self.next_governance();
         self.append_governance(
             self.root
-                .authorize_device(
-                    &key,
-                    IrohEndpointId::from_bytes([64; 32]),
-                    mailbox,
-                    parents,
-                    height,
-                )
+                .authorize_device(&key, IrohEndpointId::from_bytes([64; 32]), parents, height)
                 .unwrap(),
         );
         Sibling { key, head: None }

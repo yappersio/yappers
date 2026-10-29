@@ -6,14 +6,14 @@ use crate::{
 };
 use hub_core::{
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         provisioning::{AllocationCertificate, Plan, SignupRequest},
         requests::Describe,
         storage_types::ledger::AdmissionLedger,
     },
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::{MailboxSigningKey, signup_work_binding};
+use hub_crypto::mailbox::{MailboxSigningKey, signup_work_binding};
 use redb::ReadableDatabase;
 
 /// Service-selected issuance identity and current load admission requirement.

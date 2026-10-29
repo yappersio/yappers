@@ -2,8 +2,6 @@
 
 use std::{sync::Arc, time::Duration};
 
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::EndpointMode;
 use tokio::time::timeout;
 
 use super::{
@@ -186,8 +184,6 @@ async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
 /// Owner + joiner fixture for `approve_pairing`, mirroring
 /// `created_account_can_approve_real_local_pairing` in `state/tests.rs`.
 struct PairingFixture {
-    _mailbox_directory: tempfile::TempDir,
-    mailbox: MailboxService,
     _owner_directory: tempfile::TempDir,
     owner: Arc<DesktopState>,
     _joiner_directory: tempfile::TempDir,
@@ -203,24 +199,11 @@ impl PairingFixture {
     /// `start_owner_network: false` leaves the owner as an app start leaves it before its
     /// spawned network start ran: no network and no content storage yet.
     async fn open_with(start_owner_network: bool) -> Self {
-        let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox = MailboxService::start(
-            MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-
         let owner_directory = tempfile::tempdir().unwrap();
         let owner = Arc::new(
             DesktopState::open_with_network(
                 Some(owner_directory.path()),
-                Some(DesktopNetworkConfig::local(route.clone())),
+                Some(DesktopNetworkConfig::local()),
             )
             .unwrap(),
         );
@@ -242,7 +225,7 @@ impl PairingFixture {
         let joiner = Arc::new(
             DesktopState::open_with_network(
                 Some(joiner_directory.path()),
-                Some(DesktopNetworkConfig::local(route)),
+                Some(DesktopNetworkConfig::local()),
             )
             .unwrap(),
         );
@@ -269,8 +252,6 @@ impl PairingFixture {
         started.task_registration.send(task).unwrap();
 
         Self {
-            _mailbox_directory: mailbox_directory,
-            mailbox,
             _owner_directory: owner_directory,
             owner,
             _joiner_directory: joiner_directory,
@@ -296,7 +277,6 @@ impl PairingFixture {
     async fn shutdown(self) {
         self.joiner.shutdown_network().await;
         assert!(self.owner.shutdown_network().await.is_clean());
-        self.mailbox.shutdown().await.unwrap();
     }
 }
 
@@ -336,6 +316,13 @@ async fn pairing_approval_waits_through_same_device_network_start() {
 async fn pairing_approval_before_the_network_start_starts_the_network() {
     timeout(Duration::from_secs(60), async {
         let fixture = PairingFixture::open_with(false).await;
+        let initial_code = fixture
+            .owner
+            .app
+            .short_codes()
+            .current_permanent_friend_code()
+            .unwrap()
+            .map(|code| code.encode());
 
         let approved = fixture
             .owner
@@ -390,10 +377,7 @@ async fn pairing_approval_before_the_network_start_starts_the_network() {
             projection.account.manifest_id,
             Some(authority.manifest().manifest_id)
         );
-        assert_eq!(
-            projection.account.friend_code,
-            Some(card.friend_code().encode())
-        );
+        assert_eq!(projection.account.friend_code, initial_code);
         assert!(matches!(
             approved.snapshot.account,
             AccountSnapshot::Ready(_)

@@ -379,8 +379,8 @@ fn exchange(
     );
 }
 
-fn open_session<'a>(
-    app: &'a HubApp,
+fn open_session(
+    app: &HubApp,
     local_device: &DeviceKeyBundle,
     peer_app: &HubApp,
     peer_device: &DeviceKeyBundle,

@@ -5,7 +5,7 @@ use crate::{
     tables::{self, ReadTables},
     transaction::WriteTransaction,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     ids::{AllocationId, SlotId},
     storage_types::slots::SlotCounterRow,
 };

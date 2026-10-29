@@ -2,7 +2,7 @@
 //! Clock bootstrap checks the signed lifetime against the server hint, before
 //! the existing independent relay-Date agreement decides whether any offset is used.
 #![deny(warnings)]
-use hub_core::mailbox_next::{replies::DescribeReply, requests::Describe};
+use hub_core::mailbox::{replies::DescribeReply, requests::Describe};
 use hub_net::{
     AttemptRelayTrust, IrohEndpoint, IrohEndpointAddr, IrohEndpointId,
     mailbox_catalog::ConfiguredMailbox,
@@ -98,7 +98,7 @@ fn verify_time(
     }
     let descriptor = reply.descriptor.decode().map_err(ClientError::from)?;
     let introduction = reply.introduction.decode().map_err(ClientError::from)?;
-    hub_crypto::mailbox_next::verify_service_description(
+    hub_crypto::mailbox::verify_service_description(
         pin.store_id(),
         pin.service_key(),
         &descriptor,
@@ -124,10 +124,10 @@ mod tests {
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
         codec::CanonicalBytes,
-        mailbox_next::{ids::StoreId, service::Descriptor},
+        mailbox::{ids::StoreId, service::Descriptor},
         wire::Ed25519Signature,
     };
-    use hub_crypto::mailbox_next::MailboxSigningKey;
+    use hub_crypto::mailbox::MailboxSigningKey;
     #[test]
     fn signed_clock_hint_needs_the_configured_key_actual_endpoint_and_lifetime() {
         let service = MailboxSigningKey::from_seed([71; 32].into());
@@ -145,10 +145,10 @@ mod tests {
                     region: BoundedBytes::new(Vec::new()).unwrap(),
                     relays: BoundedVec::new(Vec::new()).unwrap(),
                     issued_at: now,
-                    expires_at: now + hub_crypto::mailbox_next::DESCRIPTOR_LIFETIME_MS,
+                    expires_at: now + hub_crypto::mailbox::DESCRIPTOR_LIFETIME_MS,
                     optional_flags: 0,
                     plan: CanonicalBytes::from_value(
-                        &hub_core::mailbox_next::provisioning::Plan::DEFAULT_CERTIFICATE,
+                        &hub_core::mailbox::provisioning::Plan::DEFAULT_CERTIFICATE,
                     )
                     .unwrap(),
                     signature: Ed25519Signature::from_bytes([0; 64]),
@@ -188,18 +188,16 @@ mod tests {
         );
         let mut unsolicited = reply.clone();
         unsolicited.certificate = Some(
-            CanonicalBytes::from_value(
-                &hub_core::mailbox_next::provisioning::AllocationCertificate {
-                    store_id: store,
-                    allocation: hub_core::mailbox_next::ids::AllocationId::from_bytes([74; 32]),
-                    recovery_key: [75; 32],
-                    recovery_encryption_key: [76; 32],
-                    plan: pair.0.plan.clone(),
-                    certificate_id: [77; 16],
-                    signature: Ed25519Signature::from_bytes([8; 64]),
-                    ext: Default::default(),
-                },
-            )
+            CanonicalBytes::from_value(&hub_core::mailbox::provisioning::AllocationCertificate {
+                store_id: store,
+                allocation: hub_core::mailbox::ids::AllocationId::from_bytes([74; 32]),
+                recovery_key: [75; 32],
+                recovery_encryption_key: [76; 32],
+                plan: pair.0.plan.clone(),
+                certificate_id: [77; 16],
+                signature: Ed25519Signature::from_bytes([8; 64]),
+                ext: Default::default(),
+            })
             .unwrap(),
         );
         assert!(verify_time(pin, endpoint, &unsolicited).is_err());

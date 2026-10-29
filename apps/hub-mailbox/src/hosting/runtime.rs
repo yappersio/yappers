@@ -195,7 +195,7 @@ impl HostedService {
     }
 
     /// Current service for local admin diagnostics; this grants no account actor.
-    pub fn service(&self) -> &Service {
+    pub fn service(&self) -> &Arc<Service> {
         &self.service
     }
 

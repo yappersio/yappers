@@ -10,7 +10,7 @@ use crate::{
 use hub_core::{
     bounded::BoundedVec,
     codec::{CanonicalBytes, decode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         copy::Copy,
         ids::CopyId,
         inbox::{Ack, AckDisposition, Get, Pending, PendingEntry},
@@ -181,7 +181,7 @@ impl Store {
 }
 
 struct GetCursor {
-    allocation: hub_core::mailbox_next::ids::AllocationId,
+    allocation: hub_core::mailbox::ids::AllocationId,
     position: u8,
     now: u64,
     budget: usize,

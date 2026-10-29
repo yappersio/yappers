@@ -393,7 +393,8 @@ impl DesktopState {
         if everyone_edits {
             mask = mask.union(hub_core::room_permissions::RoomPermissions::EDIT_INFO);
         }
-        let result = (|| {
+
+        (|| {
             if mask != info.member_permissions {
                 rooms
                     .set_everyone_permissions(device.signing_device(), room, mask, now)
@@ -431,8 +432,7 @@ impl DesktopState {
                     .map_err(map_scoped_room_error)?;
             }
             Ok::<_, DesktopStateError>(())
-        })();
-        result
+        })()
     }
 }
 
@@ -714,21 +714,11 @@ mod group_command_tests {
     #[tokio::test]
     async fn group_command_create_and_direct_invite_return_dialable_text() {
         use crate::network::DesktopNetworkConfig;
-        use hub_mailbox::{MailboxService, MailboxServiceConfig};
-        use hub_net::EndpointMode;
-        let mailbox_dir = tempfile::tempdir().unwrap();
-        let mailbox = MailboxService::start(
-            MailboxServiceConfig::load_or_create(Some(mailbox_dir.path()), EndpointMode::LocalOnly)
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap();
         state.create_account().await.unwrap();
@@ -764,6 +754,5 @@ mod group_command_tests {
         );
         assert_eq!(encode_id(link.room_id().as_bytes()), created.group.group_id);
         let _ = state.shutdown_network().await;
-        mailbox.shutdown().await.unwrap();
     }
 }

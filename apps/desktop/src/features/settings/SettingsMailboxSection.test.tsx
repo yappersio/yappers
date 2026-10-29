@@ -2,7 +2,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { MailboxSettings } from "../../bridge/mailboxSettingsBridge";
-import { formatDateTime } from "../../i18n/format";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { MailboxSettingsView, type MailboxApplyError } from "./SettingsMailboxSection";
@@ -32,17 +31,14 @@ vi.mock("./SettingsPage", async (importOriginal) => {
   };
 });
 
-const OPERATOR_ID = "d".repeat(64);
-const GRACE_ENDS_AT_MS = Date.UTC(2026, 9, 2, 12, 0, 0);
+const OPERATOR_ID = "d".repeat(32);
 
 const SETTINGS: MailboxSettings = {
   choice: "operator",
-  customRoute: null,
+  customSources: null,
   operatorAvailable: true,
-  effective: "operator",
-  effectiveEndpointId: OPERATOR_ID,
-  fallbackReason: null,
-  graceEndsAtMs: null,
+  configuredStores: [OPERATOR_ID],
+  unavailableStores: [],
 };
 
 function render({
@@ -116,7 +112,7 @@ describe("MailboxSettingsView", () => {
     expect(html).toContain("Mailbox settings couldn&#x27;t be loaded.");
   });
 
-  it("offers the three mailboxes, the operator's recommended and checked by default", () => {
+  it("offers the configured mailboxes, the operator's recommended and checked by default", () => {
     const html = render();
     expect(html).toContain("Mailbox");
     const operator = option(html, "operator");
@@ -124,13 +120,8 @@ describe("MailboxSettingsView", () => {
     expect(operator).toContain("Recommended");
     expect(checked(operator)).toBe(true);
     expect(operator).not.toContain("disabled");
-    const thisDevice = option(html, "this_device");
-    expect(thisDevice).toContain(
-      "People reach you only while Yappers is running.",
-    );
-    expect(checked(thisDevice)).toBe(false);
     expect(checked(option(html, "custom"))).toBe(false);
-    expect(html).toContain(`Yappers mailbox (${shortId(OPERATOR_ID)})`);
+    expect(html).toContain(shortId(OPERATOR_ID));
     expect(html).not.toContain("<textarea");
   });
 
@@ -139,30 +130,24 @@ describe("MailboxSettingsView", () => {
       settings: {
         ...SETTINGS,
         operatorAvailable: false,
-        effective: "this_device",
-        fallbackReason: "operator_unavailable",
+        configuredStores: [],
       },
     });
     const operator = option(html, "operator");
     expect(operator).toContain("disabled");
-    expect(operator).toContain("This build has no Yappers mailbox.");
-    expect(html).toContain(`This device (${shortId(OPERATOR_ID)})`);
-    expect(html).toContain("using this device&#x27;s own");
+    expect(operator).toContain("No mailbox provider is configured in this build.");
+    expect(html).toContain("Not set up yet");
   });
 
   it("shows the custom route field with the stored route for a custom choice", () => {
-    const route = {
-      endpoint_id: "e".repeat(64),
-      direct_addresses: [],
-      relay_urls: ["https://relay.example.com/"],
-    };
+    const source = {storeId:Array(16).fill(1),serviceKey:Array(32).fill(2),catalogEntry:[0,255]};
     const html = render({
-      settings: { ...SETTINGS, choice: "custom", customRoute: route, effective: "custom" },
+      settings: { ...SETTINGS, choice: "custom", customSources: [source] },
     });
     expect(checked(option(html, "custom"))).toBe(true);
-    expect(html).toContain("Mailbox route (JSON)");
+    expect(html).toContain("Mailbox configuration (JSON)");
     expect(html).toContain("<textarea");
-    expect(html).toContain("e".repeat(64));
+    expect(html).toContain("255");
   });
 
   it("names a malformed custom route at its field, before anything is sent", () => {
@@ -174,65 +159,13 @@ describe("MailboxSettingsView", () => {
     expect(html).toContain('aria-invalid="true"');
   });
 
-  it("explains a refusal during a grace with the date it ends", () => {
-    const html = render({
-      settings: { ...SETTINGS, graceEndsAtMs: GRACE_ENDS_AT_MS },
-      draft: { choice: "custom", customText: "{}" },
-      applyError: { kind: "refused", code: "mailbox_rotation_in_grace" },
-    });
-    const date = formatDateTime(GRACE_ENDS_AT_MS, "en-US");
-    expect(saveBar.feedback?.tone).toBe("error");
-    expect(saveBar.feedback?.message).toContain(`Switch to another after ${date}`);
-    expect(html).toContain(`Your previous mailbox is still checked until ${date}.`);
-  });
 
-  it("explains a fallback the backend reports and an applied change", () => {
-    const customRoute = {
-      endpoint_id: "f".repeat(64),
-      direct_addresses: [],
-      relay_urls: [],
-    };
-    const html = render({
-      settings: {
-        ...SETTINGS,
-        choice: "custom",
-        customRoute,
-        effective: "other",
-        fallbackReason: "mailbox_not_adopted",
-      },
-      applied: true,
-    });
-    expect(html).toContain(`Another mailbox (${shortId(OPERATOR_ID)})`);
-    expect(html).toContain("Couldn&#x27;t set up that mailbox");
-    expect(saveBar.feedback?.tone).toBe("success");
-    expect(saveBar.feedback?.message).toBe("Mailbox settings applied.");
-  });
 
   it("says the operator's mailbox is the default", () => {
-    expect(option(render(), "operator")).toContain("Default. People reach you even while Yappers is closed.");
+    expect(option(render(), "operator")).toContain("Use the mailbox providers configured for this build.");
   });
 
-  it("says a saved choice waits for the network to start, and no change was applied yet", () => {
-    const html = render({
-      settings: {
-        ...SETTINGS,
-        choice: "this_device",
-        effective: "operator",
-        fallbackReason: "waits_for_network",
-      },
-      applied: true,
-    });
-    expect(html).toContain("Saved. It applies when the network next starts.");
-    expect(html).not.toContain("Mailbox settings applied.");
-  });
 
-  it("says another device moved the account's mailbox after the choice", () => {
-    const html = render({
-      settings: { ...SETTINGS, effective: "other", fallbackReason: "changed_elsewhere" },
-    });
-    expect(html).toContain("Another of your devices changed the mailbox.");
-    expect(html).toContain("Apply again to switch back.");
-  });
 
   it.each([
     ["mailbox_unreachable", "The mailbox didn't answer, so nothing changed."],
@@ -249,9 +182,9 @@ describe("MailboxSettingsView", () => {
   it("says the route is being checked while a custom mailbox applies", () => {
     const custom = { choice: "custom", customText: "{}" } as const;
     expect(render({ draft: custom, applying: true })).toContain(
-      "Checking that the mailbox answers...",
+      "Applying mailbox configuration...",
     );
-    expect(render({ applying: true })).not.toContain("Checking that the mailbox answers");
+    expect(render({ applying: true })).not.toContain("Applying mailbox configuration");
   });
 
   it("offers a test of the pasted route, and only for a custom mailbox", () => {
@@ -272,8 +205,7 @@ describe("MailboxSettingsView", () => {
     expect(connected).toContain('data-tone="success"');
 
     for (const [error, sentence] of [
-      ["invalid_route", "Yappers can&#x27;t use this route on this network."],
-      ["unreachable", "The mailbox didn&#x27;t answer. Check the route"],
+            ["unreachable", "The mailbox didn&#x27;t answer. Check the route"],
       ["not_a_mailbox", "That address isn&#x27;t a Yappers mailbox."],
       ["unavailable", "The mailbox couldn&#x27;t be tested right now."],
     ] as const) {
@@ -303,35 +235,10 @@ describe("MailboxSettingsView", () => {
   it("speaks Turkish", () => {
     const html = render({
       locale: "tr",
-      settings: { ...SETTINGS, operatorAvailable: false, fallbackReason: "operator_unavailable" },
+      settings: { ...SETTINGS, operatorAvailable: false },
     });
     expect(html).toContain("Posta kutusu");
-    expect(html).toContain("Yalnızca bu cihaz");
     expect(html).toContain("hazır posta kutusu yok");
   });
 
-  it("speaks Turkish about a saved choice, a moved card, a refusal and a test", () => {
-    const waiting = render({
-      locale: "tr",
-      settings: { ...SETTINGS, fallbackReason: "waits_for_network" },
-    });
-    expect(waiting).toContain("Kaydedildi.");
-    expect(
-      render({ locale: "tr", settings: { ...SETTINGS, fallbackReason: "changed_elsewhere" } }),
-    ).toContain("Başka bir cihazın");
-    render({
-      locale: "tr",
-      draft: { choice: "custom", customText: "{}" },
-      applyError: { kind: "refused", code: "mailbox_unreachable" },
-    });
-    expect(saveBar.feedback?.message).toContain("Posta kutusu yanıt vermedi");
-    const text = "{}";
-    const tested = render({
-      locale: "tr",
-      draft: { choice: "custom", customText: text },
-      routeTest: { kind: "failed", text, error: "not_a_mailbox" },
-    });
-    expect(tested).toContain(">Dene<");
-    expect(tested).toContain("bir Yappers posta kutusu değil");
-  });
 });

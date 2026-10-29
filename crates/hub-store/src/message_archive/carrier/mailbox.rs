@@ -59,7 +59,7 @@ pub(crate) fn load_in_write(
 pub(crate) fn stage_marker_in_write(
     store: &crate::Store,
     write: &redb::WriteTransaction,
-    author: &crate::mailbox_next::send_intent::OwnHistoryAuthor<'_>,
+    author: &crate::mailbox::send_intent::OwnHistoryAuthor<'_>,
     account_id: AccountId,
     peer_account_id: AccountId,
     is_read: bool,
@@ -109,13 +109,13 @@ pub(crate) fn stage_marker_in_write(
             through_created_at_ms: through,
         }
     };
-    crate::mailbox_next::send_intent::stage_own_history_entry_in_write(
+    crate::mailbox::send_intent::stage_own_history_entry_in_write(
         store, write, author, &intent, &entry,
     )
     .map(|_| ())
     .map_err(|error| match error {
-        crate::mailbox_next::MailboxError::Store(error) => MessageArchiveStoreError::Store(error),
-        crate::mailbox_next::MailboxError::Archive(error) => error,
+        crate::mailbox::MailboxError::Store(error) => MessageArchiveStoreError::Store(error),
+        crate::mailbox::MailboxError::Archive(error) => error,
         _ => MessageArchiveStoreError::InvalidHistoryRequest,
     })
 }

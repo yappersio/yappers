@@ -6,13 +6,11 @@ use hub_core::{
         DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind, Ed25519PublicKey,
         Ed25519Signature, FriendDecisionKind, FriendSubmissionSecret, GovernanceActionKind,
         HpkeEncapsulation, HubCardGovernanceBootstrapPurpose,
-        HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite, MailboxBlockAction,
-        MailboxCommandCarrierKind, MailboxItemKind, MailboxOperation, MailboxOutcome,
-        MailboxPayloadHash, MailboxRecordRole, ManifestRefreshKind, PacketKind, PacketNonce,
-        PairingCarrierKind, PairingMode, PairingNonce, PayloadClass, PeerGovernanceKind,
-        PrivateRelationshipPolicyCode, ReceiptStatus, RecoveryCapability, RelationshipEventKind,
-        ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind, WrappedKeyCiphertext,
-        X25519PublicKey, derive_capability_id, derive_encryption_key_id,
+        HubCardGovernanceBootstrapRequestNonce, KeyWrapSuite, ManifestRefreshKind, PacketKind,
+        PacketNonce, PairingCarrierKind, PairingMode, PairingNonce, PayloadClass,
+        PeerGovernanceKind, PrivateRelationshipPolicyCode, ReceiptStatus, RecoveryCapability,
+        RelationshipEventKind, ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind,
+        WrappedKeyCiphertext, X25519PublicKey, derive_capability_id, derive_encryption_key_id,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -39,7 +37,6 @@ fn fixed_byte_newtypes_have_exact_postcard_shape() {
     assert_fixed_shape(FriendSubmissionSecret::from_bytes([7; 16]), &[7; 16]);
     assert_fixed_shape(RecoveryCapability::from_bytes([8; 32]), &[8; 32]);
     assert_fixed_shape(SparseMerkleRoot::from_bytes([8; 32]), &[8; 32]);
-    assert_fixed_shape(MailboxPayloadHash::from_bytes([9; 32]), &[9; 32]);
     assert_fixed_shape(PairingNonce::from_bytes([10; 32]), &[10; 32]);
     assert_fixed_shape(
         HubCardGovernanceBootstrapRequestNonce::from_bytes([11; 32]),
@@ -148,11 +145,10 @@ macro_rules! assert_registry {
 #[test]
 fn closed_u16_registries_accept_only_frozen_codes() {
     assert_registry!(RelationshipEventKind, [
-        RelationshipEventKind::CONTACT_REQUESTED => 1,
         RelationshipEventKind::CONTACT_ACCEPTED => 2,
         RelationshipEventKind::REQUEST_WITHDRAWN => 3,
         RelationshipEventKind::CONTACT_REMOVED => 4,
-    ]);
+    ], reserved [1]);
     assert_registry!(SparseMerkleSiblingKind, [
         SparseMerkleSiblingKind::VALUE => 1,
         SparseMerkleSiblingKind::MERGE_WITH_ZERO => 2,
@@ -173,9 +169,8 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     ], reserved [3]);
     assert_registry!(PacketKind, [
         PacketKind::GENERIC => 1,
-        PacketKind::FRIEND_REQUEST => 2,
         PacketKind::FRIEND_DECISION => 3,
-    ]);
+    ], reserved [2]);
     assert_registry!(PayloadClass, [
         PayloadClass::INLINE => 1,
         PayloadClass::CONTENT_REF => 2,
@@ -225,51 +220,6 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         PairingCarrierKind::BOOTSTRAP_CONFIRMATION => 9
     ]);
     assert_registry!(PairingMode, [PairingMode::QR => 1]);
-    assert_registry!(MailboxCommandCarrierKind, [MailboxCommandCarrierKind::OPAQUE_PAYLOAD => 1]);
-    assert_registry!(MailboxRecordRole, [
-        MailboxRecordRole::REQUEST => 1,
-        MailboxRecordRole::RESPONSE => 2,
-        MailboxRecordRole::ITEM => 3,
-        MailboxRecordRole::COMPLETE => 4,
-    ]);
-    assert_registry!(MailboxOperation, [
-        MailboxOperation::RESOLVE => 1,
-        MailboxOperation::RESOLVER_UPDATE => 2,
-        MailboxOperation::SUBMIT => 3,
-        MailboxOperation::FETCH => 4,
-        MailboxOperation::LEASE_ACK => 5,
-        MailboxOperation::BLOCK => 6,
-        MailboxOperation::REFRESH => 7,
-        MailboxOperation::DELETE => 8,
-        MailboxOperation::REQUEST_POLICY_UPDATE => 9,
-        MailboxOperation::RECOVERY_READ => 15,
-        MailboxOperation::TIME => 16,
-        MailboxOperation::PUSH_REGISTER => 17,
-        MailboxOperation::WAKE_SIBLING => 18,
-    ]);
-    // 10 to 14, the Space mailbox operations (P2.3), stay reserved and unknown.
-    for code in 10..=14 {
-        assert!(MailboxOperation::from_code(code).is_err());
-    }
-    assert!(MailboxOperation::from_code(19).is_err());
-    assert_registry!(MailboxItemKind, [
-        MailboxItemKind::PACKET => 1,
-        MailboxItemKind::RECEIPT => 2,
-    ]);
-    // 3, the Space mailbox entry (P2.3), stays reserved and unknown.
-    assert!(MailboxItemKind::from_code(3).is_err());
-    assert!(MailboxItemKind::from_code(4).is_err());
-    assert_registry!(MailboxOutcome, [
-        MailboxOutcome::ACCEPTED => 1,
-        MailboxOutcome::FOUND => 2,
-        MailboxOutcome::NOT_FOUND => 3,
-        MailboxOutcome::RETRY_LATER => 4,
-        MailboxOutcome::REJECTED => 5,
-    ]);
-    assert_registry!(MailboxBlockAction, [
-        MailboxBlockAction::BLOCK => 1,
-        MailboxBlockAction::UNBLOCK => 2,
-    ]);
     assert_registry!(DescriptorCarrierKind, [DescriptorCarrierKind::OPAQUE_DESCRIPTOR => 1]);
 }
 

@@ -1,9 +1,9 @@
 use std::{
     fmt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -22,7 +22,6 @@ use hub_core::{
     pairing_code::decode_pairing_qr,
 };
 use hub_crypto::{CryptoError, VaultError};
-use hub_mailbox::{MailboxConfigError, MailboxService, MailboxServiceConfig, MailboxServiceError};
 use hub_net::{EndpointMode, FilesystemBlobStore, RelayStatusPublisher, RelayStatusUpdate};
 use hub_store::{LocalIdentity, StoreError, StoreFailureKind, VaultAccessError};
 use serde::{Serialize, Serializer};
@@ -45,7 +44,6 @@ const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 const CONTENT_STORAGE_FIRST_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// The longest wait between attempts that keep failing.
 const CONTENT_STORAGE_LAST_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
-const EMBEDDED_MAILBOX_DIRECTORY: &str = "embedded-mailbox";
 const CONTENT_OPERATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
 /// R-DESK-2: how many attachment downloads run at once.
 const MAX_CONCURRENT_ATTACHMENT_FETCHES: usize = 4;
@@ -164,7 +162,7 @@ pub use dm_attachments::{
     DmSharedContentResponse, ScopedSharedContentResponse,
 };
 mod dm_calls;
-mod mailbox_settings;
+pub(crate) mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 pub(crate) mod mirror_spaces;
@@ -291,8 +289,6 @@ pub struct DesktopState {
     next_pairing_attempt: AtomicU64,
     account_lifecycle: Mutex<AccountLifecycleState>,
     network: AsyncMutex<DesktopNetwork>,
-    embedded_mailbox: AsyncMutex<Option<MailboxService>>,
-    embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
     network_owner_transition: AsyncMutex<()>,
     restore_execution: AsyncMutex<()>,
     restore_owner: Mutex<Option<restore_runtime::RestoreOwnerSnapshot>>,
@@ -327,7 +323,6 @@ pub struct DesktopState {
     #[cfg(test)]
     content_custody_gate: Mutex<Option<NetworkOperationTestGate>>,
     network_condition: Mutex<NetworkCondition>,
-    mailbox_status: AtomicU8,
     network_generation_value: AtomicU64,
     network_generation_exhausted: AtomicBool,
     network_generation: tokio::sync::broadcast::Sender<u64>,
@@ -346,8 +341,6 @@ pub struct DesktopState {
     device_revoke_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
-    #[cfg(test)]
-    embedded_mailbox_publication_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     #[cfg(test)]
     device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
@@ -466,11 +459,6 @@ impl DesktopShutdownOutcome {
     }
 }
 
-#[derive(Clone, Debug)]
-struct EmbeddedMailboxConfig {
-    data_dir: PathBuf,
-}
-
 const CONTENT_GC_BATCH_LIMIT: usize = 8;
 
 /// What the GC loop does after one of its runs (BE-02).
@@ -579,15 +567,11 @@ impl NetworkCondition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DesktopNetworkFailure {
     AccountStateUnavailable,
-    EmbeddedMailboxConfig,
-    EmbeddedMailboxService,
-    EmbeddedMailboxRoute,
     RuntimeUnavailable,
     DeviceRevoked,
     NetworkGenerationExhausted,
     Supervisor(AccountNetworkFailureClass),
     NetworkShutdown,
-    MailboxShutdown,
     ShutdownInterrupted,
     ContentShutdown,
     /// A `Starting` joiner-pairing reservation did not resolve (discard or
@@ -599,30 +583,16 @@ impl DesktopNetworkFailure {
     const fn as_code(self) -> &'static str {
         match self {
             Self::AccountStateUnavailable => "account_state_unavailable",
-            Self::EmbeddedMailboxConfig => "embedded_mailbox_config",
-            Self::EmbeddedMailboxService => "embedded_mailbox_service",
-            Self::EmbeddedMailboxRoute => "embedded_mailbox_route",
             Self::RuntimeUnavailable => "runtime_unavailable",
             Self::DeviceRevoked => "device_revoked",
             Self::NetworkGenerationExhausted => "network_generation_exhausted",
             Self::Supervisor(failure) => failure.as_code(),
             Self::NetworkShutdown => "network_shutdown",
-            Self::MailboxShutdown => "mailbox_shutdown",
             Self::ShutdownInterrupted => "shutdown_interrupted",
             Self::ContentShutdown => "content_shutdown",
             Self::JoinerPairingShutdown => "joiner_pairing_shutdown",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum MailboxStatus {
-    Disabled,
-    Starting,
-    Ready,
-    Degraded,
-    Stopped,
 }
 
 #[derive(Serialize)]
@@ -834,14 +804,6 @@ pub enum DesktopStateError {
     /// A custom mailbox route names no usable mailbox for the network's
     /// transport (plan slice M07i).
     MailboxRouteInvalid,
-    /// The account's HubCard cannot take the chosen mailbox until its latest
-    /// rotation's grace ends (plan slice M07i).
-    MailboxRotationInGrace,
-    /// A custom mailbox route did not answer in time (test round 1, T39).
-    MailboxUnreachable,
-    /// A custom mailbox route's endpoint answered, but not as a Hub mailbox
-    /// does (test round 1, T39).
-    MailboxNotAMailbox,
     MailboxSettingsUnavailable,
     /// A custom relay list breaks the relay URL rules (plan slice N1).
     RelayUrlsInvalid(hub_net::CustomRelaysError),
@@ -1062,14 +1024,12 @@ fn android_profile_diagnostic(category: &'static str, io: Option<&std::io::Error
 
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopOpenError {
+    #[error("mailbox catalog configuration could not be installed")]
+    MailboxConfiguration,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
     NetworkConfig(#[from] DesktopNetworkConfigError),
-    #[error(transparent)]
-    MailboxConfig(#[from] MailboxConfigError),
-    #[error(transparent)]
-    MailboxService(#[from] MailboxServiceError),
     #[error(transparent)]
     PairingRecovery(#[from] hub_app::PairingRecoveryError),
     #[error(transparent)]
@@ -1110,9 +1070,8 @@ impl DesktopStartupFailure {
             }
             DesktopOpenError::PairingRecovery(_) => Self::PairingJournal,
             DesktopOpenError::Deadhand(_) => Self::WipeUnfinished,
-            DesktopOpenError::NetworkConfig(_)
-            | DesktopOpenError::MailboxConfig(_)
-            | DesktopOpenError::MailboxService(_)
+            DesktopOpenError::MailboxConfiguration
+            | DesktopOpenError::NetworkConfig(_)
             | DesktopOpenError::ContentStorage(_) => Self::StoreOpen,
         }
     }
@@ -1363,16 +1322,14 @@ impl DesktopState {
         Self::open_with_network(data_dir, None)
     }
 
-    /// Opens the desktop state with its embedded mailbox; `resource_dir` is
-    /// the app's resource directory, where a bundled operator mailbox route
-    /// is found (see `state/mailbox_settings.rs`).
-    pub async fn open_embedded(
+    /// Opens current client configuration and the existing account network lifecycle.
+    pub async fn open_runtime(
         data_dir: Option<&Path>,
         resource_dir: Option<&Path>,
     ) -> Result<Self, DesktopOpenError> {
-        let mut state = Self::open_embedded_base(data_dir).await?;
         let disabled = std::env::var_os(crate::network::HUB_NETWORK_DISABLED_ENV)
             .is_some_and(|value| value == "1");
+        let mut state = Self::open_runtime_base(data_dir).await?;
         let mode = if std::env::var_os(crate::network::HUB_NETWORK_LOCAL_ONLY_ENV)
             .is_some_and(|value| value == "1")
         {
@@ -1383,80 +1340,59 @@ impl DesktopState {
         if mode == EndpointMode::LocalOnly {
             state.connection_privacy.mode_override = Some(mode);
         }
-        let operator_route = mailbox_settings::operator_mailbox_path(
-            std::env::var_os(mailbox_settings::HUB_OPERATOR_MAILBOX_ENV),
-            resource_dir,
-        );
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let operator = mailbox_settings::load_operator_mailbox(operator_route.as_deref(), mode);
-        #[cfg(target_os = "ios")]
-        let operator = mailbox_settings::load_operator_mailbox(operator_route.as_deref(), mode)
-            .or_else(|| mailbox_settings::load_embedded_operator_mailbox(mode));
-        // Android's resource directory is the APK's assets, which no path reaches.
-        #[cfg(target_os = "android")]
-        let operator = match operator_route {
-            Some(path) => mailbox_settings::load_operator_mailbox(Some(&path), mode),
-            None => mailbox_settings::load_embedded_operator_mailbox(mode),
-        };
-        state.finish_open_embedded(disabled, mode, operator).await
-    }
-
-    /// The operator's mailbox [`Self::open_embedded`] names on a desktop,
-    /// for `mode`'s transport: the bot swarm's relay-only devices
-    /// (`swarm_hooks::open_relay_only`).
-    #[cfg(feature = "swarm-hooks")]
-    pub(crate) fn swarm_operator_mailbox(
-        resource_dir: Option<&Path>,
-        mode: EndpointMode,
-    ) -> Option<hub_app::DefaultMailboxRoute> {
-        let route = mailbox_settings::operator_mailbox_path(
-            std::env::var_os(mailbox_settings::HUB_OPERATOR_MAILBOX_ENV),
-            resource_dir,
-        );
-        mailbox_settings::load_operator_mailbox(route.as_deref(), mode)
+        state
+            .finish_open_runtime(
+                disabled,
+                mode,
+                mailbox_settings::installed_catalog(resource_dir),
+            )
+            .await
     }
 
     #[cfg(any(test, feature = "swarm-hooks"))]
-    pub(crate) async fn open_embedded_with_options(
+    pub(crate) async fn open_runtime_with_options(
         data_dir: Option<&Path>,
         disabled: bool,
         mode: EndpointMode,
-        operator: Option<hub_app::DefaultMailboxRoute>,
+        operator: mailbox_settings::CatalogSources,
     ) -> Result<Self, DesktopOpenError> {
-        let mut state = Self::open_embedded_base(data_dir).await?;
-        // Explicit options are the test/swarm transport override.
+        let mut state = Self::open_runtime_base(data_dir).await?;
         state.connection_privacy.mode_override = Some(mode);
-        state.finish_open_embedded(disabled, mode, operator).await
+        state.finish_open_runtime(disabled, mode, operator).await
     }
-
-    async fn open_embedded_base(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
+    async fn open_runtime_base(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
         let wiped = deadhand::prepare_deadhand_start(data_dir, now_ms().unwrap_or(0)).await?;
         let mut state = Self::open_with_network(data_dir, None)?;
         state.deadhand = DesktopDeadhand::new(wiped);
         Ok(state)
     }
-
-    async fn finish_open_embedded(
+    async fn finish_open_runtime(
         mut self,
         disabled: bool,
         mode: EndpointMode,
-        operator: Option<hub_app::DefaultMailboxRoute>,
+        operator: mailbox_settings::CatalogSources,
     ) -> Result<Self, DesktopOpenError> {
-        let state = &mut self;
-        state.mailbox_settings =
-            DesktopMailboxSettings::open(state.app.store().data_dir(), mode, operator);
-        if disabled {
-            return Ok(self);
+        self.mailbox_settings = DesktopMailboxSettings::open(self.app.store().data_dir(), operator);
+        self.mailbox_settings
+            .install(&self.app)
+            .map_err(|_| DesktopOpenError::MailboxConfiguration)?;
+        if !disabled {
+            self.network
+                .get_mut()
+                .configure(DesktopNetworkConfig::configured(
+                    mode,
+                    self.relay_settings.choice(),
+                    self.relay_status.clone(),
+                ));
+            let account = *self
+                .account
+                .lock()
+                .map_err(|_| DesktopOpenError::MailboxConfiguration)?;
+            self.set_network_condition_for_generation(
+                self.network_generation_value.load(Ordering::Acquire),
+                NetworkCondition::healthy(initial_network_status(account, true)),
+            );
         }
-        let mailbox_dir = state
-            .app
-            .store()
-            .data_dir()
-            .join(EMBEDDED_MAILBOX_DIRECTORY);
-        state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
-            data_dir: mailbox_dir,
-        });
-        let _ = state.ensure_embedded_mailbox().await;
         Ok(self)
     }
 
@@ -1501,13 +1437,11 @@ impl DesktopState {
         let session_id = NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         let voice = DesktopVoice::open(Arc::clone(&app));
         let dm_calls = DesktopDmCalls::open(&app);
-        let mailbox_settings = DesktopMailboxSettings::open(
-            app.store().data_dir(),
-            network_config
-                .as_ref()
-                .map_or(EndpointMode::Public, DesktopNetworkConfig::mode),
-            None,
-        );
+        let mailbox_settings =
+            DesktopMailboxSettings::open(app.store().data_dir(), Default::default());
+        mailbox_settings
+            .install(&app)
+            .map_err(|_| DesktopOpenError::MailboxConfiguration)?;
         let mut connection_privacy = DesktopConnectionPrivacy::open(app.store().data_dir());
         connection_privacy.mode_override = network_config.as_ref().map(DesktopNetworkConfig::mode);
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
@@ -1547,8 +1481,6 @@ impl DesktopState {
             next_pairing_attempt: AtomicU64::new(0),
             account_lifecycle: Mutex::new(AccountLifecycleState::Idle),
             network: AsyncMutex::new(DesktopNetwork::new(network_config, session_id)),
-            embedded_mailbox: AsyncMutex::new(None),
-            embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),
             restore_execution: AsyncMutex::new(()),
             restore_owner: Mutex::new(None),
@@ -1573,7 +1505,6 @@ impl DesktopState {
             #[cfg(test)]
             content_custody_gate: Mutex::new(None),
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
-            mailbox_status: AtomicU8::new(MailboxStatus::Disabled as u8),
             network_generation_value: AtomicU64::new(0),
             network_generation_exhausted: AtomicBool::new(false),
             network_generation,
@@ -1594,8 +1525,6 @@ impl DesktopState {
             device_revoke_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             joiner_pairing_start_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
-            #[cfg(test)]
-            embedded_mailbox_publication_gate: AsyncMutex::new(None),
             #[cfg(test)]
             device_unlock_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
@@ -1789,7 +1718,7 @@ impl DesktopState {
                 .restart_network_for_settings(&mut network, generation)
                 .await;
             if restarted {
-                self.note_mailbox_applied(&network);
+                self.push_settings.network_changed();
             }
             restarted
         };
@@ -1798,127 +1727,6 @@ impl DesktopState {
         }
         let after = self.revision.load(Ordering::Acquire);
         (after != before).then_some(after)
-    }
-
-    async fn ensure_embedded_mailbox(&self) -> Result<(), DesktopStateError> {
-        self.ensure_embedded_mailbox_for_generation(
-            self.network_generation_value.load(Ordering::Acquire),
-        )
-        .await
-    }
-
-    async fn ensure_embedded_mailbox_for_generation(
-        &self,
-        generation: u64,
-    ) -> Result<(), DesktopStateError> {
-        let Some(embedded) = self.embedded_mailbox_config.as_ref() else {
-            return Ok(());
-        };
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::FriendNetworkUnavailable);
-        }
-        // Test round 1, T30: the embedded mailbox waits for the app password
-        // with the network it configures (`app_unlock` starts it).
-        if self.app_password_keys_sealed() {
-            return Err(DesktopStateError::AppLock(AppLockErrorKind::Locked));
-        }
-        let mut owner = self.embedded_mailbox.lock().await;
-        if owner.is_some() {
-            return Ok(());
-        }
-        let mode = self.connection_privacy.mode();
-        self.mailbox_status
-            .store(MailboxStatus::Starting as u8, Ordering::Release);
-        let config = match MailboxServiceConfig::load_or_create(Some(&embedded.data_dir), mode) {
-            Ok(config) => config,
-            Err(error) => {
-                eprintln!("Hub embedded mailbox configuration failed: {error}");
-                self.mailbox_status
-                    .store(MailboxStatus::Degraded as u8, Ordering::Release);
-                self.set_network_condition_for_generation(
-                    generation,
-                    NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxConfig),
-                );
-                return Err(DesktopStateError::FriendInviteServiceUnreachable);
-            }
-        };
-        let service = match MailboxService::start(config).await {
-            Ok(service) => service,
-            Err(_) => {
-                self.mailbox_status
-                    .store(MailboxStatus::Degraded as u8, Ordering::Release);
-                self.set_network_condition_for_generation(
-                    generation,
-                    NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxService),
-                );
-                return Err(DesktopStateError::FriendInviteServiceUnreachable);
-            }
-        };
-        #[cfg(test)]
-        let gate = { self.embedded_mailbox_publication_gate.lock().await.clone() };
-        #[cfg(test)]
-        if let Some(gate) = gate {
-            gate.enter().await;
-        }
-        let mailbox =
-            match hub_app::DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr()) {
-                Ok(mailbox) => mailbox,
-                Err(_) => {
-                    self.mailbox_status
-                        .store(MailboxStatus::Degraded as u8, Ordering::Release);
-                    self.set_network_condition_for_generation(
-                        generation,
-                        NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxRoute),
-                    );
-                    let _ = service.shutdown().await;
-                    return Err(DesktopStateError::FriendInvitePreparation);
-                }
-            };
-        let account_status = {
-            self.account
-                .lock()
-                .ok()
-                .map(|account| initial_network_status(*account, true))
-        };
-        let Some(account_status) = account_status else {
-            self.set_network_condition_for_generation(
-                generation,
-                NetworkCondition::failed(DesktopNetworkFailure::AccountStateUnavailable),
-            );
-            let _ = service.shutdown().await;
-            return Err(DesktopStateError::StateUnavailable);
-        };
-        let mut network = self.network.lock().await;
-        if !network.is_configured() {
-            // Plan slice M07i: on public transport the account's HubCard
-            // adopts a chosen hosted mailbox; otherwise, and on the
-            // local-only network, it keeps the one it names.
-            let adopted = (mode != EndpointMode::LocalOnly)
-                .then(|| self.start_mailbox_adoption(&mailbox))
-                .flatten();
-            network.configure(DesktopNetworkConfig::embedded(
-                mode,
-                mailbox,
-                adopted,
-                self.relay_settings.choice(),
-                self.relay_status.clone(),
-            ));
-        } else {
-            if mode != EndpointMode::LocalOnly {
-                network.set_adopted_mailbox(self.start_mailbox_adoption(&mailbox));
-            }
-            network.set_embedded_mailbox(mailbox);
-        }
-        let status = if network.is_running() {
-            NetworkStatus::Ready
-        } else {
-            account_status
-        };
-        self.set_network_condition_for_generation(generation, NetworkCondition::healthy(status));
-        *owner = Some(service);
-        self.mailbox_status
-            .store(MailboxStatus::Ready as u8, Ordering::Release);
-        Ok(())
     }
 
     async fn initialize_open_content_storage(
@@ -3345,16 +3153,6 @@ impl DesktopState {
             condition.status.as_code(),
             condition.failure.map(DesktopNetworkFailure::as_code),
         )
-    }
-
-    fn mailbox_status(&self) -> MailboxStatus {
-        match self.mailbox_status.load(Ordering::Acquire) {
-            value if value == MailboxStatus::Disabled as u8 => MailboxStatus::Disabled,
-            value if value == MailboxStatus::Starting as u8 => MailboxStatus::Starting,
-            value if value == MailboxStatus::Ready as u8 => MailboxStatus::Ready,
-            value if value == MailboxStatus::Stopped as u8 => MailboxStatus::Stopped,
-            _ => MailboxStatus::Degraded,
-        }
     }
 
     fn set_runtime_network_status_for_generation(

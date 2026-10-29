@@ -574,7 +574,7 @@ mod tests {
         assert_eq!(catalog.descriptor(first.document_id), None);
         assert_ne!(
             catalog,
-            DocumentCatalog::new(owner, &[core.body.clone()]).unwrap()
+            DocumentCatalog::new(owner, std::slice::from_ref(&core.body)).unwrap()
         );
 
         let mut malformed = core.body.clone();

@@ -21,6 +21,8 @@ use crate::{
     ShortCodeUseError, account_network_runtime::optional_retry_delay, spawn_short_code_republisher,
 };
 
+#[cfg(test)]
+mod current_service_tests;
 mod error;
 mod startup;
 pub use error::*;
@@ -105,15 +107,15 @@ struct ShortCodeRuntime {
 
 impl AccountNetworkSupervisor {
     fn start_pending_cleanup(&mut self) {
-        if self.pending_cleanup.is_none() {
-            if let Some(runtime) = self.runtime.as_ref() {
-                self.pending_cleanup = Some(
-                    crate::account_pending_cleanup_runtime::AccountPendingCleanupRuntime::spawn(
-                        &self.app,
-                        runtime.identity().account_id(),
-                    ),
-                );
-            }
+        if self.pending_cleanup.is_none()
+            && let Some(runtime) = self.runtime.as_ref()
+        {
+            self.pending_cleanup = Some(
+                crate::account_pending_cleanup_runtime::AccountPendingCleanupRuntime::spawn(
+                    &self.app,
+                    runtime.identity().account_id(),
+                ),
+            );
         }
     }
     async fn stop_pending_cleanup(&mut self) {

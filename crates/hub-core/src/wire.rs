@@ -338,11 +338,6 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
-    /// Domain-separated hash of one mailbox command's selected payload.
-    MailboxPayloadHash,
-    32
-);
-fixed_wire_bytes!(
     /// Root commitment to one device generation's relationship lane map.
     SparseMerkleRoot,
     32
@@ -758,11 +753,10 @@ pub use crate::governance::GovernanceActionKind;
 closed_u16_registry!(
     /// Public peer-scoped relationship event registry.
     RelationshipEventKind {
-        CONTACT_REQUESTED = 1,
         CONTACT_ACCEPTED = 2,
         REQUEST_WITHDRAWN = 3,
         CONTACT_REMOVED = 4,
-    }
+    } reserved [1]
 );
 closed_u16_registry!(
     /// Canonical sparse-Merkle sibling representation.
@@ -960,9 +954,8 @@ closed_u16_registry!(
     /// Encrypted packet semantic registry.
     PacketKind {
         GENERIC = 1,
-        FRIEND_REQUEST = 2,
         FRIEND_DECISION = 3,
-    }
+    } reserved [2]
 );
 closed_u16_registry!(
     /// Packet payload transport class registry.
@@ -1156,65 +1149,6 @@ closed_u16_registry!(
     PairingRecoveryRole {
         REQUESTER = 1,
         SOURCE = 2,
-    }
-);
-closed_u16_registry!(
-    /// Mailbox-command outer-carrier registry.
-    MailboxCommandCarrierKind { OPAQUE_PAYLOAD = 1 }
-);
-closed_u16_registry!(
-    /// Mailbox inner-record stream role registry.
-    MailboxRecordRole {
-        REQUEST = 1,
-        RESPONSE = 2,
-        ITEM = 3,
-        COMPLETE = 4,
-    }
-);
-closed_u16_registry!(
-    /// Mailbox operation registry.
-    MailboxOperation {
-        RESOLVE = 1,
-        RESOLVER_UPDATE = 2,
-        SUBMIT = 3,
-        FETCH = 4,
-        LEASE_ACK = 5,
-        BLOCK = 6,
-        REFRESH = 7,
-        DELETE = 8,
-        REQUEST_POLICY_UPDATE = 9,
-        RECOVERY_READ = 15,
-        TIME = 16,
-        // 17: R5, a device leaves its sealed push registration, or takes it away.
-        PUSH_REGISTER = 17,
-        WAKE_SIBLING = 18,
-        // 10 to 14 named the Space mailbox operations, gone with P2.3 (ADR 0057 D1); never reuse
-        // them.
-    }
-);
-closed_u16_registry!(
-    /// Mailbox queued-item registry.
-    MailboxItemKind {
-        PACKET = 1,
-        RECEIPT = 2,
-        // 3 named the Space mailbox entry, gone with P2.3 (ADR 0057 D1); never reuse it.
-    }
-);
-closed_u16_registry!(
-    /// Mailbox bounded response registry.
-    MailboxOutcome {
-        ACCEPTED = 1,
-        FOUND = 2,
-        NOT_FOUND = 3,
-        RETRY_LATER = 4,
-        REJECTED = 5,
-    }
-);
-closed_u16_registry!(
-    /// Recipient mailbox sender-filter mutation registry.
-    MailboxBlockAction {
-        BLOCK = 1,
-        UNBLOCK = 2,
     }
 );
 closed_u16_registry!(

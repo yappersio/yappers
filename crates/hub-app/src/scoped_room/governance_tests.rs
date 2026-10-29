@@ -1166,9 +1166,7 @@ fn a_removed_members_records_past_the_store_bound_are_refused() {
         .scoped_rooms()
         .kick_member(owner.device(), room_id, member.account_id(), 1_100)
         .expect("the owner kicks the member");
-    let controls: Vec<RoomScopedControlAction> = (0..=REMOVED_CHAIN_BOUND)
-        .map(|index| rename(index))
-        .collect();
+    let controls: Vec<RoomScopedControlAction> = (0..=REMOVED_CHAIN_BOUND).map(rename).collect();
     let routes = author(&member, room_id, &controls, 1_200);
 
     let space = authoring::space_scope(room_id);
@@ -2001,7 +1999,7 @@ fn mirror_actor_is_identity_bound_and_content_only_app_commits_advance_exact_wit
         if text=="exact held Arc")
     );
     assert_eq!(governance::loads(&owner.app), loads);
-    assert!(governance::prepare_mirror_actor_held(&other.app, &held).unwrap() == false);
+    assert!(!governance::prepare_mirror_actor_held(&other.app, &held).unwrap());
 }
 
 #[test]

@@ -4479,16 +4479,16 @@ impl CoverCache {
         local: AccountId,
         state: &Arc<GovernanceState>,
     ) -> Result<Arc<PrivateChannelCover>, ScopedRoomError> {
-        if let Some((revision, cover)) = self.entries.get(&room) {
-            if Arc::ptr_eq(revision, state) {
-                return Ok(Arc::clone(cover));
-            }
+        if let Some((revision, cover)) = self.entries.get(&room)
+            && Arc::ptr_eq(revision, state)
+        {
+            return Ok(Arc::clone(cover));
         }
         let cover = Arc::new(PrivateChannelCover::load(app, room, local, state)?);
-        if self.entries.len() >= reconcile_book::ROOM_BOOK_CAP {
-            if let Some((room, _)) = self.entries.pop_first() {
-                self.channel_cursors.remove(&room);
-            }
+        if self.entries.len() >= reconcile_book::ROOM_BOOK_CAP
+            && let Some((room, _)) = self.entries.pop_first()
+        {
+            self.channel_cursors.remove(&room);
         }
         self.entries
             .insert(room, (Arc::clone(state), Arc::clone(&cover)));
@@ -4819,12 +4819,13 @@ async fn stop_off_screen_excess_sessions(
         let mut counts: BTreeMap<AccountId, usize> = BTreeMap::new();
         let (first, last) = room_session_bounds(room_id);
         for (slot, entry) in sessions.range(first..=last) {
-            if !entry.handle.is_finished()
-                && !(entry.visit && priorities.is_maintenance_session(slot_key(slot)))
+            if entry.handle.is_finished()
+                || entry.visit && priorities.is_maintenance_session(slot_key(slot))
             {
-                if let Some(peer) = slot.1.member() {
-                    *counts.entry(peer).or_default() += 1;
-                }
+                continue;
+            }
+            if let Some(peer) = slot.1.member() {
+                *counts.entry(peer).or_default() += 1;
             }
         }
         let mut connected: BTreeSet<_> = counts.keys().copied().collect();
@@ -5045,6 +5046,10 @@ async fn stop_unproductive_sibling_sessions(
 /// last connected; with no peer reachable past that, or when nothing was
 /// ever dialed for it. `reported` holds what the last pass reported; only
 /// a change asks the Space list to refresh.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The status projection compares bootstrap selection, failures and actual sessions with its prior reports."
+)]
 fn report_bootstraps(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
@@ -5130,6 +5135,10 @@ fn report_bootstraps(
 /// [`adopt_canonical_visit`] does for a winner that arrives first. Dropping
 /// the mark instead left the round's accounting without a live visit, so the
 /// round failed and its room retried, although the pair was connected.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Session installation binds the local account/device to its key and existing retirement and recent-session books."
+)]
 async fn install_session(
     retirements: &Arc<SessionRetirements>,
     recent_limit: usize,
@@ -5267,17 +5276,6 @@ fn dials_first(local_account_id: AccountId, local_device_id: DeviceId, peer: Ses
     }
 }
 
-/// Recomputes [`RoomSessionSlots::tracked`] from `sessions` -- live entries
-/// only, so a session that already ended but is not yet reaped no longer
-/// counts -- and `in_flight`, replacing it wholesale (ADR 0055 plan slices
-/// S27 and S27c). `run` calls this right after every change to either:
-/// each reconcile pass (reaps and new attempts), every caller-driven
-/// attempt it spawns, every attempt that completes and every inbound
-/// session it installs. While an attempt or an admitted member is being
-/// installed, the shared count still holds it as that attempt or that
-/// admission ([`InboundSlot`]), so no session this loop holds is ever
-/// missing from it.
-
 /// The scale lab: one session close, as the liveness-tail rotation counter
 /// reads it (`crate::lab_support`): which side ended it, why, and whether the
 /// room had admitted anything here in the last 10 s -- the round-2 deferral
@@ -5313,6 +5311,10 @@ fn lab_note_session_end(
 /// After a drop the side whose dial does not win the pair ([`dials_first`])
 /// waits at least [`REDIAL_YIELD`] (see the module doc's "Reconnect
 /// discipline").
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Reaping updates priorities, retries, recent peers and completion tracking under the same local identity."
+)]
 async fn reap_finished_sessions(
     recent_limit: usize,
     priorities: &mut PriorityRuntime,

@@ -11,7 +11,7 @@ use crate::{
 use hub_core::{
     bounded::BoundedVec,
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{copy::SizeClass, ops::FrameKind, requests::ControlMutation},
+    mailbox::{copy::SizeClass, ops::FrameKind, requests::ControlMutation},
     wire::Ed25519Signature,
 };
 use std::{

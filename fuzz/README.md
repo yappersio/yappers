@@ -34,11 +34,9 @@ Audit item G-FUZZ added one target for each of five inbound surfaces:
   fields, as the responder's `answer` assumes.
 - `join_preview`: the join-link preview request and response; a preview is carried exactly
   when the link is open.
-- `mailbox_request`: the mailbox server's request read, every kind: the `MailboxCommand`
-  carrier, its record (which must re-encode exactly), the payload by role and operation,
-  an authorized request's intent, the authority of a submit and of a refresh or delete (its
-  carrier rebuilt as the server does), and the authority and resolver-governance pages
-  that follow.
+- `mailbox_request`: the current MailboxFrame carrier, its exact re-encoding,
+  and registry-directed payload validation for all eighteen request and reply
+  kinds, including bare and framed payloads.
 
 Their seeds: `voice-link-vectors-*` and `profile-photo-vectors-*` from `testdata/wire-v1`;
 `audio-session-tests-*` from the hex goldens in `hub-core/tests/audio_session.rs`;

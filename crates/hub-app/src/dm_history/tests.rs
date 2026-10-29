@@ -4,7 +4,7 @@ use hub_core::{
     direct_message::DirectMessageText,
     dm_history::{DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt},
     governance::GovernanceRefs,
-    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, DeliveryId, IrohEndpointId, PacketId},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -1394,7 +1394,9 @@ async fn sibling_delete_preserves_terminal_wrong_route_and_incoming_outboxes() {
         Some(terminal)
     );
     let unrelated = enqueue_pending_dm(&fixture, 213);
-    let incoming = DeliveryId::from_bytes([214; 16]);
+    let mut incoming_id = [214; 16];
+    incoming_id[0] = 1;
+    let incoming = DeliveryId::from_bytes(incoming_id);
     fixture
         .app
         .store()

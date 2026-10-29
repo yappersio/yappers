@@ -507,12 +507,13 @@ mod tests {
         // Do not spawn the background watcher or network services.
         for index in 0..view::CHANNEL_PAGE + 2 {
             bot.state
-                .scoped_send_text(
+                .scoped_send_text_for_request(
                     space.clone(),
                     channel.clone(),
                     format!("[n:{index:012x}] missed while offline"),
                     None,
                     Vec::new(),
+                    None,
                 )
                 .await
                 .unwrap();

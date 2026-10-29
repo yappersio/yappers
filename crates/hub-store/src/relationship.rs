@@ -15,7 +15,7 @@ pub(crate) mod retirement;
 #[cfg(all(test, windows))]
 mod retirement_tests;
 mod sync;
-pub use retirement::RelationshipLegacyInboundOrderPage;
+pub use retirement::RelationshipSyncedInboundOrderPage;
 
 pub(crate) use audit::audit;
 pub(crate) use publication::{

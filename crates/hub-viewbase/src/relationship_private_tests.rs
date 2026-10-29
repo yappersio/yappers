@@ -1,5 +1,4 @@
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{
         DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
@@ -8,25 +7,16 @@ use hub_core::{
         AccountId, DeviceId, DocumentId, FriendRequestId, ManifestId, OperationId,
         RelationshipEventId, ScopeId,
     },
-    relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
-        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
-    },
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload,
         RelationshipLaneOverflowWitnessBody, RelationshipLaneOverflowWitnessHash,
         RelationshipLaneOverflowed, RequestIgnored, derive_relationship_lane_overflow_witness_hash,
     },
-    view::RelationshipEventProvenance,
-    wire::{
-        DeviceOperationKind, Ed25519Signature, PrivateRelationshipPolicyCode,
-        RelationshipEventKind, WireVersion,
-    },
+    wire::{DeviceOperationKind, Ed25519Signature, PrivateRelationshipPolicyCode, WireVersion},
 };
 
 use crate::{
-    relationship_direction::{AcceptedRelationshipEvent, RelationshipDirectionReduction},
     relationship_pair::{
         RelationshipPairInput, RelationshipPairReduction, reduce_relationship_pair,
     },
@@ -101,7 +91,7 @@ fn relationship_private_inbound_request_can_be_ignored() {
     let peer = account(2);
     let request = requested(peer, local, 7);
     let request_id = FriendRequestId::from_bytes([7; 16]);
-    let request_event_id = request.unsigned.event_id;
+    let request_event_id = crate::relationship_test_support::event_id(&request);
     let pair = pair_with_inbound_request(local, peer, request);
     let ignore = policy(
         local,
@@ -421,7 +411,7 @@ fn empty_pair(local: AccountId, peer: AccountId) -> RelationshipPairReduction {
 fn pair_with_inbound_request(
     local: AccountId,
     peer: AccountId,
-    request: SignedRelationshipEvent,
+    request: crate::relationship_test_support::TestEvent,
 ) -> RelationshipPairReduction {
     pair(local, peer, vec![request])
 }
@@ -429,24 +419,10 @@ fn pair_with_inbound_request(
 fn pair(
     local: AccountId,
     peer: AccountId,
-    inbound: Vec<SignedRelationshipEvent>,
+    inbound: Vec<crate::relationship_test_support::TestEvent>,
 ) -> RelationshipPairReduction {
-    let local_direction = RelationshipDirectionReduction::from_test(local, peer, vec![]);
-    let accepted = inbound
-        .into_iter()
-        .map(|event| {
-            let provenance = RelationshipEventProvenance {
-                version: WireVersion::new(),
-                event_id: event.unsigned.event_id,
-                event_account: peer,
-                author_manifest_id: event.unsigned.id_body.author_manifest_id,
-                governance_heads: BoundedVec::new(vec![]).unwrap(),
-                freeze_governance_ids: BoundedVec::new(vec![]).unwrap(),
-            };
-            AcceptedRelationshipEvent::from_test(event, provenance)
-        })
-        .collect();
-    let peer_direction = RelationshipDirectionReduction::from_test(peer, local, accepted);
+    let local_direction = direction(local, peer, vec![]);
+    let peer_direction = direction(peer, local, inbound);
     reduce_relationship_pair(RelationshipPairInput {
         local_account: local,
         peer_account: peer,
@@ -456,42 +432,4 @@ fn pair(
     .unwrap()
 }
 
-fn requested(author: AccountId, peer: AccountId, marker: u8) -> SignedRelationshipEvent {
-    let body = RelationshipContactRequested {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        request_id: FriendRequestId::from_bytes([marker; 16]),
-        peer_account: peer,
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
-    };
-    let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        account_id: author,
-        peer_account: peer,
-        author_device_id: DeviceId::from_bytes([marker; 32]),
-        author_device_generation: 1,
-        author_manifest_id: ManifestId::from_bytes([marker.wrapping_add(10); 32]),
-        lane_seq: 1,
-        previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(vec![]).unwrap(),
-        created_at_ms: u64::from(marker),
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
-        event_body: BoundedBytes::new(encode_canonical_body(&body).unwrap()).unwrap(),
-    };
-    let event_id = derive_relationship_event_id(&id_body).unwrap();
-    SignedRelationshipEvent {
-        version: WireVersion::new(),
-        unsigned: RelationshipEventUnsigned {
-            version: WireVersion::new(),
-            event_id,
-            id_body,
-        },
-        device_signature: Ed25519Signature::from_bytes([marker; 64]),
-    }
-}
-
-fn account(marker: u8) -> AccountId {
-    AccountId::from_bytes([marker; 32])
-}
+use crate::relationship_test_support::{account, direction, requested};

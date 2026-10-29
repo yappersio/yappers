@@ -12,10 +12,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use hub_app::{
-    AccountNetworkSupervisor, DefaultMailboxRoute, HubApp, InitialVaultProtector,
-    PendingDevicePairing,
-};
+#[path = "support/current_mailbox.rs"]
+mod current_mailbox;
+
+use hub_app::{AccountNetworkSupervisor, HubApp, InitialVaultProtector, PendingDevicePairing};
 use hub_core::{
     friend::FriendDisplayName, ids::AccountId, pairing_code::decode_pairing_qr, wire::ContactState,
 };
@@ -44,15 +44,11 @@ impl Device {
         }
     }
 
-    async fn start(&mut self, mailbox: &DefaultMailboxRoute) {
+    async fn start(&mut self) {
         self.network = Some(
-            AccountNetworkSupervisor::start(
-                Arc::clone(&self.app),
-                EndpointMode::LocalOnly,
-                mailbox.clone(),
-            )
-            .await
-            .unwrap_or_else(|error| panic!("{}: network start: {error:?}", self.name)),
+            AccountNetworkSupervisor::start(Arc::clone(&self.app), EndpointMode::LocalOnly)
+                .await
+                .unwrap_or_else(|error| panic!("{}: network start: {error:?}", self.name)),
         );
     }
 
@@ -63,7 +59,7 @@ impl Device {
     }
 
     /// Closes and reopens the app on the same store, as an app restart does.
-    async fn restart(&mut self, mailbox: &DefaultMailboxRoute) {
+    async fn restart(&mut self) {
         self.stop().await;
         let closed = Arc::downgrade(&self.app);
         let scratch = tempfile::tempdir().unwrap();
@@ -79,7 +75,7 @@ impl Device {
         }
         self.app = Arc::new(HubApp::open(Some(&self.path)).unwrap());
         self.audit();
-        self.start(mailbox).await;
+        self.start().await;
     }
 
     fn network(&mut self) -> &mut AccountNetworkSupervisor {
@@ -185,7 +181,7 @@ async fn until(what: &str, mut done: impl FnMut() -> bool, describe: impl Fn() -
     eprintln!("{what}: {} ms", started.elapsed().as_millis());
 }
 
-async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailboxRoute) {
+async fn pair(approver: &mut Device, joiner: &mut Device) {
     let pending = PendingDevicePairing::start(
         Arc::clone(&joiner.app),
         EndpointMode::LocalOnly,
@@ -197,7 +193,7 @@ async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailb
     let joining = tokio::spawn(pending.complete());
     approver.network().approve_pairing(&qr).await.unwrap();
     joining.await.unwrap().unwrap();
-    joiner.start(mailbox).await;
+    joiner.start().await;
 }
 
 async fn request(from: &mut Device, to: &mut Device) {
@@ -229,17 +225,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
     }
     tokio::time::timeout(Duration::from_secs(600), async {
         let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox_service = hub_mailbox::MailboxService::start(
-            hub_mailbox::MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        let mailbox =
-            DefaultMailboxRoute::from_endpoint_addr(mailbox_service.endpoint_addr()).unwrap();
+        let mailbox_service = current_mailbox::start(mailbox_directory.path()).await;
 
         // Account A on d1 and d2, and the friend M. d2 pairs before the friendship exists,
         // then goes offline, so it never hears of it: what a device restored from words
@@ -248,11 +234,11 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         d1.app
             .create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
-        d1.start(&mailbox).await;
+        d1.start().await;
         let mut d2 = Device::open("d2");
-        pair(&mut d1, &mut d2, &mailbox).await;
+        pair(&mut d1, &mut d2).await;
         let mut d3 = Device::open("d3");
-        pair(&mut d1, &mut d3, &mailbox).await;
+        pair(&mut d1, &mut d3).await;
         until(
             "device list on every sibling",
             || {
@@ -270,7 +256,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
             .app
             .create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
-        friend.start(&mailbox).await;
+        friend.start().await;
         let friend_account = friend.account();
         let account = d1.account();
 
@@ -316,7 +302,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         // d2 alone asks the friend again, with no sibling online and no backup. The friend still
         // holds the account as accepted and answers with a re-sync acceptance carrying the
         // account's own older events; no request UI on either side.
-        d2.start(&mailbox).await;
+        d2.start().await;
         assert_eq!(d2.contact(friend_account), None);
         request(&mut d2, &mut friend).await;
         until(
@@ -337,7 +323,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         assert_eq!(friend.contact(account), Some(ContactState::ACCEPTED));
         d2.audit();
         friend.audit();
-        d1.start(&mailbox).await;
+        d1.start().await;
         // The contact projection follows the converged records asynchronously (slower under load).
         until(
             "siblings converged",
@@ -359,8 +345,8 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         )
         .await;
         assert_eq!(d1.contact(friend_account), Some(ContactState::ACCEPTED));
-        d1.restart(&mailbox).await;
-        d2.restart(&mailbox).await;
+        d1.restart().await;
+        d2.restart().await;
         assert_eq!(d2.contact(friend_account), Some(ContactState::ACCEPTED));
 
         // Offline both ways: d3, also unaware, asks while the friend is offline and goes
@@ -375,7 +361,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         d1.stop().await;
         d2.stop().await;
         friend.stop().await;
-        d3.start(&mailbox).await;
+        d3.start().await;
         assert_eq!(d3.contact(friend_account), None);
         d3.network()
             .request_friend_invite(
@@ -388,7 +374,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
             .unwrap();
         d3.stop().await;
         let answered = friend.document_records(account) + 2;
-        friend.restart(&mailbox).await;
+        friend.restart().await;
         until(
             "re-sync answer authored by the friend (mailbox)",
             || friend.document_records(account) >= answered,
@@ -397,7 +383,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         .await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         friend.stop().await;
-        d3.restart(&mailbox).await;
+        d3.restart().await;
         until(
             "accepted on d3 with the old history (both offline, mailbox, restarts)",
             || {
@@ -414,10 +400,10 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         )
         .await;
         d3.audit();
-        d3.restart(&mailbox).await;
+        d3.restart().await;
         assert_eq!(d3.contact(friend_account), Some(ContactState::ACCEPTED));
         d3.audit();
-        friend.restart(&mailbox).await;
+        friend.restart().await;
         assert_eq!(friend.contact(account), Some(ContactState::ACCEPTED));
         friend.audit();
 

@@ -6316,8 +6316,8 @@ fn no_checkpoint_member_queries_only_union_changed_account_paths() {
         let mut last = story.genesis;
         let mut last_invite = story.genesis;
         let first = cast().len();
-        for author in first..authors.len() {
-            let invite = story.invite(0, authors[author].account, vec![last]);
+        for (author, cast_member) in authors.iter().enumerate().skip(first) {
+            let invite = story.invite(0, cast_member.account, vec![last]);
             last_invite = invite;
             last = story.accept(author, invite, vec![invite]);
         }
@@ -7216,9 +7216,9 @@ fn signed_everyone_edit_keeps_one_shared_layer_with_500_members_and_only_require
         (MEMBER, member),
         (THIRD, third),
     ]);
-    for author in 5..authors.len() {
+    for (author, cast_member) in authors.iter().enumerate().skip(5) {
         let membership = history.join(author);
-        lanes.insert((authors[author].account, membership));
+        lanes.insert((cast_member.account, membership));
     }
     let channel = history.channel();
     history.story.builder.settle();

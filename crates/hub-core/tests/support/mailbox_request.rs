@@ -3,7 +3,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::CanonicalBytes,
     ids::{AccountId, DeviceId, ManifestId},
-    mailbox_next::{
+    mailbox::{
         authority::{AuthorityLocator, AuthorityRoute},
         ids::{GrantId, StoreId},
         request::{RequestBootstrap, RequestEntry, RequestPlain, RequestPlainExtensions},

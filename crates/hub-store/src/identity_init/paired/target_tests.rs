@@ -1,11 +1,11 @@
 //! Actual paired-journal decoding enforces the same target membership after restart.
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::mailbox_next::test_support::Entropy;
+use crate::mailbox::test_support::Entropy;
 use hub_core::{
     bounded::BoundedVec,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         bootstrap::{PairingSlotTarget, SlotProposal, SlotProposalBatch},
         ids::{AllocationId, StoreId},
     },
@@ -14,7 +14,7 @@ use hub_core::{
 };
 use hub_crypto::{
     DeviceKeyBundle, IrohEndpointSecret, VaultPassword,
-    mailbox_next::{SlotProposalContext, slot_id},
+    mailbox::{SlotProposalContext, slot_id},
 };
 
 fn batch(
@@ -171,7 +171,7 @@ fn journal_load_refuses_validly_signed_extra_missing_wrong_or_targetless_batches
             })
             .collect::<Vec<_>>();
         let invalid = batch(&device, &candidate.transcript, &named);
-        hub_crypto::mailbox_next::verify_pairing_slot_proposals(&invalid, &candidate.transcript)
+        hub_crypto::mailbox::verify_pairing_slot_proposals(&invalid, &candidate.transcript)
             .unwrap();
         candidate.proposal.ext.slot_proposals =
             Some(PairingSlotProposals::from_batch(&invalid).unwrap());

@@ -145,7 +145,7 @@ fn a_completed_request_answers_with_its_receipt_and_never_completes_again() {
     );
     let again = complete(&store, mine, request(20), space_receipt(9));
     assert!(
-        matches!(again, Err(PendingSendError::AlreadySent(receipt)) if receipt == space_receipt(5)),
+        matches!(again, Err(PendingSendError::AlreadySent(ref receipt)) if **receipt == space_receipt(5)),
         "{again:?}"
     );
     assert_eq!(

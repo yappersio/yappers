@@ -4474,7 +4474,6 @@ async fn origin_custody_duplicate_foreign_identity_and_stale_governance_cannot_c
         .authorize_device(
             &sibling,
             hub_crypto::IrohEndpointSecret::from_bytes([74; 32]).endpoint_id(),
-            hub_core::ids::MailboxInboxId::from_bytes([75; 32]),
             hub_core::governance::GovernanceRefs::new(frontier.clone()).unwrap(),
             authority
                 .governance()

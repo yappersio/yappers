@@ -9,7 +9,7 @@
 )]
 use super::*;
 use crate::{RelationshipDocumentSnapshot, schema};
-use hub_core::mailbox_next::request::RequestPlain;
+use hub_core::mailbox::request::RequestPlain;
 use hub_viewbase::{RelationshipDocumentBaseline, prepare_relationship_document_publication};
 use redb::ReadableTable;
 #[cfg(test)]
@@ -110,7 +110,6 @@ fn publish(
         row.descriptor != descriptor.id_body
             || row.publication_gate_count != 0
             || row.hold.is_some()
-            || row.is_retired()
     }) {
         return Err(RelationshipStoreError::PublicationCasConflict);
     }
@@ -180,6 +179,19 @@ fn publish(
             reservation_key.as_slice(),
             reservation::encode(&reservation)?.as_slice(),
         )?;
+    if request.sender != local
+        && let Some(growth) = growth
+    {
+        super::super::retirement::record_inbound_in_write(
+            write,
+            local,
+            peer,
+            hub_core::ids::FriendRequestId::from_bytes(request.request_id),
+            hub_core::relationship_publication::derive_relationship_mailbox_request_id(request)
+                .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?,
+            reservation.is_retired() || growth.ended_pair,
+        )?;
+    }
     quarantine::advance_frontier(write, frontier)?;
     repository::persist_usage(write, &account, &directory)?;
     Ok(document)

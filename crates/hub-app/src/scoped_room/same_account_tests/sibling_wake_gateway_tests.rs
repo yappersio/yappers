@@ -1,5 +1,7 @@
 //! Actual signed account state, admission, deadline, local mailbox and HTTP gateway.
 use super::*;
+use crate::paired_account_test_support as paired;
+use crate::service_test_support::CurrentService;
 use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
@@ -91,10 +93,42 @@ async fn gateway() -> (
 
 #[tokio::test]
 async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
+    init_test_logging();
     let seed = fresh_seed();
     let pc = Device::open("wake-pc-net", Some(&seed)).await;
-    let phone = Device::open("wake-phone-net", Some(&seed)).await;
-    pair(&pc, &phone);
+    let (url, key, mut wakes, gateway_task) = gateway().await;
+    let mailbox = CurrentService::new(Some(url)).await;
+    let password = VaultPassword::new(&pc.password);
+    let node = pc
+        .app
+        .unlock_local_device_password(&password, test_now_ms())
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    {
+        let root = pc
+            .app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(pc.account_id(), VaultRecordKind::Root),
+                &password,
+                test_now_ms(),
+            )
+            .unwrap();
+        mailbox.bootstrap(&pc.app, &node, &root).await;
+    }
+    pc.app.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    let (directory, app, device) = paired::join(&pc.app, &password).await;
+    let phone = Device {
+        _dir: directory,
+        identity: app.store().local_identity().unwrap().unwrap(),
+        app,
+        device,
+        password: pc.password.clone(),
+    };
     let sender = Device::create("wake-sender-net").await;
     let at = test_now_ms();
     pc.app
@@ -130,39 +164,16 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
         )
         .unwrap();
     sync_account_core(&phone, &pc);
-    let (url, key, mut wakes, gateway_task) = gateway().await;
-    let dir = tempfile::tempdir().unwrap();
-    let mailbox = hub_mailbox::MailboxService::start(
-        hub_mailbox::MailboxServiceConfig::load_or_create(
-            Some(dir.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap()
-        .with_push(hub_mailbox::MailboxPushSettings::from_flags(
-            Some(url),
-            false,
-        )),
-    )
-    .await
-    .unwrap();
-    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-    phone
-        .app
-        .unlock_app_password(VaultPassword::new(&phone.password), test_now_ms())
-        .await
-        .unwrap();
     pc.app
         .unlock_app_password(VaultPassword::new(&pc.password), test_now_ms())
         .await
         .unwrap();
-    let phone_net = crate::AccountNetworkSupervisor::start(
-        phone.app.clone(),
-        EndpointMode::LocalOnly,
-        route.clone(),
-    )
-    .await
-    .unwrap();
+    let phone_net =
+        crate::AccountNetworkSupervisor::start(phone.app.clone(), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
     let phone_push = phone_net.push_network().unwrap();
+    mailbox.lookup(&phone_push.endpoint);
     let card = phone
         .app
         .prepare_local_hub_card_for_active_device(
@@ -187,7 +198,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
         key_id: hub_crypto::push::push_gateway_key_id(key.public_key()),
         public_key: key.public_key(),
     };
-    phone_net
+    let registration = phone_net
         .push_network()
         .unwrap()
         .register_with_gateways(
@@ -205,14 +216,50 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
         )
         .await
         .unwrap();
+    assert!(
+        registration.is_some(),
+        "the actual service must retain the phone registration"
+    );
     phone_net.shutdown().await.unwrap();
-    let pc_net = crate::AccountNetworkSupervisor::start(
-        pc.app.clone(),
-        EndpointMode::LocalOnly,
-        route.clone(),
-    )
-    .await
-    .unwrap();
+    let pc_net = crate::AccountNetworkSupervisor::start(pc.app.clone(), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    mailbox.lookup(&pc_net.push_network().unwrap().endpoint);
+    let state = pc
+        .app
+        .store()
+        .mailbox()
+        .current_sync_state(pc.account_id())
+        .unwrap()
+        .unwrap();
+    assert!(
+        state.rosters.as_slice().iter().any(|exact| {
+            exact.decode().unwrap().slots.as_slice().iter().any(|slot| {
+                slot.decode().unwrap().activation_rule.is_some_and(|rule| {
+                    let rule = rule.decode().unwrap();
+                    rule.device == phone.device_id() && rule.generation == phone.device.generation()
+                })
+            })
+        }),
+        "the paired phone must have its exact approved wake slot mapping"
+    );
+    assert!(
+        pc.app
+            .store()
+            .mailbox()
+            .control_authority_snapshot(
+                pc.account_id(),
+                pc.account_id(),
+                phone.device_id(),
+                phone.device.generation(),
+            )
+            .unwrap()
+            .unwrap()
+            .active()
+    );
+    // Real pairing records a successful sibling contact. Let its normal 30-second
+    // suppression expire before measuring a new message's independent wake deadline.
+    tokio::time::sleep(Duration::from_secs(31)).await;
     // Own message and a plain message in a mentions-only channel do not wake.
     send(&pc, room, channel, "question", test_now_ms());
     import_room(&pc, &sender, room, channel);
@@ -250,8 +297,9 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
             .await
             .is_err()
     );
+    // Account delay precedes the service's three-second coalescing and dispatch turn.
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(6), wakes.recv())
+        tokio::time::timeout(Duration::from_secs(10), wakes.recv())
             .await
             .unwrap(),
         Some(PushWakeClass::MESSAGE)
@@ -361,7 +409,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
     }
     import_room(&sender, &pc, room, channel);
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(15), wakes.recv())
+        tokio::time::timeout(Duration::from_secs(25), wakes.recv())
             .await
             .unwrap(),
         Some(PushWakeClass::MESSAGE)
@@ -397,7 +445,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
     }
     import_room(&sender, &pc, room, channel);
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(15), wakes.recv())
+        tokio::time::timeout(Duration::from_secs(25), wakes.recv())
             .await
             .unwrap(),
         Some(PushWakeClass::MESSAGE)
@@ -464,7 +512,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
     );
     import_room(&sender, &pc, room, channel);
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(15), wakes.recv())
+        tokio::time::timeout(Duration::from_secs(25), wakes.recv())
             .await
             .unwrap(),
         Some(PushWakeClass::MESSAGE),
@@ -544,6 +592,6 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
         "weak hints retain the existing one-minute spacing"
     );
     pc_net.shutdown().await.unwrap();
-    mailbox.shutdown().await.unwrap();
+    mailbox.shutdown().await;
     gateway_task.abort();
 }

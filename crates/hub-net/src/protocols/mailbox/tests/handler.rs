@@ -1,6 +1,6 @@
 //! Unknown and malformed streams remain effect-free and preserve healthy siblings.
 use super::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     error::{ErrorCode, ErrorReply},
     frame_decode::PayloadStatus,
 };

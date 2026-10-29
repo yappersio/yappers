@@ -54,7 +54,7 @@ pub(super) fn ticket_text(
 
 pub(super) fn discovery_invite(payload: &[u8]) -> Result<FriendInvite, ShortCodeUseError> {
     let discovery = hub_core::codec::decode_canonical_body::<
-        hub_core::mailbox_next::request::FriendDiscovery,
+        hub_core::mailbox::request::FriendDiscovery,
     >(payload)
     .map_err(invite_body_error)?;
     FriendInvite::new(&discovery).map_err(invite_parse_error)
@@ -79,8 +79,8 @@ fn invite_parse_error(error: hub_core::friend_invite::FriendInviteError) -> Shor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hub_core::{codec::encode_canonical_body, mailbox_next::request::FriendDiscovery};
-    use hub_store::mailbox_next::test_support::{Fixture, owner_image, owner_service};
+    use hub_core::{codec::encode_canonical_body, mailbox::request::FriendDiscovery};
+    use hub_store::mailbox::test_support::{Fixture, owner_image, owner_service};
 
     fn discovery() -> FriendDiscovery {
         let f = Fixture::new();
@@ -92,7 +92,7 @@ mod tests {
             })
             .unwrap();
         f.store.mailbox().install_control_image(image).unwrap();
-        crate::mailbox_next::codes::own_discovery(&f.store, f.local.account(), "Alice", |_| {
+        crate::mailbox::codes::own_discovery(&f.store, f.local.account(), "Alice", |_| {
             Some(owner_service().public_key())
         })
         .unwrap()

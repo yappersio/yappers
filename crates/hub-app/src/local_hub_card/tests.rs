@@ -79,7 +79,6 @@ async fn a_live_card_requires_exact_current_governance_after_manifest_advance() 
 
     let sibling = DeviceKeyBundle::generate(1, &mut PatternEntropy(121)).unwrap();
     let loaded = load_governance(app.store(), account_id).unwrap();
-    let current = validate_complete_governance(account_id, &loaded.operations).unwrap();
     let root = app
         .store()
         .vault()
@@ -223,10 +222,7 @@ async fn refreshed_device_route_is_not_persisted_before_atomic_hub_card_install(
         .bind(EndpointMode::LocalOnly)
         .await
         .unwrap();
-    let restarted = third_node
-        .refresh_local_hub_card_route(&app, 12)
-        .unwrap()
-        .unwrap();
+    let restarted = third_node.prepare_local_hub_card(&app, 12).unwrap();
     app.project_ready_account(selector.account_id, 12).unwrap();
     assert_eq!(
         app.store()

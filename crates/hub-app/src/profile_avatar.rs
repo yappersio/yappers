@@ -5,6 +5,7 @@
 //! - the local account's, from its own profile;
 //! - an accepted contact's, from the profile card it sent
 //!   (`crate::profile_publication`);
+//!
 //! Pending requests show initials until acceptance and ordinary profile-photo sync.
 //!
 //! A fellow member's photo in a Space is read per Space, from the content

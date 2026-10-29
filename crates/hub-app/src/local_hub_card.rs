@@ -3,41 +3,15 @@
 use crate::{
     AccountRebuildError, HubApp, ImportHubCardError, LocalDeviceNode, LocalDeviceRouteEnvelopeError,
 };
-use hub_core::{
-    bounded::{BoundedString, LimitError},
-    codec::CanonicalWireError,
-    hub_card::HubCard,
-    manifest::{DirectAddresses, RelayUrls},
-};
+use hub_core::{bounded::LimitError, codec::CanonicalWireError, hub_card::HubCard};
 use hub_crypto::{CryptoError, DeviceKeyBundle};
-use hub_net::{IrohEndpoint, IrohEndpointAddr};
+use hub_net::IrohEndpoint;
 use hub_store::{GovernanceStoreError, HubCardStoreError, LocalIdentity, StoreError};
 use hub_viewbase::{CompleteGovernanceError, ManifestError};
 mod card;
 mod prepare;
 use prepare::current_local_card;
 
-#[derive(Clone, Debug)]
-/// Explicit caller configuration, independent of signed live cards.
-pub struct DefaultMailboxRoute {
-    destination: IrohEndpointAddr,
-}
-
-impl DefaultMailboxRoute {
-    /// Validates configured address bounds without deriving authority from a card.
-    pub fn from_endpoint_addr(destination: IrohEndpointAddr) -> Result<Self, LocalHubCardError> {
-        let _direct_addresses =
-            bounded_addresses(destination.ip_addrs().map(|address| address.to_string()))?;
-        let _relay_urls = bounded_relays(destination.relay_urls().map(|relay| relay.to_string()))?;
-        Ok(Self { destination })
-    }
-
-    /// Returns the explicitly configured destination.
-    #[must_use]
-    pub fn destination(&self) -> IrohEndpointAddr {
-        self.destination.clone()
-    }
-}
 #[derive(Clone)]
 /// Current durable device-signed live card, independent of lookup keys.
 pub struct PreparedLocalHubCard {
@@ -106,7 +80,34 @@ impl HubApp {
         prepared: &PreparedLocalHubCard,
         now_ms: u64,
     ) -> Result<PublishedLocalHubCard, LocalHubCardError> {
-        use crate::mailbox_next::authority::current::{AuthorityPublishError, publish};
+        use crate::mailbox::authority::current::AuthorityPublishError;
+        let report = self
+            .publish_prepared_authority(identity, endpoint, device, prepared, now_ms)
+            .await?;
+        if report.authority_changed {
+            return Err(LocalHubCardError::Publication(Box::new(
+                AuthorityPublishError::AuthorityChanged,
+            )));
+        }
+        if !report.complete() {
+            return Err(LocalHubCardError::Publication(Box::new(
+                AuthorityPublishError::Pending,
+            )));
+        }
+        Ok(PublishedLocalHubCard {
+            prepared: prepared.clone(),
+        })
+    }
+    /// One verified finite publication turn, including partial progress for the scheduler.
+    pub(crate) async fn publish_prepared_authority(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &std::sync::Arc<DeviceKeyBundle>,
+        prepared: &PreparedLocalHubCard,
+        now_ms: u64,
+    ) -> Result<crate::mailbox::authority::current::AuthorityPublishReport, LocalHubCardError> {
+        use crate::mailbox::authority::current::{AuthorityPublishError, publish};
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalHubCardError::LocalIdentityMismatch);
         }
@@ -124,7 +125,7 @@ impl HubApp {
             .mailbox_catalog()
             .map_err(AuthorityPublishError::from)
             .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
-        let report = publish(
+        publish(
             self.shared_store(),
             catalog,
             resources,
@@ -134,45 +135,14 @@ impl HubApp {
             self.message_clock().now_ms(now_ms),
         )
         .await
-        .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
-        if report.authority_changed {
-            return Err(LocalHubCardError::Publication(Box::new(
-                AuthorityPublishError::AuthorityChanged,
-            )));
-        }
-        if !report.complete() {
-            return Err(LocalHubCardError::Publication(Box::new(
-                AuthorityPublishError::Pending,
-            )));
-        }
-        Ok(PublishedLocalHubCard {
-            prepared: prepared.clone(),
-        })
+        .map_err(|error| LocalHubCardError::Publication(Box::new(error)))
     }
 }
-fn bounded_addresses(values: impl Iterator<Item = String>) -> Result<DirectAddresses, LimitError> {
-    let mut values = values
-        .map(BoundedString::new)
-        .collect::<Result<Vec<_>, _>>()?;
-    values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    values.dedup_by(|left, right| left.as_str() == right.as_str());
-    DirectAddresses::new(values)
-}
-
-fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, LimitError> {
-    let mut values = values
-        .map(BoundedString::new)
-        .collect::<Result<Vec<_>, _>>()?;
-    values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    values.dedup_by(|left, right| left.as_str() == right.as_str());
-    RelayUrls::new(values)
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum LocalHubCardError {
     /// Current pinned record publication is pending or refused.
     #[error(transparent)]
-    Publication(Box<crate::mailbox_next::authority::current::AuthorityPublishError>),
+    Publication(Box<crate::mailbox::authority::current::AuthorityPublishError>),
     /// Current live card construction or complete signature binding failed.
     #[error(transparent)]
     Card(#[from] card::CardBuildError),
@@ -227,7 +197,7 @@ impl LocalHubCardError {
     /// Only an authenticated changed current head requests account-authority acquisition.
     pub(crate) fn authority_refresh_required(&self) -> bool {
         matches!(self, Self::Publication(error)
-            if matches!(error.as_ref(), crate::mailbox_next::authority::current::AuthorityPublishError::AuthorityChanged))
+            if matches!(error.as_ref(), crate::mailbox::authority::current::AuthorityPublishError::AuthorityChanged))
     }
 }
 

@@ -4,6 +4,10 @@
 use super::*;
 
 impl DesktopState {
+    pub(crate) fn foreground_changed(&self, foreground: bool) {
+        self.app
+            .set_mailbox_foreground(foreground && !self.shutting_down.load(Ordering::Acquire));
+    }
     pub async fn start_network(&self) -> Option<u64> {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
@@ -153,7 +157,7 @@ impl DesktopState {
                         // The start had the card adopt the chosen mailbox, if
                         // it could (plan slice M07i, test round 1, T39).
                         if condition.status == NetworkStatus::Ready {
-                            self.note_mailbox_applied(&network);
+                            self.push_settings.network_changed();
                         }
                         retry_after
                     };

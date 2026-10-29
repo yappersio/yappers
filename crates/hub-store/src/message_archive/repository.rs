@@ -422,7 +422,7 @@ impl MessageArchiveRepository<'_> {
         archive_seq: u64,
         now_ms: u64,
         carry_to_siblings: bool,
-        own_author: Option<&crate::mailbox_next::send_intent::OwnHistoryAuthor<'_>>,
+        own_author: Option<&crate::mailbox::send_intent::OwnHistoryAuthor<'_>>,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if archive_seq == 0 {
@@ -565,7 +565,7 @@ impl MessageArchiveRepository<'_> {
         peer_account_id: AccountId,
         now_ms: u64,
         carry_to_siblings: bool,
-        own_author: Option<&crate::mailbox_next::send_intent::OwnHistoryAuthor<'_>>,
+        own_author: Option<&crate::mailbox::send_intent::OwnHistoryAuthor<'_>>,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         let write = crate::durable_write(&self.store.database())?;

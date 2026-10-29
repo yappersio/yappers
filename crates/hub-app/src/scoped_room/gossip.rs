@@ -2003,14 +2003,13 @@ impl GossipDriver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         tracked.insert((operation, peer), at);
-        if tracked.len() > GOSSIP_RECENT_CAPACITY {
-            if let Some(oldest) = tracked
+        if tracked.len() > GOSSIP_RECENT_CAPACITY
+            && let Some(oldest) = tracked
                 .iter()
                 .min_by_key(|(_, at)| **at)
                 .map(|(key, _)| *key)
-            {
-                tracked.remove(&oldest);
-            }
+        {
+            tracked.remove(&oldest);
         }
     }
 

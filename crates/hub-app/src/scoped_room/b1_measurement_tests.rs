@@ -2356,7 +2356,9 @@ fn relayed_admission_pages_stay_within_budget() {
             SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS + 100,
         ));
     };
-    assert!(BUDGET_MEASURED <= SPACE_MESSAGE_RATE_LIMIT_CREATES * BUDGET_SENDERS * BUDGET_CHANNELS);
+    const _: () = assert!(
+        BUDGET_MEASURED <= SPACE_MESSAGE_RATE_LIMIT_CREATES * BUDGET_SENDERS * BUDGET_CHANNELS
+    );
 
     let owner = TestAccount::create("budget-owner");
     let room_id = owner

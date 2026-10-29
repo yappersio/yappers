@@ -279,8 +279,6 @@ pub async fn fetch_profile_photo(
         {
             let attempt = tokio::time::timeout(PROVIDER_TIMEOUT, async {
                 let address = provider_address(app, local, owner, provider)?;
-                #[cfg(test)]
-                note_photo_dial(app);
                 let connection = HubDialer::new(HubProtocol::ProfilePhoto)
                     .connect(endpoint, address)
                     .await?;

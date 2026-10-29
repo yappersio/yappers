@@ -1,7 +1,7 @@
 //! T20 captures real service tracing across worker threads and scans sensitive canaries.
 
 use super::{fixture::*, work_isolation::install_policy};
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     error::{ErrorCode, ErrorReply},
     inbox::Pending,
     work::{Admission, AdmissionKind},

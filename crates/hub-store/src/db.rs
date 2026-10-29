@@ -302,16 +302,6 @@ impl Store {
     }
 
     #[must_use]
-    pub fn mailbox_terminal(&self) -> crate::MailboxTerminalRepository<'_> {
-        crate::MailboxTerminalRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn mailbox_receipt_obligations(&self) -> crate::MailboxReceiptObligationRepository<'_> {
-        crate::MailboxReceiptObligationRepository::new(self)
-    }
-
-    #[must_use]
     pub fn outbox(&self) -> crate::OutboxRepository<'_> {
         crate::OutboxRepository::new(self)
     }

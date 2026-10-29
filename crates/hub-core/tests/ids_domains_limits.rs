@@ -6,9 +6,8 @@ use hub_core::ids::{
     AccountId, ChannelKeyEpochId, DeliveryId, DeviceId, HubCardGovernanceBootstrapAnchorId,
     HubCardGovernanceBootstrapEnvelopeDigest, HubCardGovernanceBootstrapEvidenceSetHash,
     HubCardGovernanceBootstrapPageId, HubCardGovernanceBootstrapRequestId, HubCardHash,
-    MailboxItemId, MailboxLeaseId, MailboxRequestId, ManifestAuthorityBindingId,
-    ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, PairingSessionId,
-    ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
+    ManifestAuthorityBindingId, ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash,
+    PairingSessionId, ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -25,9 +24,6 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(DeviceId::BYTE_LEN, 32);
     assert_eq!(DeliveryId::BYTE_LEN, 16);
     assert_eq!(PairingSessionId::BYTE_LEN, 16);
-    assert_eq!(MailboxRequestId::BYTE_LEN, 16);
-    assert_eq!(MailboxLeaseId::BYTE_LEN, 16);
-    assert_eq!(MailboxItemId::BYTE_LEN, 32);
     assert_eq!(RelationshipEventId::BYTE_LEN, 32);
     assert_eq!(RoomId::BYTE_LEN, 32);
     assert_eq!(RoomOperationId::BYTE_LEN, 32);
@@ -64,7 +60,6 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::Receipt, 0x0009),
         (MessageType::DeviceSync, 0x000a),
         (MessageType::Pairing, 0x000b),
-        (MessageType::MailboxCommand, 0x000c),
         (MessageType::DeviceCatalog, 0x000d),
         (MessageType::PeerGovernance, 0x000e),
         (MessageType::ManifestRefresh, 0x000f),
@@ -73,7 +68,6 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::Content, 0x0015),
         (MessageType::ByteStream, 0x0016),
         (MessageType::LiveAudio, 0x0017),
-        (MessageType::MailboxResolverGovernance, 0x0018),
         (MessageType::ManifestAuthority, 0x0019),
         (MessageType::AccountRecovery, 0x001a),
         (MessageType::RoomJoin, 0x001f),
@@ -110,7 +104,9 @@ fn message_codes_are_explicit_and_closed() {
     // refused as invalid, never read as unknown.
     assert_eq!(
         MessageType::RESERVED_CODES,
-        &[0x0011, 0x0012, 0x0014, 0x001b, 0x001c, 0x001d, 0x001e]
+        &[
+            0x000c, 0x0011, 0x0012, 0x0014, 0x0018, 0x001b, 0x001c, 0x001d, 0x001e
+        ]
     );
     for &code in MessageType::RESERVED_CODES {
         assert!(MessageType::is_reserved(code));
@@ -309,11 +305,6 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::Receipt,
             b"hub.receipt.v1".as_slice(),
             MessageType::Receipt,
-        ),
-        (
-            SignatureDomain::MailboxCommand,
-            b"hub.mailbox-command.v1".as_slice(),
-            MessageType::MailboxCommand,
         ),
         (
             SignatureDomain::PairingControl,
@@ -801,7 +792,6 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::RoomScopedReactionState,
         SignatureDomain::Packet,
         SignatureDomain::Receipt,
-        SignatureDomain::MailboxCommand,
         SignatureDomain::PairingControl,
         SignatureDomain::PairingRecoveryRequest,
         SignatureDomain::PairingRecoveryBootstrap,

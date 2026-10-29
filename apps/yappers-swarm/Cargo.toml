@@ -36,6 +36,8 @@ clap.workspace = true
 mimalloc = { workspace = true, optional = true }
 hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"] }
 hub-mailbox = { path = "../hub-mailbox" }
+hub-core.workspace = true
+hub-app.workspace = true
 # The bloat scenario's generated JPEG attachments (`files::kinds`); the
 # workspace's own locked version, nothing new downloaded.
 image.workspace = true

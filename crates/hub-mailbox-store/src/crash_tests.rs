@@ -7,7 +7,7 @@ mod worker;
 use crate::{ClockSample, Store, StoreConfig, StoreError, counters, data, schema, tables};
 use hub_core::{
     codec::{CanonicalBytes, decode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         ids::{CopyId, StoreId},
         ops::FrameKind,
         provisioning::RootSlotRoster,
@@ -15,7 +15,7 @@ use hub_core::{
     },
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::MailboxSigningKey;
+use hub_crypto::mailbox::MailboxSigningKey;
 use std::{
     path::Path,
     process::{Child, Command, Stdio},
@@ -166,7 +166,7 @@ fn check_floor_replay(store: &Store, directory: &Path, case: &str) {
     };
     let mut request = ControlMutation {
         roster: CanonicalBytes::from_value(&roster).unwrap(),
-        actor_slot: hub_crypto::mailbox_next::slot_id(slot.public_key(), roster.store_id).unwrap(),
+        actor_slot: hub_crypto::mailbox::slot_id(slot.public_key(), roster.store_id).unwrap(),
         activation: None,
         signature: Ed25519Signature::from_bytes([0; 64]),
         ext: Default::default(),

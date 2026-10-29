@@ -1,32 +1,22 @@
-//! Test round 1, N3: a friend request or decision queued before its recipient
-//! changed manifest is re-encrypted for the new manifest, keeping its original
-//! relationship event and request id, without an accepted contact.
+//! Queued decisions preserve their signed relationship event across recipient manifest changes.
 
-mod missing_source_tests;
-mod sibling_convergence_tests;
+use std::sync::Arc;
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
-
-use super::super::{DeliveryManifestRefreshContext, DeliveryRetryBatch, DeliveryRetryTarget};
+use super::PatternEntropy;
 use super::relationship_fence_tests::{
-    LOCAL_MNEMONIC, PEER_MNEMONIC, RelationshipAccountFixture, finalized_authority,
-    install_local_account, retry_test_time,
+    LOCAL_MNEMONIC, PEER_MNEMONIC, RelationshipAccountFixture, install_local_account,
 };
-use super::{PatternEntropy, counting_send_hook};
-use crate::{FriendRequestIngress, HubApp};
+use crate::HubApp;
 use hub_core::{
     codec::decode_canonical_body,
-    friend::{FriendDecisionPayload, FriendDisplayName, FriendRequestBody},
+    friend::{FriendDecisionPayload, FriendDisplayName},
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     wire::{ContactState, FriendDecisionKind, PacketKind, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, decrypt_packet};
-use hub_net::{EndpointConfig, EndpointMode, FriendControlBody, IrohEndpointAddr, IrohSecretKey};
+use hub_net::IrohSecretKey;
 use hub_store::OutboxState;
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
@@ -46,7 +36,6 @@ fn add_device(
         .authorize_device(
             &device,
             IrohEndpointId::from_bytes(*endpoint.as_bytes()),
-            account.proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![first.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -57,11 +46,24 @@ fn add_device(
     account.proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: governance.authority_snapshot().unwrap().manifest().clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(governance.authority_snapshot().unwrap().manifest().clone()),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(operations.clone()).unwrap(),
         checkpoint: None,
     };
-    assert_eq!(account.proof.manifest.id_body.active_devices.len(), 2);
+    assert_eq!(
+        account
+            .proof
+            .manifest
+            .decode()
+            .unwrap()
+            .id_body
+            .active_devices
+            .len(),
+        2
+    );
     if let Some(app) = app {
         app.store()
             .governance()
@@ -69,10 +71,13 @@ fn add_device(
             .unwrap();
         let mut catalog = ManifestCatalog::new();
         catalog
-            .validate_and_insert(&account.proof.manifest, &operations)
+            .validate_and_insert(&account.proof.manifest.decode().unwrap(), &operations)
             .unwrap();
-        app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
-            .unwrap();
+        app.persist_validated_manifest(
+            &catalog,
+            account.proof.manifest.decode().unwrap().manifest_id,
+        )
+        .unwrap();
         app.rebuild_account_view(account_id).unwrap();
     }
     device
@@ -90,158 +95,8 @@ fn learn_current_card(app: &HubApp, local_account: AccountId, peer: &Relationshi
             .unwrap()
             .unwrap()
             .manifest_id(),
-        peer.proof.manifest.manifest_id
+        peer.proof.manifest.decode().unwrap().manifest_id
     );
-}
-
-#[tokio::test]
-async fn queued_friend_request_reaches_a_recipient_that_added_a_device() {
-    let sender = RelationshipAccountFixture::new(LOCAL_MNEMONIC, 101);
-    let mut recipient = RelationshipAccountFixture::new(PEER_MNEMONIC, 81);
-    let sender_account = sender.root.account_id();
-    let recipient_account = recipient.root.account_id();
-    let sender_directory = tempfile::tempdir().unwrap();
-    let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
-    install_local_account(&sender_app, &sender);
-    let recipient_directory = tempfile::tempdir().unwrap();
-    let recipient_app = Arc::new(HubApp::open(Some(recipient_directory.path())).unwrap());
-    install_local_account(&recipient_app, &recipient);
-    let requested = sender_app
-        .friend_authoring()
-        .request(
-            Arc::clone(&sender.device),
-            sender_app
-                .current_manifest_authority(sender_account)
-                .unwrap(),
-            &sender.card(),
-            &recipient.card(),
-            FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            None,
-            1_000,
-            &mut PatternEntropy(151),
-        )
-        .unwrap();
-    let queued = requested.delivery;
-    let delivery_id = queued.envelope.delivery_id;
-
-    let second_device = add_device(&mut recipient, Some(&recipient_app), 161);
-    // The queued request names the old manifest, which the recipient no
-    // longer opens: without a refresh it is rejected on every retry.
-    assert!(matches!(
-        decrypt_packet(
-            &recipient.device,
-            &recipient.proof.manifest,
-            &sender.proof.manifest,
-            &queued.envelope,
-        ),
-        Err(CryptoError::SelectorMismatch)
-    ));
-    learn_current_card(&sender_app, sender_account, &recipient);
-
-    let endpoint = EndpointConfig::new(sender.endpoint_secret.clone(), EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
-    let destination = IrohEndpointAddr::new(recipient.endpoint_secret.public());
-    let target = DeliveryRetryTarget {
-        destination: &destination,
-        mailbox: None,
-        local_device: sender.device.as_ref(),
-        local_account: sender_account,
-        peer_account: recipient_account,
-    };
-    let refresh = DeliveryManifestRefreshContext::new(
-        Arc::clone(&sender_app),
-        target,
-        Arc::clone(&sender.device),
-        recipient.device.device_id(),
-        recipient.device.generation(),
-    )
-    .unwrap();
-    let direct_sends = Arc::new(AtomicUsize::new(0));
-    let report = sender_app
-        .delivery_retry()
-        .with_direct_send_hook(counting_send_hook(Arc::clone(&direct_sends)))
-        .flush_route_configured(
-            &endpoint,
-            target,
-            Some(&refresh),
-            DeliveryRetryBatch::route(10, 100, true),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(report.attempted, 1);
-    assert_eq!(report.deferred, 1);
-    assert!(direct_sends.load(Ordering::Acquire) > 0);
-    let refreshed = sender_app
-        .store()
-        .outbox()
-        .get(delivery_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(refreshed.state, OutboxState::Pending);
-    assert_eq!(refreshed.envelope.kind, PacketKind::FRIEND_REQUEST);
-    assert_eq!(refreshed.envelope.delivery_revision, 1);
-    assert_eq!(
-        refreshed.envelope.recipient_manifest_id,
-        recipient.proof.manifest.manifest_id
-    );
-    assert_eq!(refreshed.envelope.recipient_key_slots.len(), 2);
-    assert_eq!(
-        refreshed.envelope.created_at_ms,
-        queued.envelope.created_at_ms
-    );
-    decrypt_packet(
-        &second_device,
-        &recipient.proof.manifest,
-        &sender.proof.manifest,
-        &refreshed.envelope,
-    )
-    .unwrap();
-
-    let authority = sender_app
-        .prepare_packet_authority(&refreshed.envelope, sender.device.as_ref())
-        .unwrap();
-    let finalized = finalized_authority(&authority.carrier, &authority.page_plan);
-    FriendRequestIngress::with_clock(
-        Arc::clone(&recipient_app),
-        Arc::clone(&recipient.device),
-        recipient.proof_bytes(),
-        retry_test_time,
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(FriendRequestBody {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            authority: authority.carrier,
-            packet: refreshed.envelope,
-        }),
-        &finalized,
-    )
-    .unwrap();
-    let checkpoint = recipient_app
-        .store()
-        .account_views()
-        .load_current_checkpoint(recipient_account)
-        .unwrap()
-        .unwrap();
-    let contact = checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == sender_account)
-        .unwrap();
-    assert_eq!(contact.state, ContactState::PENDING);
-    assert_eq!(contact.request_id, Some(requested.request_id));
-    assert_eq!(
-        contact.requested.as_ref().unwrap().event_id,
-        requested.event.unsigned.event_id
-    );
-    endpoint.close().await;
 }
 
 #[tokio::test]
@@ -256,6 +111,7 @@ async fn queued_friend_removal_refreshes_without_an_accepted_contact() {
     let remover_directory = tempfile::tempdir().unwrap();
     let remover_app = Arc::new(HubApp::open(Some(remover_directory.path())).unwrap());
     install_local_account(&remover_app, &remover);
+    crate::friend_test_support::know_peer(&requester_app, &remover_app);
     let requested = requester_app
         .friend_authoring()
         .request(
@@ -266,23 +122,25 @@ async fn queued_friend_removal_refreshes_without_an_accepted_contact() {
             &requester.card(),
             &remover.card(),
             FriendDisplayName::new("Requester".to_owned()).unwrap(),
-            None,
             1_000,
             &mut PatternEntropy(151),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::with_clock(
-        Arc::clone(&remover_app),
-        Arc::clone(&remover.device),
-        remover.proof_bytes(),
-        retry_test_time,
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
+    crate::friend_test_support::admit_request(
+        &remover_app,
+        &remover.device,
+        &requested.request,
+        requester_app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
     remover_app
@@ -333,8 +191,8 @@ async fn queued_friend_removal_refreshes_without_an_accepted_contact() {
     assert!(matches!(
         decrypt_packet(
             &requester.device,
-            &requester.proof.manifest,
-            &remover.proof.manifest,
+            &requester.proof.manifest.decode().unwrap(),
+            &remover.proof.manifest.decode().unwrap(),
             &removal.delivery.envelope,
         ),
         Err(CryptoError::SelectorMismatch)
@@ -359,12 +217,12 @@ async fn queued_friend_removal_refreshes_without_an_accepted_contact() {
     assert_eq!(refreshed.envelope.delivery_revision, 1);
     assert_eq!(
         refreshed.envelope.recipient_manifest_id,
-        requester.proof.manifest.manifest_id
+        requester.proof.manifest.decode().unwrap().manifest_id
     );
     let plaintext = decrypt_packet(
         &second_device,
-        &requester.proof.manifest,
-        &remover.proof.manifest,
+        &requester.proof.manifest.decode().unwrap(),
+        &remover.proof.manifest.decode().unwrap(),
         &refreshed.envelope,
     )
     .unwrap();

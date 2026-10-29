@@ -1114,6 +1114,7 @@ pub(super) fn fail_pin_installs() -> PinInstallFaultGuard {
 
 #[cfg(test)]
 thread_local! {
+    #[expect(clippy::type_complexity, reason = "The thread-local fixture hook mutates one exact stage boundary.")]
     static STAGE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> =
         std::cell::RefCell::new(None);
 }

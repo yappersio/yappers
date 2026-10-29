@@ -1,13 +1,16 @@
 //! Product use-case and application-state orchestration boundary.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "scale-lab"))]
 extern crate self as hub_app;
 
 mod account_attachment_fetcher;
-#[cfg(test)]
-pub(crate) mod friend_test_support;
 mod account_backup;
 mod account_state_export;
+#[cfg(any(test, feature = "scale-lab"))]
+#[doc(hidden)]
+pub mod friend_test_support;
+#[cfg(test)]
+mod service_test_support;
 pub use account_state_export::{
     AccountStateExportError, AccountStateExportSaveOutcome, PendingAccountStateExport,
     StagedAccountStateExport,
@@ -109,7 +112,7 @@ mod manifest_refresh_runtime;
 mod message_clock;
 pub use message_clock::MessageClock;
 /// Current mailbox client reducers, prepared without product runtime wiring.
-pub mod mailbox_next;
+pub mod mailbox;
 mod message_history;
 mod network_route_changes;
 mod pairing_activation;
@@ -219,9 +222,8 @@ pub use account_network_runtime::{
     AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
 };
 pub use account_network_supervisor::{
-    AccountNetworkFailureClass, AccountNetworkRefresh,
-    AccountNetworkSupervisor, AccountNetworkSupervisorError, AccountNetworkTransportReadinessError,
-    CleanupDisposition,
+    AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
+    AccountNetworkSupervisorError, AccountNetworkTransportReadinessError, CleanupDisposition,
 };
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{
@@ -346,7 +348,8 @@ pub use dm_history::{
     DmHistorySessionConfig, DmHistorySyncReport, sync_dm_history_peer,
 };
 pub use friend_code_resolution::{
-    FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
+    FriendCodeResolutionError, ResolvedFriendCode, import_friend_invite_on_endpoint,
+    resolve_friend_code,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
 pub use friend_packet_authoring::{
@@ -380,9 +383,7 @@ pub use local_device::{
     LocalDeviceBindError, LocalDeviceNode, LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError,
     LocalRootImportError, LocalRootUnlockError, UnlockedLocalDevice,
 };
-pub use local_hub_card::{
-    DefaultMailboxRoute, LocalHubCardError, PreparedLocalHubCard, PublishedLocalHubCard,
-};
+pub use local_hub_card::{LocalHubCardError, PreparedLocalHubCard, PublishedLocalHubCard};
 pub use mailbox_inbox::{MailboxInbox, MailboxInboxError, MailboxPollReport};
 pub use mailbox_poll_runtime::{
     MAILBOX_DESKTOP_BACKSTOP, MAILBOX_FETCH_SHUTDOWN, MailboxFetchSchedule, MailboxPollRuntime,
@@ -392,8 +393,8 @@ pub use mailbox_poll_runtime::{
 pub use manifest_authority::{
     CurrentManifestAuthority, LocalManifestAuthority, ManifestAuthorityError,
     ManifestAuthorityExchange, PacketRetryAuthority, PacketRetryAuthorityError,
-    PacketRetryAuthorship, PacketRetryCurrentAdmission, PreparedMailboxMutationAuthority,
-    PreparedPacketAuthority, PreparedReceiptAuthority, PreparedReceiptAuthorityError,
+    PacketRetryAuthorship, PacketRetryCurrentAdmission, PreparedPacketAuthority,
+    PreparedReceiptAuthority, PreparedReceiptAuthorityError,
 };
 pub use manifest_refresh::{
     AcceptedContactManifestRefreshError, AcceptedContactManifestRefreshReport,
@@ -623,9 +624,11 @@ pub struct HubApp {
     store: Arc<Store>,
     /// Explicit installed/user-approved service trust, replaced by the settings owner.
     mailbox_catalog: Mutex<Arc<hub_net::mailbox_catalog::MailboxCatalog>>,
-    mailbox_resources: mailbox_next::resources::AccountResourceRegistry,
-    mailbox_acquisition: mailbox_next::acquisition::AcquisitionCoordinator,
-    mailbox_request_sender: mailbox_next::requests::RequestSendCoordinator,
+    mailbox_resources: mailbox::resources::AccountResourceRegistry,
+    mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
+    mailbox_control: mailbox::requests::ControlCoordinator,
+    mailbox_foreground: std::sync::atomic::AtomicBool,
+    mailbox_request_sender: mailbox::requests::RequestSendCoordinator,
     account_authority: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>>,
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
     local_device_route_operations: Mutex<()>,
@@ -654,6 +657,10 @@ pub struct HubApp {
     /// revision then (code review app-sync-dm #6).
     /// When an unverifiable mailbox copy last woke account sync (code review app-sync-dm #13).
     unverified_copy_wake: Mutex<Option<tokio::time::Instant>>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "Each account/device generation owns an exact adopted catalog and local revision."
+    )]
     catalog_adoptions: Mutex<
         BTreeMap<
             (hub_core::ids::AccountId, hub_core::ids::DeviceId, u32),
@@ -836,6 +843,7 @@ impl HubApp {
     }
 
     fn from_shared_store(store: Arc<Store>) -> Self {
+        let mailbox_acquisition = mailbox::acquisition::AcquisitionCoordinator::new();
         Self {
             store,
             account_authority: Arc::new(Mutex::new(BTreeMap::new())),
@@ -905,9 +913,16 @@ impl HubApp {
             mailbox_catalog: Mutex::new(Arc::new(
                 hub_net::mailbox_catalog::MailboxCatalog::default(),
             )),
-            mailbox_resources: mailbox_next::resources::AccountResourceRegistry::default(),
-            mailbox_acquisition: mailbox_next::acquisition::AcquisitionCoordinator::new(),
-            mailbox_request_sender: mailbox_next::requests::RequestSendCoordinator::default(),
+            mailbox_resources: mailbox::resources::AccountResourceRegistry::default(),
+            mailbox_foreground: std::sync::atomic::AtomicBool::new(!cfg!(any(
+                target_os = "android",
+                target_os = "ios"
+            ))),
+            mailbox_control: mailbox::requests::ControlCoordinator::new(
+                mailbox_acquisition.clone(),
+            ),
+            mailbox_acquisition,
+            mailbox_request_sender: mailbox::requests::RequestSendCoordinator::default(),
             short_codes: short_codes::ShortCodeState::default(),
             app_password: app_password::AppPasswordState::default(),
             store_audits: store_audits::DeferredStoreAudits::default(),
@@ -1859,3 +1874,7 @@ mod authority_install_tests {
         assert!(std::error::Error::source(&error).is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/paired_account.rs"]
+mod paired_account_test_support;

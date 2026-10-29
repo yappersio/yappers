@@ -4,14 +4,14 @@ use super::Shared;
 use crate::mailbox::{ServiceConfig, policy::DESCRIPTOR_REFRESH_MARGIN_MS, preparation::Prepared};
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         replies::DescribeReply,
         requests::Describe,
         service::{Descriptor, OPTIONAL_PUSH, OPTIONAL_WORK, StoreIntroduction},
     },
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::DESCRIPTOR_LIFETIME_MS;
+use hub_crypto::mailbox::DESCRIPTOR_LIFETIME_MS;
 use hub_mailbox_store::{ClockSample, RequestContext, Store, StoreError};
 
 impl Shared {
@@ -26,7 +26,7 @@ impl Shared {
         let certificate = if request.signup.is_some() {
             let (mut options, verified) = prepared.signup()?;
             options.require_work = self.work_bits(
-                hub_core::mailbox_next::work::WorkPurpose::SIGNUP,
+                hub_core::mailbox::work::WorkPurpose::SIGNUP,
                 server_time_ms.ok_or(StoreError::Clock)?,
             )? > 0;
             Some(CanonicalBytes::from_value(
@@ -52,7 +52,7 @@ impl Shared {
         &self,
         server_time_ms: Option<u64>,
         certificate: Option<
-            CanonicalBytes<hub_core::mailbox_next::provisioning::AllocationCertificate, 355>,
+            CanonicalBytes<hub_core::mailbox::provisioning::AllocationCertificate, 355>,
         >,
     ) -> Result<DescribeReply, StoreError> {
         let mut description = self.description.lock().map_err(|_| StoreError::Poisoned)?;

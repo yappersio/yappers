@@ -1,7 +1,7 @@
 //! Real signed decisions and receipts preserve the sender's frozen receipt preference.
 use super::*;
 use hub_store::{
-    OutboxReceiptApplyOutcome, OutboxState, mailbox_next::receipt_intent::ReceiptPreference,
+    OutboxReceiptApplyOutcome, OutboxState, mailbox::receipt_intent::ReceiptPreference,
 };
 
 #[path = "../../src/friend_request_outbound/receipt.rs"]

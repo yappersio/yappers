@@ -32,8 +32,7 @@ function appSnapshot(status: DeviceSnapshot["status"], accountId = ACCOUNT): App
       supportedSchemaVersion: 20,
       contentStorageDegraded: false,
       network: { state: "ready" },
-      mailbox: { state: "ready" },
-    },
+      },
     account: {
       state: "ready",
       accountId,

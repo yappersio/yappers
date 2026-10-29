@@ -42,6 +42,10 @@ pub(crate) const DECLARATION_REFRESH_MS: u64 = DAY_MS;
 #[derive(Default)]
 pub(crate) struct OwnDevicesState {
     label: Mutex<Option<DeviceLabel>>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "One account-owned declaration book indexes exact device generations."
+    )]
     declarations: Mutex<(Option<AccountId>, BTreeMap<(DeviceId, u32), Declared>)>,
     /// When this process last checked its own declaration, so maintenance checks once a day.
     pub(crate) declaration_checked_at: Mutex<Option<u64>>,

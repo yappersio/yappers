@@ -3888,8 +3888,8 @@ fn compare_opening_entries(
 }
 
 fn send_opening_ack(queue: &WriterQueue, peer: &PeerKnowledge) -> Result<(), ScopedSyncError> {
-    if let Some(round) = peer.opening.acknowledgement() {
-        if queue.enqueue_required(RoomScopedFrame {
+    if let Some(round) = peer.opening.acknowledgement()
+        && queue.enqueue_required(RoomScopedFrame {
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::OpsPush {
                 ops: RoomScopedOpsList::new(Vec::new())?,
@@ -3899,9 +3899,9 @@ fn send_opening_ack(queue: &WriterQueue, peer: &PeerKnowledge) -> Result<(), Sco
                     ..OpsPushExt::default()
                 },
             },
-        })? {
-            peer.opening.acknowledgement_sent();
-        }
+        })?
+    {
+        peer.opening.acknowledgement_sent();
     }
     Ok(())
 }
@@ -5911,9 +5911,8 @@ impl ChainAhead {
                 SCOPED_SYNC_PULL_CHAIN_READ,
             )?;
             self.exhausted = positions.len() < SCOPED_SYNC_PULL_CHAIN_READ;
-            match positions.last() {
-                Some((seq, operation_id)) => self.read = Some((*seq, Some(*operation_id))),
-                None => {}
+            if let Some((seq, operation_id)) = positions.last() {
+                self.read = Some((*seq, Some(*operation_id)))
             }
             self.positions.extend(positions);
         }
@@ -9760,6 +9759,10 @@ fn request_admitted_bundle_headers(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The bounded part is bound to its room, signed writer, peer continuation, hash and index."
+)]
 fn receive_own_bundle_part(
     app: &Arc<HubApp>,
     room: RoomId,
@@ -9808,11 +9811,10 @@ fn receive_own_bundle_part(
         if queue.enqueue_bulk(RoomScopedFrame {
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::KeyBundleFetch { hash, parts },
-        })? {
-            if let Some(pending) = peer.bundle_headers.get_mut(&hash) {
-                pending.header = Some(header);
-                schedule_bundle_retry(peer, hash, tokio::time::Instant::now(), 0);
-            }
+        })? && let Some(pending) = peer.bundle_headers.get_mut(&hash)
+        {
+            pending.header = Some(header);
+            schedule_bundle_retry(peer, hash, tokio::time::Instant::now(), 0);
         }
         return Ok(());
     }
@@ -9893,6 +9895,10 @@ impl BundleReadProbe {
     pub(super) fn pending_count(&self) -> usize {
         self.0.bundle_headers.len()
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The test receiver binds exact room, author, writer queue and part identity to its continuation."
+    )]
     pub(super) fn receive(
         &mut self,
         app: &Arc<HubApp>,
@@ -10089,9 +10095,10 @@ pub(super) struct HistoryReadProbe(PeerKnowledge);
 #[cfg(test)]
 impl HistoryReadProbe {
     pub(super) fn new(app: &Arc<HubApp>, room: RoomId, peer: AccountId) -> Self {
-        let mut knowledge = PeerKnowledge::default();
-        knowledge.history_session = Some(HistorySession::new(app, room, peer));
-        Self(knowledge)
+        Self(PeerKnowledge {
+            history_session: Some(HistorySession::new(app, room, peer)),
+            ..Default::default()
+        })
     }
     pub(super) fn select(
         &mut self,

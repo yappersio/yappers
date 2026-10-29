@@ -341,7 +341,6 @@ impl GeneratedViewerMember {
             .authorize_device(
                 &device,
                 endpoint,
-                MailboxInboxId::from_bytes([0x71; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -633,16 +632,18 @@ async fn viewer_answer_dials_a_member_outside_the_128_sample_and_refuses_blocked
         .await
         .contains(&rare.account_id())
     {
+        let rare_attempted = attempts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|remote| remote.id.as_bytes() == rare.endpoint_id().as_bytes());
+        let budget = runtime.session_budget_snapshot(Some(room)).await;
         assert!(
             tokio::time::Instant::now().duration_since(before) < Duration::from_secs(2),
             "direct viewer cover waited for a distant audit or random sample; rare_attempted={}, admitted={}, budget={:?}",
-            attempts
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|remote| remote.id.as_bytes() == rare.endpoint_id().as_bytes()),
+            rare_attempted,
             rare_dials.load(Ordering::SeqCst),
-            runtime.session_budget_snapshot(Some(room)).await,
+            budget,
         );
         tokio::time::advance(Duration::from_millis(50)).await;
         settle().await;

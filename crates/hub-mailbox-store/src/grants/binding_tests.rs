@@ -4,7 +4,7 @@ use super::*;
 use crate::test_support::Fixture;
 use hub_core::{
     bounded::BoundedBytes,
-    mailbox_next::{
+    mailbox::{
         allocation_binding::{AllocationBindingExtensions, grant_id},
         ids::AllocationId,
     },

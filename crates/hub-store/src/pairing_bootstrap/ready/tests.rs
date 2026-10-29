@@ -396,7 +396,7 @@ fn raw_row(store: &Store, account_id: AccountId) -> Option<Vec<u8>> {
 }
 
 /// Every bootstrap row, in key order: what a rejected step must leave as it was.
-fn raw_state(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn raw_state(store: &Store) -> Vec<crate::OwnedRow> {
     use redb::ReadableTable;
     let read = store.database().begin_read().unwrap();
     let table = read.open_table(schema::PAIRING_BOOTSTRAPS).unwrap();

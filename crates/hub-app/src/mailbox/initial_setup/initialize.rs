@@ -1,0 +1,176 @@
+//! Creation intent alone permits the first MRS; ordinary startup never reconstructs permission.
+//! Signup shares one original account opportunity; verified state commits before any Allocate.
+use super::*;
+use crate::{
+    HubApp, LocalDeviceNode,
+    mailbox::{fetch::FetchError, resources::store_turn_deadline},
+};
+use hub_net::{IrohEndpoint, IrohEndpointAddr, mailbox_catalog::ConfiguredMailbox};
+use tokio::time::{Instant, timeout_at};
+#[cfg(test)]
+mod tests;
+
+/// Admits a newly created account through its configured services and atomically installs setup.
+/// Requires the durable unused creation intent and the account's unlocked root.
+/// Existing accounts, restored accounts and repeated initialization are refused without reset.
+pub async fn initialize(
+    app: &HubApp,
+    root: &RootVaultSession,
+    node: &LocalDeviceNode,
+    now_ms: u64,
+) -> Result<(), InitialSetupError> {
+    let pending = app
+        .store()
+        .mailbox()
+        .initial_setup(node.identity().account_id())?
+        .filter(|intent| {
+            !intent.completed
+                && intent.device == node.identity().device_id()
+                && intent.generation == node.identity().device_generation()
+        })
+        .ok_or(InitialSetupError::Binding)?;
+    let current = app
+        .current_manifest_authority(node.identity().account_id())
+        .map_err(|_| InitialSetupError::Binding)?;
+    if current.operations().len() != 1
+        || current
+            .operations()
+            .first()
+            .is_none_or(|op| op.unsigned.governance_op_id.into_bytes() != pending.authorization)
+    {
+        return Err(InitialSetupError::Binding);
+    }
+    initialize_authorized(app, root, node, now_ms).await
+}
+
+async fn initialize_authorized(
+    app: &HubApp,
+    root: &RootVaultSession,
+    node: &LocalDeviceNode,
+    now_ms: u64,
+) -> Result<(), InitialSetupError> {
+    let account = node.identity().account_id();
+    if root.root().account_id() != account
+        || app
+            .store()
+            .mailbox()
+            .current_control_image(account)?
+            .is_some()
+    {
+        return Err(InitialSetupError::Binding);
+    }
+    let authority = ValidatedMailboxAuthority::validate(
+        account,
+        app.current_manifest_authority(account)
+            .map_err(|_| InitialSetupError::Binding)?
+            .operations()
+            .to_vec(),
+    )
+    .map_err(|_| InitialSetupError::Binding)?;
+    if authority.operations().len() != 1 {
+        return Err(InitialSetupError::Binding);
+    }
+    let catalog = app.mailbox_catalog()?;
+    let selected = catalog.stores().take(2).collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Err(InitialSetupError::Binding);
+    }
+    let resources = app.mailbox_resources.get(account)?;
+    let mut opportunity = resources.fetch.begin()?;
+    let began = Instant::now();
+    let mut admitted = Vec::new();
+    for (index, configured) in selected.iter().enumerate() {
+        let deadline = store_turn_deadline(opportunity.deadline(), selected.len() - index)?;
+        if let Ok(store) = admit(
+            root,
+            node.endpoint(),
+            configured,
+            &resources.client,
+            &mut opportunity,
+            now_ms,
+            began,
+            deadline,
+        )
+        .await
+        {
+            admitted.push(store);
+        }
+    }
+    if admitted.is_empty() {
+        return Err(FetchError::Deadline.into());
+    }
+    if Instant::now() >= opportunity.deadline() {
+        return Err(FetchError::Deadline.into());
+    }
+    let state = compose_initial_state(
+        root,
+        node.signing_device(),
+        &authority,
+        &admitted,
+        &mut hub_crypto::OsEntropy,
+    )?;
+    let prepared_authority = app
+        .store()
+        .mailbox()
+        .prepare_control_authority(account, authority)?;
+    let prepared_image = app
+        .store()
+        .mailbox()
+        .prepare_control_image(account, state, |store| {
+            catalog.pin(store).map(|pin| pin.service_key())
+        })?;
+    app.store()
+        .install_pairing_mailbox(prepared_authority, Some(prepared_image))?;
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Signup shares the configured pin, existing endpoint/client and original account deadline."
+)]
+pub(in crate::mailbox) async fn admit(
+    root: &RootVaultSession,
+    endpoint: &IrohEndpoint,
+    configured: &ConfiguredMailbox,
+    client: &hub_net::protocols::mailbox::MailboxClient,
+    opportunity: &mut crate::mailbox::fetch::FetchOpportunity,
+    now_ms: u64,
+    began: Instant,
+    deadline: Instant,
+) -> Result<InitialStore, InitialSetupError> {
+    for candidate in configured.endpoints() {
+        let mut destination = IrohEndpointAddr::new(*candidate);
+        for relay in configured.trusted_relays() {
+            destination = destination.with_relay_url(relay.clone());
+        }
+        let _trust = hub_net::trust_relays_for_attempt(
+            endpoint.id(),
+            *candidate,
+            configured.trusted_relays().iter().cloned(),
+        );
+        let result = timeout_at(deadline, async {
+            let session = client
+                .connect(endpoint, destination)
+                .await
+                .map_err(FetchError::from)?;
+            signup_on_session(
+                root,
+                configured,
+                &session,
+                opportunity,
+                None,
+                now_ms.saturating_add(began.elapsed().as_millis() as u64),
+                &mut hub_crypto::OsEntropy,
+            )
+            .await
+        })
+        .await;
+        if let Ok(Ok(admitted)) = result {
+            return Ok(admitted);
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    Err(FetchError::Deadline.into())
+}

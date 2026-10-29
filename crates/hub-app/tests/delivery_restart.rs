@@ -60,7 +60,7 @@ fn repository_delivery_and_verified_receipt_survive_restart() {
                         packet_seq: allocation.packet_seq,
                         created_at_ms: 1_000,
                         expires_at_ms: None,
-                        kind: PacketKind::FRIEND_REQUEST,
+                        kind: PacketKind::FRIEND_DECISION,
                         content_type: ContentType::new("application/octet-stream".to_owned())
                             .unwrap(),
                         schema_version: 1,

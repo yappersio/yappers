@@ -6,15 +6,9 @@ use hub_core::{
         HubCardGovernanceBootstrapRequestUnsigned, derive_hub_card_governance_bootstrap_request_id,
         derive_hub_card_hash,
     },
-    ids::{IrohEndpointId, MailboxInboxId},
-    manifest::{
-        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-        RelayUrls,
-    },
-    wire::{
-        FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
-        HubCardGovernanceBootstrapRequestNonce,
-    },
+    ids::IrohEndpointId,
+    manifest::{DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, RelayUrls},
+    wire::{HubCardGovernanceBootstrapPurpose, HubCardGovernanceBootstrapRequestNonce},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -50,7 +44,6 @@ impl Fixture {
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut entropy).unwrap());
         let endpoint_secret = iroh::SecretKey::from_bytes(&[19; 32]);
         let endpoint = IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes());
-        let mailbox = MailboxInboxId::from_bytes([20; 32]);
         let initial = root
             .authorize_device(
                 &device,

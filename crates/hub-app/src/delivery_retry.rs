@@ -108,10 +108,6 @@ pub struct DeliveryRetry<'app> {
     after_direct_hook: Option<AfterDirectHook>,
     #[cfg(test)]
     mailbox_submit_hook: Option<MailboxTransportHook>,
-    #[cfg(test)]
-    mailbox_refresh_hook: Option<MailboxTransportHook>,
-    #[cfg(test)]
-    after_mailbox_refresh_hook: Option<AfterMailboxRefreshHook>,
     /// Unit tests see a live link to the peer unless a test says otherwise (`None` asks the
     /// endpoint), so their attempts hedge the mailbox copy at [`MAILBOX_HEDGE_DELAY`].
     #[cfg(test)]
@@ -142,9 +138,6 @@ type AfterDirectHook = Arc<dyn Fn(DeliveryId) + Send + Sync>;
 type MailboxTransportHook = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
 >;
-
-#[cfg(test)]
-type AfterMailboxRefreshHook = Arc<dyn Fn(DeliveryId) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeliverySnapshot {
@@ -187,7 +180,7 @@ struct DirectFanOut<'attempt> {
 }
 
 enum DirectFanOutExit {
-    Finished(DirectFanOutOutcome),
+    Finished(Box<DirectFanOutOutcome>),
     RelationshipClosed { attempted: bool },
     DeliveryChanged,
 }
@@ -227,7 +220,7 @@ struct HedgedCopy {
 }
 
 enum FanOutEvent {
-    Dial(Option<DirectDialOutput>),
+    Dial(Option<Box<DirectDialOutput>>),
     HedgeStarted,
     HedgeSettled(MailboxAttempt),
 }
@@ -435,10 +428,6 @@ impl<'app> DeliveryRetry<'app> {
             #[cfg(test)]
             mailbox_submit_hook: None,
             #[cfg(test)]
-            mailbox_refresh_hook: None,
-            #[cfg(test)]
-            after_mailbox_refresh_hook: None,
-            #[cfg(test)]
             live_link_hook: Some(true),
         }
     }
@@ -470,18 +459,6 @@ impl<'app> DeliveryRetry<'app> {
     #[cfg(test)]
     fn with_mailbox_submit_hook(mut self, hook: MailboxTransportHook) -> Self {
         self.mailbox_submit_hook = Some(hook);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_mailbox_refresh_hook(mut self, hook: MailboxTransportHook) -> Self {
-        self.mailbox_refresh_hook = Some(hook);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_after_mailbox_refresh_hook(mut self, hook: AfterMailboxRefreshHook) -> Self {
-        self.after_mailbox_refresh_hook = Some(hook);
         self
     }
 
@@ -795,7 +772,7 @@ impl<'app> DeliveryRetry<'app> {
                 let mut envelope = delivery.envelope.clone();
                 if !matches!(
                     envelope.kind,
-                    PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION | PacketKind::GENERIC
+                    PacketKind::FRIEND_DECISION | PacketKind::GENERIC
                 ) {
                     report.unsupported = report.unsupported.saturating_add(1);
                     report.exact_outcome = exact_lane.map(|lane| {
@@ -900,6 +877,8 @@ impl<'app> DeliveryRetry<'app> {
                 if let Some(hook) = &self.after_direct_hook {
                     hook(delivery_id);
                 }
+
+                self.run_packet_network_attempt(&envelope, async {}).await?;
 
                 // Asking the responder for its manifest needs an accepted contact
                 // on both sides, which a friend request or decision in flight
@@ -1156,6 +1135,10 @@ impl<'app> DeliveryRetry<'app> {
             match attempt {
                 Ok(DeliveryFlow::Next) => {}
                 Ok(DeliveryFlow::Stop) => break,
+                Err(DeliveryRetryError::RelationshipClosed(_)) => {
+                    report.exact_outcome =
+                        exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
+                }
                 Err(error)
                     if exact_lane.is_some()
                         || matches!(
@@ -1352,12 +1335,12 @@ impl<'app> DeliveryRetry<'app> {
             // A dial's result goes first: its receipt holds back a copy due at the same time.
             let event = tokio::select! {
                 biased;
-                next = next_direct_result(&mut dials) => FanOutEvent::Dial(next),
+                next = next_direct_result(&mut dials) => FanOutEvent::Dial(next.map(Box::new)),
                 () = elapsed(grace.as_mut()) => FanOutEvent::Dial(None),
                 event = hedge_step(hedge.as_mut()) => event,
             };
             let next = match event {
-                FanOutEvent::Dial(next) => next,
+                FanOutEvent::Dial(next) => next.map(|output| *output),
                 FanOutEvent::HedgeStarted => {
                     if crate::message_history::is_direct_message_packet(envelope) {
                         tracing::info!(
@@ -1439,7 +1422,7 @@ impl<'app> DeliveryRetry<'app> {
             self.settle_hedged_copy(&lock, snapshot, copied, &mut outcome)
                 .await?;
         }
-        Ok(DirectFanOutExit::Finished(outcome))
+        Ok(DirectFanOutExit::Finished(Box::new(outcome)))
     }
 
     /// Records how a fan-out ended; `None` ends this delivery's attempt.
@@ -1457,7 +1440,7 @@ impl<'app> DeliveryRetry<'app> {
                     report.delivered = report.delivered.saturating_add(1);
                     report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted);
                 }
-                Some(outcome)
+                Some(*outcome)
             }
             DirectFanOutExit::RelationshipClosed { attempted } => {
                 if attempted {
@@ -1987,12 +1970,11 @@ mod tests {
     use hub_core::{
         governance::GovernanceRefs,
         hub_card::{HubCard, HubCardUnsigned},
-        ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId},
+        ids::{AccountId, DeliveryId, IrohEndpointId, ManifestId},
         manifest::{
-            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-            RelayUrls, derive_manifest_id,
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
-        wire::{ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, WireVersion},
+        wire::{ContentType, PacketKind, PayloadClass, WireVersion},
     };
     use hub_crypto::{
         DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, encrypt_packet_with_nonce,
@@ -2325,7 +2307,7 @@ mod tests {
     #[tokio::test]
     async fn stalled_network_does_not_block_local_cancel() {
         let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 80);
+        let delivery = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 80);
         let endpoint = test_endpoint(70).await;
         let (entered_tx, entered_rx) = oneshot::channel();
         let release = Arc::new(Semaphore::new(0));
@@ -2371,7 +2353,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn direct_candidate_timeout_drops_parked_transport() {
         let fixture = Arc::new(DeliveryFixture::new());
-        fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 81);
+        fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 81);
         let endpoint = test_endpoint(75).await;
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel::<()>();
@@ -2476,7 +2458,8 @@ mod tests {
     #[tokio::test]
     async fn late_network_result_cannot_overwrite_new_revision() {
         let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 100);
+        let delivery =
+            fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 100);
         let endpoint = test_endpoint(72).await;
         let (entered_tx, entered_rx) = oneshot::channel();
         let release = Arc::new(Semaphore::new(0));
@@ -2509,8 +2492,8 @@ mod tests {
 
     #[tokio::test]
     async fn exact_future_backoff_is_typed_and_recovery_bypasses_it() {
-        let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 110);
+        let fixture = Arc::new(AcceptedDeliveryFixture::new());
+        let delivery = fixture.enqueue_generic(110);
         fixture
             .app
             .store()
@@ -2523,14 +2506,24 @@ mod tests {
         let target = DeliveryRetryTarget {
             destination: &destination,
             mailbox: None,
-            local_device: &fixture.sender,
-            local_account: fixture.sender_account,
-            peer_account: fixture.recipient_account,
+            local_device: &fixture.local_device,
+            local_account: fixture.local_account,
+            peer_account: fixture.peer_account,
         };
         let retry = fixture
             .app
             .delivery_retry()
-            .with_direct_send_hook(counting_send_hook(Arc::clone(&sends)));
+            .with_direct_send_hook(Arc::new({
+                let sends = Arc::clone(&sends);
+                move |_| {
+                    sends.fetch_add(1, Ordering::Relaxed);
+                    Box::pin(async {
+                        Err(DirectSendFailure::FriendPacket(Box::new(
+                            hub_net::FriendPacketClientError::NoReceipt,
+                        )))
+                    })
+                }
+            }));
 
         let waiting = retry
             .flush_route_configured(
@@ -2569,7 +2562,7 @@ mod tests {
         };
         assert_eq!(failure.lane, ExactDeliveryLane::Generic);
         assert_eq!(failure.stage, ExactDeliveryFailureStage::ReceiptSettlement);
-        assert_eq!(failure.code, NonZeroU16::new(50).unwrap());
+        assert_eq!(failure.code, NonZeroU16::new(42).unwrap());
         endpoint.close().await;
     }
 

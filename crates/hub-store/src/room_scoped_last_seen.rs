@@ -467,7 +467,7 @@ mod tests {
 
         let newcomer = entry(1, 5, CREATED_AT_MS + 10);
         store
-            .put_room_scoped_last_seen(&[newcomer.clone()])
+            .put_room_scoped_last_seen(std::slice::from_ref(&newcomer))
             .unwrap();
         assert_eq!(
             store.room_scoped_last_seen(room(1)).unwrap(),
@@ -516,7 +516,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let later = entry(1, 3, CREATED_AT_MS + 60_000);
-        store.put_room_scoped_last_seen(&[later.clone()]).unwrap();
+        store
+            .put_room_scoped_last_seen(std::slice::from_ref(&later))
+            .unwrap();
 
         // An older or equal last seen leaves the row; a newer one replaces
         // it, whichever device's state it rests on.
@@ -575,7 +577,7 @@ mod tests {
         tombstone.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         tombstone.state.unsigned.sequence = 2;
         store
-            .put_room_scoped_last_seen(&[evidence.clone()])
+            .put_room_scoped_last_seen(std::slice::from_ref(&evidence))
             .unwrap();
         store
             .put_room_scoped_last_seen(&[tombstone.clone()])
@@ -622,7 +624,7 @@ mod tests {
         hidden.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         hidden.state.unsigned.sequence = 2;
         store
-            .put_room_scoped_last_seen(&[heartbeat.clone()])
+            .put_room_scoped_last_seen(std::slice::from_ref(&heartbeat))
             .unwrap();
         store.put_room_scoped_last_seen(&[hidden.clone()]).unwrap();
         assert_eq!(

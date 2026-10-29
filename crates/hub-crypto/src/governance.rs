@@ -264,5 +264,5 @@ pub fn verify_governance_operation_crypto(
     account_id: hub_core::ids::AccountId,
     operation: &GovernanceEnvelope,
 ) -> Result<(), CryptoError> {
-    crate::mailbox_next::verify_mailbox_governance_operation(account_id, operation)
+    crate::mailbox::verify_mailbox_governance_operation(account_id, operation)
 }

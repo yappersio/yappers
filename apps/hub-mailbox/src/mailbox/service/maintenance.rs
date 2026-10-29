@@ -1,7 +1,7 @@
 //! Bounded background turns and fixed-field diagnostics never block foreground hinting.
 
 use super::Shared;
-use hub_core::mailbox_next::{ids::AllocationId, ops::FrameKind};
+use hub_core::mailbox::{ids::AllocationId, ops::FrameKind};
 use hub_mailbox_store::{ClockSample, StoreError};
 use std::sync::atomic::Ordering;
 

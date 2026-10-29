@@ -1,8 +1,8 @@
 //! Current exact contact intents share the existing live hedge and relationship fence.
 //! No card mailbox fields, single-copy ledger, expiry renewal or delete RPC exists here.
 use super::*;
-use crate::mailbox_next::{
-    fetch::MAX_FETCH_TIME,
+use crate::mailbox::{
+    fetch::FetchOpportunity,
     resources::{AccountResources, store_turn_deadline},
     send::{
         SendOpportunity, SendWork,
@@ -11,7 +11,7 @@ use crate::mailbox_next::{
         next_work,
     },
 };
-use hub_core::mailbox_next::copy::Wake;
+use hub_core::mailbox::copy::Wake;
 use tokio::time::{Instant, timeout_at};
 
 impl DeliveryMailboxTarget {
@@ -112,11 +112,11 @@ impl DeliveryRetry<'_> {
         let result = self
             .maintain_mailbox_copy(endpoint, &target, delivery, now_ms)
             .await?;
-        let key = hub_store::mailbox_next::send_intent::SendKey {
+        let key = hub_store::mailbox::send_intent::SendKey {
             account: packet.from_account,
             logical_id: packet.delivery_id,
             revision: packet.delivery_revision,
-            kind: hub_core::mailbox_next::copy::InnerKind::PACKET,
+            kind: hub_core::mailbox::copy::InnerKind::PACKET,
         };
         let committed = self
             .app
@@ -146,16 +146,16 @@ impl DeliveryRetry<'_> {
             return Ok(false);
         }
         let repo = self.app.store().mailbox();
-        let key = hub_store::mailbox_next::send_intent::SendKey {
+        let key = hub_store::mailbox::send_intent::SendKey {
             account: envelope.from_account,
             logical_id: envelope.delivery_id,
             revision: envelope.delivery_revision,
-            kind: hub_core::mailbox_next::copy::InnerKind::PACKET,
+            kind: hub_core::mailbox::copy::InnerKind::PACKET,
         };
         let intent = repo
             .load_send(key)
             .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?;
-        if !intent.is_some_and(|intent| intent.row.inner_hash.is_none()) {
+        if intent.is_none_or(|intent| intent.row.inner_hash.is_some()) {
             return Ok(false);
         }
         let current = repo
@@ -209,7 +209,11 @@ impl DeliveryRetry<'_> {
             .app
             .mailbox_catalog()
             .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?;
-        let until = Instant::now() + MAX_FETCH_TIME;
+        let opportunity = resources
+            .fetch
+            .begin()
+            .map_err(|error| DeliveryRetryError::MailboxFetch(Box::new(error)))?;
+        let until = opportunity.deadline();
         let db = self.app.shared_store();
         let device = Arc::clone(&target.sender);
         let artifact = envelope.clone();
@@ -222,18 +226,22 @@ impl DeliveryRetry<'_> {
             hub_core::push::PushWakeClass::CALL => Wake::CALL,
             _ => Wake::MESSAGE,
         };
-        let key = blocking(&resources, until, move || {
-            packet(
-                &db,
-                &device,
-                &artifact,
-                |service| configured.pin(service).map(|pin| pin.service_key()),
-                now_ms,
-                wake,
-            )
-        })
-        .await?;
+        let key = self
+            .blocking(&resources, &opportunity, until, move || {
+                packet(
+                    &db,
+                    &device,
+                    &artifact,
+                    |service| configured.pin(service).map(|pin| pin.service_key()),
+                    now_ms,
+                    wake,
+                )
+            })
+            .await?;
         let runtime = ContactAttemptRuntime {
+            #[cfg(test)]
+            scripted: None,
+            admission: &opportunity,
             store: self.app.shared_store(),
             device: Arc::clone(&target.sender),
             blocking: Arc::clone(&resources.setup),
@@ -248,14 +256,15 @@ impl DeliveryRetry<'_> {
             live_started_at_ms: Some(now_ms),
             authority_ready: 3,
         };
-        let work = blocking(&resources, until, move || {
-            let row = db
-                .mailbox()
-                .load_send(key)?
-                .ok_or(hub_store::mailbox_next::MailboxError::NotFound)?;
-            next_work(&row.row, facts).map_err(MaterializeError::from)
-        })
-        .await?;
+        let work = self
+            .blocking(&resources, &opportunity, until, move || {
+                let row = db
+                    .mailbox()
+                    .load_send(key)?
+                    .ok_or(hub_store::mailbox::MailboxError::NotFound)?;
+                next_work(&row.row, facts).map_err(MaterializeError::from)
+            })
+            .await?;
         let actions = work
             .into_iter()
             .filter(|work| {
@@ -305,25 +314,33 @@ impl DeliveryRetry<'_> {
             MailboxMaintenance::Failed
         })
     }
-}
-async fn blocking<T: Send + 'static>(
-    resources: &Arc<AccountResources>,
-    deadline: Instant,
-    work: impl FnOnce() -> Result<T, MaterializeError> + Send + 'static,
-) -> Result<T, DeliveryRetryError> {
-    let permit = timeout_at(deadline, Arc::clone(&resources.setup).acquire_owned())
+    async fn blocking<T: Send + 'static>(
+        &self,
+        resources: &Arc<AccountResources>,
+        opportunity: &FetchOpportunity,
+        deadline: Instant,
+        work: impl FnOnce() -> Result<T, MaterializeError> + Send + 'static,
+    ) -> Result<T, DeliveryRetryError> {
+        let permit = timeout_at(deadline, Arc::clone(&resources.setup).acquire_owned())
+            .await
+            .map_err(|_| DeliveryRetryError::MailboxRouteStale)?
+            .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?;
+        let lease = opportunity.lease();
+        #[cfg(test)]
+        if self.mailbox_submit_hook.is_some() {
+            let (_permit, _lease) = (permit, lease);
+            return work().map_err(|error| DeliveryRetryError::MailboxMaterialize(Box::new(error)));
+        }
+        timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || {
+                let (_permit, _lease) = (permit, lease);
+                work()
+            }),
+        )
         .await
         .map_err(|_| DeliveryRetryError::MailboxRouteStale)?
-        .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?;
-    timeout_at(
-        deadline,
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            work()
-        }),
-    )
-    .await
-    .map_err(|_| DeliveryRetryError::MailboxRouteStale)?
-    .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?
-    .map_err(|error| DeliveryRetryError::MailboxMaterialize(Box::new(error)))
+        .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?
+        .map_err(|error| DeliveryRetryError::MailboxMaterialize(Box::new(error)))
+    }
 }

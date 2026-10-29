@@ -3,14 +3,14 @@ use super::*;
 use hub_core::{
     bounded::BoundedVec,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         bootstrap::{PairingSlotTarget, SlotProposal, SlotProposalBatch},
         ids::{AllocationId, StoreId},
     },
     pairing::{PairingSlotProposals, PairingSlotTargets},
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::{SlotProposalContext, slot_id};
+use hub_crypto::mailbox::{SlotProposalContext, slot_id};
 
 fn batch(f: &Fixture, targets: &[(u8, u8)]) -> SlotProposalBatch {
     let context = SlotProposalContext::pairing(
@@ -155,7 +155,7 @@ fn recovery_preparation_and_verification_refuse_signed_nonmember_batches() {
             targets
         };
         let invalid = batch(&f, &named);
-        hub_crypto::mailbox_next::verify_pairing_slot_proposals(&invalid, &f.transcript).unwrap();
+        hub_crypto::mailbox::verify_pairing_slot_proposals(&invalid, &f.transcript).unwrap();
         f.proposal.ext.slot_proposals = Some(PairingSlotProposals::from_batch(&invalid).unwrap());
         hub_crypto::verify_pairing_stable_device_proof(
             f.proposal.signing_public_key,

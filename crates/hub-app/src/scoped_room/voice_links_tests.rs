@@ -829,13 +829,6 @@ fn revoke_the_device_in_voice(
         .governance_heads
         .as_slice()
         .to_vec();
-    let mailbox = governance
-        .complete()
-        .authority_snapshot()
-        .expect("the account's authority")
-        .manifest()
-        .id_body
-        .mailbox_inbox_id;
     let root = store
         .vault()
         .unlock_root_password(
@@ -850,7 +843,6 @@ fn revoke_the_device_in_voice(
         .authorize_device(
             &second,
             CoreEndpointId::from_bytes([0x5e; 32]),
-            mailbox,
             GovernanceRefs::new(parents.clone()).expect("parents"),
             1,
         )

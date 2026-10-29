@@ -10,7 +10,7 @@
 
 use crate::{
     codec::{CanonicalBytes, WireBody, extensions},
-    mailbox_next::{mailbox_body, request::RequestPlain},
+    mailbox::{mailbox_body, request::RequestPlain},
     message::MessageType,
     request_work::RequestWork,
 };

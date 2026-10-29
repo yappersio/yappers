@@ -13,7 +13,7 @@ use crate::{
 };
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    mailbox_next::storage_types::counters::GlobalUsage,
+    mailbox::storage_types::counters::GlobalUsage,
 };
 use redb::{Database, Durability, ReadableDatabase, TableHandle};
 use std::{
@@ -77,7 +77,7 @@ impl Store {
             return Err(StoreError::Malformed);
         }
         let encoded = encode_canonical_body(&config.supported_plan)?;
-        decode_canonical_body::<hub_core::mailbox_next::provisioning::Plan>(&encoded)?;
+        decode_canonical_body::<hub_core::mailbox::provisioning::Plan>(&encoded)?;
         preflight::validate_paths(message_path, ledger_path, &config)?;
         let ledger_cache = (config.cache_bytes / 8).max(1);
         let mut builder = Database::builder();

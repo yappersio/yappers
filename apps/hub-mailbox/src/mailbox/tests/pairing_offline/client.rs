@@ -9,7 +9,7 @@ pub(super) async fn joiner_only(
     contacts: &[(MailboxSession, Put)],
     now: u64,
 ) {
-    hub_crypto::mailbox_next::verify_certificate(approval.account, &approval.certificate).unwrap();
+    hub_crypto::mailbox::verify_certificate(approval.account, &approval.certificate).unwrap();
     let activation = device
         .signing_key()
         .activate_device(
@@ -27,7 +27,7 @@ pub(super) async fn joiner_only(
             1,
         )
         .unwrap();
-    let activation = CanonicalBytes::<ActivationEnvelope, 2048>::from_value(&activation).unwrap();
+    let activation = CanonicalBytes::<GovernanceEnvelope, 2048>::from_value(&activation).unwrap();
     for (index, (session, roster)) in sessions.iter().zip(&approval.rosters).enumerate() {
         let foreign = AllocationId::from_bytes([199; 32]);
         let foreign_key = device
@@ -36,8 +36,7 @@ pub(super) async fn joiner_only(
         let mut wrong = Auth {
             role: AuthRole::SLOT,
             allocation: foreign,
-            slot: hub_crypto::mailbox_next::slot_id(foreign_key.public_key(), roster.store_id)
-                .unwrap(),
+            slot: hub_crypto::mailbox::slot_id(foreign_key.public_key(), roster.store_id).unwrap(),
             activation: Some(activation.clone()),
             signature: zero(),
             ext: Default::default(),
@@ -57,7 +56,7 @@ pub(super) async fn joiner_only(
         let key = device
             .derive_mailbox_slot(roster.store_id, roster.allocation)
             .unwrap();
-        let slot = hub_crypto::mailbox_next::slot_id(key.public_key(), roster.store_id).unwrap();
+        let slot = hub_crypto::mailbox::slot_id(key.public_key(), roster.store_id).unwrap();
         let mut auth = Auth {
             role: AuthRole::SLOT,
             allocation: roster.allocation,
@@ -77,7 +76,7 @@ pub(super) async fn joiner_only(
         assert!(matches!(
             session.authenticate([30; 16], &auth).await,
             Err(ClientError::Refused {
-                code: hub_core::mailbox_next::error::ErrorCode::AUTH_FAILED,
+                code: hub_core::mailbox::error::ErrorCode::AUTH_FAILED,
                 ..
             })
         ));

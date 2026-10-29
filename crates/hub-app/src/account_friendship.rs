@@ -354,7 +354,7 @@ pub enum AccountFriendControlError {
     Code(hub_core::friend_code::FriendCodeError),
     /// Current mailbox setup or discovery could not establish shareable public access.
     #[error(transparent)]
-    Discovery(#[from] crate::mailbox_next::codes::CodeError),
+    Discovery(#[from] crate::mailbox::codes::CodeError),
     #[error("friend operation failed ({operation}) and account network refresh failed ({refresh})")]
     OperationAndRefreshFailed {
         operation: Box<AccountFriendControlError>,

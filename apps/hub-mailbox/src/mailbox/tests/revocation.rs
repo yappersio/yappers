@@ -1,7 +1,7 @@
 //! Every slot-owned operation rechecks revocation after an existing connection's Auth.
 
 use super::{fixture::*, work_isolation::acknowledge};
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     error::{ErrorCode, ErrorReply},
     inbox::{Get, Pending},
     records::{RecordHead, RecordKind},
@@ -58,7 +58,7 @@ fn publication(f: &Fixture) -> RecordPut {
                 record_id: [137; 32],
                 page_count: 1,
                 total_bytes: u32::try_from(page.len()).unwrap(),
-                digest: hub_crypto::mailbox_next::record_digest([page.as_slice()]).unwrap(),
+                digest: hub_crypto::mailbox::record_digest([page.as_slice()]).unwrap(),
                 plaintext_hash: [138; 32],
                 publisher_slot: f.slots[0],
                 expected_current: None,

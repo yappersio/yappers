@@ -61,13 +61,13 @@ fn install(
         local.operations().to_vec(),
     )
     .map_err(|_| AccountRestoreReason::InvalidHistory)?;
-    let proof = crate::mailbox_next::restore::prepare_recovery_history(
+    let proof = crate::mailbox::restore::prepare_recovery_history(
         app.store(),
         identity.account_id(),
         &gathered.candidates,
         std::slice::from_ref(&complete_local),
         false,
-        crate::mailbox_next::restore::RecoveryHistoryBinding {
+        crate::mailbox::restore::RecoveryHistoryBinding {
             claimant: identity.iroh_endpoint_id(),
             nonce: keys.nonce,
         },
@@ -76,7 +76,7 @@ fn install(
     let catalog = app
         .mailbox_catalog()
         .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
-    let recovery = crate::mailbox_next::restore::prepare_recovery(
+    let recovery = crate::mailbox::restore::prepare_recovery(
         app.store(),
         identity.account_id(),
         gathered.candidates,
@@ -199,6 +199,10 @@ fn install(
     }
     app.rebuild_current_account_authority(identity.account_id())
         .map_err(|_| AccountRestoreReason::ActivationFailed)?;
+    super::slot::admit(app, &keys.root, keys.device.device()).map_err(|error| {
+        tracing::debug!(?error, "restored own slot admission remains pending");
+        AccountRestoreReason::ActivationFailed
+    })?;
     app.rebuild_account_view(identity.account_id())
         .map_err(|_| AccountRestoreReason::ActivationFailed)?;
     Ok(())

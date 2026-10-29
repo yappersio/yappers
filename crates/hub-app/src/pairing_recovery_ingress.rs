@@ -128,6 +128,13 @@ impl PairingRecoveryIngress {
         &self,
         account_id: hub_core::ids::AccountId,
     ) -> Result<(), PairingRecoveryServiceError> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::infallible_destructuring_match,
+                reason = "Tests also exercise a synthetic endpoint; production has only bound endpoints."
+            )
+        )]
         let endpoint = match &self.endpoint {
             RecoveryEndpoint::Bound(endpoint) => endpoint,
             #[cfg(test)]
@@ -563,18 +570,19 @@ mod tests {
         fixture: &Fixture,
         endpoint: IrohEndpointId,
     ) -> hub_core::account_governance::AccountGovernanceRequest {
+        let manifest = source.bundle().manifest.decode().unwrap();
         fixture
             .new_device()
             .sign_account_governance_request(AccountGovernanceRequestUnsigned {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                account_id: source.bundle().manifest.id_body.account_id,
-                target_manifest_id: source.bundle().manifest.manifest_id,
+                account_id: manifest.id_body.account_id,
+                target_manifest_id: manifest.manifest_id,
                 target_heads: source.bundle().catch_up.governance_heads.clone(),
                 bootstrap_hash: source.bootstrap_hash(),
                 requester_device_id: fixture.new_device().device_id(),
                 requester_device_generation: fixture.new_device().generation(),
-                requester_manifest_id: source.bundle().manifest.manifest_id,
+                requester_manifest_id: manifest.manifest_id,
                 initiator_endpoint_id: fixture.transcript().offer.initiator_endpoint_id,
                 responder_endpoint_id: endpoint,
                 request_nonce: AccountGovernanceRequestNonce::from_bytes([91; 32]),

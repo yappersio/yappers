@@ -2,17 +2,16 @@ use std::{path::PathBuf, sync::Arc};
 
 use clap::Subcommand;
 use hub_app::{
-    FriendDeliveryPath, HubApp, MailboxInbox, MailboxPollRequestIds, resolve_friend_code,
-    send_friend_accept, send_friend_request,
+    FriendDeliveryPath, HubApp, MailboxInbox, resolve_friend_code, send_friend_accept,
+    send_friend_request,
 };
 use hub_core::{friend::FriendDisplayName, friend_code::FriendCode, ids::FriendRequestId};
-use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::EndpointMode;
 use hub_store::HubCardPutOutcome;
 
 use super::{
     OutputMode, encode_id,
-    hub_key::{HubKeyCommandError, load_mailbox_route},
+    hub_key::{HubKeyCommandError, configure_mailbox},
     write_json,
 };
 
@@ -22,9 +21,9 @@ mod packet;
 pub enum FriendCommand {
     /// Resolve and durably import one signed peer HubCard.
     Resolve {
-        /// Shareable hub1 friend code.
+        /// Permanent yapcode1 code or full hubfriend1 invite.
         code: String,
-        /// Hub-owned mailbox endpoint JSON. Defaults to HUB_DEFAULT_MAILBOX_CONFIG.
+        /// Pinned signed mailbox catalog JSON. Defaults to HUB_MAILBOX_CATALOG.
         #[arg(long)]
         mailbox_config: Option<PathBuf>,
         /// Use loopback-only Iroh transport for local development.
@@ -33,12 +32,12 @@ pub enum FriendCommand {
     },
     /// Resolve a code, author a durable request, then try direct and mailbox delivery.
     Request {
-        /// Shareable hub1 friend code.
+        /// Permanent yapcode1 code or full hubfriend1 invite.
         code: String,
         /// Display name exposed with the pre-acceptance request.
         #[arg(long)]
         display_name: String,
-        /// Hub-owned mailbox endpoint JSON. Defaults to HUB_DEFAULT_MAILBOX_CONFIG.
+        /// Pinned signed mailbox catalog JSON. Defaults to HUB_MAILBOX_CATALOG.
         #[arg(long)]
         mailbox_config: Option<PathBuf>,
         /// Use loopback-only Iroh transport for local development.
@@ -47,7 +46,7 @@ pub enum FriendCommand {
     },
     /// Fetch and process one bounded mailbox batch.
     Poll {
-        /// Hub-owned mailbox endpoint JSON. Defaults to HUB_DEFAULT_MAILBOX_CONFIG.
+        /// Pinned signed mailbox catalog JSON. Defaults to HUB_MAILBOX_CATALOG.
         #[arg(long)]
         mailbox_config: Option<PathBuf>,
         /// Use loopback-only Iroh transport for local development.
@@ -60,7 +59,7 @@ pub enum FriendCommand {
     Accept {
         /// Request id printed by `friend pending`.
         request_id: String,
-        /// Hub-owned mailbox endpoint JSON. Defaults to HUB_DEFAULT_MAILBOX_CONFIG.
+        /// Pinned signed mailbox catalog JSON. Defaults to HUB_MAILBOX_CATALOG.
         #[arg(long)]
         mailbox_config: Option<PathBuf>,
         /// Use loopback-only Iroh transport for local development.
@@ -74,7 +73,7 @@ pub enum FriendCommand {
         /// ASCII media/schema label.
         #[arg(long, default_value = "application/octet-stream")]
         content_type: String,
-        /// Hub-owned mailbox endpoint JSON. Defaults to HUB_DEFAULT_MAILBOX_CONFIG.
+        /// Pinned signed mailbox catalog JSON. Defaults to HUB_MAILBOX_CATALOG.
         #[arg(long)]
         mailbox_config: Option<PathBuf>,
         /// Use loopback-only Iroh transport for local development.
@@ -85,7 +84,7 @@ pub enum FriendCommand {
     Retry {
         /// Peer account id.
         peer_account_id: String,
-        /// Hub-owned mailbox endpoint JSON. Defaults to HUB_DEFAULT_MAILBOX_CONFIG.
+        /// Pinned signed mailbox catalog JSON. Defaults to HUB_MAILBOX_CATALOG.
         #[arg(long)]
         mailbox_config: Option<PathBuf>,
         /// Use loopback-only Iroh transport for local development.
@@ -150,8 +149,8 @@ async fn accept(
     output: OutputMode,
 ) -> Result<(), FriendCommandError> {
     let request_id = parse_request_id(&request_id)?;
-    let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
+    configure_mailbox(&app, mailbox_config.as_deref())?;
     let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
@@ -177,8 +176,8 @@ async fn poll(
     local_only: bool,
     output: OutputMode,
 ) -> Result<(), FriendCommandError> {
-    let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = Arc::new(HubApp::open(None)?);
+    configure_mailbox(&app, mailbox_config.as_deref())?;
     let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
@@ -190,70 +189,41 @@ async fn poll(
         let now_ms = super::hub_key::current_time_ms()?;
         let local = node.prepare_local_hub_card(&app, now_ms)?;
         node.publish_local_hub_card(&app, &local, now_ms).await?;
-        let proof = local
-            .card()
-            .unsigned
-            .inline_manifest_proof
-            .clone()
-            .ok_or(FriendCommandError::LocalManifestProofUnavailable)?;
-        let inbox = MailboxInbox::new(Arc::clone(&app), node.shared_signing_device(), proof)?;
-        let inbox = Arc::new(inbox);
-        let mut ids = [0_u8; 32];
-        OsEntropy.fill(&mut ids)?;
-        let mut report = inbox
-            .poll(
-                node.endpoint(),
-                route.destination(),
-                MailboxPollRequestIds {
-                    fetch: hub_core::ids::MailboxRequestId::from_bytes(
-                        ids[..16].try_into().unwrap(),
-                    ),
-                    lease_ack: hub_core::ids::MailboxRequestId::from_bytes(
-                        ids[16..].try_into().unwrap(),
-                    ),
-                },
-                now_ms,
-                16,
-            )
-            .await?;
-        // Admitted packets owe their receipts through durable obligations. Return them before
-        // the node shuts down, as the desktop's poll runtime does after each poll.
-        let sent = inbox
-            .retry_receipt_obligations(node.endpoint(), super::hub_key::current_time_ms()?)
-            .await;
-        report.receipt_returns_acknowledged =
-            report.receipt_returns_acknowledged.saturating_add(sent);
-        report.receipt_returns_failed = report.receipt_returns_failed.saturating_sub(sent);
+        let inbox = MailboxInbox::new(
+            Arc::clone(&app),
+            node.identity().account_id(),
+            node.shared_signing_device(),
+        );
+        let report = inbox.fetch(node.endpoint()).await?;
+        app.complete_incoming_controls(
+            node.endpoint(),
+            node.identity().account_id(),
+            node.shared_signing_device(),
+        )
+        .await
+        .map_err(|error| FriendCommandError::Control(Box::new(error)))?;
         Ok::<_, FriendCommandError>(report)
     }
     .await;
     node.shutdown().await;
     let report = result?;
+    let value = serde_json::json!({
+        "stores_selected": report.stores_selected,
+        "stores_connected": report.stores_connected,
+        "setup_failed": report.setup_failed,
+        "items": report.items,
+        "charged_bytes": report.charged_bytes,
+        "bodies": report.bodies,
+        "acknowledged": report.acknowledged,
+        "bounded_stop": report.bounded_stop,
+        "issues": report.issues,
+    });
     if output.is_json() {
-        write_json(&serde_json::json!({
-            "fetched": report.fetched,
-            "packets_admitted": report.packets_admitted,
-            "receipts_applied": report.receipts_applied,
-            "receipt_returns_acknowledged": report.receipt_returns_acknowledged,
-            "receipt_returns_failed": report.receipt_returns_failed,
-            "rejected": report.rejected,
-            "lease_items_acknowledged": report.lease_items_acknowledged,
-        }))?;
+        write_json(&value)?;
     } else {
-        println!("fetched={}", report.fetched);
-        println!("packets_admitted={}", report.packets_admitted);
-        println!("receipts_applied={}", report.receipts_applied);
-        println!(
-            "receipt_returns_acknowledged={}",
-            report.receipt_returns_acknowledged
-        );
-        println!("receipt_returns_failed={}", report.receipt_returns_failed);
-        println!("rejected={}", report.rejected);
-        println!(
-            "lease_items_acknowledged={}",
-            report.lease_items_acknowledged
-        );
+        println!("{}", serde_json::to_string_pretty(&value)?);
     }
+
     Ok(())
 }
 
@@ -313,10 +283,9 @@ async fn request(
     local_only: bool,
     output: OutputMode,
 ) -> Result<(), FriendCommandError> {
-    let code = FriendCode::parse(&code)?;
     let display_name = FriendDisplayName::new(display_name)?;
-    let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
+    configure_mailbox(&app, mailbox_config.as_deref())?;
     let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
@@ -328,7 +297,7 @@ async fn request(
         let now_ms = super::hub_key::current_time_ms()?;
         let local = node.prepare_local_hub_card(&app, now_ms)?;
         node.publish_local_hub_card(&app, &local, now_ms).await?;
-        let peer = resolve_friend_code(&app, &node, code).await?;
+        let peer = resolve_input(&app, &node, &code).await?;
         send_friend_request(
             &app,
             &node,
@@ -355,8 +324,8 @@ fn write_delivery(
         write_json(&serde_json::json!({
             "peer_account_id": encode_id(delivery.peer_account.as_bytes()),
             "request_id": encode_id(delivery.request_id.as_bytes()),
-            "delivery_id": encode_id(delivery.delivery_id.as_bytes()),
-            "packet_id": encode_id(delivery.packet_id.as_bytes()),
+            "delivery_id": delivery.delivery_id.map(|id| encode_id(id.as_bytes())),
+            "packet_id": delivery.packet_id.map(|id| encode_id(id.as_bytes())),
             "delivery_path": path,
             "receipt_verified": delivery.path == FriendDeliveryPath::DirectReceipt,
             "outbox_pending": delivery.path != FriendDeliveryPath::DirectReceipt,
@@ -367,8 +336,12 @@ fn write_delivery(
             encode_id(delivery.peer_account.as_bytes())
         );
         println!("request_id={}", encode_id(delivery.request_id.as_bytes()));
-        println!("delivery_id={}", encode_id(delivery.delivery_id.as_bytes()));
-        println!("packet_id={}", encode_id(delivery.packet_id.as_bytes()));
+        if let Some(id) = delivery.delivery_id {
+            println!("delivery_id={}", encode_id(id.as_bytes()));
+        }
+        if let Some(id) = delivery.packet_id {
+            println!("packet_id={}", encode_id(id.as_bytes()));
+        }
         println!("delivery_path={path}");
         println!(
             "receipt_verified={}",
@@ -407,9 +380,8 @@ async fn resolve(
     local_only: bool,
     output: OutputMode,
 ) -> Result<(), FriendCommandError> {
-    let code = FriendCode::parse(&code)?;
-    let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
+    configure_mailbox(&app, mailbox_config.as_deref())?;
     let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
@@ -417,7 +389,7 @@ async fn resolve(
         EndpointMode::Public
     };
     let node = unlocked.bind(mode).await?;
-    let result = resolve_friend_code(&app, &node, code).await;
+    let result = resolve_input(&app, &node, &code).await;
     node.shutdown().await;
     let resolved = result?;
     let imported = resolved.imported();
@@ -444,6 +416,25 @@ async fn resolve(
     Ok(())
 }
 
+async fn resolve_input(
+    app: &HubApp,
+    node: &hub_app::LocalDeviceNode,
+    input: &str,
+) -> Result<hub_app::ResolvedFriendCode, FriendCommandError> {
+    if input.starts_with(hub_core::friend_invite::FRIEND_INVITE_PREFIX) {
+        let invite = hub_core::friend_invite::FriendInvite::parse(input)?;
+        Ok(hub_app::import_friend_invite_on_endpoint(
+            app,
+            node.endpoint(),
+            node.identity().account_id(),
+            &invite,
+        )
+        .await?)
+    } else {
+        Ok(resolve_friend_code(app, node, FriendCode::parse(input)?).await?)
+    }
+}
+
 const fn put_outcome(outcome: HubCardPutOutcome) -> &'static str {
     match outcome {
         HubCardPutOutcome::Inserted => "inserted",
@@ -456,8 +447,6 @@ const fn put_outcome(outcome: HubCardPutOutcome) -> &'static str {
 pub enum FriendCommandError {
     #[error("local account is not initialized")]
     AccountNotInitialized,
-    #[error("local HubCard has no inline manifest proof")]
-    LocalManifestProofUnavailable,
     #[error("request id must be 32 lowercase hexadecimal characters")]
     InvalidRequestId,
     #[error("account id must be 64 lowercase hexadecimal characters")]
@@ -470,6 +459,8 @@ pub enum FriendCommandError {
     PayloadTooLarge,
     #[error(transparent)]
     FriendCode(#[from] hub_core::friend_code::FriendCodeError),
+    #[error(transparent)]
+    FriendInvite(#[from] hub_core::friend_invite::FriendInviteError),
     #[error(transparent)]
     MailboxConfig(#[from] HubKeyCommandError),
     #[error(transparent)]
@@ -486,6 +477,8 @@ pub enum FriendCommandError {
     AccountView(#[from] hub_store::AccountViewCheckpointStoreError),
     #[error(transparent)]
     MailboxInbox(#[from] hub_app::MailboxInboxError),
+    #[error(transparent)]
+    Control(Box<hub_app::mailbox::requests::ControlError>),
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
     #[error(transparent)]

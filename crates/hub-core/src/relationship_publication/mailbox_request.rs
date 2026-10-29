@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use crate::mailbox_next::request::RequestPlain;
+use crate::mailbox::request::RequestPlain;
 
 /// Hashes canonical unsigned R, including ext and excluding only its signature.
 /// Computing an ID does not authorize a node; admission additionally needs its

@@ -5,7 +5,7 @@ use super::*;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         allocation_binding::{AllocationBindingExtensions, grant_id},
         grants::{Grant, GrantKind, GrantState, GrantUpdate},
         requests::GrantBatch,
@@ -38,7 +38,7 @@ fn publish(
     f: &Fixture,
     tags: impl Iterator<Item = u8>,
     revision: u32,
-) -> Result<crate::StoreCommit<hub_core::mailbox_next::replies::GrantBatchReply>> {
+) -> Result<crate::StoreCommit<hub_core::mailbox::replies::GrantBatchReply>> {
     let mut updates = tags.map(|tag| update(f, tag, revision)).collect::<Vec<_>>();
     updates.sort_by_key(|bytes| bytes.decode().unwrap().id);
     f.store.grant_batch(

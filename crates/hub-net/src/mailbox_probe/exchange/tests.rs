@@ -9,7 +9,7 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
     ids::IrohEndpointId,
-    mailbox_next::{
+    mailbox::{
         ops::{FrameKind, MailboxFrame},
         replies::DescribeReply,
     },

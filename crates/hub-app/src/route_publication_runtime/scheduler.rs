@@ -1,6 +1,6 @@
 use std::{future::pending, sync::Arc};
 
-use hub_core::{ids::DeviceRouteEnvelopeDigest, manifest::derive_device_route_envelope_digest};
+use hub_core::manifest::derive_device_route_envelope_digest;
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
 use hub_store::LocalIdentity;
@@ -13,9 +13,10 @@ use tokio::{
 use crate::HubApp;
 
 use super::{
-    MAX_ROUTE_PUBLICATION_ATTEMPTS, PreparedPublication, ROUTE_PUBLICATION_DEBOUNCE,
-    ROUTE_PUBLICATION_REFRESH_HORIZON_MS, RoutePublicationReport, RoutePublicationRuntimeError,
-    RoutePublicationSnapshot, RoutePublicationTrigger, RuntimeCommand,
+    MAX_ROUTE_PUBLICATION_ATTEMPTS, PreparedPublication, PublicationSource,
+    ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_REFRESH_HORIZON_MS, RoutePublicationReport,
+    RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
+    RuntimeCommand,
 };
 
 struct RuntimeInputs {
@@ -26,7 +27,7 @@ struct RuntimeInputs {
 }
 
 struct PublishCompletion {
-    digest: DeviceRouteEnvelopeDigest,
+    source: PublicationSource,
     trigger: RoutePublicationTrigger,
     result: Result<RoutePublicationReport, RoutePublicationRuntimeError>,
 }
@@ -87,8 +88,8 @@ async fn run(
     let mut pending_trigger = Some(RoutePublicationTrigger::Startup);
     let mut prepared_pending = Some(startup);
     let mut prepare_failures = 0_u8;
-    let mut published = None::<DeviceRouteEnvelopeDigest>;
-    let mut in_flight = None::<DeviceRouteEnvelopeDigest>;
+    let mut published = None::<PublicationSource>;
+    let mut in_flight = None::<PublicationSource>;
     let mut failed = None::<FailedAttempts>;
 
     loop {
@@ -103,17 +104,17 @@ async fn run(
                     prepare_retry_deadline = None;
                     horizon_deadline =
                         Some(refresh_deadline(publication.route.unsigned.expires_at_ms));
-                    let digest = publication.digest;
+                    let source = publication.source;
                     let route_generation = publication.route.unsigned.route_generation;
-                    if in_flight.is_some_and(|current| current != digest) {
+                    if in_flight.is_some_and(|current| current != source) {
                         jobs.abort_all();
                         in_flight = None;
                     }
-                    if failed.is_some_and(|failed| failed.digest != digest) {
+                    if failed.is_some_and(|failed| failed.source != source) {
                         failed = None;
                         publish_retry_deadline = None;
                     }
-                    if published == Some(digest) {
+                    if published == Some(source) {
                         snapshots.send_replace(Some(RoutePublicationSnapshot {
                             trigger,
                             report: RoutePublicationReport {
@@ -130,7 +131,7 @@ async fn run(
                         Instant::now(),
                     ) {
                         publish_retry_deadline = None;
-                        in_flight = Some(digest);
+                        in_flight = Some(source);
                         let attempt = failed.map_or(0, |failed| failed.count).saturating_add(1);
                         spawn_publication(&mut jobs, &inputs, publication, trigger, attempt);
                         startup_reply.observe_enqueued(trigger, route_generation);
@@ -201,13 +202,13 @@ async fn run(
             completed = jobs.join_next(), if !jobs.is_empty() => {
                 // An aborted publication of a superseded route ends here.
                 let Some(Ok(completed)) = completed else { continue; };
-                if in_flight != Some(completed.digest) {
+                if in_flight != Some(completed.source) {
                     continue;
                 }
                 in_flight = None;
                 match completed.result {
-                    Ok(report) => {
-                        published = Some(completed.digest);
+                    Ok(report) if report.authority_published => {
+                        published = Some(completed.source);
                         failed = None;
                         publish_retry_deadline = None;
                         snapshots.send_replace(Some(RoutePublicationSnapshot {
@@ -216,10 +217,18 @@ async fn run(
                             degraded: false,
                         }));
                     }
-                    Err(_) => {
+                    Ok(report) if report.progressed => {
+                        failed = None;
+                        publish_retry_deadline = Some(Instant::now()
+                            + std::time::Duration::from_millis(retry_delay_ms(1)));
+                        snapshots.send_replace(Some(RoutePublicationSnapshot {
+                            trigger: completed.trigger, report, degraded: true,
+                        }));
+                    }
+                    Ok(_) | Err(_) => {
                         let count = failed.map_or(0, |failed| failed.count).saturating_add(1);
                         failed = Some(FailedAttempts {
-                            digest: completed.digest,
+                            source: completed.source,
                             count,
                         });
                         publish_retry_deadline = (count < MAX_ROUTE_PUBLICATION_ATTEMPTS)
@@ -275,10 +284,22 @@ async fn prepare_publication(
             .clone()
             .ok_or(crate::LocalHubCardError::LocalRouteUnavailable)?;
         let digest = derive_device_route_envelope_digest(&route)?;
+        let revision = app
+            .store()
+            .mailbox()
+            .own_control_revision(identity.account_id())
+            .map_err(|error| crate::LocalHubCardError::Publication(Box::new(error.into())))?;
         Ok(PreparedPublication {
             prepared,
             route,
-            digest,
+            source: (
+                digest,
+                revision,
+                app.store()
+                    .account_views()
+                    .evidence_revision(identity.account_id())
+                    .map_err(crate::LocalHubCardError::from)?,
+            ),
         })
     })
     .await
@@ -300,7 +321,7 @@ fn spawn_publication(
         let result =
             publish_authority(&app, &endpoint, identity, &device, &prepared, attempt).await;
         PublishCompletion {
-            digest: prepared.digest,
+            source: prepared.source,
             trigger,
             result,
         }
@@ -315,18 +336,26 @@ async fn publish_authority(
     prepared: &PreparedPublication,
     attempt: u8,
 ) -> Result<RoutePublicationReport, RoutePublicationRuntimeError> {
-    app.publish_local_hub_card_for_active_device(
-        identity,
-        endpoint,
-        device,
-        &prepared.prepared,
-        system_now_ms()?,
-    )
-    .await?;
-    require_current_digest(app, identity, prepared.digest)?;
+    let report = app
+        .publish_prepared_authority(
+            identity,
+            endpoint,
+            device,
+            &prepared.prepared,
+            system_now_ms()?,
+        )
+        .await?;
+    if report.authority_changed {
+        return Err(crate::LocalHubCardError::Publication(Box::new(
+            crate::mailbox::authority::current::AuthorityPublishError::AuthorityChanged,
+        ))
+        .into());
+    }
+    require_current_digest(app, identity, prepared.source)?;
     Ok(RoutePublicationReport {
         route_generation: prepared.route.unsigned.route_generation,
-        authority_published: true,
+        authority_published: report.complete(),
+        progressed: report.pages > 0 || report.control_progress,
         attempts: attempt,
         ..RoutePublicationReport::default()
     })
@@ -335,7 +364,7 @@ async fn publish_authority(
 fn require_current_digest(
     app: &HubApp,
     identity: LocalIdentity,
-    expected: DeviceRouteEnvelopeDigest,
+    expected: PublicationSource,
 ) -> Result<(), RoutePublicationRuntimeError> {
     let authority = app.current_manifest_authority(identity.account_id())?;
     let authority = authority.governance().authority_snapshot()?;
@@ -348,7 +377,20 @@ fn require_current_digest(
         },
         system_now_ms()?,
     )?;
-    if derive_device_route_envelope_digest(selected.route())? != expected {
+    let revision = app
+        .store()
+        .mailbox()
+        .own_control_revision(identity.account_id())
+        .map_err(|error| crate::LocalHubCardError::Publication(Box::new(error.into())))?;
+    if derive_device_route_envelope_digest(selected.route())? != expected.0
+        || revision != expected.1
+        || app
+            .store()
+            .account_views()
+            .evidence_revision(identity.account_id())
+            .map_err(crate::LocalHubCardError::from)?
+            != expected.2
+    {
         return Err(RoutePublicationRuntimeError::Superseded);
     }
     Ok(())

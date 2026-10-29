@@ -167,6 +167,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(EnqueueEffects {
+                follow_up: None,
                 acceptance: None,
                 mailbox: None,
                 archive: Some(MessageArchiveHook {
@@ -328,13 +329,7 @@ impl<'store> OutboxRepository<'store> {
         to_account: AccountId,
         entropy: &mut E,
         mut build: F,
-        authored: Option<(
-            AccountId,
-            RelationshipEventId,
-            &RelationshipLaneReduction,
-            &[RelationshipDocumentRecord],
-            Option<&crate::relationship::PreparedRelationshipGrowthAdmission>,
-        )>,
+        authored: Option<AuthoredRelationship<'_>>,
         expected_frontier: Option<&[GovernanceOpId]>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
@@ -386,13 +381,7 @@ impl<'store> OutboxRepository<'store> {
         to_account: AccountId,
         entropy: &mut E,
         build: &mut F,
-        authored: Option<(
-            AccountId,
-            RelationshipEventId,
-            &RelationshipLaneReduction,
-            &[RelationshipDocumentRecord],
-            Option<&crate::relationship::PreparedRelationshipGrowthAdmission>,
-        )>,
+        authored: Option<AuthoredRelationship<'_>>,
         expected_frontier: Option<&[GovernanceOpId]>,
         stream_control: Option<crate::stream_session::StreamControl<'_>>,
         audio_control: Option<crate::AudioControl<'_>>,
@@ -457,7 +446,7 @@ impl<'store> OutboxRepository<'store> {
         let allocation = preflight.allocation;
         let (envelope, payload_source) = build(allocation, entropy)?;
         validate_envelope(&envelope, allocation, sender, to_account)?;
-        let mailbox = super::mailbox_next::prepare_compact(
+        let mailbox = super::mailbox::prepare_compact(
             &envelope,
             effects.and_then(|effects| effects.mailbox),
         )?;
@@ -489,7 +478,7 @@ impl<'store> OutboxRepository<'store> {
             .transpose()?;
         let write = crate::durable_write(&self.store.database())?;
         if let Some((plan, event)) = effects.and_then(|effects| effects.acceptance) {
-            crate::mailbox_next::tickets::check_request_acceptance_in_write(
+            crate::mailbox::tickets::check_request_acceptance_in_write(
                 self.store, &write, plan, event,
             )
             .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
@@ -653,7 +642,7 @@ impl<'store> OutboxRepository<'store> {
             )?;
         }
         if let Some((plan, _)) = effects.and_then(|effects| effects.acceptance) {
-            crate::mailbox_next::tickets::apply_request_acceptance_in_write(&write, plan)
+            crate::mailbox::tickets::apply_request_acceptance_in_write(&write, plan)
                 .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
         }
         // A control this device authors carries its own clock reading as its creation time; the
@@ -676,12 +665,15 @@ impl<'store> OutboxRepository<'store> {
                 delivery.envelope.created_at_ms,
             )?;
         }
-        super::mailbox_next::insert_compact(&write, mailbox.as_ref(), &delivery.envelope)?;
+        super::mailbox::insert_compact(&write, mailbox.as_ref(), &delivery.envelope)?;
+        if let Some(follow_up) = effects.and_then(|effects| effects.follow_up) {
+            super::mailbox::insert_follow_up(&write, follow_up, &delivery.envelope)?;
+        }
         if let (Some(prepared), Some(author)) = (
             prepared_message_archive.as_ref(),
             message_archive.and_then(|hook| hook.own_history),
         ) {
-            crate::mailbox_next::send_intent::stage_own_history_in_write(
+            crate::mailbox::send_intent::stage_own_history_in_write(
                 self.store, &write, author, prepared,
             )
             .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
@@ -1010,14 +1002,14 @@ impl<'store> OutboxRepository<'store> {
                 next_retry_at_ms: meta.next_retry_at_ms,
             };
         }
-        super::mailbox_next::cancel_compact(
+        super::mailbox::cancel_compact(
             &write,
             replaced.from_account,
             delivery_id,
             replaced.delivery_revision,
             delivery.envelope.created_at_ms,
         )?;
-        crate::mailbox_next::send_intent::refresh_revision_in_write(
+        crate::mailbox::send_intent::refresh_revision_in_write(
             &write,
             &replaced,
             &delivery.envelope,
@@ -1624,7 +1616,7 @@ impl<'store> OutboxRepository<'store> {
             }
             drop(revision);
             if target == OutboxState::Cancelled {
-                super::mailbox_next::cancel_compact(
+                super::mailbox::cancel_compact(
                     write,
                     meta.sender.account_id,
                     delivery_id,
@@ -1783,12 +1775,9 @@ fn apply_receipt_in_write(
                 }
             }
             let signal =
-                crate::mailbox_next::send_intent::apply_live_receipt_in_write(write, receipt, None)
+                crate::mailbox::send_intent::apply_live_receipt_in_write(write, receipt, None)
                     .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
-            if matches!(
-                signal,
-                crate::mailbox_next::send_intent::LiveSignal::Disabled
-            ) {
+            if matches!(signal, crate::mailbox::send_intent::LiveSignal::Disabled) {
                 return Ok(OutboxReceiptApplyOutcome::SignalDisabled {
                     status: OutboxStatus {
                         state: meta.state,
@@ -1853,12 +1842,9 @@ fn apply_receipt_in_write(
             return Err(OutboxStoreError::ReceiptAuthorityMismatch);
         }
     }
-    let signal = crate::mailbox_next::send_intent::apply_live_receipt_in_write(
-        write,
-        receipt,
-        Some(&envelope),
-    )
-    .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+    let signal =
+        crate::mailbox::send_intent::apply_live_receipt_in_write(write, receipt, Some(&envelope))
+            .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
     let status = OutboxStatus {
         state: meta.state,
         attempt_count: meta.attempt_count,
@@ -1866,16 +1852,11 @@ fn apply_receipt_in_write(
         last_attempt_at_ms: meta.last_attempt_at_ms,
         terminal_at_ms: meta.terminal_at_ms,
     };
-    if matches!(
-        signal,
-        crate::mailbox_next::send_intent::LiveSignal::Disabled
-    ) {
+    if matches!(signal, crate::mailbox::send_intent::LiveSignal::Disabled) {
         return Ok(OutboxReceiptApplyOutcome::SignalDisabled { status });
     }
-    if matches!(
-        signal,
-        crate::mailbox_next::send_intent::LiveSignal::Applied
-    ) && unsigned.delivery_revision != meta.active_revision
+    if matches!(signal, crate::mailbox::send_intent::LiveSignal::Applied)
+        && unsigned.delivery_revision != meta.active_revision
     {
         return Ok(OutboxReceiptApplyOutcome::HistoricalSignal { status });
     }
@@ -2037,3 +2018,11 @@ fn require_accepted_contact(
         }
     }
 }
+
+type AuthoredRelationship<'a> = (
+    AccountId,
+    RelationshipEventId,
+    &'a RelationshipLaneReduction,
+    &'a [RelationshipDocumentRecord],
+    Option<&'a crate::relationship::PreparedRelationshipGrowthAdmission>,
+);

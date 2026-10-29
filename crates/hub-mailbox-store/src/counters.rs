@@ -5,7 +5,7 @@ use crate::{
     Result, Store, StoreError, schema,
     tables::{self, ReadTables},
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     ids::AllocationId,
     storage_types::counters::{AllocationUsage, GlobalUsage},
 };

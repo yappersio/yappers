@@ -99,7 +99,7 @@ pub(crate) fn authorize_prepared_pairing_device_with_outcome(
     vault: RootVaultSession,
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
-    pins: impl Fn(hub_core::mailbox_next::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
+    pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
     authorize_prepared_with_ttl(vault, prepared, store, ROOT_AUTHORIZATION_SESSION_TTL, pins)
 }
@@ -109,7 +109,7 @@ fn authorize_prepared_with_ttl(
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
     ttl: Duration,
-    pins: impl Fn(hub_core::mailbox_next::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
+    pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
     let root = RootLockGuard::new(vault);
     let result = (|| {
@@ -144,7 +144,7 @@ fn authorize_prepared_with_ttl(
                     && device.device_generation
                         == prepared.proposal.proposal().proposed_device_generation
             });
-        let credentials = crate::mailbox_next::pairing::root::approve(
+        let credentials = crate::mailbox::pairing::root::approve(
             root.root(),
             &prepared.proposal,
             output.operation(),
@@ -170,7 +170,7 @@ fn authorize_prepared_with_ttl(
         output.manifest().id_body.account_id,
         output.governance().operations().to_vec(),
     )
-    .map_err(hub_store::mailbox_next::MailboxError::from)
+    .map_err(hub_store::mailbox::MailboxError::from)
     .map_err(mailbox_error)?;
     let authority = store
         .mailbox()
@@ -187,9 +187,9 @@ fn authorize_prepared_with_ttl(
     let mailbox = match mailbox {
         Ok(image) => image,
         Err(
-            hub_store::mailbox_next::MailboxError::PendingAuthority
-            | hub_store::mailbox_next::MailboxError::Unsupported(_)
-            | hub_store::mailbox_next::MailboxError::Canonical(
+            hub_store::mailbox::MailboxError::PendingAuthority
+            | hub_store::mailbox::MailboxError::Unsupported(_)
+            | hub_store::mailbox::MailboxError::Canonical(
                 hub_core::codec::CanonicalWireError::Unknown(_),
             ),
         ) => {
@@ -201,30 +201,28 @@ fn authorize_prepared_with_ttl(
         Err(error) => return Err(mailbox_error(error)),
     };
     let kind = if changed {
-        hub_store::mailbox_next::control::PairingCommitKind::Append
+        hub_store::mailbox::control::PairingCommitKind::Append
     } else {
-        hub_store::mailbox_next::control::PairingCommitKind::Existing
+        hub_store::mailbox::control::PairingCommitKind::Existing
     };
     store
-        .commit_pairing_authority(
-            hub_store::mailbox_next::control::PairingAuthorityCommitInput {
-                operation: output.operation(),
-                expected_frontier: &prepared.snapshot.frontier,
-                manifest: &manifest,
-                kind,
-                authority,
-                mailbox,
-                certificate: credentials.certificate,
-            },
-        )
+        .commit_pairing_authority(hub_store::mailbox::control::PairingAuthorityCommitInput {
+            operation: output.operation(),
+            expected_frontier: &prepared.snapshot.frontier,
+            manifest: &manifest,
+            kind,
+            authority,
+            mailbox,
+            certificate: credentials.certificate,
+        })
         .map_err(|error| match error {
-            hub_store::mailbox_next::control::PairingAuthorityCommitError::Governance(error) => {
+            hub_store::mailbox::control::PairingAuthorityCommitError::Governance(error) => {
                 PairingRootAuthorizationError::Commit(error)
             }
-            hub_store::mailbox_next::control::PairingAuthorityCommitError::Mailbox(error) => {
+            hub_store::mailbox::control::PairingAuthorityCommitError::Mailbox(error) => {
                 mailbox_error(error)
             }
-            hub_store::mailbox_next::control::PairingAuthorityCommitError::Binding => {
+            hub_store::mailbox::control::PairingAuthorityCommitError::Binding => {
                 PairingRootAuthorizationError::AuthorizationRejected
             }
         })?;
@@ -240,7 +238,7 @@ fn authorize_prepared_with_ttl(
     })
 }
 
-fn mailbox_error(error: hub_store::mailbox_next::MailboxError) -> PairingRootAuthorizationError {
+fn mailbox_error(error: hub_store::mailbox::MailboxError) -> PairingRootAuthorizationError {
     PairingRootAuthorizationError::Mailbox(Box::new(error))
 }
 
@@ -658,7 +656,7 @@ fn next_logical_height(
 pub enum PairingRootAuthorizationError {
     /// Current mailbox sources or closed credential effects refused this root ceremony.
     #[error(transparent)]
-    Mailbox(Box<hub_store::mailbox_next::MailboxError>),
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error("root authorization ceremony expired")]
     Expired,
     #[error("unlocked root belongs to a different account")]

@@ -150,8 +150,6 @@ export const activityMessages: MessageCatalog["activity"] = {
     switch (kind) {
       case "generic":
         return "Özel mesaj";
-      case "friend_request":
-        return "Arkadaşlık isteği";
       case "friend_decision":
         return "Arkadaşlık yanıtı";
     }

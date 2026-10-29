@@ -1,75 +1,57 @@
-//! Hybrid boundary: real local mailbox ALPN for account evidence/custody,
-//! MemoryNetwork only for scoped room convergence. No private backup claim.
-#[path = "../../../apps/hub-mailbox/tests/support/mod.rs"]
-mod resolver_support;
+//! Real current custody/recovery and scoped room convergence share no private backup assumptions.
+#[path = "../../hub-app/src/service_test_support.rs"]
+mod service;
 use hub_app::{
     AccountRestorePhase, AccountRestoreRuntime, HubApp, InitialVaultProtector,
     lab_support::LabSessionRuntime,
 };
-use hub_core::{
-    ids::{DeliveryId, MailboxRequestId},
-    limits::DEFAULT_MAILBOX_COPY_TTL_MS,
-    mailbox::{
-        MailboxFetchIntent, MailboxLeaseAckIntent, MailboxLeaseItemIds, MailboxSubmitRequest,
-        mailbox_packet_item_id,
-    },
-    room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
-    wire::{
-        ContentType, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind, PayloadClass,
-        WireVersion,
-    },
-};
-use hub_crypto::{
-    AccountMnemonic, IrohEndpointSecret, OsEntropy, PacketMetadata, VaultPassword, VaultRecord,
-};
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::{
-    EndpointConfig, EndpointMode, MailboxClient, MailboxItemFrame, MemoryNetwork, ScopedDialer,
-    ScopedListener,
-};
+use hub_core::room_scoped_session::ROOM_SCOPED_SESSION_ALPN;
+use hub_crypto::{AccountMnemonic, VaultPassword};
+use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener};
 use hub_scale_lab::{LabClock, device::LabDevice, space};
-use resolver_support::ResolverFixture;
+use service::{ACCOUNT_PASSWORD, CurrentService};
 use std::{sync::Arc, time::Duration};
-const WORDS: &str =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const SENDER: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
-const PASSWORD: &str = "chaos-only-public-fixture";
+const PASSWORD: &str = ACCOUNT_PASSWORD;
 
-fn seeded(words: &str, marker: u8) -> (LabDevice, ResolverFixture) {
-    let mnemonic = AccountMnemonic::import(words).unwrap();
-    let inbox = mnemonic
-        .derive_recovery_material()
-        .unwrap()
-        .mailbox_inbox_id();
-    let fixture = ResolverFixture::new(words, marker, inbox);
-    let dir = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
-    let password = VaultPassword::new(PASSWORD);
-    let mut entropy = OsEntropy;
-    let endpoint = IrohEndpointSecret::from_bytes([marker.wrapping_add(20); 32]);
-    let root = VaultRecord::seal_root_password(&mnemonic, &password, &mut entropy).unwrap();
-    let device = VaultRecord::seal_device_password(
-        fixture.account_id(),
-        fixture.device(),
-        &endpoint,
-        &password,
-        &mut entropy,
-    )
-    .unwrap();
-    // The same real resolver authority is installed; no competing fixture root.
-    let initial =
-        hub_store::InitialIdentity::new(root, device, fixture.governance_operations()[0].clone())
-            .unwrap();
-    app.store().install_initial_identity(&initial).unwrap();
-    app.activate_local_account().unwrap().unwrap();
-    let signing = app
-        .unlock_local_device_password(&password, hub_scale_lab::wall_ms())
-        .unwrap()
-        .into_shared_signing_device();
-    (
-        LabDevice::adopt(dir, app, signing, fixture.account_id(), PASSWORD.to_owned()),
-        fixture,
-    )
+async fn account(
+    service: &CurrentService,
+) -> (LabDevice, hub_app::LocalDeviceNode, AccountMnemonic) {
+    let (directory, app, node) = service.account().await;
+    let root = app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(
+                node.identity().account_id(),
+                hub_crypto::VaultRecordKind::Root,
+            ),
+            &VaultPassword::new(PASSWORD),
+            hub_scale_lab::wall_ms(),
+        )
+        .unwrap();
+    let words = AccountMnemonic::import(root.backup_words().as_str()).unwrap();
+    let client = LabDevice::adopt(
+        directory,
+        app,
+        node.shared_signing_device(),
+        node.identity().account_id(),
+        PASSWORD.into(),
+    );
+    (client, node, words)
+}
+async fn wait_restore(runtime: &AccountRestoreRuntime, service: &CurrentService) {
+    for _ in 0..180 {
+        let status = runtime.status();
+        if status.phase == AccountRestorePhase::Ready {
+            return;
+        }
+        assert!(status.retrying, "restore stopped before Ready: {status:?}");
+        if let Some(endpoint) = runtime.active_endpoint_for_lab() {
+            service.lookup(&endpoint);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("bounded real restore must complete: {:?}", runtime.status());
 }
 fn scoped(network: &MemoryNetwork, device: &LabDevice) -> LabSessionRuntime {
     let app = device.app().unwrap();
@@ -96,156 +78,91 @@ async fn wait_record(to: &LabDevice, from: &LabDevice, room: hub_core::ids::Room
     .expect("the restored/offline device must catch up through scoped sync");
 }
 
-#[tokio::test]
-async fn lost_device_words_restore_uses_retained_mailbox_then_authorized_known_room_sync() {
-    tokio::time::timeout(Duration::from_secs(90), async {
-        let service_dir = tempfile::tempdir().unwrap();
-        let service = MailboxService::start(
-            MailboxServiceConfig::load_or_create(Some(service_dir.path()), EndpointMode::LocalOnly)
-                .unwrap(),
-        )
-        .await
+#[path = "chaos_recovery/words.rs"]
+mod words;
+
+async fn befriend(
+    sender: &LabDevice,
+    a: &hub_app::LocalDeviceNode,
+    recipient: &LabDevice,
+    b: &hub_app::LocalDeviceNode,
+) {
+    let from = sender.app().unwrap();
+    let to = recipient.app().unwrap();
+    let invite = to
+        .current_friend_invite(b.shared_signing_device().as_ref(), "Recipient")
         .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr()).unwrap();
-        let (mut original, _) = seeded(WORDS, 40);
-        let holder = LabDevice::create("restore-holder").unwrap();
-        let clock = LabClock::following_wall();
-        let (room, mut authorities) =
-            space::create_space(&clock, &original, "Known authorized room").unwrap();
-        space::join_device(&clock, &original, &holder, room, &mut authorities).unwrap();
-        let node = original
-            .app()
-            .unwrap()
-            .unlock_local_device_password(&VaultPassword::new(PASSWORD), clock.now())
-            .unwrap()
-            .bind(EndpointMode::LocalOnly)
+    let resolved =
+        hub_app::import_friend_invite_on_endpoint(from, a.endpoint(), sender.account_id(), &invite)
             .await
             .unwrap();
-        let card = node
-            .prepare_local_hub_card(original.app().unwrap(), &route, clock.now())
-            .unwrap();
-        node.publish_local_hub_card(original.app().unwrap(), &route, &card, clock.now())
-            .await
-            .unwrap();
-        node.shutdown().await;
-        original.close().unwrap(); // device genuinely absent; no reopen
-        let restored_dir = tempfile::tempdir().unwrap();
-        let restored_app = Arc::new(HubApp::open(Some(restored_dir.path())).unwrap());
-        assert!(
-            restored_app
-                .import_account(
-                    WORDS,
-                    InitialVaultProtector::Password(&VaultPassword::new(PASSWORD))
-                )
-                .unwrap()
-                .pending()
-                .is_some()
-        );
-        assert!(restored_app.store().local_identity().unwrap().is_none());
-        let runtime = AccountRestoreRuntime::start_with_password(
-            Arc::clone(&restored_app),
-            EndpointMode::LocalOnly,
-            VaultPassword::new(PASSWORD),
-            clock.now(),
-        )
-        .await
-        .unwrap();
-        let mut states = runtime.subscribe();
-        while states.borrow().phase != AccountRestorePhase::Ready {
-            states.changed().await.unwrap();
-        }
-        runtime.shutdown().await.unwrap();
-        let identity = restored_app.store().local_identity().unwrap().unwrap();
-        assert_eq!(identity.account_id(), original.account_id());
-        assert_eq!(
-            restored_app
-                .account_restore_status()
-                .unwrap()
-                .unwrap()
-                .phase,
-            AccountRestorePhase::Ready
-        );
-        let signing = restored_app
-            .unlock_local_device_password(&VaultPassword::new(PASSWORD), clock.now())
-            .unwrap()
-            .into_shared_signing_device();
-        let restored = LabDevice::adopt(
-            restored_dir,
-            restored_app,
-            signing,
-            identity.account_id(),
-            PASSWORD.to_owned(),
-        );
-        let updated = restored
-            .app()
-            .unwrap()
-            .scoped_rooms()
-            .local_account_authority(room)
-            .unwrap();
-        holder
-            .app()
-            .unwrap()
-            .scoped_rooms()
-            .register_account_authority(updated);
-        restored.register(&authorities).unwrap();
-        // Explicitly known authorized room evidence, not automatic private Space-list backup.
-        space::import(
-            restored.app().unwrap(),
-            room,
-            space::missing(holder.app().unwrap(), restored.app().unwrap(), room).unwrap(),
-        )
-        .unwrap();
-        restored
-            .app()
-            .unwrap()
-            .scoped_rooms()
-            .rename_space(restored.signing(), room, "Restored owner", clock.now())
-            .unwrap();
-        restored
-            .app()
-            .unwrap()
-            .scoped_rooms()
-            .set_on_screen(Some(room), None)
-            .unwrap();
-        holder
-            .app()
-            .unwrap()
-            .scoped_rooms()
-            .set_on_screen(Some(room), None)
-            .unwrap();
-        let network = MemoryNetwork::new();
-        let a = scoped(&network, &restored);
-        let b = scoped(&network, &holder);
-        wait_record(&holder, &restored, room).await;
-        assert!(a.shutdown().await);
-        assert!(b.shutdown().await);
-        service.shutdown().await.unwrap();
-    })
+    let requested = hub_app::send_friend_request(
+        from,
+        a,
+        resolved.imported().card(),
+        hub_core::friend::FriendDisplayName::new("Sender".into()).unwrap(),
+        None,
+        hub_scale_lab::wall_ms(),
+    )
     .await
-    .expect("real restore must not remain silently incomplete");
+    .unwrap();
+    let card = a
+        .prepare_local_hub_card(from, hub_scale_lab::wall_ms())
+        .unwrap();
+    a.publish_local_hub_card(from, &card, hub_scale_lab::wall_ms())
+        .await
+        .unwrap();
+    hub_app::MailboxInbox::new(
+        Arc::clone(to),
+        recipient.account_id(),
+        b.shared_signing_device(),
+    )
+    .fetch(b.endpoint())
+    .await
+    .unwrap();
+    to.complete_incoming_controls(
+        b.endpoint(),
+        recipient.account_id(),
+        b.shared_signing_device(),
+    )
+    .await
+    .unwrap();
+    hub_app::send_friend_accept(to, b, requested.request_id, hub_scale_lab::wall_ms())
+        .await
+        .unwrap();
+    let card = b
+        .prepare_local_hub_card(to, hub_scale_lab::wall_ms())
+        .unwrap();
+    b.publish_local_hub_card(to, &card, hub_scale_lab::wall_ms())
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        hub_app::MailboxInbox::new(
+            Arc::clone(from),
+            sender.account_id(),
+            a.shared_signing_device(),
+        )
+        .fetch(a.endpoint())
+        .await
+        .unwrap();
+        from.complete_incoming_controls(
+            a.endpoint(),
+            sender.account_id(),
+            a.shared_signing_device(),
+        )
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
 async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
-    let service_dir = tempfile::tempdir().unwrap();
-    let service = MailboxService::start(
-        MailboxServiceConfig::load_or_create(Some(service_dir.path()), EndpointMode::LocalOnly)
-            .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr()).unwrap();
-    let (mut recipient, recipient_proof) = seeded(WORDS, 50);
-    let sender_proof = ResolverFixture::new(
-        SENDER,
-        60,
-        AccountMnemonic::import(SENDER)
-            .unwrap()
-            .derive_recovery_material()
-            .unwrap()
-            .mailbox_inbox_id(),
-    );
+    let mut service = CurrentService::new(None).await;
+    let (mut recipient, b, _) = account(&service).await;
+    let (sender, a, _) = account(&service).await;
+    let a_router = service::serve_requests(sender.app().unwrap(), &a);
+    let b_router = service::serve_requests(recipient.app().unwrap(), &b);
+    befriend(&sender, &a, &recipient, &b).await;
     let holder = LabDevice::create("offline-holder").unwrap();
     let clock = LabClock::following_wall();
     let (room, mut authorities) = space::create_space(&clock, &recipient, "Offline room").unwrap();
@@ -262,92 +179,62 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         space::missing(recipient.app().unwrap(), holder.app().unwrap(), room).unwrap(),
     )
     .unwrap();
-    let node = recipient
-        .app()
-        .unwrap()
-        .unlock_local_device_password(&VaultPassword::new(PASSWORD), clock.now())
-        .unwrap()
-        .bind(EndpointMode::LocalOnly)
-        .await
-        .unwrap();
-    let card = node
-        .prepare_local_hub_card(recipient.app().unwrap(), &route, clock.now())
-        .unwrap();
-    node.publish_local_hub_card(recipient.app().unwrap(), &route, &card, clock.now())
-        .await
-        .unwrap();
-    let secret = card.card().unsigned.friend_submission_secret.clone();
-    node.shutdown().await;
+    let destination = b.endpoint().addr();
+    b_router.shutdown().await.unwrap();
+    b.shutdown().await;
     recipient.close().unwrap();
-    let sender_endpoint = EndpointConfig::new(
-        iroh::SecretKey::from_bytes(&[80; 32]),
-        EndpointMode::LocalOnly,
+    let from = sender.app().unwrap();
+    let packet = from
+        .friend_packet_authoring()
+        .enqueue(
+            a.shared_signing_device(),
+            from.current_manifest_authority(sender.account_id())
+                .unwrap(),
+            recipient.account_id(),
+            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.into())
+                .unwrap(),
+            b"retained offline payload",
+            clock.now(),
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    let key = a.shared_signing_device();
+    let mailbox = hub_app::DeliveryMailboxTarget::new(
+        from,
+        sender.account_id(),
+        recipient.account_id(),
+        Arc::clone(&key),
     )
-    .bind()
-    .await
     .unwrap();
-    let now = clock.now();
-    let packet = sender_proof.packet_to(
-        &recipient_proof,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([91; 16]),
-            delivery_revision: 0,
-            packet_seq: 1,
-            created_at_ms: now,
-            expires_at_ms: None,
-            kind: PacketKind::GENERIC,
-            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        b"retained offline payload",
-        92,
-    );
-    let (authority, _, plan) = sender_proof.packet_submission_authority(&packet);
-    let item_id = mailbox_packet_item_id(packet.packet_id);
-    let client = MailboxClient::new();
-    let submit = MailboxSubmitRequest {
-        version: WireVersion::new(),
-        friend_submission_secret: secret,
-        target_inbox_id: recipient_proof.manifest().id_body.mailbox_inbox_id,
-        item_kind: MailboxItemKind::PACKET,
-        item_id,
-        authority,
-        requested_copy_expires_at_ms: now + DEFAULT_MAILBOX_COPY_TTL_MS,
-        ext: Default::default(),
-    };
-    assert_eq!(
-        client
-            .submit(
-                &sender_endpoint,
-                service.endpoint_addr(),
-                MailboxRequestId::from_bytes([93; 16]),
-                &submit,
-                &MailboxItemFrame::Packet(packet.clone()),
-                &plan
-            )
-            .await
-            .unwrap()
-            .outcome,
-        MailboxOutcome::ACCEPTED
-    );
+    let report = from
+        .delivery_retry()
+        .flush_route_after_recovery(
+            a.endpoint(),
+            hub_app::DeliveryRetryTarget {
+                destination: &destination,
+                mailbox: Some(&mailbox),
+                local_device: &key,
+                local_account: sender.account_id(),
+                peer_account: recipient.account_id(),
+            },
+            clock.now(),
+            16,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.mailbox_acknowledged, 1);
     let offline_operation = holder
         .app()
         .unwrap()
         .scoped_rooms()
         .rename_space(holder.signing(), room, "Still offline", clock.now())
         .unwrap();
-    let offline_days = 3 * 24 * 60 * 60 * 1_000;
-    service.store().prune_expired(now + offline_days).unwrap(); // real retention API, no server clock injection
+    service.pause().await;
+    service.resume().await;
     recipient.reopen().unwrap();
     recipient.unlock().unwrap();
+    service.configure(recipient.app().unwrap());
     recipient.register(&authorities).unwrap();
-    assert!(
-        space::missing(holder.app().unwrap(), recipient.app().unwrap(), room)
-            .unwrap()
-            .iter()
-            .any(|(operation, _)| operation.unsigned.operation_id == offline_operation)
-    );
     let node = recipient
         .app()
         .unwrap()
@@ -356,61 +243,44 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         .bind(EndpointMode::LocalOnly)
         .await
         .unwrap();
-    let (fetch, _) = recipient_proof.authorized_request(
-        MailboxOperation::FETCH,
-        94,
-        clock.now(),
-        clock.now() + 60_000,
-        &MailboxFetchIntent {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            max_items: 16,
-            lease_duration_ms: 60_000,
-        },
-    );
-    let batch = client
-        .fetch(node.endpoint(), service.endpoint_addr(), &fetch)
-        .await
-        .unwrap();
-    assert_eq!(batch.complete.item_count, 1);
-    assert_eq!(
-        batch.items.as_slice()[0].item,
-        MailboxItemFrame::Packet(packet.clone())
-    );
-    assert_eq!(
-        hub_crypto::decrypt_packet(
-            recipient_proof.device(),
-            recipient_proof.manifest(),
-            sender_proof.manifest(),
-            &packet
+    service.lookup(node.endpoint());
+    let report = hub_app::MailboxInbox::new(
+        Arc::clone(recipient.app().unwrap()),
+        recipient.account_id(),
+        node.shared_signing_device(),
+    )
+    .fetch(node.endpoint())
+    .await
+    .unwrap();
+    assert_eq!(report.bodies, 1);
+    let history = recipient
+        .app()
+        .unwrap()
+        .message_history()
+        .page(
+            recipient.signing(),
+            recipient.account_id(),
+            sender.account_id(),
+            None,
+            16,
         )
-        .unwrap(),
-        b"retained offline payload"
-    );
-    let (ack, _) = recipient_proof.authorized_request(
-        MailboxOperation::LEASE_ACK,
-        95,
-        clock.now(),
-        clock.now() + 60_000,
-        &MailboxLeaseAckIntent {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            lease_id: batch.complete.lease_id.unwrap(),
-            item_ids: MailboxLeaseItemIds::new(vec![item_id]).unwrap(),
-        },
-    );
-    assert_eq!(
-        client
-            .lease_ack(node.endpoint(), service.endpoint_addr(), &ack)
-            .await
-            .unwrap()
-            .outcome,
-        MailboxOutcome::ACCEPTED
+        .unwrap();
+    assert!(
+        history
+            .messages
+            .iter()
+            .any(|entry| entry.delivery_id == packet.envelope.delivery_id)
     );
     node.shutdown().await;
+    assert!(
+        space::missing(holder.app().unwrap(), recipient.app().unwrap(), room)
+            .unwrap()
+            .iter()
+            .any(|(operation, _)| operation.unsigned.operation_id == offline_operation)
+    );
     let network = MemoryNetwork::new();
-    let a = scoped(&network, &recipient);
-    let b = scoped(&network, &holder);
+    let a_scoped = scoped(&network, &recipient);
+    let b_scoped = scoped(&network, &holder);
     wait_record(&recipient, &holder, room).await;
     recipient
         .app()
@@ -419,18 +289,9 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         .rename_space(recipient.signing(), room, "Online again", clock.now())
         .unwrap();
     wait_record(&holder, &recipient, room).await;
-    assert!(
-        holder
-            .app()
-            .unwrap()
-            .scoped_rooms()
-            .list_spaces()
-            .unwrap()
-            .iter()
-            .any(|space| space.room_id == room && space.name.as_str() == "Online again")
-    );
-    assert!(a.shutdown().await);
-    assert!(b.shutdown().await);
-    sender_endpoint.close().await;
-    service.shutdown().await.unwrap();
+    assert!(a_scoped.shutdown().await);
+    assert!(b_scoped.shutdown().await);
+    a_router.shutdown().await.unwrap();
+    a.shutdown().await;
+    service.shutdown().await;
 }

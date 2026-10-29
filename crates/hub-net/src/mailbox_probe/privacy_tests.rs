@@ -56,6 +56,7 @@ async fn relay_only_current_probe_strips_the_descriptor_hint_without_a_fallback_
     EndpointConfig::with_offline_probe_factory(async {
         let (result, attempts) = test_dial::capture(probe_mailbox(
             ProbeRequest {
+                trusted_relays: Default::default(),
                 destination: route.destination().unwrap(),
                 pin,
                 request_id: [212; 16],
@@ -81,6 +82,7 @@ async fn integrator_owned_custom_probe_refuses_a_route_only_on_an_untrusted_rela
     EndpointConfig::with_offline_probe_factory(async {
         let (result, attempts) = test_dial::capture(crate::probe_mailbox(
             ProbeRequest {
+                trusted_relays: Default::default(),
                 destination: route.destination().unwrap(),
                 pin,
                 request_id: [213; 16],
@@ -96,6 +98,45 @@ async fn integrator_owned_custom_probe_refuses_a_route_only_on_an_untrusted_rela
             Err(crate::MailboxProbeError::UnsupportedProtocol { .. })
         ));
         stripped(&attempts);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn explicit_four_relay_catalog_scope_survives_the_actual_private_probe_filter() {
+    let (pin, route) = route();
+    let trusted = (1..=4)
+        .map(|n| format!("https://catalog-{n}.example.org/").parse().unwrap())
+        .collect::<Vec<iroh::RelayUrl>>();
+    let mut destination = crate::IrohEndpointAddr::new(route.destination().unwrap().id);
+    for relay in &trusted {
+        destination = destination.with_relay_url(relay.clone());
+    }
+    destination = destination.with_relay_url("https://foreign.example.org/".parse().unwrap());
+    EndpointConfig::with_offline_probe_factory(async {
+        let (_, attempts) = test_dial::capture(probe_mailbox(
+            ProbeRequest {
+                destination,
+                pin,
+                trusted_relays: hub_core::bounded::BoundedVec::new(trusted.clone()).unwrap(),
+                request_id: [214; 16],
+                corrected_now_ms: 2000,
+                timeout: Duration::from_secs(2),
+            },
+            EndpointMode::RelayOnly,
+            &RelayChoice::Default,
+        ))
+        .await;
+        assert_eq!(attempts.len(), 1);
+        let used = attempts
+            .first()
+            .unwrap()
+            .destination
+            .relay_urls()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(used, trusted.into_iter().collect());
+        assert_eq!(attempts.first().unwrap().destination.ip_addrs().count(), 0);
     })
     .await;
 }

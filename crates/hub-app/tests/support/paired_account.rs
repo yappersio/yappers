@@ -2,20 +2,14 @@
 #![deny(missing_docs, warnings)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use hub_app::HubApp;
-use hub_crypto::{DeviceKeyBundle, VaultPassword, VaultRecordKind};
-use hub_store::{VaultKey, mailbox_next::test_support::Entropy};
-use std::sync::Arc;
-#[path = "../../src/friend_test_support/setup.rs"]
-#[allow(
-    dead_code,
-    reason = "shared account setup also serves control/discovery fixtures"
-)]
-mod setup;
 use hub_app::{DeviceCatalogIngress, PeerGovernanceIngress, PendingDevicePairing};
+use hub_crypto::{DeviceKeyBundle, VaultPassword, VaultRecordKind};
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, HubProtocol, HubRouterBuilder, PairingClient,
     PeerGovernanceHandler,
 };
+use hub_store::{VaultKey, mailbox::test_support::Entropy};
+use std::sync::Arc;
 
 /// Completes device-only pairing and returns its durable database and actual device keys.
 pub(super) async fn join(
@@ -25,7 +19,8 @@ pub(super) async fn join(
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-        setup::configure(&app);
+        app.configure_mailbox_catalog(owner.mailbox_catalog().unwrap().as_ref().clone())
+            .unwrap();
         let pending = PendingDevicePairing::start(
             Arc::clone(&app),
             EndpointMode::LocalOnly,

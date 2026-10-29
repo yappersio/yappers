@@ -3,7 +3,7 @@ use super::mailbox_proposals::{fixture, proposal};
 use super::*;
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         bootstrap::PairingSlotTarget,
         ids::{AllocationId, StoreId},
     },
@@ -78,10 +78,9 @@ fn valid_batch_and_device_signatures_do_not_bypass_target_membership() {
         .derive_mailbox_slot(slot.store_id, slot.allocation)
         .unwrap();
     slot.slot_key = key.public_key().into_bytes();
-    slot.slot = hub_crypto::mailbox_next::slot_id(key.public_key(), slot.store_id).unwrap();
-    let context = hub_crypto::mailbox_next::SlotProposalContext::pairing(
-        *proposal.transcript_digest.as_bytes(),
-    );
+    slot.slot = hub_crypto::mailbox::slot_id(key.public_key(), slot.store_id).unwrap();
+    let context =
+        hub_crypto::mailbox::SlotProposalContext::pairing(*proposal.transcript_digest.as_bytes());
     slot = key
         .sign_slot_proposal(
             batch.account,
@@ -98,7 +97,7 @@ fn valid_batch_and_device_signatures_do_not_bypass_target_membership() {
         .initiator
         .sign_mailbox_slot_proposals(&context, batch)
         .unwrap();
-    hub_crypto::mailbox_next::verify_pairing_slot_proposals(&batch, &fixture.transcript).unwrap();
+    hub_crypto::mailbox::verify_pairing_slot_proposals(&batch, &fixture.transcript).unwrap();
     proposal.ext.slot_proposals =
         Some(hub_core::pairing::PairingSlotProposals::from_batch(&batch).unwrap());
     hub_crypto::verify_pairing_stable_device_proof(

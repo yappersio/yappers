@@ -64,6 +64,8 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
+    #[error("mailbox control capacity is exhausted")]
+    ControlCapacity,
     #[error("initial identity journal conflicts with durable local identity")]
     IdentityInitConflict,
     #[error("initial identity journal is corrupt: {0}")]
@@ -139,7 +141,8 @@ impl StoreError {
             | Self::VaultIdentityMismatch
             | Self::IdentityInitCorrupt(_)
             | Self::AccountBackupCorrupt(_) => StoreFailureKind::Corrupt,
-            Self::Transaction(_)
+            Self::ControlCapacity
+            | Self::Transaction(_)
             | Self::Commit(_)
             | Self::Durability(_)
             | Self::VaultNotFound

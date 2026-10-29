@@ -987,7 +987,6 @@ mod tests {
         fn with_cached_new_authority(cached_new: bool) -> Self {
             use hub_core::{
                 governance::GovernanceRefs,
-                ids::MailboxInboxId,
                 manifest::{
                     GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
                 },
@@ -1003,7 +1002,6 @@ mod tests {
                 .unwrap();
             let revoked = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
             let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
-            let mailbox = MailboxInboxId::from_bytes([170; 32]);
             let old_endpoint = IrohEndpointId::from_bytes(
                 *iroh::SecretKey::from_bytes(&[171; 32]).public().as_bytes(),
             );

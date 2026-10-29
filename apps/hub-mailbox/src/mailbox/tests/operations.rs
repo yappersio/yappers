@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::fixture::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     error::{ErrorCode, ErrorReply},
     inbox::{Ack, AckDisposition, AckEntry, Get, Pending},
     records::{RecordHead, RecordKind},
@@ -82,7 +82,7 @@ async fn all_eighteen_operations_have_bounded_store_backed_handlers() {
                 record_id: [8; 32],
                 page_count: 1,
                 total_bytes: 49,
-                digest: hub_crypto::mailbox_next::record_digest([page.as_slice()]).unwrap(),
+                digest: hub_crypto::mailbox::record_digest([page.as_slice()]).unwrap(),
                 plaintext_hash: [9; 32],
                 publisher_slot: f.slots[0],
                 expected_current: None,

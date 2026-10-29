@@ -21,8 +21,7 @@ struct RestoreOwnerBinding {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
+
     use tokio::time::{Duration, timeout};
     const SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -30,24 +29,18 @@ mod tests {
     // installed device credentials; friend transport itself is covered in App.
     async fn installed_offline_restore() -> (tempfile::TempDir, Arc<DesktopState>) {
         use hub_core::{
-            bounded::BoundedVec,
+            friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             governance::GovernanceRefs,
             hub_card::HubCardUnsigned,
-            ids::MailboxRequestId,
-            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             manifest_authority::ManifestAuthorityCommitment,
-            wire::{FriendSubmissionSecret, WireVersion},
+            wire::WireVersion,
         };
         use hub_crypto::{AccountMnemonic, DeviceKeyBundle, OsEntropy, VaultRecordKind};
         let directory = tempfile::tempdir().unwrap();
-        let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(
-            hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[242; 32]).public()),
-        )
-        .unwrap();
         let state = Arc::new(
             DesktopState::open_with_network(
                 Some(directory.path()),
-                Some(DesktopNetworkConfig::local(route.clone())),
+                Some(DesktopNetworkConfig::local()),
             )
             .unwrap(),
         );
@@ -75,11 +68,6 @@ mod tests {
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
-        let inbox = AccountMnemonic::import(SEED)
-            .unwrap()
-            .derive_recovery_material()
-            .unwrap()
-            .mailbox_inbox_id();
         let mut entropy = OsEntropy;
         let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let old_endpoint = IrohEndpointId::from_bytes(
@@ -88,14 +76,8 @@ mod tests {
                 .as_bytes(),
         );
         let governance = vec![
-            root.authorize_device(
-                &old,
-                old_endpoint,
-                inbox,
-                GovernanceRefs::new(vec![]).unwrap(),
-                0,
-            )
-            .unwrap(),
+            root.authorize_device(&old, old_endpoint, GovernanceRefs::new(vec![]).unwrap(), 0)
+                .unwrap(),
         ];
         let complete =
             hub_viewbase::validate_complete_governance(status.account_id, &governance).unwrap();
@@ -114,20 +96,13 @@ mod tests {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
-                    *route.destination().id.as_bytes(),
-                ),
-                mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
-                mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
-                mailbox_inbox_id: inbox,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([183; 16]),
             })
             .unwrap();
         let snapshot = RecoveryReadSnapshot {
             version: WireVersion::new(),
-            request_id: MailboxRequestId::from_bytes([185; 16]),
+            request_id: [185; 16],
             account_id: status.account_id,
-            service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+            service_endpoint_id: old_endpoint,
             claimant_endpoint_id: status.endpoint_id,
             nonce: pending.nonce(),
             commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
@@ -165,7 +140,6 @@ mod tests {
                     signing_public_key: opened.device().signing_key().public_key(),
                     encryption_public_key: opened.device().encryption_key().public_key(),
                     iroh_endpoint_id: status.endpoint_id,
-                    mailbox_inbox_id: inbox,
                 },
                 manifest.id_body.governance_heads.clone(),
                 1,
@@ -247,10 +221,10 @@ mod tests {
             state.app_lock().unwrap();
             assert!(!state.app.account_restore_status().unwrap().unwrap().retrying);
             assert!(state.shutdown_network().await.is_clean());
-            let (_, mailbox) = state.network.lock().await.restore_bootstrap_config().unwrap();
+
             drop(state);
             let reopened = Arc::new(DesktopState::open_with_network(Some(directory.path()),
-                Some(DesktopNetworkConfig::local(mailbox))).unwrap());
+                Some(DesktopNetworkConfig::local())).unwrap());
             assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Restoring(_)));
             assert_ne!(reopened.app.account_restore_status().unwrap().unwrap().phase, AccountRestorePhase::Ready);
             // The historical marker alone stays Restoring. Unlock/start creates
@@ -269,7 +243,7 @@ mod tests {
         timeout(Duration::from_secs(90), async {
             for fence in [0, 1, 2] {
                 let (_directory, state) = installed_offline_restore().await;
-                let (mode, mailbox) = state
+                let mode = state
                     .network
                     .lock()
                     .await
@@ -326,23 +300,11 @@ mod tests {
     #[tokio::test]
     async fn native_restore_owner_is_visible_and_shutdown_joins_without_ready() {
         timeout(Duration::from_secs(30), async {
-            let mailbox_dir = tempfile::tempdir().unwrap();
-            let mailbox = MailboxService::start(
-                MailboxServiceConfig::load_or_create(
-                    Some(mailbox_dir.path()),
-                    EndpointMode::LocalOnly,
-                )
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-            let route =
-                hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
             let account_dir = tempfile::tempdir().unwrap();
             let state = Arc::new(
                 DesktopState::open_with_network(
                     Some(account_dir.path()),
-                    Some(DesktopNetworkConfig::local(route)),
+                    Some(DesktopNetworkConfig::local()),
                 )
                 .unwrap(),
             );
@@ -382,7 +344,6 @@ mod tests {
                     .unwrap()
                     .retrying
             );
-            mailbox.shutdown().await.unwrap();
         })
         .await
         .expect("native restore shutdown must join its owned driver");
@@ -421,23 +382,11 @@ mod tests {
     #[tokio::test]
     async fn locking_pending_restore_cancels_live_owner_and_keeps_journal() {
         timeout(Duration::from_secs(30), async {
-            let mailbox_dir = tempfile::tempdir().unwrap();
-            let mailbox = MailboxService::start(
-                MailboxServiceConfig::load_or_create(
-                    Some(mailbox_dir.path()),
-                    EndpointMode::LocalOnly,
-                )
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-            let route =
-                hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
             let account_dir = tempfile::tempdir().unwrap();
             let state = Arc::new(
                 DesktopState::open_with_network(
                     Some(account_dir.path()),
-                    Some(DesktopNetworkConfig::local(route)),
+                    Some(DesktopNetworkConfig::local()),
                 )
                 .unwrap(),
             );
@@ -479,7 +428,6 @@ mod tests {
             assert!(!retained.retrying);
             assert_ne!(retained.phase, AccountRestorePhase::Ready);
             assert!(state.shutdown_network().await.is_clean());
-            mailbox.shutdown().await.unwrap();
         })
         .await
         .expect("locking must join the pending restore owner without authorizing it");
@@ -488,18 +436,17 @@ mod tests {
     #[tokio::test]
     async fn real_native_restore_hands_off_once_after_mailbox_publication_and_inbox_fetch() {
         timeout(Duration::from_secs(90), async {
-            let mailbox_dir = tempfile::tempdir().unwrap();
-            let mailbox = MailboxService::start(MailboxServiceConfig::load_or_create(Some(mailbox_dir.path()), EndpointMode::LocalOnly).unwrap()).await.unwrap();
-            let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+
+
             let original_dir = tempfile::tempdir().unwrap();
-            let original = DesktopState::open_with_network(Some(original_dir.path()), Some(DesktopNetworkConfig::local(route.clone()))).unwrap();
+            let original = DesktopState::open_with_network(Some(original_dir.path()), Some(DesktopNetworkConfig::local())).unwrap();
             original.create_seeded_account_fixture(SEED.to_owned()).await.unwrap();
             original.start_network().await;
             original.prepare_friend_invite().await.unwrap();
             // No sibling remains online; recovery must use retained mailbox history.
             assert!(original.shutdown_network().await.is_clean());
             let restored_dir = tempfile::tempdir().unwrap();
-            let restored = Arc::new(DesktopState::open_with_network(Some(restored_dir.path()), Some(DesktopNetworkConfig::local(route))).unwrap());
+            let restored = Arc::new(DesktopState::open_with_network(Some(restored_dir.path()), Some(DesktopNetworkConfig::local())).unwrap());
             restored.import_account(SEED.to_owned()).await.unwrap();
             let running = { let restored = Arc::clone(&restored); tokio::spawn(async move { restored.start_network().await }) };
             running.await.unwrap();
@@ -521,7 +468,7 @@ mod tests {
             drop(restored);
             let reopened = DesktopState::open(Some(restored_dir.path())).unwrap();
             assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Ready(active) if active == identity));
-            mailbox.shutdown().await.unwrap();
+
         }).await.expect("real native restore must not stay silently pending");
     }
 }
@@ -778,7 +725,7 @@ impl DesktopState {
                 return RecoveryDriveOutcome::Ready;
             }
         }
-        let Some((mode, mailbox)) = self.network.lock().await.restore_bootstrap_config() else {
+        let Some(mode) = self.network.lock().await.restore_bootstrap_config() else {
             return RecoveryDriveOutcome::Fatal;
         };
         let root_reconcile = self

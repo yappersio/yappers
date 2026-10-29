@@ -1,7 +1,7 @@
 //! Namespace hints shape scheduling only; every store operation rechecks actual authority.
 
 use super::{super::protocol::Operation, admission::Class};
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     grants::GrantKind,
     ids::AllocationId,
     work::{AdmissionKind, WorkPurpose},
@@ -11,7 +11,7 @@ use hub_mailbox_store::{Actor, Store, StoreError};
 impl Operation {
     pub(super) fn grant_scope(
         &self,
-    ) -> Result<Option<(GrantKind, hub_core::mailbox_next::ids::GrantId)>, StoreError> {
+    ) -> Result<Option<(GrantKind, hub_core::mailbox::ids::GrantId)>, StoreError> {
         let grant = match self {
             Self::Put(body) => Some((
                 GrantKind::WRITE,

@@ -5,7 +5,7 @@ use hub_core::{
     codec::decode_canonical_body,
     manifest::{DeviceRouteHintMode, DeviceRouteUnsigned},
 };
-use hub_store::mailbox_next::test_support::{Entropy, Fixture};
+use hub_store::mailbox::test_support::{Entropy, Fixture};
 
 fn route(f: &Fixture, generation: u64) -> DeviceRouteEnvelope {
     f.local

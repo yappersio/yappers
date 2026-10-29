@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use hub_core::mailbox_next::ids::StoreId;
+use hub_core::mailbox::ids::StoreId;
 use hub_net::{ProbeRequest, mailbox_probe::StorePin};
 
 fn options() -> ServeOptions {
@@ -40,6 +40,7 @@ async fn current_host_serves_a_pinned_description_and_restarts_with_the_same_ide
     .unwrap();
     let result = hub_net::probe_mailbox(
         ProbeRequest {
+            trusted_relays: Default::default(),
             destination: host.endpoint_addr(),
             pin,
             request_id: [1; 16],

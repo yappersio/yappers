@@ -9,14 +9,14 @@
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         ids::StoreId,
         replies::DescribeReply,
         service::{Descriptor, StoreIntroduction},
     },
     wire::Ed25519PublicKey,
 };
-use hub_crypto::mailbox_next::verify_service_description;
+use hub_crypto::mailbox::verify_service_description;
 
 mod exchange;
 #[cfg(test)]

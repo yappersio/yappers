@@ -1,7 +1,7 @@
 //! Finite source/allocation counters cover executing work until outcome frames exist.
 
 use super::super::policy;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     grants::GrantKind,
     ids::{AllocationId, GrantId},
 };

@@ -696,8 +696,8 @@ async fn r03_actual_account_worker_wall_and_scheduler_measurement_audio_unmeasur
 }
 
 #[cfg(feature = "scale-lab")]
-fn r03_open_measurement_session<'a>(
-    app: &'a HubApp,
+fn r03_open_measurement_session(
+    app: &HubApp,
     local: &DeviceKeyBundle,
     peer: &DeviceKeyBundle,
     peer_endpoint: u8,

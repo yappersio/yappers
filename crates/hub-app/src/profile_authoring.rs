@@ -161,7 +161,7 @@ impl<'app> ProfileAuthoring<'app> {
             let manifest = &reduction.snapshot().id_body.manifest;
             validate_device(manifest, device)?;
             let expected_head = self.app.store().local_sources().head(selector)?;
-            if reduction_source_head(&reduction, selector) != expected_head {
+            if reduction_source_head(reduction, selector) != expected_head {
                 continue;
             }
             self.app
@@ -203,7 +203,7 @@ impl<'app> ProfileAuthoring<'app> {
             )?;
             let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
-                &local,
+                local,
                 expected_head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor.clone(),
@@ -374,6 +374,10 @@ fn validate_device(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "One profile operation binds its current source head, reduction, requested update and avatar reference."
+)]
 fn build_operation(
     device: &DeviceKeyBundle,
     manifest_id: hub_core::ids::ManifestId,

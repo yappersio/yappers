@@ -3,9 +3,7 @@
 
 use super::*;
 use crate::mailbox::tests::fixture::Fixture;
-use hub_core::{
-    bounded::BoundedBytes, codec::encode_canonical_body, mailbox_next::ops::MailboxFrame,
-};
+use hub_core::{bounded::BoundedBytes, codec::encode_canonical_body, mailbox::ops::MailboxFrame};
 use std::sync::Condvar;
 
 #[test]

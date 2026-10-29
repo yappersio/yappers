@@ -155,7 +155,6 @@ async fn a_send_request_racing_local_revocation_never_retries_as_the_revoked_dev
                 .authorize_device(
                     &sibling,
                     IrohEndpointId::from_bytes([203; 32]),
-                    before.manifest().id_body.mailbox_inbox_id,
                     GovernanceRefs::new(
                         before
                             .manifest()

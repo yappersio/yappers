@@ -151,13 +151,16 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
     ensure_vault(store, &identity.root_vault)?;
     ensure_vault(store, &identity.device_vault)?;
     ensure_authority(store, &identity.authorization, &prepared.manifest)?;
-    marker::ensure(
-        store,
-        &LocalIdentity::from_initial_authority(
-            &identity.authorization,
-            prepared.manifest.manifest(),
-        )?,
+    let local = LocalIdentity::from_initial_authority(
+        &identity.authorization,
+        prepared.manifest.manifest(),
     )?;
+    crate::mailbox::initial_setup::record(
+        store,
+        &local,
+        identity.authorization.unsigned.governance_op_id,
+    )?;
+    marker::ensure(store, &local)?;
     remove_journal(store.data_dir())?;
     paired::recover_pending(store)
 }

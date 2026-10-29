@@ -72,6 +72,23 @@ pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
         .map_err(|_| Reason::ActivationFailed)?;
     *transport.lock().unwrap_or_else(PoisonError::into_inner) = Some(node.endpoint().clone());
     let result = async {
+        if app
+            .store()
+            .mailbox()
+            .current_control_image(identity.account_id())
+            .map_err(|_| Reason::InvalidHistory)?
+            .is_none()
+        {
+            crate::account_restore::root_reconcile::refresh_initialized_history(
+                app,
+                keys,
+                identity,
+                node.endpoint(),
+                owner,
+                cancel,
+            )
+            .await?;
+        }
         let prepared = node
             .prepare_local_hub_card(app, unix_now_ms_saturating())
             .map_err(|_| Reason::ActivationFailed)?;
@@ -92,15 +109,13 @@ pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
             }
             return Err(Reason::MailboxUnavailable);
         }
-        let inbox = crate::MailboxInbox::new(
-            Arc::clone(app),
+        crate::account_restore::mailbox::fetch_ready(
+            app,
+            node.endpoint(),
             status.account_id,
             node.shared_signing_device(),
-        );
-        inbox
-            .fetch(node.endpoint())
-            .await
-            .map_err(|_| Reason::MailboxUnavailable)?;
+        )
+        .await?;
         if !owned(app, owner, cancel) {
             return Err(Reason::ActivationFailed);
         }

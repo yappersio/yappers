@@ -4,7 +4,7 @@ use super::service::Shared;
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         error::{ErrorCode, ErrorReply},
         inbox::{Ack, Get, Pending},
         ops::{FrameKind, MailboxFrame},

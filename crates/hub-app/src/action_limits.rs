@@ -188,7 +188,7 @@ impl ActionSlots {
             eviction.after = after;
         }
     }
-    pub(crate) fn legacy_eviction_cursor(
+    pub(crate) fn synced_eviction_cursor(
         &self,
         account: AccountId,
     ) -> Option<hub_core::ids::DocumentId> {
@@ -199,7 +199,7 @@ impl ActionSlots {
             .get(&account)
             .and_then(|state| state.legacy_after)
     }
-    pub(crate) fn set_legacy_eviction_cursor(
+    pub(crate) fn set_synced_eviction_cursor(
         &self,
         account: AccountId,
         after: Option<hub_core::ids::DocumentId>,

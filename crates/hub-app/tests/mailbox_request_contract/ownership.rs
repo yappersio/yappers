@@ -64,7 +64,7 @@ fn retained_request_needs_no_entropy_and_cancellation_cannot_reopen_it() {
     assert!(
         request(&alice, &bob, "Alice", 2002, &mut RefuseEntropy).is_err_and(|error| {
             matches!(*error, AcceptFriendRequestError::MailboxRequest(error)
-            if matches!(*error, hub_app::mailbox_next::requests::RequestAuthorError::Closed))
+            if matches!(*error, hub_app::mailbox::requests::RequestAuthorError::Closed))
         })
     );
     let retained = repo
@@ -76,7 +76,7 @@ fn retained_request_needs_no_entropy_and_cancellation_cannot_reopen_it() {
     assert_eq!(retained.not_after, first.intent.not_after);
     assert_eq!(
         retained.phase,
-        hub_core::mailbox_next::storage_types::client_request::RequestIntentPhase::CANCELLED
+        hub_core::mailbox::storage_types::client_request::RequestIntentPhase::CANCELLED
     );
     assert_eq!(
         repo.request_outbox_page(alice.id, None, 64)

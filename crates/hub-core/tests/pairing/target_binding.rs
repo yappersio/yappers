@@ -7,7 +7,7 @@ use super::{
 use hub_core::{
     bounded::BoundedVec,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         bootstrap::{PairingSlotTarget, SlotProposal, SlotProposalBatch, SlotProposalPurpose},
         ids::SlotId,
     },

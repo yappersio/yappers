@@ -1203,12 +1203,12 @@ impl Store {
                     false,
                 )?;
             }
-        } else {
-            if !crate::physical_blobs::transaction::has_exact_owner_in_write(&write, key, &owner)? {
-                // A duplicate can preserve exact existing custody, never
-                // resurrect it or bless missing/wrong-size physical metadata.
-                return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
-            }
+        } else if !crate::physical_blobs::transaction::has_exact_owner_in_write(
+            &write, key, &owner,
+        )? {
+            // A duplicate can preserve exact existing custody, never
+            // resurrect it or bless missing/wrong-size physical metadata.
+            return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
         }
         commit_durable_write(self, write)?;
         self.note_mirror_source_change(Some(batch.room_id));

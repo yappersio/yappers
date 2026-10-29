@@ -753,7 +753,8 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
     let provenance = RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
     // B1: the origin of a carried operation is derived from the account, so it survives the
     // detach of its document and needs no retained catalog entry.
-    let missing = DocumentCatalog::new(fixture.account_id, &[container.body.clone()]).unwrap();
+    let missing =
+        DocumentCatalog::new(fixture.account_id, std::slice::from_ref(&container.body)).unwrap();
     assert_eq!(
         extract_saved_account_document_with_catalog(
             &container,

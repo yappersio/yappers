@@ -56,7 +56,9 @@ pub(crate) async fn resolve_friend_code_on_endpoint(
     import_friend_invite_on_endpoint(app, endpoint, local, &invite).await
 }
 
-pub(crate) async fn import_friend_invite_on_endpoint(
+/// Verifies full public discovery and imports the peer's complete latest authority.
+/// Uses the caller's existing endpoint and bounded account acquisition; it grants no consent.
+pub async fn import_friend_invite_on_endpoint(
     app: &HubApp,
     endpoint: &IrohEndpoint,
     local: AccountId,
@@ -76,7 +78,7 @@ pub(crate) async fn import_friend_invite_on_endpoint(
     let catalog = app
         .mailbox_catalog()
         .map_err(|error| FriendCodeResolutionError::Authority(Box::new(error.into())))?;
-    let context = crate::mailbox_next::discovery::DiscoveryContext {
+    let context = crate::mailbox::discovery::DiscoveryContext {
         store: Arc::clone(&app.store),
         catalog: &catalog,
         acquisition: &app.mailbox_acquisition,
@@ -88,7 +90,7 @@ pub(crate) async fn import_friend_invite_on_endpoint(
         .account_id;
     let before = app.store().peer_account_authority_stamp(local, peer).ok();
     let (verified, outcome) =
-        crate::mailbox_next::discovery::import(context, endpoint, local, invite, now)
+        crate::mailbox::discovery::import(context, endpoint, local, invite, now)
             .await
             .map_err(|error| FriendCodeResolutionError::Authority(Box::new(error)))?;
     let peer = verified.card().unsigned.account_id;
@@ -113,7 +115,7 @@ pub enum FriendCodeResolutionError {
     Lookup(ShortCodeUseError),
     /// Complete current authority is pending, unavailable or invalid.
     #[error(transparent)]
-    Authority(Box<crate::mailbox_next::discovery::DiscoveryImportError>),
+    Authority(Box<crate::mailbox::discovery::DiscoveryImportError>),
 }
 impl From<ShortCodeUseError> for FriendCodeResolutionError {
     fn from(error: ShortCodeUseError) -> Self {

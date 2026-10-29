@@ -1,7 +1,7 @@
 //! One headless G4 node: a fresh account on its own data directory running
 //! the product's account network runtime exactly as the desktop starts it
 //! (`AccountNetworkSupervisor` with the chosen endpoint mode and relays),
-//! with its own embedded mailbox or a hub-mailbox route file.
+//! with an explicitly pinned signed mailbox catalog.
 
 use std::{
     net::SocketAddr,
@@ -11,33 +11,24 @@ use std::{
 };
 
 use hub_app::{
-    AccountInitializationOutcome, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
-    DefaultMailboxRoute, HubApp,
+    AccountInitializationOutcome, AccountNetworkRuntimeConfig, AccountNetworkSupervisor, HubApp,
 };
 use hub_core::ids::AccountId;
 use hub_crypto::DeviceKeyBundle;
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::{RelayRouteStatus, RelayStatusPublisher};
 
 use super::{G4Error, relay::Forwarder, scenario::RunPlan};
 
-use crate::commands::hub_key::load_mailbox_route;
+use crate::commands::hub_key::configure_mailbox;
 
 /// Bound on the account endpoint coming online (a home relay connected).
 const TRANSPORT_READY_TIMEOUT: Duration = Duration::from_secs(60);
-/// Bound on the embedded mailbox's endpoint coming online, so the route
-/// its HubCard names carries a relay URL.
-const MAILBOX_ONLINE_TIMEOUT: Duration = Duration::from_secs(30);
-/// The embedded mailbox's directory inside the node's data directory.
-const EMBEDDED_MAILBOX_DIRECTORY: &str = "mailbox";
-
 pub struct G4Node {
     pub app: Arc<HubApp>,
     pub supervisor: AccountNetworkSupervisor,
     pub device: Arc<DeviceKeyBundle>,
     pub account_id: AccountId,
     relay_status: RelayStatusPublisher,
-    mailbox: Option<MailboxService>,
     /// Held for its drop, which stops it.
     _forwarder: Option<Forwarder>,
 }
@@ -58,30 +49,17 @@ impl G4Node {
             None => None,
         };
         let app = Arc::new(HubApp::open(Some(data_dir))?);
+        configure_mailbox(&app, mailbox_config)?;
         match app.create_account_platform_user(None).await? {
             AccountInitializationOutcome::Ready(_) => {}
             AccountInitializationOutcome::RecoveryRequired { error, .. } => {
                 return Err(error.into());
             }
         }
-        let (mailbox, route) = match mailbox_config {
-            Some(path) => (None, load_mailbox_route(Some(path))?),
-            None => {
-                let mailbox_dir = data_dir.join(EMBEDDED_MAILBOX_DIRECTORY);
-                let config =
-                    MailboxServiceConfig::load_or_create(Some(mailbox_dir.as_path()), plan.mode)?;
-                let service = MailboxService::start(config).await?;
-                let _ =
-                    tokio::time::timeout(MAILBOX_ONLINE_TIMEOUT, service.wait_until_online()).await;
-                let route = DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr())?;
-                (Some(service), route)
-            }
-        };
         let relay_status = RelayStatusPublisher::default();
         let started = AccountNetworkSupervisor::start_with_config(
             Arc::clone(&app),
             plan.mode,
-            route,
             AccountNetworkRuntimeConfig {
                 relays: plan.relays.clone(),
                 relay_status: Some(relay_status.clone()),
@@ -92,7 +70,6 @@ impl G4Node {
         let supervisor = match started {
             Ok(supervisor) => supervisor,
             Err(error) => {
-                stop_mailbox(mailbox).await;
                 return Err(error.into());
             }
         };
@@ -103,11 +80,10 @@ impl G4Node {
                 device,
                 account_id,
                 relay_status,
-                mailbox,
                 _forwarder: forwarder,
             }),
             Err(error) => {
-                stop_network(supervisor, mailbox).await;
+                stop_network(supervisor).await;
                 Err(error)
             }
         }
@@ -147,10 +123,10 @@ impl G4Node {
         }
     }
 
-    /// Stops the network, the embedded mailbox and the relay forwarder,
+    /// Stops the network and the relay forwarder,
     /// reporting failures on stderr only: a result is written either way.
     pub async fn shutdown(self) {
-        stop_network(self.supervisor, self.mailbox).await;
+        stop_network(self.supervisor).await;
     }
 }
 
@@ -170,18 +146,9 @@ async fn signing_parts(
     Ok((unlocked.into_shared_signing_device(), identity.account_id()))
 }
 
-async fn stop_network(supervisor: AccountNetworkSupervisor, mailbox: Option<MailboxService>) {
+async fn stop_network(supervisor: AccountNetworkSupervisor) {
     if let Err(error) = supervisor.shutdown().await {
         eprintln!("warning: the account network did not stop cleanly: {error}");
-    }
-    stop_mailbox(mailbox).await;
-}
-
-async fn stop_mailbox(mailbox: Option<MailboxService>) {
-    if let Some(mailbox) = mailbox
-        && let Err(error) = mailbox.shutdown().await
-    {
-        eprintln!("warning: the embedded mailbox did not stop cleanly: {error}");
     }
 }
 

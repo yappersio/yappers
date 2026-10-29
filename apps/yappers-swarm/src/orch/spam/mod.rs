@@ -259,7 +259,7 @@ pub struct Spam {
     pub plan: SpamPlan,
     fleet: Arc<Fleet>,
     log: EventLog,
-    mailbox: Option<hub_mailbox::MailboxHealth>,
+    mailbox: Option<Arc<hub_mailbox::Service>>,
     record: Mutex<SpamLedger>,
 }
 
@@ -269,7 +269,7 @@ impl Spam {
         plan: SpamPlan,
         fleet: Arc<Fleet>,
         log: EventLog,
-        mailbox: Option<hub_mailbox::MailboxHealth>,
+        mailbox: Option<Arc<hub_mailbox::Service>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
@@ -1124,12 +1124,18 @@ impl Spam {
             let queue = self
                 .mailbox
                 .as_ref()
-                .and_then(|health| health.snapshot().ok())
-                .map(|snapshot| (at, snapshot.store.queue_count, snapshot.store.queue_bytes));
+                .and_then(|health| health.statistics().ok())
+                .map(|snapshot| {
+                    (
+                        at,
+                        snapshot.store.resident_items,
+                        snapshot.store.retained_identities,
+                    )
+                });
             let mut record = self.rec();
             record.honest_samples.extend(samples);
             if let Some(queue) = queue {
-                record.mailbox_queue.push(queue);
+                record.mailbox_custody.push(queue);
             }
         }
     }

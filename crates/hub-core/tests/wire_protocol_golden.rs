@@ -45,7 +45,6 @@ fn header_vectors() -> Vec<(String, Vec<u8>)> {
         MessageType::Receipt,
         MessageType::DeviceSync,
         MessageType::Pairing,
-        MessageType::MailboxCommand,
         MessageType::DeviceCatalog,
         MessageType::PeerGovernance,
         MessageType::ManifestRefresh,

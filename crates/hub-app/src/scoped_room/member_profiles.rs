@@ -1724,10 +1724,9 @@ mod tests {
                 profile_revision: revision,
                 display_name: ProfileDisplayName::new("Member".to_owned()).unwrap(),
                 issued_at_ms: 1_790_000_000_000,
-                ext: {
-                    let mut ext = MemberCardExt::default();
-                    ext.photo = photo;
-                    ext
+                ext: MemberCardExt {
+                    photo,
+                    ..Default::default()
                 },
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),

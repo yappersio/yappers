@@ -1,0 +1,227 @@
+//! Words-only recovery uses complete paged records and one gathered governance union.
+use super::authority::{AuthorityError, reader::RecordReader};
+use hub_core::{
+    codec::{CanonicalWireError, decode_canonical_body},
+    ids::AccountId,
+    mailbox::{
+        ids::StoreId,
+        record_stream::read_recovery_stream,
+        records::{RecordKind, RecoveryMetadata, RecoveryStart},
+    },
+    manifest::DeviceManifest,
+    wire::Ed25519PublicKey,
+};
+use hub_crypto::{
+    AccountMnemonic,
+    mailbox::{open_recovery_page, verify_record_head, verify_recovery_start, verify_roster},
+};
+use hub_viewbase::ValidatedMailboxAuthority;
+mod download;
+mod history_sources;
+pub use history_sources::{RestoreHistorySources, SelectedRestoreHistory, select_restore_history};
+pub(crate) mod current;
+mod publish;
+mod selection;
+pub use download::{
+    RecoveryDownload, RecoveryDownloadError, RecoveryDownloadTurn, download_recovery,
+};
+pub use selection::{RecoveryHistoryBinding, prepare_recovery_history};
+#[cfg(test)]
+mod tests;
+pub use publish::{PreparedRecoveryPublication, RecoveryPublication, prepare_recovery_publication};
+
+/// A completely opened signed candidate; its publisher must still survive gathered authority.
+pub struct RecoveryCandidate {
+    account: AccountId,
+    job: [u8; 16],
+    start: RecoveryStart,
+    authority: ValidatedMailboxAuthority,
+}
+impl RecoveryCandidate {
+    /// Complete accepted governance contributed by this source, including retained revocations.
+    pub fn authority(&self) -> &ValidatedMailboxAuthority {
+        &self.authority
+    }
+    /// Exact encrypted staging identity; raw pages remain available on every failure.
+    pub const fn job(&self) -> [u8; 16] {
+        self.job
+    }
+}
+/// Recovery cannot claim freshness or silently activate a noncurrent publisher.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreError {
+    /// Record framing, crypto, canonical, repository or complete governance verification failed.
+    #[error(transparent)]
+    Record(#[from] AuthorityError),
+    /// Gathered sources revoke or fail to establish a publisher; fresh random MRS/root reconciliation is required.
+    #[error("recovery requires root reconciliation and fresh secret material")]
+    ResetRequired,
+    /// The caller supplied no complete source or exceeded the finite gathered-source allowance.
+    #[error("recovery source set is incomplete or exceeds its bound")]
+    Sources,
+}
+/// Opens one complete staged recovery with only one decrypted page buffered at a time.
+/// This contributes evidence; it does not install account/device/contact permissions.
+pub fn read_recovery_staged(
+    store: &hub_store::Store,
+    account: AccountId,
+    job: [u8; 16],
+    words: &AccountMnemonic,
+    pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
+) -> Result<RecoveryCandidate, AuthorityError> {
+    if words.derive_root_signing_key()?.account_id() != account {
+        return Err(AuthorityError::Binding);
+    }
+    let source = store
+        .mailbox()
+        .record_progress(account, job)?
+        .ok_or(AuthorityError::Binding)?
+        .row()
+        .store;
+    let root = words.derive_mailbox_root(source)?;
+    read_recovery_staged_with_root(store, account, job, &root, pins)
+}
+
+/// Opens a complete staged recovery with the per-store secrets derived inside an
+/// unlocked root vault. Backup words need not be exported, copied or reparsed.
+/// Publisher membership is still checked against all gathered sources before install.
+pub fn read_recovery_staged_with_root(
+    store: &hub_store::Store,
+    account: AccountId,
+    job: [u8; 16],
+    root: &hub_crypto::mailbox::MailboxRootSecrets,
+    pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
+) -> Result<RecoveryCandidate, AuthorityError> {
+    let progress = store
+        .mailbox()
+        .record_progress(account, job)?
+        .ok_or(AuthorityError::Binding)?;
+    let row = progress.row();
+    let head = row.head.decode()?;
+    if !progress.complete() || row.peer != account || head.kind != RecordKind::RECOVERY {
+        return Err(AuthorityError::Binding);
+    }
+    let source = row.store;
+    let mut reader = RecordReader::new(
+        head.clone(),
+        |index| Ok(store.mailbox().staged_record_page(account, job, index)?),
+        |index, page| {
+            Ok(open_recovery_page(
+                root.recovery_encryption(),
+                source,
+                &head,
+                index,
+                page,
+            )?)
+        },
+    );
+    let result = (|| {
+        let mut operations = Vec::new();
+        let start = read_recovery_stream(&mut reader, |page| {
+            for operation in page.decode()?.operations.as_slice() {
+                operations.push(operation.decode()?);
+            }
+            Ok::<_, CanonicalWireError>(())
+        })?;
+        verify_recovery_start(account, source, &head, &start)?;
+        let metadata = decode_canonical_body::<RecoveryMetadata>(start.metadata.as_slice())?;
+        let manifest = decode_canonical_body::<DeviceManifest>(metadata.manifest.as_slice())?;
+        let authority =
+            ValidatedMailboxAuthority::validate(account, operations)?.with_manifest(manifest)?;
+        if metadata.governance_heads.as_slice()
+            != authority
+                .governance_heads()
+                .iter()
+                .map(|id| id.into_bytes())
+                .collect::<Vec<_>>()
+                .as_slice()
+        {
+            return Err(AuthorityError::Binding);
+        }
+        let mailbox = metadata.mailbox.decode()?;
+        if mailbox.account != account {
+            return Err(AuthorityError::Binding);
+        }
+        let roster = mailbox
+            .rosters
+            .as_slice()
+            .iter()
+            .map(|v| v.decode())
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .find(|roster| roster.store_id == source)
+            .ok_or(AuthorityError::Binding)?;
+        verify_roster(
+            &roster,
+            pins(source).ok_or(AuthorityError::Binding)?,
+            source,
+            root.allocation(),
+        )?;
+        if roster.recovery_encryption_key != root.recovery_encryption().public_key().into_bytes()
+            || roster.recovery_key != root.recovery_signing().public_key().into_bytes()
+        {
+            return Err(AuthorityError::Binding);
+        }
+        let slot = roster
+            .slots
+            .as_slice()
+            .iter()
+            .map(|v| v.decode())
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .find(|slot| slot.slot == head.publisher_slot && !slot.pending)
+            .ok_or(AuthorityError::Binding)?;
+        verify_record_head(
+            Ed25519PublicKey::from_bytes(slot.slot_key),
+            source,
+            root.allocation(),
+            &head,
+        )?;
+        Ok(RecoveryCandidate {
+            account,
+            job,
+            start,
+            authority,
+        })
+    })();
+    let result = reader.finish(result);
+    if result.as_ref().is_err_and(AuthorityError::is_unknown) {
+        store.mailbox().retain_record_unknown(account, job)?;
+    }
+    result
+}
+/// Prepared current account restore, after every gathered source has contributed accepted authority.
+pub struct PreparedRecovery {
+    repository: hub_store::mailbox::restore::PreparedRecoveryInstall,
+}
+impl PreparedRecovery {
+    /// Atomically installs checked owner components, authority and exact contact/ticket evidence.
+    /// Existing root authorization/activation remains the account restore owner's next step.
+    pub fn commit(self, store: &hub_store::Store) -> Result<(), RestoreError> {
+        store
+            .mailbox()
+            .install_recovery(self.repository)
+            .map_err(AuthorityError::from)?;
+        Ok(())
+    }
+}
+/// Combines all reached stores and authenticated backup/sibling sources before trusting any publisher.
+/// An unreachable source remains an explicit restore uncertainty in the existing restore UI.
+pub fn prepare_recovery(
+    store: &hub_store::Store,
+    account: AccountId,
+    candidates: Vec<RecoveryCandidate>,
+    gathered: &[ValidatedMailboxAuthority],
+    devices_declared_lost: bool,
+    pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
+) -> Result<PreparedRecovery, RestoreError> {
+    let authority =
+        selection::gather_authority(store, account, &candidates, gathered, devices_declared_lost)?;
+    let sources = candidates.into_iter().map(|c| (c.job, c.start)).collect();
+    Ok(PreparedRecovery {
+        repository: store
+            .mailbox()
+            .prepare_recovery_install(account, sources, authority, pins)
+            .map_err(AuthorityError::from)?,
+    })
+}

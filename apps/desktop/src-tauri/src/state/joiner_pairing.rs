@@ -793,6 +793,10 @@ impl DesktopState {
     /// `activate_pairing`; neither path discards its `attempt` if this
     /// fails, since by then `Active` may already be installed (see
     /// `PairingStartOutcome::CommitFailed`'s doc comment).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The same lock binds the active attempt, session, stage, expiry and installed startup account."
+    )]
     fn install_active_pairing(
         &self,
         attempt_id: u64,

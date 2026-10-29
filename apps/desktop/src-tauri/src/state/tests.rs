@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 
 #[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
@@ -6,25 +7,11 @@ use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublication
 #[cfg(windows)]
 #[tokio::test]
 async fn stalled_friend_invite_publication_does_not_block_text_message_persistence() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
             Some(account_directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -99,31 +86,16 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
     *state.friend_invite_publication_gates.lock().await =
         FriendInvitePublicationTestGates::default();
     state.shutdown_network().await;
-    mailbox.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn stale_friend_invite_result_cannot_commit_after_network_generation_changes() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
             Some(account_directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -164,7 +136,6 @@ async fn stale_friend_invite_result_cannot_commit_after_network_generation_chang
     *state.friend_invite_publication_gates.lock().await =
         FriendInvitePublicationTestGates::default();
     state.shutdown_network().await;
-    mailbox.shutdown().await.unwrap();
 }
 
 #[test]
@@ -195,107 +166,6 @@ fn platform_vault_failures_keep_stable_redacted_classes() {
     ));
 }
 
-#[tokio::test]
-async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
-    let first_directory = tempfile::tempdir().unwrap();
-    let second_directory = tempfile::tempdir().unwrap();
-    let first = DesktopState::open_embedded_with_options(
-        Some(first_directory.path()),
-        false,
-        hub_net::EndpointMode::LocalOnly,
-        None,
-    )
-    .await
-    .unwrap();
-    let first_endpoint = first
-        .embedded_mailbox
-        .lock()
-        .await
-        .as_ref()
-        .unwrap()
-        .endpoint_id();
-    assert_eq!(first.mailbox_status(), MailboxStatus::Ready);
-    assert_eq!(
-        first.network_condition(),
-        NetworkCondition::healthy(NetworkStatus::WaitingForAccount)
-    );
-    assert_eq!(first.network_failure_code(), None);
-    first.shutdown_network().await;
-    assert_eq!(first.mailbox_status(), MailboxStatus::Stopped);
-    drop(first);
-
-    let reopened = DesktopState::open_embedded_with_options(
-        Some(first_directory.path()),
-        false,
-        hub_net::EndpointMode::LocalOnly,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        reopened
-            .embedded_mailbox
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .endpoint_id(),
-        first_endpoint
-    );
-
-    let second = DesktopState::open_embedded_with_options(
-        Some(second_directory.path()),
-        false,
-        hub_net::EndpointMode::LocalOnly,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_ne!(
-        second
-            .embedded_mailbox
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .endpoint_id(),
-        first_endpoint
-    );
-    reopened.shutdown_network().await;
-    second.shutdown_network().await;
-}
-
-#[tokio::test]
-async fn embedded_mailbox_config_failure_is_retained_as_network_diagnostic() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
-    let blocked_path = directory.path().join("mailbox-path-is-a-file");
-    std::fs::write(&blocked_path, b"blocked").unwrap();
-    state.connection_privacy.mode_override = Some(hub_net::EndpointMode::LocalOnly);
-    state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
-        data_dir: blocked_path,
-    });
-
-    assert!(matches!(
-        state.ensure_embedded_mailbox().await,
-        Err(DesktopStateError::FriendInviteServiceUnreachable)
-    ));
-    assert_eq!(state.mailbox_status(), MailboxStatus::Degraded);
-    assert_eq!(
-        state.network_failure_code(),
-        Some("embedded_mailbox_config")
-    );
-    assert_eq!(state.start_network().await, None);
-    assert_eq!(
-        state.network_failure_code(),
-        Some("embedded_mailbox_config")
-    );
-    assert!(matches!(
-        state.snapshot().unwrap().backend.network,
-        NetworkSnapshot::Error
-    ));
-}
-
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -320,11 +190,11 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
     std::fs::write(&identity, b"opaque fixture; not a real secret").unwrap();
 
     for _ in 0..2 {
-        let error = DesktopState::open_embedded_with_options(
+        let error = DesktopState::open_runtime_with_options(
             Some(directory.path()),
             false,
             EndpointMode::LocalOnly,
-            None,
+            Default::default(),
         )
         .await
         .err()
@@ -337,7 +207,7 @@ async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mail
             std::fs::read(&identity).unwrap(),
             b"opaque fixture; not a real secret"
         );
-        assert!(!directory.path().join(EMBEDDED_MAILBOX_DIRECTORY).exists());
+        assert!(!directory.path().join("embedded-mailbox").exists());
         assert!(!std::fs::read_dir(directory.path()).unwrap().any(|entry| {
             entry
                 .unwrap()
@@ -370,11 +240,11 @@ async fn a_store_of_an_earlier_schema_offers_a_fresh_start() {
     let identity = vault.join("preserved-fixture");
     std::fs::write(&identity, b"opaque fixture; not a real secret").unwrap();
 
-    let error = DesktopState::open_embedded_with_options(
+    let error = DesktopState::open_runtime_with_options(
         Some(directory.path()),
         false,
         EndpointMode::LocalOnly,
-        None,
+        Default::default(),
     )
     .await
     .err()
@@ -391,7 +261,7 @@ async fn a_store_of_an_earlier_schema_offers_a_fresh_start() {
         std::fs::read(&identity).unwrap(),
         b"opaque fixture; not a real secret"
     );
-    assert!(!directory.path().join(EMBEDDED_MAILBOX_DIRECTORY).exists());
+    assert!(!directory.path().join("embedded-mailbox").exists());
 }
 
 /// R-DESK-3: every open error has a startup failure, so setup never fails and the window always
@@ -527,11 +397,11 @@ async fn an_unusable_data_folder_reports_store_io() {
     let directory = tempfile::tempdir().unwrap();
     let blocked = directory.path().join("data");
     std::fs::write(&blocked, b"not a folder").unwrap();
-    let error = DesktopState::open_embedded_with_options(
+    let error = DesktopState::open_runtime_with_options(
         Some(&blocked),
         false,
         EndpointMode::LocalOnly,
-        None,
+        Default::default(),
     )
     .await
     .err()
@@ -809,24 +679,10 @@ async fn content_storage_start_after_shutdown_begins_does_not_mark_degraded() {
 async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route)),
+        Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
     state.create_account().await.unwrap();
@@ -873,24 +729,10 @@ async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs
 async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_down_cleanly() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route)),
+        Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
     state.create_account().await.unwrap();
@@ -964,7 +806,6 @@ async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_do
         NetworkSnapshot::Stopped
     ));
     assert_eq!(state.network.lock().await.owner_kind(), None);
-    mailbox.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
@@ -1551,7 +1392,7 @@ async fn shutdown_timeout_reports_degraded_and_keeps_blob_store_owned() {
 fn shutdown_outcome_consumer_preserves_recorded_failure_and_marks_missing_outcome() {
     let recorded_directory = tempfile::tempdir().unwrap();
     let recorded = DesktopState::open(Some(recorded_directory.path())).unwrap();
-    recorded.set_network_error(DesktopNetworkFailure::MailboxShutdown);
+    recorded.set_network_error(DesktopNetworkFailure::NetworkShutdown);
     assert!(!recorded.consume_shutdown_outcome(Some(DesktopShutdownOutcome::for_test(false))));
     assert_eq!(recorded.network_failure_code(), Some("mailbox_shutdown"));
     assert!(
@@ -1741,25 +1582,11 @@ async fn queued_joiner_pairing_cannot_start_after_shutdown_begins() {
 async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
     use std::sync::Arc;
 
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
             Some(account_directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -1804,8 +1631,6 @@ async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
     let idle = serde_json::to_value(state.snapshot().unwrap()).unwrap();
     assert_eq!(idle["account"]["state"], "uninitialized");
     assert_eq!(idle["account"]["pairing"], serde_json::Value::Null);
-
-    mailbox.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
@@ -1813,25 +1638,11 @@ async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
 async fn shutdown_waits_for_pending_joiner_task_registration() {
     use std::sync::Arc;
 
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
             Some(account_directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -1857,8 +1668,6 @@ async fn shutdown_waits_for_pending_joiner_task_registration() {
         state.snapshot().unwrap().account,
         AccountSnapshot::Uninitialized { pairing: None }
     ));
-
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -2045,24 +1854,10 @@ async fn scoped_invalidation_is_emitted_without_waiting_for_operations() {
 #[cfg(windows)]
 #[tokio::test]
 async fn account_network_starts_after_onboarding_and_stops_explicitly() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route)),
+        Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
 
@@ -2140,8 +1935,6 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     let stopped = state.snapshot().unwrap();
     assert_eq!(stopped.revision, stopped_revision);
     assert!(matches!(stopped.backend.network, NetworkSnapshot::Stopped));
-
-    mailbox.shutdown().await.unwrap();
 }
 
 #[test]
@@ -2159,24 +1952,10 @@ fn a_stopped_network_shows_starting_while_it_refreshes() {
 #[cfg(windows)]
 #[tokio::test]
 async fn reconciling_a_running_network_never_shows_it_as_starting() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route)),
+        Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
     state.create_account().await.unwrap();
@@ -2211,33 +1990,17 @@ async fn reconciling_a_running_network_never_shows_it_as_starting() {
     assert_eq!(state.network_condition(), ready);
 
     state.shutdown_network().await;
-    mailbox.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
 #[tokio::test]
-async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+async fn prepared_live_card_survives_desktop_restart() {
     use hub_net::EndpointMode;
-
-    let mailbox_a_directory = tempfile::tempdir().unwrap();
-    let mailbox_a = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_a_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route_a =
-        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox_a.endpoint_addr()).unwrap();
-    let mailbox_a_id = mailbox_a.endpoint_id();
 
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route_a.clone())),
+        Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
     state.create_account().await.unwrap();
@@ -2251,19 +2014,7 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
     let original = node
         .prepare_local_hub_card(&state.app, now_ms().unwrap())
         .unwrap();
-    node.publish_local_hub_card(&state.app, &original, now_ms().unwrap())
-        .await
-        .unwrap();
-    assert_eq!(
-        original
-            .card()
-            .unsigned
-            .mailbox_service_endpoint_id
-            .as_bytes(),
-        mailbox_a_id.as_bytes()
-    );
     assert_eq!(original.card().unsigned.rotation_epoch, 1);
-    let original_submission_secret = original.card().unsigned.friend_submission_secret.clone();
     let original_route_generation = original
         .card()
         .unsigned
@@ -2277,7 +2028,7 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
 
     let reopened = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route_a)),
+        Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
     reopened.start_network().await.unwrap();
@@ -2287,18 +2038,6 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(
-        preserved
-            .card()
-            .unsigned
-            .mailbox_service_endpoint_id
-            .as_bytes(),
-        mailbox_a_id.as_bytes()
-    );
-    assert_eq!(
-        preserved.card().unsigned.friend_submission_secret,
-        original_submission_secret
-    );
     assert_eq!(
         preserved
             .card()
@@ -2318,30 +2057,15 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
     assert!(account.friend_invite.is_some());
 
     assert!(reopened.shutdown_network().await.is_clean());
-    mailbox_a.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn created_account_can_publish_local_hub_card_after_backup_confirmation() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
-        Some(DesktopNetworkConfig::local(route)),
+        Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
     let created = state.create_account().await.unwrap();
@@ -2363,7 +2087,6 @@ async fn created_account_can_publish_local_hub_card_after_backup_confirmation() 
     assert!(account.friend_invite.is_some());
 
     assert!(state.shutdown_network().await.is_clean());
-    mailbox.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
@@ -2371,26 +2094,11 @@ async fn created_account_can_publish_local_hub_card_after_backup_confirmation() 
 async fn created_account_can_approve_real_local_pairing() {
     use std::sync::Arc;
 
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox = MailboxService::start(
-            MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
         let owner_directory = tempfile::tempdir().unwrap();
         let owner = DesktopState::open_with_network(
             Some(owner_directory.path()),
-            Some(DesktopNetworkConfig::local(route.clone())),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap();
         let created = owner.create_account().await.unwrap();
@@ -2409,7 +2117,7 @@ async fn created_account_can_approve_real_local_pairing() {
         let joiner = Arc::new(
             DesktopState::open_with_network(
                 Some(joiner_directory.path()),
-                Some(DesktopNetworkConfig::local(route)),
+                Some(DesktopNetworkConfig::local()),
             )
             .unwrap(),
         );
@@ -2493,7 +2201,6 @@ async fn created_account_can_approve_real_local_pairing() {
 
         joiner.shutdown_network().await;
         assert!(owner.shutdown_network().await.is_clean());
-        mailbox.shutdown().await.unwrap();
     })
     .await
     .expect("created-account pairing must not hang");
@@ -2501,9 +2208,6 @@ async fn created_account_can_approve_real_local_pairing() {
 
 #[cfg(windows)]
 struct PairedLifecycleApproverPhase {
-    _mailbox_directory: tempfile::TempDir,
-    mailbox: hub_mailbox::MailboxService,
-    route: hub_app::DefaultMailboxRoute,
     _approver_directory: tempfile::TempDir,
     approver: Arc<DesktopState>,
 }
@@ -2519,9 +2223,6 @@ struct PairedLifecyclePeerPhase {
 
 #[cfg(windows)]
 struct PairedLifecycleSetupPhase {
-    _mailbox_directory: tempfile::TempDir,
-    mailbox: hub_mailbox::MailboxService,
-    route: hub_app::DefaultMailboxRoute,
     _approver_directory: tempfile::TempDir,
     approver: Arc<DesktopState>,
     peer_account_id: hub_core::ids::AccountId,
@@ -2539,7 +2240,7 @@ struct PairedLifecyclePairingPhase {
 
 #[cfg(windows)]
 struct PairedLifecycleOwnerCardBaseline {
-    friend_submission_secret: hub_core::wire::FriendSubmissionSecret,
+    account_id: hub_core::ids::AccountId,
     rotation_epoch: u32,
     manifest_generation: u32,
 }
@@ -3119,25 +2820,11 @@ impl PairedLifecycleTaskGroup {
 
 #[cfg(windows)]
 async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApproverPhase> {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    use hub_net::EndpointMode;
-
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let approver_directory = tempfile::tempdir().unwrap();
     let approver = Arc::new(
         DesktopState::open_with_network(
             Some(approver_directory.path()),
-            Some(DesktopNetworkConfig::local(route.clone())),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -3148,9 +2835,6 @@ async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApprove
     approver.start_network().await.unwrap();
 
     Box::new(PairedLifecycleApproverPhase {
-        _mailbox_directory: mailbox_directory,
-        mailbox,
-        route,
         _approver_directory: approver_directory,
         approver,
     })
@@ -3164,7 +2848,7 @@ async fn paired_lifecycle_peer_init_phase(
     let peer = Arc::new(
         DesktopState::open_with_network(
             Some(peer_directory.path()),
-            Some(DesktopNetworkConfig::local(approver_phase.route.clone())),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -3224,17 +2908,11 @@ async fn paired_lifecycle_relationship_phase(
     drop(peer);
     drop(_peer_directory);
     let PairedLifecycleApproverPhase {
-        _mailbox_directory,
-        mailbox,
-        route,
         _approver_directory,
         approver,
     } = *approver;
 
     Box::new(PairedLifecycleSetupPhase {
-        _mailbox_directory,
-        mailbox,
-        route,
         _approver_directory,
         approver,
         peer_account_id,
@@ -3320,7 +2998,7 @@ async fn paired_lifecycle_pairing_phase(
     let joiner = Arc::new(
         DesktopState::open_with_network(
             Some(joiner_directory.path()),
-            Some(DesktopNetworkConfig::local(setup.route.clone())),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -3410,7 +3088,7 @@ async fn paired_lifecycle_pairing_phase(
         .card()
         .clone();
     let owner_card = Box::new(PairedLifecycleOwnerCardBaseline {
-        friend_submission_secret: owner_card.unsigned.friend_submission_secret,
+        account_id: owner_card.unsigned.account_id,
         rotation_epoch: owner_card.unsigned.rotation_epoch,
         manifest_generation: owner_card.unsigned.manifest_generation,
     });
@@ -3577,10 +3255,7 @@ async fn paired_lifecycle_post_pair_phase(
         .unwrap()
         .card()
         .clone();
-    assert_eq!(
-        joiner_card.unsigned.friend_submission_secret,
-        phase.owner_card.friend_submission_secret
-    );
+    assert_eq!(joiner_card.unsigned.account_id, phase.owner_card.account_id);
     assert_eq!(
         joiner_card.unsigned.rotation_epoch,
         phase.owner_card.rotation_epoch
@@ -3642,9 +3317,6 @@ async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairing
     drop(joiner);
 
     let PairedLifecycleSetupPhase {
-        _mailbox_directory,
-        mailbox,
-        route: _,
         _approver_directory,
         approver,
         peer_account_id: _,
@@ -3690,7 +3362,6 @@ async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairing
     );
 
     assert!(approver.shutdown_network().await.is_clean());
-    mailbox.shutdown().await.unwrap();
 }
 
 #[cfg(windows)]
@@ -4299,19 +3970,19 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let directory_a = tempfile::tempdir().unwrap();
         let directory_b = tempfile::tempdir().unwrap();
-        let state_a = DesktopState::open_embedded_with_options(
+        let state_a = DesktopState::open_runtime_with_options(
             Some(directory_a.path()),
             false,
             EndpointMode::LocalOnly,
-            None,
+            Default::default(),
         )
         .await
         .unwrap();
-        let state_b = DesktopState::open_embedded_with_options(
+        let state_b = DesktopState::open_runtime_with_options(
             Some(directory_b.path()),
             false,
             EndpointMode::LocalOnly,
-            None,
+            Default::default(),
         )
         .await
         .unwrap();

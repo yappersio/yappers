@@ -23,9 +23,6 @@ use super::*;
 use crate::{
     AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig, AccountSyncRuntimeSnapshot,
     AccountSyncTrigger, PairingApproverServer, PendingDevicePairing,
-    friend_request_outbound::{
-        FriendDeliveryPath, send_friend_accept_on_endpoint, send_friend_request_on_endpoint,
-    },
 };
 use crate::{
     InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate, StateInvalidationScope,
@@ -56,6 +53,7 @@ impl TestAccount {
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         app.create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
+        crate::friend_test_support::install_windows(&app);
         Self {
             app,
             _directory: directory,
@@ -69,6 +67,7 @@ fn paired_test_account() -> Result<TestAccount, &'static str> {
     let app = Arc::new(HubApp::open(Some(directory.path())).map_err(|_| "account_open")?);
     app.create_account(InitialVaultProtector::WindowsUser)
         .map_err(|_| "account_create")?;
+    crate::friend_test_support::install_windows(&app);
     Ok(TestAccount {
         app,
         _directory: directory,
@@ -76,9 +75,7 @@ fn paired_test_account() -> Result<TestAccount, &'static str> {
 }
 
 #[cfg(windows)]
-async fn paired_mailbox(
-    marker: u8,
-) -> Result<(hub_net::IrohEndpoint, DefaultMailboxRoute), &'static str> {
+async fn paired_mailbox(marker: u8) -> Result<hub_net::IrohEndpoint, &'static str> {
     let endpoint = EndpointConfig::new(
         SecretKey::from_bytes(&[marker; 32]),
         EndpointMode::LocalOnly,
@@ -86,33 +83,32 @@ async fn paired_mailbox(
     .bind()
     .await
     .map_err(|_| "mailbox_bind")?;
-    let route =
-        DefaultMailboxRoute::from_endpoint_addr(endpoint.addr()).map_err(|_| "mailbox_route")?;
-    Ok((endpoint, route))
+    Ok(endpoint)
 }
 
-async fn mailbox(marker: u8) -> (hub_net::IrohEndpoint, DefaultMailboxRoute) {
-    let endpoint = EndpointConfig::new(
+async fn mailbox(marker: u8) -> hub_net::IrohEndpoint {
+    EndpointConfig::new(
         SecretKey::from_bytes(&[marker; 32]),
         EndpointMode::LocalOnly,
     )
     .bind()
     .await
-    .unwrap();
-    let route = DefaultMailboxRoute::from_endpoint_addr(endpoint.addr()).unwrap();
-    (endpoint, route)
+    .unwrap()
 }
 
-fn authored_request(
+pub(super) fn authored_request(
     sender: &HubApp,
     sender_server: &AccountProtocolServer,
     receiver: &HubApp,
     marker: u8,
 ) -> crate::AuthoredFriendRequest {
+    crate::friend_test_support::know_peer(sender, receiver);
+    crate::friend_test_support::know_peer(receiver, sender);
+    let now_ms = hub_core::time::unix_now_ms_saturating();
     let sender_account = sender_server.identity().account_id();
     let sender_proof = sender.current_manifest_proof(sender_account).unwrap();
-    let sender_card = sender.prepared_local_hub_card(10_000).unwrap().unwrap();
-    let receiver_card = receiver.prepared_local_hub_card(10_000).unwrap().unwrap();
+    let sender_card = sender.prepared_local_hub_card(now_ms).unwrap().unwrap();
+    let receiver_card = receiver.prepared_local_hub_card(now_ms).unwrap().unwrap();
     sender
         .friend_authoring()
         .request(
@@ -121,23 +117,104 @@ fn authored_request(
             sender_card.card(),
             receiver_card.card(),
             FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            None,
-            1_000 + u64::from(marker),
+            now_ms,
             &mut PatternEntropy(marker),
         )
         .unwrap()
 }
 
-async fn send_request(
-    sender_server: &AccountProtocolServer,
-    destination: hub_net::IrohEndpointAddr,
+pub(super) async fn send_request(
+    sender: &HubApp,
+    receiver: &HubApp,
+    source: &AccountProtocolServer,
+    target: &AccountProtocolServer,
     authored: &crate::AuthoredFriendRequest,
+) {
+    FriendRequestClient::new()
+        .send_request(source.endpoint(), target.endpoint_addr(), &authored.request)
+        .await
+        .unwrap();
+    let plain = authored.request.request.decode().unwrap();
+    crate::friend_test_support::admit_request(
+        receiver,
+        target.signing_device().as_ref(),
+        &authored.request,
+        sender
+            .current_manifest_authority(plain.sender)
+            .unwrap()
+            .operations(),
+        plain.created_at + 1,
+    )
+    .unwrap();
+}
+fn authored_decision(
+    sender: &HubApp,
+    source: &AccountProtocolServer,
+    receiver: &HubApp,
+    target: &AccountProtocolServer,
+    marker: u8,
+) -> crate::AcceptedFriendRequest {
+    let requested = authored_request(receiver, target, sender, marker);
+    let plain = requested.request.request.decode().unwrap();
+    crate::friend_test_support::admit_request(
+        sender,
+        source.signing_device().as_ref(),
+        &requested.request,
+        receiver
+            .current_manifest_authority(plain.sender)
+            .unwrap()
+            .operations(),
+        plain.created_at + 1,
+    )
+    .unwrap();
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    let card = sender.prepared_local_hub_card(now_ms).unwrap().unwrap();
+    sender
+        .friend_authoring()
+        .accept(
+            source.signing_device(),
+            sender
+                .current_manifest_authority(source.identity().account_id())
+                .unwrap(),
+            card.card(),
+            target.identity().account_id(),
+            requested.request_id,
+            now_ms,
+            &mut PatternEntropy(marker.wrapping_add(1)),
+        )
+        .unwrap()
+}
+fn accept_request(
+    app: &HubApp,
+    source: &AccountProtocolServer,
+    target: &AccountProtocolServer,
+    request_id: hub_core::ids::FriendRequestId,
+) -> crate::AcceptedFriendRequest {
+    let now = hub_core::time::unix_now_ms_saturating();
+    app.friend_authoring()
+        .accept(
+            source.signing_device(),
+            app.current_manifest_authority(source.identity().account_id())
+                .unwrap(),
+            app.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            target.identity().account_id(),
+            request_id,
+            now,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap()
+}
+
+pub(super) async fn send_decision(
+    source: &AccountProtocolServer,
+    destination: hub_net::IrohEndpointAddr,
+    authored: &crate::AcceptedFriendRequest,
 ) -> hub_net::FriendReceipt {
     FriendRequestClient::new()
         .send(
-            sender_server.endpoint(),
+            source.endpoint(),
             destination,
-            &FriendControlBody::Request(authored.request.clone()),
+            &FriendControlBody::decision(authored.decision.clone()),
             &authored.authority_plan,
         )
         .await
@@ -223,13 +300,13 @@ async fn wait_next_prompted_pass(
                     .changed()
                     .await
                     .map_err(|_| "prompted_pass_closed")?;
-                if let Some(snapshot) = *snapshots.borrow() {
-                    if matches!(
+                if let Some(snapshot) = *snapshots.borrow()
+                    && matches!(
                         snapshot.trigger,
                         AccountSyncTrigger::RouteUpsert | AccountSyncTrigger::RecoveryCoalesced
-                    ) {
-                        break snapshot;
-                    }
+                    )
+                {
+                    break snapshot;
                 }
             };
             if snapshot.report.failed != 0
@@ -736,7 +813,7 @@ async fn paired_contact_pair_phase() -> Result<Box<PairedContactSetup>, &'static
 async fn paired_contact_runtime_phase(
     setup: Box<PairedContactSetup>,
 ) -> Result<Box<PairedContactRuntime>, &'static str> {
-    let (mailbox_endpoint, mailbox_route) =
+    let mailbox_endpoint =
         match tokio::time::timeout(Duration::from_secs(30), paired_mailbox(190)).await {
             Ok(Ok(mailbox)) => mailbox,
             Ok(Err(code)) => return Err(finish_failed_setup(*setup, code, false)),
@@ -937,45 +1014,47 @@ async fn paired_contact_accept_phase(
         if b_card.unsigned.route.is_none() {
             return Err("accept_route_missing");
         }
-        let display_name =
-            FriendDisplayName::new("A1".to_owned()).map_err(|_| "accept_display_name")?;
-        let a1_device = runtime.a1_server.signing_device();
-        let request = tokio::time::timeout(
+        let requested = authored_request(
+            &runtime.setup.a1.app,
+            &runtime.a1_server,
+            &runtime.setup.b.app,
+            117,
+        );
+        tokio::time::timeout(
             Duration::from_secs(30),
-            send_friend_request_on_endpoint(
+            send_request(
                 &runtime.setup.a1.app,
-                runtime.a1_server.endpoint(),
-                a1_device.as_ref(),
-                &b_card,
-                display_name,
-                None,
-                observed_now_ms,
-            ),
-        )
-        .await
-        .map_err(|_| "accept_request_timeout")?
-        .map_err(|_| "accept_request")?;
-        if request.path != FriendDeliveryPath::DirectReceipt || request.delivery_state_degraded {
-            return Err("accept_request_receipt");
-        }
-        let b_device = runtime.b_server.signing_device();
-        let accepted = tokio::time::timeout(
-            Duration::from_secs(30),
-            send_friend_accept_on_endpoint(
                 &runtime.setup.b.app,
-                runtime.b_server.identity(),
-                runtime.b_server.endpoint(),
-                b_device.as_ref(),
-                request.request_id,
-                observed_now_ms + 1,
+                &runtime.a1_server,
+                &runtime.b_server,
+                &requested,
             ),
         )
         .await
-        .map_err(|_| "accept_response_timeout")?
-        .map_err(|_| "accept_response")?;
-        if accepted.path != FriendDeliveryPath::DirectReceipt || accepted.delivery_state_degraded {
-            return Err("accept_response_receipt");
-        }
+        .map_err(|_| "accept_request_timeout")?;
+        let accepted = accept_request(
+            &runtime.setup.b.app,
+            &runtime.b_server,
+            &runtime.a1_server,
+            requested.request_id,
+        );
+        let receipt = tokio::time::timeout(
+            Duration::from_secs(30),
+            send_decision(
+                &runtime.b_server,
+                runtime.a1_server.endpoint_addr(),
+                &accepted,
+            ),
+        )
+        .await
+        .map_err(|_| "accept_response_timeout")?;
+        runtime
+            .setup
+            .b
+            .app
+            .deliveries()
+            .apply_receipt_exchange(&receipt, observed_now_ms + 1)
+            .map_err(|_| "accept_receipt")?;
         for (app, local, peer) in [
             (
                 &runtime.setup.a1.app,
@@ -1447,8 +1526,9 @@ async fn forced_live_failure_persists_receipt_marker_and_governance_before_reope
     receiver_app
         .create_account(InitialVaultProtector::WindowsUser)
         .unwrap();
+    crate::friend_test_support::install_windows(&receiver_app);
     let sender = TestAccount::new();
-    let (mailbox, route) = mailbox(181).await;
+    let mailbox = mailbox(181).await;
     let receiver_server =
         AccountProtocolServer::start(Arc::clone(&receiver_app), EndpointMode::LocalOnly)
             .await
@@ -1457,12 +1537,18 @@ async fn forced_live_failure_persists_receipt_marker_and_governance_before_reope
         AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
             .await
             .unwrap();
-    let authored = authored_request(&sender.app, &sender_server, &receiver_app, 21);
-    let packet_id = authored.request.packet.packet_id;
+    let authored = authored_decision(
+        &sender.app,
+        &sender_server,
+        &receiver_app,
+        &receiver_server,
+        21,
+    );
+    let packet_id = authored.decision.packet.packet_id;
     let receiver_account = receiver_server.identity().account_id();
     fail_next_live_publication(packet_id);
 
-    let receipt = send_request(&sender_server, receiver_server.endpoint_addr(), &authored).await;
+    let receipt = send_decision(&sender_server, receiver_server.endpoint_addr(), &authored).await;
     assert_eq!(receipt.body.receipt.unsigned.packet_id, packet_id);
     assert!(
         receiver_app
@@ -1532,23 +1618,29 @@ async fn forced_live_failure_persists_receipt_marker_and_governance_before_reope
 async fn friend_failure_returns_receipt_and_wake_recovers_marker() {
     let receiver = TestAccount::new();
     let sender = TestAccount::new();
-    let (mailbox, route) = mailbox(182).await;
+    let mailbox = mailbox(182).await;
     let receiver_runtime =
-        AccountNetworkRuntime::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly, &route)
+        AccountNetworkRuntime::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
             .await
             .unwrap();
     let sender_server =
         AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
             .await
             .unwrap();
-    let authored = authored_request(&sender.app, &sender_server, &receiver.app, 22);
-    let packet_id = authored.request.packet.packet_id;
+    let authored = authored_decision(
+        &sender.app,
+        &sender_server,
+        &receiver.app,
+        &receiver_runtime.server,
+        22,
+    );
+    let packet_id = authored.decision.packet.packet_id;
     let receiver_account = receiver_runtime.identity().account_id();
     let mut snapshots = receiver_runtime.subscribe_relationship_publication();
     let mut invalidations = receiver.app.subscribe_state_invalidations();
     fail_next_live_publication(packet_id);
 
-    let receipt = send_request(&sender_server, receiver_runtime.endpoint_addr(), &authored).await;
+    let receipt = send_decision(&sender_server, receiver_runtime.endpoint_addr(), &authored).await;
     assert_eq!(receipt.body.receipt.unsigned.packet_id, packet_id);
     let snapshot = wait_snapshot(&mut snapshots, |snapshot| {
         snapshot.trigger == crate::RelationshipPublicationRuntimeTrigger::Wake
@@ -1590,11 +1682,10 @@ async fn friend_failure_returns_receipt_and_wake_recovers_marker() {
 #[tokio::test]
 async fn active_network_owner_without_marker_allows_account_activation() {
     let account = TestAccount::new();
-    let (mailbox, route) = mailbox(183).await;
-    let runtime =
-        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly, &route)
-            .await
-            .unwrap();
+    let mailbox = mailbox(183).await;
+    let runtime = AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
 
     assert_eq!(
         account
@@ -1652,12 +1743,11 @@ async fn startup_retries_changed_account_view_candidate_after_profile_write() {
             true
         }),
     );
-    let (mailbox, route) = mailbox(188).await;
+    let mailbox = mailbox(188).await;
 
-    let runtime =
-        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly, &route)
-            .await
-            .unwrap();
+    let runtime = AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     assert_eq!(bind_count.load(Ordering::SeqCst), 1);
     let checkpoint = account
         .app
@@ -1695,12 +1785,11 @@ async fn normal_start_binds_only_after_publication_recovery_is_ready() {
             true
         }),
     );
-    let (mailbox, route) = mailbox(185).await;
+    let mailbox = mailbox(185).await;
 
-    let runtime =
-        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly, &route)
-            .await
-            .unwrap();
+    let runtime = AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
 
     assert_eq!(bind_count.load(Ordering::SeqCst), 1);
     runtime.shutdown().await.unwrap();
@@ -1727,21 +1816,17 @@ async fn fatal_publication_startup_exposes_no_protocol_and_releases_owner() {
         }),
     );
     fail_next_store_recovery_page(local_account);
-    let (mailbox, route) = mailbox(186).await;
+    let mailbox = mailbox(186).await;
 
-    let error = match AccountNetworkRuntime::start(
-        Arc::clone(&account.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    {
-        Ok(runtime) => {
-            runtime.shutdown().await.unwrap();
-            panic!("fatal publication startup opened protocols");
-        }
-        Err(error) => error,
-    };
+    let error =
+        match AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly).await
+        {
+            Ok(runtime) => {
+                runtime.shutdown().await.unwrap();
+                panic!("fatal publication startup opened protocols");
+            }
+            Err(error) => error,
+        };
     clear_protocol_bind_hook(local_account);
     assert!(matches!(
         error,
@@ -1775,21 +1860,17 @@ async fn protocol_bind_failure_joins_and_releases_publication_owner() {
         .unwrap()
         .account_id();
     set_protocol_bind_hook(local_account, Box::new(|_| false));
-    let (mailbox, route) = mailbox(187).await;
+    let mailbox = mailbox(187).await;
 
-    let error = match AccountNetworkRuntime::start(
-        Arc::clone(&account.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    {
-        Ok(runtime) => {
-            runtime.shutdown().await.unwrap();
-            panic!("forced protocol bind failure started runtime");
-        }
-        Err(error) => error,
-    };
+    let error =
+        match AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly).await
+        {
+            Ok(runtime) => {
+                runtime.shutdown().await.unwrap();
+                panic!("forced protocol bind failure started runtime");
+            }
+            Err(error) => error,
+        };
 
     assert!(matches!(error, AccountNetworkRuntimeError::Protocol(_)));
     assert!(
@@ -1811,11 +1892,10 @@ async fn protocol_bind_failure_joins_and_releases_publication_owner() {
 #[tokio::test]
 async fn owner_cleanup_covers_duplicate_failed_start_and_shutdown() {
     let account = TestAccount::new();
-    let (mailbox, route) = mailbox(184).await;
-    let first =
-        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly, &route)
-            .await
-            .unwrap();
+    let mailbox = mailbox(184).await;
+    let first = AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let local_account = first.identity().account_id();
     let duplicate_bind_count = Arc::new(AtomicUsize::new(0));
     let duplicate_bind_count_for_hook = Arc::clone(&duplicate_bind_count);
@@ -1826,19 +1906,15 @@ async fn owner_cleanup_covers_duplicate_failed_start_and_shutdown() {
             true
         }),
     );
-    let duplicate = match AccountNetworkRuntime::start(
-        Arc::clone(&account.app),
-        EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    {
-        Ok(runtime) => {
-            runtime.shutdown().await.unwrap();
-            panic!("duplicate recovery owner was accepted");
-        }
-        Err(error) => error,
-    };
+    let duplicate =
+        match AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly).await
+        {
+            Ok(runtime) => {
+                runtime.shutdown().await.unwrap();
+                panic!("duplicate recovery owner was accepted");
+            }
+            Err(error) => error,
+        };
     clear_protocol_bind_hook(local_account);
     assert!(matches!(
         duplicate,
@@ -1859,7 +1935,6 @@ async fn owner_cleanup_covers_duplicate_failed_start_and_shutdown() {
     let failed = AccountNetworkRuntime::start_with_config(
         Arc::clone(&account.app),
         EndpointMode::LocalOnly,
-        &route,
         invalid,
     )
     .await;
@@ -1871,7 +1946,7 @@ async fn owner_cleanup_covers_duplicate_failed_start_and_shutdown() {
     ));
 
     let replacement =
-        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly, &route)
+        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
             .await
             .unwrap();
     assert!(
@@ -1889,7 +1964,7 @@ async fn owner_cleanup_covers_duplicate_failed_start_and_shutdown() {
 #[tokio::test]
 async fn a_relay_less_runtime_ignores_a_custom_relay_choice_and_reports_off() {
     let account = TestAccount::new();
-    let (mailbox, route) = mailbox(189).await;
+    let mailbox = mailbox(189).await;
     let relay_status = hub_net::RelayStatusPublisher::default();
     relay_status.publish(
         &hub_net::RelayChoice::Default,
@@ -1899,7 +1974,6 @@ async fn a_relay_less_runtime_ignores_a_custom_relay_choice_and_reports_off() {
     let runtime = AccountNetworkRuntime::start_with_config(
         Arc::clone(&account.app),
         EndpointMode::LocalOnly,
-        &route,
         AccountNetworkRuntimeConfig {
             relays: hub_net::RelayChoice::Custom(custom.clone()),
             relay_status: Some(relay_status.clone()),
@@ -1936,39 +2010,6 @@ async fn a_relay_less_runtime_ignores_a_custom_relay_choice_and_reports_off() {
 /// started and reports it -- here mailbox polling, with a configuration it
 /// refuses -- and the rest of the network runs on.
 #[tokio::test]
-async fn an_optional_subsystem_failing_at_start_leaves_the_runtime_started_and_reports_it() {
-    let account = TestAccount::new();
-    let (mailbox, route) = mailbox(191).await;
-    let mut runtime = AccountNetworkRuntime::start_with_config(
-        Arc::clone(&account.app),
-        EndpointMode::LocalOnly,
-        &route,
-        AccountNetworkRuntimeConfig {
-            mailbox_poll: MailboxPollRuntimeConfig {
-                interval: Duration::ZERO,
-                ..MailboxPollRuntimeConfig::default()
-            },
-            ..AccountNetworkRuntimeConfig::default()
-        },
-    )
-    .await
-    .unwrap();
-
-    assert!(runtime.transport_is_active());
-    assert!(runtime.mailbox_poll.is_none());
-    let degraded = runtime.degraded_subsystems();
-    assert_eq!(degraded.len(), 1, "{degraded:?}");
-    assert_eq!(degraded[0].child, AccountNetworkChildRuntime::MailboxPoll);
-    assert!(degraded[0].retrying);
-    assert!(runtime.next_optional_retry().is_some());
-
-    runtime.reconcile_routes().await.unwrap();
-    assert!(runtime.transport_is_active());
-    runtime.shutdown().await.unwrap();
-    mailbox.close().await;
-}
-
-#[tokio::test]
 async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_database() {
     use hub_core::{
         friend::FriendPacketBody,
@@ -1977,7 +2018,7 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
     use hub_net::{FriendPacketClient, FriendTypingSendOutcome};
     let sender = TestAccount::new();
     let receiver = TestAccount::new();
-    let (mailbox, route) = mailbox(219).await;
+    let mailbox = mailbox(219).await;
     let source = AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
         .await
         .unwrap();
@@ -1986,17 +2027,14 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
         .unwrap();
     let requested = authored_request(&sender.app, &source, &receiver.app, 39);
     let request_id = requested.request_id;
-    send_request(&source, target.endpoint_addr(), &requested).await;
-    crate::friend_request_outbound::send_friend_accept_on_endpoint(
-        &receiver.app,
-        target.identity(),
-        target.endpoint(),
-        &target.signing_device(),
-        request_id,
-        2000,
-    )
-    .await
-    .unwrap();
+    send_request(&sender.app, &receiver.app, &source, &target, &requested).await;
+    let accepted = accept_request(&receiver.app, &target, &source, request_id);
+    let receipt = send_decision(&target, source.endpoint_addr(), &accepted).await;
+    receiver
+        .app
+        .deliveries()
+        .apply_receipt_exchange(&receipt, hub_core::time::unix_now_ms_saturating())
+        .unwrap();
     let peer = target.identity().account_id();
     let local = source.identity().account_id();
     sender.app.rebuild_account_view(local).unwrap();
@@ -2236,7 +2274,7 @@ async fn live_dm_typing_real_peer_coalesces_expires_and_never_writes_any_databas
 #[tokio::test]
 async fn live_dm_typing_lock_epoch_clears_and_closes_subscription_without_another_endpoint() {
     let account = TestAccount::new();
-    let (mailbox, route) = mailbox(220).await;
+    let mailbox = mailbox(220).await;
     let server = AccountProtocolServer::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
         .await
         .unwrap();
@@ -2286,27 +2324,23 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
     };
     let sender = TestAccount::new();
     let receiver = TestAccount::new();
-    let (mailbox, route) = mailbox(221).await;
-    let runtime =
-        AccountNetworkRuntime::start(Arc::clone(&sender.app), EndpointMode::LocalOnly, &route)
-            .await
-            .unwrap();
+    let mailbox = mailbox(221).await;
+    let runtime = AccountNetworkRuntime::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let target = AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
         .await
         .unwrap();
     let source = &runtime.server;
     let requested = authored_request(&sender.app, source, &receiver.app, 41);
-    send_request(source, target.endpoint_addr(), &requested).await;
-    crate::friend_request_outbound::send_friend_accept_on_endpoint(
-        &receiver.app,
-        target.identity(),
-        target.endpoint(),
-        &target.signing_device(),
-        requested.request_id,
-        2000,
-    )
-    .await
-    .unwrap();
+    send_request(&sender.app, &receiver.app, source, &target, &requested).await;
+    let accepted = accept_request(&receiver.app, &target, source, requested.request_id);
+    let receipt = send_decision(&target, source.endpoint_addr(), &accepted).await;
+    receiver
+        .app
+        .deliveries()
+        .apply_receipt_exchange(&receipt, hub_core::time::unix_now_ms_saturating())
+        .unwrap();
     let local = source.identity().account_id();
     let peer = target.identity().account_id();
     sender.app.rebuild_account_view(local).unwrap();
@@ -2350,10 +2384,9 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
     let port = loopback_port(runtime.endpoint());
 
     runtime.shutdown().await.unwrap();
-    let restarted =
-        AccountNetworkRuntime::start(Arc::clone(&sender.app), EndpointMode::LocalOnly, &route)
-            .await
-            .unwrap_or_else(|error| panic!("restart on pinned port {port}: {error:?}"));
+    let restarted = AccountNetworkRuntime::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap_or_else(|error| panic!("restart on pinned port {port}: {error:?}"));
     assert_eq!(loopback_port(restarted.endpoint()), port);
 
     restarted.shutdown().await.unwrap();
@@ -2368,7 +2401,7 @@ async fn a_restart_right_after_a_stop_rebinds_the_pinned_port_its_pooled_connect
 async fn a_friend_request_waits_for_the_receivers_work_permits() {
     let receiver = TestAccount::new();
     let sender = TestAccount::new();
-    let (mailbox, route) = mailbox(183).await;
+    let mailbox = mailbox(183).await;
     let receiver_server =
         AccountProtocolServer::start(Arc::clone(&receiver.app), EndpointMode::LocalOnly)
             .await
@@ -2384,8 +2417,14 @@ async fn a_friend_request_waits_for_the_receivers_work_permits() {
         .app
         .responder_work
         .hold_all_for_test(crate::responder_work::ResponderProtocol::FriendRequest);
-    let receipt = {
-        let send = send_request(&sender_server, receiver_server.endpoint_addr(), &authored);
+    {
+        let send = send_request(
+            &sender.app,
+            &receiver.app,
+            &sender_server,
+            &receiver_server,
+            &authored,
+        );
         tokio::pin!(send);
         assert!(
             tokio::time::timeout(Duration::from_millis(500), &mut send)
@@ -2397,20 +2436,34 @@ async fn a_friend_request_waits_for_the_receivers_work_permits() {
             receiver
                 .app
                 .store()
-                .peer_governance()
-                .snapshot(receiver_account, sender_account)
+                .relationships()
+                .requested_node(receiver_account, sender_account, authored.node)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            receiver
+                .app
+                .store()
+                .mailbox()
+                .live_request_event(receiver_account, authored.node)
                 .unwrap()
                 .is_none(),
-            "nothing of the request is stored while it waits"
+            "work admission precedes even the local raw stage"
         );
         drop(held);
         tokio::time::timeout(Duration::from_secs(10), send)
             .await
             .expect("the request is received once a permit is free")
     };
-    assert_eq!(
-        receipt.body.receipt.unsigned.packet_id,
-        authored.request.packet.packet_id
+    assert!(
+        receiver
+            .app
+            .store()
+            .relationships()
+            .requested_node(receiver_account, sender_account, authored.node)
+            .unwrap()
+            .is_some()
     );
     assert!(
         receiver
@@ -2435,7 +2488,7 @@ async fn catalog_and_governance_requests_wait_for_the_responders_work_permits() 
     use crate::responder_work::ResponderProtocol;
     let responder = TestAccount::new();
     let requester = TestAccount::new();
-    let (mailbox, route) = mailbox(185).await;
+    let mailbox = mailbox(185).await;
     let responder_server =
         AccountProtocolServer::start(Arc::clone(&responder.app), EndpointMode::LocalOnly)
             .await
@@ -2575,7 +2628,7 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
     };
     let sender = TestAccount::new();
     let receiver = TestAccount::new();
-    let (mailbox, route) = mailbox(187).await;
+    let mailbox = mailbox(187).await;
     let source = AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
         .await
         .unwrap();
@@ -2583,17 +2636,14 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
         .await
         .unwrap();
     let requested = authored_request(&sender.app, &source, &receiver.app, 43);
-    send_request(&source, target.endpoint_addr(), &requested).await;
-    crate::friend_request_outbound::send_friend_accept_on_endpoint(
-        &receiver.app,
-        target.identity(),
-        target.endpoint(),
-        &target.signing_device(),
-        requested.request_id,
-        2000,
-    )
-    .await
-    .unwrap();
+    send_request(&sender.app, &receiver.app, &source, &target, &requested).await;
+    let accepted = accept_request(&receiver.app, &target, &source, requested.request_id);
+    let receipt = send_decision(&target, source.endpoint_addr(), &accepted).await;
+    receiver
+        .app
+        .deliveries()
+        .apply_receipt_exchange(&receipt, hub_core::time::unix_now_ms_saturating())
+        .unwrap();
     let local = source.identity().account_id();
     let peer = target.identity().account_id();
     sender.app.rebuild_account_view(local).unwrap();
@@ -2659,10 +2709,10 @@ async fn a_friend_packet_waits_for_the_receivers_work_permits() {
 }
 
 #[tokio::test]
-async fn accepting_without_the_pending_peer_card_is_retryable_and_writes_nothing() {
+async fn accepting_without_latest_authority_is_retryable_and_preserves_the_pending_node() {
     let sender = TestAccount::new();
     let receiver = TestAccount::new();
-    let (mailbox, route) = mailbox(231).await;
+    let mailbox = mailbox(231).await;
     let source = AccountProtocolServer::start(Arc::clone(&sender.app), EndpointMode::LocalOnly)
         .await
         .unwrap();
@@ -2670,7 +2720,7 @@ async fn accepting_without_the_pending_peer_card_is_retryable_and_writes_nothing
         .await
         .unwrap();
     let requested = authored_request(&sender.app, &source, &receiver.app, 39);
-    send_request(&source, target.endpoint_addr(), &requested).await;
+    send_request(&sender.app, &receiver.app, &source, &target, &requested).await;
     let local = target.identity().account_id();
     let peer = source.identity().account_id();
     // Model the sibling's missing card without removing its signed relationship evidence.
@@ -2680,22 +2730,39 @@ async fn accepting_without_the_pending_peer_card_is_retryable_and_writes_nothing
     let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
     assert!(contacts.iter().any(|contact| contact.peer_account == peer
         && contact.state == hub_core::wire::ContactState::PENDING));
-    let before = store.persisted_rows_fingerprint().unwrap();
+    let requested_node =
+        hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+            &requested.request.request.decode().unwrap(),
+        )
+        .unwrap();
     for _ in 0..2 {
         let result = crate::friend_request_outbound::send_friend_accept_on_endpoint(
             &receiver.app,
             target.identity(),
             target.endpoint(),
-            &target.signing_device(),
+            target.signing_device(),
             requested.request_id,
-            2000,
+            hub_core::time::unix_now_ms_saturating(),
         )
         .await;
         assert!(matches!(
             result,
-            Err(crate::FriendControlOutboundError::PendingPeerCardNotSynced)
+            Err(crate::FriendControlOutboundError::Discovery(_))
         ));
-        assert_eq!(before, store.persisted_rows_fingerprint().unwrap());
+        assert!(
+            store
+                .relationships()
+                .requested_node(local, peer, requested_node)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .outbox()
+                .pending_due_for_route(u64::MAX, local, peer, 16)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             store
                 .account_views()

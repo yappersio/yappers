@@ -6,7 +6,7 @@ use hub_core::ids::IrohEndpointId;
 pub(super) use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBody, CanonicalBytes, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         allocation_binding::{self, AllocationBindingExtensions},
         copy::{Copy, CopyHeader, SizeClass, Wake, ciphertext_size},
         grants::{Grant, GrantKind, GrantState, GrantUpdate},
@@ -18,7 +18,7 @@ pub(super) use hub_core::{
     },
     wire::Ed25519Signature,
 };
-pub(super) use hub_crypto::mailbox_next::{MailboxRootSecrets, MailboxSigningKey};
+pub(super) use hub_crypto::mailbox::{MailboxRootSecrets, MailboxSigningKey};
 use hub_mailbox_store::{ClockSample, Store};
 use hub_net::{
     MemoryNetwork, ScopedDialer, ScopedListener,
@@ -131,7 +131,7 @@ impl Fixture {
         ];
         let slots = keys
             .iter()
-            .map(|key| hub_crypto::mailbox_next::slot_id(key.public_key(), store_id).unwrap())
+            .map(|key| hub_crypto::mailbox::slot_id(key.public_key(), store_id).unwrap())
             .collect::<Vec<_>>();
         let mut bindings = keys
             .iter()

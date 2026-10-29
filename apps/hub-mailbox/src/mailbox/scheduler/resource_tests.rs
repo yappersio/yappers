@@ -7,7 +7,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
     ids::IrohEndpointId,
-    mailbox_next::{
+    mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake},
         ids::{CopyId, GrantId},
         inbox::Get,

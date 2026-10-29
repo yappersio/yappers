@@ -31,7 +31,7 @@ fn wire_version_accepts_only_one() {
 fn limits_and_alpns_are_exact() {
     assert_eq!(HEADER_BYTES, 16);
     assert_eq!(ABSOLUTE_FRAME_BODY_BYTES, 1_048_576);
-    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 524_288);
+    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 3_657);
     assert_eq!(PACKET_BODY_BYTES, 1_048_576);
     assert_eq!(RECEIPT_CARRIER_BODY_BYTES, 131_072);
     assert_eq!(

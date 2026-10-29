@@ -52,7 +52,6 @@ pub(crate) fn shows_placeholder(content_type: &str) -> bool {
 /// the device fetches when it next opens, and wakes nobody.
 pub(crate) fn mailbox_wake_class(kind: PacketKind, content_type: &str) -> PushWakeClass {
     match kind {
-        PacketKind::FRIEND_REQUEST => PushWakeClass::MESSAGE,
         PacketKind::GENERIC => SupportedFriendPacketContent::from_content_type(content_type)
             .map_or(
                 PushWakeClass::NONE,
@@ -399,13 +398,6 @@ mod tests {
                 "{content_type}"
             );
         }
-        assert_eq!(
-            mailbox_wake_class(
-                PacketKind::FRIEND_REQUEST,
-                hub_core::friend::FRIEND_REQUEST_CONTENT_TYPE
-            ),
-            PushWakeClass::MESSAGE
-        );
         assert_eq!(
             mailbox_wake_class(
                 PacketKind::FRIEND_DECISION,

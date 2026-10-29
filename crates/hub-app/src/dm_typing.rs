@@ -137,10 +137,10 @@ impl DmTypingRegistry {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.owner.as_ref().is_some_and(|o| o.generation == epoch) {
-            if let Some(mut o) = state.owner.take() {
-                Self::clear(&mut o);
-            }
+        if state.owner.as_ref().is_some_and(|o| o.generation == epoch)
+            && let Some(mut o) = state.owner.take()
+        {
+            Self::clear(&mut o);
         }
         self.changed.notify_one();
     }
@@ -218,6 +218,10 @@ impl DmTypingRegistry {
                 .remove(&(sent.at + SEND_INTERVAL, ExpiryKey::Sent(peer)));
         }
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Typing admission binds the authenticated device generation and endpoint to the current roster and runtime epoch."
+    )]
     fn receive(
         &self,
         epoch: u64,

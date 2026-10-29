@@ -305,11 +305,6 @@ impl DesktopState {
         }
         self.app_lock.set_locked(false);
         self.deadhand_wake();
-        if keys_sealed {
-            // The embedded mailbox waited for the keys with the network,
-            // which it configures (see `ensure_embedded_mailbox_for_generation`).
-            let _ = self.ensure_embedded_mailbox().await;
-        }
         Ok(AppUnlock::Unlocked {
             status: self.app_lock_status()?,
             keys_opened: keys_sealed,
@@ -525,9 +520,7 @@ impl DesktopState {
             .map_err(map_app_password_error)?;
         self.app_lock.set_locked(false);
         self.deadhand_wake();
-        if keys_sealed {
-            let _ = self.ensure_embedded_mailbox().await;
-        }
+
         Ok(AppUnlock::Unlocked {
             status: self.app_lock_status()?,
             keys_opened: keys_sealed,

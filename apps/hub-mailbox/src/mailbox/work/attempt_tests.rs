@@ -6,7 +6,7 @@ use crate::mailbox::{preparation::Prepared, protocol::Operation, tests::fixture:
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         copy::SizeClass,
         ids::GrantId,
         ops::FrameKind,
@@ -16,7 +16,7 @@ use hub_core::{
     },
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::MailboxRootSecrets;
+use hub_crypto::mailbox::MailboxRootSecrets;
 fn zero() -> Ed25519Signature {
     Ed25519Signature::from_bytes([0; 64])
 }
@@ -47,7 +47,7 @@ impl Signup {
             request_id: [200; 16],
             remote_endpoint: [200; 32],
         };
-        let binding = hub_crypto::mailbox_next::signup_work_binding(&body).unwrap();
+        let binding = hub_crypto::mailbox::signup_work_binding(&body).unwrap();
         let challenge = binding.challenge();
         let offer = f
             .service
@@ -76,7 +76,7 @@ impl Signup {
             solution: [1; 16],
             ext: Default::default(),
         };
-        let verified = hub_crypto::mailbox_next::verify_work_offer_bindings(
+        let verified = hub_crypto::mailbox::verify_work_offer_bindings(
             f.roster.store_id,
             f.service.shared.store.config().endpoint_key,
             &context.remote_endpoint,
@@ -88,7 +88,7 @@ impl Signup {
         proof.solution = (0..=u8::MAX)
             .map(|byte| [byte; 16])
             .find(|solution| {
-                !hub_crypto::mailbox_next::evaluate_work_solution(&verified, solution).unwrap()
+                !hub_crypto::mailbox::evaluate_work_solution(&verified, solution).unwrap()
             })
             .unwrap();
         Self {
@@ -185,7 +185,7 @@ async fn public_request(f: &Fixture) -> (Operation, RequestContext) {
     header.grant_id = GrantId::from_bytes(entry);
     copy.header = CanonicalBytes::from_value(&header).unwrap();
     let copy = CanonicalBytes::from_value(&copy).unwrap();
-    let binding = hub_crypto::mailbox_next::request_work_binding(copy.as_bytes()).unwrap();
+    let binding = hub_crypto::mailbox::request_work_binding(copy.as_bytes()).unwrap();
     let context = RequestContext {
         exporter: [223; 32],
         request_id: [223; 16],

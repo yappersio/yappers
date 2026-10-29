@@ -9,7 +9,7 @@ import {
 describe("filterLoadedActivity", () => {
   const items = [
     item("outgoing-pending", "outgoing", "generic", "pending"),
-    item("incoming-friend", "incoming", "friend_request", "received"),
+    item("incoming-friend", "incoming", "friend_decision", "received"),
     item("outgoing-failed", "outgoing", "friend_decision", "failed"),
   ];
 

@@ -696,12 +696,12 @@ impl Store {
         let earlier = if unchanged { derived } else { Vec::new() };
         let mut union = std::collections::BTreeMap::new();
         for op in local.operations.iter().chain(history.governance.iter()) {
-            if let Some(old) = union.insert(op.unsigned.governance_op_id, op.clone()) {
-                if old != *op {
-                    return Err(StoreError::IdentityInitCorrupt(
-                        "root reconciliation history collision",
-                    ));
-                }
+            if let Some(old) = union.insert(op.unsigned.governance_op_id, op.clone())
+                && old != *op
+            {
+                return Err(StoreError::IdentityInitCorrupt(
+                    "root reconciliation history collision",
+                ));
             }
         }
         let mut operations: Vec<_> = union.into_values().collect();
@@ -1359,6 +1359,94 @@ impl Store {
             .remove(account.as_bytes().as_slice())?;
         write.commit()?;
         Ok(pending)
+    }
+}
+
+pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
+    let Some(mut pending) = store.restore_journal()? else {
+        return Ok(());
+    };
+    if pending.status.phase == AccountRestoreJournalPhase::Ready {
+        return Ok(());
+    }
+    let read = store.database().begin_read()?;
+    let installed = read
+        .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+        .get(INSTALLED_KEY)?
+        .map(|row| {
+            postcard::from_bytes::<InstalledRestore>(row.value())
+                .map_err(|_| StoreError::IdentityInitCorrupt("installed restore decode"))
+        })
+        .transpose()?;
+    drop(read);
+    let root = ensure_restore_vault(store, &pending.root_vault)?;
+    let device = ensure_restore_vault(store, &pending.device_vault)?;
+    let mut rewrite = pending.status.retrying;
+    if root.is_some() || device.is_some() {
+        if installed.is_some() {
+            // The installed identity owns its vault: an owner reseal (the app
+            // password) replaced the sealing of the same keys. The journal
+            // follows it, so later activation compares the opened vault with
+            // the record on disk. Its keys still have to match the authorized
+            // device in current governance before anything activates.
+            if let Some(root) = root {
+                pending.root_vault = root;
+            }
+            if let Some(device) = device {
+                pending.device_vault = device;
+            }
+            rewrite = true;
+            store.note_table_health(
+                "pending_account_restore",
+                crate::store_health::StoreTableState::Repaired,
+                "restore journal adopted the resealed vault records".to_owned(),
+            );
+        } else {
+            // Nothing was installed, so no authority names these keys. The
+            // journal keeps its own copies: activation stays refused until
+            // the restore is abandoned and staged again, and the vault on
+            // disk is left as it is.
+            store.note_table_health(
+                "pending_account_restore",
+                crate::store_health::StoreTableState::Degraded,
+                "staged restore vault records differ from the journal".to_owned(),
+            );
+        }
+    }
+    if let Some(installed) = installed {
+        let identity = restored_identity(store, &pending, &installed)?;
+        crate::identity_init::marker::ensure(store, &identity)?;
+    }
+    if rewrite {
+        pending.status.retrying = false;
+        let write = store.database().begin_write()?;
+        write
+            .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+            .insert(KEY, encode(&pending)?.as_slice())?;
+        write.commit()?;
+    }
+    Ok(())
+}
+
+// Unlock attempts update revision/throttle metadata while this journal remains
+// active; that metadata is not provenance. Returns the vault's own record when
+// it differs from the journal's sealed copy, and recreates a missing one.
+fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<Option<VaultRecord>> {
+    let key = crate::VaultKey::new(record.account_id(), record.kind());
+    match store.vault().load(key) {
+        Ok(existing) => {
+            if existing.record().encode().map_err(StoreError::VaultCodec)?
+                == record.encode().map_err(StoreError::VaultCodec)?
+            {
+                return Ok(None);
+            }
+            Ok(Some(existing.record().clone()))
+        }
+        Err(StoreError::VaultNotFound) => store
+            .vault()
+            .create(record, hub_crypto::UnlockThrottle::default())
+            .map(|_| None),
+        Err(error) => Err(error),
     }
 }
 
@@ -2049,7 +2137,6 @@ mod tests {
             )
             .unwrap();
         // An old process owner cannot carry its handoff into the new session.
-        drop(witness);
         drop(fixture.store);
         let reopened = Store::open(Some(fixture._dir.path())).unwrap();
         let opened = reopened
@@ -2062,6 +2149,11 @@ mod tests {
             .unwrap();
         let status = reopened.pending_account_restore().unwrap().unwrap();
         let binding = opened.opened_binding().unwrap();
+        assert!(
+            reopened
+                .consume_account_restore_activation(witness, binding)
+                .is_err()
+        );
         let fresh = reopened
             .prepare_account_restore_activation(status.attempt_generation, binding)
             .unwrap();
@@ -3102,92 +3194,5 @@ mod tests {
         assert_eq!(store.local_identity().unwrap(), Some(identity));
         assert_eq!(store.local_identity().unwrap(), Some(identity));
         assert_eq!(audits(), before + 1);
-    }
-}
-pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
-    let Some(mut pending) = store.restore_journal()? else {
-        return Ok(());
-    };
-    if pending.status.phase == AccountRestoreJournalPhase::Ready {
-        return Ok(());
-    }
-    let read = store.database().begin_read()?;
-    let installed = read
-        .open_table(schema::PENDING_ACCOUNT_RESTORE)?
-        .get(INSTALLED_KEY)?
-        .map(|row| {
-            postcard::from_bytes::<InstalledRestore>(row.value())
-                .map_err(|_| StoreError::IdentityInitCorrupt("installed restore decode"))
-        })
-        .transpose()?;
-    drop(read);
-    let root = ensure_restore_vault(store, &pending.root_vault)?;
-    let device = ensure_restore_vault(store, &pending.device_vault)?;
-    let mut rewrite = pending.status.retrying;
-    if root.is_some() || device.is_some() {
-        if installed.is_some() {
-            // The installed identity owns its vault: an owner reseal (the app
-            // password) replaced the sealing of the same keys. The journal
-            // follows it, so later activation compares the opened vault with
-            // the record on disk. Its keys still have to match the authorized
-            // device in current governance before anything activates.
-            if let Some(root) = root {
-                pending.root_vault = root;
-            }
-            if let Some(device) = device {
-                pending.device_vault = device;
-            }
-            rewrite = true;
-            store.note_table_health(
-                "pending_account_restore",
-                crate::store_health::StoreTableState::Repaired,
-                "restore journal adopted the resealed vault records".to_owned(),
-            );
-        } else {
-            // Nothing was installed, so no authority names these keys. The
-            // journal keeps its own copies: activation stays refused until
-            // the restore is abandoned and staged again, and the vault on
-            // disk is left as it is.
-            store.note_table_health(
-                "pending_account_restore",
-                crate::store_health::StoreTableState::Degraded,
-                "staged restore vault records differ from the journal".to_owned(),
-            );
-        }
-    }
-    if let Some(installed) = installed {
-        let identity = restored_identity(store, &pending, &installed)?;
-        crate::identity_init::marker::ensure(store, &identity)?;
-    }
-    if rewrite {
-        pending.status.retrying = false;
-        let write = store.database().begin_write()?;
-        write
-            .open_table(schema::PENDING_ACCOUNT_RESTORE)?
-            .insert(KEY, encode(&pending)?.as_slice())?;
-        write.commit()?;
-    }
-    Ok(())
-}
-
-// Unlock attempts update revision/throttle metadata while this journal remains
-// active; that metadata is not provenance. Returns the vault's own record when
-// it differs from the journal's sealed copy, and recreates a missing one.
-fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<Option<VaultRecord>> {
-    let key = crate::VaultKey::new(record.account_id(), record.kind());
-    match store.vault().load(key) {
-        Ok(existing) => {
-            if existing.record().encode().map_err(StoreError::VaultCodec)?
-                == record.encode().map_err(StoreError::VaultCodec)?
-            {
-                return Ok(None);
-            }
-            Ok(Some(existing.record().clone()))
-        }
-        Err(StoreError::VaultNotFound) => store
-            .vault()
-            .create(record, hub_crypto::UnlockThrottle::default())
-            .map(|_| None),
-        Err(error) => Err(error),
     }
 }

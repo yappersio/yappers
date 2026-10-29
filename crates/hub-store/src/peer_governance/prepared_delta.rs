@@ -81,6 +81,7 @@ pub struct PreparedPeerGovernanceDelta {
     /// R-SYNC-6: prepared for a peer that holds a relationship reservation by the time it is
     /// applied, so it skips the room budget; applying it without that reservation is refused.
     relationship: bool,
+    mailbox: Option<crate::mailbox::control::PreparedAuthority>,
     digest: [u8; 32],
 }
 
@@ -97,6 +98,7 @@ impl PreparedPeerGovernanceDelta {
     /// manifest and the usage rows as they stand. Only the room-budget recency moves.
     fn changes_no_evidence(&self) -> bool {
         !self.refresh
+            && super::mailbox::unchanged(self.mailbox.as_ref())
             && self.operations.is_empty()
             && matches!(
                 &self.expected,
@@ -521,6 +523,13 @@ impl PeerGovernanceRepository<'_> {
             operation_bytes,
         )?;
 
+        let mailbox = super::mailbox::prepare(
+            self,
+            read,
+            local_account,
+            &proposed_governance,
+            relationship,
+        )?;
         let mut prepared = PreparedPeerGovernanceDelta {
             local_account,
             peer_account,
@@ -540,6 +549,7 @@ impl PeerGovernanceRepository<'_> {
             directory_usage,
             refresh: allow_refresh,
             relationship,
+            mailbox,
             digest: [0; 32],
         };
         prepared.digest = prepared_digest(&prepared)
@@ -740,7 +750,9 @@ pub(crate) fn apply_prepared_in_write(
     )?;
     let checked_manifest =
         crate::manifest::check_prepared_trusted_in_write(write, &prepared.prepared_manifest)?;
-    persist_prepared_governance_in_write(write, prepared, checked_manifest)
+    let outcome = persist_prepared_governance_in_write(write, prepared, checked_manifest)?;
+    super::mailbox::apply(write, prepared.mailbox.as_ref())?;
+    Ok(outcome)
 }
 
 fn persist_prepared_governance_in_write<'write>(
@@ -1068,6 +1080,7 @@ fn prepared_digest(prepared: &PreparedPeerGovernanceDelta) -> Result<[u8; 32], (
     digest_part(&mut hasher, &prepared.operation_bytes.to_le_bytes())?;
     digest_raw_guard(&mut hasher, &prepared.account_usage)?;
     digest_raw_guard(&mut hasher, &prepared.directory_usage)?;
+    super::mailbox::digest(&mut hasher, prepared.mailbox.as_ref());
     digest_part(&mut hasher, &[u8::from(prepared.refresh)])?;
     digest_part(&mut hasher, &[u8::from(prepared.relationship)])?;
     for operation in &prepared.operations {

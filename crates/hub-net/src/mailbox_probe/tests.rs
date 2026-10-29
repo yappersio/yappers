@@ -4,10 +4,10 @@ use super::*;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::CanonicalBytes,
-    mailbox_next::{provisioning::Plan, service::Descriptor},
+    mailbox::{provisioning::Plan, service::Descriptor},
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::{DESCRIPTOR_LIFETIME_MS, MailboxSigningKey};
+use hub_crypto::mailbox::{DESCRIPTOR_LIFETIME_MS, MailboxSigningKey};
 
 pub(super) fn fixture() -> (StorePin, DescribeReply) {
     fixture_for(73)
@@ -133,7 +133,7 @@ fn critical_discovery_data_is_not_interpreted_and_even_fields_remain_signed() {
 
 #[test]
 fn a_no_signup_probe_never_accepts_an_unsolicited_certificate() {
-    use hub_core::mailbox_next::{ids::AllocationId, provisioning::AllocationCertificate};
+    use hub_core::mailbox::{ids::AllocationId, provisioning::AllocationCertificate};
     let (pin, mut reply) = fixture();
     let descriptor = reply.descriptor.decode().unwrap();
     reply.certificate = Some(

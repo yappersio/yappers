@@ -67,7 +67,7 @@ pub struct AccountRestoreRuntime {
     status: watch::Receiver<AccountRestoreStatus>,
     owner_generation: u64,
     root_reconcile: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "scale-lab"))]
     transport: Option<Arc<Mutex<Option<IrohEndpoint>>>>,
 }
 
@@ -119,6 +119,7 @@ impl AccountRestoreRuntime {
         task: JoinHandle<()>,
         status: watch::Receiver<AccountRestoreStatus>,
         owner_generation: u64,
+        #[cfg(any(test, feature = "scale-lab"))] transport: Arc<Mutex<Option<IrohEndpoint>>>,
     ) -> Self {
         Self {
             cancel,
@@ -127,8 +128,8 @@ impl AccountRestoreRuntime {
             owner_generation,
             root_reconcile: true,
             app: None,
-            #[cfg(test)]
-            transport: None,
+            #[cfg(any(test, feature = "scale-lab"))]
+            transport: Some(transport),
         }
     }
     /// Opens a pending journal and starts its sole restore owner on configured services.
@@ -220,7 +221,7 @@ impl AccountRestoreRuntime {
             owner_generation,
             root_reconcile: false,
             app: Some(handoff_app),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "scale-lab"))]
             transport: Some(transport),
         })
     }
@@ -255,6 +256,17 @@ impl AccountRestoreRuntime {
     /// Whether this handle reconciles an already installed root identity.
     pub const fn is_root_reconcile(&self) -> bool {
         self.root_reconcile
+    }
+
+    /// Captures the existing owned transport for isolated lab address lookup.
+    #[cfg(feature = "scale-lab")]
+    #[doc(hidden)]
+    pub fn active_endpoint_for_lab(&self) -> Option<IrohEndpoint> {
+        self.transport
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[cfg(test)]

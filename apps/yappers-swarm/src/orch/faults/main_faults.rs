@@ -628,6 +628,10 @@ impl Faults {
     /// A Space with members on both sides of a split whose side A is
     /// `side_a` (accounts, looked through in that order): `(space, a side-A
     /// member, a side-B member)`.
+    #[expect(
+        clippy::type_complexity,
+        reason = "The selected shared Space and one member from each split side form one fault target."
+    )]
     fn shared_space(
         &self,
         side_a: &[String],

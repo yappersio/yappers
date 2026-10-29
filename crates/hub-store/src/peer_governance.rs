@@ -36,6 +36,7 @@ fn canonical_peer_error(error: hub_core::codec::CanonicalWireError) -> PeerGover
 mod artifact_authority;
 #[cfg(test)]
 mod future_tests;
+mod mailbox;
 pub(crate) mod prepared_delta;
 
 pub use artifact_authority::{

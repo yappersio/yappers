@@ -10,7 +10,7 @@ use crate::{
 };
 use hub_core::{
     bounded::BoundedVec,
-    mailbox_next::{
+    mailbox::{
         copy::Wake,
         ids::{CopyId, GrantId},
         inbox::{Get, Pending},

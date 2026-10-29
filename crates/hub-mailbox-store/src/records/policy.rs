@@ -3,7 +3,7 @@
 use crate::{Result, StoreConfig, StoreError};
 use hub_core::{
     codec::CanonicalBody,
-    mailbox_next::{
+    mailbox::{
         provisioning::Plan,
         records::{MAX_RECORD_PAGE_BYTES, RecordHead, RecordKind, RequestPolicy},
         storage_types::counters::{AllocationUsage, GlobalUsage},

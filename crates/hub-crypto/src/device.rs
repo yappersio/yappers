@@ -813,16 +813,6 @@ impl DeviceKeyBundle {
         }
         sign(&self.signing_key.0, unsigned)
     }
-
-    pub fn sign_mailbox_device_command(
-        &self,
-        unsigned: hub_core::mailbox::MailboxDeviceCommandUnsigned,
-    ) -> Result<hub_core::mailbox::MailboxDeviceCommand, CryptoError> {
-        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign(&self.signing_key.0, unsigned)
-    }
 }
 
 impl fmt::Debug for DeviceKeyBundle {

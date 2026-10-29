@@ -610,13 +610,13 @@ impl MessageArchiveRepository<'_> {
         peer: AccountId,
         body: &DmHistoryDelete,
     ) -> Result<bool, MessageArchiveStoreError> {
-        if let Some(tombstone) = tombstone_in_write(&write, account, body.target)? {
+        if let Some(tombstone) = tombstone_in_write(write, account, body.target)? {
             if tombstone.peer_account_id != peer {
                 return Err(MessageArchiveStoreError::DeliveryConflict);
             }
             return Ok(false);
         }
-        let previous = copied_tombstone_in_write(&write, account, body.target)?;
+        let previous = copied_tombstone_in_write(write, account, body.target)?;
         if let Some(tombstone) = previous {
             if tombstone.peer_account_id != peer {
                 return Err(MessageArchiveStoreError::DeliveryConflict);
@@ -628,7 +628,7 @@ impl MessageArchiveRepository<'_> {
         // PM-16: a delete of the peer's DM is the peer's; written while this account blocked
         // it, it is never applied. One of a DM not held yet is judged once the DM arrives
         // (`drop_blocked_copied_delete_in_write`).
-        if record_in_write(&write, account, body.target)?
+        if record_in_write(write, account, body.target)?
             .is_some_and(|(message, _)| message.direction() == LocalMessageDirection::Incoming)
             && crate::account_blocks::sent_while_blocked_in_write(
                 write,
@@ -640,19 +640,19 @@ impl MessageArchiveRepository<'_> {
             return Ok(false);
         }
         let mut known_author = None;
-        if let Some((message, bytes)) = record_in_write(&write, account, body.target)? {
+        if let Some((message, bytes)) = record_in_write(write, account, body.target)? {
             if message.peer_account_id() != peer {
                 return Err(MessageArchiveStoreError::DeliveryConflict);
             }
             known_author = Some(super::changes::author_of(&message));
-            remove_record_in_write(&write, &metadata_from_record(&message, bytes))?;
-            let mut global = load_global_usage_in_write(&write)?;
+            remove_record_in_write(write, &metadata_from_record(&message, bytes))?;
+            let mut global = load_global_usage_in_write(write)?;
             global.remove(bytes)?;
-            persist_global_usage(&write, global)?;
+            persist_global_usage(write, global)?;
             let key = conversation_key(account, peer);
-            let mut usage = load_conversation_usage_in_write(&write, key)?;
+            let mut usage = load_conversation_usage_in_write(write, key)?;
             usage.remove(bytes)?;
-            persist_conversation_usage(&write, key, usage)?;
+            persist_conversation_usage(write, key, usage)?;
         }
         if let Some(author_account_id) = known_author {
             // Preserve an actually known author using the existing native tombstone encoding.
@@ -680,9 +680,9 @@ impl MessageArchiveRepository<'_> {
                 })
                 .as_slice(),
             )?;
-        super::changes::discard_pending_in_write(&write, account, peer, body.target)?;
+        super::changes::discard_pending_in_write(write, account, peer, body.target)?;
         append_log_in_write(
-            &write,
+            write,
             LogSubject::Delete {
                 account_id: account,
                 peer_account_id: peer,

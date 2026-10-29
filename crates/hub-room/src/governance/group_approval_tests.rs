@@ -297,8 +297,8 @@ fn group_approval_approved_link_admission_at_49_and_refusal_at_50() {
     let cast = super::group_tests::group_cast();
     let mut story = Story::new_group(&cast, 966);
     let mut head = story.genesis;
-    for n in 1..49 {
-        let invite = story.invite(0, cast[n].account, vec![head]);
+    for (n, cast_member) in cast.iter().enumerate().take(49).skip(1) {
+        let invite = story.invite(0, cast_member.account, vec![head]);
         head = story.accept(n, invite, vec![invite]);
     }
     let on = story.space_record(

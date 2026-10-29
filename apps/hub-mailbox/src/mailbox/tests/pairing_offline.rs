@@ -1,11 +1,11 @@
 //! Approved pending rosters need only joiner keys for activation and grant-zero storage.
 //! This exercises custody/transport; application bootstrap/journal gates are separate.
 use super::fixture::*;
+use hub_core::governance::GovernanceEnvelope;
 use hub_core::{
     governance::{DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceRefs},
     ids::{AccountId, GovernanceOpId, IrohEndpointId},
-    mailbox_next::{
-        authority::ActivationEnvelope,
+    mailbox::{
         bootstrap::SlotProposal,
         ids::AllocationId,
         inbox::{Get, Pending},
@@ -139,15 +139,12 @@ async fn both_pending_stores_activate_and_serve_own_history_without_another_root
                 words.derive_root_signing_key().unwrap().account_id(),
                 device.device_id(),
                 device.generation(),
-                &hub_crypto::mailbox_next::SlotProposalContext::pairing([8; 32]),
+                &hub_crypto::mailbox::SlotProposalContext::pairing([8; 32]),
                 SlotProposal {
                     store_id: store.roster.store_id,
                     allocation: store.roster.allocation,
-                    slot: hub_crypto::mailbox_next::slot_id(
-                        key.public_key(),
-                        store.roster.store_id,
-                    )
-                    .unwrap(),
+                    slot: hub_crypto::mailbox::slot_id(key.public_key(), store.roster.store_id)
+                        .unwrap(),
                     slot_key: key.public_key().into_bytes(),
                     slot_signature: zero(),
                     ext: Default::default(),

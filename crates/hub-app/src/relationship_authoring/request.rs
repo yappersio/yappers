@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use crate::mailbox_next::{
+use crate::mailbox::{
     requests::{RequestAuthorInput, author_request},
     tickets::RequestDraft,
 };
@@ -79,8 +79,8 @@ impl FriendRequestAuthoring<'_> {
         let _guard = lock
             .lock()
             .map_err(|_| AcceptFriendRequestError::RequestCoordinationUnavailable)?;
-        let _slot = self.app.reserve_friend_action(account, peer)?;
         let (view, _) = self.app.friend_view(account, crate::SettleWait::Wait)?;
+        let _slot = self.app.reserve_friend_action(account, peer)?;
         let existing = view
             .checkpoint()
             .snapshot
@@ -118,7 +118,7 @@ impl FriendRequestAuthoring<'_> {
                 .store()
                 .mailbox()
                 .request_intent(account, request.request_id)
-                .map_err(crate::mailbox_next::requests::RequestAuthorError::from)?
+                .map_err(crate::mailbox::requests::RequestAuthorError::from)?
                 .is_none()
             {
                 return Err(AcceptFriendRequestError::PendingRequestUnavailable);
@@ -133,7 +133,7 @@ impl FriendRequestAuthoring<'_> {
         let catalog = self
             .app
             .mailbox_catalog()
-            .map_err(crate::mailbox_next::requests::RequestAuthorError::from)?;
+            .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
         let authored = author_request(
             self.app.store(),
             device,

@@ -2,17 +2,17 @@
 
 use super::{ClientError, MailboxSession, session::decode_received};
 use hub_core::codec::CanonicalBody;
-use hub_core::mailbox_next::{inbox, ops::FrameKind, replies, requests};
+use hub_core::mailbox::{inbox, ops::FrameKind, replies, requests};
 
 /// Conservative complete Auth reply bound, including reserved envelope extensions.
 pub const AUTH_REPLY_WIRE_BYTES: usize = replies::AuthReply::MAX_BODY_BYTES
-    + hub_core::mailbox_next::ops::MailboxFrame::MAX_WIRE_OVERHEAD_BYTES;
+    + hub_core::mailbox::ops::MailboxFrame::MAX_WIRE_OVERHEAD_BYTES;
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Authentication {
     role: requests::AuthRole,
-    allocation: hub_core::mailbox_next::ids::AllocationId,
-    slot: hub_core::mailbox_next::ids::SlotId,
+    allocation: hub_core::mailbox::ids::AllocationId,
+    slot: hub_core::mailbox::ids::SlotId,
 }
 
 /// Successful Auth on this exact connection. The service still rechecks revocation per operation.

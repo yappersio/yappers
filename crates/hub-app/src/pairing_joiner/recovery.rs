@@ -379,7 +379,7 @@ impl PendingPairingRecovery {
             self.app
                 .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-            crate::mailbox_next::pairing::setup::installed_slots(
+            crate::mailbox::pairing::setup::installed_slots(
                 &self.app,
                 self.account_id,
                 Arc::clone(&self.device),
@@ -508,7 +508,7 @@ impl PendingPairingRecovery {
                     already_installed = true;
                     activation = Some(installed_activation);
                     if !mailbox_attempted {
-                        crate::mailbox_next::pairing::setup::installed_slots(
+                        crate::mailbox::pairing::setup::installed_slots(
                             &self.app,
                             self.account_id,
                             Arc::clone(&self.device),
@@ -578,7 +578,7 @@ fn require_resumable_attempt(
 pub enum PairingRecoveryError {
     /// Explicit local service trust could not be captured for this recovery.
     #[error(transparent)]
-    Mailbox(Box<hub_store::mailbox_next::MailboxError>),
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error("the network is not ready for pairing recovery yet")]
     NetworkNotReady,
     #[error(transparent)]

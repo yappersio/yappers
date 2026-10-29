@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mailbox::tests::fixture::Fixture;
-use hub_core::mailbox_next::requests::Describe;
+use hub_core::mailbox::requests::Describe;
 use std::sync::{Condvar, atomic::AtomicBool};
 
 async fn input(id: u8) -> Input {

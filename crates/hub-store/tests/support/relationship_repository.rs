@@ -131,11 +131,28 @@ impl Fixture {
         self.root.account_id()
     }
 
+    pub(super) fn open_store(&self, path: &std::path::Path) -> Store {
+        let store = Store::open(Some(path)).unwrap();
+        store
+            .peer_governance()
+            .merge_verified_closure(self.peer, self.account(), self.sender_governance.as_slice())
+            .unwrap();
+        store
+    }
+
     pub(super) fn prepare_recovered_publication(
         &self,
         store: &Store,
         marker: u8,
     ) -> RecoveredPublicationFixture {
+        store
+            .peer_governance()
+            .merge_verified_closure(
+                self.peer,
+                self.account(),
+                self.initial_sender_governance.as_slice(),
+            )
+            .unwrap();
         let event = self.event(1, None, marker);
         let staged_lane =
             self.reduce_with_governance(&self.initial_governance, std::slice::from_ref(&event));
@@ -274,13 +291,12 @@ impl Fixture {
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
-        let payload = RelationshipContactRequested {
+        let payload = RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.peer,
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: RelationshipEventId::from_bytes([marker; 32]),
         };
         let id_body = RelationshipEventIdBody {
             ext: Default::default(),
@@ -292,9 +308,10 @@ impl Fixture {
             author_manifest_id: manifest_id,
             lane_seq: sequence,
             previous_event_id: previous,
-            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+            causal_parents: RelationshipCausalParents::new(vec![payload.accepted_event_id])
+                .unwrap(),
             created_at_ms: u64::from(marker),
-            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
             event_body: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
@@ -312,7 +329,7 @@ impl Fixture {
         request: &SignedRelationshipEvent,
         marker: u8,
     ) -> SignedRelationshipEvent {
-        let requested = decode_canonical_body::<RelationshipContactRequested>(
+        let requested = decode_canonical_body::<RelationshipContactRemoved>(
             request.unsigned.id_body.event_body.as_slice(),
         )
         .unwrap();
@@ -427,7 +444,7 @@ impl Fixture {
         events: &[SignedRelationshipEvent],
         trailing_plaintext: &[u8],
     ) -> (VerifiedPacket, Vec<u8>) {
-        let selected = decode_canonical_body::<RelationshipContactRequested>(
+        let selected = decode_canonical_body::<RelationshipContactRemoved>(
             event.unsigned.id_body.event_body.as_slice(),
         )
         .unwrap();
@@ -455,7 +472,7 @@ impl Fixture {
                 inline_manifest_proof: None,
             })
             .unwrap();
-        let payload = FriendRequestPayload {
+        let payload = FriendDecisionPayload {
             version: WireVersion::new(),
             request_id: selected.request_id,
             proof: RelationshipLaneProofCarrier::active(
@@ -467,8 +484,7 @@ impl Fixture {
                 },
             ),
             return_hub_card: card,
-            display_name: selected.display_name,
-            small_avatar: None,
+            decision_kind: FriendDecisionKind::REMOVED,
             ext: Default::default(),
         };
         let mut plaintext = encode_canonical_body(&payload).unwrap();
@@ -483,8 +499,8 @@ impl Fixture {
                 packet_seq: sequence,
                 created_at_ms: 1_000 + sequence,
                 expires_at_ms: None,
-                kind: PacketKind::FRIEND_REQUEST,
-                content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+                kind: PacketKind::FRIEND_DECISION,
+                content_type: ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
@@ -513,7 +529,7 @@ impl Fixture {
         sequence: u64,
         marker: u8,
     ) -> (VerifiedPacket, Vec<u8>) {
-        let requested = decode_canonical_body::<RelationshipContactRequested>(
+        let requested = decode_canonical_body::<RelationshipContactRemoved>(
             request.unsigned.id_body.event_body.as_slice(),
         )
         .unwrap();
@@ -767,6 +783,10 @@ impl Fixture {
         RelationshipLaneReduction,
         hub_core::ids::PacketId,
     ) {
+        store
+            .peer_governance()
+            .merge_verified_closure(self.peer, self.account(), self.sender_governance.as_slice())
+            .unwrap();
         let event = self.event(1, None, marker);
         let reduction = self.reduce(std::slice::from_ref(&event));
         let (packet, _plaintext) = self.relationship_packet(&event, 1, marker);
@@ -803,6 +823,14 @@ impl Fixture {
         store: &Store,
         marker: u8,
     ) -> (RelationshipLaneReduction, hub_core::ids::PacketId) {
+        store
+            .peer_governance()
+            .merge_verified_closure(
+                self.peer,
+                self.account(),
+                self.initial_sender_governance.as_slice(),
+            )
+            .unwrap();
         let event = self.event(1, None, marker);
         let reduction =
             self.reduce_with_governance(&self.initial_governance, std::slice::from_ref(&event));
@@ -844,6 +872,10 @@ impl Fixture {
         store: &Store,
         marker: u8,
     ) -> hub_core::relationship_publication::RelationshipPublication {
+        store
+            .peer_governance()
+            .merge_verified_closure(self.peer, self.account(), self.sender_governance.as_slice())
+            .unwrap();
         let event = self.event(1, None, marker);
         let reduction = self.reduce(std::slice::from_ref(&event));
         let (packet, _plaintext) = self.relationship_packet(&event, u64::from(marker), marker);

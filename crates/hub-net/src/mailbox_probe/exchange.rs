@@ -5,7 +5,7 @@ use crate::{
     protocols::mailbox::{ClientError, MailboxClient, MailboxSession},
     relays::{ProbeEndpoint, RelayChoice},
 };
-use hub_core::mailbox_next::{ids::StoreId, requests::Describe};
+use hub_core::mailbox::{ids::StoreId, requests::Describe};
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
@@ -15,6 +15,8 @@ pub struct ProbeRequest {
     pub destination: IrohEndpointAddr,
     /// Existing service authority, never derived from this response.
     pub pin: StorePin,
+    /// Explicit catalog relays trusted only for this destination and probe lifetime.
+    pub trusted_relays: hub_core::bounded::BoundedVec<iroh::RelayUrl, 4>,
     /// Nonzero request identity scoped to the probe connection.
     pub request_id: [u8; 16],
     /// Corrected Unix milliseconds before starting this probe.
@@ -136,6 +138,11 @@ pub async fn probe_mailbox(
                 .relays(relays.clone())
                 .bind_unpublished()
                 .await?,
+        );
+        let _trust = crate::trust_relays_for_attempt(
+            endpoint.get().id(),
+            request.destination.id,
+            request.trusted_relays.as_slice().iter().cloned(),
         );
         let session = MailboxClient::new()
             .connect(endpoint.get(), request.destination)

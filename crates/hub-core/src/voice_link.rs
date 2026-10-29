@@ -865,7 +865,7 @@ impl private::Sealed for VoiceLinkFrame {}
 impl CanonicalBody for VoiceLinkFrame {
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
-        (&value.kind).validate_nested_regions()?;
+        value.kind.validate_nested_regions()?;
         Ok(())
     }
 

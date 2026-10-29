@@ -335,10 +335,10 @@ pub(super) fn prune_friend_directory(
         {
             continue;
         }
-        if let Err(error) = remove_cache_file(&entry.path()) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                success = false;
-            }
+        if let Err(error) = remove_cache_file(&entry.path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            success = false;
         }
     }
     if current.is_none() {
@@ -368,12 +368,11 @@ pub(super) fn discard_damaged_friend_photo(
     let mut success = true;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == hash || name.starts_with(&format!("{hash}.staging-")) {
-            if let Err(error) = remove_cache_file(&entry.path()) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    success = false;
-                }
-            }
+        if (name == hash || name.starts_with(&format!("{hash}.staging-")))
+            && let Err(error) = remove_cache_file(&entry.path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            success = false;
         }
     }
     success

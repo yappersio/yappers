@@ -3,13 +3,13 @@
 use super::{ClientError, MailboxSession, ReceivedFrames};
 use hub_core::{
     codec::CanonicalBody,
-    mailbox_next::{ops::FrameKind, replies, requests},
+    mailbox::{ops::FrameKind, replies, requests},
 };
 
 impl MailboxSession {
     /// Maximum complete RecordGet reply, including reserved envelope fields and Hub header.
     pub const RECORD_GET_REPLY_WIRE_BYTES: usize =
-        hub_core::mailbox_next::storage_types::client_acquisition::RECORD_REPLY_WIRE_BYTES;
+        hub_core::mailbox::storage_types::client_acquisition::RECORD_REPLY_WIRE_BYTES;
 
     /// Reads an exact guarded capability response within its complete-wire bound.
     /// Unknown payload/head fields remain available for durable foreground evidence.
@@ -37,7 +37,7 @@ impl MailboxSession {
     /// Applies the same typed record response binding used by ordinary record_get.
     /// Exact-frame callers retain their receive permit while decoding or parking bytes.
     pub fn decode_record_get_reply(
-        frame: &hub_core::mailbox_next::frame_decode::DecodedMailboxFrame,
+        frame: &hub_core::mailbox::frame_decode::DecodedMailboxFrame,
         id: [u8; 16],
         request: &requests::RecordGet,
     ) -> Result<replies::RecordGetReply, ClientError> {

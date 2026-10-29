@@ -52,7 +52,7 @@ fn grant_revocation_survives_low_capacity_but_mixed_group_does_not_bypass_protec
         })
         .collect::<Vec<_>>();
     let refusal = f.store.commit_group(f.clock, &group).err().unwrap();
-    assert_eq!(refusal.code(), hub_core::mailbox_next::error::STORE_FULL);
+    assert_eq!(refusal.code(), hub_core::mailbox::error::STORE_FULL);
     let f = f.reopen();
     let stored: StoredGrant = f
         .store
@@ -82,7 +82,7 @@ fn grant_revocation_survives_low_capacity_but_mixed_group_does_not_bypass_protec
             f.clock,
             None,
             &f.context(0, 50),
-            &crate::put::tests::copy_request(&f, 89, hub_core::mailbox_next::copy::Wake::NONE)
+            &crate::put::tests::copy_request(&f, 89, hub_core::mailbox::copy::Wake::NONE)
         ),
         Err(StoreError::Denied)
     ));

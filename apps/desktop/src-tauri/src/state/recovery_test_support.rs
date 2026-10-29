@@ -2,17 +2,17 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     document::RelationshipDocumentIdBody,
-    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
+    friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId},
     manifest::{
         DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned,
-        DirectAddresses, RelayUrls,
+        RelayUrls,
     },
     receipt::ReceiptUnsigned,
     relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
         RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
         derive_relationship_event_id,
     },
@@ -22,8 +22,7 @@ use hub_core::{
         RelationshipStaging, RelationshipStagingHashBody, derive_relationship_staging_hash,
     },
     wire::{
-        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, ReceiptStatus,
-        RelationshipEventKind, WireVersion,
+        ContentType, PacketKind, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -91,7 +90,6 @@ impl SenderAccount {
             .authorize_device(
                 &device,
                 endpoint_id,
-                MailboxInboxId::from_bytes([marker.wrapping_add(2); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -117,7 +115,7 @@ impl SenderAccount {
         vec![self.authorization.clone()]
     }
 
-    fn card(&self, marker: u8) -> hub_core::hub_card::HubCard {
+    fn card(&self) -> hub_core::hub_card::HubCard {
         let entry = self
             .manifest
             .id_body
@@ -140,11 +138,6 @@ impl SenderAccount {
                 manifest_id: self.manifest.manifest_id,
                 manifest_generation: self.manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
             })
             .unwrap()
     }
@@ -162,13 +155,12 @@ pub async fn stage_missing_peer_governance(
     let local_manifest = local_authority.manifest().clone();
     let local_device = state.app.unlock_local_device_platform_user().await.unwrap();
     let sender = SenderAccount::new(marker.wrapping_add(20));
-    let requested = RelationshipContactRequested {
+    let requested = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([marker; 16]),
         peer_account: identity.account_id(),
-        display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([marker; 32]),
     };
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -180,9 +172,9 @@ pub async fn stage_missing_peer_governance(
         author_manifest_id: sender.manifest.manifest_id,
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+        causal_parents: RelationshipCausalParents::new(vec![requested.accepted_event_id]).unwrap(),
         created_at_ms: 1_000 + u64::from(marker),
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&requested).unwrap()).unwrap(),
     };
     let event = sender
@@ -219,13 +211,12 @@ pub async fn stage_missing_peer_governance(
         quarantine: RelationshipLaneQuarantine::default(),
     })
     .unwrap();
-    let payload = FriendRequestPayload {
+    let payload = FriendDecisionPayload {
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([marker; 16]),
         proof: proof.clone(),
-        return_hub_card: sender.card(marker),
-        display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
-        small_avatar: None,
+        return_hub_card: sender.card(),
+        decision_kind: hub_core::wire::FriendDecisionKind::REMOVED,
         ext: Default::default(),
     };
     let envelope = encrypt_packet(
@@ -238,8 +229,8 @@ pub async fn stage_missing_peer_governance(
             packet_seq: u64::from(marker),
             created_at_ms: 1_000 + u64::from(marker),
             expires_at_ms: None,
-            kind: PacketKind::FRIEND_REQUEST,
-            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+            kind: PacketKind::FRIEND_DECISION,
+            content_type: ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned()).unwrap(),
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },

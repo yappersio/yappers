@@ -1,4 +1,4 @@
-use hub_app::{DefaultMailboxRoute, HubApp, InitialVaultProtector, PairingRuntimeError};
+use hub_app::{HubApp, InitialVaultProtector, PairingRuntimeError};
 use hub_core::{
     bounded::BoundedString,
     ids::{IrohEndpointId, PairingSessionId},
@@ -10,7 +10,7 @@ use hub_core::{
     wire::{PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, VaultPassword};
-use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
+use hub_net::EndpointMode;
 
 #[path = "support/seeded_fresh_account.rs"]
 mod seeded_fresh_account;
@@ -84,14 +84,6 @@ async fn pairing_route_commit_includes_matching_local_hub_card_and_restart_recon
         .bind(EndpointMode::LocalOnly)
         .await
         .unwrap();
-    let mailbox_endpoint = EndpointConfig::new(
-        IrohSecretKey::from_bytes(&[0x95; 32]),
-        EndpointMode::LocalOnly,
-    )
-    .bind()
-    .await
-    .unwrap();
-    let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
     node.prepare_local_hub_card(&app, 1).unwrap();
 
     let prepared = app
@@ -116,7 +108,6 @@ async fn pairing_route_commit_includes_matching_local_hub_card_and_restart_recon
         .unwrap();
     assert_eq!(current.unsigned.route.as_ref(), Some(&paired_route));
 
-    mailbox_endpoint.close().await;
     node.shutdown().await;
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();

@@ -2,7 +2,7 @@
 //! These use real signed requests and the production selection/eligibility modules, with no I/O.
 #![allow(clippy::unwrap_used)]
 use hub_core::{friend::FriendDisplayName, ids::IrohEndpointId};
-use hub_store::mailbox_next::{
+use hub_store::mailbox::{
     MailboxError,
     test_support::{Entropy, Fixture},
 };
@@ -12,9 +12,9 @@ use hub_store::mailbox_next::{
     reason = "shared real-account fixture also serves consent and discovery tests"
 )]
 mod current_account;
-#[path = "../src/mailbox_next/requests/eligibility.rs"]
+#[path = "../src/mailbox/requests/eligibility.rs"]
 mod eligibility;
-#[path = "../src/delivery_retry_runtime/requests/selection.rs"]
+#[path = "../src/delivery_retry_runtime/mailbox/selection.rs"]
 mod selection;
 use current_account::Account;
 #[path = "mailbox_request_resume/live_retry.rs"]
@@ -75,7 +75,7 @@ impl Case {
     }
     fn select(
         &self,
-        after: Option<hub_store::mailbox_next::requests::RequestOutboxCursor>,
+        after: Option<hub_store::mailbox::requests::RequestOutboxCursor>,
         now: u64,
     ) -> selection::Selection {
         selection::select(
@@ -205,7 +205,7 @@ fn another_endpoint_or_device_cannot_start_a_restart_scan() {
 #[tokio::test]
 async fn actual_retry_owner_resumes_persisted_requests_after_application_restart() {
     use hub_app::{DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, HubApp};
-    use hub_core::mailbox_next::storage_types::client_request::RequestDeliveryState;
+    use hub_core::mailbox::storage_types::client_request::RequestDeliveryState;
     use std::{sync::Arc, time::Duration};
     let now = hub_core::time::unix_now_ms_saturating();
     let Case {

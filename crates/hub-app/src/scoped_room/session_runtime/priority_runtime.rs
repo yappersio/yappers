@@ -279,13 +279,13 @@ impl PriorityRuntime {
                 })
                 .collect();
             victims.sort_by(|a, b| self.book.compare_priority(b.0, a.0));
-            if let Some(slot) = victims.first().copied() {
-                if let Some(entry) = sessions.remove(&slot).or_else(|| selected.remove(&slot)) {
-                    // This is an interrupted attempt, never completed evidence.
-                    self.note_visit_end(slot_key(&slot), false, Instant::now());
-                    entry.handle.retire(false, None);
-                    self.budget_slots.remove(&slot);
-                }
+            if let Some(slot) = victims.first().copied()
+                && let Some(entry) = sessions.remove(&slot).or_else(|| selected.remove(&slot))
+            {
+                // This is an interrupted attempt, never completed evidence.
+                self.note_visit_end(slot_key(&slot), false, Instant::now());
+                entry.handle.retire(false, None);
+                self.budget_slots.remove(&slot);
             }
         }
     }
@@ -528,22 +528,19 @@ impl PriorityRuntime {
                 }
             }
         }
-        if rotate_cover {
-            if let Some(slot) = protected_keys
+        if rotate_cover
+            && let Some(slot) = protected_keys
                 .iter()
                 .filter(|slot| !promoted_keys.contains(slot))
                 .filter(|slot| !session_busy(serving, **slot, sessions.get(*slot), now))
                 .max_by(|a, b| self.book.compare_priority(a.0, b.0))
                 .copied()
-            {
-                if kept > base.saturating_sub(reserve)
-                    && let Some(entry) = sessions.get_mut(&slot)
-                {
-                    entry.visit = true;
-                    kept = kept.saturating_sub(1);
-                    self.protected_rotating = true;
-                }
-            }
+            && kept > base.saturating_sub(reserve)
+            && let Some(entry) = sessions.get_mut(&slot)
+        {
+            entry.visit = true;
+            kept = kept.saturating_sub(1);
+            self.protected_rotating = true;
         }
         let mut visits = 0;
         for slot in &self.budget_slots {
@@ -595,6 +592,10 @@ impl PriorityRuntime {
         changed
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Target selection compares protected and preferred work with existing, selected and in-flight sessions."
+    )]
     pub(super) fn filter_targets(
         &mut self,
         app: &Arc<HubApp>,
@@ -1004,12 +1005,12 @@ impl PriorityRuntime {
                 break;
             }
             self.pending_deadlines.pop_first();
-            if let Some(signal) = self.signals.get_mut(&room) {
-                if signal.pending_until == Some(until) {
-                    signal.pending_until = None;
-                    signal.pending_channel = None;
-                    self.refresh(app, room);
-                }
+            if let Some(signal) = self.signals.get_mut(&room)
+                && signal.pending_until == Some(until)
+            {
+                signal.pending_until = None;
+                signal.pending_channel = None;
+                self.refresh(app, room);
             }
         }
     }
@@ -1355,6 +1356,10 @@ impl PriorityRuntime {
         self.maintenance.start(key)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Maintenance reconciles live, selected, visiting and retiring handles under one runtime time sample."
+    )]
     pub(super) fn reconcile_maintenance_handles(
         &mut self,
         app: &Arc<HubApp>,

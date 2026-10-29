@@ -81,7 +81,7 @@ async fn header_eof_and_blocked_writes_have_fixed_deadlines() {
         Err(ClientError::Timeout)
     ));
     let frame = crate::protocols::mailbox::tests::raw_frame(
-        hub_core::mailbox_next::ops::FrameKind::from_code(19).unwrap(),
+        hub_core::mailbox::ops::FrameKind::from_code(19).unwrap(),
         [1; 16],
         Vec::new(),
     );
@@ -136,13 +136,9 @@ async fn final_large_burst_cannot_bypass_an_already_due_progress_tick() {
 async fn another_house_message_type_never_enters_the_mailbox_payload_decoder() {
     let budget = ReceiveBudget::default();
     let (mut send, mut recv) = duplex(64);
-    send.write_all(
-        &FrameHeader::new(MessageType::MailboxCommand, 0)
-            .unwrap()
-            .encode(),
-    )
-    .await
-    .unwrap();
+    send.write_all(&FrameHeader::new(MessageType::Pairing, 0).unwrap().encode())
+        .await
+        .unwrap();
     assert!(matches!(
         read_frame(&mut recv, &budget).await,
         Err(ClientError::UnexpectedReply)

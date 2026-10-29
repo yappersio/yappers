@@ -21,7 +21,7 @@ mod work;
 pub use config::{ClockSource, ServiceConfig, native_capacity_probe, system_clock};
 pub use error::{ServiceConfigError, ServiceStartError};
 pub use push::{PushAdapterError, PushGateway};
-pub use service::{Service, Session};
+pub use service::{Service, ServiceStatistics, Session};
 
 #[cfg(test)]
 mod tests;

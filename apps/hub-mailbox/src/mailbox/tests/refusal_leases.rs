@@ -4,7 +4,7 @@
 use super::fixture::*;
 use hub_core::{
     ids::IrohEndpointId,
-    mailbox_next::{
+    mailbox::{
         error::{ErrorCode, ErrorReply},
         inbox::Pending,
     },

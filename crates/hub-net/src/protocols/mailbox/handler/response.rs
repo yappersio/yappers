@@ -3,7 +3,7 @@
 use super::{ClientError, framing};
 use hub_core::{
     codec::{decode_canonical_body, encode_wire_frame},
-    mailbox_next::{frame_decode::PayloadStatus, ids::CopyId, ops::FrameKind, replies::GetReply},
+    mailbox::{frame_decode::PayloadStatus, ids::CopyId, ops::FrameKind, replies::GetReply},
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
@@ -13,7 +13,7 @@ pub(super) struct EncodedResponse {
 }
 impl EncodedResponse {
     pub(super) fn prepare(
-        frames: Vec<hub_core::mailbox_next::ops::MailboxFrame>,
+        frames: Vec<hub_core::mailbox::ops::MailboxFrame>,
         id: [u8; 16],
         kind: FrameKind,
         expected: usize,

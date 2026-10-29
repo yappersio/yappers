@@ -18,9 +18,9 @@ use super::super::{
 use super::PatternEntropy;
 use super::relationship_fence_tests::{
     LOCAL_MNEMONIC, PEER_MNEMONIC, RelationshipAccountFixture, finalized_authority,
-    install_local_account, retry_test_time,
+    install_local_account,
 };
-use crate::{FriendRequestIngress, HubApp};
+use crate::HubApp;
 use hub_core::{
     friend::{FriendDisplayName, ReceiptBody},
     governance::GovernanceRefs,
@@ -31,11 +31,9 @@ use hub_core::{
     wire::{ContentType, ReceiptStatus, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_net::{
-    EndpointConfig, EndpointMode, FriendControlBody, IrohEndpoint, IrohEndpointAddr, IrohSecretKey,
-};
+use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohEndpointAddr, IrohSecretKey};
 use hub_store::{OutboxReceiptApplyOutcome, OutboxState};
-use hub_viewbase::{ManifestCatalog, validate_complete_governance};
+use hub_viewbase::validate_complete_governance;
 use tokio::{
     sync::{Barrier, oneshot},
     time::Instant,
@@ -59,6 +57,8 @@ fn add_devices(account: &mut RelationshipAccountFixture, markers: &[u8]) -> Vec<
         let heads = account
             .proof
             .manifest
+            .decode()
+            .unwrap()
             .id_body
             .governance_heads
             .as_slice()
@@ -93,25 +93,6 @@ fn add_devices(account: &mut RelationshipAccountFixture, markers: &[u8]) -> Vec<
         devices.push(device);
     }
     devices
-}
-
-/// Installs every governance operation of `account` as this app's own account.
-fn install_complete(app: &HubApp, account: &RelationshipAccountFixture) {
-    let mut operations = account.proof.governance_operations.as_slice().to_vec();
-    operations.sort_unstable_by_key(|operation| operation.unsigned.id_body.logical_height);
-    for operation in &operations {
-        app.store()
-            .governance()
-            .append(operation, operation.unsigned.id_body.parents.as_slice())
-            .unwrap();
-    }
-    let mut catalog = ManifestCatalog::new();
-    catalog
-        .validate_and_insert(&account.proof.manifest, &operations)
-        .unwrap();
-    app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
-        .unwrap();
-    app.rebuild_account_view(account.root.account_id()).unwrap();
 }
 
 /// The receipt `device` signs for `envelope`, with the authority its own app carries.
@@ -172,9 +153,11 @@ impl FanOutFixture {
         let app = Arc::new(HubApp::open(Some(directories[0].path())).unwrap());
         install_local_account(&app, &local);
         let peer_app = Arc::new(HubApp::open(Some(directories[1].path())).unwrap());
-        install_complete(&peer_app, &peer);
+        install_local_account(&peer_app, &peer);
         let local_account = local.root.account_id();
         let peer_account = peer.root.account_id();
+        crate::friend_test_support::know_peer(&peer_app, &app);
+        crate::friend_test_support::know_peer(&app, &peer_app);
         let requested = peer_app
             .friend_authoring()
             .request(
@@ -183,24 +166,26 @@ impl FanOutFixture {
                 &peer.card(),
                 &local.card(),
                 FriendDisplayName::new("Peer".to_owned()).unwrap(),
-                None,
                 1_000,
                 &mut PatternEntropy(151),
             )
             .unwrap();
         let request_id = requested.request_id;
-        let request_authority =
-            finalized_authority(&requested.request.authority, &requested.authority_plan);
-        FriendRequestIngress::with_clock(
-            Arc::clone(&app),
-            Arc::clone(&local.device),
-            local.proof_bytes(),
-            retry_test_time,
-        )
-        .unwrap()
-        .receive_from_mailbox_with_finalized_authority(
-            FriendControlBody::Request(requested.request),
-            &request_authority,
+        crate::friend_test_support::admit_request(
+            &app,
+            &local.device,
+            &requested.request,
+            peer_app
+                .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+                .unwrap()
+                .operations(),
+            requested
+                .request
+                .request
+                .decode()
+                .unwrap()
+                .created_at
+                .saturating_add(1),
         )
         .unwrap();
         let accepted = app
@@ -219,6 +204,13 @@ impl FanOutFixture {
             .outbox()
             .cancel(accepted.delivery.envelope.delivery_id, 2_501)
             .unwrap();
+        app.install_local_hub_card(&local.card(), 2_502).unwrap();
+        crate::friend_test_support::publish_own_authority(
+            &app,
+            &local.device,
+            &local.card(),
+            2_503,
+        );
         let queued = app
             .friend_packet_authoring()
             .enqueue(
@@ -546,7 +538,7 @@ async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_r
     assert_eq!(report.deferred, 5);
     assert_eq!(
         submits.load(Ordering::Acquire),
-        5,
+        10,
         "every delivery mailboxed"
     );
     assert_eq!(report.mailbox_acknowledged, 5);
@@ -560,7 +552,6 @@ async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_r
             .unwrap()
             .unwrap();
         assert_eq!(delivery.state, OutboxState::Pending);
-        assert!(delivery.mailbox_copy.is_some());
     }
 
     // While the peer stays unreachable its pending deliveries are not dialed
@@ -574,7 +565,7 @@ async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_r
         )
         .await;
     assert_eq!(dials.load(Ordering::Acquire), fixture.peer_endpoints.len());
-    assert_eq!(submits.load(Ordering::Acquire), 5);
+    assert_eq!(submits.load(Ordering::Acquire), 10);
     assert_eq!(report.attempted, 0);
     assert_eq!(report.direct_unreachable, 0);
     assert_eq!(report.deferred, 5);
@@ -625,7 +616,7 @@ async fn a_refused_mailbox_copy_ends_the_batch_for_an_unreachable_peer() {
         )
         .await
         .unwrap();
-    assert_eq!(refusals.load(Ordering::Acquire), 1);
+    assert_eq!(refusals.load(Ordering::Acquire), 2);
     assert_eq!(report.mailbox_failed, 1);
     assert_eq!(report.deferred, 1);
     assert_eq!(report.attempted, 0);
@@ -719,7 +710,11 @@ async fn a_silent_peer_with_a_live_link_gets_its_mailbox_copy_at_the_hedge_delay
 
     let elapsed = started.elapsed();
     let submitted = submitted_at(&submits);
-    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_eq!(
+        submitted.len(),
+        2,
+        "one copy per named store: {submitted:?}"
+    );
     assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
     assert_due(elapsed, OFFLINE_DIAL);
     assert_eq!(report.attempted, 1);
@@ -730,10 +725,7 @@ async fn a_silent_peer_with_a_live_link_gets_its_mailbox_copy_at_the_hedge_delay
     assert_eq!(report.mailbox_failed, 0);
     let delivery = fixture.delivery();
     assert_eq!(delivery.state, OutboxState::Pending);
-    assert_eq!(
-        delivery.mailbox_copy.map(|copy| copy.delivery_revision),
-        Some(delivery.envelope.delivery_revision)
-    );
+
     endpoint.close().await;
 }
 
@@ -757,14 +749,18 @@ async fn a_peer_without_a_live_link_gets_its_mailbox_copy_with_the_dials() {
         .await;
 
     let submitted = submitted_at(&submits);
-    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_eq!(
+        submitted.len(),
+        2,
+        "one copy per named store: {submitted:?}"
+    );
     assert_due(submitted[0], Duration::ZERO);
     assert_due(started.elapsed(), OFFLINE_DIAL);
     assert_eq!(report.attempted, 1);
     assert_eq!(report.deferred, 1);
     assert_eq!(report.mailbox_acknowledged, 1);
     assert_eq!(report.mailbox_failed, 0);
-    assert!(fixture.delivery().mailbox_copy.is_some());
+
     endpoint.close().await;
 }
 
@@ -876,7 +872,11 @@ async fn receipts_after_a_settled_hedged_copy_deliver_once_with_one_mailbox_copy
         .await;
 
     let submitted = submitted_at(&submits);
-    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_eq!(
+        submitted.len(),
+        2,
+        "one copy per named store: {submitted:?}"
+    );
     assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
     assert_due(started.elapsed(), answer_after);
     assert_eq!(report.attempted, 1);
@@ -885,72 +885,6 @@ async fn receipts_after_a_settled_hedged_copy_deliver_once_with_one_mailbox_copy
     assert_eq!(report.mailbox_acknowledged, 1);
     assert_eq!(report.mailbox_failed, 0);
     assert_eq!(fixture.state(), OutboxState::Delivered);
-    endpoint.close().await;
-}
-
-/// Owner, 2026-10-14: a sender closed or frozen just after the hedge delay already left its copy
-/// in the mailbox, and its outbox recorded it, so its next start leaves no second one.
-#[tokio::test(start_paused = true)]
-async fn a_sender_stopped_after_the_hedge_delay_already_left_its_mailbox_copy() {
-    let fixture = Arc::new(FanOutFixture::new());
-    let endpoint = fixture.endpoint().await;
-    let submits = Arc::new(Mutex::new(Vec::new()));
-    let started = Instant::now();
-    let pass = tokio::spawn({
-        let fixture = Arc::clone(&fixture);
-        let endpoint = endpoint.clone();
-        let silent = answering(fixture.receipts.clone(), |_| None);
-        let mailbox = timed_mailbox(started, Arc::clone(&submits), Duration::ZERO);
-        async move {
-            fixture
-                .flush_with(
-                    &endpoint,
-                    silent,
-                    mailbox,
-                    DeliveryRetryBatch::route(NOW_MS, 100, true),
-                    Some(true),
-                )
-                .await
-        }
-    });
-
-    tokio::time::sleep(MAILBOX_HEDGE_DELAY + Duration::from_millis(1)).await;
-    pass.abort();
-    assert!(
-        pass.await.unwrap_err().is_cancelled(),
-        "the pass stopped mid-attempt"
-    );
-
-    let submitted = submitted_at(&submits);
-    assert_eq!(
-        submitted.len(),
-        1,
-        "the mailbox holds the copy: {submitted:?}"
-    );
-    assert_due(submitted[0], MAILBOX_HEDGE_DELAY);
-    let delivery = fixture.delivery();
-    assert_eq!(delivery.state, OutboxState::Pending);
-    assert_eq!(
-        delivery.mailbox_copy.map(|copy| copy.delivery_revision),
-        Some(delivery.envelope.delivery_revision),
-        "the outbox recorded the copy"
-    );
-
-    // The next start dials again; the copy the mailbox holds is not submitted again.
-    let report = fixture
-        .flush_with(
-            &endpoint,
-            offline_dials(),
-            timed_mailbox(started, Arc::clone(&submits), Duration::ZERO),
-            DeliveryRetryBatch::route(NOW_MS, 100, true),
-            Some(true),
-        )
-        .await;
-    assert_eq!(submitted_at(&submits).len(), 1);
-    assert_eq!(report.attempted, 1);
-    assert_eq!(report.deferred, 1);
-    assert_eq!(report.mailbox_acknowledged, 0);
-    assert_eq!(report.mailbox_failed, 0);
     endpoint.close().await;
 }
 
@@ -1052,7 +986,11 @@ async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mail
         "no dial connected to the peer's relay"
     );
     let submitted = submitted_at(&submits);
-    assert_eq!(submitted.len(), 1, "one copy: {submitted:?}");
+    assert_eq!(
+        submitted.len(),
+        2,
+        "one copy per named store: {submitted:?}"
+    );
     assert_due(submitted[0], Duration::ZERO);
     assert_eq!(report.attempted, 1);
     assert_eq!(report.delivered, 0);
@@ -1064,10 +1002,6 @@ async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mail
     // (`mailbox_stored`, as for an offline peer).
     let delivery = fixture.delivery();
     assert_eq!(delivery.state, OutboxState::Pending);
-    assert_eq!(
-        delivery.mailbox_copy.map(|copy| copy.delivery_revision),
-        Some(delivery.envelope.delivery_revision)
-    );
 
     hub_net::trust_relay_choice(endpoint.id(), &own.with_space_relays([theirs.clone()]));
     let peer = IrohEndpointAddr::new(fixture.peer.endpoint_secret.public());

@@ -1,7 +1,7 @@
 //! Foreground acceptance refreshes the requester's latest authority before signing.
 //! The resulting decision uses current exact contact placement, never public RequestPut.
 use super::*;
-use hub_core::{friend_invite::FriendInvite, mailbox_next::request::FriendDiscovery};
+use hub_core::{friend_invite::FriendInvite, mailbox::request::FriendDiscovery};
 use std::sync::Arc;
 
 /// Accepts an inbound node from any current recipient device on its existing endpoint.
@@ -71,7 +71,7 @@ pub(crate) async fn send_friend_accept_on_endpoint(
         now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
     let peer_card = resolved.imported().card();
     let catalog = app.mailbox_catalog()?;
-    crate::mailbox_next::tickets::prepare_reply_grants(
+    crate::mailbox::tickets::prepare_reply_grants(
         app.store(),
         account,
         peer,
@@ -129,6 +129,13 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     let (path, degraded) = tokio::time::timeout(FRIEND_CONTROL_SUBMIT_WAIT, work)
         .await
         .unwrap_or((FriendDeliveryPath::Deferred, false));
+    if app
+        .complete_mailbox_sends(endpoint, account, Arc::clone(&device))
+        .await
+        .is_err()
+    {
+        tracing::debug!("acceptance ticket follow-up remains durable and pending");
+    }
     Ok(FriendControlDelivery {
         peer_account: peer,
         request_id,

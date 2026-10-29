@@ -8,12 +8,14 @@ use hub_core::{
     wire::ContactState,
 };
 use hub_net::FriendControlBody;
-use hub_store::mailbox_next::test_support::Entropy;
+use hub_store::mailbox::test_support::Entropy;
 use std::sync::Arc;
 #[path = "support/request_admission.rs"]
 mod admission;
 #[path = "support/current_account.rs"]
 mod current_account;
+#[path = "mailbox_request_contract/independent.rs"]
+mod independent;
 use current_account::Account;
 #[path = "mailbox_request_contract/ownership.rs"]
 mod ownership;
@@ -21,6 +23,8 @@ mod ownership;
 mod paired;
 #[path = "mailbox_request_contract/receipt_policy.rs"]
 mod receipt_policy;
+#[path = "mailbox_request_contract/revocation.rs"]
+mod revocation;
 #[path = "mailbox_request_contract/siblings.rs"]
 mod siblings;
 
@@ -77,7 +81,7 @@ async fn requested_nodes_install_no_ticket_and_only_a_matching_decision_establis
     .unwrap();
     assert!(matches!(
         result,
-        Some(hub_app::mailbox_next::request_admission::RequestAdmission::Published { .. })
+        Some(hub_app::mailbox::request_admission::RequestAdmission::Published { .. })
     ));
     assert_eq!(bob.state(alice.id), Some(ContactState::PENDING));
     let projected = bob.app.project_account(bob.id, 1100).unwrap();
@@ -185,7 +189,13 @@ fn current_discovery_uses_verified_advanced_components_without_replacing_the_liv
         first.discovery().unwrap().bootstrap.decode().unwrap().epoch,
         1
     );
-    alice.advance_epoch(2);
+    current_account::setup::advance_epoch(
+        &alice.app,
+        &alice.mnemonic,
+        &alice.device,
+        &alice.operations,
+        2,
+    );
     let next = alice
         .app
         .current_friend_invite(&alice.device, "Alice")
@@ -194,11 +204,11 @@ fn current_discovery_uses_verified_advanced_components_without_replacing_the_liv
     assert_eq!(discovery.bootstrap.decode().unwrap().epoch, 2);
     assert!(discovery.authority.decode().unwrap().is_latest());
     assert_ne!(first.discovery_bytes(), next.discovery_bytes());
-    hub_crypto::mailbox_next::verify_bootstrap_access(
+    hub_crypto::mailbox::verify_bootstrap_access(
         alice.id,
         &discovery.bootstrap.decode().unwrap(),
         &discovery.authority.decode().unwrap(),
-        |_| Some(hub_store::mailbox_next::test_support::owner_service().public_key()),
+        |_| Some(hub_store::mailbox::test_support::owner_service().public_key()),
     )
     .unwrap();
     assert_eq!(

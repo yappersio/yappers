@@ -4,7 +4,7 @@ use super::*;
 use hub_core::{
     bounded::BoundedVec,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         bootstrap::{PairingSlotTarget, SlotProposal, SlotProposalBatch},
         ids::{AllocationId, StoreId},
     },
@@ -13,7 +13,7 @@ use hub_core::{
 };
 use hub_crypto::{
     CryptoError, create_pairing_authorization_proposal_with_slot_proposals,
-    mailbox_next::{SlotProposalContext, slot_id},
+    mailbox::{SlotProposalContext, slot_id},
 };
 
 pub(super) fn fixture() -> Fixture {

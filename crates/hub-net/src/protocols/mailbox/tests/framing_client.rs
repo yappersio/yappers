@@ -234,7 +234,7 @@ async fn a_typed_budget_reset_is_retry_later_and_the_exact_session_remains_usabl
             .exchange(frame(FrameKind::PENDING, [91; 16], &pending()), 1)
             .await,
         Err(ClientError::Refused {
-            code: hub_core::mailbox_next::error::ErrorCode::RETRY_LATER,
+            code: hub_core::mailbox::error::ErrorCode::RETRY_LATER,
             ..
         })
     ));

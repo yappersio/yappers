@@ -1,7 +1,7 @@
 //! Current dedicated service fixtures use isolated local transport and stable per-directory IDs.
 //! This helper runs only in tests; no external service, relay or discovery lookup is used.
 #![cfg(test)]
-use hub_core::mailbox_next::ids::StoreId;
+use hub_core::mailbox::ids::StoreId;
 use hub_mailbox::hosting::{HostIdentity, HostedService, ServeOptions};
 use hub_net::EndpointMode;
 use std::{path::Path, sync::Arc};

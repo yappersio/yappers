@@ -1,6 +1,6 @@
 //! Get keeps unknown, malformed and error payload failures local to their ordinal.
 use super::*;
-use hub_core::mailbox_next::error::{ErrorCode, ErrorReply};
+use hub_core::mailbox::error::{ErrorCode, ErrorReply};
 
 async fn raw_get_server(link: Arc<dyn ScopedLink>, replies: Vec<MailboxFrame>) {
     let (mut auth_stream, request) = incoming(link.as_ref()).await;
@@ -330,7 +330,7 @@ async fn future_critical_whole_get_error_stays_scoped_and_preserves_later_pendin
         assert_eq!(exact.frame.payload.as_slice(), expected_payload);
         assert!(matches!(
             exact.payload,
-            hub_core::mailbox_next::frame_decode::PayloadStatus::Unknown { .. }
+            hub_core::mailbox::frame_decode::PayloadStatus::Unknown { .. }
         ));
         let expected = hub_core::codec::encode_wire_frame(&raw_frame(
             FrameKind::ERROR,

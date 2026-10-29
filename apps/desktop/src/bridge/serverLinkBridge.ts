@@ -12,9 +12,9 @@ import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
 
 import {
-  parseMailboxRoute,
+  parseMailboxSource,
   parseMailboxSettings,
-  type MailboxRoute,
+  type MailboxCatalogSource,
   type MailboxSettings,
 } from "./mailboxSettingsBridge";
 import { MAX_CUSTOM_RELAYS, parseRelaySettings, type RelaySettings } from "./relaySettingsBridge";
@@ -35,7 +35,7 @@ export type ServerLinkErrorCode = (typeof SERVER_LINK_ERROR_CODES)[number];
 /** A decoded link: its relays, canonical, its mailbox's route, and its pkarr relay. */
 export interface ServerLink {
   relays: string[];
-  mailbox: MailboxRoute;
+  mailbox: MailboxCatalogSource;
   pkarr: string | null;
 }
 
@@ -62,7 +62,7 @@ function parseServerLink(value: unknown): ServerLink {
   }
   return {
     relays,
-    mailbox: parseMailboxRoute(link.mailbox, `${context} mailbox`),
+    mailbox: parseMailboxSource(link.mailbox, `${context} mailbox`),
     pkarr: link.pkarr === null ? null : nonEmptyString(link.pkarr, `${context} pkarr`),
   };
 }

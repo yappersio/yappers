@@ -3,7 +3,7 @@ use super::*;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         authority::{AuthorityLocator, AuthorityRoute, OfflineAuthority},
         ids::GrantId,
         service::StoreIntroduction,
@@ -11,7 +11,7 @@ use hub_core::{
     },
     wire::Ed25519Signature,
 };
-use hub_store::mailbox_next::send_intent::{PacketSendOptions, materialize_send};
+use hub_store::mailbox::send_intent::{PacketSendOptions, materialize_send};
 
 pub(super) fn queued(store: &Store) -> (hub_store::OutboxDelivery, SendKey, CopyId) {
     let delivery = store
@@ -43,7 +43,7 @@ pub(super) fn queued(store: &Store) -> (hub_store::OutboxDelivery, SendKey, Copy
             grant_id: GrantId::from_bytes([id; 16]),
             grant_revision: 1,
             write_seed: [4; 32],
-            outer_key: hub_crypto::mailbox_next::MailboxRecipientKey::from_ikm([5; 32].into())
+            outer_key: hub_crypto::mailbox::MailboxRecipientKey::from_ikm([5; 32].into())
                 .public_key()
                 .into_bytes(),
             epoch: 1,

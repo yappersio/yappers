@@ -270,7 +270,7 @@ fn space_line_epoch_announcement_lives_in_the_space_scope() {
     let announced = space_epoch_announcement_operation(&space_line);
     assert_eq!(
         decode_room_scoped_control_action(&announced).unwrap(),
-        DecodedRoomScopedControlAction::ChannelKeyEpoch(space_line.clone())
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(Box::new(space_line.clone()))
     );
     validate_channel_key_epoch_context(&announced, None).unwrap();
 
@@ -300,7 +300,7 @@ fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
     validate_channel_key_epoch_context(&valid, None).unwrap();
     assert_eq!(
         decode_room_scoped_control_action(&valid).unwrap(),
-        DecodedRoomScopedControlAction::ChannelKeyEpoch(action)
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(Box::new(action))
     );
 
     // Missing channel proof: the scoped allow-list itself rejects this before

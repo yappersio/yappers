@@ -19,11 +19,11 @@ use crate::ids::AccountId;
 use crate::ids::DeviceId;
 use crate::ids::IrohEndpointId;
 use crate::ids::PairingSessionId;
-use crate::mailbox_next::bootstrap::SlotProposal;
-use crate::mailbox_next::bootstrap::SlotProposalBatch;
-use crate::mailbox_next::ids::AllocationId;
-use crate::mailbox_next::ids::SlotId;
-use crate::mailbox_next::ids::StoreId;
+use crate::mailbox::bootstrap::SlotProposal;
+use crate::mailbox::bootstrap::SlotProposalBatch;
+use crate::mailbox::ids::AllocationId;
+use crate::mailbox::ids::SlotId;
+use crate::mailbox::ids::StoreId;
 use crate::pairing::PairingStableDeviceProof;
 use crate::pairing::PairingStableDeviceProofUnsigned;
 use crate::wire::Ed25519PublicKey;
@@ -118,7 +118,7 @@ fn batch() -> SlotProposalBatch {
         account: AccountId::from_bytes([2; 32]),
         device: DeviceId::from_bytes([4; 32]),
         generation: u32::MAX,
-        purpose: crate::mailbox_next::bootstrap::SlotProposalPurpose::PAIRING,
+        purpose: crate::mailbox::bootstrap::SlotProposalPurpose::PAIRING,
         context: [3; 32],
         proposals: BoundedVec::new(proposals).unwrap(),
         device_signature: Ed25519Signature::from_bytes([13; 64]),

@@ -320,23 +320,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             if !eligible {
                 return Ok(None);
             }
-            let mut heads = checkpoint
-                .snapshot
-                .id_body
-                .relationship_heads
-                .as_slice()
-                .iter()
-                .filter(|head| {
-                    (head.event_account == account && head.peer_account == peer)
-                        || (head.event_account == peer && head.peer_account == account)
-                })
-                .map(|head| head.event_id)
-                .collect::<Vec<_>>();
-            heads.sort();
-            heads.dedup();
-            if heads.is_empty() || heads.len() > 32 {
+            let Some(heads) = view.retirement_frontier(peer) else {
                 return Ok(None);
-            }
+            };
+            let heads = heads.to_vec();
             let manifest = &checkpoint.snapshot.id_body.manifest;
             let target = prepared.core_authoring_target()?;
             let descriptor = target.descriptor().clone();
@@ -373,9 +360,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 .app
                 .store()
                 .relationships()
-                .prepare_authored_retirement(&prepared.evidence, view, &local, peer)?;
+                .prepare_authored_retirement(&prepared.evidence, view, local, peer)?;
             match self.app.local_documents().publish_retirement(
-                &local,
+                local,
                 head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor,
@@ -469,9 +456,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             // document has no local arrival row. The separate page lists
             // such reservations in reservation order; it never fabricates a
             // local arrival time or sequence.
-            let legacy = self.app.store().relationships().legacy_inbound_order(
+            let legacy = self.app.store().relationships().synced_inbound_order(
                 account,
-                self.app.action_slots.legacy_eviction_cursor(account),
+                self.app.action_slots.synced_eviction_cursor(account),
                 128,
             )?;
             if legacy.evidence_revision != receipt.revision() {
@@ -480,7 +467,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             oldest = legacy.peer_accounts.iter().find_map(|peer| select(*peer));
             self.app
                 .action_slots
-                .set_legacy_eviction_cursor(account, legacy.next_document_id);
+                .set_synced_eviction_cursor(account, legacy.next_document_id);
         }
         let Some((peer, request)) = oldest else {
             self.app
@@ -502,7 +489,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         self.app.action_slots.eviction_cursor(account, None);
         self.app
             .action_slots
-            .set_legacy_eviction_cursor(account, None);
+            .set_synced_eviction_cursor(account, None);
         Ok(self
             .retire_ended_settled(device, peer, now_ms, wait)?
             .is_some())
@@ -661,7 +648,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             )?;
             let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
-                &local,
+                local,
                 expected_head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor,
@@ -727,7 +714,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     write: FriendPrivateDecisionWrite::AlreadyApplied,
                 });
             }
-            let context = decision_context(&checkpoint, peer_account, request_id, kind)?;
+            let context = decision_context(checkpoint, peer_account, request_id, kind)?;
             if context
                 .state
                 .is_some_and(|state| state_matches(state, kind))
@@ -766,7 +753,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     self.app,
                     account_id,
                     peer_account,
-                    &checkpoint,
+                    checkpoint,
                     context.request.map(|(_, requested)| requested),
                 )?,
             };
@@ -782,7 +769,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             )?;
             let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
-                &local,
+                local,
                 expected_head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor,

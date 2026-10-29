@@ -12,8 +12,8 @@ use hub_core::{
         decode_wire_frame, encode_wire_frame,
     },
     friend::{
-        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendCarrierError,
-        FriendDecisionBody, FriendPacketBody, FriendRequestBody,
+        FRIEND_DECISION_CONTENT_TYPE, FriendCarrierError, FriendDecisionBody, FriendPacketBody,
+        FriendRequestBody,
     },
     hub_card::{HubCard, HubCardUnsigned},
     ids::{
@@ -155,9 +155,7 @@ fn packet(
     payload_class: PayloadClass,
     schema_version: u16,
 ) -> PacketEnvelope {
-    let content_type = if kind == PacketKind::FRIEND_REQUEST {
-        FRIEND_REQUEST_CONTENT_TYPE
-    } else if kind == PacketKind::FRIEND_DECISION {
+    let content_type = if kind == PacketKind::FRIEND_DECISION {
         FRIEND_DECISION_CONTENT_TYPE
     } else {
         "application/octet-stream"
@@ -233,9 +231,6 @@ fn refresh_packet_id(packet: &mut PacketEnvelope) {
 
 fn friend_packet(card: &HubCard, kind: PacketKind) -> PacketEnvelope {
     let mut packet = packet(card, kind, PayloadClass::INLINE, 1);
-    if kind == PacketKind::FRIEND_REQUEST {
-        packet.content_type = ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap();
-    }
     refresh_packet_id(&mut packet);
     packet
 }
@@ -439,7 +434,7 @@ fn audio_control_friend_packet_requires_session_control_class() {
 #[test]
 fn friend_decision_rejects_wrong_packet_role() {
     let card = hub_card();
-    let packet = packet(&card, PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, 2);
+    let packet = packet(&card, PacketKind::GENERIC, PayloadClass::INLINE, 2);
     let request = FriendDecisionBody {
         ext: Default::default(),
         version: WireVersion::new(),

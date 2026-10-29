@@ -180,7 +180,6 @@ enum ActivityDirectionSnapshot {
 #[serde(rename_all = "snake_case")]
 enum PacketKindSnapshot {
     Generic,
-    FriendRequest,
     FriendDecision,
 }
 
@@ -673,8 +672,6 @@ impl From<NetworkActivityItem> for ActivityItemSnapshot {
             delivery_revision: item.delivery_revision,
             packet_kind: if item.packet_kind == PacketKind::GENERIC {
                 PacketKindSnapshot::Generic
-            } else if item.packet_kind == PacketKind::FRIEND_REQUEST {
-                PacketKindSnapshot::FriendRequest
             } else {
                 PacketKindSnapshot::FriendDecision
             },
@@ -889,7 +886,7 @@ mod tests {
         let waiting = activity_issue_snapshot(&item);
         assert!(waiting.retry_available && waiting.cancel_available);
         assert!(!waiting.needs_user_action);
-        item.packet_kind = PacketKind::FRIEND_REQUEST;
+        item.packet_kind = PacketKind::FRIEND_DECISION;
         assert!(!activity_issue_snapshot(&item).retry_available);
         assert!(activity_issue_snapshot(&item).cancel_available);
         for reason in [

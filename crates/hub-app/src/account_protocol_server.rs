@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
     CurrentManifestAuthority, DeviceCatalogError, DmCallNetwork, FriendIngressError,
-    FriendPacketIngressError, HubApp, IncomingAudioSessions, LocalDeviceBindError,
+    FriendPacketIngressError, HubApp, IncomingAudioSessions, LocalDeviceBindError, LocalDeviceNode,
     LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
     ManifestRefreshIngress, ManifestRefreshRoute, PairingRecoveryIngress, PairingRuntimeError,
     PeerGovernanceError,
@@ -114,6 +114,7 @@ impl AccountProtocolServer {
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
+        node: &LocalDeviceNode,
     ) -> Result<
         (
             AccountRecoveryContext,
@@ -135,6 +136,49 @@ impl AccountProtocolServer {
         };
         if root.root().account_id() != account_id {
             return Err(AccountProtocolServerError::RecoveryRootMismatch);
+        }
+        let configured = app
+            .mailbox_catalog()
+            .ok()
+            .is_some_and(|catalog| catalog.stores().next().is_some());
+        let initial = app
+            .store()
+            .mailbox()
+            .initial_setup(account_id)
+            .ok()
+            .flatten()
+            .is_some_and(|intent| !intent.completed);
+        if configured {
+            let setup_now = system_now_ms()?;
+            let setup = async {
+                if initial {
+                    crate::mailbox::initial_setup::initialize(app, &root, node, setup_now).await
+                } else if app
+                    .store()
+                    .mailbox()
+                    .current_control_image(account_id)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    crate::mailbox::enrollment::reconcile_with_root(
+                        app,
+                        &root,
+                        node.endpoint(),
+                        node.signing_device(),
+                        setup_now,
+                    )
+                    .await
+                } else {
+                    Ok(())
+                }
+            };
+            if !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(10), setup).await,
+                Ok(Ok(()))
+            ) {
+                tracing::debug!("mailbox root setup remains pending");
+            }
         }
         let material = root.recovery_material()?;
         let grants = crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
@@ -158,25 +202,6 @@ impl AccountProtocolServer {
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
         let unlocked = app.unlock_local_device_platform_user().await?;
-        // Direct capability-authenticated recovery also works on local-only
-        // endpoints. Discovery remains separately disabled in LocalOnly mode.
-        let (recovery, restore_grants, search_secrets) =
-            if app.has_local_root(unlocked.identity().account_id())? {
-                // The recovery service is optional: a device that cannot offer it still runs
-                // every other protocol.
-                match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {
-                    Ok((context, grants, search)) => (Some(context), grants, search),
-                    Err(error) => {
-                        tracing::warn!(
-                            ?error,
-                            "account network: the account recovery service is off on this device"
-                        );
-                        (None, None, None)
-                    }
-                }
-            } else {
-                (None, None, None)
-            };
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
         let node = unlocked.bind_account_runtime(&app, mode, relays).await?;
         macro_rules! try_with_node_shutdown {
@@ -190,6 +215,25 @@ impl AccountProtocolServer {
                 }
             };
         }
+        // Direct capability-authenticated recovery also works on local-only
+        // endpoints. Discovery remains separately disabled in LocalOnly mode.
+        let (recovery, restore_grants, search_secrets) =
+            if app.has_local_root(node.identity().account_id())? {
+                // The recovery service is optional: a device that cannot offer it still runs
+                // every other protocol.
+                match Self::load_recovery_context(&app, node.identity().account_id(), &node).await {
+                    Ok((context, grants, search)) => (Some(context), grants, search),
+                    Err(error) => {
+                        tracing::warn!(
+                            ?error,
+                            "account network: the account recovery service is off on this device"
+                        );
+                        (None, None, None)
+                    }
+                }
+            } else {
+                (None, None, None)
+            };
         let now_ms = try_with_node_shutdown!(system_now_ms());
         // Live card/route installation belongs to account networking even when
         // mailbox setup is pending or no service catalog is configured.

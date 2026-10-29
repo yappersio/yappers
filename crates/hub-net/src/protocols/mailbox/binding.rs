@@ -33,7 +33,7 @@ impl SessionBinding {
         remote: [u8; 32],
         link: &dyn ScopedLink,
     ) -> Result<Self, ClientError> {
-        let context = hub_crypto::mailbox_next::session_context(&initiator, &store)?;
+        let context = hub_crypto::mailbox::session_context(&initiator, &store)?;
         let exporter = link.export_secret(b"hub.mailbox.session.v1", &context)?;
         Ok(Self {
             exporter: exporter.into(),

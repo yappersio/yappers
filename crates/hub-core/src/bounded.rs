@@ -237,6 +237,12 @@ impl<'de, const N: usize> Visitor<'de> for StringVisitor<N> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundedVec<T, const N: usize>(Vec<T>);
 
+impl<T, const N: usize> Default for BoundedVec<T, N> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
 impl<T, const N: usize> BoundedVec<T, N> {
     pub fn new(items: Vec<T>) -> Result<Self, LimitError> {
         check_items::<N>(items.len())?;

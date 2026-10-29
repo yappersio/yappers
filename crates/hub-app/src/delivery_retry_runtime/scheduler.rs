@@ -201,7 +201,7 @@ impl PendingRouteSelector {
 pub(super) fn spawn_runtime(
     app: Arc<HubApp>,
     endpoint: IrohEndpoint,
-    request_owner: super::requests::RequestRetryOwner,
+    request_owner: super::mailbox::MailboxRetryOwner,
     initial_routes: Vec<DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
     wakes: Arc<WakeInbox>,
@@ -434,7 +434,7 @@ struct ExplicitRetryRequest {
 }
 
 struct RuntimeInputs {
-    request_owner: super::requests::RequestRetryOwner,
+    request_owner: super::mailbox::MailboxRetryOwner,
     routes: BTreeMap<(AccountId, AccountId), DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
     wakes: Arc<WakeInbox>,
@@ -476,7 +476,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let mut explicit_retries = BTreeMap::<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>::new();
     let mut observed_addr = endpoint.addr();
     let mut sweeps = SweepClock::new(config.interval);
-    let mut request_cursor = Some(super::requests::RequestRetryCursor::default());
+    let mut request_cursor = Some(super::mailbox::MailboxRetryCursor::default());
     let mut request_jobs = tokio::task::JoinSet::new();
     let mut request_pending = true;
     // Every turn hands the free peer owners their flushes with the same state.
@@ -525,7 +525,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         }
                     }
                     Err(error) => {
-                        request_cursor = Some(super::requests::RequestRetryCursor::default());
+                        request_cursor = Some(super::mailbox::MailboxRetryCursor::default());
                         tracing::warn!(?error, "request continuation worker ended");
                     }
                 }

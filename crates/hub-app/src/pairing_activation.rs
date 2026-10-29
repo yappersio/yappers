@@ -33,7 +33,7 @@ pub(crate) fn activate_installed_pairing_with_pins(
     store: &Store,
     account_id: AccountId,
     device: &DeviceKeyBundle,
-    pins: impl Fn(hub_core::mailbox_next::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
+    pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<(GovernanceEnvelope, CurrentManifestAuthority), PairingRootAuthorizationError> {
     let installed = store
         .pairing_bootstraps()
@@ -84,7 +84,7 @@ pub(crate) fn activate_installed_pairing_with_pins(
         .account_route
         .as_ref()
         .map(|route| {
-            crate::mailbox_next::pairing::install::prepare(
+            crate::mailbox::pairing::install::prepare(
                 store,
                 account_id,
                 device,
@@ -97,9 +97,9 @@ pub(crate) fn activate_installed_pairing_with_pins(
     let image = match image {
         Ok(image) => image,
         Err(
-            hub_store::mailbox_next::MailboxError::PendingAuthority
-            | hub_store::mailbox_next::MailboxError::Unsupported(_)
-            | hub_store::mailbox_next::MailboxError::Canonical(
+            hub_store::mailbox::MailboxError::PendingAuthority
+            | hub_store::mailbox::MailboxError::Unsupported(_)
+            | hub_store::mailbox::MailboxError::Canonical(
                 hub_core::codec::CanonicalWireError::Unknown(_),
             ),
         ) => {
@@ -290,9 +290,9 @@ fn prepare_authority(
     store: &Store,
     account: AccountId,
     operations: &[GovernanceEnvelope],
-) -> Result<hub_store::mailbox_next::control::PreparedAuthority, PairingRootAuthorizationError> {
+) -> Result<hub_store::mailbox::control::PreparedAuthority, PairingRootAuthorizationError> {
     let incoming = hub_viewbase::ValidatedMailboxAuthority::validate(account, operations.to_vec())
-        .map_err(hub_store::mailbox_next::MailboxError::from)
+        .map_err(hub_store::mailbox::MailboxError::from)
         .map_err(mailbox_error)?;
     store
         .mailbox()
@@ -300,21 +300,21 @@ fn prepare_authority(
         .map_err(mailbox_error)
 }
 
-fn mailbox_error(error: hub_store::mailbox_next::MailboxError) -> PairingRootAuthorizationError {
+fn mailbox_error(error: hub_store::mailbox::MailboxError) -> PairingRootAuthorizationError {
     PairingRootAuthorizationError::Mailbox(Box::new(error))
 }
 
 fn commit_error(
-    error: hub_store::mailbox_next::control::PairingAuthorityCommitError,
+    error: hub_store::mailbox::control::PairingAuthorityCommitError,
 ) -> PairingRootAuthorizationError {
     match error {
-        hub_store::mailbox_next::control::PairingAuthorityCommitError::Governance(error) => {
+        hub_store::mailbox::control::PairingAuthorityCommitError::Governance(error) => {
             PairingRootAuthorizationError::Commit(error)
         }
-        hub_store::mailbox_next::control::PairingAuthorityCommitError::Mailbox(error) => {
+        hub_store::mailbox::control::PairingAuthorityCommitError::Mailbox(error) => {
             mailbox_error(error)
         }
-        hub_store::mailbox_next::control::PairingAuthorityCommitError::Binding => {
+        hub_store::mailbox::control::PairingAuthorityCommitError::Binding => {
             PairingRootAuthorizationError::AuthorizationRejected
         }
     }

@@ -5,7 +5,7 @@
 //! so `set_mailbox_settings` invalidates the app snapshot whatever its
 //! outcome, as the content settings do.
 
-use hub_mailbox::MailboxRouteFile;
+use crate::state::mailbox_settings::MailboxCatalogSource;
 use tauri::{AppHandle, State};
 
 use crate::commands::{CommandError, emit_revision};
@@ -33,8 +33,8 @@ pub async fn set_mailbox_settings(
 /// (test round 1, T39).
 #[tauri::command]
 pub async fn test_mailbox(
-    route: MailboxRouteFile,
+    source: MailboxCatalogSource,
     state: State<'_, DesktopState>,
 ) -> Result<MailboxTestResponse, CommandError> {
-    Ok(state.test_mailbox(route).await)
+    Ok(state.test_mailbox(source).await)
 }

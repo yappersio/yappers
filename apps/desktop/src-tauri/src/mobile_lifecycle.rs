@@ -12,6 +12,16 @@ pub fn install(_app: &mut App) -> tauri::Result<()> {
 
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
+    if let RunEvent::WindowEvent { event, .. } = &event {
+        if let Some(state) = app.try_state::<DesktopState>() {
+            match event {
+                tauri::WindowEvent::Suspended => state.foreground_changed(false),
+                tauri::WindowEvent::Resumed => state.foreground_changed(true),
+                _ => {}
+            }
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     if matches!(
         &event,
         RunEvent::WindowEvent {

@@ -737,7 +737,7 @@ fn immutable_friend_wrapper_ignores_current_shape_but_rejects_wrong_role() {
     );
 
     let mut wrong_role = packet;
-    wrong_role.kind = PacketKind::FRIEND_REQUEST;
+    wrong_role.kind = PacketKind::FRIEND_DECISION;
     wrong_role.packet_id = derive_packet_id(&wrong_role.packet_id_body()).unwrap();
     let wrong_role = FriendPacketBody {
         ext: Default::default(),

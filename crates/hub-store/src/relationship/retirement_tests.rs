@@ -13,10 +13,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     device_sync::SyncHeads,
     document::RelationshipDocumentIdBody,
-    friend::{
-        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
-        FriendRequestPayload,
-    },
+    friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
@@ -27,7 +24,7 @@ use hub_core::{
     manifest::DeviceManifest,
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{
-        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
+        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRemoved,
         RelationshipEventIdBody, RelationshipEventUnsigned, SignedRelationshipEvent,
         derive_relationship_event_id,
     },
@@ -50,13 +47,12 @@ use hub_crypto::{
 use hub_viewbase::{
     AccountReducerInput, CompleteGovernance, DocumentCatalog, ManifestCatalog,
     PrivateRelationshipPolicyInput, RelationshipDirectionInput, RelationshipDirectionQuarantine,
-    RelationshipDocumentBaseline, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduction, RelationshipLaneSelector, RelationshipPairInput,
-    ValidatedAccountViewCheckpoint, ValidatedRelationshipDocumentPublication, build_account_view,
-    prepare_account_view_checkpoint, prepare_relationship_document_publication,
-    project_account_relationship, reduce_account, reduce_private_relationship_policies,
-    reduce_relationship_direction, reduce_relationship_lane, reduce_relationship_pair,
-    validate_complete_governance,
+    RelationshipLaneInput, RelationshipLaneQuarantine, RelationshipLaneReduction,
+    RelationshipLaneSelector, RelationshipPairInput, ValidatedAccountViewCheckpoint,
+    ValidatedRelationshipDocumentPublication, build_account_view, prepare_account_view_checkpoint,
+    prepare_relationship_document_publication, project_account_relationship, reduce_account,
+    reduce_private_relationship_policies, reduce_relationship_direction, reduce_relationship_lane,
+    reduce_relationship_pair, validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -84,15 +80,16 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     fixture.persist_account_view_evidence(&store, true);
-    let (request, lane, packet) = fixture.publish_staged_relationship(&store, 169);
-    let staged = store
-        .account_views()
-        .load_publication_candidate(fixture.peer, packet)
-        .unwrap();
     store
-        .account_views()
-        .publish_validated_checkpoint(&staged, &fixture.validated_checkpoint(&staged, &lane))
+        .peer_governance()
+        .merge_verified_closure(
+            fixture.peer,
+            fixture.account(),
+            fixture.sender_governance.as_slice(),
+        )
         .unwrap();
+    let request = current_node::request(&fixture, 169);
+    let lane = current_node::publish(&store, &fixture, &request, false);
     let core_body = DocumentIdBody {
         version: WireVersion::new(),
         scope_id: derive_scope_id(&ScopeIdBody::account(fixture.peer)).unwrap(),
@@ -112,8 +109,13 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             version: WireVersion::new(),
             policy_kind: kind,
             operation_parents: PrivateOperationParents::new(vec![]).unwrap(),
-            relationship_parents: PrivateRelationshipParents::new(vec![request.unsigned.event_id])
+            relationship_parents: PrivateRelationshipParents::new(vec![
+                hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                    &request,
+                )
                 .unwrap(),
+            ])
+            .unwrap(),
             body: PrivateRelationshipPolicyBody::new(body).unwrap(),
         };
         let body = OperationIdBody {
@@ -142,8 +144,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             .unwrap();
         signed.clone()
     };
-    let requested: RelationshipContactRequested =
-        decode_canonical_body(request.unsigned.id_body.event_body.as_slice()).unwrap();
+    let requested = hub_core::ids::FriendRequestId::from_bytes(request.request_id);
     let ignore = policy(
         1,
         None,
@@ -151,9 +152,11 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         encode_canonical_body(&RequestIgnored {
             ext: Default::default(),
             version: WireVersion::new(),
-            request_id: requested.request_id,
+            request_id: requested,
             peer_account: fixture.account(),
-            requested_event_id: request.unsigned.event_id,
+            requested_event_id:
+                hub_core::relationship_publication::derive_relationship_mailbox_request_id(&request)
+                    .unwrap(),
         })
         .unwrap(),
     );
@@ -184,7 +187,7 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
     // operations are kept in the proposed document payload and local source.
     let next_doc = postcard::to_allocvec(&vec![ignore.clone(), retire.clone()]).unwrap();
     let reduce = |candidate: &UntrustedAccountViewEvidence,
-                  peer_lane: &RelationshipLaneReduction| {
+                  peer_node: &hub_viewbase::RelationshipRequestReduction| {
         let governance =
             validate_complete_governance(candidate.account_id(), candidate.governance()).unwrap();
         let sources = candidate
@@ -218,11 +221,17 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             quarantine: Default::default(),
         })
         .unwrap();
+        let mut nodes = vec![peer_node.clone()];
+        if peer_node.accepted().map(|node| node.event_id)
+            != lane.accepted().map(|node| node.event_id)
+        {
+            nodes.push(lane.clone());
+        }
         let peer = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &[],
+            requests: &nodes,
             event_account: fixture.account(),
             peer_account: fixture.peer,
-            lanes: std::slice::from_ref(peer_lane),
+            lanes: &[],
             quarantine: Default::default(),
         })
         .unwrap();
@@ -621,40 +630,14 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             .source_seq,
         2
     );
-    let next = fixture.event(2, Some(request.unsigned.event_id), 173);
-    let next_events = [request.clone(), next.clone()];
-    let next_lane = fixture.reduce(&next_events);
-    let (packet, _plaintext) = fixture.relationship_packet_with_evidence(
-        &next,
-        2,
-        173,
-        &fixture.sender_manifest,
-        &next_events,
-        &[],
-    );
-    let staging = fixture.staging_with_evidence(
-        &packet,
-        &next,
-        fixture.sender_governance.clone(),
-        &next_events,
-    );
-    store
-        .relationships()
-        .receive_staged_relationship(&packet, &staging, &next_lane, |context| {
-            Ok(fixture.verified_receipt(context))
-        })
-        .unwrap();
+    let next = current_node::request(&fixture, 173);
+    let next_lane = current_node::publish(&store, &fixture, &next, true);
     let order = store
         .relationships()
         .oldest_pending_inbound(fixture.peer, None, 128)
         .unwrap();
     assert!(order.entries[0].local_sequence > prior_order.entries[0].local_sequence);
-    store
-        .relationships()
-        .receive_staged_relationship(&packet, &staging, &next_lane, |context| {
-            Ok(fixture.verified_receipt(context))
-        })
-        .unwrap();
+    current_node::publish(&store, &fixture, &next, false);
     assert_eq!(
         store
             .relationships()
@@ -663,37 +646,14 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
             .entries,
         order.entries
     );
-    let staged = store
-        .relationships()
-        .load_staged_publication(fixture.peer, packet.envelope().packet_id)
-        .unwrap()
-        .unwrap();
-    let baseline = staged
-        .document
-        .as_ref()
-        .map(|document| RelationshipDocumentBaseline {
-            revision: document.revision,
-            heads: &document.heads,
-            bytes: &document.bytes,
-        });
-    let publication = prepare_relationship_document_publication(
-        staging.relationship_descriptor.clone(),
-        baseline,
-        staging.records.as_slice(),
-    )
-    .unwrap();
-    store
-        .relationships()
-        .publish_staged_relationship(&staged, &next_lane, &publication)
-        .unwrap();
     let candidate = store
         .account_views()
-        .load_publication_candidate(fixture.peer, packet.envelope().packet_id)
+        .load_checkpoint_candidate(fixture.peer)
         .unwrap();
     let view = reduce(&candidate, &next_lane);
     store
         .account_views()
-        .publish_validated_checkpoint(&candidate, &view)
+        .publish_rebuilt_checkpoint_with_receipt(&candidate, &view)
         .unwrap();
     let candidate = store
         .account_views()
@@ -718,3 +678,5 @@ fn atomic_retirement_keeps_signed_evidence_rolls_back_failures_and_reopens() {
         1
     );
 }
+
+mod current_node;

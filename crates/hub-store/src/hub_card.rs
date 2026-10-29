@@ -978,13 +978,13 @@ struct TableAudit {
     accounts: BTreeMap<AccountId, Vec<StoredCard>>,
     /// Rows of a loaded account that do not decode, by raw key and value: the account's next
     /// write drops them, and they never fail a read or another account.
-    unreadable: BTreeMap<AccountId, Vec<(Vec<u8>, Vec<u8>)>>,
+    unreadable: BTreeMap<AccountId, Vec<crate::OwnedRow>>,
     /// Keys of rows whose key is not a HubCard key: they belong to no account.
     malformed: Vec<Vec<u8>>,
 }
 
 impl TableAudit {
-    fn unreadable(&self, account_id: AccountId) -> &[(Vec<u8>, Vec<u8>)] {
+    fn unreadable(&self, account_id: AccountId) -> &[crate::OwnedRow] {
         self.unreadable
             .get(&account_id)
             .map(Vec::as_slice)
@@ -1064,7 +1064,7 @@ where
     Ok((cards, unreadable))
 }
 
-type AccountCards = (Vec<StoredCard>, Vec<(Vec<u8>, Vec<u8>)>);
+type AccountCards = (Vec<StoredCard>, Vec<crate::OwnedRow>);
 
 /// Every account that holds a HubCard row, read from the keys alone.
 fn card_accounts<T>(table: &T) -> Result<Vec<AccountId>, HubCardStoreError>
@@ -1089,7 +1089,7 @@ fn stored_account_revision(
     expected_descriptor: Option<&[u8]>,
     account_id: AccountId,
     existing: &[StoredCard],
-    unreadable: &[(Vec<u8>, Vec<u8>)],
+    unreadable: &[crate::OwnedRow],
 ) -> Result<u64, HubCardStoreError> {
     match expected_descriptor {
         Some(encoded) if !existing.is_empty() || !unreadable.is_empty() => {
@@ -1110,7 +1110,7 @@ fn stored_account_revision(
 }
 
 /// Raw guards that drop an account's unreadable rows, and their byte total.
-fn unreadable_removals(unreadable: &[(Vec<u8>, Vec<u8>)]) -> (Vec<HubCardRawGuard>, usize) {
+fn unreadable_removals(unreadable: &[crate::OwnedRow]) -> (Vec<HubCardRawGuard>, usize) {
     let bytes = unreadable.iter().map(|(_, value)| value.len()).sum();
     let guards = unreadable
         .iter()

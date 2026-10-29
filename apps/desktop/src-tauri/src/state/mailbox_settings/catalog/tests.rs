@@ -1,12 +1,12 @@
 //! Real configuration input preserves opaque entries and never derives its pin from their bodies.
 #![allow(clippy::unwrap_used)]
-use super::*;
-use hub_core::{
-    codec::CanonicalBytes, mailbox_next::service::CatalogEntry, wire::Ed25519Signature,
-};
-use hub_crypto::mailbox_next::{MailboxSigningKey, PersistentDomain};
+use super::catalog::*;
+use hub_core::{bounded::BoundedVec, mailbox::ids::StoreId};
+use hub_core::{codec::CanonicalBytes, mailbox::service::CatalogEntry, wire::Ed25519Signature};
+use hub_crypto::mailbox::{MailboxSigningKey, PersistentDomain};
+use hub_net::mailbox_catalog::MAX_CONFIGURED_STORES;
 
-fn source(marker: u8) -> MailboxCatalogSource {
+pub(crate) fn source(marker: u8) -> MailboxCatalogSource {
     let key = MailboxSigningKey::from_seed([marker; 32].into());
     let mut entry = CatalogEntry {
         service_key: key.public_key().into_bytes(),

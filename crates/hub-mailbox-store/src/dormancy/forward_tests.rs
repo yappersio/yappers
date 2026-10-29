@@ -7,7 +7,7 @@ use crate::{
 };
 use hub_core::{
     bounded::BoundedVec,
-    mailbox_next::{
+    mailbox::{
         copy::Wake,
         inbox::Pending,
         ops::FrameKind,

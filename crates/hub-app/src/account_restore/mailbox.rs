@@ -8,10 +8,10 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use crate::mailbox_next::restore::{
+use crate::mailbox::restore::{
     RecoveryCandidate, RecoveryDownload, RecoveryDownloadError, download_recovery,
 };
-use hub_core::mailbox_next::ids::StoreId;
+use hub_core::mailbox::ids::StoreId;
 
 /// Complete candidates and scoped uncertainty from one finite restore pass.
 pub(super) struct GatheredMailboxRecovery {
@@ -50,8 +50,8 @@ impl GatheredMailboxRecovery {
                 RecoverySourceIssue::Unavailable(_, RecoveryDownloadError::Acquisition(error))
                     if matches!(
                         error.as_ref(),
-                        crate::mailbox_next::acquisition::AcquisitionError::Unsupported
-                            | crate::mailbox_next::acquisition::AcquisitionError::Canonical(
+                        crate::mailbox::acquisition::AcquisitionError::Unsupported
+                            | crate::mailbox::acquisition::AcquisitionError::Canonical(
                                 hub_core::codec::CanonicalWireError::Unknown(_)
                             )
                     ) =>
@@ -155,4 +155,23 @@ pub(super) async fn gather(
         }
     }
     Ok(result)
+}
+
+/// A verified current reader must exist before the restore journal can become Ready.
+/// Partial/outage reports stay retryable; local state is never replaced with fresh material.
+pub(super) async fn fetch_ready(
+    app: &Arc<crate::HubApp>,
+    endpoint: &hub_net::IrohEndpoint,
+    account: AccountId,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+) -> Result<(), AccountRestoreReason> {
+    let inbox = crate::MailboxInbox::new(Arc::clone(app), account, device);
+    let report = inbox
+        .fetch(endpoint)
+        .await
+        .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+    if report.stores_connected == 0 {
+        return Err(AccountRestoreReason::MailboxUnavailable);
+    }
+    Ok(())
 }

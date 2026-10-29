@@ -7,7 +7,7 @@ use hub_core::{
         RelationshipEventId,
     },
     relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_policy::RelationshipLaneOverflowWitnessBody,
@@ -551,13 +551,12 @@ impl Fixture {
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
-        let selected = RelationshipContactRequested {
+        let selected = RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
         };
         let body = RelationshipEventIdBody {
             ext: Default::default(),
@@ -569,9 +568,12 @@ impl Fixture {
             author_manifest_id: manifest_id,
             lane_seq: sequence,
             previous_event_id: previous,
-            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+            causal_parents: RelationshipCausalParents::new(vec![
+                hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
+            ])
+            .unwrap(),
             created_at_ms: u64::from(marker),
-            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
             event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&body).unwrap();

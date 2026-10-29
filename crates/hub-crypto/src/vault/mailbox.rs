@@ -1,8 +1,8 @@
 //! Root mailbox derivation stays inside the already unlocked secret session.
 
 use super::RootVaultSession;
-use crate::{CryptoError, mailbox_next::MailboxRootSecrets};
-use hub_core::mailbox_next::ids::StoreId;
+use crate::{CryptoError, mailbox::MailboxRootSecrets};
+use hub_core::mailbox::ids::StoreId;
 
 impl RootVaultSession {
     /// Derives the approved allocation/recovery material from the full normalized

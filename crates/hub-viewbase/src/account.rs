@@ -6,7 +6,7 @@ use hub_core::{
         ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     bounded::LimitError,
-    ids::{AccountId, OperationId},
+    ids::{AccountId, OperationId, RelationshipEventId},
     limits::{MAX_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS},
     view::{ContactView, TrustedRelationshipLaneHead},
     wire::{ContactState, WireVersion},
@@ -28,6 +28,7 @@ pub struct BuiltAccountView {
     snapshot: AccountViewSnapshot,
     evidence_token: [u8; 32],
     retirements: BTreeMap<AccountId, OperationId>,
+    retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_slots: usize,
     retired_blocks: BTreeMap<AccountId, OperationId>,
@@ -60,11 +61,16 @@ pub struct ValidatedAccountViewCheckpoint {
     blocks: BTreeMap<AccountId, OperationId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
     retirements: BTreeMap<AccountId, OperationId>,
+    retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
     pending_inbound_slots: usize,
 }
 
 impl ValidatedAccountViewCheckpoint {
+    /// Complete bounded public frontier for a new retirement; absence grants no retirement.
+    pub fn retirement_frontier(&self, peer: AccountId) -> Option<&[RelationshipEventId]> {
+        self.retirement_frontiers.get(&peer).map(Vec::as_slice)
+    }
     pub fn pending_inbound_slots(&self) -> usize {
         self.pending_inbound_slots
     }
@@ -108,6 +114,7 @@ pub struct AccountRelationshipView {
     local_account: AccountId,
     peer_account: AccountId,
     relationship_heads: Vec<TrustedRelationshipLaneHead>,
+    retirement_frontier: Vec<RelationshipEventId>,
     contact: Option<ContactView>,
     retired: Option<OperationId>,
     block_intervals: Vec<BlockInterval>,
@@ -146,6 +153,7 @@ pub fn project_account_relationship(
         local_account: public_pair.local_account(),
         peer_account: public_pair.peer_account(),
         relationship_heads: public_pair.relationship_heads().to_vec(),
+        retirement_frontier: public_pair.retirement_frontier(),
         contact: projection.contact().cloned(),
         retired: retirement.retired(),
         block_intervals: private_policies.block_intervals(),
@@ -168,6 +176,7 @@ pub fn build_account_view(
     let mut live_friend_slots = 0;
     let mut pending_inbound_slots = 0;
     let mut retired_blocks = BTreeMap::new();
+    let mut retirement_frontiers = BTreeMap::new();
     let mut block_intervals = BTreeMap::new();
     let live_pairs = relationships
         .iter()
@@ -209,6 +218,14 @@ pub fn build_account_view(
             // All signed evidence remains in the candidate/frontier. Ended
             // pairs contribute no live contact or live lane-head snapshot.
             continue;
+        }
+        if !relationship.retirement_frontier.is_empty()
+            && relationship.retirement_frontier.len() <= 32
+        {
+            retirement_frontiers.insert(
+                relationship.peer_account,
+                relationship.retirement_frontier.clone(),
+            );
         }
         let next_head_count = relationship_heads
             .len()
@@ -300,6 +317,7 @@ pub fn build_account_view(
         snapshot,
         evidence_token,
         retirements,
+        retirement_frontiers,
         live_friend_slots,
         pending_inbound_slots,
         retired_blocks,
@@ -381,6 +399,7 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         blocks,
         block_intervals,
         retirements: built.retirements.clone(),
+        retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
         pending_inbound_slots: built.pending_inbound_slots,
     })
@@ -524,6 +543,7 @@ mod tests {
                     .unwrap(),
                 };
                 relationships.push(AccountRelationshipView {
+                    retirement_frontier: Vec::new(),
                     local_account: account_id,
                     peer_account: peer,
                     relationship_heads: heads,

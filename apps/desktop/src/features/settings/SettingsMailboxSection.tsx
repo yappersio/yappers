@@ -7,7 +7,7 @@ import {
   type MailboxChoice,
   type MailboxSettings,
 } from "../../bridge/mailboxSettingsBridge";
-import { formatDateTime, formatNumber } from "../../i18n/format";
+import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { shortId } from "../../shared/format/shortId";
@@ -40,14 +40,7 @@ export type MailboxApplyError =
   | { kind: "invalid"; error: MailboxRouteTextError }
   | { kind: "refused"; code: string };
 
-/**
- * The settings page's mailbox section (plan slice M07i, owner decision 58): the operator's
- * mailbox, this device's own, or a custom one, applied on this device, with what the account's
- * HubCard names now and why that differs from the choice. A custom route can be tested before it
- * is applied, and applying is checked again by the backend, which refuses a route that does not
- * answer. While the network runs, applying restarts it, so the person is warned first (test round
- * 1, T39; see `networkRestart.ts`).
- */
+/** Configures explicit service authorities through the existing settings/restart owner. */
 export function SettingsMailboxSection() {
   const [settings, setSettings] = useState<MailboxSettings | null>(null);
   const [draft, setDraft] = useState<MailboxDraft | null>(null);
@@ -236,20 +229,11 @@ export function MailboxSettingsView({
   const text = messages.mailbox;
   const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-mailbox-title")
     ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading);
-  const graceEnds =
-    settings === null || settings.graceEndsAtMs === null
-      ? null
-      : formatDateTime(settings.graceEndsAtMs, localeTag);
   const shownTest = draft === null ? IDLE_ROUTE_TEST : routeTestFor(routeTest, draft.customText);
   const testing = shownTest.kind === "testing";
   const outcome = testOutcome(shownTest, text, localeTag);
   const dirty = settings !== null && draft !== null && mailboxDraftDirty(draft, settings);
-  // A card moved away from the saved choice can be pointed back at it by applying it again.
-  const canSave =
-    dirty ||
-    (settings !== null &&
-      settings.fallbackReason !== null &&
-      settings.fallbackReason !== "waits_for_network");
+  const canSave = dirty;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -272,7 +256,6 @@ export function MailboxSettingsView({
       description: settings.operatorAvailable ? text.operatorHint : text.operatorUnavailable,
       disabled: !settings.operatorAvailable,
     },
-    { value: "this_device", label: text.thisDevice, description: text.thisDeviceHint },
     { value: "custom", label: text.custom, description: text.customHint },
   ];
 
@@ -314,22 +297,11 @@ export function MailboxSettingsView({
             <div>
               <dt>{text.inUse}</dt>
               <dd>
-                {settings.effective === null || settings.effectiveEndpointId === null
-                  ? text.notSetUp
-                  : text.effective(settings.effective, shortId(settings.effectiveEndpointId))}
+                {settings.configuredStores.length === 0 ? text.notSetUp : settings.configuredStores.map((id) => shortId(id)).join(", ")}
               </dd>
             </div>
           </dl>
-          {settings.fallbackReason !== null && (
-            <SettingsResult tone="warning">{text.fallback(settings.fallbackReason)}</SettingsResult>
-          )}
-          {graceEnds !== null && (
-            <p data-scope="settings-page" data-part="note" data-type="caption"
-              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-            >
-              {text.graceEnds(graceEnds)}
-            </p>
-          )}
+          {settings.unavailableStores.length > 0 && <SettingsResult tone="warning">{text.configurationUnavailable}</SettingsResult>}
           <SettingsGroup>
             <HubRadioGroup
               legend={text.choicesLabel}
@@ -408,8 +380,8 @@ export function MailboxSettingsView({
             feedback={applyError?.kind === "refused" ? {
               id: `refused:${applyError.code}`,
               tone: "error",
-              message: text.refusal(applyError.code, graceEnds),
-            } : applied && settings.fallbackReason !== "waits_for_network" ? {
+              message: text.refusal(applyError.code, null),
+            } : applied ? {
               id: "applied",
               tone: "success",
               message: text.applied,

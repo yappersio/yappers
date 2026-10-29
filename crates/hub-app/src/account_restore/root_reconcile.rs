@@ -126,11 +126,13 @@ async fn start_inner(
     }
     let (sender, receiver) = watch::channel(status.clone());
     let token = cancel.clone();
+    let transport = Arc::new(Mutex::new(None::<hub_net::IrohEndpoint>));
+    #[cfg(any(test, feature = "scale-lab"))]
+    let observed_transport = Arc::clone(&transport);
     let task: JoinHandle<()> = tokio::spawn(async move {
         let mut status = status;
         let mut failures = 0_u32;
         let mut repaired = false;
-        let transport = Arc::new(Mutex::new(None::<hub_net::IrohEndpoint>));
         while active(&app, owner, &token) {
             status.phase = if repaired {
                 AccountRestorePhase::Activating
@@ -178,6 +180,7 @@ async fn start_inner(
             status.attempt_generation = status.attempt_generation.saturating_add(1);
             status.phase = AccountRestorePhase::Incomplete;
             status.reason = outcome.err();
+            tracing::debug!(reason=?status.reason, "root restore attempt remains incomplete");
             status.retry_at_ms = Some(unix_now_ms_saturating() + delay.as_millis() as u64);
             publish(&app, owner, &sender, &status);
             tokio::select! {_=token.cancelled()=>break,_=tokio::time::sleep(delay)=>{}}
@@ -210,7 +213,12 @@ async fn start_inner(
         }
     });
     Ok(super::runtime::AccountRestoreRuntime::from_root_reconcile(
-        cancel, task, receiver, owner,
+        cancel,
+        task,
+        receiver,
+        owner,
+        #[cfg(any(test, feature = "scale-lab"))]
+        observed_transport,
     ))
 }
 
@@ -252,7 +260,12 @@ fn publish(
 
 mod history;
 pub(super) use history::refresh_initialized_history;
+pub(in crate::account_restore) mod slot;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The attended restore turn binds credentials, owner generation, cancellation, status and its existing transport."
+)]
 async fn repair(
     app: &Arc<crate::HubApp>,
     keys: &Arc<RestoreCredentials>,
@@ -293,20 +306,19 @@ async fn repair(
             .publish_local_hub_card(app, &prepared, unix_now_ms_saturating())
             .await
         {
+            tracing::debug!(?error, "restored current publication remains pending");
             if error.authority_refresh_required() {
                 *repaired = false;
             }
             return Err(AccountRestoreReason::MailboxUnavailable);
         }
-        let inbox = crate::MailboxInbox::new(
-            Arc::clone(app),
+        super::mailbox::fetch_ready(
+            app,
+            node.endpoint(),
             identity.account_id(),
             node.shared_signing_device(),
-        );
-        inbox
-            .fetch(node.endpoint())
-            .await
-            .map_err(|_| AccountRestoreReason::MailboxUnavailable)?;
+        )
+        .await?;
         if !active(app, owner, cancel) {
             return Err(AccountRestoreReason::ActivationFailed);
         }

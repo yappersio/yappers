@@ -22,8 +22,7 @@ function snapshot(
       supportedSchemaVersion: 20,
       contentStorageDegraded: false,
       network: { state: "waiting_for_account" },
-      mailbox: { state: "ready" },
-    },
+      },
     account,
   };
 }

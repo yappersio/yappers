@@ -283,6 +283,10 @@ pub struct GovernanceState {
     /// its current epoch.
     channel_epochs: Sharded<RoomChannelId, BTreeMap<(u32, RoomOperationId), ChannelKeyEpochId>>,
     audience_successors: Sharded<[u8; 32], BTreeSet<RoomOperationId>>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "Each audience root indexes channel-specific operation commitments."
+    )]
     audience_channels:
         Sharded<[u8; 32], BTreeMap<RoomChannelId, BTreeMap<RoomOperationId, [u8; 32]>>>,
     /// Each epoch an admitted announcement without effect announced, to

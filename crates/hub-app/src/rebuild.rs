@@ -132,6 +132,10 @@ enum RebuildCheckpoint {
     ManifestSnapshot,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Rebuild applies one admission and checkpoint callback to exact document, operation and rotation inputs."
+)]
 fn rebuild_account_from_store_with_checkpoint(
     store: &Store,
     account_id: AccountId,

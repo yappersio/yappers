@@ -236,6 +236,10 @@ pub(crate) fn unwrap_content_key(
 /// one HPKE context: `first` as its first message (sequence 0), `second` as
 /// its second (sequence 1), both under `aad`, so the second key costs no
 /// second encapsulation.
+#[expect(
+    clippy::type_complexity,
+    reason = "The two ciphertexts share one encapsulation; the second key is optional."
+)]
 pub(crate) fn wrap_two_keys_with_info(
     recipient_public_key: X25519PublicKey,
     first: &[u8; 32],
@@ -275,6 +279,10 @@ pub(crate) fn wrap_two_keys_with_info(
 
 /// Opens what [`wrap_two_keys_with_info`] wrapped: the first key, and the
 /// second when `wrapped_second` is given.
+#[expect(
+    clippy::type_complexity,
+    reason = "The optional second key shares the first key's authenticated HPKE context."
+)]
 pub(crate) fn unwrap_two_keys_with_info(
     recipient_secret: &HpkeRecipientSecret,
     encapsulated_key: &[u8; 32],

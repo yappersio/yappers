@@ -4,7 +4,7 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         ids::StoreId,
         ops::{FrameKind, MailboxFrame},
         provisioning::Plan,
@@ -13,7 +13,7 @@ use hub_core::{
     },
     wire::{Ed25519PublicKey, Ed25519Signature},
 };
-use hub_crypto::mailbox_next::{DESCRIPTOR_LIFETIME_MS, MailboxSigningKey};
+use hub_crypto::mailbox::{DESCRIPTOR_LIFETIME_MS, MailboxSigningKey};
 use hub_net::{
     EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, MailboxProbeError, ProbeRequest,
     RelayChoice,
@@ -109,6 +109,7 @@ async fn a_mailbox_that_answers_is_reachable() {
     let (router, store, pin) = server().await;
     let took = probe_mailbox(
         ProbeRequest {
+            trusted_relays: Default::default(),
             destination: router.endpoint().addr(),
             pin: StorePin::configured(store, pin),
             request_id: [1; 16],
@@ -130,6 +131,7 @@ async fn a_route_nothing_listens_on_is_unreachable() {
         .with_ip_addr(SocketAddr::from(([127, 0, 0, 1], 9)));
     let error = probe_mailbox(
         ProbeRequest {
+            trusted_relays: Default::default(),
             destination: silent,
             pin: StorePin::configured(
                 StoreId::from_bytes([78; 16]),
@@ -161,6 +163,7 @@ async fn a_valid_description_from_an_unpinned_service_is_refused() {
     let wrong_pin = MailboxSigningKey::from_seed([99; 32].into()).public_key();
     let result = probe_mailbox(
         ProbeRequest {
+            trusted_relays: Default::default(),
             destination: router.endpoint().addr(),
             pin: StorePin::configured(store, wrong_pin),
             request_id: [2; 16],
@@ -214,6 +217,7 @@ async fn the_operator_mailbox_answers_the_probe() {
     let now = hub_core::time::unix_now_ms_saturating();
     probe_mailbox(
         ProbeRequest {
+            trusted_relays: Default::default(),
             destination: EndpointAddr::new(id).with_ip_addr(direct),
             pin: StorePin::configured(
                 StoreId::from_bytes(store),

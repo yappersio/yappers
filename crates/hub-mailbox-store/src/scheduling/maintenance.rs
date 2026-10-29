@@ -1,7 +1,7 @@
 //! Service-owned scan hints advance one bounded operation between foreground jobs.
 
 use crate::{ClockSample, Result, Store, StoreError, schema, tables};
-use hub_core::mailbox_next::{grants::MAX_GRANT_DECISIONS, ids::AllocationId};
+use hub_core::mailbox::{grants::MAX_GRANT_DECISIONS, ids::AllocationId};
 use std::collections::VecDeque;
 
 const MAX_HINTS: usize = 32;

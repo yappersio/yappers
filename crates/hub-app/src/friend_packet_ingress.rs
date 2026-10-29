@@ -440,7 +440,7 @@ impl FriendPacketIngress {
             self.app
                 .notify_network_route_peer_changed(envelope.to_account, envelope.from_account);
         }
-        if crate::message_history::is_direct_message_packet(&envelope) && !dropped {
+        if crate::message_history::is_direct_message_packet(envelope) && !dropped {
             tracing::info!(
                 delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
                 local = %crate::latency_trace::Short(envelope.to_account.as_bytes()),
@@ -481,7 +481,7 @@ impl FriendPacketIngress {
             );
         }
         if content == SupportedFriendPacketContent::ProfileCard {
-            self.cache_profile_card(envelope.to_account, &plaintext, now_ms);
+            self.cache_profile_card(envelope.to_account, plaintext, now_ms);
         }
         self.prepare_durable_receipt(outcome.receipt)
     }
@@ -573,7 +573,7 @@ impl FriendPacketService for FriendPacketIngress {
     fn allow_positive_receipt(&self) -> bool {
         crate::run_store_work(|| {
             matches!(
-                crate::mailbox_next::receipts::receipt_emission_enabled(
+                crate::mailbox::receipts::receipt_emission_enabled(
                     self.app.store(),
                     self.recipient_manifest.id_body.account_id,
                 ),
@@ -637,7 +637,7 @@ impl FriendPacketService for FriendPacketIngress {
                 .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))?;
             if receipt.body.receipt.unsigned.status == ReceiptStatus::RECEIVED
                 && !matches!(
-                    crate::mailbox_next::receipts::receipt_emission_enabled(
+                    crate::mailbox::receipts::receipt_emission_enabled(
                         self.app.store(),
                         self.recipient_manifest.id_body.account_id,
                     ),

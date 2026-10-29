@@ -15,9 +15,9 @@ use std::{
 };
 
 use hub_app::{
-    AccountNetworkSupervisor, DefaultMailboxRoute, HubApp, InitialVaultProtector,
-    PendingDevicePairing, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate,
-    StateInvalidation, StateInvalidationScope, enqueue_friend_packet_for_retry,
+    AccountNetworkSupervisor, HubApp, InitialVaultProtector, PendingDevicePairing,
+    ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate, StateInvalidation,
+    StateInvalidationScope, enqueue_friend_packet_for_retry,
 };
 use hub_core::{
     domain::ProfileDisplayName,
@@ -54,15 +54,11 @@ impl Device {
         }
     }
 
-    async fn start(&mut self, mailbox: &DefaultMailboxRoute) {
+    async fn start(&mut self) {
         self.network = Some(
-            AccountNetworkSupervisor::start(
-                Arc::clone(&self.app),
-                EndpointMode::LocalOnly,
-                mailbox.clone(),
-            )
-            .await
-            .unwrap_or_else(|error| panic!("{}: network start: {error:?}", self.name)),
+            AccountNetworkSupervisor::start(Arc::clone(&self.app), EndpointMode::LocalOnly)
+                .await
+                .unwrap_or_else(|error| panic!("{}: network start: {error:?}", self.name)),
         );
     }
 
@@ -225,7 +221,7 @@ fn now_ms() -> u64 {
 }
 
 /// Pairs `joiner` through `approver`'s running network, then starts the joiner's network.
-async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailboxRoute) {
+async fn pair(approver: &mut Device, joiner: &mut Device) {
     let pending = PendingDevicePairing::start(
         Arc::clone(&joiner.app),
         EndpointMode::LocalOnly,
@@ -237,8 +233,11 @@ async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailb
     let joining = tokio::spawn(pending.complete());
     approver.network().approve_pairing(&qr).await.unwrap();
     joining.await.unwrap().unwrap();
-    joiner.start(mailbox).await;
+    joiner.start().await;
 }
+
+#[path = "support/current_mailbox.rs"]
+mod current_mailbox;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_on_one_device_shows_on_its_online_siblings_within_seconds() {
@@ -251,36 +250,26 @@ async fn a_change_on_one_device_shows_on_its_online_siblings_within_seconds() {
     }
     tokio::time::timeout(Duration::from_secs(300), async {
         let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox_service = hub_mailbox::MailboxService::start(
-            hub_mailbox::MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        let mailbox =
-            DefaultMailboxRoute::from_endpoint_addr(mailbox_service.endpoint_addr()).unwrap();
+        let mailbox_service = current_mailbox::start(mailbox_directory.path()).await;
 
         let mut d1 = Device::open("d1");
         d1.app
             .create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
-        d1.start(&mailbox).await;
+        d1.start().await;
         let mut friend = Device::open("friend");
         friend
             .app
             .create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
-        friend.start(&mailbox).await;
+        friend.start().await;
         let account = d1.account();
         let friend_account = friend.account();
 
         // The second device pairs and settles: its passes with the first find nothing new,
         // so its route goes quiet.
         let mut d2 = Device::open("d2");
-        pair(&mut d1, &mut d2, &mailbox).await;
+        pair(&mut d1, &mut d2).await;
         let settle = Instant::now() + Duration::from_secs(5);
         while Instant::now() < settle {
             for device in [&mut d1, &mut d2, &mut friend] {
@@ -292,7 +281,7 @@ async fn a_change_on_one_device_shows_on_its_online_siblings_within_seconds() {
         // A third device pairs through the first; the second is now behind the account's
         // manifest and must learn of it.
         let mut d3 = Device::open("d3");
-        pair(&mut d1, &mut d3, &mailbox).await;
+        pair(&mut d1, &mut d3).await;
         until(
             &mut [&mut d1, &mut d2, &mut d3, &mut friend],
             "device list on every sibling",

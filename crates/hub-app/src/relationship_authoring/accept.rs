@@ -36,7 +36,7 @@ impl FriendRequestAuthoring<'_> {
         local_hub_card: &HubCard,
         peer_account: AccountId,
         request_id: FriendRequestId,
-        requested: hub_core::mailbox_next::request::RequestPlain,
+        requested: hub_core::mailbox::request::RequestPlain,
         history: Option<hub_core::relationship::RelationshipLaneEvents>,
         created_at_ms: u64,
         entropy: &mut E,
@@ -64,13 +64,13 @@ impl FriendRequestAuthoring<'_> {
         peer_account: AccountId,
         request_id: FriendRequestId,
         resync: Option<(
-            hub_core::mailbox_next::request::RequestPlain,
+            hub_core::mailbox::request::RequestPlain,
             Option<hub_core::relationship::RelationshipLaneEvents>,
         )>,
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
-        let local = validate_local_manifest_authority(local_manifest_authority.into())?;
+        let local = validate_local_manifest_authority(local_manifest_authority)?;
         validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;
         let verified_card = verify_hub_card(local_hub_card, &local.manifest)?;
@@ -112,36 +112,21 @@ impl FriendRequestAuthoring<'_> {
             .store()
             .mailbox()
             .load_control_authority(local_account, peer_account)?
-            .ok_or(hub_store::mailbox_next::MailboxError::PendingAuthority)?;
+            .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
         let catalog = self.app.mailbox_catalog()?;
         let (view, receipt) = self
             .app
             .friend_view(local_account, crate::SettleWait::Wait)?;
-        let acceptance = if resyncing {
-            None
-        } else {
-            Some(self.app.store().mailbox().prepare_request_acceptance(
-                hub_store::mailbox_next::tickets::RequestAcceptance {
-                    request: &requested_event,
-                    latest: &peer_authority,
-                    receipt: &receipt,
-                    checkpoint: &view,
-                    now_ms: created_at_ms,
-                },
-                |store| catalog.pin(store).map(|pin| pin.service_key()),
-            )?)
-        };
-        let ticket = if resyncing {
-            Some(self.app.store().mailbox().prepare_request_ticket(
-                local_account,
-                &requested_event,
-                &peer_authority,
-                created_at_ms,
-                |store| catalog.pin(store).map(|pin| pin.service_key()),
-            )?)
-        } else {
-            None
-        };
+        let acceptance = self.app.store().mailbox().prepare_request_acceptance(
+            hub_store::mailbox::tickets::RequestAcceptance {
+                request: &requested_event,
+                latest: &peer_authority,
+                receipt: &receipt,
+                checkpoint: &view,
+                now_ms: created_at_ms,
+            },
+            |store| catalog.pin(store).map(|pin| pin.service_key()),
+        )?;
         let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
             self.app,
             local_account,
@@ -167,7 +152,7 @@ impl FriendRequestAuthoring<'_> {
                 })?,
                 causal_parent: requested_event_id,
                 history,
-                acceptance: acceptance.as_ref(),
+                acceptance: Some(&acceptance),
             },
             created_at_ms,
             entropy,
@@ -188,9 +173,6 @@ impl FriendRequestAuthoring<'_> {
                 ContactState::ACCEPTED,
                 delivery.envelope.delivery_id,
             )?;
-        }
-        if let Some(ticket) = ticket {
-            self.app.store().mailbox().install_ticket(ticket)?;
         }
         self.app.notify_account_state_changed(local_account);
         let authority = self
@@ -215,7 +197,7 @@ impl FriendRequestAuthoring<'_> {
         local_account: AccountId,
         peer_account: AccountId,
         request_id: FriendRequestId,
-    ) -> Result<hub_core::mailbox_next::request::RequestPlain, AcceptFriendRequestError> {
+    ) -> Result<hub_core::mailbox::request::RequestPlain, AcceptFriendRequestError> {
         let (view, _) = self
             .app
             .friend_view(local_account, crate::SettleWait::Wait)?;

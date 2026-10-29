@@ -1,8 +1,6 @@
 //! Canonical signed R fixture for live protocol framing, with no packet/receipt binding.
 use super::*;
-use hub_core::{
-    codec::CanonicalBytes, mailbox_next::ticket::DeviceCertificate, wire::Ed25519Signature,
-};
+use hub_core::{codec::CanonicalBytes, mailbox::ticket::DeviceCertificate, wire::Ed25519Signature};
 #[path = "../../../hub-core/tests/support/mailbox_request.rs"]
 mod canonical;
 

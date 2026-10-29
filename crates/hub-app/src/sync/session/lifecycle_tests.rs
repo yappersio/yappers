@@ -36,7 +36,7 @@ async fn account_core_receive_fences_real_retry_and_invalidates_checkpoint() {
         document_id: fixture.descriptor.document_id,
         author_device_id: replica_device.device_id(),
         author_device_generation: replica_device.generation(),
-        author_manifest_id: fixture.local.proof.manifest.manifest_id,
+        author_manifest_id: fixture.local.proof.manifest.decode().unwrap().manifest_id,
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: 4_000,

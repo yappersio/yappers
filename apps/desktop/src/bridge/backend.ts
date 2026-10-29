@@ -178,9 +178,6 @@ export interface AppSnapshot {
         | "error"
         | "stopped";
     };
-    mailbox: {
-      state: "disabled" | "starting" | "ready" | "degraded" | "stopped";
-    };
   };
   account: AccountSnapshot;
 }
@@ -255,7 +252,7 @@ export interface ActivityItemSnapshot {
   direction: "incoming" | "outgoing";
   peerAccountId: string;
   deliveryRevision: number;
-  packetKind: "generic" | "friend_request" | "friend_decision";
+  packetKind: "generic" | "friend_decision";
   contentType: string;
   byteCount: number;
   createdAtMs: number;

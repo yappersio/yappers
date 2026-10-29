@@ -34,7 +34,7 @@ use serde::Serialize;
 
 use crate::network::DesktopShortCodeNetworkError;
 
-use super::friendship::{FriendControlResponse, parse_friend_display_name};
+use super::friendship::{FriendControlResponse, friend_invite_account, parse_friend_display_name};
 use super::scoped_space_settings::ScopedRedeemJoinLinkResponse;
 use super::scoped_spaces::{map_scoped_room_error, parse_scoped_account_id, parse_scoped_room_id};
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
@@ -132,11 +132,11 @@ fn map_short_code_error(error: DesktopShortCodeNetworkError) -> DesktopStateErro
         }
         DesktopShortCodeNetworkError::ShortCode(error) => match error {
             AccountShortCodeError::Discovery(error) => match error {
-                hub_app::mailbox_next::codes::CodeError::Canonical(
+                hub_app::mailbox::codes::CodeError::Canonical(
                     hub_core::codec::CanonicalWireError::Unknown(_),
                 )
-                | hub_app::mailbox_next::codes::CodeError::Repository(
-                    hub_store::mailbox_next::MailboxError::Unsupported(_),
+                | hub_app::mailbox::codes::CodeError::Repository(
+                    hub_store::mailbox::MailboxError::Unsupported(_),
                 ) => DesktopStateError::CodeUnsupported,
                 _ => DesktopStateError::FriendInvitePreparation,
             },
@@ -375,7 +375,7 @@ impl DesktopState {
                 display_name,
                 ..
             } => ResolvedShortCodeResponse::Friend {
-                account_id: encode_id(invite.card().unsigned.account_id.as_bytes()),
+                account_id: encode_id(friend_invite_account(&invite)?.as_bytes()),
                 display_name,
             },
             ResolvedShortCode::SpaceInvite { link_text } => {
@@ -410,7 +410,7 @@ impl DesktopState {
         else {
             return Err(DesktopStateError::CodeWrongKind);
         };
-        if invite.card().unsigned.account_id != expected {
+        if friend_invite_account(&invite)? != expected {
             return Err(DesktopStateError::CodeTargetChanged);
         }
         self.request_friend_with_invite(invite, display_name, request_work_bits)

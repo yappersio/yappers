@@ -710,7 +710,7 @@ fn dm_sibling_copy_round_trips_at_its_largest_entry() {
     let largest = sibling_copy(message(u64::MAX, DM_HISTORY_MESSAGE_BODY_BYTES));
     let encoded = encode_canonical_body(&largest).unwrap();
     assert!(encoded.len() <= DM_SIBLING_COPY_BODY_BYTES - SMALL_EXTENSION_BYTES);
-    assert!(DM_SIBLING_COPY_BODY_BYTES < 19 * 1024);
+    const _: () = assert!(DM_SIBLING_COPY_BODY_BYTES < 19 * 1024);
     let decoded = decode_canonical_body::<DmSiblingCopy>(&encoded).unwrap();
     assert_eq!(decoded, largest);
     assert_eq!(

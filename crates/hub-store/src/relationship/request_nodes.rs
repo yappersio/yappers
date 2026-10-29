@@ -140,7 +140,7 @@ where
 pub(crate) fn contains_in_write(
     write: &WriteTransaction,
     local: AccountId,
-    request: &hub_core::mailbox_next::request::RequestPlain,
+    request: &hub_core::mailbox::request::RequestPlain,
 ) -> Result<bool, RelationshipStoreError> {
     let peer = if request.sender == local {
         request.recipient
@@ -168,9 +168,7 @@ impl RelationshipRepository<'_> {
         peer: AccountId,
         node: hub_core::ids::RelationshipEventId,
     ) -> Result<
-        Option<
-            hub_core::codec::CanonicalBytes<hub_core::mailbox_next::request::RequestPlain, 3591>,
-        >,
+        Option<hub_core::codec::CanonicalBytes<hub_core::mailbox::request::RequestPlain, 3591>>,
         RelationshipStoreError,
     > {
         let read = self.store.database().begin_read()?;

@@ -6,8 +6,8 @@ use crate::{
     RequestContext, Result, StoreConfig, StoreError, schema,
     tables::{self, ReadTables},
 };
-use hub_core::mailbox_next::work::WorkProof;
-use hub_crypto::mailbox_next::{
+use hub_core::mailbox::work::WorkProof;
+use hub_crypto::mailbox::{
     VerifiedWorkOffer, WorkBinding, evaluate_work_solution, verify_work_offer_bindings,
 };
 

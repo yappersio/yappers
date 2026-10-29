@@ -15,7 +15,7 @@ use super::{
 use admission::Admission;
 pub(super) use admission::{Lease, Source};
 use completion::{complete, discard};
-use hub_core::mailbox_next::ops::FrameKind;
+use hub_core::mailbox::ops::FrameKind;
 use hub_mailbox_store::{
     Actor, MAX_GROUP_BYTES, MAX_GROUP_DELAY_MS, MAX_GROUP_MUTATIONS, RequestContext, StoreError,
 };

@@ -136,15 +136,12 @@ async fn preview_rechecks_a_real_stored_local_device_revoke_after_publication_wa
         .load_page(captured.identity.account_id(), None, 512)
         .unwrap();
     let root = state.app.unlock_local_root_windows().unwrap();
-    let original =
-        validate_complete_governance(captured.identity.account_id(), &current.operations).unwrap();
     let sibling = hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
     let authorized = root
         .root()
         .authorize_device(
             &sibling,
             hub_core::ids::IrohEndpointId::from_bytes([0xad; 32]),
-            original.reduction().mailbox_inbox_id.unwrap(),
             GovernanceRefs::new(current.frontier.clone()).unwrap(),
             1,
         )

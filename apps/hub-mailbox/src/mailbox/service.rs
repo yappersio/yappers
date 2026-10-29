@@ -11,7 +11,7 @@ use super::{
     scheduler::{Input, Scheduler, Source, SubmitError},
     work::WorkPolicy,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     error::ErrorCode,
     ids::StoreId,
     replies::{PushState, PushWakeReply},
@@ -31,7 +31,7 @@ use std::{
 };
 
 #[cfg(test)]
-use hub_core::mailbox_next::ops::FrameKind;
+use hub_core::mailbox::ops::FrameKind;
 #[cfg(test)]
 use hub_mailbox_store::StoreError;
 
@@ -63,6 +63,14 @@ impl fmt::Debug for Service {
             .field("store_id", &self.store_id())
             .finish_non_exhaustive()
     }
+}
+
+/// Local current service diagnostics; values carry no message/account information.
+pub struct ServiceStatistics {
+    /// Actual clock state at this observation.
+    pub clock: hub_mailbox_store::ClockHealth,
+    /// Committed charges and encrypted body count.
+    pub store: hub_mailbox_store::Statistics,
 }
 
 /// Connection-owned reader authority; neither a caller account ID nor cached membership grants access.
@@ -115,6 +123,14 @@ impl Service {
     /// Configured public service pin for operator catalog publication; never a private key.
     pub fn service_key(&self) -> hub_core::wire::Ed25519PublicKey {
         self.shared.config.service_key.public_key()
+    }
+    /// Samples current clock health and bounded persistent counters for local admin tooling.
+    pub fn statistics(&self) -> hub_mailbox_store::Result<ServiceStatistics> {
+        let sample = (self.shared.config.clock)().ok_or(hub_mailbox_store::StoreError::Clock)?;
+        Ok(ServiceStatistics {
+            clock: self.shared.store.clock_health(sample)?,
+            store: self.shared.store.statistics()?,
+        })
     }
     /// Stops queue admission and waits for admitted blocking work to finish.
     pub async fn shutdown(&self) -> Result<(), ServiceError> {

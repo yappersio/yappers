@@ -582,8 +582,8 @@ impl<'app> ShortCodes<'app> {
             .app
             .store()
             .local_identity()
-            .map_err(hub_store::mailbox_next::MailboxError::from)
-            .map_err(crate::mailbox_next::codes::CodeError::from)?
+            .map_err(hub_store::mailbox::MailboxError::from)
+            .map_err(crate::mailbox::codes::CodeError::from)?
         else {
             return Ok(false);
         };
@@ -923,8 +923,8 @@ impl<'app> ShortCodes<'app> {
             .app
             .store()
             .local_identity()
-            .map_err(hub_store::mailbox_next::MailboxError::from)
-            .map_err(crate::mailbox_next::codes::CodeError::from)?
+            .map_err(hub_store::mailbox::MailboxError::from)
+            .map_err(crate::mailbox::codes::CodeError::from)?
         else {
             return Ok(false);
         };
@@ -968,6 +968,7 @@ impl<'app> ShortCodes<'app> {
         input: &str,
         now_ms: u64,
     ) -> Result<ResolvedShortCode, ShortCodeUseError> {
+        let input = input.trim();
         let opened = if input.starts_with(PERMANENT_CODE_PREFIX) {
             let code = PermanentCode::parse(input)?;
             let chunks = fetch_chunks(registry, |index| code.record_seed(index)).await?;

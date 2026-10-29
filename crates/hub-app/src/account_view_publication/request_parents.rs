@@ -59,6 +59,13 @@ pub(crate) fn requested_parents(
     let peers = build_peer_contexts(evidence.peer_governance())?;
     let requests = request_nodes::reduce(
         std::mem::take(&mut grouped.requests),
+        grouped
+            .openings
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
         &evidence,
         &governance,
         &manifests,

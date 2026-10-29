@@ -753,9 +753,6 @@ function ServiceFoot() {
   const network = useCanonicalStore((state) =>
     state.loadState.kind === "ready" ? state.loadState.snapshot.backend.network.state : "starting",
   );
-  const mailbox = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" ? state.loadState.snapshot.backend.mailbox.state : "starting",
-  );
   const storageDegraded = useCanonicalStore((state) =>
     state.loadState.kind === "ready" ? state.loadState.snapshot.backend.contentStorageDegraded : false,
   );
@@ -774,7 +771,7 @@ function ServiceFoot() {
       })),
     [deviceList],
   );
-  const summary = useMemo(() => ({ network, mailbox, storageDegraded }), [mailbox, network, storageDegraded]);
+  const summary = useMemo(() => ({ network, storageDegraded }), [network, storageDegraded]);
   return (
     <footer data-scope="space-members" data-part="foot" data-foot="service" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-foot">
       <ContextCard network={summary} voiceLinks={null} devices={devices} />

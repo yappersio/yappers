@@ -170,7 +170,7 @@ enum Admitted {
     /// trust statement is recorded; `standing` is the trust between the two accounts after it.
     Friend {
         requester: AccountId,
-        standing: hub_store::BackupTrustStanding,
+        standing: Box<hub_store::BackupTrustStanding>,
     },
 }
 
@@ -216,7 +216,7 @@ fn admit(
     }
     Ok(Admitted::Friend {
         requester,
-        standing,
+        standing: Box::new(standing),
     })
 }
 
@@ -234,7 +234,7 @@ fn answer(
         Admitted::Friend {
             requester,
             standing,
-        } => (requester, standing),
+        } => (requester, *standing),
     };
     if !standing.mutual() {
         let refused = response(BackupBuddyOutcome::NOT_TRUSTED, standing.own, None, 0);

@@ -2074,9 +2074,9 @@ impl ScopedRoomUseCases {
             let grants = grants
                 .into_iter()
                 .filter(|grant| {
-                    !state
+                    state
                         .audience_binding(grant.epoch_id)
-                        .is_some_and(|binding| Some(binding.epoch) == root_granted)
+                        .is_none_or(|binding| Some(binding.epoch) != root_granted)
                 })
                 .collect();
             let sealed = authoring::author_keys_sealed_operations(
@@ -3233,7 +3233,7 @@ impl ScopedRoomUseCases {
         ) {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
                 hub_store::PendingSendError::AlreadySent(receipt),
-            ))) => return answered(receipt),
+            ))) => return answered(*receipt),
             result => result?,
         };
         if !mentions.is_empty()

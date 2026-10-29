@@ -64,6 +64,10 @@ impl PreparedParkedHistory {
 impl Store {
     /// The entire unknown portion of a validated sibling page and its cursor
     /// commit in one writer. Callers revalidate current authority just before this.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One atomic commit binds the sibling cursor to the captured local identity and authority."
+    )]
     pub fn park_history_and_record_cursor(
         &self,
         account: AccountId,

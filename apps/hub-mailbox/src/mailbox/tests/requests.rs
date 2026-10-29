@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::fixture::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     inbox::Pending,
     records::{RecordHead, RecordKind, RecoveryEnabled, RequestPolicy},
     request::{RequestBootstrap, RequestEntry},
@@ -50,7 +50,7 @@ async fn invitation_and_verified_public_request_commit_once_through_memory_trans
                 record_id: [9; 32],
                 page_count: 1,
                 total_bytes: u32::try_from(page.len()).unwrap(),
-                digest: hub_crypto::mailbox_next::record_digest([page.as_slice()]).unwrap(),
+                digest: hub_crypto::mailbox::record_digest([page.as_slice()]).unwrap(),
                 plaintext_hash: *blake3::hash(&page).as_bytes(),
                 publisher_slot: f.slots[0],
                 expected_current: None,
@@ -91,7 +91,7 @@ async fn invitation_and_verified_public_request_commit_once_through_memory_trans
     };
     let _: PutReply = call(&f.session, FrameKind::REQUEST_PUT, 64, &invitation).await;
     let public_copy = copy(65);
-    let binding = hub_crypto::mailbox_next::request_work_binding(public_copy.as_bytes()).unwrap();
+    let binding = hub_crypto::mailbox::request_work_binding(public_copy.as_bytes()).unwrap();
     let challenge: WorkChallengeReply = call(
         &f.session,
         FrameKind::WORK_CHALLENGE,

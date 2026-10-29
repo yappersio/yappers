@@ -1,7 +1,7 @@
 //! Current first contact sends frozen R with no packet or receipt identity.
 //! Empty live EOF has no returned/UI meaning; mailbox custody stays independent.
 use super::*;
-use crate::mailbox_next::requests::network::RequestNetwork;
+use crate::mailbox::requests::network::RequestNetwork;
 
 /// Sends one explicit request through the existing endpoint and current pinned services.
 pub async fn send_friend_request(
@@ -52,10 +52,10 @@ pub(crate) async fn send_friend_request_on_endpoint(
     let resources = app
         .mailbox_resources
         .get(account)
-        .map_err(crate::mailbox_next::requests::network::RequestNetworkError::from)?;
+        .map_err(crate::mailbox::requests::network::RequestNetworkError::from)?;
     let catalog = app
         .mailbox_catalog()
-        .map_err(crate::mailbox_next::requests::network::RequestNetworkError::from)?;
+        .map_err(crate::mailbox::requests::network::RequestNetworkError::from)?;
     let network = RequestNetwork {
         store: app.shared_store(),
         resources,

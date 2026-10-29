@@ -155,7 +155,7 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
 }
 
 fn send(
-    kind: hub_core::mailbox_next::ops::FrameKind,
+    kind: hub_core::mailbox::ops::FrameKind,
     id: [u8; 16],
     receive: hub_net::protocols::mailbox::RequestReceiveGuard,
     context: hub_net::protocols::mailbox::ResponseContext,

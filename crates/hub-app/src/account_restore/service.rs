@@ -325,6 +325,18 @@ async fn attempt(
             true,
         )
     })?;
+    if app
+        .store()
+        .mailbox()
+        .current_control_image(identity.account_id())
+        .map_err(|_| Reason::InvalidHistory)?
+        .is_none()
+    {
+        super::root_reconcile::refresh_initialized_history(
+            app, keys, identity, endpoint, owner, cancel,
+        )
+        .await?;
+    }
     let prepared = app
         .prepare_local_hub_card_for_active_device(
             identity,
@@ -351,12 +363,7 @@ async fn attempt(
         }
         return Err(Reason::MailboxUnavailable);
     }
-    let inbox =
-        crate::MailboxInbox::new(Arc::clone(app), identity.account_id(), Arc::clone(device));
-    inbox
-        .fetch(endpoint)
-        .await
-        .map_err(|_| Reason::MailboxUnavailable)?;
+    super::mailbox::fetch_ready(app, endpoint, identity.account_id(), Arc::clone(device)).await?;
     *status = with_current(app, owner, identity, keys.nonce, cancel, || {
         let witness = app
             .store()

@@ -167,7 +167,6 @@ fn emit_executable_input_reruns(repo_root: &Path, manifest_dir: &Path) {
         repo_root.join("Cargo.lock"),
         repo_root.join("crates"),
         repo_root.join("vendor"),
-        repo_root.join("apps/hub-mailbox"),
         manifest_dir.join("Cargo.toml"),
         manifest_dir.join("build.rs"),
         manifest_dir.join("windows-app-manifest.xml"),

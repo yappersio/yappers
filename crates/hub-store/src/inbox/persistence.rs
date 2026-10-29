@@ -43,7 +43,7 @@ pub(super) fn durable_write(
 ) -> Result<redb::WriteTransaction, InboxStoreError> {
     #[cfg(test)]
     DURABLE_WRITES.set(DURABLE_WRITES.get() + 1);
-    let write = crate::durable_write(&database)?;
+    let write = crate::durable_write(database)?;
     Ok(write)
 }
 

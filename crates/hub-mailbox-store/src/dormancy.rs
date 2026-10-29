@@ -6,7 +6,7 @@ use crate::{
 };
 use hub_core::{
     codec::{CanonicalBytes, decode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         ids::{AllocationId, SlotId},
         storage_types::{
             data_rows::{BackfillRetryRow, ClearProgress},

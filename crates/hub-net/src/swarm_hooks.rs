@@ -80,6 +80,13 @@ pub const DHT_BOOTSTRAP_ENV: &str = "HUB_SWARM_DHT_BOOTSTRAP";
 
 /// The DHT bootstrap nodes [`DHT_BOOTSTRAP_ENV`] names, if any.
 pub(crate) fn dht_bootstrap() -> Option<Vec<String>> {
+    if let Some(nodes) = DHT_BOOTSTRAP_OVERRIDE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        return Some(nodes.clone());
+    }
     let value = std::env::var(DHT_BOOTSTRAP_ENV).ok()?;
     let nodes: Vec<String> = value
         .split(',')
@@ -261,5 +268,77 @@ impl EndpointHooks for DenyHook {
             remember(connection);
             AfterHandshakeOutcome::Accept
         }
+    }
+}
+
+/// Bounded loopback hints for isolated multi-process mailbox tests; hints grant no service trust.
+static ENDPOINT_HINTS: Mutex<Vec<EndpointAddr>> = Mutex::new(Vec::new());
+/// Installs at most eight loopback-only endpoint hints for future LocalOnly binds.
+pub fn set_endpoint_hints(hints: Vec<EndpointAddr>) -> Result<(), &'static str> {
+    if hints.len() > 8
+        || hints.iter().any(|hint| {
+            hint.ip_addrs().count() > 16
+                || hint.ip_addrs().any(|address| !address.ip().is_loopback())
+                || hint.relay_urls().next().is_some()
+        })
+    {
+        return Err("invalid isolated endpoint hints");
+    }
+    *ENDPOINT_HINTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = hints;
+    Ok(())
+}
+pub(crate) fn install_endpoint_hints(endpoint: &iroh::Endpoint, mode: crate::EndpointMode) {
+    if mode != crate::EndpointMode::LocalOnly {
+        return;
+    }
+    let hints = ENDPOINT_HINTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if hints.is_empty() {
+        return;
+    }
+    let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+    for hint in hints.iter() {
+        lookup.add_endpoint_info(hint.clone());
+    }
+    if let Ok(router) = endpoint.address_lookup() {
+        router.add(lookup);
+    }
+}
+
+static DHT_BOOTSTRAP_OVERRIDE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+/// Restricts an in-process swarm service to the run's own DHT, as its bots' environment does.
+pub fn set_dht_bootstrap(nodes: Vec<String>) -> Result<(), &'static str> {
+    if nodes.is_empty()
+        || nodes.len() > 16
+        || nodes.iter().any(|node| {
+            node.parse::<std::net::SocketAddr>()
+                .map_or(true, |address| !address.ip().is_loopback())
+        })
+    {
+        return Err("invalid isolated DHT bootstrap nodes");
+    }
+    *DHT_BOOTSTRAP_OVERRIDE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(nodes);
+    Ok(())
+}
+
+#[cfg(test)]
+mod isolated_tests {
+    use super::*;
+
+    #[test]
+    fn isolated_hints_refuse_public_addresses_and_relay_routes() {
+        let id = iroh::SecretKey::from_bytes(&[9; 32]).public();
+        let public = EndpointAddr::new(id).with_ip_addr("192.0.2.1:1234".parse().unwrap());
+        assert!(set_endpoint_hints(vec![public]).is_err());
+        let relayed =
+            EndpointAddr::new(id).with_relay_url("https://relay.example.invalid".parse().unwrap());
+        assert!(set_endpoint_hints(vec![relayed]).is_err());
+        assert!(set_dht_bootstrap(vec!["192.0.2.1:1234".into()]).is_err());
+        assert!(set_dht_bootstrap(Vec::new()).is_err());
     }
 }

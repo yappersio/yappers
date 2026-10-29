@@ -781,7 +781,7 @@ fn plan_peer(
                 let card = prepared.card();
                 let mut route = route;
                 let direct_only = false;
-                route = route.with_mailbox(&app, Arc::clone(&device))?;
+                route = route.with_mailbox(app, Arc::clone(&device))?;
                 if removal_only {
                     route = route.for_owned_removals();
                 }
@@ -841,10 +841,10 @@ fn plan_peer(
                     BTreeSet::new()
                 };
                 let routes = build_routes_selected(
-                    &app,
+                    app,
                     identity,
                     Arc::clone(&device),
-                    &authority,
+                    authority,
                     projection.checkpoint(),
                     Some(&chosen),
                     &removals,

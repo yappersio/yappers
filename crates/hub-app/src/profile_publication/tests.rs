@@ -13,9 +13,9 @@ use hub_core::{
     friend::{FriendDisplayName, FriendPacketBody},
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
-    wire::{FriendSubmissionSecret, WireVersion},
+    ids::{AccountId, IrohEndpointId},
+    manifest::ManifestProofBytes,
+    wire::WireVersion,
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -71,6 +71,7 @@ async fn friends() -> Friends {
     set_name(&alice, "Alice", 1_100);
     set_name(&bob, "Bob", 1_100);
 
+    crate::friend_test_support::know_peer(&alice.app, &bob.app);
     let requested = alice
         .app
         .friend_authoring()
@@ -80,22 +81,26 @@ async fn friends() -> Friends {
             &alice.card,
             &bob.card,
             FriendDisplayName::new("Alice".to_owned()).unwrap(),
-            None,
             1_200,
             &mut PatternEntropy(90),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&bob.app),
-        Arc::clone(&bob.device),
-        bob.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
+    crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice
+            .app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
 
@@ -117,7 +122,10 @@ async fn friends() -> Friends {
 
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
     let decision = FriendControlBody::decision(accepted.decision);
-    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
     FriendRequestIngress::new_with_authority(
         Arc::clone(&alice.app),
         Arc::clone(&alice.device),
@@ -765,7 +773,9 @@ async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAcc
     let account_id = fixture.root.account_id();
     let device = Arc::new(fixture.device);
     let authority = app.current_manifest_authority(account_id).unwrap();
-    let card = hub_card(account_id, &device, &authority, marker);
+    let mnemonic = AccountMnemonic::import(words).unwrap();
+    crate::friend_test_support::install_local(&app, &mnemonic, &device, authority.operations());
+    let card = hub_card(account_id, &device, &authority);
     app.install_local_hub_card(&card, 1_000).unwrap();
     LocalAccount {
         _directory: temp,
@@ -781,13 +791,13 @@ fn hub_card(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     authority: &CurrentManifestAuthority,
-    marker: u8,
 ) -> hub_core::hub_card::HubCard {
     let proof = ManifestProofBytes::new(
         encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: authority.manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(authority.manifest().clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
                 authority.operations().to_vec(),
             )
@@ -797,12 +807,6 @@ fn hub_card(
         .unwrap(),
     )
     .unwrap();
-    let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(7); 32]);
-    let endpoint_id = IrohEndpointId::from_bytes(
-        *hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes())
-            .public()
-            .as_bytes(),
-    );
     device
         .sign_hub_card(HubCardUnsigned {
             ext: Default::default(),
@@ -818,11 +822,6 @@ fn hub_card(
             manifest_id: authority.manifest().manifest_id,
             manifest_generation: authority.manifest().id_body.generation,
             inline_manifest_proof: Some(proof),
-            mailbox_service_endpoint_id: endpoint_id,
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
         })
         .unwrap()
 }
@@ -851,7 +850,6 @@ impl AccountFixture {
             .authorize_device(
                 &device,
                 endpoint_id,
-                MailboxInboxId::from_bytes([marker; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

@@ -1,0 +1,163 @@
+//! Opaque decisions remain committed; unsupported parent/Auth semantics grant no readiness.
+#![allow(clippy::unwrap_used)]
+use super::tests::{activate, reply};
+use super::*;
+use crate::mailbox::{
+    control::slot::tests::{install, prepare},
+    test_support::Fixture,
+};
+use hub_core::codec::CanonicalBody;
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::CanonicalWireError,
+    mailbox::{
+        grant_digest::grant_digest,
+        grants::{GrantKind, StoreGrantState},
+    },
+};
+
+#[test]
+fn oversized_local_decision_is_rejected_before_copying_it() {
+    let f = Fixture::new();
+    install(&f, true, 1);
+    let prepared = prepare(&f).unwrap();
+    let batch = activate(&f, &prepared);
+    let update = batch.grants.as_slice().first().unwrap().decode().unwrap();
+    let key = owner::grant_decision_key(
+        f.local.account(),
+        prepared.store_id(),
+        update.kind,
+        update.id,
+    );
+    let bytes = vec![0; hub_core::mailbox::grants::GrantUpdate::MAX_BODY_BYTES + 1];
+    let tx = crate::durable_write(&f.store.database()).unwrap();
+    tx.open_table(schema::MAILBOX_OWN_GRANTS)
+        .unwrap()
+        .insert(key.as_slice(), bytes.as_slice())
+        .unwrap();
+    tx.commit().unwrap();
+    assert!(matches!(
+        prepared.own_grant_snapshot(&f.store, &f.local.device),
+        Err(MailboxError::Integrity("grant digest decision bytes"))
+    ));
+}
+
+#[test]
+fn opaque_decisions_participate_in_the_exact_digest_without_granting_rights() {
+    let f = Fixture::new();
+    install(&f, true, 1);
+    let prepared = prepare(&f).unwrap();
+    let active = activate(&f, &prepared);
+    let mut opaque = active.grants.as_slice().first().unwrap().decode().unwrap();
+    opaque.kind = GrantKind::from_code(77).unwrap();
+    opaque.payload = BoundedBytes::new(vec![42]).unwrap();
+    let exact =
+        CanonicalBytes::from_bytes_preserving_unknown(postcard::to_allocvec(&opaque).unwrap())
+            .unwrap();
+    let state = StoreGrantState {
+        store_id: prepared.store_id(),
+        updates: BoundedVec::new(vec![exact]).unwrap(),
+        ext: Default::default(),
+    };
+    let tx = crate::durable_write(&f.store.database()).unwrap();
+    owner::merge_grant_decisions(&tx, f.local.account(), &state).unwrap();
+    tx.commit().unwrap();
+    let snapshot = prepared
+        .own_grant_snapshot(&f.store, &f.local.device)
+        .unwrap();
+    let page = f
+        .store
+        .mailbox()
+        .own_grant_page(f.local.account(), prepared.store_id(), None, 64)
+        .unwrap();
+    assert_eq!(page.updates.len(), 2);
+    let complete = StoreGrantState {
+        updates: BoundedVec::new(page.updates).unwrap(),
+        ..state
+    };
+    assert_eq!(
+        snapshot.digest(),
+        grant_digest(&complete, prepared.allocation()).unwrap()
+    );
+}
+
+#[test]
+fn critical_ledger_metadata_pauses_only_its_store_and_preserves_bytes() {
+    let f = Fixture::new();
+    install(&f, true, 1);
+    let prepared = prepare(&f).unwrap();
+    let state = StoreGrantState {
+        store_id: prepared.store_id(),
+        updates: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let mut bytes = encode_canonical_body(&state).unwrap();
+    bytes.extend_from_slice(&[3, 3, 1, 42]);
+    let key = owner::ledger_key(f.local.account(), prepared.store_id());
+    let tx = crate::durable_write(&f.store.database()).unwrap();
+    tx.open_table(schema::MAILBOX_OWN_GRANTS)
+        .unwrap()
+        .insert(key.as_slice(), bytes.as_slice())
+        .unwrap();
+    tx.commit().unwrap();
+    assert!(matches!(
+        prepared.own_grant_snapshot(&f.store, &f.local.device),
+        Err(MailboxError::Canonical(CanonicalWireError::Unknown(_)))
+    ));
+    let other = Fixture::stores()
+        .into_iter()
+        .find(|id| *id != prepared.store_id())
+        .unwrap();
+    let other = f
+        .store
+        .mailbox()
+        .prepare_slot(
+            f.local.account(),
+            &f.local.device,
+            other,
+            crate::mailbox::test_support::owner_service().public_key(),
+            None,
+        )
+        .unwrap();
+    other.own_grant_snapshot(&f.store, &f.local.device).unwrap();
+    let read = f.store.database().begin_read().unwrap();
+    assert_eq!(
+        read.open_table(schema::MAILBOX_OWN_GRANTS)
+            .unwrap()
+            .get(key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value(),
+        bytes
+    );
+}
+
+#[test]
+fn unknown_auth_remains_unsupported_without_changing_observed_hints() {
+    let f = Fixture::new();
+    install(&f, true, 1);
+    let prepared = prepare(&f).unwrap();
+    let snapshot = prepared
+        .own_grant_snapshot(&f.store, &f.local.device)
+        .unwrap();
+    let before = f
+        .store
+        .mailbox()
+        .store_control(f.local.account(), prepared.store_id())
+        .unwrap();
+    let mut bytes = encode_canonical_body(&reply(&prepared, &snapshot)).unwrap();
+    bytes.extend_from_slice(&[3, 3, 1, 42]);
+    let (response, _) =
+        hub_core::codec::decode_canonical_body_preserving_unknown::<AuthReply>(&bytes).unwrap();
+    assert!(matches!(
+        prepared.observe_auth(&f.store, &f.local.device, &snapshot, &response),
+        Err(MailboxError::Canonical(CanonicalWireError::Unknown(_)))
+    ));
+    assert!(
+        f.store
+            .mailbox()
+            .store_control(f.local.account(), prepared.store_id())
+            .unwrap()
+            == before
+    );
+}

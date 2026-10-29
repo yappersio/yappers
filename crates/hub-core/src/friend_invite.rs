@@ -14,7 +14,7 @@
 
 use crate::codec::CanonicalBytes;
 use crate::codec::CanonicalWireError;
-use crate::mailbox_next::request::FriendDiscovery;
+use crate::mailbox::request::FriendDiscovery;
 use data_encoding::BASE64URL_NOPAD;
 
 /// Explicit approved current discovery-code prefix; no retired prefix is read.

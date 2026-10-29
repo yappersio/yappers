@@ -2,16 +2,12 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{MailboxInboxId, ManifestAuthorityEvidenceSetHash, PeerGovernanceEvidenceSetHash},
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
-    },
+    ids::{ManifestAuthorityEvidenceSetHash, PeerGovernanceEvidenceSetHash},
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
         ManifestAuthoritySubject,
     },
-    wire::FriendSubmissionSecret,
 };
 use hub_crypto::{AccountMnemonic, EntropyError, EntropySource};
 

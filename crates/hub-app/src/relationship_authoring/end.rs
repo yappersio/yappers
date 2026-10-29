@@ -32,19 +32,19 @@ impl FriendRequestAuthoring<'_> {
         if standing.is_empty() {
             return Ok(Vec::new());
         }
-        let peer_route = self
-            .app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(AcceptFriendRequestError::PeerRouteUnavailable)?;
+        let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
+            self.app,
+            local_account,
+            peer_account,
+        )
+        .map_err(|_| AcceptFriendRequestError::PeerRouteUnavailable)?;
         let mut ended = Vec::with_capacity(standing.len());
         for (accepted_event_id, request_id) in standing {
             let (event, delivery) = self.enqueue_decision(
                 device,
                 &local,
                 local_hub_card,
-                peer_route.manifest(),
+                &peer_manifest,
                 DecisionDraft {
                     peer_account,
                     request_id,

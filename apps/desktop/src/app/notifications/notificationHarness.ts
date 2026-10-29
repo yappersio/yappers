@@ -53,8 +53,7 @@ function snapshot(revision: number, contacts: ContactSnapshot[]): AppSnapshot {
       supportedSchemaVersion: 1,
       contentStorageDegraded: false,
       network: { state: "ready" },
-      mailbox: { state: "ready" },
-    },
+      },
     account: {
       state: "ready",
       accountId: ME,

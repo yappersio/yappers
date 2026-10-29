@@ -8,7 +8,7 @@ use crate::{HubConnection, ScopedLink};
 use hub_core::{
     bounded::BoundedBytes,
     codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         error::ErrorReply,
         frame_decode::{DecodedMailboxFrame, PayloadStatus},
         ops::{FrameKind, MailboxFrame},
@@ -184,8 +184,7 @@ pub(super) fn response_limit(frame: &MailboxFrame) -> Result<usize, ClientError>
         return Ok(framing::RESPONSE_WIRE_BYTES);
     }
     let request =
-        match decode_canonical_body::<hub_core::mailbox_next::inbox::Get>(frame.payload.as_slice())
-        {
+        match decode_canonical_body::<hub_core::mailbox::inbox::Get>(frame.payload.as_slice()) {
             Ok(request) => request,
             // Unsupported or malformed requests can only receive a small refusal.
             Err(_) => return Ok(framing::REPLY_OVERHEAD_BYTES),

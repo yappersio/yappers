@@ -64,7 +64,27 @@ impl ValidatedMailboxAuthority {
     /// Verifies exact current-format bytes before passing their semantics to the shared DAG.
     pub fn validate(
         account: AccountId,
+        operations: Vec<CurrentEnvelope>,
+    ) -> Result<Self, MailboxAuthorityError> {
+        Self::admit(account, operations, GovernanceAdmission::VerifyCrypto)
+    }
+
+    /// Reuses the existing authority owner's closed signature validation for a complete peer closure.
+    pub fn from_verified_closure(
+        closure: &crate::ValidatedGovernanceClosure,
+    ) -> Result<Self, MailboxAuthorityError> {
+        Self::admit(
+            closure.account_id(),
+            closure.operations().to_vec(),
+            GovernanceAdmission::TrustedCatalog,
+        )?
+        .with_manifest(closure.manifest().clone())
+    }
+
+    fn admit(
+        account: AccountId,
         mut operations: Vec<CurrentEnvelope>,
+        admission: GovernanceAdmission,
     ) -> Result<Self, MailboxAuthorityError> {
         enforce_governance_operation_limit(operations.len())?;
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -95,11 +115,8 @@ impl ValidatedMailboxAuthority {
             );
             fingerprint.update(&canonical);
         }
-        let (nodes, statuses) = validate_and_dedupe::<Current>(
-            account,
-            operations.iter(),
-            GovernanceAdmission::VerifyCrypto,
-        );
+        let (nodes, statuses) =
+            validate_and_dedupe::<Current>(account, operations.iter(), admission);
         let reduction = reduce_semantic_governance::<Current>(account, &nodes, statuses)?;
         if !reduction.buffered.is_empty() {
             return Err(MailboxAuthorityError::Incomplete);

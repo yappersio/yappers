@@ -146,35 +146,12 @@ impl DesktopState {
                 return Ok(self.connection_privacy_get());
             }
             self.network.lock().await.set_connection_mode(mode);
-            // The embedded mailbox is another reachable endpoint on this device.
-            // Replace it too, so switching to Private leaves no public mailbox behind.
-            let mailbox = self.embedded_mailbox.lock().await.take();
-            let mailbox_stopped = match mailbox {
-                Some(mailbox) => mailbox.shutdown().await.is_ok(),
-                None => true,
-            };
-            if !mailbox_stopped
-                || self
-                    .ensure_embedded_mailbox_for_generation(generation)
-                    .await
-                    .is_err()
-            {
-                let mut network = self.network.lock().await;
-                let _ = network.shutdown().await;
-                self.set_network_condition_for_generation(
-                    generation,
-                    super::NetworkCondition::failed(
-                        super::DesktopNetworkFailure::EmbeddedMailboxService,
-                    ),
-                );
-                return Err(DesktopStateError::ConnectionPrivacyRestart);
-            }
             let mut network = self.network.lock().await;
             let was_running = network.is_running();
             let restarted = self
                 .restart_network_for_settings(&mut network, generation)
                 .await;
-            self.note_mailbox_applied(&network);
+            self.push_settings.network_changed();
             if was_running && !restarted {
                 return Err(DesktopStateError::ConnectionPrivacyRestart);
             }
@@ -300,18 +277,12 @@ mod tests {
     async fn connection_privacy_updates_a_stopped_network_and_preserves_transport_overrides() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = DesktopState::open(Some(dir.path())).unwrap();
-        let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(
-            hub_net::IrohEndpointAddr::new(hub_net::IrohSecretKey::from_bytes(&[7; 32]).public()),
-        )
-        .unwrap();
         state
             .network
             .lock()
             .await
-            .configure(crate::network::DesktopNetworkConfig::embedded(
+            .configure(crate::network::DesktopNetworkConfig::configured(
                 EndpointMode::Public,
-                route,
-                None,
                 hub_net::RelayChoice::Default,
                 state.relay_status.clone(),
             ));
@@ -350,32 +321,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connection_privacy_reports_a_restart_failure_but_keeps_the_durable_choice() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = DesktopState::open(Some(dir.path())).unwrap();
-        let blocked = dir.path().join("not-a-directory");
-        std::fs::write(&blocked, b"blocked").unwrap();
-        state.embedded_mailbox_config =
-            Some(super::super::EmbeddedMailboxConfig { data_dir: blocked });
-        assert!(matches!(
-            state
-                .connection_privacy_set(ConnectionPrivacy::Private)
-                .await,
-            Err(DesktopStateError::ConnectionPrivacyRestart)
-        ));
-        assert_eq!(
-            DesktopConnectionPrivacy::open(dir.path()).choice(),
-            ConnectionPrivacy::Private
-        );
-        assert!(!state.network.lock().await.is_running());
-        assert!(state.network_condition().failure.is_some());
-    }
-
-    #[tokio::test]
     async fn connection_privacy_bad_file_does_not_prevent_startup() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), b"broken").unwrap();
-        let state = DesktopState::open_embedded_base(Some(dir.path()))
+        let state = DesktopState::open_runtime_base(Some(dir.path()))
             .await
             .unwrap();
         assert_eq!(state.connection_privacy.mode(), EndpointMode::Public);

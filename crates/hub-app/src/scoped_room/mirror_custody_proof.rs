@@ -77,6 +77,10 @@ pub(super) struct LocalCompleteCachedMirror {
 impl ScopedRoomUseCases {
     /// Blocking/off-owner work only. Binding is an untrusted discovery hint.
     #[allow(dead_code)] // Inactive single-epoch mirror custody foundation, covered by proof tests.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The proof checks repository bytes against the captured source, content binding, setting and cancellation."
+    )]
     pub(super) fn prove_readable_cached_mirror(
         &self,
         repository: &CachedMirrorRepository,
@@ -91,6 +95,10 @@ impl ScopedRoomUseCases {
             repository, device, target, binding, setting, expected, cancelled, CAP, false,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Readable custody additionally checks an independently bounded byte allowance."
+    )]
     pub(super) fn prove_readable_cached_mirror_with_budget(
         &self,
         repository: &CachedMirrorRepository,
@@ -114,6 +122,10 @@ impl ScopedRoomUseCases {
             true,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One custody verifier shares explicit source, byte, cancellation and owner-wait policies."
+    )]
     fn prove_readable_cached_mirror_impl(
         &self,
         repository: &CachedMirrorRepository,
@@ -527,8 +539,8 @@ impl LocalCompleteCachedMirror {
     /// verified against, so no second decrypt is needed; `Err` hands `readable` back.
     pub(super) fn reproven(
         self,
-        readable: ReadableCachedMirror,
-    ) -> Result<Self, ReadableCachedMirror> {
+        readable: Box<ReadableCachedMirror>,
+    ) -> Result<Self, Box<ReadableCachedMirror>> {
         let verified = &self.readable;
         if verified.prepared.source().binding() == readable.prepared.source().binding()
             && verified.origin == readable.origin
@@ -538,7 +550,7 @@ impl LocalCompleteCachedMirror {
             && verified.local_generation == readable.local_generation
         {
             Ok(Self {
-                readable,
+                readable: *readable,
                 pin: self.pin,
             })
         } else {
@@ -635,10 +647,7 @@ struct CancelReader<R> {
 impl<R: std::io::Read> std::io::Read for CancelReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if self.cancelled.load(Ordering::Relaxed) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "Mirror proof cancelled",
-            ));
+            return Err(std::io::Error::other("Mirror proof cancelled"));
         }
         self.inner.read(buffer)
     }

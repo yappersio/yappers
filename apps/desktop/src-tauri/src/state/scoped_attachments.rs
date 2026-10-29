@@ -690,6 +690,10 @@ impl DesktopState {
     /// temporary holds. After a commit attempt, the operation lock is released
     /// before naming pins for any origins that actually committed.
     /// Once unlocked, the device is locked again on every path.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Attachment authoring binds room/channel, reply and the staged file lease before opening the writer lane."
+    )]
     async fn author_scoped_attachment_message(
         &self,
         room_id: RoomId,
@@ -1884,38 +1888,22 @@ mod tests {
     }
 
     /// The directories and the mailbox [`ready_networked_state`] keeps, and its state.
-    type NetworkedState = (
-        [tempfile::TempDir; 2],
-        hub_mailbox::MailboxService,
-        DesktopState,
-    );
+    type NetworkedState = (tempfile::TempDir, DesktopState);
 
     /// A ready account whose network is configured on the local-only
     /// transport, naming a local mailbox (R-DESK-2): a download then takes the
     /// running network's fetcher and parks in its transfer. The directories
     /// and the mailbox must outlive the state.
     async fn ready_networked_state() -> NetworkedState {
-        let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox = hub_mailbox::MailboxService::start(
-            hub_mailbox::MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                hub_net::EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(directory.path()),
-            Some(crate::network::DesktopNetworkConfig::local(route)),
+            Some(crate::network::DesktopNetworkConfig::local()),
         )
         .unwrap();
         state.create_account().await.unwrap();
         state.initialize_content_storage().await.unwrap();
-        ([mailbox_directory, directory], mailbox, state)
+        (directory, state)
     }
 
     /// Registers a selection through the same public
@@ -3229,7 +3217,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_attachment_fetch_ends_when_shutdown_begins() {
         timeout(Duration::from_secs(60), async {
-            let (_directories, _mailbox, state) = ready_networked_state().await;
+            let (_directory, state) = ready_networked_state().await;
             let (space, channel, create, origin) =
                 send_attachment_note(&state, b"fetch shutdown").await;
             let metadata = received_fetch_metadata(&state, &space, &channel).await;
@@ -3282,7 +3270,7 @@ mod tests {
     #[tokio::test]
     async fn a_download_in_progress_leaves_the_network_lane_free() {
         timeout(Duration::from_secs(60), async {
-            let (_directories, _mailbox, state) = ready_networked_state().await;
+            let (_directory, state) = ready_networked_state().await;
             let (space, channel, create, origin) =
                 send_attachment_note(&state, b"download beside the lane").await;
             let metadata = received_fetch_metadata(&state, &space, &channel).await;
@@ -3335,7 +3323,7 @@ mod tests {
     #[tokio::test]
     async fn downloads_beyond_the_concurrency_bound_wait_for_a_slot() {
         timeout(Duration::from_secs(60), async {
-            let (_directories, _mailbox, state) = ready_networked_state().await;
+            let (_directory, state) = ready_networked_state().await;
             let (space, channel, create, origin) =
                 send_attachment_note(&state, b"download past the bound").await;
             let metadata = received_fetch_metadata(&state, &space, &channel).await;

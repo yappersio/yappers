@@ -730,7 +730,7 @@ pub(super) fn test_request(
             DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody, GovernanceSigner,
             GovernanceUnsigned,
         },
-        ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
+        ids::{DeviceId, GovernanceOpId, IrohEndpointId},
         room_join_link::RoomJoinLinkRequestStatement,
         wire::{Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, X25519PublicKey},
     };
@@ -751,7 +751,6 @@ pub(super) fn test_request(
         signing_public_key: Ed25519PublicKey::from_bytes([0x72; 32]),
         encryption_public_key: X25519PublicKey::from_bytes([0x73; 32]),
         iroh_endpoint_id: IrohEndpointId::from_bytes([0x74; 32]),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([0x75; 32]),
     })
     .unwrap();
     SignedRoomJoinLinkRequest {

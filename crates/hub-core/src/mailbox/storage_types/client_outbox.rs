@@ -1,0 +1,49 @@
+//! Local house outbox metadata retains retry/history identity independently of
+//! current mailbox send intents. This is a stored body, never a transport frame.
+use crate::{
+    codec::CanonicalShapeError,
+    ids::{AccountId, DeviceId},
+    mailbox::mailbox_body,
+};
+
+/// Metadata body format replacing the retired fixed mailbox-bearing layout.
+pub const OUTBOX_METADATA_VERSION: u16 = 2;
+mailbox_body! {
+    /// Current house outbox metadata; custody belongs only to ClientSendRow.
+    HouseOutboxMetadata, max=256, ext=64, {
+        /// Exact local body discriminator, currently 2; no retired-layout reader.
+        version: u16,
+        /// Open local state: 1 pending, 2 delivered, 3 canceled, 4 expired, 5 dead letter.
+        state: u16,
+        /// Account that composed the immutable packet identity.
+        account: AccountId,
+        /// Author device recorded by the house outbox allocator.
+        device: DeviceId,
+        /// Author device generation; repository validation requires nonzero.
+        device_generation: u32,
+        /// Intended recipient account.
+        peer: AccountId,
+        /// Current immutable transport revision.
+        active_revision: u32,
+        /// Original composition timestamp, in corrected milliseconds.
+        created_at_ms: u64,
+        /// Number of retained house retry observations.
+        attempt_count: u32,
+        /// Earliest house retry time, in corrected milliseconds.
+        next_retry_at_ms: u64,
+        /// Exact currently retained envelope bytes, zero after terminal retirement.
+        envelope_bytes: u64,
+        /// Last house attempt timestamp, absent before the first attempt.
+        last_attempt_at_ms: Option<u64>,
+        /// House terminal timestamp, absent while pending.
+        terminal_at_ms: Option<u64>,
+    }; validate = |value: &HouseOutboxMetadata| {
+        if value.version != OUTBOX_METADATA_VERSION {
+            return Err(CanonicalShapeError::new("unsupported house outbox metadata layout"));
+        }
+        if !(1..=5).contains(&value.state) {
+            return Err(CanonicalShapeError::unknown(value.state));
+        }
+        Ok(())
+    }
+}

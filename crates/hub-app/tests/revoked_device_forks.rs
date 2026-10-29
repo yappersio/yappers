@@ -566,7 +566,7 @@ impl Fixture {
             expected_head = Some(
                 store
                     .local_sources()
-                    .append(&local, expected_head)
+                    .append(local, expected_head)
                     .expect("persist local source operation"),
             );
         }

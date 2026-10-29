@@ -1,7 +1,7 @@
 //! Purpose-isolated verification finishes before admission to the durable writer queue.
 
 use super::{protocol::Operation, service::Shared};
-use hub_core::mailbox_next::work::{AdmissionKind, WorkPurpose};
+use hub_core::mailbox::work::{AdmissionKind, WorkPurpose};
 use hub_mailbox_store::{RequestContext, SignupOptions, StoreError, VerifiedWork};
 use std::{
     sync::{
@@ -137,7 +137,7 @@ impl Shared {
         &self,
         operation: &Operation,
         context: &RequestContext,
-        _kind: hub_core::mailbox_next::ops::FrameKind,
+        _kind: hub_core::mailbox::ops::FrameKind,
     ) -> Result<Prepared, StoreError> {
         #[cfg(test)]
         self.test_preparation(_kind)?;

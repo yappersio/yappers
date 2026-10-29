@@ -3,7 +3,7 @@
 
 use super::super::{preparation::WorkPools, protocol::Operation};
 use super::fixture::*;
-use hub_core::mailbox_next::work::{Admission, AdmissionKind, WorkOffer, WorkProof, WorkPurpose};
+use hub_core::mailbox::work::{Admission, AdmissionKind, WorkOffer, WorkProof, WorkPurpose};
 use std::{sync::Arc, time::Duration};
 
 #[tokio::test]

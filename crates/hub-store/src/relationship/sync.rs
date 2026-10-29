@@ -114,6 +114,10 @@ impl RelationshipRepository<'_> {
             None,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One CAS commit checks captured authority, quarantine, reservation, usage and peer sync frontiers."
+    )]
     pub fn commit_synced_document_with_growth_admission(
         &self,
         descriptor: &RelationshipDocumentDescriptor,
@@ -611,13 +615,13 @@ pub(crate) fn apply_document_usage(
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        bounded::{BoundedBytes, BoundedString},
+        bounded::BoundedBytes,
         codec::encode_canonical_body,
         document::RelationshipDocumentIdBody,
         governance::GovernanceRefs,
         ids::{AccountId, FriendRequestId, IrohEndpointId, PeerGovernanceEvidenceSetHash},
         relationship::{
-            RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+            RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
             RelationshipEventUnsigned, derive_relationship_event_id,
         },
         relationship_publication::RelationshipDocumentRecord,
@@ -683,13 +687,12 @@ mod tests {
             manifests
                 .validate_and_insert(&manifest, std::slice::from_ref(&authorization))
                 .unwrap();
-            let selected = RelationshipContactRequested {
+            let selected = RelationshipContactRemoved {
                 ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: FriendRequestId::from_bytes([31; 16]),
                 peer_account: peer,
-                display_name: BoundedString::new("Peer".to_owned()).unwrap(),
-                avatar_included: false,
+                accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
             };
             let id_body = RelationshipEventIdBody {
                 ext: Default::default(),
@@ -701,9 +704,12 @@ mod tests {
                 author_manifest_id: manifest.manifest_id,
                 lane_seq: 1,
                 previous_event_id: None,
-                causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+                causal_parents: RelationshipCausalParents::new(vec![
+                    hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
+                ])
+                .unwrap(),
                 created_at_ms: 1,
-                event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+                event_kind: RelationshipEventKind::CONTACT_REMOVED,
                 event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
             };
             let event = device
@@ -827,7 +833,7 @@ mod tests {
 
     #[test]
     fn startup_repair_rebuilds_lane_caches_and_an_unreadable_document_from_signed_events() {
-        fn signed_rows(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+        fn signed_rows(store: &Store) -> Vec<crate::OwnedRow> {
             let database = store.database();
             let read = database.begin_read().unwrap();
             read.open_table(schema::RELATIONSHIP_EVENTS)

@@ -287,7 +287,7 @@ impl RetryBook {
     pub(super) fn take_due(&mut self, now: Instant) -> (BTreeSet<RoomId>, bool) {
         let mut rooms = BTreeSet::new();
         for _ in 0..256 {
-            if !self.deadlines.first().is_some_and(|(at, _)| *at <= now) {
+            if self.deadlines.first().is_none_or(|(at, _)| *at > now) {
                 break;
             }
             let (_, key) = self.deadlines.pop_first().unwrap();
@@ -877,7 +877,7 @@ mod tests {
             budget.next_credit(now, [].iter()),
             now + super::super::DIAL_TOKEN_INTERVAL
         );
-        let held = vec![now; super::super::MAX_CONCURRENT_DIALS];
+        let held = [now; super::super::MAX_CONCURRENT_DIALS];
         assert_eq!(
             budget.next_credit(now, held.iter()),
             (now + super::super::DIAL_HOLD).max(now + super::super::DIAL_TOKEN_INTERVAL)

@@ -58,7 +58,7 @@ type Clock = fn() -> u64;
 
 /// The most inbound friend requests that may wait for a decision at once. A new request
 /// beyond this window is refused until retirement can reclaim relationship reservations.
-pub use hub_store::mailbox_next::requests::MAX_PENDING_INBOUND_REQUESTS;
+pub use hub_store::mailbox::requests::MAX_PENDING_INBOUND_REQUESTS;
 
 /// The least time between two warnings that a friend request was refused at a limit.
 const LIMIT_WARNING_INTERVAL_MS: u64 = 60_000;
@@ -122,7 +122,7 @@ pub struct FriendRequestIngress {
 
 /// Whether a received request was let in, for its diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IngressAdmission {
+pub(crate) enum IngressAdmission {
     Admitted,
     /// Acknowledged but refused by block, the request setting, the work asked of strangers
     /// or store relationship admission (R-SYNC-2, backlog item 7h).
@@ -137,6 +137,14 @@ enum Opening<'a> {
         work: Option<&'a RequestWork>,
     },
     Decision,
+}
+
+/// Transport proof remains typed; portable authority is never interpreted as a carriage signature.
+#[derive(Clone, Copy)]
+pub(crate) enum ReceivedControlSource<'a> {
+    Direct(hub_core::ids::IrohEndpointId),
+    Stored,
+    Portable(&'a hub_crypto::mailbox::VerifiedPacketArtifact),
 }
 
 /// Whether a received packet may open a new relationship.
@@ -218,7 +226,12 @@ impl FriendRequestIngress {
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
-        self.receive_recorded(Some(peer.endpoint_id()), body, authority, (self.clock)())
+        self.receive_recorded(
+            ReceivedControlSource::Direct(peer.endpoint_id()),
+            body,
+            authority,
+            (self.clock)(),
+        )
     }
 
     pub fn receive_from_mailbox_with_finalized_authority(
@@ -226,7 +239,12 @@ impl FriendRequestIngress {
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
-        self.receive_recorded(None, body, authority, (self.clock)())
+        self.receive_recorded(
+            ReceivedControlSource::Stored,
+            body,
+            authority,
+            (self.clock)(),
+        )
     }
 
     /// Independent relationship fixture clocks use the identical production validation/diagnostic path.
@@ -238,14 +256,19 @@ impl FriendRequestIngress {
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
-        self.receive_recorded(Some(peer.endpoint_id()), body, authority, now_ms)
+        self.receive_recorded(
+            ReceivedControlSource::Direct(peer.endpoint_id()),
+            body,
+            authority,
+            now_ms,
+        )
     }
 
     /// [`Self::receive_inner`] with its local diagnostic: a request refused at a limit is
     /// recorded as rate-limited and warned of at most once a minute (R-SYNC-2).
-    fn receive_recorded(
+    pub(crate) fn receive_recorded(
         &self,
-        authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
+        authenticated_sender: ReceivedControlSource<'_>,
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
@@ -405,7 +428,7 @@ impl FriendRequestIngress {
 
     fn receive_inner(
         &self,
-        authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
+        authenticated_sender: ReceivedControlSource<'_>,
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
@@ -414,7 +437,7 @@ impl FriendRequestIngress {
             FriendControlBody::Decision(body) => body,
             FriendControlBody::Request(_) => return Err(FriendIngressError::WrongCarrier),
         };
-        if authenticated_sender.is_some() {
+        if matches!(authenticated_sender, ReceivedControlSource::Direct(_)) {
             body.validate_shape()?;
         } else {
             body.validate_immutable_shape()?;
@@ -434,7 +457,7 @@ impl FriendRequestIngress {
             .friend_request_admission_locks
             .acquire(envelope.to_account);
         let _admission = admission.lock();
-        if authenticated_sender.is_none() {
+        if !matches!(authenticated_sender, ReceivedControlSource::Direct(_)) {
             let historical = hub_viewbase::ValidatedHistoricalArtifactGovernance::validate(
                 &body.authority,
                 authority,
@@ -481,7 +504,7 @@ impl FriendRequestIngress {
         let artifact_governance =
             ValidatedArtifactGovernance::validate(&body.authority, authority)?;
         let prepared_authority = match authenticated_sender {
-            Some(endpoint) => self
+            ReceivedControlSource::Direct(endpoint) => self
                 .app
                 .store()
                 .peer_governance()
@@ -491,7 +514,7 @@ impl FriendRequestIngress {
                     &artifact_governance,
                     endpoint,
                 )?,
-            None => self
+            ReceivedControlSource::Stored => self
                 .app
                 .store()
                 .peer_governance()
@@ -500,6 +523,19 @@ impl FriendRequestIngress {
                     envelope,
                     &artifact_governance,
                 )?,
+            ReceivedControlSource::Portable(artifact) => {
+                if artifact.packet() != envelope {
+                    return Err(FriendIngressError::WrongCarrier);
+                }
+                self.app
+                    .store()
+                    .peer_governance()
+                    .prepare_portable_packet_artifact_authority_ingress(
+                        envelope.to_account,
+                        artifact,
+                        artifact_governance.historical(),
+                    )?
+            }
         };
 
         let verified_packet = decrypt_verified_packet(
@@ -512,7 +548,7 @@ impl FriendRequestIngress {
         let plaintext = verified_packet.plaintext();
         let payload = decode_payload(
             payload_kind,
-            &plaintext,
+            plaintext,
             envelope.from_account,
             envelope.to_account,
         )?;
@@ -667,7 +703,7 @@ impl FriendRequestIngress {
             envelope.to_account,
             [crate::StateInvalidationScope::Activity],
         );
-        if authenticated_sender.is_some() {
+        if matches!(authenticated_sender, ReceivedControlSource::Direct(_)) {
             // Test round 1, T33: the peer's device just reached this one, so
             // whatever this account still owes the peer -- a crossing
             // request, an acceptance -- goes now, its backoff reset.

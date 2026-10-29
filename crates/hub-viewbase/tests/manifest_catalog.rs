@@ -7,6 +7,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
+use hub_viewbase::ValidatedGovernanceClosure;
 #[path = "../src/error.rs"]
 mod error;
 #[allow(dead_code)]

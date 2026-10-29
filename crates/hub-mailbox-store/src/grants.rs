@@ -13,7 +13,7 @@ use crate::{
 use hub_core::{
     bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalBytes, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         grants::{
             AuthorityReadGrant, Grant, GrantKind, GrantState, GrantUpdate, MAX_ACTIVE_GRANTS,
             MAX_RETIRED_GRANTS,
@@ -93,7 +93,7 @@ impl Store {
             let mut accepted_revision = revision;
             let binding_valid = match update.ext.allocation_tag {
                 Some(tag) => {
-                    hub_core::mailbox_next::allocation_binding::grant_id(access.allocation, &tag)
+                    hub_core::mailbox::allocation_binding::grant_id(access.allocation, &tag)
                         .map_err(|_| StoreError::Integrity)?
                         == update.id
                 }
@@ -293,7 +293,7 @@ fn charge_usage(usage: Option<&ControlUsage>, key: &[u8]) -> Result<u64> {
 fn control_rate(
     tx: &WriteTransaction,
     allocation: AllocationId,
-    slot: hub_core::mailbox_next::ids::SlotId,
+    slot: hub_core::mailbox::ids::SlotId,
     now: u64,
 ) -> Result<(Vec<u8>, ControlCounter)> {
     let key = [b"grant/".as_slice(), &schema::slot_key(allocation, slot)].concat();

@@ -96,14 +96,10 @@ fn an_unknown_new_current_card_cannot_be_substituted_for_the_public_clients_old_
             .app
             .store()
             .hub_cards()
-            .mailbox_poll_routes(
-                fixture.root.account_id(),
-                super::super::super::system_now_ms().unwrap()
-            )
+            .local_route_card(fixture.root.account_id())
             .unwrap()
-            .unwrap()
-            .current(),
-        &fixture.published,
+            .unwrap(),
+        fixture.published.clone(),
         "pure client/server binding checks never install an unknown replacement"
     );
 }

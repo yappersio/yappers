@@ -9,9 +9,7 @@
 )]
 use super::*;
 use crate::schema;
-use hub_core::{
-    codec::decode_canonical_body_preserving_unknown, mailbox_next::request::RequestPlain,
-};
+use hub_core::{codec::decode_canonical_body_preserving_unknown, mailbox::request::RequestPlain};
 use redb::ReadableTable;
 
 fn key(local: AccountId, peer: AccountId, node: &[u8; 32]) -> Vec<u8> {

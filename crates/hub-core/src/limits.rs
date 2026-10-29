@@ -1557,11 +1557,6 @@ pub const ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES: usize = 262_144;
 pub const ARTIFACT_AUTHORITY_PAGE_OPERATIONS: usize = 512;
 pub const ARTIFACT_AUTHORITY_PAGE_BODY_BYTES: usize = 262_000;
 pub const ARTIFACT_AUTHORITY_SESSION_BYTES: usize = 256 * 1024 * 1024;
-pub const MAILBOX_SUBMIT_BODY_BYTES: usize = 262_144;
-pub const MAILBOX_FETCH_ITEM_BODY_BYTES: usize = 262_144;
-pub const MAILBOX_RESOLVE_REQUEST_BODY_BYTES: usize = 64 + SMALL_EXTENSION_BYTES;
-pub const MAILBOX_RECORD_BODY_BYTES: usize = 262_167 + SMALL_EXTENSION_BYTES;
-pub const MAILBOX_COMMAND_BODY_BYTES: usize = MAILBOX_RECORD_BODY_BYTES + 6 + SMALL_EXTENSION_BYTES;
 pub const CONTROL_PAYLOAD_BYTES: usize = 262_096 + 2 * FRAME_EXTENSION_BYTES;
 pub const DEVICE_SYNC_RECORD_PAYLOAD_BYTES: usize = 262_000 + FRAME_EXTENSION_BYTES;
 pub const AUTOMERGE_SYNC_MESSAGE_BYTES: usize = 261_900;
@@ -1667,7 +1662,6 @@ pub const ROOM_JOIN_LINK_REQUEST_BYTES: usize = ROOM_JOIN_LINK_REQUEST_STATEMENT
     + 64
     + ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES
     + ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
-pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;
 // does not extend QR or initial unauthenticated pairing acceptance.
@@ -1676,8 +1670,6 @@ pub const RETRY_INITIAL_DELAY_MS: u64 = 1_000;
 pub const RETRY_MAXIMUM_DELAY_MS: u64 = 300_000;
 pub const RETRY_MULTIPLIER: u32 = 2;
 pub const RETRY_JITTER_PERCENT: u8 = 20;
-pub const MAILBOX_QUEUED_ITEMS_PER_ACCOUNT: usize = 256;
-pub const MAILBOX_QUEUED_CIPHERTEXT_BYTES_PER_ACCOUNT: u64 = 67_108_864;
 pub const SYNC_SESSION_TRANSFERRED_BYTES: u64 = 16_777_216;
 pub const SYNC_SESSION_OPERATIONS_CHANGES: usize = 10_000;
 pub const SYNC_SESSION_DURATION_MS: u64 = 60_000;
@@ -1699,9 +1691,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
             crate::peer_governance_exchange::MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES
         }
         MessageType::ManifestRefresh => MANIFEST_REFRESH_BODY_BYTES,
-        MessageType::MailboxResolverGovernance | MessageType::ManifestAuthority => {
-            MANIFEST_REFRESH_BODY_BYTES
-        }
+        MessageType::ManifestAuthority => MANIFEST_REFRESH_BODY_BYTES,
         MessageType::ArtifactAuthority => ARTIFACT_AUTHORITY_PAGE_BODY_BYTES,
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
@@ -1709,7 +1699,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
-        MessageType::MailboxCommand => MAILBOX_COMMAND_BODY_BYTES,
         MessageType::MailboxFrame => ABSOLUTE_FRAME_BODY_BYTES,
         MessageType::FriendRecoveryFrame => {
             crate::friend_recovery::FriendRecoveryFrame::STRUCTURAL_MAX_BYTES

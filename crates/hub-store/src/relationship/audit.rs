@@ -765,13 +765,14 @@ fn validate_freeze_governance(
             "relationship freeze account is outside document pair",
         ));
     }
-    let envelope = if event_account == local_account {
-        crate::governance::get_operation_in_read(
-            read,
-            local_account,
-            opening.revoke_governance_op_id,
-        )
-        .map_err(|_| RelationshipStoreError::Corrupt("local freeze governance is invalid"))?
+    let local = crate::governance::get_operation_in_read(
+        read,
+        local_account,
+        opening.revoke_governance_op_id,
+    )
+    .map_err(|_| RelationshipStoreError::Corrupt("local freeze governance is invalid"))?;
+    let envelope = if let Some(local) = local {
+        local
     } else {
         crate::peer_governance::get_in_read(
             read,
@@ -780,10 +781,10 @@ fn validate_freeze_governance(
             opening.revoke_governance_op_id,
         )
         .map_err(|_| RelationshipStoreError::Corrupt("peer freeze governance is invalid"))?
-    }
-    .ok_or(RelationshipStoreError::Corrupt(
-        "relationship freeze governance operation is missing",
-    ))?;
+        .ok_or(RelationshipStoreError::Corrupt(
+            "relationship freeze governance operation is missing",
+        ))?
+    };
     if envelope.unsigned.id_body.action_kind != GovernanceActionKind::REVOKE_WITH_LANES {
         return Err(RelationshipStoreError::Corrupt(
             "relationship freeze governance action has no lane map",
@@ -793,8 +794,12 @@ fn validate_freeze_governance(
         envelope.unsigned.id_body.action_payload.as_slice(),
     )
     .map_err(|_| RelationshipStoreError::Corrupt("relationship freeze payload is invalid"))?;
-    if payload.device_id != opening.lane_head.device_id
-        || payload.device_generation != opening.lane_head.device_generation
+    let issuer = envelope.unsigned.id_body.account_id;
+    let own = issuer == opening.lane_head.account_id;
+    if (own
+        && (payload.device_id != opening.lane_head.device_id
+            || payload.device_generation != opening.lane_head.device_generation))
+        || (!own && issuer != opening.lane_head.peer_account)
         || !opening
             .verify_membership_for_root(payload.relationship_lane_map_root)
             .map_err(|_| RelationshipStoreError::Corrupt("relationship freeze proof is invalid"))?

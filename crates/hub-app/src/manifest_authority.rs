@@ -7,7 +7,6 @@ use hub_core::{
         PeerGovernanceRequestId,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
-    mailbox::MailboxMutationAuthority,
     manifest::{
         ActiveDeviceEntry, DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof,
         ManifestProofBytes,
@@ -91,12 +90,6 @@ pub struct PreparedReceiptAuthority {
     current: Arc<CurrentManifestAuthority>,
 }
 
-#[derive(Debug)]
-pub struct PreparedMailboxMutationAuthority {
-    pub authority: MailboxMutationAuthority,
-    pub page_plan: ArtifactAuthorityPagePlan,
-}
-
 impl PacketRetryAuthorship {
     #[must_use]
     pub const fn historical(&self) -> &TrustedHistoricalManifest {
@@ -167,18 +160,6 @@ impl PreparedPacketAuthority {
     pub const fn current(&self) -> &PacketRetryCurrentAdmission {
         &self.authority.current_admission
     }
-
-    pub fn prepare_mailbox_mutation_authority(
-        &self,
-        local_device: &DeviceKeyBundle,
-    ) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
-        if local_device.device_id() != self.packet().from_device
-            || local_device.generation() != self.packet().from_device_generation
-        {
-            return Err(ManifestAuthorityError::SubjectMismatch);
-        }
-        prepare_current_packet_mutation(self.packet(), self.current().authority(), local_device)
-    }
 }
 
 impl PreparedReceiptAuthority {
@@ -195,18 +176,6 @@ impl PreparedReceiptAuthority {
     #[must_use]
     pub fn current(&self) -> &CurrentManifestAuthority {
         &self.current
-    }
-
-    pub fn prepare_mailbox_mutation_authority(
-        &self,
-        local_device: &DeviceKeyBundle,
-    ) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
-        if local_device.device_id() != self.receipt().unsigned.receiving_device
-            || local_device.generation() != self.receipt().unsigned.receiving_device_generation
-        {
-            return Err(ManifestAuthorityError::SubjectMismatch);
-        }
-        prepare_current_receipt_mutation(self.receipt(), self.current(), local_device)
     }
 }
 
@@ -587,58 +556,6 @@ fn current_carriage_source(
     current.current_carriage_source(device, subject)
 }
 
-fn prepare_current_packet_mutation(
-    packet: &PacketEnvelope,
-    current: &CurrentManifestAuthority,
-    device: &DeviceKeyBundle,
-) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
-    let (proof, source) =
-        current_carriage_source(current, device, ArtifactSubject::packet(packet.packet_id))?;
-    let prepared = prepare_core_packet_authority(packet, source.clone(), Some((proof, source)))?;
-    prepared_mailbox_mutation_authority(prepared.into_parts())
-}
-
-fn prepare_current_receipt_mutation(
-    receipt: &Receipt,
-    current: &CurrentManifestAuthority,
-    device: &DeviceKeyBundle,
-) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
-    let subject = derive_receipt_authority_subject_id(receipt)
-        .map_err(|_| ManifestAuthorityError::SubjectMismatch)?;
-    let (proof, source) =
-        current_carriage_source(current, device, ArtifactSubject::receipt(subject))?;
-    let prepared = prepare_core_receipt_authority(receipt, source.clone(), Some((proof, source)))?;
-    prepared_mailbox_mutation_authority(prepared.into_parts())
-}
-
-fn prepared_mailbox_mutation_authority(
-    (carrier, page_plan): (ArtifactAuthorityCarrier, ArtifactAuthorityPagePlan),
-) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
-    let current = carrier
-        .current
-        .ok_or(ManifestAuthorityError::SubjectMismatch)?;
-    if current.evidence_ref != 0 {
-        return Err(ManifestAuthorityError::SubjectMismatch);
-    }
-    let evidence = carrier
-        .evidence
-        .as_slice()
-        .first()
-        .cloned()
-        .ok_or(ManifestAuthorityError::SubjectMismatch)?;
-    let authority = MailboxMutationAuthority {
-        version: WireVersion::new(),
-        subject: carrier.subject,
-        current,
-        evidence,
-    };
-    authority.validate_shape()?;
-    Ok(PreparedMailboxMutationAuthority {
-        authority,
-        page_plan,
-    })
-}
-
 fn inline_manifest_proof_for(
     manifest: &DeviceManifest,
     operations: &[GovernanceEnvelope],
@@ -742,8 +659,6 @@ pub enum ManifestAuthorityError {
     Shape(#[from] hub_core::manifest_authority::ManifestAuthorityShapeError),
     #[error(transparent)]
     ArtifactAuthority(#[from] hub_core::sender_authority::ArtifactAuthorityShapeError),
-    #[error(transparent)]
-    Mailbox(#[from] hub_core::mailbox::MailboxShapeError),
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]

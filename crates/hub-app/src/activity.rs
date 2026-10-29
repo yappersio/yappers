@@ -136,11 +136,11 @@ impl<'app> NetworkActivityUseCases<'app> {
                     .app
                     .store()
                     .mailbox()
-                    .send_observation(hub_store::mailbox_next::send_intent::SendKey {
+                    .send_observation(hub_store::mailbox::send_intent::SendKey {
                         account: account_id,
                         logical_id: envelope.delivery_id,
                         revision: envelope.delivery_revision,
-                        kind: hub_core::mailbox_next::copy::InnerKind::PACKET,
+                        kind: hub_core::mailbox::copy::InnerKind::PACKET,
                     })
                     .map_err(|error| NetworkActivityError::Mailbox(Box::new(error)))?
                     .is_some_and(|observation| observation.ever_committed);
@@ -328,7 +328,7 @@ fn project_reason(
 pub enum NetworkActivityError {
     /// Current compact transport evidence could not be read without interpretation loss.
     #[error(transparent)]
-    Mailbox(Box<hub_store::mailbox_next::MailboxError>),
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error("activity record does not belong to its account")]
     InvalidActivityRecord,
     #[error("activity revisions conflict for delivery {delivery_id:?}")]

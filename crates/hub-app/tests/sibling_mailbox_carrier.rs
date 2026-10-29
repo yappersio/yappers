@@ -24,10 +24,13 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[path = "support/current_mailbox.rs"]
+mod current_mailbox;
+
 use hub_app::{
-    AccountNetworkSupervisor, ConversationHistoryPage, DefaultMailboxRoute, HubApp,
-    InitialVaultProtector, PendingDevicePairing, ScopedInviteTicket, StateInvalidation,
-    StateInvalidationScope, UnlockedLocalDevice, enqueue_friend_packet_for_retry,
+    AccountNetworkSupervisor, ConversationHistoryPage, HubApp, InitialVaultProtector,
+    PendingDevicePairing, ScopedInviteTicket, StateInvalidation, StateInvalidationScope,
+    UnlockedLocalDevice, enqueue_friend_packet_for_retry,
 };
 use hub_core::{
     friend::FriendDisplayName,
@@ -54,7 +57,7 @@ const EMOJI: &str = "\u{1f44d}";
 /// The tests share one trace counter, so they run one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// `dm sibling copy: submitted` traces the mailbox accepted, over the whole process.
-static ACCEPTED_COPIES: AtomicUsize = AtomicUsize::new(0);
+static COMMITTED_COPIES: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Default)]
 struct SubmitFields {
@@ -64,14 +67,14 @@ struct SubmitFields {
 
 impl tracing::field::Visit for SubmitFields {
     fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        if field.name() == "accepted" {
+        if field.name() == "committed" {
             self.accepted = value;
         }
     }
 
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
         if field.name() == "message" {
-            self.submitted = format!("{value:?}") == "dm sibling copy: submitted";
+            self.submitted = format!("{value:?}") == "own history placement turn ended";
         }
     }
 }
@@ -88,7 +91,7 @@ impl<S: tracing::Subscriber> Layer<S> for CopyCounter {
         let mut fields = SubmitFields::default();
         event.record(&mut fields);
         if fields.submitted && fields.accepted {
-            ACCEPTED_COPIES.fetch_add(1, Ordering::SeqCst);
+            COMMITTED_COPIES.fetch_add(1, Ordering::SeqCst);
         }
     }
 }
@@ -101,14 +104,14 @@ fn init_tracing() {
     });
     let _ = tracing_subscriber::registry()
         .with(CopyCounter.with_filter(
-            Targets::new().with_target("hub_app::dm_history::carrier", tracing::Level::INFO),
+            Targets::new().with_target("hub_app::dm_history::carrier", tracing::Level::DEBUG),
         ))
         .with(log)
         .try_init();
 }
 
-fn accepted_copies() -> usize {
-    ACCEPTED_COPIES.load(Ordering::SeqCst)
+fn committed_copies() -> usize {
+    COMMITTED_COPIES.load(Ordering::SeqCst)
 }
 
 struct Device {
@@ -137,15 +140,14 @@ impl Device {
 
     /// Starts the network on the loopback port the device's route pins, free again as soon as a
     /// stop returned.
-    async fn start(&mut self, mailbox: &DefaultMailboxRoute) {
+    async fn start(&mut self, mailbox: &Mailbox) {
+        self.app
+            .configure_mailbox_catalog(mailbox.catalog.clone())
+            .unwrap();
         self.network = Some(
-            AccountNetworkSupervisor::start(
-                Arc::clone(&self.app),
-                EndpointMode::LocalOnly,
-                mailbox.clone(),
-            )
-            .await
-            .unwrap_or_else(|error| panic!("{}: network start: {error:?}", self.name)),
+            AccountNetworkSupervisor::start(Arc::clone(&self.app), EndpointMode::LocalOnly)
+                .await
+                .unwrap_or_else(|error| panic!("{}: network start: {error:?}", self.name)),
         );
     }
 
@@ -529,30 +531,23 @@ fn now_ms() -> u64 {
     .unwrap()
 }
 
-/// The items in `account`'s own mailbox inbox that `account` itself submitted: sibling copies.
-fn own_items_queued(
-    mailbox: &hub_mailbox::MailboxService,
-    device: &Device,
-    account: AccountId,
-) -> usize {
-    let inbox = device
+/// Every retained own source must reach its current hard-placement completion before shutdown.
+fn own_work_pending(device: &Device, account: AccountId) -> bool {
+    let page = device
         .app
-        .current_manifest_authority(account)
-        .unwrap()
-        .manifest()
-        .id_body
-        .mailbox_inbox_id;
-    mailbox
         .store()
-        .queued_items(inbox, now_ms())
-        .unwrap()
-        .iter()
-        .filter(|item| item.submitting_account == account)
-        .count()
+        .mailbox()
+        .due_sends(account, u64::MAX, None, 64)
+        .unwrap();
+    assert!(!page.more, "the bounded fixture must fit one send page");
+    device.carrier_intents() > 0
+        || page.rows.iter().any(|row| {
+            row.kind == hub_core::mailbox::copy::InnerKind::OWN_HISTORY && !row.hard_complete
+        })
 }
 
 /// Pairs `joiner` through `approver`'s running network, then starts the joiner's network.
-async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailboxRoute) {
+async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &Mailbox) {
     let pending = PendingDevicePairing::start(
         Arc::clone(&joiner.app),
         EndpointMode::LocalOnly,
@@ -568,27 +563,29 @@ async fn pair(approver: &mut Device, joiner: &mut Device, mailbox: &DefaultMailb
 }
 
 struct Mailbox {
-    service: hub_mailbox::MailboxService,
-    route: DefaultMailboxRoute,
+    service: Option<hub_mailbox::hosting::HostedService>,
+    catalog: hub_net::mailbox_catalog::MailboxCatalog,
     _directory: tempfile::TempDir,
 }
 
 impl Mailbox {
     async fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let service = hub_mailbox::MailboxService::start(
-            hub_mailbox::MailboxServiceConfig::load_or_create(
-                Some(directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
+        let service = current_mailbox::start(directory.path()).await;
+        let entry = service.service().catalog_entry().unwrap();
+        let pin = hub_net::mailbox_probe::StorePin::configured(
+            entry.store_id,
+            service.service().service_key(),
+        );
+        let loaded = hub_net::mailbox_catalog::MailboxCatalog::from_configuration(vec![(
+            pin,
+            hub_core::codec::CanonicalBytes::from_value(&entry).unwrap(),
+        )])
         .unwrap();
-        let route = DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr()).unwrap();
+        assert!(loaded.issues.is_empty());
         Self {
-            service,
-            route,
+            service: Some(service),
+            catalog: loaded.catalog,
             _directory: directory,
         }
     }
@@ -601,20 +598,20 @@ async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
     d1.app
         .create_account(InitialVaultProtector::WindowsUser)
         .unwrap();
-    d1.start(&mailbox.route).await;
+    d1.start(mailbox).await;
     let mut friend = Device::open("friend");
     friend
         .app
         .create_account(InitialVaultProtector::WindowsUser)
         .unwrap();
-    friend.start(&mailbox.route).await;
+    friend.start(mailbox).await;
     let account = d1.account();
     let friend_account = friend.account();
 
     let mut d2 = Device::open("d2");
-    pair(&mut d1, &mut d2, &mailbox.route).await;
+    pair(&mut d1, &mut d2, mailbox).await;
     let mut d3 = Device::open("d3");
-    pair(&mut d1, &mut d3, &mailbox.route).await;
+    pair(&mut d1, &mut d3, mailbox).await;
     until(
         &mut [&mut d1, &mut d2, &mut d3, &mut friend],
         friend_account,
@@ -710,7 +707,7 @@ async fn shut_down(devices: [Device; 4], mailbox: Mailbox) {
             unlocked.lock();
         }
     }
-    mailbox.service.shutdown().await.unwrap();
+    mailbox.service.unwrap().shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -740,7 +737,7 @@ async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_whi
         d3.stop().await;
         let d2_cursor = d2.cursor_in(&d1);
         let d3_cursor = d3.cursor_in(&d1);
-        let copies_before = accepted_copies();
+        let copies_before = committed_copies();
 
         // d1, alone: sends m1 and m2, edits and reacts to m1, deletes m2, reads the friend's DM.
         let m1 = d1.send_text(friend_account, "m1 sent while the siblings are away");
@@ -806,16 +803,18 @@ async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_whi
             friend_account,
             "d1's carrier intents settled",
             Duration::from_secs(30),
-            |devices| devices[0].carrier_intents() == 0,
+            |devices| !own_work_pending(devices[0], account),
         )
         .await;
-        let carried = accepted_copies() - copies_before;
-        let queued = own_items_queued(&mailbox.service, &d1, account);
-        eprintln!("mailbox copies d1 submitted: {carried}; own-account items queued: {queued}");
+        let carried = committed_copies() - copies_before;
+        assert!(
+            carried > 0,
+            "current service confirmed the offline own copies"
+        );
         d1.stop().await;
 
         // d2 returns while d1 and d3 are away: only the mailbox holds d1's changes.
-        d2.start(&mailbox.route).await;
+        d2.start(&mailbox).await;
         until(
             &mut [&mut d2, &mut friend],
             friend_account,
@@ -825,10 +824,6 @@ async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_whi
         )
         .await;
         assert!(carried > 0, "d1 put no copy into the mailbox");
-        assert!(
-            queued > 0,
-            "the mailbox held no own-account copy when d1 left"
-        );
         assert!(d1.network.is_none() && d3.network.is_none());
         assert_eq!(
             d2.cursor_in(&d1),
@@ -837,7 +832,7 @@ async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_whi
         );
 
         // d3 returns too, d1 still away.
-        d3.start(&mailbox.route).await;
+        d3.start(&mailbox).await;
         until(
             &mut [&mut d2, &mut d3, &mut friend],
             friend_account,
@@ -854,7 +849,7 @@ async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_whi
 
         // d1 returns: live sync converges with the copies the others admitted, without a
         // duplicate, and the mailbox holds no own-account copy any more.
-        d1.start(&mailbox.route).await;
+        d1.start(&mailbox).await;
         until(
             &mut [&mut d1, &mut d2, &mut d3, &mut friend],
             friend_account,
@@ -877,15 +872,6 @@ async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_whi
                 device.summary(friend_account)
             );
         }
-        until(
-            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
-            friend_account,
-            "no own-account copy left in the mailbox",
-            Duration::from_secs(30),
-            |devices| own_items_queued(&mailbox.service, &*devices[0], account) == 0,
-        )
-        .await;
-
         shut_down([d1, d2, d3, friend], mailbox).await;
     })
     .await
@@ -901,7 +887,7 @@ async fn online_siblings_get_sent_dms_live_without_a_mailbox_copy() {
         let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
         let account = d1.account();
         let friend_account = friend.account();
-        let copies_before = accepted_copies();
+        let copies_before = committed_copies();
 
         let sent = (0..5)
             .map(|index| d1.send_text(friend_account, &format!("live DM {index}")))
@@ -926,11 +912,11 @@ async fn online_siblings_get_sent_dms_live_without_a_mailbox_copy() {
         .await;
         assert_eq!(d1.carrier_intents(), 0, "{}", d1.summary(friend_account));
         assert_eq!(
-            accepted_copies(),
+            committed_copies(),
             copies_before,
             "the author submitted a mailbox copy although every sibling was online"
         );
-        assert_eq!(own_items_queued(&mailbox.service, &d1, account), 0);
+        assert!(!own_work_pending(&d1, account));
 
         shut_down([d1, d2, d3, friend], mailbox).await;
     })
@@ -995,8 +981,8 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
         )
         .await;
         d2.stop().await;
-        d1.start(&mailbox.route).await;
-        d3.start(&mailbox.route).await;
+        d1.start(&mailbox).await;
+        d3.start(&mailbox).await;
         until(
             &mut [&mut d1, &mut d3, &mut friend],
             friend_account,
@@ -1039,7 +1025,7 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
         drive_for(&mut [&mut d1, &mut d3, &mut friend], Duration::from_secs(5)).await;
 
         // d2 returns and lists it as its siblings do.
-        d2.start(&mailbox.route).await;
+        d2.start(&mailbox).await;
         until(
             &mut [&mut d1, &mut d2, &mut d3, &mut friend],
             friend_account,
@@ -1056,8 +1042,8 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
 }
 
 async fn accept_on_a_different_sibling(mailbox_down: bool) {
-    let mailbox = Mailbox::start().await;
-    let mut service = Some(mailbox.service);
+    let mut mailbox = Mailbox::start().await;
+    let mut service = mailbox.service.take();
     let mut d1 = Device::open("pending-d1");
     let mut friend = Device::open("pending-friend");
     for device in [&mut d1, &mut friend] {
@@ -1065,14 +1051,14 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
             .app
             .create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
-        device.start(&mailbox.route).await;
+        device.start(&mailbox).await;
     }
     let account = d1.account();
     let peer = friend.account();
     let mut d2 = Device::open("pending-d2");
     let mut d3 = Device::open("pending-d3");
-    pair(&mut d1, &mut d2, &mailbox.route).await;
-    pair(&mut d1, &mut d3, &mailbox.route).await;
+    pair(&mut d1, &mut d2, &mailbox).await;
+    pair(&mut d1, &mut d3, &mailbox).await;
     until(
         &mut [&mut d1, &mut d2, &mut d3, &mut friend],
         peer,
@@ -1119,8 +1105,8 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
         service.take().unwrap().shutdown().await.unwrap();
     }
     // With the mailbox already down, only direct sibling routes can supply this card.
-    d1.start(&mailbox.route).await;
-    d3.start(&mailbox.route).await;
+    d1.start(&mailbox).await;
+    d3.start(&mailbox).await;
     until(
         &mut [&mut d1, &mut d2, &mut d3, &mut friend],
         peer,
@@ -1148,7 +1134,7 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
         accepted.delivery.path,
         hub_app::FriendDeliveryPath::DirectReceipt
     );
-    d2.start(&mailbox.route).await;
+    d2.start(&mailbox).await;
     until(
         &mut [&mut d1, &mut d2, &mut d3, &mut friend],
         peer,

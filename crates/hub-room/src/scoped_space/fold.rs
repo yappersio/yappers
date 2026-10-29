@@ -889,9 +889,9 @@ type OverrideWrites = BTreeMap<
     BTreeMap<RoomOperationId, ScopedPermissionWrite>,
 >;
 
-fn permission_frontier<'a>(
-    writes: &'a BTreeMap<RoomOperationId, ScopedPermissionWrite>,
-) -> Vec<(RoomOperationId, &'a ScopedPermissionWrite)> {
+fn permission_frontier(
+    writes: &BTreeMap<RoomOperationId, ScopedPermissionWrite>,
+) -> Vec<(RoomOperationId, &ScopedPermissionWrite)> {
     writes
         .iter()
         .filter(|(id, write)| {
@@ -3498,20 +3498,20 @@ fn authorize_governance(
         Ok(decoded) => decoded,
         Err(_) => return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload),
     };
-    if let Some(genesis) = &state.genesis {
-        if let Some(restriction) = genesis.identity.group_restriction(operation, &decoded) {
-            let authority = require_permission(
-                state,
-                operation,
-                RoomPermissions::NONE,
-                ScopedRejectReason::RolePermissionDenied,
-            );
-            return if authority == ScopedAuthorization::Admit {
-                ScopedAuthorization::NoEffect(restriction.into())
-            } else {
-                authority
-            };
-        }
+    if let Some(genesis) = &state.genesis
+        && let Some(restriction) = genesis.identity.group_restriction(operation, &decoded)
+    {
+        let authority = require_permission(
+            state,
+            operation,
+            RoomPermissions::NONE,
+            ScopedRejectReason::RolePermissionDenied,
+        );
+        return if authority == ScopedAuthorization::Admit {
+            ScopedAuthorization::NoEffect(restriction.into())
+        } else {
+            authority
+        };
     }
     if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
         && group_approval_required_at(state, operation)
@@ -3595,10 +3595,10 @@ fn authorize_governance(
         DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(action) => {
             // As an access grant to a role: the channel record's causal
             // past is the channel's, never the Space role's definition.
-            if let RoomPermissionOverrideTarget::Role { role_id } = action.target {
-                if let Err(verdict) = granted_role_standing(state, operation, role_id) {
-                    return verdict;
-                }
+            if let RoomPermissionOverrideTarget::Role { role_id } = action.target
+                && let Err(verdict) = granted_role_standing(state, operation, role_id)
+            {
+                return verdict;
             }
             let authority = require_channel_permission(
                 state,
@@ -3988,14 +3988,12 @@ fn authorize_target_invite_created(
     if permission != ScopedAuthorization::Admit {
         return permission;
     }
-    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
-        if let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
+    if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
+        && let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
             decode_room_scoped_control_action(operation)
-        {
-            if let Some(link) = invite.ext.link {
-                return group_link_admits(state, operation, link);
-            }
-        }
+        && let Some(link) = invite.ext.link
+    {
+        return group_link_admits(state, operation, link);
     }
     permission
 }
@@ -4085,12 +4083,11 @@ fn authorize_target_invite_accepted(
             if state.ineffective.contains_key(id) {
                 continue;
             }
-            if let Some(record) = state.admitted.get(id) {
-                if let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(join)) =
+            if let Some(record) = state.admitted.get(id)
+                && let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(join)) =
                     decode_room_scoped_control_action(record)
-                {
-                    memberships.insert(*id, join.target_account_id);
-                }
+            {
+                memberships.insert(*id, join.target_account_id);
             }
         }
         for (id, denial) in &state.denials {

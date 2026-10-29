@@ -67,10 +67,10 @@ pub fn create_pairing_authorization_proposal_with_slot_proposals(
     initiator: &DeviceKeyBundle,
     transcript: &PairingPreAuthorizationTranscript,
     initial_route: Option<DeviceRouteEnvelope>,
-    batch: &hub_core::mailbox_next::bootstrap::SlotProposalBatch,
+    batch: &hub_core::mailbox::bootstrap::SlotProposalBatch,
 ) -> Result<PairingAuthorizationProposal, CryptoError> {
     let mut proposal = create_pairing_authorization_proposal(initiator, transcript, initial_route)?;
-    crate::mailbox_next::verify_pairing_slot_proposals(batch, transcript)?;
+    crate::mailbox::verify_pairing_slot_proposals(batch, transcript)?;
     proposal.ext.slot_proposals = Some(
         hub_core::pairing::PairingSlotProposals::from_batch(batch)
             .map_err(crate::canonical::error)?,
@@ -94,7 +94,7 @@ pub fn verify_pairing_authorization_proposal(
     validate_hpke_public_key(proposal.encryption_public_key)?;
     if let Some(proposals) = &proposal.ext.slot_proposals {
         let batch = proposals.decode().map_err(crate::canonical::error)?;
-        crate::mailbox_next::verify_pairing_slot_proposals(&batch, transcript)?;
+        crate::mailbox::verify_pairing_slot_proposals(&batch, transcript)?;
     }
     Ok(VerifiedPairingAuthorizationProposal(proposal.clone()))
 }

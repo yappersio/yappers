@@ -569,7 +569,7 @@ fn worst(samples: &[Option<Duration>]) -> Option<Duration> {
 
 /// The `p` percentile of `samples`, nearest rank, sorting them; `None` when
 /// there is none. The counter latencies' own percentile, none ever missing.
-fn percentile_of(samples: &mut Vec<Duration>, p: f64) -> Option<Duration> {
+fn percentile_of(samples: &mut [Duration], p: f64) -> Option<Duration> {
     if samples.is_empty() {
         return None;
     }
@@ -654,12 +654,11 @@ fn count_window(
                 class,
                 ..
             } => {
-                if let Some((from, to)) = repair_asks.remove(&(*device, *room, *peer, *operation)) {
-                    if matches!(class, hub_app::lab_support::LabRepairAnswer::NotHeldFloor)
-                        && to > from
-                    {
-                        counters.repair_asks_below_answerer_floor += 1;
-                    }
+                if let Some((from, to)) = repair_asks.remove(&(*device, *room, *peer, *operation))
+                    && matches!(class, hub_app::lab_support::LabRepairAnswer::NotHeldFloor)
+                    && to > from
+                {
+                    counters.repair_asks_below_answerer_floor += 1;
                 }
                 *counters.repair_answers.entry(class.name()).or_default() += 1;
             }
@@ -837,10 +836,10 @@ fn count_tail(
         if let LabCounterEvent::RepairServed {
             asked, held, sent, ..
         } = record
+            && sent.is_empty()
+            && asked.iter().any(|id| held.contains(id))
         {
-            if sent.is_empty() && asked.iter().any(|id| held.contains(id)) {
-                *counters.tail_verdict.get_mut(TAIL_ROWS[5]).unwrap() += 1;
-            }
+            *counters.tail_verdict.get_mut(TAIL_ROWS[5]).unwrap() += 1;
         }
     }
     let mut used_peers = BTreeSet::new();
@@ -2079,6 +2078,10 @@ fn verified_dependency_trace(
         }
         _ => "unobserved".to_owned(),
     };
+    #[expect(
+        clippy::type_complexity,
+        reason = "The diagnostic formats the captured timestamp, sender, subtype, predecessor, hold and frame together."
+    )]
     let show = |value: Option<(
         std::time::Instant,
         AccountId,
@@ -2180,6 +2183,10 @@ impl PresenceWireTrace {
         )
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The lab records exact writer/reader frame context while updating independently bounded trace and pair counters."
+)]
 fn record_presence_frame(
     traces: &mut VecDeque<PresenceWireTrace>,
     evictions: &mut u64,
@@ -2286,29 +2293,29 @@ impl WireCount {
             if counting {
                 *totals.entry(kind).or_default() += frame_len as u64;
             }
-            if write.stream != 0 {
-                if let Ok(frame) = decode_canonical_body::<RoomScopedFrame>(body) {
-                    if counting {
-                        record_operation_frame_traces(
-                            frame_traces,
-                            &frame,
-                            write.writer,
-                            write.reader,
-                            Instant::now().into_std(),
-                        );
-                    }
-                    if let Some(room) = presence_room {
-                        record_presence_frame(
-                            presence_traces,
-                            presence_evictions,
-                            presence_pairs,
-                            presence_pairs_overflow,
-                            room,
-                            &frame,
-                            write.writer,
-                            write.reader,
-                        );
-                    }
+            if write.stream != 0
+                && let Ok(frame) = decode_canonical_body::<RoomScopedFrame>(body)
+            {
+                if counting {
+                    record_operation_frame_traces(
+                        frame_traces,
+                        &frame,
+                        write.writer,
+                        write.reader,
+                        Instant::now().into_std(),
+                    );
+                }
+                if let Some(room) = presence_room {
+                    record_presence_frame(
+                        presence_traces,
+                        presence_evictions,
+                        presence_pairs,
+                        presence_pairs_overflow,
+                        room,
+                        &frame,
+                        write.writer,
+                        write.reader,
+                    );
                 }
             }
         });

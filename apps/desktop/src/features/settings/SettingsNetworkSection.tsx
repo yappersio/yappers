@@ -6,7 +6,7 @@ import {
   getMailboxSettings,
   setMailboxSettings,
   testMailbox,
-  type MailboxRoute,
+  type MailboxCatalogSource,
   type MailboxSettings,
 } from "../../bridge/mailboxSettingsBridge";
 import {
@@ -68,17 +68,13 @@ const MAILBOX_PROBE_EVERY_MS = 60_000;
 export type MailboxProbe = "checking" | "answering" | "down";
 
 /** The custom mailbox's route while the account uses it, else `null`. */
-function customMailboxRoute(mailbox: MailboxSettings | null): MailboxRoute | null {
-  return mailbox !== null && mailbox.choice === "custom" ? mailbox.customRoute : null;
+function customMailboxRoute(mailbox: MailboxSettings | null): MailboxCatalogSource | null {
+  return mailbox !== null && mailbox.choice === "custom" ? mailbox.customSources?.[0] ?? null : null;
 }
 
-/** The host a mailbox route names: its first relay's, else its first direct address's. */
-function mailboxRouteHost(route: MailboxRoute): string {
-  const relay = route.relay_urls[0];
-  if (relay !== undefined) return relayHost(relay);
-  const address = route.direct_addresses[0] ?? "";
-  const port = address.lastIndexOf(":");
-  return port > 0 ? address.slice(0, port) : address;
+/** Stable configured service identity; endpoint hints are not mailbox identity. */
+function mailboxRouteHost(source: MailboxCatalogSource): string {
+  return source.storeId.map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** One write's outcome, its refusal's code kept for the toast. */
@@ -453,7 +449,7 @@ export function NetworkSettingsView({
   /** The newest relay status, by its `seq`, from the settings, a save's answer or the event. */
   status: RelayStatus | null;
   /** The custom mailbox the account uses, whose status row shows; `null` for none. */
-  mailboxRoute?: MailboxRoute | null;
+  mailboxRoute?: MailboxCatalogSource | null;
   /** Its last probe, `null` before one or when the probe could not run. */
   mailboxProbe?: MailboxProbe | null;
   onUseYappersMailbox?(): void;

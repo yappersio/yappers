@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::fixture::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     error::{ErrorCode, ErrorReply},
     inbox::Pending,
 };

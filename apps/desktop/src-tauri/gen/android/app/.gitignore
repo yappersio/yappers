@@ -4,4 +4,4 @@
 /tauri.build.gradle.kts
 /proguard-tauri.pro
 /tauri.properties
-/src/main/assets/operator-mailbox.json
+/src/main/assets/mailbox-catalog.json

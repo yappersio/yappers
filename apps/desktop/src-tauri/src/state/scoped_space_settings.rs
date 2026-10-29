@@ -1613,38 +1613,22 @@ mod tests {
     }
 
     /// The directories and the mailbox [`ready_networked_state`] keeps, and its state.
-    type NetworkedState = (
-        [tempfile::TempDir; 2],
-        hub_mailbox::MailboxService,
-        DesktopState,
-    );
+    type NetworkedState = (tempfile::TempDir, DesktopState);
 
     /// A ready account whose network is configured on the local-only
     /// transport, naming a local mailbox: an avatar download then takes the
     /// running network's fetcher and parks in its transfer (R-DESK-2). The
     /// directories and the mailbox must outlive the state.
     async fn ready_networked_state() -> NetworkedState {
-        let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox = hub_mailbox::MailboxService::start(
-            hub_mailbox::MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                hub_net::EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(directory.path()),
-            Some(crate::network::DesktopNetworkConfig::local(route)),
+            Some(crate::network::DesktopNetworkConfig::local()),
         )
         .unwrap();
         state.create_account().await.unwrap();
         state.initialize_content_storage().await.unwrap();
-        ([mailbox_directory, directory], mailbox, state)
+        (directory, state)
     }
 
     /// ADR 0055 plan slice S41d: a channel's rename and topic show in its
@@ -2264,7 +2248,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_avatar_fetch_ends_when_shutdown_begins() {
         timeout(Duration::from_secs(60), async {
-            let (_directories, _mailbox, state) = ready_networked_state().await;
+            let (_directory, state) = ready_networked_state().await;
             let state = Arc::new(state);
             let gate = DesktopAsyncContentTestGate::default();
             state

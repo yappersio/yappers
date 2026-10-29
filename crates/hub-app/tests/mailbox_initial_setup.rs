@@ -1,12 +1,10 @@
 //! Actual root-vault fresh setup uses admitted service material and real device-derived slots.
 //! Service-signed test admissions exercise composition; no remote Allocate or publication is claimed.
-use hub_app::mailbox_next::initial_setup::{
-    InitialSetupError, InitialStore, compose_initial_state,
-};
+use hub_app::mailbox::initial_setup::{InitialSetupError, InitialStore, compose_initial_state};
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBody, CanonicalBytes},
-    mailbox_next::{
+    mailbox::{
         ids::StoreId,
         provisioning::{AllocationCertificate, Plan},
         replies::DescribeReply,
@@ -16,10 +14,10 @@ use hub_core::{
 };
 use hub_crypto::{
     RootVaultSession, VaultPassword, VaultRecordKind,
-    mailbox_next::{MailboxSigningKey, verify_roster},
+    mailbox::{MailboxSigningKey, verify_roster},
 };
 use hub_net::mailbox_probe::{StorePin, VerifiedStoreRoute, verify_probe_description};
-use hub_store::{VaultKey, mailbox_next::test_support::Entropy};
+use hub_store::{VaultKey, mailbox::test_support::Entropy};
 use hub_viewbase::ValidatedMailboxAuthority;
 #[path = "support/current_account.rs"]
 #[allow(
@@ -66,7 +64,7 @@ fn admission(
                 region: BoundedBytes::new(b"isolated-test".to_vec()).unwrap(),
                 relays: BoundedVec::new(Vec::new()).unwrap(),
                 issued_at: 1000,
-                expires_at: 1000 + hub_crypto::mailbox_next::DESCRIPTOR_LIFETIME_MS,
+                expires_at: 1000 + hub_crypto::mailbox::DESCRIPTOR_LIFETIME_MS,
                 optional_flags: 0,
                 plan: plan.clone(),
                 signature: Ed25519Signature::from_bytes([0; 64]),

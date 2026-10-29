@@ -49,6 +49,7 @@ const REPAIR_STATE_VERSION: u8 = 1;
 #[cfg(test)]
 thread_local! {
     static BATCH_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    #[expect(clippy::type_complexity, reason = "The thread-local fixture hook mutates the store between bounded repair batches.")]
     static BETWEEN_BATCHES: std::cell::RefCell<Option<Box<dyn FnMut(&Store)>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -224,7 +225,8 @@ pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
             Err(failure) => failure.to_string(),
         };
         let failure = *blake3::hash(failure.as_bytes()).as_bytes();
-        let state = match load_state(store).map_err(map_error)? {
+
+        match load_state(store).map_err(map_error)? {
             Some(state) if state.phase == Phase::Done && state.failure == failure => {
                 return Err(StoreError::Corrupt(
                     "an earlier repair of this archive failure did not fix it",
@@ -238,8 +240,7 @@ pub(crate) fn repair(store: &Store) -> Result<(), StoreError> {
                 quarantined: 0,
                 reindex_files: false,
             },
-        };
-        state
+        }
     };
     while state.phase != Phase::Done {
         state = run_batch(store, state).map_err(map_error)?;
@@ -330,7 +331,7 @@ fn byte_rows(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     cursor: Option<&[u8]>,
     start: &[u8],
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>, MessageArchiveStoreError> {
+) -> Result<Vec<crate::OwnedRow>, MessageArchiveStoreError> {
     let lower = cursor.map_or(Bound::Included(start), Bound::Excluded);
     let mut rows = Vec::new();
     for row in table.range::<&[u8]>((lower, Bound::Unbounded))? {
@@ -967,10 +968,10 @@ fn log_rows(
             }
             Some(other) if other == history_seq => {}
             _ => {
-                if let Some(other) = indexed {
-                    if row_names(write, other, value)? {
-                        remove_log_key(write, &log_row_key(other))?;
-                    }
+                if let Some(other) = indexed
+                    && row_names(write, other, value)?
+                {
+                    remove_log_key(write, &log_row_key(other))?;
                 }
                 write
                     .open_table(schema::MESSAGE_ARCHIVE_LOG)?
@@ -1372,6 +1373,10 @@ fn log_fill(
 const REACTION_RECOVERY_KEY_BYTES: usize = 1024;
 const REACTION_RECOVERY_VALUE_BYTES: usize = hub_crypto::MAX_SEALED_LOCAL_MESSAGE_BYTES + 512;
 
+#[expect(
+    clippy::type_complexity,
+    reason = "The persisted repair cursor resumes a table key and a distinct fixed-size reaction-group key."
+)]
 fn reaction_cursor(
     cursor: Option<Vec<u8>>,
 ) -> Result<(Option<Vec<u8>>, Option<[u8; 112]>), MessageArchiveStoreError> {

@@ -200,13 +200,12 @@ impl DatabaseHandle {
         };
         let mut first = open()?;
         let initially_repaired = first.repaired;
-        if let Some(progress) = progress {
-            if let Err(error) = crate::startup_compaction::run(&mut first.database, &path, progress)
-            {
-                tracing::warn!(%error, "optional compaction unavailable; opening normally");
-                drop(first);
-                first = open()?;
-            }
+        if let Some(progress) = progress
+            && let Err(error) = crate::startup_compaction::run(&mut first.database, &path, progress)
+        {
+            tracing::warn!(%error, "optional compaction unavailable; opening normally");
+            drop(first);
+            first = open()?;
         }
         let first = Arc::new(first);
         let repaired = AtomicBool::new(initially_repaired || first.repaired);

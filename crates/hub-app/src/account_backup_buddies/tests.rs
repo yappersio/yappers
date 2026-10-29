@@ -117,13 +117,24 @@ struct BuddyServer {
 }
 
 impl BuddyServer {
-    async fn start(app: Arc<HubApp>, route: &crate::DefaultMailboxRoute) -> Self {
+    async fn start(app: Arc<HubApp>) -> Self {
         let node = app
             .unlock_local_device_password(&VaultPassword::new(PASSWORD), now_ms())
             .unwrap()
             .bind(hub_net::EndpointMode::LocalOnly)
             .await
             .unwrap();
+        let root = root(&app);
+        let mnemonic = hub_crypto::AccountMnemonic::import(&root.backup_words()).unwrap();
+        let authority = app
+            .current_manifest_authority(node.identity().account_id())
+            .unwrap();
+        crate::friend_test_support::install_local(
+            &app,
+            &mnemonic,
+            node.signing_device(),
+            authority.operations(),
+        );
         node.prepare_local_hub_card(&app, now_ms()).unwrap();
         let identity = node.identity();
         let device = node.shared_signing_device();
@@ -202,37 +213,73 @@ async fn befriend(
     friend: &HubApp,
     friend_server: &BuddyServer,
 ) {
+    crate::friend_test_support::know_peer(owner, friend);
+    crate::friend_test_support::know_peer(friend, owner);
     let card = friend
         .prepared_local_hub_card(now_ms())
         .unwrap()
         .unwrap()
         .card()
         .clone();
-    let request = bounded(
-        crate::friend_request_outbound::send_friend_request_on_endpoint(
-            owner,
-            owner_server.node.endpoint(),
-            &owner_server.node.shared_signing_device(),
+    let now = now_ms();
+    let request = owner
+        .friend_authoring()
+        .request(
+            owner_server.node.shared_signing_device(),
+            owner
+                .current_manifest_authority(owner_server.account())
+                .unwrap(),
+            owner.prepared_local_hub_card(now).unwrap().unwrap().card(),
             &card,
             hub_core::friend::FriendDisplayName::new("Backup owner".to_owned()).unwrap(),
-            None,
-            now_ms(),
-        ),
-    )
+            now,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    bounded(hub_net::FriendRequestClient::new().send_request(
+        owner_server.node.endpoint(),
+        friend_server.node.endpoint().addr(),
+        &request.request,
+    ))
     .await
     .unwrap();
-    bounded(
-        crate::friend_request_outbound::send_friend_accept_on_endpoint(
-            friend,
-            friend_server.node.identity(),
-            friend_server.node.endpoint(),
-            &friend_server.node.shared_signing_device(),
+    crate::friend_test_support::admit_request(
+        friend,
+        friend_server.node.signing_device(),
+        &request.request,
+        owner
+            .current_manifest_authority(owner_server.account())
+            .unwrap()
+            .operations(),
+        now + 1,
+    )
+    .unwrap();
+    let accepted = friend
+        .friend_authoring()
+        .accept(
+            friend_server.node.shared_signing_device(),
+            friend
+                .current_manifest_authority(friend_server.account())
+                .unwrap(),
+            &card,
+            owner_server.account(),
             request.request_id,
             now_ms(),
-        ),
-    )
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let receipt = bounded(hub_net::FriendRequestClient::new().send(
+        friend_server.node.endpoint(),
+        owner_server.node.endpoint().addr(),
+        &hub_net::FriendControlBody::decision(accepted.decision),
+        &accepted.authority_plan,
+    ))
     .await
     .unwrap();
+    friend
+        .deliveries()
+        .apply_receipt_exchange(&receipt, now_ms())
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -248,9 +295,8 @@ async fn mutual_buddies_hold_challenge_and_return_a_backup_and_revocation_drops_
     )
     .await
     .unwrap();
-    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let owner_server = bounded(BuddyServer::start(Arc::clone(&owner), &route)).await;
-    let friend_server = bounded(BuddyServer::start(Arc::clone(&friend), &route)).await;
+    let owner_server = bounded(BuddyServer::start(Arc::clone(&owner))).await;
+    let friend_server = bounded(BuddyServer::start(Arc::clone(&friend))).await;
     befriend(&owner, &owner_server, &friend, &friend_server).await;
     let (owner_account, friend_account) = (owner_server.account(), friend_server.account());
     let owner_root = root(&owner);
@@ -421,8 +467,7 @@ async fn a_strangers_offer_is_refused_before_its_file_is_read() {
     )
     .await
     .unwrap();
-    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let server = bounded(BuddyServer::start(Arc::clone(&holder), &route)).await;
+    let server = bounded(BuddyServer::start(Arc::clone(&holder))).await;
     let stranger_account = AccountId::from_bytes([0x35; 32]);
     let stranger = bounded(
         hub_net::EndpointConfig::new(
@@ -501,8 +546,7 @@ async fn an_offer_waits_for_the_holders_work_permits() {
     )
     .await
     .unwrap();
-    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let server = bounded(BuddyServer::start(Arc::clone(&holder), &route)).await;
+    let server = bounded(BuddyServer::start(Arc::clone(&holder))).await;
     let stranger_account = AccountId::from_bytes([0x38; 32]);
     let stranger = bounded(
         hub_net::EndpointConfig::new(

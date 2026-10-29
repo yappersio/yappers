@@ -13,7 +13,7 @@ use crate::{
 use hub_core::{
     bounded::BoundedVec,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         copy::{Copy, Wake},
         grants::Grant,
         ids::{AllocationId, SlotId},
@@ -315,7 +315,7 @@ impl Store {
 fn writer_rate(
     tx: &WriteTransaction,
     placement: &Placement<'_>,
-    grant: hub_core::mailbox_next::ids::GrantId,
+    grant: hub_core::mailbox::ids::GrantId,
     now: u64,
     ciphertext: usize,
 ) -> Result<()> {

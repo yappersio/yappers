@@ -650,6 +650,10 @@ impl DesktopState {
     /// with no lock held -- a large file makes it slow -- and frames the DM
     /// under `operations`, then queues it through `send_packet`, which takes
     /// what it needs itself.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "DM authoring keeps the exact peer target, reply, selected file lease and photo policy under one operation."
+    )]
     async fn author_dm_attachments(
         &self,
         peer_account_id: String,
@@ -1923,19 +1927,19 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(120), async {
                 let directory_a = tempfile::tempdir().unwrap();
                 let directory_b = tempfile::tempdir().unwrap();
-                let state_a = DesktopState::open_embedded_with_options(
+                let state_a = DesktopState::open_runtime_with_options(
                     Some(directory_a.path()),
                     false,
                     EndpointMode::LocalOnly,
-                    None,
+                    Default::default(),
                 )
                 .await
                 .unwrap();
-                let state_b = DesktopState::open_embedded_with_options(
+                let state_b = DesktopState::open_runtime_with_options(
                     Some(directory_b.path()),
                     false,
                     EndpointMode::LocalOnly,
-                    None,
+                    Default::default(),
                 )
                 .await
                 .unwrap();

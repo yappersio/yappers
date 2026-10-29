@@ -472,17 +472,16 @@ impl crate::HubApp {
     /// Requests existing root recovery after an authenticated control fence.
     /// The hint grants no authority; the recovery owner verifies gathered evidence independently.
     pub(crate) fn request_root_reconcile_restore(&self, identity: hub_store::LocalIdentity) {
-        if identity.kind() == hub_store::LocalIdentityKind::Root {
-            if !self
+        if identity.kind() == hub_store::LocalIdentityKind::Root
+            && !self
                 .account_restore
                 .root_reconcile_requested
                 .swap(true, Ordering::AcqRel)
-            {
-                let _ = self.publish_state_invalidation(
-                    identity.account_id(),
-                    [crate::StateInvalidationScope::NetworkRoutes],
-                );
-            }
+        {
+            let _ = self.publish_state_invalidation(
+                identity.account_id(),
+                [crate::StateInvalidationScope::NetworkRoutes],
+            );
         }
     }
     pub fn account_restore_status(&self) -> hub_store::StoreResult<Option<AccountRestoreStatus>> {

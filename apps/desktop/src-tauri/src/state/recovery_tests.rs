@@ -7,24 +7,10 @@ use std::{
 };
 
 use hub_app::{RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig};
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::EndpointMode;
 
 use super::*;
 use crate::network::{clear_before_full_network_start_hook, set_before_full_network_start_hook};
 use crate::state::recovery_test_support::stage_missing_peer_governance;
-
-async fn local_network_config() -> (tempfile::TempDir, MailboxService, DesktopNetworkConfig) {
-    let directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(Some(directory.path()), EndpointMode::LocalOnly)
-            .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-    (directory, mailbox, DesktopNetworkConfig::local(route))
-}
 
 async fn ready_state(
     network_config: Option<DesktopNetworkConfig>,
@@ -87,7 +73,7 @@ async fn detached_recovery_drop_records_exact_first_writer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovery_success_joins_before_full_network_start_boundary() {
-    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let config = DesktopNetworkConfig::local();
     let (_directory, state, identity) = ready_state(Some(config)).await;
     *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
     let starts = Arc::new(AtomicUsize::new(0));
@@ -110,12 +96,11 @@ async fn recovery_success_joins_before_full_network_start_boundary() {
         StartupAccount::Ready(active) if active.account_id() == identity.account_id()
     ));
     assert_eq!(state.network.lock().await.owner_kind(), None);
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn fatal_recovery_state_never_starts_any_network_owner() {
-    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let config = DesktopNetworkConfig::local();
     let (_directory, state, identity) = ready_state(Some(config)).await;
     *state.account.lock().unwrap() = StartupAccount::RecoveryRequired(Some(identity));
     let starts = Arc::new(AtomicUsize::new(0));
@@ -139,7 +124,6 @@ async fn fatal_recovery_state_never_starts_any_network_owner() {
         AccountSnapshot::RecoveryRequired { .. }
     ));
     clear_before_full_network_start_hook(identity.account_id(), session);
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -167,7 +151,7 @@ async fn shutdown_joins_recovery_and_releases_account_owner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stale_recovery_monitor_cannot_replace_newer_account_state() {
-    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let config = DesktopNetworkConfig::local();
     let (_directory, state, identity) = ready_state(Some(config)).await;
     let state = Arc::new(state);
     *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
@@ -199,12 +183,11 @@ async fn stale_recovery_monitor_cannot_replace_newer_account_state() {
         StartupAccount::Uninitialized
     ));
     assert_eq!(state.network.lock().await.owner_kind(), None);
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generation_change_between_check_and_wait_cannot_be_lost() {
-    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let config = DesktopNetworkConfig::local();
     let account_directory = tempfile::tempdir().unwrap();
     let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
     initial.create_account().await.unwrap();
@@ -244,12 +227,11 @@ async fn generation_change_between_check_and_wait_cannot_be_lost() {
     assert_eq!(state.network.lock().await.owner_kind(), Some("recovery"));
     state.shutdown_network().await;
     assert_eq!(state.network.lock().await.owner_kind(), None);
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn full_and_recovery_owners_cannot_coexist() {
-    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let config = DesktopNetworkConfig::local();
     let (_directory, state, identity) = ready_state(None).await;
     let mut network = DesktopNetwork::new(Some(config), 0);
     network
@@ -263,7 +245,6 @@ async fn full_and_recovery_owners_cannot_coexist() {
     assert_eq!(network.owner_kind(), Some("recovery"));
     assert!(!network.is_running());
     network.shutdown().await.unwrap();
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -274,7 +255,7 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
     let staged = stage_missing_peer_governance(&initial, 141).await;
     drop(initial);
 
-    let (_mailbox_directory, mailbox, config) = local_network_config().await;
+    let config = DesktopNetworkConfig::local();
     let state = Arc::new(
         DesktopState::open_with_network(Some(account_directory.path()), Some(config)).unwrap(),
     );
@@ -341,7 +322,6 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
     }
     state.shutdown_network().await;
     assert_eq!(state.network.lock().await.owner_kind(), None);
-    mailbox.shutdown().await.unwrap();
 }
 
 #[test]

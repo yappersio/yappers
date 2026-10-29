@@ -73,15 +73,15 @@ impl Drop for PreparedAlias {
     fn drop(&mut self) {
         if !self.published {
             #[cfg(any(test, target_os = "android"))]
-            if self.store.requires_blocking() {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    let store = self.store.clone();
-                    let locator = self.locator;
-                    runtime.spawn_blocking(move || {
-                        let _ = store.delete(locator);
-                    });
-                    return;
-                }
+            if self.store.requires_blocking()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                let store = self.store.clone();
+                let locator = self.locator;
+                runtime.spawn_blocking(move || {
+                    let _ = store.delete(locator);
+                });
+                return;
             }
             let _ = self.store.delete(self.locator);
         }

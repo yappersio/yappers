@@ -5,42 +5,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audio::is_audio_control_content_type,
-    bounded::{BoundedBytes, BoundedString},
-    codec::{
-        CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, decode_canonical_body,
-        encode_canonical_body, extensions, private,
-    },
+    bounded::BoundedString,
+    codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, WireBody, private},
     hub_card::HubCard,
-    ids::{AccountId, FriendRequestId},
     limits::{
-        DISPLAY_NAME_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_SMALL_AVATAR_BYTES,
-        INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES, PACKET_BODY_BYTES,
-        RECEIPT_CARRIER_BODY_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES, SMALL_EXTENSION_BYTES,
+        DISPLAY_NAME_BYTES, FRIEND_DECISION_BODY_BYTES, PACKET_BODY_BYTES,
+        RECEIPT_CARRIER_BODY_BYTES, SMALL_EXTENSION_BYTES,
     },
     manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
     packet::PacketEnvelope,
-    profile_avatar::inspect_request_preview,
     receipt::Receipt,
-    relationship::{
-        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
-        RelationshipLaneEvents, RelationshipRequestWithdrawn, SignedRelationshipEvent,
-    },
-    relationship_proof::RelationshipLaneProofCarrier,
-    request_work::RequestWork,
     sender_authority::{ArtifactAuthorityCarrier, ArtifactSubject},
     stream::is_stream_control_content_type,
-    wire::{FriendDecisionKind, PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
+    wire::{PacketKind, PayloadClass, WireVersion},
 };
 
-pub const FRIEND_REQUEST_CONTENT_TYPE: &str = "application/vnd.hub.friend-request.v1";
 pub const FRIEND_DECISION_CONTENT_TYPE: &str = "application/vnd.hub.friend-decision.v1";
 
 /// Friend-packet content types of retired protocols, reserved: every build refuses a packet naming
 /// one as invalid, never parks it as a newer build's unknown content, and no protocol takes one
 /// again. The content-offer protocol's offers, provider claims and verified receipts, then the
 /// legacy room invite and join.
-pub const RETIRED_FRIEND_CONTENT_TYPES: [&str; 6] = [
+pub const RETIRED_FRIEND_CONTENT_TYPES: [&str; 7] = [
+    "application/vnd.hub.friend-request.v1",
     "application/vnd.hub.content-offer.v1",
     "application/vnd.hub.content-provider-claim.v1",
     "application/vnd.hub.content-verified-receipt.v1",
@@ -49,6 +37,11 @@ pub const RETIRED_FRIEND_CONTENT_TYPES: [&str; 6] = [
     "application/vnd.hub.room-join-granted.v1",
 ];
 
+mod decision;
+pub use decision::{
+    FRIEND_DECISION_EXTENSION_BYTES, FRIEND_DECISION_HISTORY_EVENTS, FriendDecisionPayload,
+    FriendDecisionPayloadExt, FriendPayloadError,
+};
 mod request;
 pub use request::{FriendRequestBody, FriendRequestBodyExtensions};
 
@@ -76,59 +69,6 @@ pub struct ReceiptBody {
 }
 
 pub type FriendDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
-/// A friend request's preview of its sender's photo, a thumbnail
-/// (`crate::profile_avatar::inspect_request_preview`).
-pub type FriendSmallAvatar = BoundedBytes<FRIEND_SMALL_AVATAR_BYTES>;
-
-extensions! {
-    /// A friend request payload's extension region (P-FORWARD-COMPAT). Every field is
-    /// ignorable.
-    pub struct FriendRequestPayloadExt {
-        /// Backlog item 7h: the proof of work the recipient's published difficulty asked of a
-        /// stranger, bound to the sender and recipient accounts (`hub_crypto::work`).
-        2 => work: RequestWork,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FriendRequestPayload {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub proof: RelationshipLaneProofCarrier,
-    pub return_hub_card: HubCard,
-    pub display_name: FriendDisplayName,
-    pub small_avatar: Option<FriendSmallAvatar>,
-    pub ext: FriendRequestPayloadExt,
-}
-
-/// The most own-account history events a re-sync acceptance carries.
-pub const FRIEND_DECISION_HISTORY_EVENTS: usize = 32;
-/// The decision extension cap: the history at its largest, framing included.
-pub const FRIEND_DECISION_EXTENSION_BYTES: usize =
-    FRIEND_DECISION_HISTORY_EVENTS * SIGNED_RELATIONSHIP_EVENT_BYTES + 64;
-
-extensions! {
-    /// A friend decision payload's extension region (P-FORWARD-COMPAT). Every field is
-    /// ignorable.
-    pub struct FriendDecisionPayloadExt {
-        /// Test round 2026-10-15 #32: in a re-sync acceptance only, the requester account's
-        /// own older relationship events the friend holds for this friendship, for a device of
-        /// it restored with no sibling and no backup. The requester verifies them against its
-        /// own governance as it verifies a sibling's.
-        2 => history: RelationshipLaneEvents,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FriendDecisionPayload {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub decision_kind: FriendDecisionKind,
-    pub proof: RelationshipLaneProofCarrier,
-    pub return_hub_card: HubCard,
-    pub ext: FriendDecisionPayloadExt,
-}
-
 impl FriendDecisionBody {
     pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
         validate_sender_packet(
@@ -253,181 +193,6 @@ pub enum FriendCarrierError {
     InvalidReceipt,
 }
 
-impl FriendRequestPayload {
-    pub fn validate_shape(&self) -> Result<(), FriendPayloadError> {
-        let target = validate_common(&self.proof, &self.return_hub_card)?;
-        if target.unsigned.id_body.event_kind != RelationshipEventKind::CONTACT_REQUESTED {
-            return Err(FriendPayloadError::EventKindMismatch);
-        }
-        let selected = decode_canonical_body::<RelationshipContactRequested>(
-            target.unsigned.id_body.event_body.as_slice(),
-        )
-        .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
-        if selected.request_id != self.request_id {
-            return Err(FriendPayloadError::RequestIdMismatch);
-        }
-        if selected.display_name != self.display_name
-            || selected.avatar_included != self.small_avatar.is_some()
-        {
-            return Err(FriendPayloadError::ProfilePreviewMismatch);
-        }
-        if self
-            .small_avatar
-            .as_ref()
-            .is_some_and(|preview| inspect_request_preview(preview.as_slice()).is_err())
-        {
-            return Err(FriendPayloadError::InvalidProfilePreview);
-        }
-        Ok(())
-    }
-
-    pub fn validate_for_accounts(
-        &self,
-        sender: AccountId,
-        receiver: AccountId,
-    ) -> Result<(), FriendPayloadError> {
-        self.validate_shape()?;
-        validate_accounts(
-            self.target_event()?,
-            &self.return_hub_card,
-            sender,
-            receiver,
-        )
-    }
-
-    pub fn target_event(&self) -> Result<&SignedRelationshipEvent, FriendPayloadError> {
-        selected_target(&self.proof)
-    }
-}
-
-impl FriendDecisionPayload {
-    pub fn validate_shape(&self) -> Result<(), FriendPayloadError> {
-        let target = validate_common(&self.proof, &self.return_hub_card)?;
-        let body = &target.unsigned.id_body;
-        if self.decision_kind == FriendDecisionKind::ACCEPTED {
-            if body.event_kind != RelationshipEventKind::CONTACT_ACCEPTED {
-                return Err(FriendPayloadError::EventKindMismatch);
-            }
-            let selected =
-                decode_canonical_body::<RelationshipContactAccepted>(body.event_body.as_slice())
-                    .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
-            if selected.request_id != self.request_id {
-                return Err(FriendPayloadError::RequestIdMismatch);
-            }
-        } else if self.decision_kind == FriendDecisionKind::WITHDRAWN {
-            if body.event_kind != RelationshipEventKind::REQUEST_WITHDRAWN {
-                return Err(FriendPayloadError::EventKindMismatch);
-            }
-            let selected =
-                decode_canonical_body::<RelationshipRequestWithdrawn>(body.event_body.as_slice())
-                    .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
-            if selected.request_id != self.request_id {
-                return Err(FriendPayloadError::RequestIdMismatch);
-            }
-        } else {
-            if body.event_kind != RelationshipEventKind::CONTACT_REMOVED {
-                return Err(FriendPayloadError::EventKindMismatch);
-            }
-            let selected =
-                decode_canonical_body::<RelationshipContactRemoved>(body.event_body.as_slice())
-                    .map_err(|_| FriendPayloadError::InvalidSelectedEvent)?;
-            if selected.request_id != self.request_id {
-                return Err(FriendPayloadError::RequestIdMismatch);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn validate_for_accounts(
-        &self,
-        sender: AccountId,
-        receiver: AccountId,
-    ) -> Result<(), FriendPayloadError> {
-        self.validate_shape()?;
-        validate_accounts(
-            self.target_event()?,
-            &self.return_hub_card,
-            sender,
-            receiver,
-        )
-    }
-
-    pub fn target_event(&self) -> Result<&SignedRelationshipEvent, FriendPayloadError> {
-        selected_target(&self.proof)
-    }
-}
-
-fn validate_common<'a>(
-    proof: &'a RelationshipLaneProofCarrier,
-    card: &HubCard,
-) -> Result<&'a SignedRelationshipEvent, FriendPayloadError> {
-    let target = selected_target(proof)?;
-    let card_bytes = encode_canonical_body(card).map_err(|_| FriendPayloadError::InvalidHubCard)?;
-    if card_bytes.len() > INLINE_HUB_CARD_BYTES {
-        return Err(FriendPayloadError::HubCardTooLarge);
-    }
-    Ok(target)
-}
-
-fn selected_target(
-    proof: &RelationshipLaneProofCarrier,
-) -> Result<&SignedRelationshipEvent, FriendPayloadError> {
-    proof
-        .validate_shape()
-        .map_err(|_| FriendPayloadError::InvalidProof)?;
-    let target_id = proof
-        .target_event_id()
-        .map_err(|_| FriendPayloadError::InvalidProof)?;
-    let events = proof
-        .active
-        .as_ref()
-        .map(|active| active.events.as_slice())
-        .or_else(|| proof.frozen.as_ref().map(|frozen| frozen.events.as_slice()))
-        .ok_or(FriendPayloadError::InvalidProof)?;
-    events
-        .iter()
-        .find(|event| event.unsigned.event_id == target_id)
-        .ok_or(FriendPayloadError::InvalidProof)
-}
-
-fn validate_accounts(
-    target: &SignedRelationshipEvent,
-    card: &HubCard,
-    sender: AccountId,
-    receiver: AccountId,
-) -> Result<(), FriendPayloadError> {
-    let body = &target.unsigned.id_body;
-    if body.account_id != sender
-        || body.peer_account != receiver
-        || card.unsigned.account_id != sender
-    {
-        return Err(FriendPayloadError::AccountMismatch);
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum FriendPayloadError {
-    #[error("friend payload has an invalid relationship proof")]
-    InvalidProof,
-    #[error("friend payload target event kind does not match its action")]
-    EventKindMismatch,
-    #[error("friend payload target selected body is invalid")]
-    InvalidSelectedEvent,
-    #[error("friend request id differs from the target event")]
-    RequestIdMismatch,
-    #[error("friend request profile preview differs from the signed target event")]
-    ProfilePreviewMismatch,
-    #[error("friend request photo preview is no still image within its bounds")]
-    InvalidProfilePreview,
-    #[error("friend return HubCard is invalid")]
-    InvalidHubCard,
-    #[error("friend inline HubCard exceeds 64 KiB")]
-    HubCardTooLarge,
-    #[error("friend target event or return card account direction is invalid")]
-    AccountMismatch,
-}
-
 canonical_body!(
     FriendDecisionBody,
     "friend-decision-body-v1",
@@ -479,69 +244,4 @@ impl CanonicalBody for ReceiptBody {
 }
 impl WireBody for ReceiptBody {
     const MESSAGE_TYPE: MessageType = MessageType::Receipt;
-}
-
-// The extension region ends the payload; a payload written before it existed reads as empty.
-impl private::Sealed for FriendRequestPayload {}
-impl CanonicalBody for FriendRequestPayload {
-    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
-        let value = self;
-        crate::codec::validate_nested_body(&value.proof)?;
-        crate::codec::validate_nested_body(&value.return_hub_card)?;
-        Ok(())
-    }
-
-    const BODY_NAME: &'static str = "friend-request-payload-v1";
-    const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
-    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
-
-    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-        Some(&self.ext)
-    }
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        FriendRequestPayload::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid friend-request-payload-v1"))
-    }
-}
-impl private::Sealed for FriendDecisionPayload {}
-impl CanonicalBody for FriendDecisionPayload {
-    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
-        let value = self;
-        crate::codec::validate_nested_body(&value.proof)?;
-        crate::codec::validate_nested_body(&value.return_hub_card)?;
-        Ok(())
-    }
-
-    const BODY_NAME: &'static str = "friend-decision-payload-v1";
-    const MAX_BODY_BYTES: usize = INLINE_PLAINTEXT_PAYLOAD_BYTES;
-    const MAX_EXTENSION_BYTES: usize = FRIEND_DECISION_EXTENSION_BYTES;
-
-    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
-        Some(&self.ext)
-    }
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        FriendDecisionPayload::validate_shape(self)
-            .map_err(|_| CanonicalShapeError::new("invalid friend-decision-payload-v1"))
-    }
-}
-
-#[cfg(test)]
-mod decision_extension_tests {
-    use super::*;
-
-    /// The re-sync history field is ignorable: a reader that does not know it keeps it as an
-    /// unknown even field and decodes the payload (owner 2026-10-18, after v1 too).
-    #[test]
-    fn the_history_field_is_ignorable_by_a_reader_without_it() {
-        let region = FriendDecisionPayloadExt {
-            history: Some(RelationshipLaneEvents::new(Vec::new()).unwrap()),
-            ..Default::default()
-        };
-        let bytes = postcard::to_allocvec(&region).unwrap();
-        let older: crate::codec::OpaqueExtensions = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(older.unknown.len(), 1);
-        assert_eq!(older.unknown.critical(), None);
-    }
 }

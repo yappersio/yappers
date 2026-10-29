@@ -67,7 +67,7 @@ pub(crate) use physical::PhysicalTable;
 /// generation(4).
 pub const LANE_CHAIN_KEY_BYTES: usize = 68;
 
-type IndexRows = Vec<(Vec<u8>, Vec<u8>)>;
+type IndexRows = Vec<crate::OwnedRow>;
 
 /// The concatenation of `parts`, which make exactly `N` bytes: every index key is built this way.
 fn concat_key<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
@@ -1014,7 +1014,8 @@ fn apply_index_delta<'w>(
         .get(&RoomScopedIndexTable::GovStubs)
         .into_iter()
         .flat_map(|rows| rows.iter())
-        .filter_map(|(key, value)| (value.is_some() && key.len() == 64).then(|| &key[32..]))
+        .filter(|&(key, value)| value.is_some() && key.len() == 64)
+        .map(|(key, _)| &key[32..])
         .collect();
     // Each physical table is opened once, for every logical table it holds.
     let mut physical_tables: Vec<TableDefinition<'static, &'static [u8], &'static [u8]>> =
@@ -1099,6 +1100,10 @@ impl Store {
     /// Optional count-cache candidates for one room. Scan and response are bounded;
     /// malformed keys and oversized values are skipped before allocating their bytes.
     /// The room evaluator still verifies each candidate's checksum, cap and dependencies.
+    #[expect(
+        clippy::type_complexity,
+        reason = "A bounded cache page returns candidate bytes, its continuation and the actual scanned count."
+    )]
     pub fn room_scoped_member_count_cache_page(
         &self,
         room_id: RoomId,
@@ -1136,10 +1141,10 @@ impl Store {
             let (key, value) = entry?;
             scanned += 1;
             // A malformed key cannot force an allocation of its untrusted length.
-            if let Some(bytes) = key.value().get(32..64) {
-                if let Ok(op) = bytes.try_into() {
-                    cursor = Some(RoomOperationId::from_bytes(op));
-                }
+            if let Some(bytes) = key.value().get(32..64)
+                && let Ok(op) = bytes.try_into()
+            {
+                cursor = Some(RoomOperationId::from_bytes(op));
             }
             if key.value().len() != GOV_MEMBER_COUNTS_KEY_BYTES
                 || value.value().len() != GOV_MEMBER_COUNT_CACHE_BYTES
@@ -2242,7 +2247,7 @@ mod tests {
         );
         store.commit_room_scoped_index(&delta).unwrap();
 
-        let values = |rows: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<u64> {
+        let values = |rows: Vec<crate::OwnedRow>| -> Vec<u64> {
             rows.into_iter()
                 .map(|(_, value)| u64::from_be_bytes(value.try_into().unwrap()))
                 .collect()
@@ -2302,7 +2307,7 @@ mod tests {
         }
         store.commit_room_scoped_index(&delta).unwrap();
 
-        let values = |rows: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<u64> {
+        let values = |rows: Vec<crate::OwnedRow>| -> Vec<u64> {
             rows.into_iter()
                 .map(|(_, value)| u64::from_be_bytes(value.try_into().unwrap()))
                 .collect()

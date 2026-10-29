@@ -7,7 +7,7 @@ use hub_core::{
     codec::{CanonicalWireError, OpaqueExtensions, UnknownPart},
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::{MailboxSigningKey, PersistentDomain};
+use hub_crypto::mailbox::{MailboxSigningKey, PersistentDomain};
 
 fn source(marker: u8) -> (StorePin, CatalogBytes) {
     let key = MailboxSigningKey::from_seed([marker; 32].into());

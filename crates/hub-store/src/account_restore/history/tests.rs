@@ -1,7 +1,7 @@
 //! Complete recovery authority needs no invented card and creates no activation effects.
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::mailbox_next::test_support::Fixture;
+use crate::mailbox::test_support::Fixture;
 #[test]
 fn complete_data_only_selection_is_bound_without_installing_routes_or_identity() {
     let fixture = Fixture::new();

@@ -778,6 +778,10 @@ impl ScopedRoomUseCases {
         )
     }
 
+    #[expect(
+        clippy::type_complexity,
+        reason = "A viewing epoch returns its current identity, generation and selected room set together."
+    )]
     pub(super) fn mirror_settings_snapshot(
         &self,
     ) -> Option<(
@@ -902,30 +906,6 @@ fn viewing_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
     }
 }
 
-#[cfg(test)]
-mod bounded_viewer_tests {
-    use super::*;
-    fn peer(index: u16) -> AccountId {
-        let mut bytes = [0; 32];
-        bytes[..2].copy_from_slice(&index.to_be_bytes());
-        AccountId::from_bytes(bytes)
-    }
-    #[test]
-    fn recent_viewer_index_is_bounded_and_updates_without_stale_entries() {
-        let mut book = ViewingBook::default();
-        for index in 0..5000 {
-            book.note_viewer(peer(index), index as u64);
-        }
-        assert_eq!(book.known.len(), 4096);
-        assert_eq!(book.known_recent.len(), 4096);
-        for now in 5000..5100 {
-            book.note_viewer(peer(4999), now);
-        }
-        assert_eq!(book.known_recent.len(), 4096);
-        assert_eq!(book.known_recent.first().unwrap().1, peer(4999));
-    }
-}
-
 /// After a governance change landed in `room_id`: a chosen mirror the local
 /// account may no longer mirror there is turned off through the same path as
 /// the user's own OFF and noted as revoked (see the module doc's "Mirror
@@ -951,4 +931,28 @@ pub(super) fn mirror_standing_changed(app: &Arc<HubApp>, room_id: RoomId) {
         next
     });
     rooms.note_mirror_revocations(BTreeSet::from([room_id]));
+}
+
+#[cfg(test)]
+mod bounded_viewer_tests {
+    use super::*;
+    fn peer(index: u16) -> AccountId {
+        let mut bytes = [0; 32];
+        bytes[..2].copy_from_slice(&index.to_be_bytes());
+        AccountId::from_bytes(bytes)
+    }
+    #[test]
+    fn recent_viewer_index_is_bounded_and_updates_without_stale_entries() {
+        let mut book = ViewingBook::default();
+        for index in 0..5000 {
+            book.note_viewer(peer(index), index as u64);
+        }
+        assert_eq!(book.known.len(), 4096);
+        assert_eq!(book.known_recent.len(), 4096);
+        for now in 5000..5100 {
+            book.note_viewer(peer(4999), now);
+        }
+        assert_eq!(book.known_recent.len(), 4096);
+        assert_eq!(book.known_recent.first().unwrap().1, peer(4999));
+    }
 }

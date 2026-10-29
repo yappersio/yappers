@@ -295,17 +295,15 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
 
     let first = {
         let reopened = Store::open(Some(temp.path())).expect("first reopen");
-        let rebuilt =
-            rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
-                .expect("first persisted rebuild");
-        rebuilt
+
+        rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
+            .expect("first persisted rebuild")
     };
     let second = {
         let reopened = Store::open(Some(temp.path())).expect("second reopen");
-        let rebuilt =
-            rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
-                .expect("second persisted rebuild");
-        rebuilt
+
+        rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
+            .expect("second persisted rebuild")
     };
 
     assert_eq!(first.account.snapshot(), direct.snapshot());

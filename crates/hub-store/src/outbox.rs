@@ -158,7 +158,7 @@ struct Usage {
 }
 
 struct MessageArchiveHook<'message> {
-    own_history: Option<&'message crate::mailbox_next::send_intent::OwnHistoryAuthor<'message>>,
+    own_history: Option<&'message crate::mailbox::send_intent::OwnHistoryAuthor<'message>>,
     local_device: &'message DeviceKeyBundle,
     plaintext: &'message [u8],
     admitted_at_ms: u64,
@@ -173,9 +173,10 @@ struct MessageArchiveHook<'message> {
 /// Non-archive control packets can carry compact mailbox work without a fake history row.
 struct EnqueueEffects<'message> {
     archive: Option<MessageArchiveHook<'message>>,
-    mailbox: Option<crate::mailbox_next::send_intent::PacketSendOptions>,
+    follow_up: Option<&'message crate::mailbox::send_intent::CompactSend>,
+    mailbox: Option<crate::mailbox::send_intent::PacketSendOptions>,
     acceptance: Option<(
-        &'message crate::mailbox_next::tickets::PreparedRequestAcceptance,
+        &'message crate::mailbox::tickets::PreparedRequestAcceptance,
         &'message hub_core::relationship::SignedRelationshipEvent,
     )>,
 }
@@ -186,7 +187,7 @@ pub struct OutboxRepository<'store> {
 
 mod audit;
 mod codec;
-mod mailbox_next;
+mod mailbox;
 mod metadata;
 mod pending_index;
 mod repository;
@@ -211,7 +212,7 @@ use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_
 pub enum OutboxStoreError {
     /// The compact mailbox intent could not join this authoring transaction.
     #[error(transparent)]
-    Mailbox(Box<crate::mailbox_next::MailboxError>),
+    Mailbox(Box<crate::mailbox::MailboxError>),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -297,7 +298,7 @@ store_error_from_redb!(OutboxStoreError);
 
 #[cfg(test)]
 mod tests {
-    mod mailbox_next;
+    mod mailbox;
     use super::*;
     use hub_core::{
         account_view::{
@@ -854,7 +855,6 @@ mod tests {
                             b"pending DM",
                             entropy,
                         )
-                        .map_err(Into::into)
                     },
                 )
             };

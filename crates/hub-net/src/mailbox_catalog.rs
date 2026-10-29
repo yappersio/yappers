@@ -13,9 +13,9 @@
 use crate::{CustomRelays, CustomRelaysError, IrohEndpointId, mailbox_probe::StorePin};
 use hub_core::{
     codec::{CanonicalBytes, CanonicalWireError},
-    mailbox_next::{ids::StoreId, service::CatalogEntry},
+    mailbox::{ids::StoreId, service::CatalogEntry},
 };
-use hub_crypto::mailbox_next::verify_catalog_entry;
+use hub_crypto::mailbox::verify_catalog_entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Local configuration memory bound; independent of an account's active P/S selection.

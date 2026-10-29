@@ -30,13 +30,13 @@ pub enum DeliveryRetryError {
     MailboxRouteStale,
     /// Current repository/authority/ticket evidence is unavailable or changed.
     #[error(transparent)]
-    MailboxRepository(Box<hub_store::mailbox_next::MailboxError>),
+    MailboxRepository(Box<hub_store::mailbox::MailboxError>),
     /// Frozen packet authority could not be prepared without changing its artifact.
     #[error(transparent)]
-    MailboxMaterialize(Box<crate::mailbox_next::send::materialize::MaterializeError>),
+    MailboxMaterialize(Box<crate::mailbox::send::materialize::MaterializeError>),
     /// The account's bounded setup resources could not admit work.
     #[error(transparent)]
-    MailboxFetch(Box<crate::mailbox_next::fetch::FetchError>),
+    MailboxFetch(Box<crate::mailbox::fetch::FetchError>),
     /// First-contact control awaits its binding consent/state contract.
     #[error("mailbox first-contact control is pending")]
     MailboxRequestPending,

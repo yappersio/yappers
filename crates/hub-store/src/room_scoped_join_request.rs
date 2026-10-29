@@ -207,13 +207,10 @@ impl Store {
     ) -> Result<bool, RoomScopedJoinRequestError> {
         let write = self.begin_durable_write()?;
         let removed = {
-            let held = match write
+            let held = write
                 .open_table(schema::ROOM_SCOPED_JOIN_REQUESTS)?
                 .get(encode_key(room_id, requester_account_id).as_slice())?
-            {
-                Some(stored) => Some(decode_value(requester_account_id, stored.value()).ok()),
-                None => None,
-            };
+                .map(|stored| decode_value(requester_account_id, stored.value()).ok());
             // A row that does not decode gives way like a covered request.
             let gives_way = held.is_some_and(|held| {
                 held.is_none_or(|held| {

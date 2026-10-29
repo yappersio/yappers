@@ -13,7 +13,7 @@ use hub_core::{
     codec::decode_canonical_body,
     friend_invite::FriendInvite,
     ids::{AccountId, RoomId},
-    mailbox_next::request::FriendDiscovery,
+    mailbox::request::FriendDiscovery,
 };
 use hub_crypto::{PermanentCode, ShortCode};
 use hub_net::short_code_registry::ShortCodeRegistry;
@@ -275,7 +275,7 @@ impl AccountShortCodeClient {
 pub enum AccountShortCodeError {
     /// Current mailbox discovery is pending, unsupported or failed its local authority checks.
     #[error(transparent)]
-    Discovery(#[from] crate::mailbox_next::codes::CodeError),
+    Discovery(#[from] crate::mailbox::codes::CodeError),
     #[error(transparent)]
     Code(#[from] ShortCodeUseError),
     #[error(transparent)]

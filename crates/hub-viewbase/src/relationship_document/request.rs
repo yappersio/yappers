@@ -9,7 +9,7 @@
 )]
 use super::*;
 use hub_core::{
-    codec::decode_canonical_body_preserving_unknown, mailbox_next::request::RequestPlain,
+    codec::decode_canonical_body_preserving_unknown, mailbox::request::RequestPlain,
     relationship_publication::derive_relationship_mailbox_request_id,
 };
 

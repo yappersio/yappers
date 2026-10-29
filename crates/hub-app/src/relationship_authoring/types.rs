@@ -38,7 +38,7 @@ pub struct AuthoredFriendRequest {
     /// Requested document node, outside lane sequencing.
     pub node: RelationshipEventId,
     /// Exact frozen request/copies/seed/deadline for delivery retries.
-    pub intent: hub_core::mailbox_next::storage_types::client_request::ClientRequestIntent,
+    pub intent: hub_core::mailbox::storage_types::client_request::ClientRequestIntent,
     /// Rebuilt current local account projection after the document commit.
     /// Current published projection after the authoring transaction.
     pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
@@ -52,7 +52,7 @@ pub enum AcceptFriendRequestError {
     InvalidDecisionContentType,
     /// Current mailbox control/capability state refused the friend operation.
     #[error(transparent)]
-    Mailbox(Box<hub_store::mailbox_next::MailboxError>),
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     /// The pending node belongs to another creating device; it creates no resend intent here.
     #[error("this friend request is already pending")]
     RequestOwnedBySibling,
@@ -64,7 +64,7 @@ pub enum AcceptFriendRequestError {
     },
     /// Current R/capability composition refused a missing or changed authority source.
     #[error(transparent)]
-    MailboxRequest(Box<crate::mailbox_next::requests::RequestAuthorError>),
+    MailboxRequest(Box<crate::mailbox::requests::RequestAuthorError>),
 
     /// Friend Limit Reached prevents completion of this friend action.
     #[error("Friend limit reached ({limit}); remove a friend to add another")]
@@ -163,8 +163,8 @@ pub enum AcceptFriendRequestError {
     },
 }
 
-impl From<crate::mailbox_next::requests::RequestAuthorError> for AcceptFriendRequestError {
-    fn from(error: crate::mailbox_next::requests::RequestAuthorError) -> Self {
+impl From<crate::mailbox::requests::RequestAuthorError> for AcceptFriendRequestError {
+    fn from(error: crate::mailbox::requests::RequestAuthorError) -> Self {
         Self::MailboxRequest(Box::new(error))
     }
 }
@@ -181,13 +181,11 @@ impl From<OutboxStoreError> for AcceptFriendRequestError {
     }
 }
 
-impl From<hub_store::mailbox_next::MailboxError> for AcceptFriendRequestError {
-    fn from(error: hub_store::mailbox_next::MailboxError) -> Self {
+impl From<hub_store::mailbox::MailboxError> for AcceptFriendRequestError {
+    fn from(error: hub_store::mailbox::MailboxError) -> Self {
         match error {
-            hub_store::mailbox_next::MailboxError::Outbox(error) => Self::Outbox(error),
-            hub_store::mailbox_next::MailboxError::Relationship(error) => {
-                Self::Relationship(*error)
-            }
+            hub_store::mailbox::MailboxError::Outbox(error) => Self::Outbox(error),
+            hub_store::mailbox::MailboxError::Relationship(error) => Self::Relationship(*error),
             error => Self::Mailbox(Box::new(error)),
         }
     }

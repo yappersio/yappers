@@ -585,7 +585,7 @@ canonical_body!(
     RelationshipStagingHashBody::validate_shape;
     nested = |value: &RelationshipStagingHashBody| {
 crate::codec::validate_nested_body(&value.proof)?;
-for nested_0 in (&value.governance).as_slice() {
+for nested_0 in value.governance.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 Ok(())
@@ -598,7 +598,7 @@ canonical_body!(
     RelationshipStaging::validate_shape;
     nested = |value: &RelationshipStaging| {
 crate::codec::validate_nested_body(&value.proof)?;
-for nested_0 in (&value.governance).as_slice() {
+for nested_0 in value.governance.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 Ok(())

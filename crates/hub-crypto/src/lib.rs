@@ -35,7 +35,7 @@ pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
 pub mod local_history;
 pub mod local_message;
-pub mod mailbox_next;
+pub mod mailbox;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
@@ -180,7 +180,7 @@ pub use signing::{
     verify_device_operation, verify_device_route_signature, verify_friend_cancellation_signature,
     verify_friend_rejection_signature, verify_friend_request_signature,
     verify_hub_card_governance_bootstrap_anchor_signature,
-    verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,
+    verify_hub_card_governance_bootstrap_page_signature,
     verify_manifest_authority_binding_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
     verify_media_admission_lease_signature, verify_media_key_grant_signature,
@@ -218,5 +218,5 @@ pub use voice_link::{
 };
 pub use work::{
     WorkChallenge, WorkError, WorkEvaluator, WorkParams, friend_request_work_challenge,
-    join_link_work_challenge, mailbox_submit_work_challenge, solve_work, verify_work,
+    join_link_work_challenge, solve_work, verify_work,
 };

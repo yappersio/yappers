@@ -26,7 +26,7 @@ use crate::ids::PairingSessionId;
 use crate::limits::PAIRING_BOOTSTRAP_BUNDLE_BYTES;
 use crate::limits::PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS;
 use crate::limits::PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS;
-use crate::mailbox_next::bootstrap::PairingBootstrapAccountRoute;
+use crate::mailbox::bootstrap::PairingBootstrapAccountRoute;
 use crate::manifest::DeviceRouteEnvelope;
 use crate::pairing::PairingPreAuthorizationTranscript;
 use crate::pairing::derive_pairing_transcript_digest;

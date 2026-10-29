@@ -1,11 +1,11 @@
 //! Retained retirement/restart scenarios now use exact current intents and no recall RPC.
 use super::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     copy::{InnerKind, Wake},
     ids::{CopyId, StoreId},
     storage_types::client_send::{DeliveryProgress, SendPhase},
 };
-use hub_store::mailbox_next::send_intent::{SendEvidence, SendKey};
+use hub_store::mailbox::send_intent::{SendEvidence, SendKey};
 #[path = "current_copies/fixture.rs"]
 mod fixture;
 use fixture::*;

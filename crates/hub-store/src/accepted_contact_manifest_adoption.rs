@@ -745,7 +745,7 @@ mod tests {
             AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
             derive_account_view_id,
         },
-        bounded::{BoundedBytes, BoundedString, BoundedVec},
+        bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         device_sync::SyncHeads,
         document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
@@ -763,7 +763,7 @@ mod tests {
             ManifestIdBody, ManifestProofBytes, RelayUrls, derive_manifest_id,
         },
         relationship::{
-            RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+            RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
             RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
         },
         relationship_policy::RelationshipLaneOverflowWitnessHash,
@@ -2292,13 +2292,12 @@ mod tests {
     }
 
     fn relationship_fixture_event(peer: &PeerFixture, local: AccountId) -> SignedRelationshipEvent {
-        let payload = RelationshipContactRequested {
+        let payload = RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([32; 16]),
             peer_account: local,
-            display_name: BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
         };
         let id_body = RelationshipEventIdBody {
             ext: Default::default(),
@@ -2310,9 +2309,12 @@ mod tests {
             author_manifest_id: peer.manifest.manifest_id(),
             lane_seq: 1,
             previous_event_id: None,
-            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+            causal_parents: RelationshipCausalParents::new(vec![
+                hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
+            ])
+            .unwrap(),
             created_at_ms: 1,
-            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
             event_body: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         peer.current_device

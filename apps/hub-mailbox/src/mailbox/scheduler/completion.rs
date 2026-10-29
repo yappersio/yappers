@@ -2,7 +2,7 @@
 
 use super::{Input, Lease, ReadyOutcome};
 use crate::mailbox::protocol::{self, Outcome};
-use hub_core::mailbox_next::ops::FrameKind;
+use hub_core::mailbox::ops::FrameKind;
 use hub_mailbox_store::StoreError;
 use hub_net::protocols::mailbox::{RequestReceiveGuard, ResponseContext, ServiceError};
 

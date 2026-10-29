@@ -51,11 +51,8 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::{DeviceAuthorizedPayload, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, RoomId, RoomOperationId},
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
-    },
+    ids::{AccountId, IrohEndpointId, RoomId, RoomOperationId},
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes, RelayUrls},
     message::MessageType,
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode},
@@ -64,7 +61,7 @@ use hub_core::{
         RoomScopedFrame, RoomScopedFrameKind,
     },
     space_blob_get::{SpaceBlobChunkRange, SpaceBlobChunkRanges},
-    wire::{FriendSubmissionSecret, WireVersion},
+    wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret, OsEntropy, VaultPassword, VaultRecordKind};
 use hub_net::{
@@ -424,7 +421,6 @@ fn revoked_member_authority(member: &TestAccount, room_id: RoomId) -> AcceptedRo
                 signing_public_key: replacement.signing_key().public_key(),
                 encryption_public_key: replacement.encryption_key().public_key(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes([0xe1; 32]),
-                mailbox_inbox_id: authority.governance().reduction().mailbox_inbox_id.unwrap(),
             },
             authority
                 .current_manifest()
@@ -581,7 +577,6 @@ fn added_member_device_card(member: &TestAccount, room_id: RoomId) -> (HubCard, 
                 signing_public_key: added.signing_key().public_key(),
                 encryption_public_key: added.encryption_key().public_key(),
                 iroh_endpoint_id: endpoint,
-                mailbox_inbox_id: authority.governance().reduction().mailbox_inbox_id.unwrap(),
             },
             authority
                 .current_manifest()
@@ -599,7 +594,8 @@ fn added_member_device_card(member: &TestAccount, room_id: RoomId) -> (HubCard, 
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
             .unwrap(),
         checkpoint: None,
@@ -621,11 +617,6 @@ fn added_member_device_card(member: &TestAccount, room_id: RoomId) -> (HubCard, 
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
             ),
-            mailbox_service_endpoint_id: member.endpoint_id(),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([0x72; 16]),
         })
         .unwrap();
     (card, endpoint)
@@ -802,7 +793,6 @@ fn authorize_new_device(account: &TestAccount, endpoint_id: IrohEndpointId) {
         .authorize_device(
             &device,
             endpoint_id,
-            MailboxInboxId::from_bytes([0x5b; 32]),
             GovernanceRefs::new(parents.clone()).expect("governance parents"),
             highest_parent + 1,
         )

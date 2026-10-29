@@ -6,7 +6,7 @@ use crate::{
     test_support::Fixture,
 };
 use hub_core::{
-    mailbox_next::{
+    mailbox::{
         copy::Wake,
         inbox::{AckDisposition, Pending},
         ops::FrameKind,

@@ -93,14 +93,29 @@ impl FriendRequestAuthoring<'_> {
         );
         let mut intent_seed = [0; 32];
         entropy.fill(&mut intent_seed)?;
-        let receipts_allowed = crate::mailbox_next::receipts::receipt_emission_enabled(
-            self.app.store(),
-            local_account,
-        )?;
+        let receipts_allowed =
+            crate::mailbox::receipts::receipt_emission_enabled(self.app.store(), local_account)?;
         let content_type = ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned())
             .map_err(|_| AcceptFriendRequestError::InvalidDecisionContentType)?;
+        let follow_up = if draft.decision_kind == FriendDecisionKind::ACCEPTED {
+            Some(
+                crate::mailbox::tickets::stage_exchange_draft(
+                    self.app,
+                    device,
+                    local_account,
+                    peer_account,
+                    created_at_ms,
+                    entropy,
+                )
+                .map_err(|error| {
+                    AcceptFriendRequestError::MailboxRequest(Box::new(error.into()))
+                })?,
+            )
+        } else {
+            None
+        };
         let delivery = self.app.store().mailbox().author_and_enqueue_relationship(
-            hub_store::mailbox_next::send_intent::AuthoredRelationshipPacket {
+            hub_store::mailbox::send_intent::AuthoredRelationshipPacket {
                 sender,
                 peer: peer_account,
                 expected_frontier: local.manifest.id_body.governance_heads.as_slice(),
@@ -109,7 +124,8 @@ impl FriendRequestAuthoring<'_> {
                 records: &records,
                 growth: &growth,
                 acceptance: draft.acceptance,
-                mailbox: hub_store::mailbox_next::send_intent::PacketSendOptions {
+                follow_up: follow_up.as_ref(),
+                mailbox: hub_store::mailbox::send_intent::PacketSendOptions {
                     intent_seed,
                     receipts_allowed,
                 },

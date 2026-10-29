@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use super::{FriendCommandError, delivery_path};
 use crate::commands::{
     OutputMode, encode_id,
-    hub_key::{current_time_ms, load_mailbox_route},
+    hub_key::{configure_mailbox, current_time_ms},
     write_json,
 };
 
@@ -32,8 +32,8 @@ pub(super) async fn send(
         .map_err(|_| FriendCommandError::InvalidPayloadBase64)?;
     let payload_bytes = payload.len();
     let content_type = ContentType::new(content_type)?;
-    let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
+    configure_mailbox(&app, mailbox_config.as_deref())?;
     let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
@@ -112,8 +112,8 @@ pub(super) async fn retry(
     output: OutputMode,
 ) -> Result<(), FriendCommandError> {
     let peer_account = parse_account_id(&peer_account_id)?;
-    let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
+    configure_mailbox(&app, mailbox_config.as_deref())?;
     let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
@@ -169,7 +169,6 @@ pub(super) fn outbox(output: OutputMode) -> Result<(), FriendCommandError> {
                 "ciphertext_bytes": delivery.envelope.ciphertext.as_slice().len(),
                 "attempt_count": delivery.attempt_count,
                 "next_retry_at_ms": delivery.next_retry_at_ms,
-                "mailbox_submission_acknowledged": delivery.mailbox_copy.is_some(),
             })
         })
         .collect::<Vec<_>>();
@@ -197,8 +196,6 @@ fn parse_account_id(value: &str) -> Result<AccountId, FriendCommandError> {
 fn packet_kind(kind: hub_core::wire::PacketKind) -> &'static str {
     if kind == hub_core::wire::PacketKind::GENERIC {
         "generic"
-    } else if kind == hub_core::wire::PacketKind::FRIEND_REQUEST {
-        "friend_request"
     } else if kind == hub_core::wire::PacketKind::FRIEND_DECISION {
         "friend_decision"
     } else {

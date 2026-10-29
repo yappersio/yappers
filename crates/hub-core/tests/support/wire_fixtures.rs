@@ -43,11 +43,6 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     body(&mut vectors, "BODY_FRIEND_REQUEST", &graph.friend_request);
     body(
         &mut vectors,
-        "BODY_FRIEND_REQUEST_PAYLOAD",
-        &graph.friend_request_payload,
-    );
-    body(
-        &mut vectors,
         "BODY_DEVICE_SYNC_RECORD",
         &graph.device_sync_record,
     );
@@ -64,7 +59,6 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         &graph.hub_card_unsigned,
     );
     body(&mut vectors, "BODY_KEY_SLOT_AAD", &graph.key_slot_aad);
-    body(&mut vectors, "BODY_MAILBOX_COMMAND", &graph.mailbox_command);
     body(
         &mut vectors,
         "BODY_MANIFEST_GOVERNANCE_PROOF",
@@ -117,11 +111,6 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     frame(&mut vectors, "FRAME_DEVICE_SYNC", &graph.device_sync);
     frame(&mut vectors, "FRAME_FRIEND_REQUEST", &graph.friend_request);
     frame(&mut vectors, "FRAME_HUB_CARD", &graph.hub_card);
-    frame(
-        &mut vectors,
-        "FRAME_MAILBOX_COMMAND",
-        &graph.mailbox_command,
-    );
     frame(&mut vectors, "FRAME_PACKET_ENVELOPE", &graph.packet);
     frame(&mut vectors, "FRAME_PAIRING", &graph.pairing);
     frame(&mut vectors, "FRAME_RECEIPT", &graph.receipt);
@@ -150,12 +139,6 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         "SIGNATURE_PREIMAGE_HUB_CARD",
         SignatureDomain::HubCard,
         &graph.hub_card_unsigned,
-    );
-    signature(
-        &mut vectors,
-        "SIGNATURE_PREIMAGE_MAILBOX_COMMAND",
-        SignatureDomain::MailboxCommand,
-        &graph.mailbox_command,
     );
     signature(
         &mut vectors,
@@ -259,7 +242,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 70, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 66, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"

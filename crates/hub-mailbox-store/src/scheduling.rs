@@ -1,7 +1,7 @@
 //! Read-only namespace hints for bounded service scheduling. Hints grant no rights;
 //! each eventual operation rechecks current authority inside its transaction (I07).
 
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     grants::GrantKind,
     ids::{AllocationId, GrantId},
     storage_types::control_rows::StoredGrant,

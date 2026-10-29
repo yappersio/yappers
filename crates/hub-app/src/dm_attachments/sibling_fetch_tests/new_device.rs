@@ -26,7 +26,6 @@ fn pair_new_device(device: &Device, words: &str, marker: u8) {
         .authorize_device(
             &added,
             IrohEndpointId::from_bytes([marker; 32]),
-            current.manifest().id_body.mailbox_inbox_id,
             current.manifest().id_body.governance_heads.clone(),
             1,
         )

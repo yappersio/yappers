@@ -10,13 +10,12 @@ use hub_core::{
     ids::IrohEndpointId,
     manifest::{
         DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes, RelayUrls,
     },
     pairing::PairingPreAuthorizationTranscript,
     pairing_bootstrap::derive_pairing_bootstrap_hash,
     pairing_recovery::{PairingRecoveryDeviceSelector, PairingRecoveryRequest},
-    wire::{AccountGovernanceRequestNonce, DocumentKind, FriendSubmissionSecret, WireVersion},
+    wire::{AccountGovernanceRequestNonce, DocumentKind, WireVersion},
 };
 use hub_crypto::{
     DeviceKeyBundle, PairingRecoveryExporterSecret, create_pairing_authorization_proposal,
@@ -117,13 +116,19 @@ fn request_with_limit(
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
             ext: Default::default(),
             version: WireVersion::new(),
-            account_id: source.bundle().manifest.id_body.account_id,
-            target_manifest_id: source.bundle().manifest.manifest_id,
+            account_id: source
+                .bundle()
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .account_id,
+            target_manifest_id: source.bundle().manifest.decode().unwrap().manifest_id,
             target_heads: source.bundle().catch_up.governance_heads.clone(),
             bootstrap_hash: source.bootstrap_hash(),
             requester_device_id: fixture.new_device().device_id(),
             requester_device_generation: fixture.new_device().generation(),
-            requester_manifest_id: source.bundle().manifest.manifest_id,
+            requester_manifest_id: source.bundle().manifest.decode().unwrap().manifest_id,
             initiator_endpoint_id: fixture.transcript().offer.initiator_endpoint_id,
             responder_endpoint_id,
             request_nonce: AccountGovernanceRequestNonce::from_bytes([91; 32]),
@@ -136,7 +141,7 @@ fn current_card(
     authorization: &crate::pairing_authorization::QuarantinedDeviceAuthorization,
     signer: &DeviceKeyBundle,
     rotation_epoch: u32,
-    mailbox_service_marker: u8,
+    route_time_offset: u8,
 ) -> (
     ValidatedManifest,
     hub_crypto::CryptographicallyVerifiedHubCard,
@@ -147,7 +152,8 @@ fn current_card(
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(operations).unwrap(),
         checkpoint: None,
     };
@@ -175,18 +181,27 @@ fn current_card(
             signer_device_generation: signer.generation(),
             signer_public_key: signer.signing_key().public_key(),
             iroh_endpoint_id: entry.iroh_endpoint_id,
-            route: None,
+            route: Some(
+                signer
+                    .sign_device_route(DeviceRouteUnsigned {
+                        version: WireVersion::new(),
+                        account_id: manifest.id_body.account_id,
+                        device_id: signer.device_id(),
+                        device_generation: signer.generation(),
+                        route_generation: u64::from(rotation_epoch),
+                        issued_at_ms: 1_000 + u64::from(route_time_offset),
+                        expires_at_ms: 2_000 + u64::from(route_time_offset),
+                        hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                        direct_addresses: DeviceRouteDirectAddresses::default(),
+                        relay_urls: RelayUrls::default(),
+                        ext: Default::default(),
+                    })
+                    .unwrap(),
+            ),
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
-            ),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([mailbox_service_marker; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes(
-                [mailbox_service_marker; 16],
             ),
         })
         .unwrap();
@@ -254,7 +269,7 @@ fn newer_cached_card_never_supplies_or_overrides_pairing_bootstrap_route() {
     let (_, local) = current_card(&authorization, fixture.approver(), 1, 71);
     store
         .hub_cards()
-        .put_current_local_route(&manifest, &local, 1)
+        .put_current_local_route(&manifest, &local)
         .unwrap();
     let source = PairingBootstrapSource::prepare(
         &authorization,
@@ -263,10 +278,7 @@ fn newer_cached_card_never_supplies_or_overrides_pairing_bootstrap_route() {
         &store,
     )
     .unwrap();
-    assert_eq!(
-        source.bundle().account_route,
-        Some(super::account_route(local.card()))
-    );
+    assert!(source.bundle().account_route.is_none());
 }
 
 #[test]
@@ -365,19 +377,19 @@ fn authorized_manifest_accepts_missing_optional_approver_route() {
 }
 
 #[test]
-fn equal_conflicting_cached_cards_never_override_pairing_bootstrap_route() {
+fn conflicting_cached_routes_do_not_install_mailbox_pairing_state() {
     let (fixture, _directory, store, authorization) = authorized_source_fixture();
     let (manifest, local) = current_card(&authorization, fixture.approver(), 1, 80);
     store
         .hub_cards()
-        .put_current_local_route(&manifest, &local, 1)
+        .put_current_local_route(&manifest, &local)
         .unwrap();
     let (_, first_cached) = current_card(&authorization, fixture.approver(), 2, 81);
     let (_, conflicting_cached) = current_card(&authorization, fixture.approver(), 2, 82);
     store.hub_cards().put(&manifest, &first_cached).unwrap();
     assert!(matches!(
         store.hub_cards().put(&manifest, &conflicting_cached),
-        Err(HubCardStoreError::RotationEpochConflicted { .. })
+        Err(HubCardStoreError::RouteGenerationConflicted { .. })
     ));
 
     let source = PairingBootstrapSource::prepare(
@@ -387,10 +399,7 @@ fn equal_conflicting_cached_cards_never_override_pairing_bootstrap_route() {
         &store,
     )
     .unwrap();
-    assert_eq!(
-        source.bundle().account_route,
-        Some(super::account_route(local.card()))
-    );
+    assert!(source.bundle().account_route.is_none());
 }
 
 #[tokio::test]
@@ -421,7 +430,7 @@ async fn authorization_builds_exact_bundle_hints_and_complete_signed_pages() {
     assert_eq!(bundle.session_id, authorization.session_id());
     assert_eq!(bundle.transcript_digest, authorization.transcript_digest());
     assert_eq!(bundle.authorization_operation, *authorization.operation());
-    assert_eq!(bundle.manifest, *authorization.manifest());
+    assert_eq!(bundle.manifest.decode().unwrap(), *authorization.manifest());
     assert_eq!(bundle.catch_up.governance_page_records, 512);
     assert_eq!(bundle.catch_up.document_catalog_page_records, 256);
     assert!(bundle.catch_up.require_complete_governance);
@@ -511,7 +520,6 @@ async fn stale_frontier_foreign_approver_and_tampered_request_fail_closed() {
         .authorize_device(
             &concurrent,
             endpoint,
-            fixture.mailbox_inbox_id(),
             GovernanceRefs::new(
                 authorization
                     .manifest()
@@ -615,7 +623,6 @@ fn recovery_rejects_non_selected_conflicting_target_authorization() {
                 signing_public_key: fixture.new_device().signing_key().public_key(),
                 encryption_public_key: conflicting_device.encryption_key().public_key(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes([131; 32]),
-                mailbox_inbox_id: fixture.mailbox_inbox_id(),
             },
             GovernanceRefs::new(vec![fixture.current_head()]).unwrap(),
             authorization.operation().unsigned.id_body.logical_height,

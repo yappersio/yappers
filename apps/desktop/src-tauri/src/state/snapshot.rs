@@ -26,7 +26,6 @@ pub(super) struct BackendSnapshot {
     pub(super) supported_schema_version: u64,
     pub(super) content_storage_degraded: bool,
     pub(super) network: NetworkSnapshot,
-    pub(super) mailbox: MailboxSnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -37,16 +36,6 @@ pub(super) enum NetworkSnapshot {
     Starting,
     Ready,
     Error,
-    Stopped,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub(super) enum MailboxSnapshot {
-    Disabled,
-    Starting,
-    Ready,
-    Degraded,
     Stopped,
 }
 
@@ -103,18 +92,6 @@ impl From<NetworkStatus> for NetworkSnapshot {
             NetworkStatus::Ready => Self::Ready,
             NetworkStatus::Error => Self::Error,
             NetworkStatus::Stopped => Self::Stopped,
-        }
-    }
-}
-
-impl From<MailboxStatus> for MailboxSnapshot {
-    fn from(status: MailboxStatus) -> Self {
-        match status {
-            MailboxStatus::Disabled => Self::Disabled,
-            MailboxStatus::Starting => Self::Starting,
-            MailboxStatus::Ready => Self::Ready,
-            MailboxStatus::Degraded => Self::Degraded,
-            MailboxStatus::Stopped => Self::Stopped,
         }
     }
 }
@@ -235,7 +212,6 @@ impl DesktopState {
                 supported_schema_version: hub_store::Store::supported_schema_version(),
                 content_storage_degraded: self.content_storage_degraded.load(Ordering::Acquire),
                 network: self.network_condition().status.into(),
-                mailbox: self.mailbox_status().into(),
             },
             account: if let StartupAccount::Restoring(account_id) = account {
                 self.restore_snapshot(account_id)?

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::clock::ClockHealth;
-use hub_core::mailbox_next::storage_types::control_rows::{ClockCorrection, RestoreMarker};
+use hub_core::mailbox::storage_types::control_rows::{ClockCorrection, RestoreMarker};
 
 const RESTORED: &[u8] = b"restored";
 const CLOCK_CORRECTION: &[u8] = b"clock_correction";

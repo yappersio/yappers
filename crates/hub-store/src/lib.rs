@@ -80,9 +80,7 @@ mod inbox;
 mod local_diagnostics;
 mod local_packet_activity;
 /// Current mailbox client repositories, prepared without product runtime wiring.
-pub mod mailbox_next;
-mod mailbox_receipt_obligation;
-mod mailbox_terminal;
+pub mod mailbox;
 mod manifest;
 mod manifest_adoption;
 mod message_archive;
@@ -266,18 +264,6 @@ pub use inbox::{
     InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome, InboxRepository, InboxStoreError,
     ReplaySnapshot,
 };
-pub use mailbox_receipt_obligation::{
-    MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE, MAX_MAILBOX_RECEIPT_OBLIGATION_STORED_BYTES,
-    MAX_MAILBOX_RECEIPT_OBLIGATION_VALUE_BYTES, MAX_MAILBOX_RECEIPT_OBLIGATIONS,
-    MAX_MAILBOX_RECEIPT_OBLIGATIONS_PER_SENDER, MailboxReceiptObligation,
-    MailboxReceiptObligationRecordOutcome, MailboxReceiptObligationRepository,
-    MailboxReceiptObligationStoreError,
-};
-pub use mailbox_terminal::{
-    MAX_MAILBOX_TERMINAL_ROWS, MAX_MAILBOX_TERMINAL_STORED_BYTES, MailboxTerminalFingerprint,
-    MailboxTerminalLookup, MailboxTerminalRecordOutcome, MailboxTerminalRepository,
-    MailboxTerminalStoreError,
-};
 pub use manifest::{
     MAX_MANIFEST_BYTES_PER_ACCOUNT, MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT,
     MAX_MANIFEST_CANDIDATES_PER_ACCOUNT, MAX_MANIFEST_PAGE_RECORDS, MAX_MANIFESTS_PER_ACCOUNT,
@@ -387,12 +373,11 @@ pub use relationship::{
     PreparedRelationshipRetirement, PublishedRelationshipPublication,
     PublishedRelationshipRecovery, RelationshipAppendOutcome, RelationshipHubCardReceiveError,
     RelationshipHubCardReceiveOutcome, RelationshipInboundOrderEntry, RelationshipInboundOrderPage,
-    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot,
-    RelationshipLegacyInboundOrderPage, RelationshipPublicationPage,
+    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot, RelationshipPublicationPage,
     RelationshipPublicationPageRecord, RelationshipQuarantineOutcome, RelationshipRepository,
     RelationshipRetirementOutcome, RelationshipSelectorQuarantineSnapshot,
-    RelationshipStagingDisposition, RelationshipStoreError, RelationshipUsageSnapshot,
-    StagedRelationshipPublication, SyncedRelationshipCommit,
+    RelationshipStagingDisposition, RelationshipStoreError, RelationshipSyncedInboundOrderPage,
+    RelationshipUsageSnapshot, StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use restore_rendezvous_grants::MAX_RESTORE_RENDEZVOUS_GRANTS;
 pub use room_account_authority_stamp::RoomAccountAuthorityStamp;
@@ -467,3 +452,6 @@ pub use local_packet_activity::{
     MAX_PACKET_ACTIVITY_PAGE, MAX_PACKET_ACTIVITY_ROWS, PacketActivityCursor, PacketActivityPage,
     PacketActivityRecord, PacketActivityRepository, PacketActivityStoreError,
 };
+
+/// Owned key/value bytes detached from their database read transaction.
+pub(crate) type OwnedRow = (Vec<u8>, Vec<u8>);

@@ -11,12 +11,6 @@ use std::sync::atomic::AtomicUsize;
 mod accounts;
 #[path = "../support/request_admission.rs"]
 mod admission;
-#[path = "../../src/friend_test_support/setup.rs"]
-#[allow(
-    dead_code,
-    reason = "shared setup also serves discovery evolution fixtures"
-)]
-mod setup;
 
 struct DropFirstCompletion {
     inner: FriendRequestIngress,

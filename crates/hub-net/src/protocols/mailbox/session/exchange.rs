@@ -2,7 +2,7 @@
 
 use super::{ClientError, MailboxSession, response_limit};
 use crate::protocols::mailbox::framing;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     frame_decode::DecodedMailboxFrame,
     ops::{FrameKind, MailboxFrame},
 };
@@ -152,7 +152,7 @@ fn backpressure(error: ClientError) -> ClientError {
 
 fn retry_later() -> ClientError {
     ClientError::Refused {
-        code: hub_core::mailbox_next::error::ErrorCode::RETRY_LATER,
+        code: hub_core::mailbox::error::ErrorCode::RETRY_LATER,
         retry_after_ms: super::super::policy::RETRY_AFTER_MS,
         current_revision: 0,
         unsupported_kind: FrameKind::NONE,

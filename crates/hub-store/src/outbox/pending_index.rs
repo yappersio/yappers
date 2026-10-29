@@ -74,9 +74,7 @@ pub(crate) fn retirement_blocked_in_write(
                 "pending retirement envelope mismatches route",
             ));
         }
-        if envelope.kind == PacketKind::FRIEND_REQUEST
-            || envelope.kind == PacketKind::FRIEND_DECISION
-        {
+        if envelope.kind == PacketKind::FRIEND_DECISION {
             return Ok(true);
         }
     }

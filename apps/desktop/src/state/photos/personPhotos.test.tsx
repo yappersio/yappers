@@ -67,8 +67,7 @@ function snapshot(
       supportedSchemaVersion: 1,
       contentStorageDegraded: false,
       network: { state: "ready" },
-      mailbox: { state: "ready" },
-    },
+      },
     account: {
       state: "ready",
       accountId,

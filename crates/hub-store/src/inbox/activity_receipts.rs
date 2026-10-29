@@ -167,18 +167,18 @@ pub(super) fn lookup(
 }
 pub(super) fn pending(read: &redb::ReadTransaction) -> StoreResult<bool> {
     let table = read.open_table(schema::INBOX_RETENTION)?;
-    Ok(!table
+    Ok(table
         .get(CURSOR)?
-        .is_some_and(|value| value.value() == [1u8])
-        || !table
+        .is_none_or(|value| value.value() != [1u8])
+        || table
             .get(USAGE)?
-            .is_some_and(|value| read_usage(value.value()).is_some()))
+            .is_none_or(|value| read_usage(value.value()).is_none()))
 }
 pub(super) fn row_count(write: &redb::WriteTransaction) -> StoreResult<Option<u64>> {
     let table = write.open_table(schema::INBOX_RETENTION)?;
-    if !table
+    if table
         .get(CURSOR)?
-        .is_some_and(|value| value.value() == [1u8])
+        .is_none_or(|value| value.value() != [1u8])
     {
         return Ok(None);
     }

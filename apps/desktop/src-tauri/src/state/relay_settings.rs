@@ -280,7 +280,7 @@ impl DesktopState {
                 if restarted {
                     // The start may have moved the card to a mailbox chosen
                     // while the network was down.
-                    self.note_mailbox_applied(&network);
+                    self.push_settings.network_changed();
                 }
                 restarted
             } else {

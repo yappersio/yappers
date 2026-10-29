@@ -610,12 +610,8 @@ impl AcceptedContactHubCardAdoptionError {
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        governance::GovernanceRefs,
-        hub_card::HubCardUnsigned,
-        ids::{IrohEndpointId, MailboxInboxId},
-        manifest::{DirectAddresses, RelayUrls},
+        governance::GovernanceRefs, hub_card::HubCardUnsigned, ids::IrohEndpointId,
         peer_governance::PeerGovernanceFrontier,
-        wire::FriendSubmissionSecret,
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError};
 
@@ -655,11 +651,6 @@ mod tests {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([62; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([63; 16]),
             })
             .unwrap()
     }
@@ -699,7 +690,6 @@ mod tests {
             .authorize_device(
                 &first_device,
                 IrohEndpointId::from_bytes([71; 32]),
-                MailboxInboxId::from_bytes([72; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -708,7 +698,6 @@ mod tests {
             .authorize_device(
                 &paired_device,
                 IrohEndpointId::from_bytes([81; 32]),
-                MailboxInboxId::from_bytes([72; 32]),
                 GovernanceRefs::new(vec![first.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -786,7 +775,7 @@ mod tests {
         assert!(store.hub_cards().current(peer_account).unwrap().is_some());
         let before = store.persisted_rows_fingerprint().unwrap();
         let mut forged = current;
-        forged.unsigned.friend_submission_secret = FriendSubmissionSecret::from_bytes([99; 16]);
+        forged.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([99; 32]);
         assert!(adopt_pending(&ahead, &forged).is_err());
         assert!(adopt_pending(&behind, &forged).is_err());
         assert_eq!(before, store.persisted_rows_fingerprint().unwrap());

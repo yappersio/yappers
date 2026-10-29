@@ -14,12 +14,13 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body},
     ids::FriendRequestId,
-    mailbox_next::request::RequestPlain,
+    mailbox::request::RequestPlain,
     relationship_publication::derive_relationship_mailbox_request_id,
     view::RelationshipEventProvenance,
     wire::WireVersion,
 };
-use hub_crypto::mailbox_next::verify_request_author;
+use hub_crypto::mailbox::verify_request_author;
+use std::sync::Arc;
 
 /// Complete authority context for one exact signed request in a document pair.
 pub struct RelationshipRequestInput<'a> {
@@ -35,6 +36,8 @@ pub struct RelationshipRequestInput<'a> {
     pub manifests: &'a ManifestCatalog,
     /// Existing denial evidence for this exact author selector.
     pub quarantine: RelationshipLaneQuarantine,
+    /// Shared document freeze evidence; only a matching accepted lane prefix may preserve old consent.
+    pub freeze_openings: Arc<[RelationshipLaneFreezeOpening]>,
 }
 
 /// Inert failures remain distinct from missing authority and future semantics.
@@ -55,6 +58,18 @@ pub enum RelationshipRequestStatus {
 pub struct RelationshipRequestReduction {
     status: RelationshipRequestStatus,
     accepted: Option<AcceptedPairRelationshipEvent>,
+    historical: Option<HistoricalRequest>,
+}
+
+/// Signature/anchor-checked historical input grants no consent without a peer acceptance and root prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HistoricalRequest {
+    /// Exact signature/anchor-checked node, without current-author permission.
+    pub(crate) node: AcceptedPairRelationshipEvent,
+    /// Every effective requester freeze must authenticate the selected acceptance prefix.
+    pub(crate) freezes: Vec<FreezeConstraint>,
+    /// Shared raw evidence, rechecked against each effective root by pair reduction.
+    pub(crate) openings: Arc<[RelationshipLaneFreezeOpening]>,
 }
 impl RelationshipRequestReduction {
     /// Classifies acceptance, temporary missing authority, invalid or future input.
@@ -66,23 +81,62 @@ impl RelationshipRequestReduction {
     pub fn accepted(&self) -> Option<&AcceptedPairRelationshipEvent> {
         self.accepted.as_ref()
     }
+    pub(crate) fn historical(&self) -> Option<&HistoricalRequest> {
+        self.historical.as_ref()
+    }
 }
 
 /// Reduces one request using the same manifest/device gate as signed lane events.
-/// Missing field 1 is inert. Frozen authors cannot establish an out-of-lane node:
-/// unlike signed lane events, requests have no prefix position in a freeze opening.
+/// Missing field 1 is inert. Frozen authors cannot establish pending consent.
+/// Pair reduction may preserve historical consent only through an authenticated acceptance prefix.
 pub fn reduce_relationship_request(
     input: RelationshipRequestInput<'_>,
 ) -> RelationshipRequestReduction {
     let result = validate(&input);
     match result {
-        Ok(accepted) => RelationshipRequestReduction {
-            status: RelationshipRequestStatus::Accepted,
-            accepted: Some(accepted),
-        },
+        Ok(accepted) => {
+            let selector = RelationshipLaneSelector {
+                event_account: accepted.event_account,
+                peer_account: accepted.peer_account,
+                device_id: accepted.author_device_id,
+                device_generation: accepted.author_device_generation,
+            };
+            let generation = input
+                .governance
+                .and_then(|governance| find_generation(governance, selector));
+            if let Some(generation) = generation.filter(|generation| !generation.freezes.is_empty())
+            {
+                return RelationshipRequestReduction {
+                    status: RelationshipRequestStatus::Rejected(
+                        RelationshipLaneRejectionReason::FreezeExcluded,
+                    ),
+                    accepted: None,
+                    historical: Some(HistoricalRequest {
+                        node: accepted,
+                        freezes: generation.freezes.clone(),
+                        openings: input.freeze_openings,
+                    }),
+                };
+            }
+            if generation.is_none_or(|generation| !generation.active) {
+                return RelationshipRequestReduction {
+                    status: RelationshipRequestStatus::Rejected(
+                        RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
+                    ),
+                    accepted: None,
+                    historical: None,
+                };
+            }
+            RelationshipRequestReduction {
+                status: RelationshipRequestStatus::Accepted,
+                accepted: Some(accepted),
+                historical: None,
+            }
+        }
         Err(status) => RelationshipRequestReduction {
             status,
             accepted: None,
+            historical: None,
         },
     }
 }
@@ -156,20 +210,12 @@ fn validate(
             RelationshipLaneRejectionReason::TooManyFreezeConstraints,
         ));
     }
-    if !generation.freezes.is_empty() {
-        return Err(rejected(RelationshipLaneRejectionReason::FreezeExcluded));
-    }
     if generation.authorization.is_none()
         || generation.conflicting_authorizations
         || !generation.conflict_resolved
     {
         return Err(RelationshipRequestStatus::Buffered(
             RelationshipLaneBufferReason::GovernanceUnavailable,
-        ));
-    }
-    if !generation.active {
-        return Err(rejected(
-            RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
         ));
     }
     let event_id = derive_relationship_mailbox_request_id(request).map_err(canonical_failure)?;

@@ -5,7 +5,7 @@ use hub_core::{
         CanonicalBytes, CanonicalWireError, UnknownPart, decode_canonical_body,
         encode_canonical_body as encode,
     },
-    mailbox_next::{
+    mailbox::{
         bootstrap::PairingSlotTarget,
         ids::{AllocationId, StoreId},
     },

@@ -11,7 +11,7 @@ use super::PairingApproverChallenge;
 use crate::{
     bounded::BoundedVec,
     codec::{CanonicalBody, CanonicalBytes, CanonicalShapeError, CanonicalWireError, extensions},
-    mailbox_next::bootstrap::{MAX_PAIRING_SLOT_TARGETS, PairingSlotTarget},
+    mailbox::bootstrap::{MAX_PAIRING_SLOT_TARGETS, PairingSlotTarget},
 };
 use serde::{Deserialize, Serialize};
 

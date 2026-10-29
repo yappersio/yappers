@@ -3,8 +3,7 @@
 use std::{sync::Arc, sync::atomic::Ordering, time::Duration};
 
 use hub_core::ids::PairingSessionId;
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::EndpointMode;
+
 use tokio::time::timeout;
 
 use super::{
@@ -22,8 +21,6 @@ use super::{
 /// operation lock releasing around the real `start()` call), not full
 /// pairing completion, so a peer is never required.
 struct JoinerStartFixture {
-    _mailbox_directory: tempfile::TempDir,
-    mailbox: MailboxService,
     /// Kept alive (not `_`-prefixed) because the restart-based persisted-
     /// projection tests reopen a plain `DesktopState::open` on this same
     /// path after tearing the fixture down.
@@ -36,12 +33,10 @@ async fn joiner_pairing_refresh_after_failed_approval_gets_a_new_code_and_pairs(
     timeout(Duration::from_secs(60), async {
         let fixture = JoinerStartFixture::open().await;
         let directory = tempfile::tempdir().unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(fixture.mailbox.endpoint_addr())
-                .unwrap();
+
         let owner = DesktopState::open_with_network(
             Some(directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap();
         let created = owner.create_account().await.unwrap();
@@ -160,21 +155,15 @@ async fn joiner_pairing_refresh_keeps_authorized_recovery_and_failed_cleanup() {
 
 impl JoinerStartFixture {
     async fn open() -> Self {
-        let (mailbox_directory, mailbox, route) = start_mailbox().await;
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(
             DesktopState::open_with_network(
                 Some(directory.path()),
-                Some(DesktopNetworkConfig::local(route)),
+                Some(DesktopNetworkConfig::local()),
             )
             .unwrap(),
         );
-        Self {
-            _mailbox_directory: mailbox_directory,
-            mailbox,
-            directory,
-            state,
-        }
+        Self { directory, state }
     }
 
     /// Opens on a directory pre-seeded with a bound, resumable pairing
@@ -184,50 +173,21 @@ impl JoinerStartFixture {
     /// device (it only needs to unlock the vault, bind an endpoint, and
     /// revalidate the store's resumable status).
     async fn open_recovery(session_marker: u8) -> (Self, PairingSessionId) {
-        let (mailbox_directory, mailbox, route) = start_mailbox().await;
         let directory = tempfile::tempdir().unwrap();
         let session = seed_attempt(directory.path(), session_marker, true, true, false).await;
         let state = Arc::new(
             DesktopState::open_with_network(
                 Some(directory.path()),
-                Some(DesktopNetworkConfig::local(route)),
+                Some(DesktopNetworkConfig::local()),
             )
             .unwrap(),
         );
-        (
-            Self {
-                _mailbox_directory: mailbox_directory,
-                mailbox,
-                directory,
-                state,
-            },
-            session,
-        )
+        (Self { directory, state }, session)
     }
 
     async fn shutdown(self) {
         assert!(self.state.shutdown_network().await.is_clean());
-        self.mailbox.shutdown().await.unwrap();
     }
-}
-
-async fn start_mailbox() -> (
-    tempfile::TempDir,
-    MailboxService,
-    hub_app::DefaultMailboxRoute,
-) {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-    (mailbox_directory, mailbox, route)
 }
 
 fn session_text(session: PairingSessionId) -> String {
@@ -430,7 +390,6 @@ async fn shutdown_during_parked_joiner_start_closes_cleanly_without_activation()
         assert_eq!(pairing_snapshot(&fixture.state), serde_json::Value::Null);
 
         clear_gates(&fixture.state).await;
-        fixture.mailbox.shutdown().await.unwrap();
     })
     .await
     .expect("shutdown-during-parked-start test must not hang");
@@ -541,14 +500,11 @@ async fn cancel_during_parked_joiner_start_discards_without_activation() {
         // snapshot: reopening on the same directory after a clean shutdown
         // must show no resumable attempt at all.
         let JoinerStartFixture {
-            mailbox,
-            directory,
-            state,
-            ..
+            directory, state, ..
         } = fixture;
         assert!(state.shutdown_network().await.is_clean());
         drop(state);
-        mailbox.shutdown().await.unwrap();
+
         let reopened = DesktopState::open(Some(directory.path())).unwrap();
         assert_eq!(
             serde_json::to_value(reopened.snapshot().unwrap()).unwrap()["account"]["pairing"],
@@ -612,14 +568,11 @@ async fn pairing_recovery_start_releases_operations_and_restores_recovery_state_
         // directory after a clean shutdown must still show the same
         // resumable recovery attempt, not a discarded one.
         let JoinerStartFixture {
-            mailbox,
-            directory,
-            state,
-            ..
+            directory, state, ..
         } = fixture;
         assert!(state.shutdown_network().await.is_clean());
         drop(state);
-        mailbox.shutdown().await.unwrap();
+
         let reopened = DesktopState::open(Some(directory.path())).unwrap();
         let reopened_pairing =
             serde_json::to_value(reopened.snapshot().unwrap()).unwrap()["account"]["pairing"]

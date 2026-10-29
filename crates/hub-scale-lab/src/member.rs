@@ -15,7 +15,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId},
+    ids::{AccountId, IrohEndpointId, ManifestId, RoomId},
     manifest_authority::ManifestAuthorityCommitment,
     room_operation::RoomOperationKind,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -58,7 +58,6 @@ impl PoolMember {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes(*endpoint.as_bytes()),
-                MailboxInboxId::from_bytes(entropy.bytes::<32>()),
                 GovernanceRefs::new(Vec::new()).lab("empty governance refs")?,
                 0,
             )

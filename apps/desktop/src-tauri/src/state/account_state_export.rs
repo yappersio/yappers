@@ -274,7 +274,8 @@ impl DesktopState {
                     ))
                     .map_err(|_| error("account_export_preferences_unavailable"))?,
                 );
-                let preferences = ExportPreferences {
+
+                ExportPreferences {
                     language: BoundedString::new(prepared.language)
                         .map_err(|_| error("account_export_preferences_invalid"))?,
                     theme: BoundedString::new(prepared.theme)
@@ -301,8 +302,7 @@ impl DesktopState {
                     )
                     .map_err(|_| error("account_export_preferences_invalid"))?,
                     ext: OpaqueExtensions::default(),
-                };
-                preferences
+                }
             };
             #[cfg(test)]
             super::enter_network_operation_gate(&self.account_export_gates, |gates| {

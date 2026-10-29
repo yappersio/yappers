@@ -1,6 +1,6 @@
 //! Request-policy binding survives public-ID disclosure and disabled index removal.
 use super::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     allocation_binding::{AllocationBindingExtensions, request_entry_id},
     ids::AllocationId,
 };

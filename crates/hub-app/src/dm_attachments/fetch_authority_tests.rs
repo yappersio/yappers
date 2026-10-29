@@ -1,11 +1,7 @@
 use super::*;
 use hub_core::{
-    codec::encode_canonical_body,
-    governance::GovernanceRefs,
-    hub_card::HubCardUnsigned,
-    ids::{IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls},
-    wire::{FriendSubmissionSecret, WireVersion},
+    codec::encode_canonical_body, governance::GovernanceRefs, hub_card::HubCardUnsigned,
+    ids::IrohEndpointId, wire::WireVersion,
 };
 use hub_crypto::{
     AccountMnemonic, IrohEndpointSecret, OsEntropy, RootSigningKey, VaultPassword, VaultRecord,
@@ -35,7 +31,6 @@ impl Identity {
             .authorize_device(
                 &device,
                 endpoint,
-                MailboxInboxId::from_bytes([marker; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -59,6 +54,8 @@ impl Identity {
             )
             .unwrap();
         app.rebuild_account_view(root.account_id()).unwrap();
+        let authority = app.current_manifest_authority(root.account_id()).unwrap();
+        crate::friend_test_support::install_local(&app, &mnemonic, &device, authority.operations());
         Self {
             app,
             root,
@@ -90,7 +87,10 @@ impl Identity {
                         encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
                             ext: Default::default(),
                             version: WireVersion::new(),
-                            manifest: authority.manifest().clone(),
+                            manifest: hub_core::codec::CanonicalBytes::from_value(
+                                &(authority.manifest().clone()),
+                            )
+                            .expect("canonical manifest fixture"),
                             governance_operations:
                                 hub_core::manifest::GovernanceProofOperations::new(
                                     authority.operations().to_vec(),
@@ -102,27 +102,13 @@ impl Identity {
                     )
                     .unwrap(),
                 ),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([100; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: authority.manifest().id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([101; 16]),
             })
             .unwrap()
     }
 }
-fn finalize(
-    carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
-    plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
-) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
-    let mut sequence =
-        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
-    plan.for_each_page(|page| sequence.accept_page(page).unwrap())
-        .unwrap();
-    sequence.accept_eof().unwrap();
-    sequence.finalize().unwrap()
-}
 fn accept_peer(local: &Identity, peer: &Identity) {
+    crate::friend_test_support::know_peer(&peer.app, &local.app);
+    crate::friend_test_support::know_peer(&local.app, &peer.app);
     let requested = peer
         .app
         .friend_authoring()
@@ -134,26 +120,26 @@ fn accept_peer(local: &Identity, peer: &Identity) {
             &peer.card(),
             &local.card(),
             hub_core::friend::FriendDisplayName::new("Peer".to_owned()).unwrap(),
-            None,
             system_now_ms(),
             &mut OsEntropy,
         )
         .unwrap();
     let request_id = requested.request_id;
-    let authority = finalize(&requested.request.authority, &requested.authority_plan);
-    crate::FriendRequestIngress::new_with_authority(
-        Arc::clone(&local.app),
-        Arc::clone(&local.device),
-        local
-            .app
-            .current_manifest_authority(local.root.account_id())
-            .unwrap(),
-    )
-    .unwrap()
-    .receive_with_finalized_authority(
-        hub_net::AuthenticatedTransportPeer::from_endpoint_id(peer.endpoint),
-        hub_net::FriendControlBody::Request(requested.request),
-        &authority,
+    crate::friend_test_support::admit_request(
+        &local.app,
+        &local.device,
+        &requested.request,
+        peer.app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
     local
@@ -258,7 +244,6 @@ fn fetch_provider_uses_complete_current_peer_authority_instead_of_stale_card_dev
         .authorize_device(
             &replacement,
             IrohEndpointId::from_bytes([22; 32]),
-            before.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(
                 before
                     .manifest()

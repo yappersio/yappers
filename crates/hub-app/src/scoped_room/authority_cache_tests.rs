@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, RoomId},
+    ids::{AccountId, IrohEndpointId, RoomId},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword, VaultRecordKind};
 use hub_room::AcceptedRoomAccountAuthority;
@@ -93,7 +93,6 @@ fn authorize_new_device(account: &TestAccount) {
         .authorize_device(
             &device,
             IrohEndpointId::from_bytes([0x5a; 32]),
-            MailboxInboxId::from_bytes([0x5b; 32]),
             GovernanceRefs::new(parents.clone()).unwrap(),
             highest_parent + 1,
         )

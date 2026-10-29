@@ -4,8 +4,8 @@
 
 use super::{tests::signed_mutation, *};
 use crate::{capacity::BackendEvent, test_hooks::CommitPoint, test_support::Fixture};
-use hub_core::{bounded::BoundedVec, mailbox_next::provisioning::RosterSlot};
-use hub_crypto::mailbox_next::{MailboxSigningKey, slot_id};
+use hub_core::{bounded::BoundedVec, mailbox::provisioning::RosterSlot};
+use hub_crypto::mailbox::{MailboxSigningKey, slot_id};
 use std::{
     io,
     sync::{
@@ -99,7 +99,7 @@ fn physical_headroom_refusal_happens_before_the_floor_advances() {
         .slot_set(&f.context(0, 30), &request, f.clock)
         .err()
         .unwrap();
-    assert_eq!(error.code(), hub_core::mailbox_next::error::STORE_FULL);
+    assert_eq!(error.code(), hub_core::mailbox::error::STORE_FULL);
     assert_eq!(floor_revision(&f), 1);
     assert_usable(&f);
 }

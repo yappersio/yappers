@@ -1,6 +1,6 @@
 //! Durable paged publications with exact retries, protected current records and bounded cleanup.
 
-use hub_core::mailbox_next::storage_types::record_rows::StoredRecordState;
+use hub_core::mailbox::storage_types::record_rows::StoredRecordState;
 mod admission;
 mod lifecycle;
 mod maintenance;
@@ -14,7 +14,7 @@ use crate::{
 use hub_core::{
     bounded::BoundedBytes,
     codec::decode_canonical_body,
-    mailbox_next::{
+    mailbox::{
         ids::{AllocationId, SlotId},
         records::RecordKind,
         replies::{RecordGetReply, RecordPutReply},
@@ -22,7 +22,7 @@ use hub_core::{
         storage_types::record_rows::{RecordPointerRow, StoredRecordRow},
     },
 };
-use hub_crypto::mailbox_next::verify_record_head;
+use hub_crypto::mailbox::verify_record_head;
 
 pub(crate) enum RecordMutation {
     Applied(RecordPutReply),
@@ -34,7 +34,7 @@ impl Store {
         &self,
         tx: &impl ReadTables,
         allocation: AllocationId,
-        plan: &hub_core::mailbox_next::provisioning::Plan,
+        plan: &hub_core::mailbox::provisioning::Plan,
     ) -> Result<()> {
         for kind in RECORD_KINDS {
             if pointer(tx, allocation, kind)?.charged_bytes
@@ -167,9 +167,13 @@ impl Store {
         for code in RECORD_KINDS {
             let pointers = pointer(tx, allocation, code)?;
             if let Some(id) = pointers.candidate {
-                let candidate: hub_core::mailbox_next::storage_types::record_rows::CandidateRecordRow =
-                    tables::get(tx, schema::RECORD_CANDIDATES, &schema::record_key(allocation, code, &id))?
-                        .ok_or(StoreError::Integrity)?;
+                let candidate: hub_core::mailbox::storage_types::record_rows::CandidateRecordRow =
+                    tables::get(
+                        tx,
+                        schema::RECORD_CANDIDATES,
+                        &schema::record_key(allocation, code, &id),
+                    )?
+                    .ok_or(StoreError::Integrity)?;
                 if removed.contains(&candidate.head.decode()?.publisher_slot) {
                     self.abandon_candidate(tx, allocation, code, id)?;
                 }
@@ -249,7 +253,7 @@ pub(super) fn decode_row<T: hub_core::codec::CanonicalBody>(bytes: &[u8]) -> Res
 pub(super) fn usage(
     tx: &impl ReadTables,
     allocation: AllocationId,
-) -> Result<hub_core::mailbox_next::storage_types::counters::AllocationUsage> {
+) -> Result<hub_core::mailbox::storage_types::counters::AllocationUsage> {
     tables::get(tx, schema::ALLOCATION_USAGE, allocation.as_bytes())?.ok_or(StoreError::Integrity)
 }
 

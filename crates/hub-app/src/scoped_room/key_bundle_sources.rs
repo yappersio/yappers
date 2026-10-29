@@ -322,7 +322,11 @@ impl Sources {
                 }
                 let rows: Vec<_> = state.members_after(room.cursor).take(PAGE + 1).collect();
                 Work::Discover {
-                    next: rows.iter().take(PAGE).last().map(|(account, _)| *account),
+                    next: rows
+                        .iter()
+                        .take(PAGE)
+                        .next_back()
+                        .map(|(account, _)| *account),
                     last: rows.len() <= PAGE,
                     accounts: rows.into_iter().take(PAGE).collect(),
                     resync: true,
@@ -346,7 +350,11 @@ impl Sources {
         } else if !room.complete {
             let rows: Vec<_> = state.members_after(room.cursor).take(PAGE + 1).collect();
             Work::Discover {
-                next: rows.iter().take(PAGE).last().map(|(account, _)| *account),
+                next: rows
+                    .iter()
+                    .take(PAGE)
+                    .next_back()
+                    .map(|(account, _)| *account),
                 last: rows.len() <= PAGE,
                 accounts: rows.into_iter().take(PAGE).collect(),
                 resync: false,
@@ -590,16 +598,15 @@ impl Sources {
                         record.dirty.remove(&account);
                         record.pending.remove(&account);
                         record.reached.remove(&account);
-                        if proof.is_ok() {
-                            if let Some(authority) = room
+                        if proof.is_ok()
+                            && let Some(authority) = room
                                 .sources
                                 .get(&account)
                                 .and_then(|source| source.authority.as_ref())
-                            {
-                                record
-                                    .checked
-                                    .insert(account, authority.commitment().clone());
-                            }
+                        {
+                            record
+                                .checked
+                                .insert(account, authority.commitment().clone());
                         }
                         match proof {
                             Ok(Some(proof)) => {

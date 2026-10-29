@@ -1,9 +1,9 @@
 //! Real root-certified R nodes from both directions participate without any lane head.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
-use crate::mailbox_next::tickets::{RequestDraft, compose_request, prepare_reply_grants};
-use hub_core::mailbox_next::request::RequestPlain;
-use hub_store::mailbox_next::test_support::{Fixture, owner_image, owner_service};
+use crate::mailbox::tickets::{RequestDraft, compose_request, prepare_reply_grants};
+use hub_core::mailbox::request::RequestPlain;
+use hub_store::mailbox::test_support::{Fixture, owner_image, owner_service};
 use hub_viewbase::{
     ManifestCatalog, RelationshipDirectionInput, RelationshipDirectionQuarantine,
     RelationshipLaneQuarantine, RelationshipRequestInput, reduce_relationship_direction,
@@ -63,6 +63,7 @@ fn direction(
         .iter()
         .map(|request| {
             reduce_relationship_request(RelationshipRequestInput {
+                freeze_openings: std::sync::Arc::from([]),
                 owner,
                 peer,
                 request,

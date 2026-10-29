@@ -1,7 +1,7 @@
 //! A blocked nonzero public work job leaves established delivery and custody commits usable.
 
 use super::fixture::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     inbox::{Ack, AckDisposition, AckEntry, Pending},
     records::{RecordHead, RecordKind, RecoveryEnabled, RequestPolicy},
     request::{RequestBootstrap, RequestEntry},
@@ -12,11 +12,7 @@ use std::{
     time::Duration,
 };
 
-pub(in crate::mailbox) async fn install_policy(
-    f: &Fixture,
-    tag: u8,
-    token: [u8; 32],
-) -> [u8; 16] {
+pub(in crate::mailbox) async fn install_policy(f: &Fixture, tag: u8, token: [u8; 32]) -> [u8; 16] {
     let entry = allocation_binding::request_entry_id(f.roster.allocation, &[tag; 32]).unwrap();
     let policy = RequestPolicy {
         entry_id: entry,
@@ -55,7 +51,7 @@ pub(in crate::mailbox) async fn install_policy(
                 record_id: [tag; 32],
                 page_count: 1,
                 total_bytes: u32::try_from(page.len()).unwrap(),
-                digest: hub_crypto::mailbox_next::record_digest([page.as_slice()]).unwrap(),
+                digest: hub_crypto::mailbox::record_digest([page.as_slice()]).unwrap(),
                 plaintext_hash: *blake3::hash(&page).as_bytes(),
                 publisher_slot: f.slots[0],
                 expected_current: None,
@@ -118,7 +114,7 @@ async fn nonzero_public_argon_preparation_does_not_block_ordinary_put_or_ack() {
     header.grant_id = GrantId::from_bytes(entry);
     copy.header = CanonicalBytes::from_value(&header).unwrap();
     let copy = CanonicalBytes::from_value(&copy).unwrap();
-    let binding = hub_crypto::mailbox_next::request_work_binding(copy.as_bytes()).unwrap();
+    let binding = hub_crypto::mailbox::request_work_binding(copy.as_bytes()).unwrap();
     let challenge: WorkChallengeReply = call(
         &f.session,
         FrameKind::WORK_CHALLENGE,

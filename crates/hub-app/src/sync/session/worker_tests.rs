@@ -30,7 +30,7 @@ async fn preparation_race(cancel: bool) {
         document_id: descriptor.document_id,
         author_device_id: remote_device.device_id(),
         author_device_generation: remote_device.generation(),
-        author_manifest_id: fixture.local.proof.manifest.manifest_id,
+        author_manifest_id: fixture.local.proof.manifest.decode().unwrap().manifest_id,
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: 10,

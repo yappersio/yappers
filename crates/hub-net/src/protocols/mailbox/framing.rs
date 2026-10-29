@@ -4,7 +4,7 @@ use super::ClientError;
 use hub_core::{
     codec::encode_canonical_body,
     frame::{FRAME_HEADER_LEN, FrameHeader},
-    mailbox_next::{frame_decode::DecodedMailboxFrame, ops::MailboxFrame},
+    mailbox::{frame_decode::DecodedMailboxFrame, ops::MailboxFrame},
     message::MessageType,
 };
 use std::time::Duration;

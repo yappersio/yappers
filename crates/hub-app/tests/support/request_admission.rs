@@ -3,15 +3,13 @@
 #![cfg(test)]
 use hub_app::{
     HubApp,
-    mailbox_next::request_admission::{
-        RequestAdmission, RequestAdmissionError, admit_verified_request,
-    },
+    mailbox::request_admission::{RequestAdmission, RequestAdmissionError, admit_verified_request},
 };
 use hub_core::{
     codec::CanonicalWireError, friend::FriendRequestBody, governance::GovernanceEnvelope,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_store::mailbox_next::{MailboxError, requests::LiveRequestStage};
+use hub_store::mailbox::{MailboxError, requests::LiveRequestStage};
 use std::sync::Arc;
 
 /// Exact request verification/admission failure, preserving the production repository cause.
@@ -61,8 +59,19 @@ pub(crate) async fn admit(
         hub_viewbase::ValidatedMailboxAuthority::validate(request.sender, operations.to_vec())
             .map_err(|_| RequestFixtureError::Authority)?;
     let prepared = repo.prepare_live_control(&event, latest, now_ms, |_| {
-        Some(hub_store::mailbox_next::test_support::owner_service().public_key())
+        Some(hub_store::mailbox::test_support::owner_service().public_key())
     })?;
     repo.commit_live_control(prepared)?;
-    Ok(Some(admit_verified_request(app, event, now_ms).await?))
+    Ok(Some(
+        admit_verified_request(
+            app,
+            event,
+            now_ms,
+            hub_app::mailbox::fetch::FetchCoordinator::new(account)
+                .begin()
+                .map_err(|_| RequestFixtureError::MissingStage)?
+                .lease(),
+        )
+        .await?,
+    ))
 }

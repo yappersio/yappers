@@ -21,7 +21,7 @@ use crate::{
 use hub_core::{
     bounded::BoundedBytes,
     codec::{decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         error::{ErrorCode, ErrorReply},
         frame_decode::PayloadStatus,
         inbox::Get,

@@ -202,8 +202,8 @@ pub struct BloatReport {
     pub dm_latency_by_path: BTreeMap<String, Percentiles>,
     pub catch_up: BTreeMap<String, Percentiles>,
     pub catch_up_missing: BTreeMap<String, usize>,
-    pub mailbox_peak_count: u64,
-    pub mailbox_peak_bytes: u64,
+    pub mailbox_peak_resident_items: u64,
+    pub mailbox_peak_record_bytes: u64,
     pub blob_census: Vec<BlobCensus>,
     pub sibling_verdict: String,
     pub duplicate_verdict: String,
@@ -915,17 +915,17 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
         report.replacements.push(row);
     }
 
-    // The run's own mailbox queue.
-    report.mailbox_peak_count = records
+    // Current resident count and encrypted record charges.
+    report.mailbox_peak_resident_items = records
         .mailbox
         .iter()
-        .map(|sample| sample.queue_count)
+        .map(|sample| sample.resident_items)
         .max()
         .unwrap_or(0);
-    report.mailbox_peak_bytes = records
+    report.mailbox_peak_record_bytes = records
         .mailbox
         .iter()
-        .map(|sample| sample.queue_bytes)
+        .map(|sample| sample.record_bytes)
         .max()
         .unwrap_or(0);
 
@@ -1434,18 +1434,18 @@ impl BloatReport {
             let _ = writeln!(md, "| {class} | {} |", percentile_cells(row));
         }
 
-        let _ = writeln!(md, "\n### Mailbox queue\n");
+        let _ = writeln!(md, "\n### Mailbox custody\n");
         if records.mailbox.is_empty() {
             let _ = writeln!(
                 md,
-                "Not measured: only the run's own mailbox (`--mailbox local`) shows its queue."
+                "Not measured: only the run's own mailbox (`--mailbox local`) exposes current custody counters."
             );
         } else {
             let _ = writeln!(
                 md,
-                "Peak {} items, {}.\n\n| minute | items | bytes | strangers' items | inboxes |\n|---|---|---|---|---|",
-                self.mailbox_peak_count,
-                gb(self.mailbox_peak_bytes)
+                "Peak {} resident bodies; peak encrypted record charge {}.\n\n| minute | resident bodies | retained identities | terminal reservation | record charge | control charge |\n|---|---|---|---|---|---|",
+                self.mailbox_peak_resident_items,
+                gb(self.mailbox_peak_record_bytes)
             );
             let mut last_minute = None;
             for sample in &records.mailbox {
@@ -1456,12 +1456,13 @@ impl BloatReport {
                 last_minute = Some(minute);
                 let _ = writeln!(
                     md,
-                    "| {} | {} | {} | {} | {} |",
+                    "| {} | {} | {} | {} | {} | {} |",
                     sample.at_s / 60,
-                    sample.queue_count,
-                    gb(sample.queue_bytes),
-                    sample.stranger_items,
-                    sample.resolvers
+                    sample.resident_items,
+                    sample.retained_identities,
+                    gb(sample.terminal_bytes),
+                    gb(sample.record_bytes),
+                    gb(sample.control_bytes)
                 );
             }
         }

@@ -1,10 +1,10 @@
 //! Content-free own-sibling hints address only exact cached root-approved slots.
 //! Space payloads and membership never enter mailbox storage or this request.
 use super::{PushAttemptError, registration, transport::PushNetwork};
-use crate::mailbox_next::{connections::AccountMailboxConnections, resources::store_turn_deadline};
+use crate::mailbox::{connections::AccountMailboxConnections, resources::store_turn_deadline};
 use hub_core::{
     ids::DeviceId,
-    mailbox_next::ids::{SlotId, StoreId},
+    mailbox::ids::{SlotId, StoreId},
 };
 use hub_crypto::{EntropySource, OsEntropy};
 use std::sync::Arc;

@@ -567,8 +567,8 @@ async fn runtime_cancels_an_in_flight_unregister_when_enabled_again() {
 
 #[test]
 fn transport_failure_retries_and_recovers_after_network_change() {
-    use crate::mailbox_next::fetch::FetchError;
-    use hub_core::mailbox_next::replies::PushState as ReplyState;
+    use crate::mailbox::fetch::FetchError;
+    use hub_core::mailbox::replies::PushState as ReplyState;
     use hub_net::protocols::mailbox::ClientError;
     // Only the mailbox's own "no push here" answer is sticky.
     assert_eq!(

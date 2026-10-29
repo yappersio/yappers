@@ -13,7 +13,7 @@ use crate::{
 };
 
 use crate::runtime_actor::{ActorError, ActorHandle};
-mod requests;
+mod mailbox;
 mod scheduler;
 
 /// One route per relationship peer: friends and pending requests (removal-only peers past it are
@@ -26,8 +26,8 @@ type WakeKey = (AccountId, AccountId);
 /// for them not yet taken. A wake for a peer without a route costs one set lookup and is
 /// dropped; repeated wakes for one route coalesce into one entry, so a Space's presence
 /// burst neither overflows anything nor makes the runtime rescan every route.
-#[derive(Default)]
 pub(super) struct WakeInbox {
+    account: AccountId,
     state: std::sync::Mutex<WakeState>,
     notify: tokio::sync::Notify,
 }
@@ -91,8 +91,16 @@ impl DeliveryRetryWakeRegistry {
         }
     }
 
-    pub(super) fn subscribe(&self, routes: impl IntoIterator<Item = WakeKey>) -> Arc<WakeInbox> {
-        let inbox = Arc::new(WakeInbox::default());
+    pub(super) fn subscribe(
+        &self,
+        account: AccountId,
+        routes: impl IntoIterator<Item = WakeKey>,
+    ) -> Arc<WakeInbox> {
+        let inbox = Arc::new(WakeInbox {
+            account,
+            state: std::sync::Mutex::new(WakeState::default()),
+            notify: tokio::sync::Notify::new(),
+        });
         inbox.state().routes.extend(routes);
         let mut inboxes = self
             .inboxes
@@ -103,21 +111,31 @@ impl DeliveryRetryWakeRegistry {
         inbox
     }
 
-    fn signal(&self, local_account: AccountId, peer_account: AccountId, peer_seen: bool) {
-        let inboxes = self
-            .inboxes
+    fn for_account(&self, account: AccountId) -> Vec<Arc<WakeInbox>> {
+        self.inboxes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter_map(std::sync::Weak::upgrade)
-            .collect::<Vec<_>>();
-        for inbox in inboxes {
+            .filter(|inbox| inbox.account == account)
+            .collect()
+    }
+    fn signal(&self, local_account: AccountId, peer_account: AccountId, peer_seen: bool) {
+        for inbox in self.for_account(local_account) {
             inbox.signal((local_account, peer_account), peer_seen);
+        }
+    }
+    fn signal_account(&self, account: AccountId) {
+        for inbox in self.for_account(account) {
+            inbox.notify.notify_one();
         }
     }
 }
 
 impl HubApp {
+    pub(crate) fn signal_mailbox_work(&self, account: AccountId) {
+        self.delivery_retry_wakes.signal_account(account);
+    }
     /// Retries at once, its backoff reset, whatever `local_account` still
     /// owes `peer_account`, when the running retry runtime holds a route to
     /// it: new work for the peer, or the peer seen reachable (test round 1,
@@ -656,16 +674,17 @@ impl DeliveryRetryRuntime {
         {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
         }
-        let wakes = app
-            .delivery_retry_wakes
-            .subscribe(initial_routes.iter().map(DeliveryRetryRoute::key));
+        let wakes = app.delivery_retry_wakes.subscribe(
+            identity.account_id(),
+            initial_routes.iter().map(DeliveryRetryRoute::key),
+        );
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_reply, startup) = oneshot::channel();
         let join = scheduler::spawn_runtime(
             app,
             endpoint,
-            requests::RequestRetryOwner {
+            mailbox::MailboxRetryOwner {
                 account: identity.account_id(),
                 device: local_device,
             },
@@ -841,7 +860,7 @@ mod wake_tests {
         let registry = DeliveryRetryWakeRegistry::new();
         let local = account(1);
         let routed = account(2);
-        let inbox = registry.subscribe([(local, routed)]);
+        let inbox = registry.subscribe(local, [(local, routed)]);
         for index in 0..5_000_u32 {
             let mut bytes = [9_u8; 32];
             bytes[..4].copy_from_slice(&index.to_le_bytes());
@@ -865,7 +884,7 @@ mod wake_tests {
     async fn a_wake_before_the_runtime_waits_is_not_lost() {
         let registry = DeliveryRetryWakeRegistry::new();
         let key = (account(1), account(2));
-        let inbox = registry.subscribe([key]);
+        let inbox = registry.subscribe(key.0, [key]);
         registry.signal(key.0, key.1, false);
         tokio::time::timeout(std::time::Duration::from_secs(5), inbox.notified())
             .await
@@ -873,6 +892,22 @@ mod wake_tests {
         assert_eq!(inbox.take().get(&key), Some(&false));
         drop(inbox);
         registry.signal(key.0, key.1, false);
-        assert!(registry.subscribe([]).take().is_empty());
+        assert!(registry.subscribe(key.0, []).take().is_empty());
+    }
+    #[tokio::test]
+    async fn account_control_wake_works_without_a_route_and_stays_account_scoped() {
+        let registry = DeliveryRetryWakeRegistry::new();
+        let first = registry.subscribe(account(1), []);
+        let other = registry.subscribe(account(2), []);
+        registry.signal_account(account(1));
+        tokio::time::timeout(std::time::Duration::from_millis(20), first.notified())
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), other.notified())
+                .await
+                .is_err()
+        );
+        assert!(first.take().is_empty());
     }
 }

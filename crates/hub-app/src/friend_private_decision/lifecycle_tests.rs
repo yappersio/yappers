@@ -13,27 +13,21 @@ use hub_core::{
     friend::FriendDisplayName,
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId, RelationshipEventId},
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
-    },
+    ids::{AccountId, IrohEndpointId, OperationId, RelationshipEventId},
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     relationship_policy::{
         ContactBlocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload,
     },
-    wire::{
-        ContactState, ContentType, FriendSubmissionSecret, PrivateRelationshipPolicyCode,
-        WireVersion,
-    },
+    wire::{ContactState, ContentType, PrivateRelationshipPolicyCode, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_net::{
-    EndpointConfig, EndpointMode, FriendControlBody, HubConnection, HubProtocol,
-    HubProtocolHandler, HubRouterBuilder, IrohEndpoint, IrohSecretKey,
+    EndpointConfig, EndpointMode, HubConnection, HubProtocol, HubProtocolHandler, HubRouterBuilder,
+    IrohEndpoint, IrohSecretKey,
 };
 use hub_store::{InitialIdentity, OutboxDelivery, OutboxState, SourceSelector};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
@@ -42,8 +36,8 @@ use tokio::{sync::oneshot, task::JoinHandle};
 
 use crate::{
     DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, FriendPrivateDecisionError,
-    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, RelationshipDeliveryClosed,
-    RelationshipDeliveryKey, StateInvalidationScope,
+    FriendPrivateDecisionWrite, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey,
+    StateInvalidationScope,
     scoped_room::test_support::blocked_accounts_for_tests,
     sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits},
 };
@@ -64,6 +58,7 @@ impl EntropySource for PatternEntropy {
 }
 
 pub(crate) struct AccountFixture {
+    pub(crate) mnemonic: AccountMnemonic,
     pub(crate) root: RootSigningKey,
     pub(crate) devices: Vec<Arc<DeviceKeyBundle>>,
     pub(crate) endpoint_secrets: Vec<IrohSecretKey>,
@@ -73,10 +68,8 @@ pub(crate) struct AccountFixture {
 
 impl AccountFixture {
     fn new(mnemonic: &str, marker: u8, device_count: usize) -> Self {
-        let root = AccountMnemonic::import(mnemonic)
-            .unwrap()
-            .derive_root_signing_key()
-            .unwrap();
+        let mnemonic = AccountMnemonic::import(mnemonic).unwrap();
+        let root = mnemonic.derive_root_signing_key().unwrap();
         let mut devices = Vec::with_capacity(device_count);
         let mut endpoint_secrets = Vec::with_capacity(device_count);
         let mut governance = Vec::with_capacity(device_count);
@@ -96,7 +89,6 @@ impl AccountFixture {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
-                    MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                     parents,
                     u64::try_from(index).unwrap(),
                 )
@@ -111,6 +103,7 @@ impl AccountFixture {
         let mut proof_operations = governance.clone();
         proof_operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
         Self {
+            mnemonic,
             root,
             devices,
             endpoint_secrets,
@@ -118,7 +111,8 @@ impl AccountFixture {
             proof: ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest,
+                manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                    .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(proof_operations).unwrap(),
                 checkpoint: None,
             },
@@ -137,15 +131,13 @@ impl AccountFixture {
         IrohEndpointId::from_bytes(*self.endpoint_secrets[index].public().as_bytes())
     }
 
-    fn proof_bytes(&self) -> ManifestProofBytes {
-        ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
-    }
-
     fn card(&self) -> hub_core::hub_card::HubCard {
         let device = &self.devices[0];
         let entry = self
             .proof
             .manifest
+            .decode()
+            .unwrap()
             .id_body
             .active_devices
             .as_slice()
@@ -164,31 +156,17 @@ impl AccountFixture {
                 signer_public_key: device.signing_key().public_key(),
                 iroh_endpoint_id: entry.iroh_endpoint_id,
                 route: None,
-                manifest_id: self.proof.manifest.manifest_id,
-                manifest_generation: self.proof.manifest.id_body.generation,
-                inline_manifest_proof: Some(self.proof_bytes()),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
-                    *IrohSecretKey::from_bytes(&[90; 32]).public().as_bytes(),
+                manifest_id: self.proof.manifest.decode().unwrap().manifest_id,
+                manifest_generation: self.proof.manifest.decode().unwrap().id_body.generation,
+                inline_manifest_proof: Some(
+                    hub_core::manifest::ManifestProofBytes::new(
+                        encode_canonical_body(&self.proof).unwrap(),
+                    )
+                    .unwrap(),
                 ),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
             })
             .unwrap()
     }
-}
-
-fn finalized_authority(
-    carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
-    plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
-) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
-    let mut sequence =
-        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
-    plan.for_each_page(|page| sequence.accept_page(page).unwrap())
-        .unwrap();
-    sequence.accept_eof().unwrap();
-    sequence.finalize().unwrap()
 }
 
 fn authored_friend_request(
@@ -198,6 +176,13 @@ fn authored_friend_request(
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     install_initial_account(&app, sender, PEER_MNEMONIC, 81);
+    crate::friend_test_support::install_peer(
+        &app,
+        &receiver.mnemonic,
+        &receiver.devices[0],
+        &receiver.governance,
+    );
+    crate::friend_test_support::install_peer_card(&app, &receiver.card(), &receiver.governance);
     app.friend_authoring()
         .request(
             sender.device(0),
@@ -205,7 +190,6 @@ fn authored_friend_request(
             &sender.card(),
             &receiver.card(),
             FriendDisplayName::new("Peer".to_owned()).unwrap(),
-            None,
             1_000,
             &mut PatternEntropy(151),
         )
@@ -399,7 +383,6 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             &fixture.local.card(),
             &fixture.peer.card(),
             hub_core::friend::FriendDisplayName::new("New request".to_owned()).unwrap(),
-            None,
             3_030,
             &mut PatternEntropy(151),
         )
@@ -465,23 +448,22 @@ impl AcceptedFixture {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         install_initial_account(&app, &local, LOCAL_MNEMONIC, 101);
+        crate::friend_test_support::install_peer(
+            &app,
+            &peer.mnemonic,
+            &peer.devices[0],
+            &peer.governance,
+        );
         let descriptor = AccountDocumentDescriptor::account_core(local.account_id()).unwrap();
         let requested = authored_friend_request(&peer, &local);
         let request_id = requested.request_id;
-        let request_authority =
-            finalized_authority(&requested.request.authority, &requested.authority_plan);
-        FriendRequestIngress::with_clock(
-            Arc::clone(&app),
-            local.device(0),
-            local.proof_bytes(),
-            || 2_000,
-        )
-        .unwrap()
-        .receive_from_mailbox_with_finalized_authority(
-            FriendControlBody::Request(requested.request),
-            &request_authority,
-        )
-        .unwrap();
+        let _ = crate::friend_test_support::admit_request(
+            &app,
+            &local.device(0),
+            &requested.request,
+            &peer.governance,
+            2_000,
+        );
         if pending {
             return Self {
                 app,
@@ -540,46 +522,6 @@ impl AcceptedFixture {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         install_replica_account(&app, &self.local, &self.descriptor);
-        (directory, app)
-    }
-
-    pub(crate) fn install_second_device_accepted_app(&self) -> (tempfile::TempDir, Arc<HubApp>) {
-        let (directory, app) = self.install_second_device_app();
-        let requested = authored_friend_request(&self.peer, &self.local);
-        let request_id = requested.request_id;
-        let request_authority =
-            finalized_authority(&requested.request.authority, &requested.authority_plan);
-        FriendRequestIngress::with_clock(
-            Arc::clone(&app),
-            self.local.device(1),
-            self.local.proof_bytes(),
-            || 2_000,
-        )
-        .unwrap()
-        .receive_from_mailbox_with_finalized_authority(
-            FriendControlBody::Request(requested.request),
-            &request_authority,
-        )
-        .unwrap();
-        let authority = app
-            .current_manifest_authority(self.local.account_id())
-            .unwrap();
-        let accepted = app
-            .friend_authoring()
-            .accept(
-                self.local.device(1),
-                authority,
-                &self.local.card(),
-                self.peer.account_id(),
-                request_id,
-                2_500,
-                &mut PatternEntropy(181),
-            )
-            .unwrap();
-        app.store()
-            .outbox()
-            .cancel(accepted.delivery.envelope.delivery_id, 2_501)
-            .unwrap();
         (directory, app)
     }
 
@@ -879,7 +821,6 @@ async fn an_unblocked_person_can_be_sent_a_friend_request_again() {
             &fixture.local.card(),
             &fixture.peer.card(),
             FriendDisplayName::new("Local".to_owned()).unwrap(),
-            None,
             3_700,
             &mut PatternEntropy(171),
         )
@@ -992,10 +933,7 @@ async fn unblock_lifts_every_block_that_stands() {
     let fixture = AcceptedFixture::new();
     let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
     let app = &fixture.app;
-    let request = authored_friend_request(&fixture.peer, &fixture.local)
-        .event
-        .unsigned
-        .event_id;
+    let request = authored_friend_request(&fixture.peer, &fixture.local).node;
     let first = app
         .friend_private_decisions()
         .block(&fixture.local.devices[0], peer, 3_500)
@@ -1018,17 +956,14 @@ async fn unblock_lifts_every_block_that_stands() {
 }
 
 /// Plan slice S40b (review m6): a block names every request event of the
-/// pair -- the peer's request and the local account's own later one, each on
-/// its own lane -- not only the contact's current request.
+/// pair, including the peer's request and the local account's own later node,
+/// rather than only the contact's current requested node.
 #[tokio::test]
 async fn a_block_names_every_request_of_the_pair() {
     let fixture = AcceptedFixture::new();
     let (local, peer) = (fixture.local.account_id(), fixture.peer.account_id());
     let app = &fixture.app;
-    let original = authored_friend_request(&fixture.peer, &fixture.local)
-        .event
-        .unsigned
-        .event_id;
+    let original = authored_friend_request(&fixture.peer, &fixture.local).node;
     let decisions = app.friend_private_decisions();
     let device = &fixture.local.devices[0];
     decisions.block(device, peer, 3_500).unwrap();
@@ -1041,14 +976,11 @@ async fn a_block_names_every_request_of_the_pair() {
             &fixture.local.card(),
             &fixture.peer.card(),
             FriendDisplayName::new("Local".to_owned()).unwrap(),
-            None,
             3_700,
             &mut PatternEntropy(171),
         )
         .unwrap()
-        .event
-        .unsigned
-        .event_id;
+        .node;
 
     let checkpoint = app.rebuild_account_view(local).unwrap();
     let named = super::pair_request_events(app, local, peer, &checkpoint, Some(renewed)).unwrap();
@@ -1129,6 +1061,12 @@ fn install_initial_account(
     app.rebuild_account(account.account_id(), std::slice::from_ref(&descriptor.body))
         .unwrap();
     app.rebuild_account_view(account.account_id()).unwrap();
+    crate::friend_test_support::install_local(
+        app,
+        &mnemonic,
+        &account.devices[0],
+        &account.governance,
+    );
 }
 
 fn install_replica_account(
@@ -1154,10 +1092,13 @@ fn install_manifest(app: &HubApp, account: &AccountFixture) {
     let mut catalog = ManifestCatalog::new();
     catalog
         .validate_and_insert(
-            &account.proof.manifest,
+            &account.proof.manifest.decode().unwrap(),
             account.proof.governance_operations.as_slice(),
         )
         .unwrap();
-    app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
-        .unwrap();
+    app.persist_validated_manifest(
+        &catalog,
+        account.proof.manifest.decode().unwrap().manifest_id,
+    )
+    .unwrap();
 }

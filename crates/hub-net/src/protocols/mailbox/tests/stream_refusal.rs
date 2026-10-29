@@ -112,7 +112,7 @@ async fn stream_limit_refusal_does_not_cancel_an_in_flight_request() {
     assert!(matches!(
         refused,
         Err(ClientError::Refused {
-            code: hub_core::mailbox_next::error::ErrorCode::RETRY_LATER,
+            code: hub_core::mailbox::error::ErrorCode::RETRY_LATER,
             ..
         })
     ));

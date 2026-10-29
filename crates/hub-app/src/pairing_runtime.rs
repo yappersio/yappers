@@ -151,7 +151,7 @@ fn pairing_targets(
     account: hub_core::ids::AccountId,
 ) -> hub_core::pairing::PairingChallengeExtensions {
     let result = app.mailbox_catalog().and_then(|catalog| {
-        crate::mailbox_next::pairing::challenge_extensions(app.store(), account, |store| {
+        crate::mailbox::pairing::challenge_extensions(app.store(), account, |store| {
             catalog.pin(store).map(|pin| pin.service_key())
         })
     });
@@ -160,8 +160,8 @@ fn pairing_targets(
         Err(error) => {
             let unsupported = matches!(
                 error,
-                hub_store::mailbox_next::MailboxError::Unsupported(_)
-                    | hub_store::mailbox_next::MailboxError::Canonical(
+                hub_store::mailbox::MailboxError::Unsupported(_)
+                    | hub_store::mailbox::MailboxError::Canonical(
                         hub_core::codec::CanonicalWireError::Unknown(_)
                     )
             );

@@ -23,7 +23,7 @@ use crate::{
     limits::{
         CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES, DEVICE_SYNC_RECORD_PAYLOAD_BYTES,
     },
-    mailbox_next::{
+    mailbox::{
         bootstrap::{SlotProposalBatch, SlotProposalPurpose},
         sync_types::MailboxStatePage,
     },

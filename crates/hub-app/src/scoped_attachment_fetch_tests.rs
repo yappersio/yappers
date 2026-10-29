@@ -127,10 +127,10 @@ use iroh::SecretKey;
 
 use crate::{
     AccountContentRuntimeConfig, AccountProtocolServer, ContentResourceCondition,
-    ContentResourceSignals, ContentServePolicyRuntime, DefaultMailboxRoute, HubApp,
-    InitialVaultProtector, ScopedAttachmentFetchError, ScopedAttachmentState,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedOutgoingAttachment, ScopedSessionVisibility, ScopedSyncHandle,
+    ContentResourceSignals, ContentServePolicyRuntime, HubApp, InitialVaultProtector,
+    ScopedAttachmentFetchError, ScopedAttachmentState, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedOutgoingAttachment,
+    ScopedSessionVisibility, ScopedSyncHandle,
     account_network_runtime::ChannelScopedListener,
     establish_and_join_scoped_session,
     scoped_attachment_fetch::{
@@ -218,20 +218,17 @@ fn connections_opened(endpoint: &IrohEndpoint) -> u64 {
 }
 
 /// Binds a throwaway `LocalOnly` endpoint purely to derive a
-/// [`DefaultMailboxRoute`] from its own address -- neither test in this file
+/// a mailbox route from its own address -- neither test in this file
 /// actually exercises mailbox delivery, matching
 /// `account_network_runtime::publication_tests`'s own `mailbox` helper.
-async fn mailbox_route(marker: u8) -> (IrohEndpoint, DefaultMailboxRoute) {
-    let endpoint = EndpointConfig::new(
+async fn mailbox_route(marker: u8) -> IrohEndpoint {
+    EndpointConfig::new(
         SecretKey::from_bytes(&[marker; 32]),
         EndpointMode::LocalOnly,
     )
     .bind()
     .await
-    .expect("bind throwaway mailbox endpoint");
-    let route = DefaultMailboxRoute::from_endpoint_addr(endpoint.addr())
-        .expect("build a mailbox route from the throwaway endpoint's own address");
-    (endpoint, route)
+    .expect("bind throwaway mailbox endpoint")
 }
 
 /// One real, network-bound Space owner: a real account-identity endpoint,
@@ -272,7 +269,7 @@ async fn spawn_real_iroh_owner_with_seed(mailbox_marker: u8, seed: Option<&str>)
         None => app.create_account(InitialVaultProtector::WindowsUser),
     }
     .unwrap();
-    let (mailbox_endpoint, mailbox_route) = with_timeout(mailbox_route(mailbox_marker)).await;
+    let mailbox_endpoint = with_timeout(mailbox_route(mailbox_marker)).await;
     let allowed_signals = ContentResourceSignals {
         network: ContentResourceCondition::Allowed,
         battery: ContentResourceCondition::Allowed,

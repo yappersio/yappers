@@ -666,7 +666,7 @@ canonical_body!(
     AccountGovernancePageUnsigned::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &AccountGovernancePageUnsigned| {
-for nested_0 in (&value.envelopes).as_slice() {
+for nested_0 in value.envelopes.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 Ok(())

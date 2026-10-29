@@ -2,7 +2,7 @@
 //! resources carry one bounded opportunity; no leases or receipt-return Submit exist.
 use crate::{
     HubApp,
-    mailbox_next::{
+    mailbox::{
         account_fetch::{AccountFetchReport, AccountMailboxFetch},
         fetch::{FetchError, FetchStop},
     },

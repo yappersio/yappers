@@ -35,16 +35,7 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
         .unwrap();
     assert!(sender_authority.inline_manifest_proof().is_none());
 
-    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[76; 32]), EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
-    let sender_card = proofless_card(
-        &sender_root,
-        &sender_device,
-        &sender_authority,
-        IrohEndpointId::from_bytes(*mailbox.addr().id.as_bytes()),
-    );
+    let sender_card = proofless_card(&sender_root, &sender_device, &sender_authority);
     assert!(sender_card.unsigned.inline_manifest_proof.is_none());
 
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 37);
@@ -52,13 +43,26 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
     let receiver_card = receiver.card();
     let receiver_proof = receiver.proof_bytes();
     install_local_account(&receiver_app, &receiver);
-    let (request_body, request_plan, request_id) = proofless_request_body(
-        &sender_root,
+    current_account::setup::install_local(
+        &sender_app,
+        &AccountMnemonic::import(SENDER_MNEMONIC).unwrap(),
         &sender_device,
-        &sender_authority,
-        &sender_card,
-        &receiver,
+        sender_authority.operations(),
     );
+    know_peer(&sender_app, &receiver);
+    let authored = sender_app
+        .friend_authoring()
+        .request(
+            sender_device.as_ref(),
+            sender_authority.clone(),
+            &sender_card,
+            &receiver_card,
+            FriendDisplayName::new("Large sender".into()).unwrap(),
+            ACTIVITY_BASE_MS + 1_000,
+            &mut PatternEntropy(130),
+        )
+        .unwrap();
+    let request_id = authored.request_id;
     let (packet_body, packet_plan) =
         proofless_generic_body(&sender_device, &sender_authority, &receiver);
     let receiver_device = Arc::new(receiver.device);
@@ -103,32 +107,23 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
         .spawn()
         .unwrap();
 
-    assert_eq!(artifact_page_count(&request_plan), 2);
-    assert!(
-        request_body.authority.evidence.as_slice()[0]
-            .inline_manifest_proof
-            .is_none()
-    );
-    let _request_receipt = FriendRequestClient::new()
-        .send(
+    FriendRequestClient::new()
+        .send_request(
             sender_server.endpoint(),
             receiver_router.endpoint().addr(),
-            &FriendControlBody::Request(request_body),
-            &request_plan,
+            &authored.request,
         )
         .await
         .unwrap();
-    let imported_sender = receiver_app
-        .store()
-        .hub_cards()
-        .current(sender_account)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        imported_sender.manifest_id(),
-        sender_authority.manifest().manifest_id
-    );
-
+    current_admission::admit(
+        Arc::clone(&receiver_app),
+        &receiver_device,
+        &authored.request,
+        sender_authority.operations(),
+        ACTIVITY_BASE_MS + 2_100,
+    )
+    .await
+    .unwrap();
     let _accepted = receiver_app
         .friend_authoring()
         .accept(
@@ -181,7 +176,11 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
         .await
         .unwrap();
     assert_eq!(recovered_receipt.body.receipt, stored_receipt);
-    verify_receipt_for_manifest(&recovered_receipt.body.receipt, &receiver.proof.manifest).unwrap();
+    verify_receipt_for_manifest(
+        &recovered_receipt.body.receipt,
+        &receiver.proof.manifest.decode().unwrap(),
+    )
+    .unwrap();
 
     let checkpoint = receiver_app
         .store()
@@ -204,96 +203,6 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
 
     receiver_router.shutdown().await.unwrap();
     sender_server.shutdown().await.unwrap();
-    mailbox.close().await;
-}
-
-fn proofless_request_body(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    authority: &hub_app::CurrentManifestAuthority,
-    return_hub_card: &hub_core::hub_card::HubCard,
-    receiver: &AccountFixture,
-) -> (
-    FriendRequestBody,
-    ArtifactAuthorityPagePlan,
-    FriendRequestId,
-) {
-    let request_id = FriendRequestId::from_bytes([41; 16]);
-    let event_body = RelationshipContactRequested {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        request_id,
-        peer_account: receiver.root.account_id(),
-        display_name: FriendDisplayName::new("Large Sender".to_owned()).unwrap(),
-        avatar_included: false,
-    };
-    let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        account_id: root.account_id(),
-        peer_account: receiver.root.account_id(),
-        author_device_id: device.device_id(),
-        author_device_generation: device.generation(),
-        author_manifest_id: authority.manifest().manifest_id,
-        lane_seq: 1,
-        previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
-        created_at_ms: ACTIVITY_BASE_MS + 1_000,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
-        event_body: BoundedBytes::new(encode_canonical_body(&event_body).unwrap()).unwrap(),
-    };
-    let event = device
-        .sign_relationship_event(RelationshipEventUnsigned {
-            version: WireVersion::new(),
-            event_id: derive_relationship_event_id(&id_body).unwrap(),
-            id_body,
-        })
-        .unwrap();
-    let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
-        version: WireVersion::new(),
-        target_event_id: event.unsigned.event_id,
-        events: RelationshipLaneEvents::new(vec![event]).unwrap(),
-    });
-    let payload = FriendRequestPayload {
-        version: WireVersion::new(),
-        request_id,
-        proof,
-        return_hub_card: return_hub_card.clone(),
-        display_name: FriendDisplayName::new("Large Sender".to_owned()).unwrap(),
-        small_avatar: None,
-        ext: Default::default(),
-    };
-    let plaintext = encode_canonical_body(&payload).unwrap();
-    let packet = encrypt_packet(
-        device,
-        authority.manifest(),
-        &receiver.proof.manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([142; 16]),
-            delivery_revision: 0,
-            packet_seq: 1,
-            created_at_ms: ACTIVITY_BASE_MS + 1_000,
-            expires_at_ms: None,
-            kind: PacketKind::FRIEND_REQUEST,
-            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &plaintext,
-        &mut PatternEntropy(130),
-    )
-    .unwrap();
-    let authority = proofless_packet_authority(device, authority, &packet);
-    (
-        FriendRequestBody {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            authority: authority.carrier,
-            packet,
-        },
-        authority.page_plan,
-        request_id,
-    )
 }
 
 fn proofless_generic_body(
@@ -304,7 +213,7 @@ fn proofless_generic_body(
     let packet = encrypt_packet(
         device,
         authority.manifest(),
-        &receiver.proof.manifest,
+        &receiver.proof.manifest.decode().unwrap(),
         PacketMetadata {
             delivery_id: DeliveryId::from_bytes([161; 16]),
             delivery_revision: 0,
@@ -375,7 +284,6 @@ fn proofless_card(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
     authority: &hub_app::CurrentManifestAuthority,
-    mailbox_endpoint_id: IrohEndpointId,
 ) -> hub_core::hub_card::HubCard {
     let entry = authority
         .manifest()
@@ -401,11 +309,6 @@ fn proofless_card(
             manifest_id: authority.manifest().manifest_id,
             manifest_generation: authority.manifest().id_body.generation,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: mailbox_endpoint_id,
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: authority.manifest().id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([171; 16]),
         })
         .unwrap()
 }

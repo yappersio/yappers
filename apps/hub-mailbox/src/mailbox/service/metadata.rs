@@ -4,10 +4,10 @@
 use super::Service;
 use hub_core::{
     bounded::BoundedVec,
-    mailbox_next::{replies::DescribeReply, service::CatalogEntry},
+    mailbox::{replies::DescribeReply, service::CatalogEntry},
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::PersistentDomain;
+use hub_crypto::mailbox::PersistentDomain;
 use hub_mailbox_store::{Result, StoreError};
 
 impl Service {

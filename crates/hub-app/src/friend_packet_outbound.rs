@@ -118,7 +118,7 @@ pub fn enqueue_friend_packet_completing_send(
     ) {
         Err(FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::PendingSend(
             hub_store::PendingSendError::AlreadySent(receipt),
-        ))) => return delivered_by_receipt(receipt, peer_account),
+        ))) => return delivered_by_receipt(*receipt, peer_account),
         result => result?,
     };
     app.signal_delivery_retry_for_new_work(local_account, peer_account);
@@ -252,11 +252,11 @@ fn delivery_path(app: &HubApp, delivery_id: DeliveryId) -> (FriendDeliveryPath, 
         Ok(Some(status)) if status.state == OutboxState::Pending => {
             match app.store().outbox().get(delivery_id) {
                 Ok(Some(current)) => {
-                    let key = hub_store::mailbox_next::send_intent::SendKey {
+                    let key = hub_store::mailbox::send_intent::SendKey {
                         account: current.envelope.from_account,
                         logical_id: delivery_id,
                         revision: current.envelope.delivery_revision,
-                        kind: hub_core::mailbox_next::copy::InnerKind::PACKET,
+                        kind: hub_core::mailbox::copy::InnerKind::PACKET,
                     };
                     match app.store().mailbox().send_observation(key) {
                         Ok(Some(observation)) if observation.ever_committed => {

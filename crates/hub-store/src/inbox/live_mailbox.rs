@@ -36,8 +36,8 @@ impl InboxRepository<'_> {
         {
             Ok(prepared) => prepared,
             Err(
-                crate::mailbox_next::MailboxError::Store(error)
-                | crate::mailbox_next::MailboxError::Inbox(InboxStoreError::Store(error)),
+                crate::mailbox::MailboxError::Store(error)
+                | crate::mailbox::MailboxError::Inbox(InboxStoreError::Store(error)),
             ) => {
                 return Err(InboxStoreError::Store(error));
             }
@@ -50,12 +50,14 @@ impl InboxRepository<'_> {
             move |write, kind| {
                 hook(write, kind)?;
                 if let Some(prepared) = &prepared {
-                    match crate::mailbox_next::inbox_state::live::note_live_held_in_write(
+                    match crate::mailbox::inbox_state::live::note_live_held_in_write(
                         self.store, write, prepared, verified,
                     ) {
                         Ok(_) => {}
-                        Err(crate::mailbox_next::MailboxError::Store(error)
-                            | crate::mailbox_next::MailboxError::Inbox(InboxStoreError::Store(error))) => {
+                        Err(
+                            crate::mailbox::MailboxError::Store(error)
+                            | crate::mailbox::MailboxError::Inbox(InboxStoreError::Store(error)),
+                        ) => {
                             return Err(InboxStoreError::Store(error));
                         }
                         Err(_) => {}

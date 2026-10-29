@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use hub_core::mailbox_next::request::RequestPlain;
+use hub_core::mailbox::request::RequestPlain;
 use hub_viewbase::{
     RelationshipRequestInput, RelationshipRequestReduction, reduce_relationship_request,
 };
@@ -24,6 +24,7 @@ pub(super) struct Requests {
 /// Reuses complete governance/catalog evidence and persisted lane denials.
 pub(super) fn reduce(
     requests: Vec<RequestPlain>,
+    freeze_openings: std::sync::Arc<[RelationshipLaneFreezeOpening]>,
     evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
     local_manifests: &ManifestCatalog,
@@ -66,6 +67,7 @@ pub(super) fn reduce(
             .transpose()?
             .unwrap_or_default();
         let node = reduce_relationship_request(RelationshipRequestInput {
+            freeze_openings: std::sync::Arc::clone(&freeze_openings),
             owner: descriptor.owner_account,
             peer: descriptor.peer_account,
             request: &request,

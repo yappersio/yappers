@@ -123,13 +123,13 @@ pub enum FriendControlOutboundError {
     Discovery(Box<crate::FriendCodeResolutionError>),
     /// Root-free reply grant preparation could not complete.
     #[error(transparent)]
-    Ticket(Box<crate::mailbox_next::tickets::TicketIssueError>),
+    Ticket(Box<crate::mailbox::tickets::TicketIssueError>),
     /// Local current control state is unavailable or changed.
     #[error(transparent)]
-    Mailbox(Box<hub_store::mailbox_next::MailboxError>),
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     /// Current pinned request placement remains pending without changing frozen R.
     #[error(transparent)]
-    RequestNetwork(Box<crate::mailbox_next::requests::RequestNetworkError>),
+    RequestNetwork(Box<crate::mailbox::requests::RequestNetworkError>),
     /// A current local signed live card is not available for the action.
     #[error("local HubCard is unavailable; publish hub-key first")]
     LocalHubCardUnavailable,
@@ -183,8 +183,8 @@ impl From<AcceptFriendRequestError> for FriendControlOutboundError {
     }
 }
 
-impl From<crate::mailbox_next::requests::RequestNetworkError> for FriendControlOutboundError {
-    fn from(error: crate::mailbox_next::requests::RequestNetworkError) -> Self {
+impl From<crate::mailbox::requests::RequestNetworkError> for FriendControlOutboundError {
+    fn from(error: crate::mailbox::requests::RequestNetworkError) -> Self {
         Self::RequestNetwork(Box::new(error))
     }
 }
@@ -194,13 +194,13 @@ impl From<crate::FriendCodeResolutionError> for FriendControlOutboundError {
         Self::Discovery(Box::new(error))
     }
 }
-impl From<crate::mailbox_next::tickets::TicketIssueError> for FriendControlOutboundError {
-    fn from(error: crate::mailbox_next::tickets::TicketIssueError) -> Self {
+impl From<crate::mailbox::tickets::TicketIssueError> for FriendControlOutboundError {
+    fn from(error: crate::mailbox::tickets::TicketIssueError) -> Self {
         Self::Ticket(Box::new(error))
     }
 }
-impl From<hub_store::mailbox_next::MailboxError> for FriendControlOutboundError {
-    fn from(error: hub_store::mailbox_next::MailboxError) -> Self {
+impl From<hub_store::mailbox::MailboxError> for FriendControlOutboundError {
+    fn from(error: hub_store::mailbox::MailboxError) -> Self {
         Self::Mailbox(Box::new(error))
     }
 }

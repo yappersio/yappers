@@ -3,7 +3,7 @@
 use hub_core::{
     codec::CanonicalWireError,
     frame::FrameError,
-    mailbox_next::{error::ErrorCode, ops::FrameKind},
+    mailbox::{error::ErrorCode, ops::FrameKind},
 };
 
 /// A transport, framing, response-binding or explicit service refusal.

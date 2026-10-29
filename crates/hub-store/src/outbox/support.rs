@@ -242,7 +242,7 @@ pub(super) fn prune_terminal_history(
                 "terminal attempt history has a gap",
             ))?;
     }
-    crate::mailbox_next::send_intent::prune_outbox_in_write(
+    crate::mailbox::send_intent::prune_outbox_in_write(
         write,
         meta.sender.account_id,
         delivery_id,

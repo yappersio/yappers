@@ -1,17 +1,16 @@
 //! Finite publication scheduling and startup acknowledgement. Queue admission
 //! never claims remote acceptance, and due deadlines are consumed exactly once.
 use super::super::{
-    MAX_ROUTE_PUBLICATION_ATTEMPTS, ROUTE_PUBLICATION_REFRESH_HORIZON_MS, RoutePublicationReport,
-    RoutePublicationRuntimeError, RoutePublicationTrigger,
+    MAX_ROUTE_PUBLICATION_ATTEMPTS, PublicationSource, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
+    RoutePublicationReport, RoutePublicationRuntimeError, RoutePublicationTrigger,
 };
 use crate::backoff::capped_doubling;
-use hub_core::ids::DeviceRouteEnvelopeDigest;
 use std::time::Duration;
 use tokio::{sync::oneshot, time::Instant};
 /// The failed publications of one route, by its digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::route_publication_runtime) struct FailedAttempts {
-    pub(in crate::route_publication_runtime) digest: DeviceRouteEnvelopeDigest,
+    pub(in crate::route_publication_runtime) source: PublicationSource,
     pub(in crate::route_publication_runtime) count: u8,
 }
 
@@ -66,7 +65,7 @@ pub(in crate::route_publication_runtime) fn earliest_deadline(
 /// Whether the current, not yet published route is to be sent now: nothing
 /// is in flight, its failures left attempts, and its retry is due.
 pub(in crate::route_publication_runtime) fn publication_due(
-    in_flight: Option<DeviceRouteEnvelopeDigest>,
+    in_flight: Option<PublicationSource>,
     failed: Option<FailedAttempts>,
     retry_deadline: Option<Instant>,
     now: Instant,

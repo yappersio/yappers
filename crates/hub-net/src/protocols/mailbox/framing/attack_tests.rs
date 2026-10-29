@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::{receive_budget::BudgetSource, *};
-use hub_core::{bounded::BoundedBytes, mailbox_next::inbox::Pending};
+use hub_core::{bounded::BoundedBytes, mailbox::inbox::Pending};
 use std::{
     future::{Future, poll_fn},
     net::{IpAddr, Ipv4Addr},
@@ -32,7 +32,7 @@ async fn poll_once(reading: &mut HeldRead) -> Poll<Result<ReceivedFrame, ClientE
 
 async fn pending_is_admitted(budget: &ReceiveBudget) {
     let frame = MailboxFrame {
-        kind: hub_core::mailbox_next::ops::FrameKind::PENDING,
+        kind: hub_core::mailbox::ops::FrameKind::PENDING,
         request_id: [91; 16],
         payload: BoundedBytes::new(
             encode_canonical_body(&Pending {

@@ -15,9 +15,7 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 
 use super::PendingPairingRecovery;
-use crate::{
-    AccountProtocolServer, DefaultMailboxRoute, HubApp, InitialVaultProtector, PendingDevicePairing,
-};
+use crate::{AccountProtocolServer, HubApp, InitialVaultProtector, PendingDevicePairing};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -62,7 +60,6 @@ async fn authorized_target() -> AuthorizedTarget {
         .bind()
         .await
         .unwrap();
-    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
     let node = source
         .unlock_local_device_windows()
         .unwrap()
@@ -168,7 +165,7 @@ async fn installed_activation_restart_recovers_with_current_source_publication_a
         let authority = source.current_manifest_authority(account_id).unwrap();
         assert_ne!(
             authority.manifest().manifest_id,
-            original.manifest.manifest_id
+            original.manifest.decode().unwrap().manifest_id
         );
         let generation = authority
             .governance()
@@ -203,18 +200,12 @@ async fn installed_activation_restart_recovers_with_current_source_publication_a
             current_card.card().unsigned.manifest_id,
             authority.manifest().manifest_id
         );
-        assert_eq!(
-            current_card.card().unsigned.friend_submission_secret,
-            previous_card.unsigned.friend_submission_secret
-        );
+
         assert_eq!(
             current_card.card().unsigned.rotation_epoch,
             previous_card.unsigned.rotation_epoch
         );
-        assert_eq!(
-            current_card.card().unsigned.mailbox_service_endpoint_id,
-            previous_card.unsigned.mailbox_service_endpoint_id
-        );
+
         let frontier = source.store().governance().frontier(account_id).unwrap();
         recovery.endpoint.close().await;
         drop(recovery);

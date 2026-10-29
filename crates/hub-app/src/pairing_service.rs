@@ -409,7 +409,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         }
         let initial_route =
             pairing_initial_route(&self.initiator, authenticated.transcript(), now.wall_ms())?;
-        let proposal = crate::mailbox_next::pairing::authorization_proposal_for_targets(
+        let proposal = crate::mailbox::pairing::authorization_proposal_for_targets(
             &self.initiator,
             authenticated.transcript(),
             Some(initial_route),

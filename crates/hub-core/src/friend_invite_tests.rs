@@ -9,7 +9,7 @@ use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{UnknownPart, encode_canonical_body},
     ids::AccountId,
-    mailbox_next::{
+    mailbox::{
         authority::{AuthorityLocator, AuthorityRoute},
         ids::{GrantId, StoreId},
         request::{RequestBootstrap, RequestEntry},

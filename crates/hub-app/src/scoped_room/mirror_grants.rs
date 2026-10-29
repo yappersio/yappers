@@ -81,6 +81,10 @@ impl ScopedRoomUseCases {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Key preparation keeps the captured governance actor, setting, original operations and byte budget together."
+    )]
     pub(super) fn prepare_mirror_keys_with_originals(
         &self,
         held: governance::RoomLock<'_>,

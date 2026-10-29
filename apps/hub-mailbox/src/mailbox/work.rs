@@ -5,7 +5,7 @@ mod attempts;
 use super::{policy::WORK_OFFER_LIFETIME_MS, service::Shared};
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         replies::WorkChallengeReply,
         requests::WorkChallenge,
         work::{WorkOffer, WorkPurpose},

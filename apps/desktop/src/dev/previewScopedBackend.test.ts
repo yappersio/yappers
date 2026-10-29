@@ -710,15 +710,11 @@ describe("preview scoped backend writes", () => {
 
   it("switches the mailbox choice", async () => {
     installScenario("default");
-    const route = {
-      endpoint_id: "c".repeat(64),
-      direct_addresses: ["203.0.113.7:4433"],
-      relay_urls: [],
-    };
-    const custom = await setMailboxSettings({ choice: "custom", route });
-    expect(custom).toMatchObject({ choice: "custom", customRoute: route, effective: "custom" });
+    const source = {storeId:Array(16).fill(12),serviceKey:Array(32).fill(13),catalogEntry:[0]};
+    const custom = await setMailboxSettings({ choice: "custom", sources:[source] });
+    expect(custom).toMatchObject({choice:"custom",customSources:[source],configuredStores:["0c".repeat(16)]});
     const operator = await setMailboxSettings({ choice: "operator" });
-    expect(operator).toMatchObject({ choice: "operator", effective: "operator" });
+    expect(operator).toMatchObject({ choice: "operator", customSources:null });
   });
 
   it("switches the relay choice, tests a relay and reports the status", async () => {
@@ -1307,13 +1303,12 @@ describe("preview scenarios", () => {
     const { runScheduled } = installScenario("offline");
     const world = buildPreviewWorld("offline");
     expect(world.snapshot.backend.network.state).toBe("error");
-    expect(world.snapshot.backend.mailbox.state).toBe("degraded");
     await expect(scopedVoiceJoin(TOKYO, TOKYO_LOUNGE)).rejects.toEqual({
       code: "scoped_network_unavailable",
     });
     expect(await getMailboxSettings()).toMatchObject({
-      operatorAvailable: false,
-      fallbackReason: "operator_unavailable",
+      operatorAvailable: true,
+      unavailableStores: [],
     });
     await scopedSendMessage(TOKYO, TOKYO_GENERAL, "Are you there?");
     runScheduled();

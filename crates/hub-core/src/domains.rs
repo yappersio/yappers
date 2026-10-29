@@ -148,7 +148,6 @@ pub enum SignatureDomain {
     RoomScopedReactionState,
     Packet,
     Receipt,
-    MailboxCommand,
     PairingControl,
     PairingRecoveryRequest,
     PairingRecoveryBootstrap,
@@ -213,7 +212,6 @@ impl SignatureDomain {
             Self::RoomScopedReactionState => b"hub.room-scoped-reaction-state.v1",
             Self::Packet => b"hub.packet.v1",
             Self::Receipt => b"hub.receipt.v1",
-            Self::MailboxCommand => b"hub.mailbox-command.v1",
             Self::PairingControl => b"hub.pairing-control.v1",
             Self::PairingRecoveryRequest => {
                 crate::pairing_recovery::PAIRING_RECOVERY_REQUEST_SIGNATURE_DOMAIN
@@ -289,7 +287,6 @@ impl SignatureDomain {
             Self::RoomScopedReactionState => MessageType::RoomScoped,
             Self::Packet => MessageType::Packet,
             Self::Receipt => MessageType::Receipt,
-            Self::MailboxCommand => MessageType::MailboxCommand,
             Self::PairingControl => MessageType::Pairing,
             Self::PairingRecoveryRequest
             | Self::PairingRecoveryBootstrap

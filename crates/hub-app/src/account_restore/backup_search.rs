@@ -343,7 +343,7 @@ impl HubApp {
 /// the network start opens (app password session, then the platform keystore).
 enum SearchRoot {
     Words(Arc<RestoreCredentials>),
-    Opened(RootVaultSession),
+    Opened(Box<RootVaultSession>),
 }
 
 impl SearchRoot {
@@ -361,7 +361,7 @@ impl SearchRoot {
             return Some(Self::Words(keys));
         }
         if let Ok(Some(root)) = app.app_password_open_root(account) {
-            return Some(Self::Opened(root));
+            return Some(Self::Opened(Box::new(root)));
         }
         app.store()
             .vault()
@@ -369,6 +369,7 @@ impl SearchRoot {
             .await
             .ok()
             .filter(|root| root.root().account_id() == account)
+            .map(Box::new)
             .map(Self::Opened)
     }
 

@@ -139,7 +139,7 @@ impl Store {
                 forgotten += 1;
             }
         }
-        if !(forgotten == 0) {
+        if forgotten != 0 {
             write.commit()?;
         }
         Ok(forgotten)
@@ -214,7 +214,7 @@ impl Store {
             }
             forgotten
         };
-        if !(forgotten == 0) {
+        if forgotten != 0 {
             write.commit()?;
         }
         Ok(forgotten)

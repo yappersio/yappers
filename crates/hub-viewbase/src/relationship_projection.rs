@@ -597,7 +597,7 @@ fn project_request_contact(
         }
     }
 
-    let mut winner: Option<(u8, [u8; 32], RelationshipEventId, RequestKey, ContactView)> = None;
+    let mut candidates = Vec::new();
     for (key, events) in requests {
         let frontier = frontier_nodes(
             events.iter().map(|event| event.node()),
@@ -629,14 +629,20 @@ fn project_request_contact(
             selected.requested(),
             key,
         );
-        if winner
-            .as_ref()
-            .is_none_or(|current| tuple > (current.0, current.1, current.2, current.3))
-        {
-            winner = Some((tuple.0, tuple.1, tuple.2, tuple.3, view));
-        }
+        candidates.push((tuple, selected.node(), view));
     }
-    Ok(winner.map(|entry| entry.4))
+    let precedence = candidates.iter().map(|(tuple, _, _)| tuple.0).max();
+    candidates.retain(|(tuple, _, _)| Some(tuple.0) == precedence);
+    let frontier = frontier_nodes(
+        candidates.iter().map(|(_, node, _)| *node),
+        parents,
+        traversal_steps,
+    )?;
+    Ok(candidates
+        .into_iter()
+        .filter(|(_, node, _)| frontier.contains(node))
+        .max_by_key(|(tuple, _, _)| *tuple)
+        .map(|(_, _, view)| view))
 }
 
 fn request_event_tuple(

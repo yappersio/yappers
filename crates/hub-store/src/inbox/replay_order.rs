@@ -195,9 +195,9 @@ pub(super) fn audit_in_read(read: &redb::ReadTransaction) -> StoreResult<()> {
             .get(binding_row_key(binding.value()).as_slice())?
             .and_then(|value| decode_order(value.value()))
             .ok_or(StoreError::Corrupt("replay binding has no order"))?;
-        if !table
+        if table
             .get(order_key(order).as_slice())?
-            .is_some_and(|value| value.value() == binding.value())
+            .is_none_or(|value| value.value() != binding.value())
         {
             return Err(StoreError::Corrupt(
                 "replay order disagrees with replay bindings",

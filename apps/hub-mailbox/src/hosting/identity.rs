@@ -3,7 +3,7 @@
 //! partial, nonregular or otherwise unreadable files are never replaced.
 
 use super::{HostError, io, platform};
-use hub_crypto::mailbox_next::{MailboxSigningKey, MailboxSigningSeed};
+use hub_crypto::mailbox::{MailboxSigningKey, MailboxSigningSeed};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},

@@ -114,21 +114,17 @@ impl GroupCalls {
                     .empty_until
                     .get_or_insert(now.saturating_add(timeout));
             }
-        } else if !book.episodes.contains_key(&room) {
-            book.episodes.insert(
-                room,
-                Episode {
-                    deadline: earliest
-                        .filter(|start| *start <= now && now < start.saturating_add(timeout))
-                        .map(|start| start.saturating_add(timeout)),
-                    stopped: joined
-                        || quiet
-                        || earliest.is_none_or(|start| {
-                            start > now || now >= start.saturating_add(timeout)
-                        }),
-                    empty_until: None,
-                },
-            );
+        } else {
+            book.episodes.entry(room).or_insert_with(|| Episode {
+                deadline: earliest
+                    .filter(|start| *start <= now && now < start.saturating_add(timeout))
+                    .map(|start| start.saturating_add(timeout)),
+                stopped: joined
+                    || quiet
+                    || earliest
+                        .is_none_or(|start| start > now || now >= start.saturating_add(timeout)),
+                empty_until: None,
+            });
         }
         let mut ringing = false;
         let mut until = None;

@@ -200,13 +200,7 @@ pub(super) async fn refresh_joiner_manifest(
     let ingress = ManifestRefreshIngress::new(
         Arc::clone(approver_app),
         Arc::clone(&fixture.approver),
-        ManifestRefreshRoute::new(
-            route_epoch,
-            endpoint_id(&fixture.approver_transport),
-            DirectAddresses::new(Vec::new()).unwrap(),
-            RelayUrls::new(Vec::new()).unwrap(),
-            FriendSubmissionSecret::from_bytes([seed; 16]),
-        ),
+        ManifestRefreshRoute::new(route_epoch),
     );
     let server = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
         .bind()
@@ -265,13 +259,7 @@ pub(super) async fn sync_joiner_account(
     let manifest_refresh = ManifestRefreshIngress::new(
         Arc::clone(approver_app),
         Arc::clone(&fixture.approver),
-        ManifestRefreshRoute::new(
-            route_epoch,
-            endpoint_id(&fixture.approver_transport),
-            DirectAddresses::new(Vec::new()).unwrap(),
-            RelayUrls::new(Vec::new()).unwrap(),
-            FriendSubmissionSecret::from_bytes([seed; 16]),
-        ),
+        ManifestRefreshRoute::new(route_epoch),
     );
     let server = EndpointConfig::new(fixture.approver_transport.clone(), EndpointMode::LocalOnly)
         .bind()

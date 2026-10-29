@@ -1,6 +1,6 @@
 //! Exact record replies preserve Unknown under a strict complete-wire ceiling.
 use super::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     records::RecordKind,
     requests::{RecordGet, RecordReadProof},
 };

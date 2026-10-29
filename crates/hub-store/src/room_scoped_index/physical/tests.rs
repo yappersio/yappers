@@ -128,7 +128,7 @@ fn model_range(model: &Model, start: &[u8], end: &[u8], limit: usize, reverse: b
         .collect()
 }
 
-fn as_model(rows: Vec<(Vec<u8>, Vec<u8>)>) -> Model {
+fn as_model(rows: Vec<crate::OwnedRow>) -> Model {
     rows.into_iter().collect()
 }
 

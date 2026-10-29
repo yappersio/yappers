@@ -10,7 +10,7 @@ use crate::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake},
         ids::{CopyId, GrantId},
         records::{RecordKind, RecoveryEnabled, RequestPolicy},
@@ -23,7 +23,7 @@ use hub_core::{
 
 fn policy(fixture: &Fixture, entry: u8, enabled: bool) -> RequestPolicy {
     RequestPolicy {
-        entry_id: hub_core::mailbox_next::allocation_binding::request_entry_id(
+        entry_id: hub_core::mailbox::allocation_binding::request_entry_id(
             fixture.allocation,
             &[entry; 32],
         )
@@ -35,7 +35,7 @@ fn policy(fixture: &Fixture, entry: u8, enabled: bool) -> RequestPolicy {
             entries: BoundedVec::new(vec![
                 CanonicalBytes::from_value(&RequestEntry {
                     store_id: fixture.store.config().store_id,
-                    entry_id: hub_core::mailbox_next::allocation_binding::request_entry_id(
+                    entry_id: hub_core::mailbox::allocation_binding::request_entry_id(
                         fixture.allocation,
                         &[entry; 32],
                     )
@@ -58,9 +58,7 @@ fn policy(fixture: &Fixture, entry: u8, enabled: bool) -> RequestPolicy {
         },
         stranger_per_hour: 6,
         invitation_per_hour: 32,
-        ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new(
-            [entry; 32],
-        ),
+        ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new([entry; 32]),
     }
 }
 
@@ -88,7 +86,7 @@ fn request_copy(fixture: &Fixture, id: u8, entry: u8) -> Copy {
         header: CanonicalBytes::from_value(&CopyHeader {
             copy_id: CopyId::from_bytes([id; 32]),
             grant_id: GrantId::from_bytes(
-                hub_core::mailbox_next::allocation_binding::request_entry_id(
+                hub_core::mailbox::allocation_binding::request_entry_id(
                     fixture.allocation,
                     &[entry; 32],
                 )
@@ -122,7 +120,7 @@ fn invitation(fixture: &Fixture, id: u8, entry: u8, token: u8) -> RequestPut {
 
 fn public(fixture: &Fixture, id: u8, entry: u8, nonce: u8) -> RequestPut {
     let copy = CanonicalBytes::from_value(&request_copy(fixture, id, entry)).unwrap();
-    let binding = hub_crypto::mailbox_next::request_work_binding(copy.as_bytes()).unwrap();
+    let binding = hub_crypto::mailbox::request_work_binding(copy.as_bytes()).unwrap();
     let challenge = binding.challenge();
     let offer = fixture
         .endpoint
@@ -196,7 +194,7 @@ fn refused_admission_leaves_nonce_and_rates_unspent_then_retry_commits_once() {
         .unwrap();
     assert_eq!(
         accepted.outcome().state,
-        hub_core::mailbox_next::replies::PutState::COMMITTED
+        hub_core::mailbox::replies::PutState::COMMITTED
     );
     assert!(spent(&fixture, 30));
     let mut retry = request.clone();
@@ -232,7 +230,7 @@ fn spent_nonce_and_accepted_copy_survive_reopen() {
         .unwrap();
     assert_eq!(
         accepted.outcome().state,
-        hub_core::mailbox_next::replies::PutState::COMMITTED
+        hub_core::mailbox::replies::PutState::COMMITTED
     );
     let fixture = fixture.reopen();
     assert!(spent(&fixture, 31));
@@ -265,7 +263,7 @@ fn public_rate_exhaustion_does_not_consume_invitation_capacity_or_failed_work() 
             .unwrap();
         assert_eq!(
             reply.outcome().state,
-            hub_core::mailbox_next::replies::PutState::COMMITTED
+            hub_core::mailbox::replies::PutState::COMMITTED
         );
     }
     assert!(matches!(
@@ -296,7 +294,7 @@ fn public_rate_exhaustion_does_not_consume_invitation_capacity_or_failed_work() 
             .unwrap();
         assert_eq!(
             reply.outcome().state,
-            hub_core::mailbox_next::replies::PutState::COMMITTED
+            hub_core::mailbox::replies::PutState::COMMITTED
         );
     }
     assert!(matches!(
@@ -327,7 +325,7 @@ fn policy_rotation_and_disable_deny_old_authority_without_deleting_custody() {
         .unwrap();
     assert_eq!(
         accepted.outcome().state,
-        hub_core::mailbox_next::replies::PutState::COMMITTED
+        hub_core::mailbox::replies::PutState::COMMITTED
     );
     install(&fixture, &policy(&fixture, 8, true), 2);
     assert!(matches!(

@@ -335,23 +335,12 @@ async fn discarding_restart_rejects_resume_and_completes_owned_cleanup() {
 
 #[tokio::test]
 async fn successful_discard_allows_retry_and_stale_actions_cannot_target_new_attempt() {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = hub_mailbox::MailboxService::start(
-        hub_mailbox::MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            hub_net::EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let old_session = seed_attempt(directory.path(), 183, false, true, false).await;
     let state = Arc::new(
         DesktopState::open_with_network(
             Some(directory.path()),
-            Some(crate::network::DesktopNetworkConfig::local(route)),
+            Some(crate::network::DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
@@ -397,10 +386,7 @@ async fn successful_discard_allows_retry_and_stale_actions_cannot_target_new_att
     tokio::time::timeout(TIMEOUT, state.shutdown_network())
         .await
         .unwrap();
-    tokio::time::timeout(TIMEOUT, mailbox.shutdown())
-        .await
-        .unwrap()
-        .unwrap();
+
     assert_ne!(new_session, old_session);
     assert!(old_cancel_rejected && old_resume_rejected && still_new);
     assert!(matches!(

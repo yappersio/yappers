@@ -20,7 +20,6 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     domain::{ProfileDisplayName, ProfileSmallAvatar},
     friend_invite::FriendInvite,
-    hub_card::HubCard,
     ids::{AccountId, RoomId, RoomOperationId, RoomScopeId},
     message::MessageType,
     room_member_profile_card::{
@@ -43,8 +42,8 @@ use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
 
 use crate::{
-    DefaultMailboxRoute, FriendRequestSources, HubApp, InitialVaultProtector, ProfileAvatarUpdate,
-    ProfileUpdate, friend_request_policy::SourceVerdict,
+    FriendRequestSources, HubApp, InitialVaultProtector, ProfileAvatarUpdate, ProfileUpdate,
+    friend_request_policy::SourceVerdict,
 };
 
 use super::{
@@ -1378,10 +1377,30 @@ async fn install_local_card(account: &TestAccount, password: &str) {
         .bind(EndpointMode::LocalOnly)
         .await
         .expect("bind an endpoint");
-    let mailbox =
-        DefaultMailboxRoute::from_endpoint_addr(node.endpoint().addr()).expect("a mailbox route");
+    let root = account
+        .app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(account.account_id(), hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(password),
+            system_now_ms(),
+        )
+        .unwrap();
+    let mnemonic = hub_crypto::AccountMnemonic::import(&root.backup_words()).unwrap();
+    let authority = account
+        .app
+        .current_manifest_authority(account.account_id())
+        .unwrap();
+    crate::friend_test_support::install_local(
+        &account.app,
+        &mnemonic,
+        node.signing_device(),
+        authority.operations(),
+    );
     node.prepare_local_hub_card(&account.app, system_now_ms())
         .expect("install the local card");
+    node.shutdown().await;
 }
 
 /// The system clock, which the local card and the member invite read.
@@ -1414,9 +1433,11 @@ async fn a_member_hands_its_friend_invite_only_while_spaces_may_send() {
         .request()
         .await
         .expect("the owner's device hands out its invite");
-    let card = decode_canonical_body::<HubCard>(bytes.as_slice()).expect("a HubCard");
-    let invite = FriendInvite::new(card).expect("a friend invite");
-    assert_eq!(invite.card().unsigned.account_id, owner_id);
+    let discovery =
+        decode_canonical_body::<hub_core::mailbox::request::FriendDiscovery>(bytes.as_slice())
+            .expect("current discovery");
+    let invite = FriendInvite::new(&discovery).expect("a friend invite");
+    assert_eq!(invite.discovery().unwrap().account_id, owner_id);
 
     let code_only = FriendRequestSources {
         with_code: true,

@@ -11,10 +11,10 @@ use hub_core::{
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, VaultPassword, VaultRecord,
 };
-use hub_store::{InitialIdentity, mailbox_next::test_support::Entropy};
+use hub_store::{InitialIdentity, mailbox::test_support::Entropy};
 use std::sync::Arc;
 #[path = "../../src/friend_test_support/setup.rs"]
-mod setup;
+pub(super) mod setup;
 
 /// A real account with isolated durable storage, certified device and current owner control.
 pub(crate) struct Account {
@@ -133,15 +133,5 @@ impl Account {
             .iter()
             .find(|contact| contact.peer_account == peer)
             .map(|contact| contact.state)
-    }
-    /// Installs higher root/service-signed components without replacing the live card.
-    pub(crate) fn advance_epoch(&self, epoch: u32) {
-        setup::advance_epoch(
-            &self.app,
-            &self.mnemonic,
-            &self.device,
-            &self.operations,
-            epoch,
-        );
     }
 }

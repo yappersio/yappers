@@ -23,11 +23,9 @@ use hub_store::{MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery, SenderSelector};
 use crate::{HubApp, LocalManifestAuthority, friend_ingress::validate_local_manifest_authority};
 
 /// Preserves existing outbox refusal/retry classification through the mailbox adapter.
-fn mailbox_authoring_error(
-    error: hub_store::mailbox_next::MailboxError,
-) -> hub_store::OutboxStoreError {
+fn mailbox_authoring_error(error: hub_store::mailbox::MailboxError) -> hub_store::OutboxStoreError {
     match error {
-        hub_store::mailbox_next::MailboxError::Outbox(error) => *error,
+        hub_store::mailbox::MailboxError::Outbox(error) => *error,
         error => hub_store::OutboxStoreError::Mailbox(Box::new(error)),
     }
 }
@@ -248,19 +246,19 @@ impl<'app> FriendPacketAuthoring<'app> {
         entropy.fill(&mut intent_seed).map_err(|error| {
             FriendPacketAuthoringError::Outbox(mailbox_authoring_error(error.into()))
         })?;
-        let receipts_allowed = crate::mailbox_next::receipts::receipt_emission_enabled(
-            self.app.store(),
-            local_account,
-        )
-        .map_err(|error| FriendPacketAuthoringError::Outbox(mailbox_authoring_error(error)))?;
-        let mailbox = hub_store::mailbox_next::send_intent::PacketSendOptions {
+        let receipts_allowed =
+            crate::mailbox::receipts::receipt_emission_enabled(self.app.store(), local_account)
+                .map_err(|error| {
+                    FriendPacketAuthoringError::Outbox(mailbox_authoring_error(error))
+                })?;
+        let mailbox = hub_store::mailbox::send_intent::PacketSendOptions {
             intent_seed,
             receipts_allowed,
         };
         let queued = if archive_text {
-            crate::mailbox_next::own_carrier::author_and_enqueue(
+            crate::mailbox::own_carrier::author_and_enqueue(
                 self.app,
-                hub_store::mailbox_next::send_intent::AuthoredPacket {
+                hub_store::mailbox::send_intent::AuthoredPacket {
                     sender,
                     peer: peer_account,
                     expected_frontier: local.manifest.id_body.governance_heads.as_slice(),

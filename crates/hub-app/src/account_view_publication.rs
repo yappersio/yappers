@@ -834,6 +834,10 @@ fn prepare_account_view_from_evidence(
     })
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "Checkpoint loading returns its applied checkpoint, source reductions and document descriptors."
+)]
 fn reduce_local_account_evidence(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -1062,7 +1066,7 @@ pub(crate) fn validate_synced_relationship_records(
 struct GroupedRelationshipRecords {
     events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEvent>>,
     openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpening>>,
-    requests: Vec<hub_core::mailbox_next::request::RequestPlain>,
+    requests: Vec<hub_core::mailbox::request::RequestPlain>,
 }
 
 fn group_relationship_records(
@@ -1090,7 +1094,7 @@ fn group_relationship_records(
                 .push(event);
         } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
-                hub_core::mailbox_next::request::RequestPlain,
+                hub_core::mailbox::request::RequestPlain,
             >(record.value.as_slice())?;
             requests.push(request);
         } else {
@@ -1139,6 +1143,22 @@ fn reduce_relationship_lanes(
     missing_peer_authority: MissingPeerAuthority,
 ) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
     let mut reductions = Vec::new();
+    let local_revokes = local_governance
+        .reduction()
+        .devices
+        .iter()
+        .flat_map(|device| &device.generations)
+        .flat_map(|generation| &generation.freezes)
+        .map(|freeze| freeze.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    let peer_revokes = peers
+        .get(&peer_account)
+        .into_iter()
+        .flat_map(|peer| &peer.governance.reduction().devices)
+        .flat_map(|device| &device.generations)
+        .flat_map(|generation| &generation.freezes)
+        .map(|freeze| freeze.governance_op_id)
+        .collect::<BTreeSet<_>>();
     for (selector, lane_events) in grouped.events {
         let (governance, manifests) = if selector.event_account == local_account {
             (local_governance, local_manifests)
@@ -1166,11 +1186,24 @@ fn reduce_relationship_lanes(
             })
             .transpose()?
             .unwrap_or_default();
+        let foreign_revokes = if selector.event_account == local_account {
+            &peer_revokes
+        } else {
+            &local_revokes
+        };
+        let openings = grouped
+            .openings
+            .get(&selector)
+            .into_iter()
+            .flatten()
+            .filter(|opening| !foreign_revokes.contains(&opening.revoke_governance_op_id))
+            .cloned()
+            .collect::<Vec<_>>();
         reductions.push(reduce_relationship_lane(RelationshipLaneInput {
             selector,
             governance,
             events: &lane_events,
-            freeze_openings: grouped.openings.get(&selector).map_or(&[], Vec::as_slice),
+            freeze_openings: &openings,
             manifests,
             quarantine,
         })?);
@@ -1178,6 +1211,10 @@ fn reduce_relationship_lanes(
     Ok(reductions)
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "The pair projection returns contacts, retirement identities and block intervals together."
+)]
 fn reduce_relationships(
     local_account: AccountId,
     evidence: &UntrustedAccountViewEvidence,
@@ -1215,6 +1252,13 @@ fn reduce_relationships(
         let mut grouped = group_relationship_records(&reservation.descriptor, &records)?;
         let request_nodes = request_nodes::reduce(
             std::mem::take(&mut grouped.requests),
+            grouped
+                .openings
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
             evidence,
             local_governance,
             local_manifests,
@@ -1557,10 +1601,7 @@ impl From<AccountViewPublicationError> for RebuildAccountViewError {
 /// stranger -- never reaches the account view, so no number of them can make it unreadable.
 #[cfg(test)]
 mod relationship_peer_scope_tests {
-    use hub_core::{
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-    };
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
     use super::*;

@@ -27,7 +27,7 @@ describe("Activity delivery facts", () => {
     const stopped = { ...waiting("stopped"), state: "failed" as const,
       issue: { ...waiting("stopped").issue, needsUserAction: true, reason: "delivery_stopped" as const } };
     const items = [waiting("one"), stopped, { ...waiting("inbound"), direction: "incoming" as const },
-      waiting("two"), { ...waiting("friend"), packetKind: "friend_request" as const }, waiting("other", "other-peer")];
+      waiting("two"), { ...waiting("friend"), packetKind: "friend_decision" as const }, waiting("other", "other-peer")];
     expect(groupWaitingActivity(items).map(entry => entry.kind === "delivery" ? entry.item.deliveryId : entry.items.map(item => item.deliveryId)))
       .toEqual([["one", "two"], "stopped", "inbound", "friend", "other"]);
     expect(activityNeedsAttention(stopped)).toBe(true);

@@ -278,18 +278,6 @@ pub(crate) const DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
 pub(crate) const LOCAL_HUB_CARDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_hub_cards");
-pub(crate) const MAILBOX_TERMINAL: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_terminal");
-pub(crate) const MAILBOX_RECEIPT_OBLIGATIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_receipt_obligations");
-pub(crate) const MAILBOX_RECEIPT_OBLIGATION_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_receipt_obligation_usage");
-pub(crate) const MAILBOX_RECEIPT_OBLIGATION_EXPIRY: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_receipt_obligation_expiry");
-pub(crate) const MAILBOX_RECEIPT_OBLIGATION_SENDERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_receipt_obligation_senders");
-pub(crate) const MAILBOX_RECEIPT_OBLIGATION_DUE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("mailbox_receipt_obligation_due");
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_events");
 /// Exact RequestPlain event records, keyed by local account, peer and node ID.

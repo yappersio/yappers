@@ -1,21 +1,22 @@
 //! Real root/service control and discovery shared by product and integration fixtures.
 //! Public repository gates validate all supplied account credentials; no network work runs here.
-#![cfg(test)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use hub_app::HubApp;
 use hub_core::{
     bounded::BoundedVec,
     codec::{CanonicalBytes, decode_canonical_body},
     governance::{DeviceAuthorizedPayload, GovernanceEnvelope},
-    mailbox_next::{request::FriendDiscovery, service::CatalogEntry, sync_types::MailboxSyncState},
+    mailbox::{request::FriendDiscovery, service::CatalogEntry, sync_types::MailboxSyncState},
     wire::{Ed25519Signature, GovernanceActionKind},
 };
-use hub_crypto::{AccountMnemonic, DeviceKeyBundle, mailbox_next::PersistentDomain};
+use hub_crypto::{AccountMnemonic, DeviceKeyBundle, mailbox::PersistentDomain};
 use hub_net::{mailbox_catalog::MailboxCatalog, mailbox_probe::StorePin};
-use hub_store::mailbox_next::test_support::{
+use hub_store::mailbox::test_support::{
     Fixture, certificate, owner_publication_image_for, owner_service,
 };
 use hub_viewbase::ValidatedMailboxAuthority;
+#[path = "setup/card.rs"]
+mod card;
 
 /// Creates a current legal two-store owner image using the fixture's actual root/device.
 fn image(
@@ -55,8 +56,8 @@ fn image(
                     .derive_mailbox_slot(roster.store_id, roster.allocation)
                     .unwrap();
                 roster.slots = BoundedVec::new(vec![
-                    CanonicalBytes::from_value(&hub_core::mailbox_next::provisioning::RosterSlot {
-                        slot: hub_crypto::mailbox_next::slot_id(slot.public_key(), roster.store_id)
+                    CanonicalBytes::from_value(&hub_core::mailbox::provisioning::RosterSlot {
+                        slot: hub_crypto::mailbox::slot_id(slot.public_key(), roster.store_id)
                             .unwrap(),
                         slot_key: slot.public_key().into_bytes(),
                         pending: false,
@@ -107,7 +108,7 @@ fn image(
 }
 
 /// Installs explicit test service pins, without constructing an endpoint or contacting a server.
-pub(crate) fn configure(app: &HubApp) {
+pub fn configure(app: &HubApp) {
     let service = owner_service();
     let sources = Fixture::stores()
         .into_iter()
@@ -144,7 +145,7 @@ pub(crate) fn configure(app: &HubApp) {
 }
 
 /// Installs the local fixture's real root/control state; this grants no friendship.
-pub(crate) fn install_local(
+pub fn install_local(
     app: &HubApp,
     mnemonic: &AccountMnemonic,
     device: &DeviceKeyBundle,
@@ -157,6 +158,7 @@ pub(crate) fn install_local(
         account
     );
     let authority = ValidatedMailboxAuthority::validate(account, operations.to_vec()).unwrap();
+    let local_card = card::compose(device, &authority);
     let prepared = app
         .store()
         .mailbox()
@@ -177,10 +179,23 @@ pub(crate) fn install_local(
         .mailbox()
         .install_control_image(prepared)
         .unwrap();
+    if app
+        .store()
+        .hub_cards()
+        .local_route_card(account)
+        .unwrap()
+        .is_none()
+    {
+        app.install_local_hub_card(&local_card, 1_000).unwrap();
+    }
 }
 
 /// Advances explicitly root/service-signed control components without network work.
-pub(crate) fn advance_epoch(
+#[allow(
+    dead_code,
+    reason = "shared fixture operation used by epoch-rotation targets"
+)]
+pub fn advance_epoch(
     app: &HubApp,
     mnemonic: &AccountMnemonic,
     device: &DeviceKeyBundle,
@@ -209,7 +224,7 @@ pub(crate) fn advance_epoch(
 }
 
 /// Retains a fixture peer's verified governance and exact signed discovery without accepting it.
-pub(crate) fn install_peer(
+pub fn install_peer(
     app: &HubApp,
     mnemonic: &AccountMnemonic,
     device: &DeviceKeyBundle,
@@ -217,6 +232,34 @@ pub(crate) fn install_peer(
 ) {
     let local = app.store().local_identity().unwrap().unwrap().account_id();
     let account = mnemonic.derive_root_signing_key().unwrap().account_id();
+    install_peer_authority(app, account, operations);
+    let peer = ValidatedMailboxAuthority::validate(account, operations.to_vec()).unwrap();
+    install_peer_card(app, &card::compose(device, &peer), operations);
+    let image = image(mnemonic, device, operations, 1);
+    let discovery = FriendDiscovery {
+        account_id: account,
+        name: hub_core::bounded::BoundedBytes::new(b"Test peer".to_vec()).unwrap(),
+        bootstrap: image.root_bootstrap,
+        authority: image.own_authority,
+        ext: Default::default(),
+    };
+    app.store()
+        .mailbox()
+        .cache_request_discovery(
+            local,
+            &CanonicalBytes::from_value(&discovery).unwrap(),
+            |_| Some(owner_service().public_key()),
+        )
+        .unwrap();
+}
+
+/// Installs a peer's complete authority through the real control and manifest repositories.
+pub fn install_peer_authority(
+    app: &HubApp,
+    account: hub_core::ids::AccountId,
+    operations: &[GovernanceEnvelope],
+) {
+    let local = app.store().local_identity().unwrap().unwrap().account_id();
     let authority = ValidatedMailboxAuthority::validate(account, operations.to_vec()).unwrap();
     let prepared = app
         .store()
@@ -239,26 +282,10 @@ pub(crate) fn install_peer(
         .unwrap();
     app.persist_validated_manifest(&catalog, manifest.manifest().manifest_id)
         .unwrap();
-    let image = image(mnemonic, device, operations, 1);
-    let discovery = FriendDiscovery {
-        account_id: account,
-        name: hub_core::bounded::BoundedBytes::new(b"Test peer".to_vec()).unwrap(),
-        bootstrap: image.root_bootstrap,
-        authority: image.own_authority,
-        ext: Default::default(),
-    };
-    app.store()
-        .mailbox()
-        .cache_request_discovery(
-            local,
-            &CanonicalBytes::from_value(&discovery).unwrap(),
-            |_| Some(owner_service().public_key()),
-        )
-        .unwrap();
 }
 
 /// Installs the exact live card through the same verified-closure gate as discovery import.
-pub(crate) fn install_peer_card(
+pub fn install_peer_card(
     app: &HubApp,
     card: &hub_core::hub_card::HubCard,
     operations: &[GovernanceEnvelope],

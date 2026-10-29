@@ -411,7 +411,7 @@ fn exporter_context_transcript_and_signature_golden_are_stable() {
 
     assert_eq!(
         HEXLOWER.encode(&context),
-        "1a418ee55af80c9a9093391030f447da36fde00e16f11c67ed990464ed506c61"
+        "62e5e9056d5214fcb7c2ae9fdc6bc70f10a0a3f647083c00a355d563c3aa6c7a"
     );
     assert_eq!(
         HEXLOWER.encode(transcript.tls_exporter_digest.as_bytes()),
@@ -419,11 +419,11 @@ fn exporter_context_transcript_and_signature_golden_are_stable() {
     );
     assert_eq!(
         HEXLOWER.encode(transcript.transcript_id().unwrap().as_bytes()),
-        "312357416d48a63a33899f529f50d09d725166eb5b438e46e3d038c7b8b03089"
+        "4dd2a0cf8b3d5c20e816b26a527ab5a41b74d8fef5133c9fc744e6f485c0b22f"
     );
     assert_eq!(
         HEXLOWER.encode(proof.device_signature.as_bytes()),
-        "6980df350822e3bc1e3b343f6c3b58dd9925602e5a8a9ac3c347bc370a3f858b2474a289de3659fee70217b99bab4a221d34c672e45b17660ea8b6a0eb552802"
+        "a3046a48be41e1531f72215acaf2f599d9dfa613973c746f3dd1c717214e802a0238baf9a053d5d827ef689569e72c241b71ce7a769478e7510f6ee67ec5a00e"
     );
 }
 

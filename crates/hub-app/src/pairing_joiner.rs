@@ -347,7 +347,7 @@ impl PendingDevicePairing {
             installed.transcript.challenge.approver_route.as_ref(),
         )?;
         let local_authority = installed.authority;
-        crate::mailbox_next::pairing::setup::installed_slots(
+        crate::mailbox::pairing::setup::installed_slots(
             &self.app,
             local_authority.manifest().id_body.account_id,
             Arc::clone(&self.device),
@@ -762,7 +762,7 @@ fn wall_time_ms() -> Result<u64, DevicePairingError> {
 pub enum DevicePairingError {
     /// Explicit local service trust could not be captured for this pairing.
     #[error(transparent)]
-    Mailbox(Box<hub_store::mailbox_next::MailboxError>),
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("local identity is already initialized")]

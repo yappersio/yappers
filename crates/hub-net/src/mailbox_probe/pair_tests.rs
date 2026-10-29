@@ -6,7 +6,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::CanonicalBytes,
 };
-use hub_crypto::mailbox_next::{MailboxSigningKey, PersistentDomain, verify_persistent};
+use hub_crypto::mailbox::{MailboxSigningKey, PersistentDomain, verify_persistent};
 
 fn resigned(mut descriptor: Descriptor, mut introduction: StoreIntroduction) -> DescribeReply {
     let signer = MailboxSigningKey::from_seed([73; 32].into());

@@ -4,7 +4,7 @@
 use super::fixture::*;
 use hub_core::{
     ids::IrohEndpointId,
-    mailbox_next::{
+    mailbox::{
         grants::AuthorityReadGrant,
         inbox::{Ack, AckDisposition, AckEntry, Pending},
         records::{RecordHead, RecordKind},
@@ -157,8 +157,7 @@ async fn unread_signup_challenge_and_valid_contact_record_get_do_not_pin_victim_
     let f = Fixture::new(43).await;
     let read = MailboxSigningKey::from_seed([173; 32].into());
     let grant_id =
-        hub_crypto::mailbox_next::authority_read_id(f.roster.allocation, read.public_key())
-            .unwrap();
+        hub_crypto::mailbox::authority_read_id(f.roster.allocation, read.public_key()).unwrap();
     let grant = AuthorityReadGrant {
         id: grant_id,
         read_key: read.public_key().into_bytes(),
@@ -196,7 +195,7 @@ async fn unread_signup_challenge_and_valid_contact_record_get_do_not_pin_victim_
                 record_id: [8; 32],
                 page_count: 1,
                 total_bytes: 49,
-                digest: hub_crypto::mailbox_next::record_digest([page.as_slice()]).unwrap(),
+                digest: hub_crypto::mailbox::record_digest([page.as_slice()]).unwrap(),
                 plaintext_hash: [9; 32],
                 publisher_slot: f.slots[0],
                 expected_current: None,

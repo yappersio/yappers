@@ -1,4 +1,4 @@
-//! Shutting the network, mailbox and content storage down once, and the outcome it caches
+//! Shutting the network and content storage down once, and the outcome it caches
 //! (code review C22, moved from `state.rs` unchanged).
 
 use super::*;
@@ -62,7 +62,7 @@ impl DesktopState {
         // when it reacquires `self.operations`, so a command that read the
         // flag as clear before it flipped is rejected there regardless of
         // whether shutdown itself is still holding `self.operations` at that
-        // moment. `network`, `embedded_mailbox` and `content_blobs` each carry
+        // moment. `network` and `content_blobs` each carry
         // their own `AsyncMutex`, so the teardown below is already serialized
         // against concurrent access to those resources without help from
         // `self.operations`. Holding `self.operations` through this whole
@@ -100,21 +100,6 @@ impl DesktopState {
                 .unwrap_or(DesktopNetworkFailure::NetworkShutdown);
             let _ = self.record_shutdown_failure(failure, false);
         }
-        let mailbox_clean = match self.embedded_mailbox.lock().await.take() {
-            Some(service) => service.shutdown().await.is_ok(),
-            None => true,
-        };
-        self.mailbox_status.store(
-            if mailbox_clean {
-                MailboxStatus::Stopped
-            } else {
-                MailboxStatus::Degraded
-            } as u8,
-            Ordering::Release,
-        );
-        if !mailbox_clean {
-            let _ = self.record_shutdown_failure(DesktopNetworkFailure::MailboxShutdown, false);
-        }
         #[cfg(test)]
         {
             let gate = { self.shutdown_teardown_gate.lock().await.clone() };
@@ -133,7 +118,6 @@ impl DesktopState {
         let recorded_failure = self.recorded_shutdown_failure();
         let clean = content_operations_drained
             && network_clean
-            && mailbox_clean
             && blob_storage_clean
             && recorded_failure.is_none();
         let condition = if let Some(failure) = recorded_failure {
@@ -216,7 +200,6 @@ impl DesktopState {
 pub(super) const fn shutdown_failure_priority(failure: DesktopNetworkFailure) -> u8 {
     match failure {
         DesktopNetworkFailure::Supervisor(_) | DesktopNetworkFailure::NetworkShutdown => 4,
-        DesktopNetworkFailure::MailboxShutdown => 3,
         DesktopNetworkFailure::ShutdownInterrupted => 2,
         DesktopNetworkFailure::ContentShutdown | DesktopNetworkFailure::JoinerPairingShutdown => 1,
         _ => 4,

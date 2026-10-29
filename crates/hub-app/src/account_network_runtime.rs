@@ -232,6 +232,7 @@ pub struct AccountNetworkRuntime {
     /// backoff ([`Self::degradations`]).
     mailbox_poll: Option<MailboxPollRuntime>,
     mailbox_poll_config: MailboxPollRuntimeConfig,
+    mailbox_configuration: Option<(Arc<hub_net::mailbox_catalog::MailboxCatalog>, u64)>,
     restore_service: Option<AccountRestoreServiceRuntime>,
     /// R-NET-4: the optional subsystems this runtime runs without.
     degradations: Degradations,
@@ -565,6 +566,7 @@ impl AccountNetworkRuntime {
             delivery_retry: backgrounds.delivery_retry,
             mailbox_poll: backgrounds.mailbox_poll,
             mailbox_poll_config: config.mailbox_poll,
+            mailbox_configuration: None,
             restore_service: backgrounds.restore_service,
             degradations,
             manifest_refresh: backgrounds.manifest_refresh,
@@ -1212,6 +1214,29 @@ impl AccountNetworkRuntime {
         if account_id != self.identity().account_id() {
             return false;
         }
+        let source = self.app.mailbox_catalog().and_then(|catalog| {
+            self.app
+                .store()
+                .mailbox()
+                .own_control_revision(account_id)
+                .map(|revision| (catalog, revision))
+        });
+        let (catalog, revision) = match source {
+            Ok(source) => source,
+            Err(error) => {
+                self.degradations
+                    .note(AccountNetworkChildRuntime::MailboxPoll, error, true);
+                return false;
+            }
+        };
+        if self
+            .mailbox_configuration
+            .as_ref()
+            .is_some_and(|(previous, old)| Arc::ptr_eq(previous, &catalog) && *old == revision)
+        {
+            return false;
+        }
+        self.mailbox_configuration = Some((catalog, revision));
         match self
             .mailbox_poll
             .as_ref()
@@ -1230,7 +1255,32 @@ impl AccountNetworkRuntime {
     pub async fn reconcile_routes(
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
-        route_reconcile::reconcile(self).await
+        let report = route_reconcile::reconcile(self).await?;
+        if self
+            .app
+            .complete_mailbox_sends(
+                self.endpoint(),
+                self.identity().account_id(),
+                self.signing_device(),
+            )
+            .await
+            .is_err()
+        {
+            tracing::debug!("ticket exchange remains pending foreground completion");
+        }
+        if self
+            .app
+            .complete_incoming_controls(
+                self.endpoint(),
+                self.identity().account_id(),
+                self.signing_device(),
+            )
+            .await
+            .is_err()
+        {
+            tracing::debug!("foreground live request completion remains pending");
+        }
+        Ok(report)
     }
 
     async fn reconcile_routes_full(

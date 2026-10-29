@@ -4,7 +4,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
-    ids::{MailboxInboxId, PairingSessionId},
+    ids::PairingSessionId,
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
@@ -43,7 +43,6 @@ pub(in crate::state) async fn seed_attempt(
         .authorize_device(
             &approver,
             approver_endpoint.endpoint_id(),
-            MailboxInboxId::from_bytes([33; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -58,7 +57,8 @@ pub(in crate::state) async fn seed_attempt(
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(operations).unwrap(),
         checkpoint: None,
     };
@@ -116,6 +116,8 @@ pub(in crate::state) async fn seed_attempt(
                     ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
                 ),
             },
+
+            ext: Default::default(),
         },
     };
     let proposal = create_pairing_authorization_proposal(&device, &transcript, None).unwrap();

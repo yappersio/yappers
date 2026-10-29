@@ -4,10 +4,7 @@ use std::fmt;
 
 use bip39::{Language, Mnemonic};
 use hkdf::Hkdf;
-use hub_core::{
-    ids::{MailboxInboxId, RecoveryTopicId},
-    wire::RecoveryCapability,
-};
+use hub_core::{ids::RecoveryTopicId, wire::RecoveryCapability};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -22,13 +19,11 @@ const RECOVERY_TOPIC_HKDF_INFO: &[u8] = b"m/hub/1/recovery-topic";
 // Proposed v1 allocations for Root review; unrelated to recovery capabilities.
 const ACCOUNT_BACKUP_HKDF_SALT: &[u8] = b"hub.account-backup.v1";
 const ACCOUNT_BACKUP_HKDF_INFO: &[u8] = b"m/hub/1/account-backup-encryption";
-const MAILBOX_INBOX_HKDF_INFO: &[u8] = b"m/hub/1/mailbox-inbox";
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct AccountRecoveryMaterial {
     capability: RecoveryCapability,
     topic_id: RecoveryTopicId,
-    mailbox_inbox_id: MailboxInboxId,
 }
 
 impl AccountRecoveryMaterial {
@@ -41,11 +36,6 @@ impl AccountRecoveryMaterial {
     pub const fn topic_id(&self) -> RecoveryTopicId {
         self.topic_id
     }
-
-    #[must_use]
-    pub const fn mailbox_inbox_id(&self) -> MailboxInboxId {
-        self.mailbox_inbox_id
-    }
 }
 
 impl fmt::Debug for AccountRecoveryMaterial {
@@ -54,7 +44,6 @@ impl fmt::Debug for AccountRecoveryMaterial {
             .debug_struct("AccountRecoveryMaterial")
             .field("capability", &"[REDACTED]")
             .field("topic_id", &self.topic_id)
-            .field("mailbox_inbox_id", &self.mailbox_inbox_id)
             .finish()
     }
 }
@@ -96,10 +85,10 @@ impl AccountMnemonic {
     /// Derives mailbox allocation/recovery keys from the complete normalized BIP39 seed.
     pub fn derive_mailbox_root(
         &self,
-        store: hub_core::mailbox_next::ids::StoreId,
-    ) -> Result<crate::mailbox_next::MailboxRootSecrets, CryptoError> {
+        store: hub_core::mailbox::ids::StoreId,
+    ) -> Result<crate::mailbox::MailboxRootSecrets, CryptoError> {
         let seed = Zeroizing::new(self.0.to_seed_normalized(""));
-        crate::mailbox_next::MailboxRootSecrets::derive(&seed, store)
+        crate::mailbox::MailboxRootSecrets::derive(&seed, store)
     }
 
     /// Purpose-separated account-export key. Never exported outside Crypto.
@@ -133,14 +122,10 @@ impl AccountMnemonic {
         let mut topic_id = [0_u8; RecoveryTopicId::BYTE_LEN];
         hkdf.expand(RECOVERY_TOPIC_HKDF_INFO, &mut topic_id)
             .map_err(|_| CryptoError::RootDerivationFailed)?;
-        let mut mailbox_inbox_id = [0_u8; MailboxInboxId::BYTE_LEN];
-        hkdf.expand(MAILBOX_INBOX_HKDF_INFO, &mut mailbox_inbox_id)
-            .map_err(|_| CryptoError::RootDerivationFailed)?;
 
         Ok(AccountRecoveryMaterial {
             capability: RecoveryCapability::from_bytes(*capability),
             topic_id: RecoveryTopicId::from_bytes(topic_id),
-            mailbox_inbox_id: MailboxInboxId::from_bytes(mailbox_inbox_id),
         })
     }
 }
@@ -179,8 +164,8 @@ mod tests {
     use zeroize::{Zeroize, Zeroizing};
 
     use super::{
-        AccountMnemonic, MAILBOX_INBOX_HKDF_INFO, RECOVERY_CAPABILITY_HKDF_INFO,
-        RECOVERY_HKDF_SALT, RECOVERY_TOPIC_HKDF_INFO, ROOT_HKDF_INFO, ROOT_HKDF_SALT,
+        AccountMnemonic, RECOVERY_CAPABILITY_HKDF_INFO, RECOVERY_HKDF_SALT,
+        RECOVERY_TOPIC_HKDF_INFO, ROOT_HKDF_INFO, ROOT_HKDF_SALT,
     };
     use crate::RootSigningKey;
 
@@ -211,7 +196,6 @@ mod tests {
             b"m/hub/1/recovery-capability"
         );
         assert_eq!(RECOVERY_TOPIC_HKDF_INFO, b"m/hub/1/recovery-topic");
-        assert_eq!(MAILBOX_INBOX_HKDF_INFO, b"m/hub/1/mailbox-inbox");
 
         let mnemonic = AccountMnemonic::import(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
@@ -222,14 +206,7 @@ mod tests {
             material.capability().as_bytes(),
             material.topic_id().as_bytes()
         );
-        assert_ne!(
-            material.capability().as_bytes(),
-            material.mailbox_inbox_id().as_bytes()
-        );
-        assert_ne!(
-            material.topic_id().as_bytes(),
-            material.mailbox_inbox_id().as_bytes()
-        );
+
         assert_eq!(
             HEXLOWER.encode(material.capability().as_bytes()),
             "09a3f633c0b2b623713adb66e23e5ba4d5c387461644b6916a3f854873a2fb89"
@@ -237,10 +214,6 @@ mod tests {
         assert_eq!(
             HEXLOWER.encode(material.topic_id().as_bytes()),
             "7cf70a5a1b2c0b282293cdce611ca31b5ddb10ae3049a12e568ea41d2ffb16c1"
-        );
-        assert_eq!(
-            HEXLOWER.encode(material.mailbox_inbox_id().as_bytes()),
-            "d357c551377333058663b537bddfd4b208684e3bea824642c864d55dd050348f"
         );
     }
 

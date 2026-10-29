@@ -98,10 +98,10 @@ impl private::Sealed for AccountStateExport {}
 impl CanonicalBody for AccountStateExport {
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
-        for nested_0 in (&value.own_lanes).as_slice() {
+        for nested_0 in value.own_lanes.as_slice() {
             (nested_0).validate_nested_regions()?;
         }
-        for nested_1 in (&value.account_carry).as_slice() {
+        for nested_1 in value.account_carry.as_slice() {
             crate::codec::validate_nested_body(nested_1)?;
         }
         Ok(())
@@ -284,21 +284,18 @@ impl CanonicalBody for AccountStateExport {
         }) {
             return Err(bad());
         }
+        // R is a requested-node summary, never an exported own lane or recovery authority.
         for contact in self.contacts.as_slice() {
-            for provenance in [contact.requested.as_ref(), contact.accepted.as_ref()]
-                .into_iter()
-                .flatten()
+            if let Some(provenance) = &contact.accepted
+                && provenance.event_account == self.owner
+                && !self.own_lanes.as_slice().iter().any(|lane| {
+                    lane.events
+                        .as_slice()
+                        .iter()
+                        .any(|event| event.unsigned.event_id == provenance.event_id)
+                })
             {
-                if provenance.event_account == self.owner
-                    && !self.own_lanes.as_slice().iter().any(|lane| {
-                        lane.events
-                            .as_slice()
-                            .iter()
-                            .any(|event| event.unsigned.event_id == provenance.event_id)
-                    })
-                {
-                    return Err(bad());
-                }
+                return Err(bad());
             }
         }
         for operation in self.account_carry.as_slice() {
@@ -324,6 +321,16 @@ fn lane_key(lane: &ExportOwnLane) -> (AccountId, crate::ids::DeviceId, u32) {
         lane.head.device_id,
         lane.head.device_generation,
     )
+}
+
+impl ExportOwnLane {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        for nested_0 in value.events.as_slice() {
+            crate::codec::validate_nested_body(nested_0)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -358,6 +365,42 @@ mod tests {
             ext: OpaqueExtensions::default(),
         }
     }
+    #[test]
+    fn own_requested_node_is_a_summary_while_own_acceptance_requires_signed_lane_evidence() {
+        use crate::{
+            ids::{FriendRequestId, ManifestId, RelationshipEventId},
+            view::{ContactView, RelationshipEventProvenance},
+            wire::ContactState,
+        };
+        let mut snapshot = empty();
+        let requested = RelationshipEventProvenance {
+            version: WireVersion::new(),
+            event_id: RelationshipEventId::from_bytes([2; 32]),
+            event_account: snapshot.owner,
+            author_manifest_id: ManifestId::from_bytes([3; 32]),
+            governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+            freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
+        };
+        let contact = ContactView {
+            version: WireVersion::new(),
+            peer_account: AccountId::from_bytes([4; 32]),
+            state: ContactState::PENDING,
+            request_id: Some(FriendRequestId::from_bytes([5; 16])),
+            requested: Some(requested.clone()),
+            accepted: None,
+            private_policy_operation_id: None,
+        };
+        snapshot.contacts = BoundedVec::new(vec![contact.clone()]).unwrap();
+        assert!(encode_canonical_body(&snapshot).is_ok());
+        snapshot.contacts = BoundedVec::new(vec![ContactView {
+            state: ContactState::ACCEPTED,
+            accepted: Some(requested),
+            ..contact
+        }])
+        .unwrap();
+        assert!(encode_canonical_body(&snapshot).is_err());
+    }
+
     #[test]
     fn account_state_roundtrip_preserves_photo_private_settings_and_unknown_fields() {
         let mut snapshot = empty();
@@ -491,15 +534,5 @@ mod tests {
             encode_canonical_body(&snapshot),
             Err(CanonicalWireError::BodyTooLarge { .. })
         ));
-    }
-}
-
-impl ExportOwnLane {
-    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
-        let value = self;
-        for nested_0 in (&value.events).as_slice() {
-            crate::codec::validate_nested_body(nested_0)?;
-        }
-        Ok(())
     }
 }

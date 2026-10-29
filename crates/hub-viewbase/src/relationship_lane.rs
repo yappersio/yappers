@@ -21,6 +21,7 @@ use crate::{
 };
 mod authorization;
 mod request;
+pub(crate) use request::HistoricalRequest;
 pub use request::{
     RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
     reduce_relationship_request,

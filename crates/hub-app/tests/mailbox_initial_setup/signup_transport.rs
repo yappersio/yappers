@@ -1,8 +1,8 @@
 //! Explicit signup, durable MRS installation and root-free initial Allocate use the real loopback service.
 //! No external discovery, relay, push gateway or configured remote service participates.
 use super::*;
-use hub_app::mailbox_next::{fetch::FetchCoordinator, initial_setup::signup_on_session};
-use hub_core::mailbox_next::{ops::FrameKind, replies::ControlState, requests::AuthRole};
+use hub_app::mailbox::{fetch::FetchCoordinator, initial_setup::signup_on_session};
+use hub_core::mailbox::{ops::FrameKind, replies::ControlState, requests::AuthRole};
 use hub_net::{EndpointMode, mailbox_catalog::MailboxCatalog, protocols::mailbox::MailboxClient};
 #[path = "../support/current_mailbox.rs"]
 mod current_mailbox;
@@ -123,7 +123,7 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
     assert_eq!(reader.role(), AuthRole::SLOT);
     assert_eq!(reader.authentication_reply().control_revision, 1);
     assert!(opportunity.charged_bytes() > 0);
-    assert!(opportunity.charged_bytes() <= hub_app::mailbox_next::fetch::MAX_FETCH_BYTES);
+    assert!(opportunity.charged_bytes() <= hub_app::mailbox::fetch::MAX_FETCH_BYTES);
     drop(reader);
     drop(session);
     node.shutdown().await;

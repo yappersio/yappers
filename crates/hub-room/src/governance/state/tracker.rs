@@ -127,7 +127,7 @@ enum Contribution {
     Invite(ScopedSpaceInvite),
     JoinHistory(RoomHistoryEntitlement),
     Accepted(AccountId),
-    Epoch(RoomChannelId, ScopedChannelKeyEpoch),
+    Epoch(RoomChannelId, Box<ScopedChannelKeyEpoch>),
     Denial(GovernanceDenial),
     DeviceLoss(GovernanceDeviceLoss),
     LossRecord(RecordKey, ScopedChainCutoffs),
@@ -687,7 +687,7 @@ impl Book {
                 }
                 state.epochs.update(
                     epoch.epoch_id,
-                    |announcements| keep(announcements, id, epoch.clone(), add),
+                    |announcements| keep(announcements, id, epoch.as_ref().clone(), add),
                     BTreeMap::is_empty,
                 );
                 state.channel_epochs.update(
@@ -1360,7 +1360,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             } else {
                 given.push(Contribution::Epoch(
                     announcement.epoch.channel_id,
-                    ScopedChannelKeyEpoch {
+                    Box::new(ScopedChannelKeyEpoch {
                         audience: announcement.ext.audience,
                         audience_root: announcement
                             .ext
@@ -1379,7 +1379,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                         epoch: announcement.epoch.epoch,
                         key_commitment: announcement.key_commitment,
                         operation_id,
-                    },
+                    }),
                 ));
             }
         }
@@ -1901,6 +1901,10 @@ fn word_filter_version(ctx: &Ctx<'_>, node: NodeId) -> Option<GovernanceWordFilt
 /// Sets each word-filter record's [`GovernanceWordFilterVersion::seen_at_ms`]
 /// and [`GovernanceWordFilterVersion::rank`] among the effective records of
 /// its part, as `current` judges them (R5-D-02). Returns whether any moved.
+#[expect(
+    clippy::type_complexity,
+    reason = "Ranking retains timestamped operation keys alongside graph nodes per subject."
+)]
 fn resolve_word_filter(
     ctx: &Ctx<'_>,
     versions: &mut BTreeMap<(u64, RoomOperationId), GovernanceWordFilterVersion>,

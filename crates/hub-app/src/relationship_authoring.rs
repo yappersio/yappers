@@ -61,8 +61,8 @@ mod end;
 mod enqueue;
 mod helpers;
 mod types;
-use helpers::*;
 pub(crate) use helpers::standing_friendships;
+use helpers::*;
 pub use types::*;
 
 /// One friend decision [`FriendRequestAuthoring::enqueue_decision`] authors:
@@ -77,5 +77,5 @@ struct DecisionDraft<'a> {
     causal_parent: RelationshipEventId,
     /// Test round #32: a re-sync acceptance's copy of the requester's own older events.
     history: Option<hub_core::relationship::RelationshipLaneEvents>,
-    acceptance: Option<&'a hub_store::mailbox_next::tickets::PreparedRequestAcceptance>,
+    acceptance: Option<&'a hub_store::mailbox::tickets::PreparedRequestAcceptance>,
 }

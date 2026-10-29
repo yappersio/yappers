@@ -3,9 +3,9 @@
 use super::ServiceConfigError;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    mailbox_next::ids::StoreId,
+    mailbox::ids::StoreId,
 };
-use hub_crypto::mailbox_next::MailboxSigningKey;
+use hub_crypto::mailbox::MailboxSigningKey;
 use hub_mailbox_store::{ClockSample, StoreConfig};
 use std::{
     io,

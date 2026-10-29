@@ -1,7 +1,7 @@
 //! Current slot PushSet wraps the unchanged R5 provider envelope separately for
 //! each selected store. Tokens never appear in logs, returned status or mailbox plaintext.
 use super::{LastPushRegistration, PushAttemptError, PushUnsupported, transport::PushNetwork};
-use crate::mailbox_next::{
+use crate::mailbox::{
     connections::AccountMailboxConnections,
     fetch::{FetchError, FetchOpportunity},
     resources::{AccountResources, store_turn_deadline},
@@ -9,7 +9,7 @@ use crate::mailbox_next::{
 use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
-    mailbox_next::{ids::StoreId, replies::PushState},
+    mailbox::{ids::StoreId, replies::PushState},
     push::PushRegistrationPlain,
 };
 use hub_crypto::{EntropySource, OsEntropy, push::seal_push_registration};

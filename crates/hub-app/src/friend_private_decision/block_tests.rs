@@ -12,9 +12,9 @@ use hub_core::{
     friend::{FriendDisplayName, FriendPacketBody},
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
-    wire::{ContentType, FriendSubmissionSecret, RelationshipEventKind, WireVersion},
+    ids::{AccountId, IrohEndpointId},
+    manifest::ManifestProofBytes,
+    wire::{ContentType, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -49,6 +49,7 @@ impl EntropySource for PatternEntropy {
 }
 
 struct LocalAccount {
+    mnemonic: AccountMnemonic,
     _directory: TempDir,
     app: Arc<HubApp>,
     account_id: AccountId,
@@ -74,6 +75,19 @@ async fn friends() -> Friends {
 /// `alice` asks `bob` at `at_ms`, `bob` accepts 300 ms later, and `alice` takes the acceptance;
 /// `entropy` seeds both.
 fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
+    crate::friend_test_support::install_peer(
+        &alice.app,
+        &bob.mnemonic,
+        &bob.device,
+        bob.authority.operations(),
+    );
+    crate::friend_test_support::install_peer(
+        &bob.app,
+        &alice.mnemonic,
+        &alice.device,
+        alice.authority.operations(),
+    );
+    crate::friend_test_support::know_peer(&alice.app, &bob.app);
     let requested = alice
         .app
         .friend_authoring()
@@ -83,24 +97,17 @@ fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
             &alice.card,
             &bob.card,
             FriendDisplayName::new("Alice".to_owned()).unwrap(),
-            None,
             at_ms,
             &mut PatternEntropy(entropy),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&bob.app),
-        Arc::clone(&bob.device),
-        bob.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
-    )
-    .unwrap();
+    let _ = crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice.authority.operations(),
+        at_ms + 1,
+    );
 
     trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
     let accepted = bob
@@ -120,7 +127,10 @@ fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
 
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
     let decision = FriendControlBody::decision(accepted.decision);
-    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
     receive_decision(alice, decision, &decision_authority);
 
     for (local, peer) in [(alice, bob), (bob, alice)] {
@@ -135,7 +145,10 @@ fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
 /// arrives.
 fn deliver_removal(to: &LocalAccount, ended: EndedFriendship) {
     let decision = FriendControlBody::decision(ended.decision);
-    let authority = finalized_authority(decision.authority(), &ended.authority_plan);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &ended.authority_plan,
+    );
     receive_decision(to, decision, &authority);
 }
 
@@ -620,9 +633,12 @@ async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAcc
     let account_id = fixture.root.account_id();
     let device = Arc::new(fixture.device);
     let authority = app.current_manifest_authority(account_id).unwrap();
-    let card = hub_card(account_id, &device, &authority, marker);
+    let mnemonic = AccountMnemonic::import(words).unwrap();
+    crate::friend_test_support::install_local(&app, &mnemonic, &device, authority.operations());
+    let card = hub_card(account_id, &device, &authority);
     app.install_local_hub_card(&card, 1_000).unwrap();
     LocalAccount {
+        mnemonic,
         _directory: temp,
         app,
         account_id,
@@ -636,13 +652,13 @@ fn hub_card(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     authority: &CurrentManifestAuthority,
-    marker: u8,
 ) -> hub_core::hub_card::HubCard {
     let proof = ManifestProofBytes::new(
         encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: authority.manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(authority.manifest().clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
                 authority.operations().to_vec(),
             )
@@ -652,12 +668,6 @@ fn hub_card(
         .unwrap(),
     )
     .unwrap();
-    let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(7); 32]);
-    let endpoint_id = IrohEndpointId::from_bytes(
-        *hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes())
-            .public()
-            .as_bytes(),
-    );
     device
         .sign_hub_card(HubCardUnsigned {
             ext: Default::default(),
@@ -673,11 +683,6 @@ fn hub_card(
             manifest_id: authority.manifest().manifest_id,
             manifest_generation: authority.manifest().id_body.generation,
             inline_manifest_proof: Some(proof),
-            mailbox_service_endpoint_id: endpoint_id,
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
         })
         .unwrap()
 }
@@ -706,7 +711,6 @@ impl AccountFixture {
             .authorize_device(
                 &device,
                 endpoint_id,
-                MailboxInboxId::from_bytes([marker; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -765,6 +769,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     use crate::StateInvalidationScope;
     let alice = local_account(ALICE_WORDS, "8a-alice", 12).await;
     let bob = local_account(BOB_WORDS, "8a-bob", 42).await;
+    crate::friend_test_support::know_peer(&alice.app, &bob.app);
     let requested = alice
         .app
         .friend_authoring()
@@ -774,22 +779,26 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
             &alice.card,
             &bob.card,
             FriendDisplayName::new("Alice".to_owned()).unwrap(),
-            None,
             1200,
             &mut PatternEntropy(91),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&bob.app),
-        Arc::clone(&bob.device),
-        bob.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
+    crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice
+            .app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
     trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
@@ -830,7 +839,10 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
         FriendControlBody::Decision(body) => body.packet.packet_id,
         _ => unreachable!(),
     };
-    let authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
     crate::friend_test_hooks::fail_next_live_publication(packet);
     let receipt = ingress
         .receive_from_mailbox_with_finalized_authority(decision, &authority)
@@ -858,7 +870,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     let mut projection_events = 0;
     while let Ok(notice) = notices.try_recv() {
         assert_eq!(notice.account_id, alice.account_id);
-        if notice.scopes.as_ref() == &[StateInvalidationScope::AccountProjection] {
+        if notice.scopes.as_ref() == [StateInvalidationScope::AccountProjection] {
             projection_events += 1;
         }
         assert!(
@@ -899,7 +911,10 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     let ended = ended.remove(0);
     let packet = ended.decision.packet.packet_id;
     let decision = FriendControlBody::decision(ended.decision);
-    let authority = finalized_authority(decision.authority(), &ended.authority_plan);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &ended.authority_plan,
+    );
     let mut notices = alice.app.subscribe_state_invalidations();
     crate::friend_test_hooks::fail_next_live_publication(packet);
     let receipt = ingress
@@ -927,7 +942,7 @@ async fn failed_live_accept_and_remove_publish_projection_immediately_without_re
     let mut projection_events = 0;
     while let Ok(notice) = notices.try_recv() {
         assert_eq!(notice.account_id, alice.account_id);
-        if notice.scopes.as_ref() == &[StateInvalidationScope::AccountProjection] {
+        if notice.scopes.as_ref() == [StateInvalidationScope::AccountProjection] {
             projection_events += 1;
         }
         assert!(
@@ -968,6 +983,7 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
     let bob = local_account(BOB_WORDS, "sw26-bob", 43).await;
     let carol = local_account(CAROL_WORDS, "sw26-carol", 73).await;
 
+    crate::friend_test_support::know_peer(&carol.app, &alice.app);
     let carols = carol
         .app
         .friend_authoring()
@@ -977,21 +993,26 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
             &carol.card,
             &alice.card,
             FriendDisplayName::new("Carol".to_owned()).unwrap(),
-            None,
             1_100,
             &mut PatternEntropy(61),
         )
         .unwrap();
-    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&alice.app),
-        Arc::clone(&alice.device),
-        alice.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(carols.request),
-        &carol_authority,
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &carols.request,
+        carol
+            .app
+            .current_manifest_authority(carols.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        carols
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
     alice.app.rebuild_account_view(alice.account_id).unwrap();
@@ -1000,6 +1021,7 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
         Some(AccountContactState::Pending)
     );
 
+    crate::friend_test_support::know_peer(&alice.app, &bob.app);
     let requested = alice
         .app
         .friend_authoring()
@@ -1009,22 +1031,26 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
             &alice.card,
             &bob.card,
             FriendDisplayName::new("Alice".to_owned()).unwrap(),
-            None,
             1_200,
             &mut PatternEntropy(93),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&bob.app),
-        Arc::clone(&bob.device),
-        bob.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
+    crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice
+            .app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
     trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
@@ -1050,7 +1076,10 @@ async fn a_decline_reports_its_durable_ignore_while_another_publication_is_stage
         FriendControlBody::Decision(body) => body.packet.packet_id,
         _ => unreachable!(),
     };
-    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
     let ingress = FriendRequestIngress::new_with_authority(
         Arc::clone(&alice.app),
         Arc::clone(&alice.device),
@@ -1113,7 +1142,7 @@ fn receive_held(
     authority: &hub_core::sender_authority::FinalizedArtifactAuthorityEvidence,
 ) -> hub_core::ids::PacketId {
     let packet = match &body {
-        FriendControlBody::Request(body) => body.packet.packet_id,
+        FriendControlBody::Request(_) => panic!("request nodes do not have publication packets"),
         FriendControlBody::Decision(body) => body.packet.packet_id,
     };
     crate::friend_test_hooks::fail_next_live_publication(packet);
@@ -1187,7 +1216,9 @@ fn held_between_reads(
     let slot = Arc::clone(&finisher);
     crate::friend_test_hooks::set_between_reads_hook(Box::new(move || {
         let packet = match &body {
-            FriendControlBody::Request(body) => body.packet.packet_id,
+            FriendControlBody::Request(_) => {
+                panic!("request nodes do not have publication packets")
+            }
             FriendControlBody::Decision(body) => body.packet.packet_id,
         };
         crate::friend_test_hooks::fail_next_live_publication(packet);
@@ -1224,6 +1255,18 @@ fn request(
     at_ms: u64,
     entropy: u8,
 ) -> crate::AuthoredFriendRequest {
+    crate::friend_test_support::install_peer(
+        &from.app,
+        &peer.mnemonic,
+        &peer.device,
+        peer.authority.operations(),
+    );
+    crate::friend_test_support::install_peer(
+        &peer.app,
+        &from.mnemonic,
+        &from.device,
+        from.authority.operations(),
+    );
     from.app
         .friend_authoring()
         .request(
@@ -1232,11 +1275,39 @@ fn request(
             &from.card,
             &peer.card,
             FriendDisplayName::new("Friend".to_owned()).unwrap(),
-            None,
             at_ms,
             &mut PatternEntropy(entropy),
         )
         .unwrap()
+}
+
+/// Holds a real peer acceptance while unrelated account work settles the publication.
+fn hold_peer_acceptance(local: &LocalAccount, peer: &LocalAccount) -> hub_core::ids::PacketId {
+    let requested = request(local, peer, 1_100, 61);
+    crate::friend_test_support::admit_request(
+        &peer.app,
+        &peer.device,
+        &requested.request,
+        local.authority.operations(),
+        1_101,
+    )
+    .unwrap();
+    let accepted = peer
+        .app
+        .friend_authoring()
+        .accept(
+            peer.device.as_ref(),
+            peer.authority.clone(),
+            &peer.card,
+            local.account_id,
+            requested.request_id,
+            1_150,
+            &mut PatternEntropy(62),
+        )
+        .unwrap();
+    let decision = FriendControlBody::decision(accepted.decision);
+    let authority = finalized_authority(decision.authority().unwrap(), &accepted.authority_plan);
+    receive_held(local, decision, &authority)
 }
 
 /// Swarm s7 (a07's `request_friend` failed): Carol's request is still being published on
@@ -1247,13 +1318,7 @@ async fn a_friend_request_waits_for_another_publication_in_flight() {
     let alice = local_account(ALICE_WORDS, "settle-request-alice", 17).await;
     let bob = local_account(BOB_WORDS, "settle-request-bob", 47).await;
     let carol = local_account(CAROL_WORDS, "settle-request-carol", 77).await;
-    let carols = request(&carol, &alice, 1_100, 61);
-    let authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
-    let packet = receive_held(
-        &alice,
-        FriendControlBody::Request(carols.request),
-        &authority,
-    );
+    let packet = hold_peer_acceptance(&alice, &carol);
     let finisher = finish_while_waiting(&alice, packet);
 
     request(&alice, &bob, 1_200, 93);
@@ -1265,7 +1330,7 @@ async fn a_friend_request_waits_for_another_publication_in_flight() {
     );
     assert_eq!(
         contact_state(&alice, carol.account_id),
-        Some(AccountContactState::Pending)
+        Some(AccountContactState::Accepted)
     );
 }
 
@@ -1277,22 +1342,25 @@ fn pending_request_while_an_acceptance_is_in_flight(
     carol: &LocalAccount,
 ) -> (hub_core::ids::FriendRequestId, Finisher) {
     let carols = request(carol, alice, 1_100, 61);
-    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
-    receive_decision(
-        alice,
-        FriendControlBody::Request(carols.request),
-        &carol_authority,
-    );
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &carols.request,
+        carol.authority.operations(),
+        carols.request.request.decode().unwrap().created_at + 1,
+    )
+    .unwrap();
     trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
 
     let requested = request(alice, bob, 1_200, 93);
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    receive_decision(
-        bob,
-        FriendControlBody::Request(requested.request),
-        &request_authority,
-    );
+    crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice.authority.operations(),
+        requested.request.request.decode().unwrap().created_at + 1,
+    )
+    .unwrap();
     trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
     let accepted = bob
         .app
@@ -1310,7 +1378,10 @@ fn pending_request_while_an_acceptance_is_in_flight(
     bob.app.rebuild_account_view(bob.account_id).unwrap();
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
     let decision = FriendControlBody::decision(accepted.decision);
-    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
     let packet = receive_held(alice, decision, &decision_authority);
     (carols.request_id, finish_while_waiting(alice, packet))
 }
@@ -1393,7 +1464,10 @@ fn friend_while_a_removal_is_in_flight(
         .unwrap();
     let removal = ended.remove(0);
     let decision = FriendControlBody::decision(removal.decision);
-    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
     let packet = receive_held(alice, decision, &authority);
     finish_while_waiting(alice, packet)
 }
@@ -1454,22 +1528,25 @@ async fn accepting_waits_for_a_publication_staged_after_its_reservation() {
     let bob = local_account(BOB_WORDS, "settle-accept-late-bob", 57).await;
     let carol = local_account(CAROL_WORDS, "settle-accept-late-carol", 87).await;
     let carols = request(&carol, &alice, 1_100, 61);
-    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
-    receive_decision(
-        &alice,
-        FriendControlBody::Request(carols.request),
-        &carol_authority,
-    );
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &carols.request,
+        carol.authority.operations(),
+        carols.request.request.decode().unwrap().created_at + 1,
+    )
+    .unwrap();
     trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
 
     let requested = request(&alice, &bob, 1_200, 93);
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    receive_decision(
-        &bob,
-        FriendControlBody::Request(requested.request),
-        &request_authority,
-    );
+    crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice.authority.operations(),
+        requested.request.request.decode().unwrap().created_at + 1,
+    )
+    .unwrap();
     trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
     let accepted = bob
         .app
@@ -1488,7 +1565,10 @@ async fn accepting_waits_for_a_publication_staged_after_its_reservation() {
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
     alice.app.rebuild_account_view(alice.account_id).unwrap();
     let decision = FriendControlBody::decision(accepted.decision);
-    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
     let finisher = held_between_reads(&alice, decision, decision_authority);
 
     alice
@@ -1532,7 +1612,10 @@ async fn removing_a_friend_waits_for_a_publication_staged_after_its_check() {
         .unwrap()
         .remove(0);
     let decision = FriendControlBody::decision(removal.decision);
-    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
     let finisher = held_between_reads(&alice, decision, authority);
 
     let ended = alice
@@ -1632,7 +1715,10 @@ async fn a_published_friend_stands_through_other_peers_evidence_until_removed() 
         .unwrap()
         .remove(0);
     let decision = FriendControlBody::decision(removal.decision);
-    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
     receive_held(&alice, decision, &authority);
     assert!(!published(bob.account_id), "Bob's removal ended it");
 }
@@ -1781,7 +1867,10 @@ async fn a_dm_to_a_friend_is_sent_through_a_burst_of_other_peers_evidence() {
         .unwrap()
         .remove(0);
     let decision = FriendControlBody::decision(removal.decision);
-    let authority = finalized_authority(decision.authority(), &removal.authority_plan);
+    let authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &removal.authority_plan,
+    );
     let packet = receive_held(&alice, decision, &authority);
     let queued = alice
         .app
@@ -1848,13 +1937,7 @@ async fn a_dm_answer_sorts_after_what_it_answers_on_a_slow_clock() {
 async fn a_skip_read_never_waits_for_a_publication_in_flight() {
     let alice = local_account(ALICE_WORDS, "settle-skip-alice", 29).await;
     let carol = local_account(CAROL_WORDS, "settle-skip-carol", 89).await;
-    let carols = request(&carol, &alice, 1_100, 61);
-    let authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
-    let packet = receive_held(
-        &alice,
-        FriendControlBody::Request(carols.request),
-        &authority,
-    );
+    let packet = hold_peer_acceptance(&alice, &carol);
     let finisher = finish_while_waiting(&alice, packet);
 
     let skipped = alice
@@ -1882,30 +1965,28 @@ async fn a_request_arriving_during_another_publication_waits_for_it() {
     let alice = local_account(ALICE_WORDS, "settle-ingress-alice", 31).await;
     let bob = local_account(BOB_WORDS, "settle-ingress-bob", 59).await;
     let carol = local_account(CAROL_WORDS, "settle-ingress-carol", 91).await;
-    let carols = request(&carol, &alice, 1_100, 61);
-    let carol_authority = finalized_authority(&carols.request.authority, &carols.authority_plan);
-    let packet = receive_held(
-        &alice,
-        FriendControlBody::Request(carols.request),
-        &carol_authority,
-    );
+    let packet = hold_peer_acceptance(&alice, &carol);
     let finisher = finish_while_waiting(&alice, packet);
 
     let bobs = request(&bob, &alice, 1_200, 93);
-    let bob_authority = finalized_authority(&bobs.request.authority, &bobs.authority_plan);
-    receive_decision(
-        &alice,
-        FriendControlBody::Request(bobs.request),
-        &bob_authority,
-    );
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &bobs.request,
+        bob.authority.operations(),
+        bobs.request.request.decode().unwrap().created_at + 1,
+    )
+    .unwrap();
 
     assert_waited(&finisher);
-    for peer in [bob.account_id, carol.account_id] {
-        assert_eq!(
-            contact_state(&alice, peer),
-            Some(AccountContactState::Pending)
-        );
-    }
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Pending)
+    );
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
 }
 
 /// P2 #1: accepting Carol's request reads which account sent it while Bob's acceptance is still

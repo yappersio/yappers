@@ -349,7 +349,7 @@ impl Store {
             }
             dropped += stale.len();
         }
-        if !(dropped == 0) {
+        if dropped != 0 {
             write.commit()?;
         }
         Ok(dropped)
@@ -378,9 +378,9 @@ pub(crate) fn complete_pending_send_in_write(
         .transpose()?;
     match index {
         Some(Index::Receipt(seq)) => {
-            return Err(PendingSendError::AlreadySent(read_receipt(
+            return Err(PendingSendError::AlreadySent(Box::new(read_receipt(
                 &receipts, owner, seq, request_id,
-            )?));
+            )?)));
         }
         Some(Index::Pending(seq)) => {
             rows.remove(seq_key(owner, seq).as_slice())?;
@@ -741,7 +741,7 @@ pub enum PendingSendError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("the send request committed already")]
-    AlreadySent(SendReceipt),
+    AlreadySent(Box<SendReceipt>),
     #[error("too many unsent messages are kept")]
     QuotaExceeded,
     #[error("invalid {0}")]

@@ -19,11 +19,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const LINK: ServerLink = {
   relays: ["https://a.example.org/", "https://b.example.org/"],
-  mailbox: {
-    endpoint_id: "c".repeat(64),
-    direct_addresses: ["203.0.113.7:7843"],
-    relay_urls: ["https://a.example.org/"],
-  },
+  mailbox: {storeId:Array(16).fill(12),serviceKey:Array(32).fill(13),catalogEntry:[0]},
   pkarr: null,
 };
 
@@ -133,16 +129,8 @@ describe("applyServerLinkText", () => {
 });
 
 describe("serverLinkHosts", () => {
-  it("names the relays, then the hosts the mailbox is reached through", () => {
-    expect(serverLinkHosts(LINK)).toEqual({
-      relays: ["a.example.org", "b.example.org"],
-      mailbox: ["a.example.org"],
-    });
-    const direct = {
-      ...LINK,
-      mailbox: { ...LINK.mailbox, relay_urls: [], direct_addresses: ["[2001:db8::7]:7843"] },
-    };
-    expect(serverLinkHosts(direct).mailbox).toEqual(["[2001:db8::7]"]);
+  it("names relays and the stable configured mailbox identity", () => {
+    expect(serverLinkHosts(LINK)).toEqual({relays:["a.example.org","b.example.org"],mailbox:["0c".repeat(16)]});
   });
 });
 

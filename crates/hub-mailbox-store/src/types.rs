@@ -1,13 +1,13 @@
 //! Non-wire service objects; authenticated actors cannot be constructed by callers.
 
-use hub_core::mailbox_next::ids::{AllocationId, SlotId, StoreId};
+use hub_core::mailbox::ids::{AllocationId, SlotId, StoreId};
 
 /// Bounded, non-consuming inbox scan result; continuation is a hint, not an ACK.
-pub type PendingPage = hub_core::mailbox_next::replies::PendingReply;
+pub type PendingPage = hub_core::mailbox::replies::PendingReply;
 /// Exact immutable encrypted body returned to an authorized reader.
-pub type StoredBody = hub_core::mailbox_next::copy::Copy;
+pub type StoredBody = hub_core::mailbox::copy::Copy;
 /// One bounded publication page and its complete signed head.
-pub type RecordPage = hub_core::mailbox_next::replies::RecordGetReply;
+pub type RecordPage = hub_core::mailbox::replies::RecordGetReply;
 
 /// Reconciliation markers from an authenticated control view; never a credential.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,8 +20,8 @@ pub struct ControlDigest {
     pub control_revision: u64,
 }
 
-impl From<&hub_core::mailbox_next::replies::AuthReply> for ControlDigest {
-    fn from(reply: &hub_core::mailbox_next::replies::AuthReply) -> Self {
+impl From<&hub_core::mailbox::replies::AuthReply> for ControlDigest {
+    fn from(reply: &hub_core::mailbox::replies::AuthReply) -> Self {
         Self {
             roster_hash: reply.roster_hash,
             grant_digest: reply.grant_digest,

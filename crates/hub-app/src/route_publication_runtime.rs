@@ -43,6 +43,8 @@ pub enum RoutePublicationTrigger {
 pub struct RoutePublicationReport {
     pub route_generation: u64,
     pub authority_published: bool,
+    /// This finite turn advanced exact pages or grant replay, with work still pending.
+    pub progressed: bool,
     pub already_current: bool,
     pub attempts: u8,
 }
@@ -153,11 +155,13 @@ pub(super) enum RuntimeCommand {
     Shutdown { reply: oneshot::Sender<()> },
 }
 
+pub(super) type PublicationSource = (DeviceRouteEnvelopeDigest, u64, u64);
+
 #[derive(Clone)]
 pub(super) struct PreparedPublication {
     pub prepared: PreparedLocalHubCard,
     pub route: DeviceRouteEnvelope,
-    pub digest: DeviceRouteEnvelopeDigest,
+    pub source: PublicationSource,
 }
 
 #[derive(Debug, thiserror::Error)]

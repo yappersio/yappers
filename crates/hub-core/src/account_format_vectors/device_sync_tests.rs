@@ -15,12 +15,12 @@ use crate::codec::decode_canonical_body;
 use crate::codec::encode_canonical_body;
 use crate::ids::AccountId;
 use crate::ids::DeviceId;
-use crate::mailbox_next::bootstrap::SlotProposal;
-use crate::mailbox_next::bootstrap::SlotProposalBatch;
-use crate::mailbox_next::ids::AllocationId;
-use crate::mailbox_next::ids::SlotId;
-use crate::mailbox_next::ids::StoreId;
-use crate::mailbox_next::sync_types::MailboxStatePage;
+use crate::mailbox::bootstrap::SlotProposal;
+use crate::mailbox::bootstrap::SlotProposalBatch;
+use crate::mailbox::ids::AllocationId;
+use crate::mailbox::ids::SlotId;
+use crate::mailbox::ids::StoreId;
+use crate::mailbox::sync_types::MailboxStatePage;
 use crate::wire::Ed25519Signature;
 use crate::wire::WireVersion;
 
@@ -49,7 +49,7 @@ fn batch() -> SlotProposalBatch {
         account: AccountId::from_bytes([6; 32]),
         device: DeviceId::from_bytes([7; 32]),
         generation: 1,
-        purpose: crate::mailbox_next::bootstrap::SlotProposalPurpose::ENROLLMENT,
+        purpose: crate::mailbox::bootstrap::SlotProposalPurpose::ENROLLMENT,
         context: [8; 32],
         proposals: BoundedVec::new(vec![CanonicalBytes::from_value(&proposal).unwrap()]).unwrap(),
         device_signature: Ed25519Signature::from_bytes([9; 64]),
@@ -92,7 +92,7 @@ fn kind_six_is_later_enrollment_and_preserves_child_extensions() {
             == batch
     );
     assert!(record.decode_mailbox_state_page().is_err());
-    batch.purpose = crate::mailbox_next::bootstrap::SlotProposalPurpose::PAIRING;
+    batch.purpose = crate::mailbox::bootstrap::SlotProposalPurpose::PAIRING;
     assert!(DeviceSyncRecord::from_slot_proposals(&batch).is_err());
 }
 

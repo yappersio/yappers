@@ -39,6 +39,10 @@ pub(crate) struct WakeState {
     /// one, admission and read hooks do no wake work at all.
     sibling_interests: std::sync::atomic::AtomicBool,
     /// Per admitted message: when it arrived (monotonic and wall clock) and when it was written.
+    #[expect(
+        clippy::type_complexity,
+        reason = "Each account/message budget retains its monotonic window, epoch and admitted count."
+    )]
     admitted: Mutex<BTreeMap<(AccountId, Message), (Instant, u64, u64)>>,
     pub(crate) changed: Notify,
     pub(crate) catchup: Notify,

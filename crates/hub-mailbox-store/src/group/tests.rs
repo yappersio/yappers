@@ -7,7 +7,7 @@ use crate::{counters, data, schema, tables, test_support::Fixture};
 use hub_core::{
     bounded::BoundedVec,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake, ciphertext_size},
         ids::CopyId,
         inbox::{AckDisposition, AckEntry},

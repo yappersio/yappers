@@ -5,7 +5,7 @@ use crate::{StoreError, test_support::Fixture};
 use hub_core::{
     bounded::BoundedBytes,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         records::{RecordHead, RecordKind},
         requests::{RecordGet, RecordPut},
     },
@@ -30,7 +30,7 @@ pub(crate) fn publication(
                 record_id: [id; 32],
                 page_count: u32::try_from(pages.len()).unwrap(),
                 total_bytes: u32::try_from(pages.iter().map(Vec::len).sum::<usize>()).unwrap(),
-                digest: hub_crypto::mailbox_next::record_digest(pages.iter().map(Vec::as_slice))
+                digest: hub_crypto::mailbox::record_digest(pages.iter().map(Vec::as_slice))
                     .unwrap(),
                 plaintext_hash: if kind == RecordKind::REQUEST_POLICY {
                     *blake3::hash(&pages[0]).as_bytes()
@@ -80,7 +80,7 @@ pub(crate) fn get(
     kind: RecordKind,
     id: Option<[u8; 32]>,
     page: u32,
-) -> Result<hub_core::mailbox_next::replies::RecordGetReply, StoreError> {
+) -> Result<hub_core::mailbox::replies::RecordGetReply, StoreError> {
     fixture.store.record_get(
         fixture.clock,
         Some(&fixture.actors[0]),

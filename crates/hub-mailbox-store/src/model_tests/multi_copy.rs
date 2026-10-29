@@ -5,7 +5,7 @@ use crate::{
     put::tests::{ack, copy_request, meta, submit},
     test_support::Fixture,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     copy::Wake,
     inbox::{AckDisposition, Pending},
     provisioning::Plan,

@@ -115,6 +115,10 @@ pub(crate) struct StoreHealth {
 struct StoreCheck {
     table: &'static str,
     check: fn(&Store) -> Result<(), String>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "Only rebuildable tables have a repair function; authoritative tables deliberately have none."
+    )]
     repair: Option<fn(&Store) -> Result<(), StoreError>>,
 }
 
@@ -133,10 +137,6 @@ const OPEN_CHECKS: &[StoreCheck] = &[
     // checks the row it uses.
     degraded("pairing_bootstraps", |store| {
         crate::pairing_bootstrap::audit_pairing_bootstraps(&store.database()).map_err(reason)
-    }),
-    // Bounded, and also checked inside a write transaction.
-    degraded("mailbox_receipt_obligations", |store| {
-        crate::mailbox_receipt_obligation::audit(&store.database()).map_err(reason)
     }),
 ];
 

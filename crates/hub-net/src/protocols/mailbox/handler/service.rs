@@ -6,7 +6,7 @@ use super::{
     framing::ReceivePermit,
     response::EncodedResponse,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     ids::CopyId,
     ops::{FrameKind, MailboxFrame},
 };

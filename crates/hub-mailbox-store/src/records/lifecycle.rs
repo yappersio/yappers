@@ -3,8 +3,8 @@
 use super::{decode_row, pointer, policy};
 use crate::transaction::WriteTransaction;
 use crate::{Result, Store, StoreError, counters, schema, tables};
-use hub_core::mailbox_next::storage_types::record_rows::StoredRecordState;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::storage_types::record_rows::StoredRecordState;
+use hub_core::mailbox::{
     ids::AllocationId,
     records::{RecordHead, RecordKind, RequestPolicy},
     storage_types::{

@@ -4,10 +4,10 @@ use crate::{
     ClockSample, RequestContext, Result, Store, StoreCommit, StoreError, authority::understood,
     counters, dormancy, schema, signup::within_plan, slots, tables,
 };
+use hub_core::governance::GovernanceEnvelope;
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{
-        authority::ActivationEnvelope,
+    mailbox::{
         ids::SlotId,
         ops::FrameKind,
         provisioning::RootSlotRoster,
@@ -20,7 +20,7 @@ use hub_core::{
     },
     wire::{Ed25519PublicKey, Ed25519Signature},
 };
-use hub_crypto::mailbox_next::{verify_activation, verify_command, verify_roster};
+use hub_crypto::mailbox::{verify_activation, verify_command, verify_roster};
 use redb::ReadableDatabase;
 
 impl Store {
@@ -136,7 +136,7 @@ impl Store {
         context: &RequestContext,
         roster: &RootSlotRoster,
         actor: SlotId,
-        activation: Option<&CanonicalBytes<ActivationEnvelope, 2048>>,
+        activation: Option<&CanonicalBytes<GovernanceEnvelope, 2048>>,
         proof: (FrameKind, &[u8], Ed25519Signature),
     ) -> Result<()> {
         if context.request_id == [0; 16] {
@@ -179,7 +179,7 @@ impl Store {
     fn install_control(
         &self,
         bytes: &CanonicalBytes<RootSlotRoster, 10792>,
-        actor: Option<(SlotId, Option<&CanonicalBytes<ActivationEnvelope, 2048>>)>,
+        actor: Option<(SlotId, Option<&CanonicalBytes<GovernanceEnvelope, 2048>>)>,
         kind: FrameKind,
         expected: Option<u64>,
         sample: ClockSample,
@@ -314,7 +314,7 @@ impl Store {
     ) -> Result<()> {
         let plan = roster.plan.decode()?;
         let usage = counters::allocation_usage(tx, roster.allocation)?;
-        let grants: Option<hub_core::mailbox_next::storage_types::control_rows::ControlUsage> =
+        let grants: Option<hub_core::mailbox::storage_types::control_rows::ControlUsage> =
             tables::get(
                 tx,
                 schema::USAGE,

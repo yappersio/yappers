@@ -1,0 +1,275 @@
+//! Explicit account reconciliation drains local live/mailbox controls under shared original limits.
+//! Wakes retain their separate small receive path; only verified nodes reach document/sibling state.
+use super::{ControlError, ControlTurn, LiveControlRequest};
+mod mailbox;
+use crate::{
+    HubApp,
+    mailbox::{
+        codes::verify_discovery,
+        fetch::FetchOpportunity,
+        request_admission::{RequestAdmission, admit_verified_request},
+        resources::AccountResources,
+    },
+};
+use hub_core::{
+    codec::CanonicalBytes,
+    ids::AccountId,
+    mailbox::{
+        request::{FriendDiscovery, RequestPlain},
+        storage_types::client_ticket::ClientControlSemanticRow,
+    },
+};
+use hub_crypto::{DeviceKeyBundle, OsEntropy};
+use hub_net::{IrohEndpoint, mailbox_catalog::MailboxCatalog};
+use hub_store::mailbox::{MailboxError, requests::LiveRequestPage};
+use std::sync::Arc;
+use tokio::time::{Instant, timeout_at};
+#[cfg(test)]
+mod tests;
+
+impl HubApp {
+    /// Native foreground state gates stranger metadata; resuming wakes the existing account owner.
+    /// Headless explicit foreground callers start enabled; notification callbacks never enable it.
+    pub fn set_mailbox_foreground(&self, foreground: bool) {
+        let previous = self
+            .mailbox_foreground
+            .swap(foreground, std::sync::atomic::Ordering::AcqRel);
+        if foreground
+            && !previous
+            && let Ok(Some(identity)) = self.store().local_identity()
+        {
+            self.signal_mailbox_work(identity.account_id());
+        }
+    }
+    /// Completes finite live/mailbox control work and publishes only fully verified requests.
+    pub async fn complete_incoming_controls(
+        self: &Arc<Self>,
+        endpoint: &IrohEndpoint,
+        account: AccountId,
+        device: Arc<DeviceKeyBundle>,
+    ) -> Result<usize, ControlError> {
+        if !self
+            .mailbox_foreground
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(0);
+        }
+        let resources = self
+            .mailbox_resources
+            .get(account)
+            .map_err(|_| ControlError::Busy)?;
+        let opportunity = resources.fetch.begin().map_err(|_| ControlError::Busy)?;
+        let catalog = self.mailbox_catalog()?;
+        let first = resources
+            .next_control
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % 2;
+        let mut published = 0;
+        for turn in 0..2 {
+            if !self
+                .mailbox_foreground
+                .load(std::sync::atomic::Ordering::Acquire)
+                || Instant::now() >= opportunity.deadline()
+            {
+                break;
+            }
+            let result = if (first + turn) % 2 == 0 {
+                self.complete_mailbox_turn(
+                    endpoint,
+                    &catalog,
+                    &resources,
+                    &opportunity,
+                    Arc::clone(&device),
+                )
+                .await
+            } else {
+                self.complete_live_turn(
+                    endpoint,
+                    &catalog,
+                    &resources,
+                    &opportunity,
+                    Arc::clone(&device),
+                )
+                .await
+            };
+            match result {
+                Ok(count) => published += count,
+                Err(_) => tracing::debug!("one foreground control arm remains pending"),
+            }
+        }
+        Ok(published)
+    }
+
+    async fn complete_live_turn(
+        self: &Arc<Self>,
+        endpoint: &IrohEndpoint,
+        catalog: &MailboxCatalog,
+        resources: &Arc<AccountResources>,
+        opportunity: &FetchOpportunity,
+        device: Arc<DeviceKeyBundle>,
+    ) -> Result<usize, ControlError> {
+        let mut published = 0;
+        for _ in 0..16 {
+            if !self
+                .mailbox_foreground
+                .load(std::sync::atomic::Ordering::Acquire)
+                || Instant::now() >= opportunity.deadline()
+            {
+                break;
+            }
+            let page = self
+                .live_control_page(resources, opportunity, endpoint, Arc::clone(&device))
+                .await?;
+            let more = page.after.is_some();
+            *resources
+                .live_after
+                .lock()
+                .map_err(|_| ControlError::Busy)? = page.after;
+            for event in page.events {
+                match timeout_at(
+                    opportunity.deadline(),
+                    self.complete_live_event(endpoint, catalog, opportunity, event),
+                )
+                .await
+                {
+                    Ok(Ok(true)) => published += 1,
+                    Ok(Ok(false)) => {}
+                    Ok(Err(_)) => {
+                        tracing::debug!("one live request remains pending foreground completion")
+                    }
+                    Err(_) => return Ok(published),
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        Ok(published)
+    }
+
+    async fn live_control_page(
+        self: &Arc<Self>,
+        resources: &AccountResources,
+        opportunity: &FetchOpportunity,
+        endpoint: &IrohEndpoint,
+        device: Arc<DeviceKeyBundle>,
+    ) -> Result<LiveRequestPage, ControlError> {
+        let permit = timeout_at(
+            opportunity.deadline(),
+            Arc::clone(&resources.setup).acquire_owned(),
+        )
+        .await
+        .map_err(|_| ControlError::Busy)?
+        .map_err(|_| ControlError::Busy)?;
+        let after = *resources
+            .live_after
+            .lock()
+            .map_err(|_| ControlError::Busy)?;
+        let store = self.shared_store();
+        let account = opportunity.account();
+        let endpoint = *endpoint.id().as_bytes();
+        let lease = opportunity.lease();
+        timeout_at(
+            opportunity.deadline(),
+            tokio::task::spawn_blocking(move || {
+                let (_permit, _lease) = (permit, lease);
+                let identity = store
+                    .local_identity()?
+                    .ok_or(MailboxError::PendingAuthority)?;
+                if identity.account_id() != account
+                    || identity.iroh_endpoint_id().as_bytes() != &endpoint
+                {
+                    return Err(MailboxError::StateChanged);
+                }
+                store.mailbox().check_current_device(account, &device)?;
+                store.mailbox().live_request_events(account, after, 1)
+            }),
+        )
+        .await
+        .map_err(|_| ControlError::Busy)?
+        .map_err(|_| ControlError::Blocking)?
+        .map_err(ControlError::from)
+    }
+
+    async fn complete_live_event(
+        self: &Arc<Self>,
+        endpoint: &IrohEndpoint,
+        catalog: &MailboxCatalog,
+        opportunity: &FetchOpportunity,
+        event: ClientControlSemanticRow,
+    ) -> Result<bool, ControlError> {
+        let now = self
+            .message_clock()
+            .now_ms(hub_core::time::unix_now_ms_saturating());
+        if now >= event.not_after {
+            let store = self.shared_store();
+            let lease = opportunity.lease();
+            tokio::task::spawn_blocking(move || {
+                let _lease = lease;
+                store.mailbox().mark_live_request_handled(&event)
+            })
+            .await
+            .map_err(|_| ControlError::Blocking)??;
+            return Ok(false);
+        }
+        let request =
+            hub_core::codec::decode_canonical_body::<RequestPlain>(event.body.as_slice())?;
+        let exact = CanonicalBytes::from_value(&FriendDiscovery {
+            account_id: request.sender,
+            name: request.name,
+            bootstrap: request.sender_bootstrap,
+            authority: request.authority,
+            ext: Default::default(),
+        })?;
+        let verified = verify_discovery(event.account, exact, |store| {
+            catalog.pin(store).map(|pin| pin.service_key())
+        })
+        .map_err(Box::new)?;
+        let locator = verified.discovery()?.authority.decode()?;
+        let admission = self
+            .mailbox_acquisition
+            .enter_fetch(opportunity, event.peer)?;
+        let resources = self
+            .mailbox_resources
+            .get(event.account)
+            .map_err(|_| ControlError::Busy)?;
+        let now = self
+            .message_clock()
+            .now_ms(hub_core::time::unix_now_ms_saturating());
+        let began = Instant::now();
+        let sources = super::super::discovery::sources(
+            &resources.client,
+            endpoint,
+            catalog,
+            &locator,
+            now,
+            began,
+            opportunity.deadline(),
+        )
+        .await;
+        let turn = self
+            .mailbox_control
+            .opportunity_live(
+                self.shared_store(),
+                LiveControlRequest {
+                    admission,
+                    event: event.clone(),
+                    now_ms: now.saturating_add(began.elapsed().as_millis() as u64),
+                },
+                &sources,
+                |store| catalog.pin(store).map(|pin| pin.service_key()),
+                &mut OsEntropy,
+            )
+            .await?;
+        if !matches!(turn, ControlTurn::Installed) {
+            return Ok(false);
+        }
+        let now = self
+            .message_clock()
+            .now_ms(hub_core::time::unix_now_ms_saturating());
+        let admitted = admit_verified_request(Arc::clone(self), event, now, opportunity.lease())
+            .await
+            .map_err(Box::new)?;
+        Ok(matches!(admitted, RequestAdmission::Published { .. }))
+    }
+}

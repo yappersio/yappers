@@ -509,7 +509,7 @@ fn pending_changes_keep_the_newest_per_conversation() {
 fn table_rows(
     store: &Store,
     table: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
-) -> Vec<(Vec<u8>, Vec<u8>)> {
+) -> Vec<crate::OwnedRow> {
     let read = store.database().begin_read().unwrap();
     read.open_table(table)
         .unwrap()

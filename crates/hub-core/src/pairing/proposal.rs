@@ -22,7 +22,7 @@ use crate::codec::extensions;
 use crate::ids::AccountId;
 use crate::ids::DeviceId;
 use crate::ids::PairingSessionId;
-use crate::mailbox_next::bootstrap::SlotProposalBatch;
+use crate::mailbox::bootstrap::SlotProposalBatch;
 use crate::manifest::DeviceRouteEnvelope;
 use crate::pairing::PairingPreAuthorizationTranscript;
 use crate::pairing::PairingStableDeviceProof;
@@ -118,7 +118,7 @@ impl PairingAuthorizationProposal {
             if batch.account != self.requested_account_id
                 || batch.device != self.initiator_device_id
                 || batch.generation != self.proposed_device_generation
-                || batch.purpose != crate::mailbox_next::bootstrap::SlotProposalPurpose::PAIRING
+                || batch.purpose != crate::mailbox::bootstrap::SlotProposalPurpose::PAIRING
                 || batch.context != *self.transcript_digest.as_bytes()
             {
                 return Err(CanonicalShapeError::new(

@@ -154,6 +154,7 @@ impl HubApp {
         protector: InitialVaultProtector<'_>,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mut entropy = OsEntropy;
+
         self.create_account_with_entropy(protector, &mut entropy)
     }
 

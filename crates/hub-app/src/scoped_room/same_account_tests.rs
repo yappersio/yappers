@@ -2749,7 +2749,7 @@ async fn a_healed_authenticated_session_repairs_the_cross_device_dag_before_reca
         .filter(|ids| ids.contains(&parent_id))
         .count();
     assert!(
-        wanted_parent >= 2 && wanted_parent <= 32,
+        (2..=32).contains(&wanted_parent),
         "real missing-parent request count={wanted_parent}"
     );
     println!(

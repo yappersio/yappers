@@ -5,10 +5,7 @@ use std::{
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    friend::{
-        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
-        FriendRequestPayload,
-    },
+    friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     hub_card::HubCard,
     ids::{AccountId, DocumentId, PacketId, RelationshipEventId},
     peer_governance::PeerGovernanceFrontier,
@@ -623,6 +620,10 @@ impl RelationshipRepository<'_> {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The writer compares staged evidence, old/new metrics and the separately prepared growth admission."
+    )]
     fn publish_validated_staged_relationship(
         &self,
         candidate: &StagedRelationshipPublication,
@@ -916,7 +917,7 @@ impl RelationshipRepository<'_> {
                 envelope.sender_manifest_id,
                 envelope.from_device,
                 envelope.from_device_generation,
-                envelope.kind == PacketKind::FRIEND_REQUEST,
+                false,
             )
         };
         if let Some(existing) =
@@ -939,7 +940,7 @@ impl RelationshipRepository<'_> {
                     envelope.sender_manifest_id,
                     envelope.from_device,
                     envelope.from_device_generation,
-                    envelope.kind == PacketKind::FRIEND_REQUEST,
+                    false,
                 )
             },
             |write| {
@@ -982,9 +983,12 @@ impl RelationshipRepository<'_> {
             admit_new_relationship,
             build_receipt,
             None,
-            false,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Packet, authority, HubCard and relationship growth are independent prepared witnesses committed together."
+    )]
     pub fn receive_staged_relationship_with_prepared_authority_and_hub_card_growth<F>(
         &self,
         verified_packet: &VerifiedPacket,
@@ -1008,9 +1012,12 @@ impl RelationshipRepository<'_> {
             admit_new_relationship,
             build_receipt,
             admission,
-            true,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The shared writer binds the independently prepared authority, card, consent and receipt work."
+    )]
     fn receive_prepared_relationship_growth_inner<F>(
         &self,
         verified_packet: &VerifiedPacket,
@@ -1021,7 +1028,6 @@ impl RelationshipRepository<'_> {
         admit_new_relationship: bool,
         build_receipt: F,
         admission: Option<&super::PreparedRelationshipGrowthAdmission>,
-        strict_request_admission: bool,
     ) -> Result<RelationshipHubCardReceiveOutcome, RelationshipHubCardReceiveError>
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
@@ -1086,13 +1092,11 @@ impl RelationshipRepository<'_> {
                         ));
                     }
                     let admitted = admit_new_relationship
-                        || (!(strict_request_admission
-                            && envelope.kind == PacketKind::FRIEND_REQUEST)
-                            && super::reservation::peer_reserved_in_write(
-                                write,
-                                envelope.to_account,
-                                envelope.from_account,
-                            )?);
+                        || super::reservation::peer_reserved_in_write(
+                            write,
+                            envelope.to_account,
+                            envelope.from_account,
+                        )?;
                     let disposition = if admitted {
                         stage_in_write(write, staging, checked_admission.as_ref())
                             .map_err(InboxStoreError::from)?
@@ -1190,9 +1194,6 @@ fn decode_return_hub_card(
     plaintext: &[u8],
 ) -> Result<HubCard, RelationshipHubCardReceiveError> {
     match envelope.kind {
-        PacketKind::FRIEND_REQUEST => Ok(decode_canonical_body::<FriendRequestPayload>(plaintext)
-            .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?
-            .return_hub_card),
         PacketKind::FRIEND_DECISION => {
             Ok(decode_canonical_body::<FriendDecisionPayload>(plaintext)
                 .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?
@@ -1288,21 +1289,12 @@ fn validate_admission(
     validate_staging_packet_binding(verified_packet, staging)?;
     let envelope = verified_packet.envelope();
 
-    let (payload_proof, return_hub_card) = if envelope.kind == PacketKind::FRIEND_REQUEST {
-        let payload = decode_canonical_body::<FriendRequestPayload>(plaintext)
-            .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
-        payload
-            .validate_for_accounts(envelope.from_account, envelope.to_account)
-            .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
-        (payload.proof, payload.return_hub_card)
-    } else {
-        let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)
-            .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
-        payload
-            .validate_for_accounts(envelope.from_account, envelope.to_account)
-            .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
-        (payload.proof, payload.return_hub_card)
-    };
+    let payload = decode_canonical_body::<FriendDecisionPayload>(plaintext)
+        .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
+    payload
+        .validate_for_accounts(envelope.from_account, envelope.to_account)
+        .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?;
+    let (payload_proof, return_hub_card) = (payload.proof, payload.return_hub_card);
     if payload_proof != staging.proof {
         return Err(RelationshipStoreError::StagingPacketMismatch);
     }
@@ -1342,13 +1334,12 @@ fn validate_admission(
         .find(|event| event.unsigned.event_id == staging.target_event_id)
         .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
     let body = &target.unsigned.id_body;
-    let event_kind_matches_packet = if envelope.kind == PacketKind::FRIEND_REQUEST {
-        body.event_kind == RelationshipEventKind::CONTACT_REQUESTED
-    } else {
-        body.event_kind == RelationshipEventKind::CONTACT_ACCEPTED
-            || body.event_kind == RelationshipEventKind::REQUEST_WITHDRAWN
-            || body.event_kind == RelationshipEventKind::CONTACT_REMOVED
-    };
+    let event_kind_matches_packet = matches!(
+        body.event_kind,
+        RelationshipEventKind::CONTACT_ACCEPTED
+            | RelationshipEventKind::REQUEST_WITHDRAWN
+            | RelationshipEventKind::CONTACT_REMOVED
+    );
     let selector = RelationshipLaneSelector {
         event_account: body.account_id,
         peer_account: body.peer_account,
@@ -1408,12 +1399,8 @@ fn validate_staging_packet_binding(
         || staging.delivery_revision != envelope.delivery_revision
         || envelope.schema_version != 1
         || envelope.payload_class != PayloadClass::INLINE
-        || (envelope.kind != PacketKind::FRIEND_REQUEST
-            && envelope.kind != PacketKind::FRIEND_DECISION)
-        || (envelope.kind == PacketKind::FRIEND_REQUEST
-            && envelope.content_type.as_str() != FRIEND_REQUEST_CONTENT_TYPE)
-        || (envelope.kind == PacketKind::FRIEND_DECISION
-            && envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE)
+        || envelope.kind != PacketKind::FRIEND_DECISION
+        || envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE
     {
         return Err(RelationshipStoreError::StagingPacketMismatch);
     }
@@ -2002,24 +1989,9 @@ fn stage_in_write(
                 && record.event_id == Some(staging.target_event_id)
         })
         .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
-    let event = decode_canonical_body::<SignedRelationshipEvent>(target.value.as_slice())
+    decode_canonical_body::<SignedRelationshipEvent>(target.value.as_slice())
         .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-    if event.unsigned.id_body.event_kind == hub_core::wire::RelationshipEventKind::CONTACT_REQUESTED
-    {
-        let request =
-            decode_canonical_body::<hub_core::relationship::RelationshipContactRequested>(
-                event.unsigned.id_body.event_body.as_slice(),
-            )
-            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-        super::retirement::record_inbound_in_write(
-            write,
-            staging.local_account,
-            staging.relationship_descriptor.peer_account,
-            request.request_id,
-            event.unsigned.event_id,
-            reservation.is_retired() || admission.is_some_and(|proof| proof.ended_pair),
-        )?;
-    }
+
     write
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .insert(

@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 232] = [
+const EXPECTED_TABLES: [&str; 228] = [
     "message_archive_pending_cleanup",
     "physical_blob_owner_locators",
     "mirror_room_progress",
@@ -136,7 +136,6 @@ const EXPECTED_TABLES: [&str; 232] = [
     "device_routes",
     "hub_cards",
     "local_hub_cards",
-    "mailbox_terminal",
     "mailbox_send_meta",
     "mailbox_send_inner",
     "mailbox_send_artifact",
@@ -154,6 +153,7 @@ const EXPECTED_TABLES: [&str; 232] = [
     "mailbox_retained_secrets",
     "mailbox_restore_jobs",
     "mailbox_restore_pages",
+    "mailbox_sync",
     "mailbox_receive_identities",
     "mailbox_receive_acks",
     "mailbox_receive_ack_due",
@@ -165,11 +165,6 @@ const EXPECTED_TABLES: [&str; 232] = [
     "mailbox_quarantine_usage",
     "mailbox_fetch_hints",
     "mailbox_fetch_evidence",
-    "mailbox_receipt_obligations",
-    "mailbox_receipt_obligation_usage",
-    "mailbox_receipt_obligation_expiry",
-    "mailbox_receipt_obligation_senders",
-    "mailbox_receipt_obligation_due",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -178,6 +173,7 @@ const EXPECTED_TABLES: [&str; 232] = [
     "relationship_quarantine_frontier",
     "relationship_usage",
     "relationship_peer_reservations",
+    "relationship_request_nodes",
     "relationship_retirements",
     "relationship_retirement_usage",
     "relationship_inbound_order",

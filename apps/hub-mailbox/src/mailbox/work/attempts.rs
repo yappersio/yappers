@@ -4,7 +4,7 @@ use super::WorkPolicy;
 use crate::mailbox::policy::{
     MAX_INVALID_SOLUTIONS, MAX_WORK_ATTEMPTS, MAX_WORK_ATTEMPTS_PER_PURPOSE,
 };
-use hub_core::mailbox_next::work::WorkPurpose;
+use hub_core::mailbox::work::WorkPurpose;
 use hub_mailbox_store::{StoreError, VerifiedWork, WorkToVerify};
 use std::collections::BTreeMap;
 

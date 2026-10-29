@@ -173,6 +173,10 @@ impl Store {
             false,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Retirement rechecks the interest, custody source and physical revision with the same optional reproof."
+    )]
     fn retire_cached_interest_in_write_checked(
         &self,
         room: RoomId,

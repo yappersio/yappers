@@ -13,13 +13,13 @@ use hub_core::{
     direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
     governance::GovernanceRefs,
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, IrohEndpointId, PacketId},
     manifest::{
         DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
-        DirectAddresses, DirectRouteAddress, GovernanceProofOperations, ManifestGovernanceProof,
-        ManifestProofBytes, RelayUrls,
+        DirectRouteAddress, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls,
     },
-    wire::{ContentType, FriendSubmissionSecret, WireVersion},
+    wire::{ContentType, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, LocalMessageDirection, OsEntropy,
@@ -90,7 +90,10 @@ impl Device {
                         encode_canonical_body(&ManifestGovernanceProof {
                             ext: Default::default(),
                             version: WireVersion::new(),
-                            manifest: authority.manifest().clone(),
+                            manifest: hub_core::codec::CanonicalBytes::from_value(
+                                &(authority.manifest().clone()),
+                            )
+                            .expect("canonical manifest fixture"),
                             governance_operations: GovernanceProofOperations::new(operations)
                                 .unwrap(),
                             checkpoint: None,
@@ -99,11 +102,6 @@ impl Device {
                     )
                     .unwrap(),
                 ),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([100; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: authority.manifest().id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([101; 16]),
             })
             .unwrap()
     }
@@ -171,7 +169,6 @@ async fn account(words: &str, markers: &[u8]) -> Vec<Device> {
             root.authorize_device(
                 device,
                 IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
-                MailboxInboxId::from_bytes([markers[0]; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -218,6 +215,8 @@ async fn account(words: &str, markers: &[u8]) -> Vec<Device> {
                     .unwrap(),
             )
             .unwrap();
+        app.rebuild_current_account_authority(account).unwrap();
+        crate::friend_test_support::install_local(&app, &mnemonic, &device, &operations);
         app.rebuild_account_view(account).unwrap();
         let blobs = FilesystemBlobStore::load(dir.path().join("blobs"))
             .await
@@ -253,6 +252,7 @@ fn finalize(
 /// the first acceptance. Both accounts then hold each other's cards, routes
 /// and governance, and see each other as accepted contacts.
 fn befriend(requester: &Device, accepters: &[&Device]) {
+    crate::friend_test_support::know_peer(&requester.app, &accepters[0].app);
     let requested = requester
         .app
         .friend_authoring()
@@ -262,24 +262,23 @@ fn befriend(requester: &Device, accepters: &[&Device]) {
             &requester.card(),
             &accepters[0].card(),
             hub_core::friend::FriendDisplayName::new("Peer".to_owned()).unwrap(),
-            None,
             now_ms(),
             &mut OsEntropy,
         )
         .unwrap();
-    let authority = finalize(&requested.request.authority, &requested.authority_plan);
     let mut decision = None;
     for accepter in accepters {
-        crate::FriendRequestIngress::new_with_authority(
-            Arc::clone(&accepter.app),
-            Arc::clone(&accepter.device),
-            accepter.authority(),
-        )
-        .unwrap()
-        .receive_with_finalized_authority(
-            hub_net::AuthenticatedTransportPeer::from_endpoint_id(requester.endpoint_id()),
-            hub_net::FriendControlBody::Request(requested.request.clone()),
-            &authority,
+        crate::friend_test_support::install_peer_card(
+            &accepter.app,
+            &requester.card(),
+            requester.authority().operations(),
+        );
+        crate::friend_test_support::admit_request(
+            &accepter.app,
+            &accepter.device,
+            &requested.request,
+            requester.authority().operations(),
+            now_ms(),
         )
         .unwrap();
         let accepted = accepter

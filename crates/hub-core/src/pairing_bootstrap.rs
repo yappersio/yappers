@@ -1,7 +1,7 @@
 //! Bounded root-free pairing bootstrap bodies.
 
 mod current;
-pub use crate::mailbox_next::bootstrap::PairingBootstrapAccountRoute;
+pub use crate::mailbox::bootstrap::PairingBootstrapAccountRoute;
 pub use current::{PairingBootstrapBundle, derive_pairing_bootstrap_hash};
 
 use crate::codec::canonical_body;

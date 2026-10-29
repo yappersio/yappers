@@ -97,8 +97,6 @@ impl NetworkChangeBurst {
 pub(crate) struct NetworkChangeTold {
     /// The account endpoint, running under the burst's generation.
     pub(crate) account: bool,
-    /// The embedded mailbox's endpoint.
-    pub(crate) mailbox: bool,
 }
 
 impl DesktopState {
@@ -119,14 +117,7 @@ impl DesktopState {
             let network = self.network.lock().await;
             self.network_generation_is_current(generation) && network.network_change().await
         };
-        let mailbox = match self.embedded_mailbox.lock().await.as_ref() {
-            Some(mailbox) => {
-                mailbox.network_change().await;
-                true
-            }
-            None => false,
-        };
-        NetworkChangeTold { account, mailbox }
+        NetworkChangeTold { account }
     }
 }
 
@@ -195,11 +186,11 @@ mod tests {
     #[tokio::test]
     async fn only_the_network_of_the_burst_generation_is_told() {
         let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open_embedded_with_options(
+        let state = DesktopState::open_runtime_with_options(
             Some(directory.path()),
             false,
             hub_net::EndpointMode::LocalOnly,
-            None,
+            Default::default(),
         )
         .await
         .unwrap();
@@ -211,11 +202,9 @@ mod tests {
 
         let told = state.notify_network_change(running).await;
         assert!(told.account);
-        assert!(told.mailbox);
         // A burst seen before this network started never reaches its endpoint.
         let told = state.notify_network_change(before_start).await;
         assert!(!told.account);
-        assert!(told.mailbox);
 
         state.shutdown_network().await;
         assert_eq!(

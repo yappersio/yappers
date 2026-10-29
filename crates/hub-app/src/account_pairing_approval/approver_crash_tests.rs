@@ -10,8 +10,8 @@ use hub_net::{EndpointConfig, EndpointMode, PairingClient};
 use iroh::SecretKey;
 
 use crate::{
-    AccountNetworkSupervisor, DefaultMailboxRoute, DeviceAuthorityStatus, HubApp,
-    InitialVaultProtector, PendingDevicePairing,
+    AccountNetworkSupervisor, DeviceAuthorityStatus, HubApp, InitialVaultProtector,
+    PendingDevicePairing,
 };
 
 const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
@@ -73,7 +73,6 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
                 .bind()
                 .await
                 .unwrap();
-        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
 
         let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
         let pending = PendingDevicePairing::start(
@@ -206,13 +205,10 @@ async fn an_approver_crash_after_its_commit_ends_with_the_joiner_holding_the_one
                 .iter()
                 .all(|entry| entry.device_id != joined_device)
         );
-        let mut supervisor = AccountNetworkSupervisor::start(
-            Arc::clone(&approver),
-            EndpointMode::LocalOnly,
-            mailbox_route,
-        )
-        .await
-        .unwrap();
+        let mut supervisor =
+            AccountNetworkSupervisor::start(Arc::clone(&approver), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
 
         // Approving the same code again is the same approval, not a reuse of an active device.
         let again = supervisor

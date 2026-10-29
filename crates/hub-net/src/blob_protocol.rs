@@ -126,6 +126,10 @@ struct AdmittedWriter {
     admission: SharedAdmission,
     // The provider borrows StreamPair across awaits and requires a Sync writer.
     // Exclusive polling uses get_mut; no mutex guard is held across an await.
+    #[expect(
+        clippy::type_complexity,
+        reason = "The Send admission future is held behind a Sync writer without holding a guard across await."
+    )]
     pending: std::sync::Mutex<Option<Pin<Box<dyn Future<Output = io::Result<()>> + Send>>>>,
     admitted: Arc<AtomicBool>,
     ready: bool,

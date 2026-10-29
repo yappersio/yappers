@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 use super::*;
-use crate::mailbox_next::restore::{
+use crate::mailbox::restore::{
     RecoveryHistoryBinding, RestoreHistorySources, select_restore_history,
 };
 
@@ -113,7 +113,7 @@ fn install(
         |store| catalog.pin(store).map(|pin| pin.service_key()),
     )
     .map_err(|error| match error {
-        crate::mailbox_next::restore::RestoreError::Record(error) if error.is_unknown() => {
+        crate::mailbox::restore::RestoreError::Record(error) if error.is_unknown() => {
             Reason::Unsupported
         }
         _ => Reason::InvalidHistory,
@@ -164,7 +164,8 @@ fn install(
             .map_err(|_| Reason::InvalidHistory)?;
     }
     let binding = keys.device.opened_binding().ok_or(Reason::InvalidHistory)?;
-    app.store()
+    let finalized = app
+        .store()
         .finalize_account_restore(
             input.status.attempt_generation,
             &history,
@@ -173,5 +174,20 @@ fn install(
             binding,
             unix_now_ms_saturating(),
         )
-        .map_err(|_| Reason::ActivationFailed)
+        .map_err(|_| Reason::ActivationFailed)?;
+    app.rebuild_current_account_authority(input.status.account_id)
+        .map_err(|_| Reason::ActivationFailed)?;
+    if app
+        .store()
+        .mailbox()
+        .current_control_image(input.status.account_id)
+        .map_err(|_| Reason::InvalidHistory)?
+        .is_some()
+    {
+        crate::account_restore::root_reconcile::slot::admit(app, &keys.root, keys.device.device())
+            .map_err(|_| Reason::ActivationFailed)?;
+    }
+    app.rebuild_account_view(input.status.account_id)
+        .map_err(|_| Reason::ActivationFailed)?;
+    Ok(finalized)
 }

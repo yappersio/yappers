@@ -3,7 +3,7 @@ use super::*;
 use hub_core::{
     codec::CanonicalBytes,
     document::RelationshipDocumentIdBody,
-    mailbox_next::{request::RequestPlain, ticket::DeviceCertificate},
+    mailbox::{request::RequestPlain, ticket::DeviceCertificate},
     relationship_publication::{
         RelationshipDocumentRecord, derive_relationship_mailbox_request_id,
     },
@@ -57,6 +57,7 @@ fn reduce(
     catalog: &ManifestCatalog,
 ) -> RelationshipRequestReduction {
     reduce_relationship_request(RelationshipRequestInput {
+        freeze_openings: std::sync::Arc::from([]),
         owner: f.root.account_id(),
         peer: f.peer,
         request,

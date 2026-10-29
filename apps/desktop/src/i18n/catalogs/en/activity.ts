@@ -151,8 +151,6 @@ export const activityMessages = {
     switch (kind) {
       case "generic":
         return "Direct message";
-      case "friend_request":
-        return "Friend request";
       case "friend_decision":
         return "Friend decision";
     }
