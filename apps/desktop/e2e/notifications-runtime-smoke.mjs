@@ -1,6 +1,9 @@
 // Real release clients only. Fixture mutations use the same native commands as
 // the UI; inbox assertions, decisions, navigation and the buddy return use DOM.
 // No preview backend, injected inbox rows or notification-policy overrides.
+// By default every client stays off-screen and never takes the owner's focus;
+// reads then use the timeline's own mark-read command. `--foreground` summons
+// windows to prove focused reads and in-view silence: run it only when asked.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -36,7 +39,11 @@ assert.notEqual(
   "public",
   "this smoke permits local networking only",
 );
-const { run: requestedRun, pairedDeviceRead } = parseNotificationSmokeArgs(process.argv.slice(2));
+const {
+  run: requestedRun,
+  pairedDeviceRead,
+  foreground,
+} = parseNotificationSmokeArgs(process.argv.slice(2));
 const run = requestedRun ?? `run-${Date.now()}`;
 assert.match(run, /^[a-z0-9-]+$/u);
 const artifacts = path.join(repository, "target/desktop-notifications-runtime-smoke", run);
@@ -51,6 +58,7 @@ const trace = {
   run,
   startedAt: new Date().toISOString(),
   network: "local",
+  foreground,
   executable,
   sourceRevision: execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: repository,
@@ -89,6 +97,8 @@ const names = [
   "Read on another device",
 ];
 const timeout = 60_000;
+// A missing notice is polled for; an extra or replayed one must arrive within this window.
+const NOTICE_ABSENCE_MS = 3000;
 function wait(operation, message, timeoutMs = timeout) {
   return pollUntil(operation, { timeoutMs, intervalMs: 150, message });
 }
@@ -131,11 +141,13 @@ async function start(index) {
     client,
     executable,
     chromium,
+    background: !foreground,
     extraEnv: {
       HUB_E2E_NOTIFICATION_LOG: path.join(client.runtimeDir, "notices.jsonl"),
     },
   });
   apps.set(client.clientId, app);
+  if (!foreground) assertBackground(`${app.label} start`);
   app.page.setDefaultTimeout(15_000);
   await app.page.context().route("**/*", (route) => {
     const url = new URL(route.request().url());
@@ -231,9 +243,33 @@ async function ready(app) {
   );
   await app.page.locator('[data-inbox-bell][data-inbox-ready="true"]').first().waitFor({ timeout });
   app.productReady = true;
-  await delay(500);
+  await settle(app);
 }
+/** The inbox is idle: its bell and committed rows are unchanged across two samples. */
+async function settle(app) {
+  const account = (await snapshot(app)).account.accountId;
+  let last = null;
+  await pollUntil(
+    async () => {
+      const sample = JSON.stringify([await bell(app), await readPersistedInbox(app.page, account)]);
+      const same = sample === last;
+      last = sample;
+      return same;
+    },
+    { timeoutMs: timeout, intervalMs: 500, message: `${app.label} inbox did not settle` },
+  );
+}
+/** Default runs: one read-only native sample; a client owning the foreground stops the run. */
+function assertBackground(label) {
+  const sample = readForegroundWindow();
+  const owner = [...apps.values()].find((app) => app.appPid === sample?.pid);
+  const owned = owner?.label ?? null;
+  trace.focusChecks.push({ label, at: Date.now(), foreground: sample, owner: owned });
+  assert.ok(!owner, `${label}: ${owned} took the owner's foreground`);
+}
+/** `--foreground` only: summons the window and proves it owns focus, as viewed reads need. */
 async function focus(app) {
+  if (!foreground) return;
   await invoke(app, "summon_main_window");
   const view = await wait(
     () =>
@@ -322,7 +358,10 @@ async function rows(app) {
       return false;
     }, pass);
     if (done) break;
-    await delay(80);
+    // The virtualizer renders the new position within two frames of the scroll.
+    await app.page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
   }
   if (await scroller.count())
     await scroller.evaluate((node) => {
@@ -386,7 +425,7 @@ async function exactNotices(app, before, expected, label) {
     if (error.name !== "PollDeadlineError") throw error;
     missing = clean(error.message);
   }
-  await delay(expected === 0 ? 3000 : 1800); // Include delayed work, not just the first arrival.
+  await delay(NOTICE_ABSENCE_MS); // Include delayed work, not just the first arrival.
   const delta = (await notices(app)).slice(before);
   const check = {
     label,
@@ -463,6 +502,37 @@ async function delivered(app, operationId) {
     "real channel message did not arrive",
   );
 }
+async function cursorReached(app, operationId) {
+  const item = (await messages(app)).messages.find(
+    (message) => message.createOperationId === operationId,
+  );
+  if (!item) return false;
+  const cursor = await invoke(app, "scoped_channel_read_marker", {
+    spaceId: space.spaceId,
+    channelId: channel.channelId,
+  });
+  const boundary =
+    Number(item.createdAtMs).toString(16).padStart(16, "0") + item.createOperationId;
+  return cursor !== null && cursor >= boundary;
+}
+/**
+ * Reads up to a message: with `--foreground` by viewing its focused channel, else with the
+ * mark-read command the timeline sends. Both advance the marker the inbox resolves rows by.
+ */
+async function readTo(app, operationId) {
+  if (foreground) {
+    await openChannel(app);
+    await markReached(app, operationId);
+    return;
+  }
+  await delivered(app, operationId);
+  await invoke(app, "scoped_mark_channel_read", {
+    spaceId: space.spaceId,
+    channelId: channel.channelId,
+    operationId,
+  });
+  await wait(() => cursorReached(app, operationId), "mark-read did not advance the cursor");
+}
 async function markReached(app, operationId) {
   const message = await wait(
     async () =>
@@ -482,19 +552,10 @@ async function markReached(app, operationId) {
   await rendered.waitFor({ timeout });
   await rendered.scrollIntoViewIfNeeded();
   await focus(app);
-  await wait(async () => {
-    const item = (await messages(app)).messages.find(
-      (message) => message.createOperationId === operationId,
-    );
-    if (!item) return false;
-    const cursor = await invoke(app, "scoped_channel_read_marker", {
-      spaceId: space.spaceId,
-      channelId: channel.channelId,
-    });
-    const boundary =
-      Number(item.createdAtMs).toString(16).padStart(16, "0") + item.createOperationId;
-    return cursor !== null && cursor >= boundary;
-  }, "opening the channel did not advance the real read cursor");
+  await wait(
+    () => cursorReached(app, operationId),
+    "opening the channel did not advance the real read cursor",
+  );
 }
 async function step(number, operation, available = true) {
   const record = {
@@ -529,6 +590,7 @@ async function step(number, operation, available = true) {
   currentStep = null;
   await persist();
   console.log(`${number}. ${record.name}: ${record.status} (${record.durationMs} ms)`);
+  if (!foreground) assertBackground(`after step ${number}`);
 }
 
 try {
@@ -541,7 +603,7 @@ try {
   await home(A);
   await home(B);
   await focus(A);
-  await delay(1500);
+  await settle(A);
   trace.accounts = { a: a.accountId, b: b.accountId };
   await step(1, async () => {
     const before = await bell(A),
@@ -709,12 +771,12 @@ try {
       assert.equal(await bell(A), before + 1);
       const incoming = await exactNotices(A, os, 1, "mention");
       await shot(A, "step-3-mention");
-      await openChannel(A);
-      await markReached(A, sent.operationId);
+      await readTo(A, sent.operationId);
       await openInbox(A);
       await resolved(messageRow(A, "mention", sent.operationId), "read");
       assert.equal(await bell(A), before);
       await shot(A, "step-3-read-without-row-click");
+      if (!foreground) return { before, after: await ui(A), incoming };
       await openChannel(A);
       const viewed = (await notices(A)).length,
         viewedCount = await bell(A);
@@ -786,6 +848,31 @@ try {
       assert.equal(await row(A, "directMessage").count(), 0);
       assert.equal(await row(A, "channelMessage").count(), 0);
       await shot(A, "step-5-no-ordinary-rows");
+      assert.ok(
+        incoming.some((notice) => notice.body.includes("Ordinary runtime DM")),
+        "show-content on: a captured notice carries the message text",
+      );
+      await A.page.evaluate(() => {
+        const key = "hub.notifications.v1";
+        const preferences = JSON.parse(localStorage.getItem(key));
+        localStorage.setItem(key, JSON.stringify({ ...preferences, showContent: false }));
+      });
+      await A.page.reload(); // The preferences are read once, when the app loads.
+      await ready(A);
+      await eventQuietPeriod();
+      const privateText = "Private runtime DM text",
+        privateFrom = (await notices(A)).length;
+      await invoke(B, "send_direct_message", {
+        peerAccountId: a.accountId,
+        text: privateText,
+        replyTo: null,
+      });
+      const hidden = await exactNotices(A, privateFrom, 1, "show-content-off DM");
+      assert.ok(
+        hidden.every((notice) => !`${notice.title}\n${notice.body}`.includes(privateText)),
+        "show-content off: a captured notice carries the message text",
+      );
+      if (!foreground) return { before, after, incoming, showContentOffNotices: hidden.length };
       await closeInbox(A);
       await A.page.locator('a[href="/people"]:visible').first().click();
       await A.page
@@ -811,7 +898,13 @@ try {
       );
       await exactNotices(A, viewed, 0, "focused DM");
       assert.equal(await bell(A), before.bell);
-      return { before, after, incoming, focusedDirectNoticeCount: 0 };
+      return {
+        before,
+        after,
+        incoming,
+        showContentOffNotices: hidden.length,
+        focusedDirectNoticeCount: 0,
+      };
     },
     memberReady && friendReady,
   );
@@ -893,7 +986,8 @@ try {
     apps.delete("a");
     A = await start(0);
     await ready(A);
-    await delay(2500);
+    // The absence window also lets late startup work land before the rows are compared.
+    await exactNotices(A, os, 0, "restart replay");
     const after = await ui(A);
     currentStep.after = after;
     if (memberReady)
@@ -902,7 +996,6 @@ try {
         channelId: channel.channelId,
       });
     assert.deepEqual(after, before, "restart changed persisted rows, read states or bell count");
-    await exactNotices(A, os, 0, "restart replay");
     await shot(A, "step-7-restarted");
     return { before, after, replayedNativeNotices: 0 };
   });
@@ -934,7 +1027,6 @@ try {
         );
         await C.page.reload();
         await ready(C);
-        await delay(1500); // Let the real paired-device handoff finish before moving focus.
         const paired = (await snapshot(C)).account;
         assert.equal(paired.accountId, a.accountId);
         trace.pairedDevice = paired.devices.items.find((device) => device.isLocal)?.deviceId;
@@ -964,8 +1056,7 @@ try {
         await shot(A, "step-8-before-read-on-c");
         currentStep.before = await ui(A);
         try {
-          await openChannel(C);
-          await markReached(C, sent.operationId);
+          await readTo(C, sent.operationId);
           await shot(C, "step-8-c-read");
           await openInbox(A);
           // Observe the original requirement honestly; a per-device pending row

@@ -4,6 +4,15 @@ import path from "node:path";
 import { hashFileSha256 } from "./binary-provenance.mjs";
 
 export const RUNTIME_E2E_MARKER = "YAPPERS_RUNTIME_E2E_NOTICE_SINK_V1";
+/** The off-screen, never-focused client switch; only builds that read it carry the name. */
+export const RUNTIME_BACKGROUND_ENV = "HUB_E2E_BACKGROUND";
+/** Off-screen windows keep rendering only without WebView2's background and occlusion throttles. */
+export const BACKGROUND_BROWSER_ARGUMENTS = [
+  "--disable-background-timer-throttling",
+  "--disable-renderer-backgrounding",
+  "--disable-backgrounding-occluded-windows",
+  "--disable-features=CalculateNativeWinOcclusion",
+];
 
 /** Refuse product binaries before launch: their WebView overrides are hardened. */
 export async function assertRuntimeE2eExecutable(executable, platform = process.platform) {
@@ -17,8 +26,8 @@ export async function assertRuntimeE2ePayload(installed, source, platform = proc
     "Installed payload is not the runtime-e2e build",
   );
 }
-async function assertRuntimeMarker(executable) {
-  const marker = Buffer.from(RUNTIME_E2E_MARKER);
+async function assertRuntimeMarker(executable, name = RUNTIME_E2E_MARKER) {
+  const marker = Buffer.from(name);
   let tail = Buffer.alloc(0);
   for await (const chunk of createReadStream(executable)) {
     const bytes = Buffer.concat([tail, chunk]);
@@ -28,6 +37,10 @@ async function assertRuntimeMarker(executable) {
   assert.fail(
     "Runtime harness requires an unsigned --features runtime-e2e binary; rebuild it first",
   );
+}
+/** An older runtime-e2e build ignores the switch and would show its windows on screen. */
+export async function assertBackgroundSupported(executable) {
+  await assertRuntimeMarker(executable, RUNTIME_BACKGROUND_ENV);
 }
 
 export async function assertNoticeSinkSupported(executable, env) {
