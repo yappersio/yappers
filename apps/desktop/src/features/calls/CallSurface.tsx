@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
-import { StreamStage } from "../screenShare/StreamStage";
-import { useCamera } from "../screenShare/cameraHooks";
+import { StreamStage } from "./StreamStage";
+import { useCamera } from "./cameraHooks";
 import { useWatchState } from "../screenShare/useScreenShare";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useCallMedia, useCallMediaStage } from "./useCallMedia";
@@ -32,16 +32,12 @@ function CallStage({ model }: { model: CallStripModel }) {
   const { pictures, roster, watching, compact } = useMemo(() =>
     callRoster(model.people, state.cameras, camera.on && state.mode === "cameras"),
     [model.people, state.cameras, camera.on, state.mode]);
-  const columns = mobile ? Math.min(2, Math.max(1, pictures.length)) : Math.max(1, pictures.length);
   const watchedName = model.people.find(person =>
     person.accountId === watch.sharer?.accountId)?.name;
   const list = mobile || compact || state.mode === "screen";
   return <div className="call-surface" data-mobile={mobile || undefined}>
     {state.mode === "screen" ? <StreamStage name={watchedName ?? model.name} /> : <>
-      <ul className={mobile ? "mobile-voice-tiles" : "hub-scope-voice-stage hub-part-tiles"}
-        style={{ maxInlineSize: "100%", flexWrap: "nowrap",
-          gridAutoRows: "var(--call-picture-h)",
-          gridTemplateColumns: `repeat(${columns},minmax(0,1fr))` }} data-call-camera-grid="">
+      <ul data-call-camera-grid="">
         {pictures.map(person => <CallParticipant key={person.key}
           person={person} scope={model.scope}
           compact={false} picture={<CallCameraPicture

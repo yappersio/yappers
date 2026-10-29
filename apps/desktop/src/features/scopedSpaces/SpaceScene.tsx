@@ -79,7 +79,7 @@ import { CallChat } from "./CallChat";
 import { CallSurface } from "../calls/CallSurface";
 import { useScopedVoiceStore } from "./scopedVoiceStore";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
-import { StreamStage } from "../screenShare/StreamStage";
+import { StreamStage } from "../calls/StreamStage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";

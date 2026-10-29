@@ -1,3 +1,6 @@
+import { useActiveCallOwner } from "../../calls/useCallMedia";
+import { isMobileRuntime } from "../../../shared/platform/mobileRuntime";
+import { CameraIconButton } from "../../calls/CameraViews";
 import { CallStripPortal } from "../../calls/CallStripPortal";
 import { AudioLines, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff } from "lucide-react";
 import type { ReactNode } from "react";
@@ -12,7 +15,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
-import { ScreenSharePanelSection } from "../../screenShare/ScreenSharePanelSection";
+import { ScreenSharePanelSection } from "../../calls/ScreenSharePanelSection";
 import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
 import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
 import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
@@ -32,16 +35,14 @@ import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
 import { openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
 
-/**
- * The call panel in the nav footer (with the voice panel: at most one of the two shows) while a
- * DM call rings out, connects or runs, on every route. It reads the call store, and the voice
- * store for push-to-talk. Activating the place line opens the conversation.
- */
 export function DmCallPanelContainer({ accountId }: { accountId: string }) {
-  const call = useDmCallStore((state) => state.state.call);
-  const held = call === null ? null : dmCallHeldStage(call);
-  if (call === null || held === null) return null;
-  return <><CallStripPortal /><ConnectedDmCallPanel accountId={accountId} call={call} stage={held} /></>;
+  const owner = useActiveCallOwner();
+  if (isMobileRuntime() || owner?.kind !== "dm" || owner.state.accountId !== accountId) return null;
+  const call = owner.call, held = dmCallHeldStage(call);
+  if (held === null) return null;
+  return <><CallStripPortal />
+    <ConnectedDmCallPanel accountId={accountId} call={call} stage={held} />
+  </>;
 }
 
 function ConnectedDmCallPanel({
@@ -78,6 +79,8 @@ function ConnectedDmCallPanel({
       pushToTalk={pushToTalk}
       transmitHeld={transmitHeld}
       pushToTalkKey={scopedVoiceBindingLabel(shortcut.binding, messages.voice)}
+      cameraKey={<CameraIconButton voicePart="panel-camera"
+        disabled={pending !== null || stage !== "in_call"} />}
       screenShare={
         <ScreenSharePanelSection
           description={messages.screenShare.goLiveWith(peerName)}
@@ -96,15 +99,6 @@ function ConnectedDmCallPanel({
   );
 }
 
-/**
- * The panel itself, presentational: the voice panel's card (`voice-panel`, so every look draws
- * it as it draws the voice channel's) with the state line ("Calling Aiko...", "Ringing Aiko...",
- * "Connecting to Aiko...", "In call with Aiko"), the place line that opens the conversation, how
- * long the call has run, push-to-talk's hint, the media error with Try again in the reserved
- * notice line, and Mute, Deafen (`aria-pressed`), Voice settings and Hang up (Cancel while the
- * call rings out). Above them sits the screen sharing (`screenShare`, T13): Share screen once the
- * call runs, the live section while this device shares, the stream being watched.
- */
 export function DmCallPanel({
   stage,
   display,
@@ -118,6 +112,7 @@ export function DmCallPanel({
   transmitHeld,
   pushToTalkKey,
   screenShare,
+  cameraKey,
   onOpenConversation,
   onToggleMute,
   onToggleDeafen,
@@ -137,6 +132,7 @@ export function DmCallPanel({
   pushToTalkKey: string;
   /** The screen sharing section (T13), above the controls. */
   screenShare?: ReactNode;
+  cameraKey?: ReactNode;
   onOpenConversation(): void;
   onToggleMute(): void;
   onToggleDeafen(): void;
@@ -280,6 +276,7 @@ export function DmCallPanel({
           icon={deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
           onClick={onToggleDeafen}
         />
+        {cameraKey}
         <ScopedVoiceSettingsPopover part="panel-settings" />
         <HubButton
           variant="danger"

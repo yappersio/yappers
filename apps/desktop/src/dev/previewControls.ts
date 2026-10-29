@@ -267,6 +267,25 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       case "scroll-inbox": { const scroll = document.querySelector<HTMLElement>(".inbox-scroll"); if (scroll) scroll.scrollTop = scroll.scrollHeight * step.fraction; break; }
       case "assert-call-layout": {
         const strip = document.querySelector<HTMLElement>('[data-call-strip]');
+        const mobile = document.querySelector('[data-platform="mobile"]') !== null;
+        const panels = document.querySelectorAll('.hub-scope-voice-panel.hub-part-controls');
+        if (strip && !mobile) {
+          if (strip.querySelector('.call-strip-actions') || panels.length !== 1) {
+            throw new Error("Desktop call actions must have one panel owner");
+          }
+          const panel = panels[0].getBoundingClientRect();
+          const buttons = [...panels[0].querySelectorAll(':scope > button')]
+            .map(button => button.getBoundingClientRect());
+          if (buttons.some(button => Math.abs(button.top - buttons[0].top) > 1 ||
+            Math.abs(button.height - buttons[0].height) > 1 ||
+            button.left < panel.left - 1 || button.right > panel.right + 1)) {
+            throw new Error("Call panel actions must align in one bounded row");
+          }
+        }
+        if (strip && mobile && (panels.length ||
+          strip.querySelectorAll('.call-strip-actions').length !== 1)) {
+          throw new Error("Phone call actions must have one strip owner");
+        }
         if (strip) {
           const controls = [...strip.querySelectorAll<HTMLElement>('.call-strip-actions button')]
             .map(button => button.getBoundingClientRect());

@@ -40,6 +40,7 @@ const ADMISSION_QUEUE: usize = 16;
 /// How long a viewer waits for a place before it is refused as full: less
 /// than the viewer's own wait for an answer to its watch.
 const ADMISSION_WAIT: Duration = Duration::from_secs(10);
+const CAMERA_VIEWERS: u8 = 4;
 
 /// A viewer in the admission queue: no node had a place for it yet.
 struct Queued {
@@ -124,13 +125,12 @@ fn root_capacity(
     reserved: Reserved,
     camera: bool,
 ) -> Capacity {
-    // Camera admission reserves the encoder ceiling and wire overhead, not just its target.
-    let bitrate = u64::from(bitrate_bps) * if camera { 2 } else { 1 };
-    let available = budget.children(bitrate, reserved.upload_bps, false);
+    let bitrate = u64::from(bitrate_bps);
+    let available = budget.children(bitrate, reserved.upload_bps, false).max(1);
     let children = if camera {
-        available.min(4)
+        available.min(CAMERA_VIEWERS)
     } else {
-        available.max(1)
+        available
     };
     Capacity {
         children,
@@ -425,7 +425,9 @@ impl ShareHub {
             self.sharer_pause(from, !watch.video);
             return;
         }
-        if sharer.settings.stream.source.is_camera() && sharer.tree.viewers().len() >= 4 {
+        if sharer.settings.stream.source.is_camera()
+            && sharer.tree.viewers().len() >= usize::from(CAMERA_VIEWERS)
+        {
             self.send_to(from, StreamControl::Refused(StreamRefusal::FULL));
             return;
         }
@@ -987,5 +989,43 @@ impl ShareHub {
             }
         }
         self.viewers_changed();
+    }
+}
+
+#[cfg(test)]
+mod camera_budget_tests {
+    use super::super::{
+        rate::DEFAULT_UPLOAD_ESTIMATE_BPS,
+        upload_estimate::{UploadEstimate, UploadWindow},
+    };
+    use super::*;
+
+    #[test]
+    fn default_camera_target_admits_three_and_loss_keeps_one() {
+        let now = Instant::now();
+        let mut estimate = UploadEstimate::new(DEFAULT_UPLOAD_ESTIMATE_BPS, now);
+        let reserved = Reserved {
+            upload_bps: 0,
+            voice_relay_bps: 0,
+        };
+        let capacity = |budget| root_capacity(900_000, budget, reserved, true).children;
+        assert_eq!(capacity(estimate.budget()), 3);
+        estimate.record(
+            UploadWindow {
+                transport_losses: 1,
+                ..UploadWindow::default()
+            },
+            now + Duration::from_secs(1),
+        );
+        assert_eq!(estimate.admission_bps(), 2_000_000);
+        assert_eq!(capacity(estimate.budget()), 1);
+        estimate.record(
+            UploadWindow {
+                transport_losses: 1,
+                ..UploadWindow::default()
+            },
+            now + Duration::from_secs(2),
+        );
+        assert_eq!(capacity(estimate.budget()), 1);
     }
 }

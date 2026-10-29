@@ -1,3 +1,4 @@
+import type { WatchController, WatchEndedReason } from "../screenShare/watchController";
 import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 
 export interface CameraIntent { callId: string; consumed: boolean }
@@ -38,8 +39,38 @@ export function cameraPage(
       candidates.set(mediaPeerKey(stream.sharer), { sharer: stream.sharer, generation: stream.info.generation });
     }
   }
-  const cameras = [...candidates.values()].sort((a, b) => mediaPeerKey(a.sharer).localeCompare(mediaPeerKey(b.sharer)));
+  const cameras = [...candidates.values()].sort((a, b) =>
+    mediaPeerKey(a.sharer).localeCompare(mediaPeerKey(b.sharer)));
   const pages = Math.max(1, Math.ceil(cameras.length / cap));
   const selected = Math.max(0, Math.min(Math.trunc(page), pages - 1));
   return { streams: cameras.slice(selected * cap, (selected + 1) * cap), page: selected, pages };
+}
+
+export interface CallMediaSession {
+  key: string;
+  /** One consent request survives lock/reconnect attachment changes. */
+  requestKey: string;
+  ready: boolean;
+  cancelled: boolean;
+  mayShare: boolean;
+  granted: boolean;
+  requested: boolean;
+  available: boolean | null;
+  streams: readonly AnnouncedStream[];
+  cameraHints?: readonly StreamPeer[];
+  prepareReception?(peers: readonly StreamPeer[]): Promise<void>;
+  participants: readonly StreamPeer[];
+  cap: 1 | 2 | 4;
+  synchronizeCamera?(on: boolean): Promise<void>;
+  current(): boolean;
+}
+export interface CameraWatch {
+  peer: StreamPeer; generation: string | null; controller: WatchController;
+  reason: WatchEndedReason | null;
+}
+export interface CallMediaSnapshot {
+  mode: "cameras" | "screen";
+  page: number;
+  pages: number;
+  cameras: readonly CameraWatch[];
 }

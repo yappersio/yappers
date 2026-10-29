@@ -682,3 +682,54 @@ async fn camera_preparation_is_bounded_authorized_and_incarnation_guarded_before
     hub.stop_watches(WatchEnd::Stopped).unwrap();
     assert!(hub.viewer_link_wants().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
+    for assign_parent in [false, true] {
+        let mut hub = hub();
+        let root = ControlsOnly::new(2);
+        let relay = ControlsOnly::new(3);
+        hub.link_up(2, root.clone(), false);
+        hub.link_up(3, relay.clone(), false);
+        let mut info = stream_info();
+        info.set_source(hub_core::video_media::StreamSource::CAMERA);
+        hub.handle_control(2, StreamControl::Info(info));
+        let (events, mut received) = mpsc::channel(8);
+        hub.open_watch(1, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+            .unwrap();
+        let status = hub.with_watch(1, |hub| hub.watch_status()).unwrap();
+        assert!(status.generation.is_none());
+        if assign_parent {
+            hub.handle_control(
+                2,
+                StreamControl::Parent(StreamParent {
+                    generation: 7,
+                    parent: Some(relay.peer.peer),
+                    depth: 2,
+                }),
+            );
+            assert!(!hub.cameras.contains_key(&root.peer.peer));
+            assert!(matches!(
+                received.try_recv(),
+                Ok(ViewerEvent::Ended(WatchEnd::Unavailable))
+            ));
+        } else {
+            hub.handle_control(
+                2,
+                StreamControl::Child(StreamChild {
+                    generation: 7,
+                    child: relay.peer.peer,
+                    action: ChildAction::ADD,
+                }),
+            );
+            assert!(
+                hub.with_watch(1, |hub| hub.watch_status())
+                    .unwrap()
+                    .children
+                    .is_empty()
+            );
+            assert!(!hub.viewer_link_wants().contains(&relay.peer.peer));
+        }
+        assert!(hub.link_of(relay.peer.peer).unwrap().relay_sender.is_none());
+    }
+}

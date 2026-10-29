@@ -1,44 +1,5 @@
-// The watch controller (T13, SS5; `docs/design/screen-share.md`, "Watching", "Decoding and
-// display" and "Notices"): the viewer's side of a screen share in the webview, for the stream
-// stage, the Watch buttons and the notices to drive and to show.
-//
-//   await watchController.watch(sharer);            // one click; a result, never a throw
-//   watchController.subscribe(listener); watchController.getState()  // `useSyncExternalStore`
-//   const release = watchController.holdStage();    // the stage shows; release when it goes
-//   watchController.attachCanvas(canvas, state.session);
-//   await watchController.stop();
-//
-// `watch` asks the sharer to send (`watchScreenShare`), and runs the chain: the stream's info
-// configures the decode worker (`streamDecoder.ts`), each frame goes to it, and what the share
-// tells its viewer is shown -- "Reconnecting" and "Catching up", and every reason a watch ended.
-//
-//   - Last click wins. A `watch` for another sharer stops the one before it, and one that is under
-//     way answers `cancelled`; a `watch` for the sharer already watched (or being reached) is
-//     nothing. `stop` cancels an attempt that is under way too.
-//   - A sharer this device has no link to yet (a join a moment ago) refuses with
-//     `screen_share_sharer_unreachable`; the attempt asks again for a few seconds before it gives
-//     that answer.
-//   - Every watch has a `session`: its decode worker draws to the canvas of that session, and a
-//     canvas element can be handed to a worker once, so the stage brings a new canvas element for
-//     each session and attaches it (`attachCanvas`). The controller gives the worker a canvas of
-//     its own first, so a frame that arrives before the stage mounts is not lost; the worker keeps
-//     that picture on the stage's canvas.
-//   - The video runs only while a stage shows and the window is visible. Ten seconds without,
-//     and the sharer is asked to stop sending video (`setVideo(false)`); it resumes at once, with
-//     a keyframe, when a stage shows again.
-//   - A watch that ends with `link_lost` while the sharer is still live is made again, once on
-//     its own (owner decision): the person sees "Reconnecting" meanwhile. A second loss before a
-//     picture was drawn again is not chased.
-//   - A stream that ends (`stream_ended`, `not_live`) is watched again on its own when the same
-//     sharer announces a new one within a minute (owner decision 2026-10-03): a share that
-//     restarts keeps its viewers. Another sharer, a longer gap, a watch of another stream, a stop,
-//     the stage closed or the call left takes that back. A refusal as full waits for a click.
-//   - A watch made again on its own first waits a random moment of up to 1.5 s, so the viewers
-//     that lost a stream together do not all ask the sharer in the same instant.
-//   - `state.ended` says why the last watch ended, until it is dismissed, the next watch starts or
-//     a few seconds pass; a stop by the person and a call that ended are no news and leave it
-//     `null`. `seq` grows with each, so a toast fires once.
-
+import { activeCallOwner } from "./activeCallOwner";
+// A watch owns its decoder, canvas and restart/visibility tasks until stop or call replacement.
 import { commandErrorCode } from "../../bridge/backend";
 import {
   getScreenShareState,
@@ -680,10 +641,9 @@ export async function isPeerLive(sharer: StreamPeer): Promise<boolean> {
 
 /** The call this device is in: a Space's voice channel or a DM call, `null` in none. */
 function currentCallKey(): string | null {
-  const channel = scopedVoiceStore.getState().voice?.channel ?? null;
-  if (channel !== null) return `voice:${channel.spaceId}:${channel.channelId}`;
-  const call = dmCallStore.getState().state.call;
-  return call === null ? null : `dm:${call.callId}`;
+  const owner = activeCallOwner(scopedVoiceStore.getState(), dmCallStore.getState());
+  return owner?.kind === "scoped" ? `voice:${owner.channel.joinId}`
+    : owner ? `dm:${owner.call.callId}` : null;
 }
 
 /** The controller's view of the real webview and bridge. */

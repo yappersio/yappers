@@ -490,9 +490,14 @@
 
 .hub-scope-voice-panel.hub-part-controls {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
   gap: 6px;
   margin-block-start: 8px;
+}
+
+.hub-scope-voice-panel.hub-part-controls:has(> [data-voice-part="panel-camera"]) {
+  --voice-panel-icons: 4;
 }
 
 /* Each control is one glyph centred in its cell: no padding and no gap, so nothing but the glyph

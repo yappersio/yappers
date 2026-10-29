@@ -1,3 +1,5 @@
+import { useActiveCallOwner } from "../calls/useCallMedia";
+import { CameraIconButton } from "../calls/CameraViews";
 import { CallStripPortal } from "../calls/CallStripPortal";
 import {
   AudioLines,
@@ -30,7 +32,7 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import {
   ScreenSharePanelSection,
   ShareScreenIconButton,
-} from "../screenShare/ScreenSharePanelSection";
+} from "../calls/ScreenSharePanelSection";
 import { useShareScreenAvailable } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
@@ -117,14 +119,6 @@ function panelLinks(
   return { direct, relayed, slowestRttMs, relayedPeer };
 }
 
-/**
- * The voice panel in the nav footer (design-system 9.7, 10.3) while this
- * device is in a voice channel, on every route: reads the voice store, the
- * channel's name from its Space's cached channel list (fetched here when the
- * Space is not the one open), the channel's participants for the relay chip
- * and the link counts, and presence for the round trip (held while joined).
- * Activating the channel line opens the voice stage.
- */
 export function ScopedVoicePanelContainer({
   accountId,
   spaces,
@@ -132,11 +126,14 @@ export function ScopedVoicePanelContainer({
   accountId: string;
   spaces: readonly ScopedSpaceSummary[];
 }) {
-  const voice = useScopedVoiceStore((state) => state.voice);
-  const channel = voice?.channel ?? null;
-  if (voice === null || channel === null) return null;
+  const owner = useActiveCallOwner();
+  if (isMobileRuntime() || owner?.kind !== "scoped" || owner.state.accountId !== accountId)
+    return null;
+  const { voice, channel } = owner;
   return (
-    <><CallStripPortal /><ConnectedVoicePanel accountId={accountId} spaces={spaces} voice={voice} channel={channel} /></>
+    <><CallStripPortal />
+      <ConnectedVoicePanel accountId={accountId} spaces={spaces} voice={voice} channel={channel} />
+    </>
   );
 }
 
@@ -232,7 +229,9 @@ function ConnectedVoicePanel({
         />
       }
       shareKey={
-        shareKey ? (
+        <><CameraIconButton voicePart="panel-camera"
+          disabled={pending !== null || !voice.mediaActive || !canStream} />
+        {shareKey ? (
           <ShareScreenIconButton
             size="md"
             part="panel-share"
@@ -240,7 +239,7 @@ function ConnectedVoicePanel({
             canShare={pending !== "join" && canStream}
             description={shareDescription}
           />
-        ) : undefined
+        ) : null}</>
       }
       onOpenStage={openStage}
       onToggleMute={() =>
@@ -256,11 +255,6 @@ function ConnectedVoicePanel({
   );
 }
 
-/**
- * Leaves from the panel. The panel goes with the call, so when its Leave had
- * keyboard focus, focus moves to the channel's row in the channel list (8.2
- * D), unless something else took it meanwhile.
- */
 async function leaveFromPanel(fromFocus: boolean): Promise<void> {
   const row = fromFocus
     ? document.querySelector<HTMLElement>(
@@ -271,22 +265,6 @@ async function leaveFromPanel(fromFocus: boolean): Promise<void> {
   if (row !== null && row.isConnected && document.activeElement === document.body) row.focus();
 }
 
-/**
- * The panel itself, presentational so it renders without the store: a card
- * with the state line ("Connecting...", "Voice connected", "Connected
- * without audio" in the panel's live token) and the call's slowest round
- * trip, the channel line ("channel / Space", a button that opens the voice
- * stage) with push to talk's key at its end, the relay chip while any link
- * is relayed, the link counts, and the controls Mute, Deafen
- * (`aria-pressed`), Voice settings and Leave. The channel line is the
- * reserved line: a notice (a media error with Try again, a large call's
- * notice, the global shortcut's failure, a refused command) takes its place,
- * in the panel's one alert region, and the panel never grows. In a call on
- * forwarders a line of its own says how many people this device relays it
- * to, or offers Try another route. Under it sits the screen sharing
- * (`screenShare`, T13): Share screen, the live section, or the stream being
- * watched; a dock that keeps Share screen among its keys passes it as `shareKey`.
- */
 export function ScopedVoicePanel({
   voice,
   channel,

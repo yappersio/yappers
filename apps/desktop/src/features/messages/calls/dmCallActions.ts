@@ -26,7 +26,7 @@ import { toast } from "../../../shared/ui/overlay/toast";
 import { callArbiter } from "../../calls/callArbiterRuntime";
 import type { CallArbiter, VoiceSide } from "../../calls/callArbiter";
 import { callErrorMessage } from "../../calls/callErrors";
-import { callMessages } from "../../calls/callMessages";
+import { callMessages } from "../../../i18n/callMessages";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { voiceSideOf } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceToggledFlags } from "../../scopedSpaces/scopedVoiceModel";

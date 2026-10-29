@@ -1,43 +1,17 @@
-import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
+import { createCallCameraCapture } from "./callCameraCapture";
+import type { StreamPeer } from "../../bridge/screenShareBridge";
 import { startCamera, stopCamera } from "../screenShare/cameraActions";
 import { createCameraWatchController, watchController,
   type WatchController, type WatchEndedReason } from "../screenShare/watchController";
-import { callMessages } from "./callMessages";
+import { callMessages } from "../../i18n/callMessages";
 import { toast } from "../../shared/ui/overlay/toast";
 import { watchEndedNotice, watchFailureText,
   type ScreenShareNotice } from "../screenShare/screenShareNotices";
 import type { MessageCatalog } from "../../i18n/types";
-import { cameraIntentStep, cameraPage, mediaPeerKey, type CameraIntent } from "./callMediaModel";
+import { cameraIntentStep, cameraPage, mediaPeerKey, type CameraIntent,
+  type CallMediaSession, type CameraWatch, type CallMediaSnapshot } from "./callMediaModel";
 
-export interface CallMediaSession {
-  key: string;
-  /** One consent request survives lock/reconnect attachment changes. */
-  requestKey: string;
-  ready: boolean;
-  cancelled: boolean;
-  mayShare: boolean;
-  granted: boolean;
-  requested: boolean;
-  available: boolean | null;
-  streams: readonly AnnouncedStream[];
-  cameraHints?: readonly StreamPeer[];
-  prepareReception?(peers: readonly StreamPeer[]): Promise<void>;
-  participants: readonly StreamPeer[];
-  cap: 1 | 2 | 4;
-  synchronizeCamera?(on: boolean): Promise<void>;
-  current(): boolean;
-}
-export interface CameraWatch {
-  peer: StreamPeer; generation: string | null; controller: WatchController;
-  reason: WatchEndedReason | null;
-}
 interface OwnedWatch extends CameraWatch { active: boolean; unsubscribe(): void }
-export interface CallMediaSnapshot {
-  mode: "cameras" | "screen";
-  page: number;
-  pages: number;
-  cameras: readonly CameraWatch[];
-}
 interface Dependencies {
   camera(): WatchController;
   screen: WatchController;
@@ -45,24 +19,6 @@ interface Dependencies {
   stop(): Promise<void>;
   text(): MessageCatalog["screenShare"];
   notify(notice: ScreenShareNotice): void;
-}
-
-/** Cancel permission observers immediately; a late capture must pass the same lifetime guard. */
-export function startCallCameraCapture(
-  subscribe: (changed: () => void) => () => void, current: () => boolean,
-  start: Dependencies["start"], stop: Dependencies["stop"],
-): () => void {
-  let active = true;
-  const valid = () => active && current();
-  const release = (cancel = false) => {
-    if (!active) return;
-    active = false;
-    unsubscribe();
-    if (cancel) void stop();
-  };
-  const unsubscribe = subscribe(() => { if (!valid()) release(true); });
-  void start(valid).finally(() => release()).catch(() => undefined);
-  return () => release(true);
 }
 
 export function createCallMediaRuntime(deps: Dependencies = {
@@ -73,9 +29,6 @@ export function createCallMediaRuntime(deps: Dependencies = {
   let session: CallMediaSession | null = null;
   let lease: object | null = null;
   let intent: CameraIntent | null = null;
-  let capture: (() => void) | null = null;
-  let stopCapture: (() => Promise<void>) | null = null;
-  let captureCleanup = Promise.resolve();
   let visible = false;
   let backgroundStopped = false;
   let stageShown = true;
@@ -97,6 +50,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   };
+  const capture = createCallCameraCapture(deps, subscribe);
   const stopWatch = (controller: WatchController) => {
     const stopping = controller.stop();
     return Promise.all([stopping, controller.drained()]);
@@ -129,7 +83,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
     retire(watch);
     if (visible && session?.current()) {
       const notice = watchEndedNotice(deps.text(), reason);
-      deps.notify({ ...notice, key: `${notice.key}:${mediaPeerKey(watch.peer)}:${watch.generation}` });
+      deps.notify({ ...notice,
+        key: `${notice.key}:${mediaPeerKey(watch.peer)}:${watch.generation}` });
     }
     sync();
   }
@@ -140,7 +95,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
     if (state.overloaded) {
       receiveLimit = Math.max(1, receiveLimit - 1);
       fail(watch, "decode_failed");
-    } else if (state.ended && !["stream_ended", "not_live", "app_locked"].includes(state.ended.reason)) {
+    } else if (state.ended &&
+      !["stream_ended", "not_live", "app_locked"].includes(state.ended.reason)) {
       fail(watch, state.ended.reason);
     }
   }
@@ -148,13 +104,15 @@ export function createCallMediaRuntime(deps: Dependencies = {
   function openCameras() {
     let room = receiveLimit - [...watches.values()].filter(watch => watch.active).length;
     for (const watch of watches.values()) {
-      if (room === 0 || watch.active || watch.reason !== null || watch.generation === null) continue;
+      if (room === 0 || watch.active || watch.reason !== null || watch.generation === null)
+        continue;
       room--;
       watch.active = true;
       watch.unsubscribe = watch.controller.subscribe(() => observe(watch));
       void watch.controller.watch(watch.peer).then(result => {
         if (!result.ok && result.reason !== "cancelled") {
-          fail(watch, result.code === "screen_share_decode_failed" ? "decode_failed" : "unavailable");
+          fail(watch, result.code === "screen_share_decode_failed" ? "decode_failed" :
+            "unavailable");
         }
       }, () => fail(watch, "unavailable"));
     }
@@ -180,7 +138,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
     const shown = stageShown || [...stageHolds.values()].includes(session?.requestKey ?? "");
     const selectedScreen = screen;
     if (selectedScreen && (!authorized(selectedScreen) || session?.streams.some(stream =>
-      mediaPeerKey(stream.sharer) === mediaPeerKey(selectedScreen) && stream.info.source === "camera"))) {
+      mediaPeerKey(stream.sharer) === mediaPeerKey(selectedScreen) &&
+      stream.info.source === "camera"))) {
       screen = null;
     }
     const selected = session === null ? { streams: [], page: 0, pages: 1 }
@@ -211,36 +170,43 @@ export function createCallMediaRuntime(deps: Dependencies = {
     work = work.then(async () => {
       await Promise.all(stopping);
       if (mine !== revision) return;
-      if (session?.prepareReception) {
-        const peers = cameras.map(camera => camera.sharer);
-        const key = `${session.key}:${peers.map(mediaPeerKey).join(",")}`;
-        if (preparedPage !== key) { await session.prepareReception(peers); preparedPage = key; }
-      }
-      if (mine !== revision || !visible || !shown || !session?.ready || !session.current()) return;
-      if (screen !== null) {
-        if (authorized(screen)) {
-          const result = await deps.screen.watch(screen);
-          if (!result.ok && result.reason !== "cancelled" && mine === revision) {
-            const title = watchFailureText(deps.text(), result);
-            if (title) deps.notify({ tone: "warning", title, key: "screen-watch-failed" });
-            screen = null;
-            sync();
-          }
-        }
-        return;
-      }
-      for (const [key, stream] of wanted) {
-        if (watches.has(key)) continue;
-        watches.set(key, { peer: stream.sharer, generation: stream.generation,
-          controller: deps.camera(), reason: null, active: false, unsubscribe: () => {} });
-      }
-      openCameras();
-      publish();
+      await receive(mine, shown, cameras, wanted);
     }).catch(() => undefined);
   }
 
+  async function receive(mine: number, shown: boolean,
+    cameras: readonly { sharer: StreamPeer }[],
+    wanted: ReadonlyMap<string, { sharer: StreamPeer; generation: string | null }>) {
+    if (session?.prepareReception) {
+      const peers = cameras.map(camera => camera.sharer);
+      const key = `${session.key}:${peers.map(mediaPeerKey).join(",")}`;
+      if (preparedPage !== key) { await session.prepareReception(peers); preparedPage = key; }
+    }
+    if (mine !== revision || !visible || !shown || !session?.ready || !session.current()) return;
+    if (screen !== null) {
+      if (authorized(screen)) {
+        const result = await deps.screen.watch(screen);
+        if (!result.ok && result.reason !== "cancelled" && mine === revision) {
+          const title = watchFailureText(deps.text(), result);
+          if (title) deps.notify({ tone: "warning", title, key: "screen-watch-failed" });
+          screen = null;
+          sync();
+        }
+      }
+      return;
+    }
+    for (const [key, stream] of wanted) {
+      if (watches.has(key)) continue;
+      watches.set(key, { peer: stream.sharer, generation: stream.generation,
+        controller: deps.camera(), reason: null, active: false, unsubscribe: () => {} });
+    }
+    openCameras();
+    publish();
+  }
+
   function update(next: CallMediaSession) {
-    const newlyGranted = next.granted && (session?.requestKey !== next.requestKey || !session.granted);
+    const newlyGranted = next.granted &&
+      (session?.requestKey !== next.requestKey || !session.granted);
     session = next;
     receiveLimit = Math.min(receiveLimit, next.cap);
     const waiting = intent?.callId === next.requestKey && !intent.consumed;
@@ -257,51 +223,18 @@ export function createCallMediaRuntime(deps: Dependencies = {
     if (decision.start && visible && next.current()) {
       beginCapture();
     }
-    if (stopCapture && (!visible || !next.ready || !next.mayShare || !next.current())) cancelCapture();
+    if (capture.active() &&
+      (!visible || !next.ready || !next.mayShare || !next.current())) cancelCapture();
     sync();
   }
   function beginCapture() {
-    const held = lease, owner = session;
-    let stopping: Promise<void> | null = null;
-    const stop = () => stopping ??= Promise.all([
-      deps.stop(), owner?.synchronizeCamera?.(false),
-    ]).then(() => undefined).catch(() => undefined);
-    stopCapture = stop;
-    capture = startCallCameraCapture(subscribe,
-      () => held === lease && visible && session !== null && session.ready &&
-        session.mayShare && session.current(), async valid => {
-        await captureCleanup;
-        if (valid() && owner?.synchronizeCamera) {
-          try { await owner.synchronizeCamera(true); }
-          catch {
-            if (valid()) deps.notify({ tone: "warning", title: deps.text().cameraFailed, key: "camera-start-failed" });
-            if (stopCapture === stop) {
-              stopCapture = null;
-              await owner.synchronizeCamera(false).catch(() => undefined);
-            }
-            return false;
-          }
-        }
-        const started = valid() ? await deps.start(valid) : false;
-        if (!started && stopCapture === stop) {
-          stopCapture = null;
-          await owner?.synchronizeCamera?.(false).catch(() => undefined);
-        }
-        return started;
-      }, stop);
+    const held = lease;
+    capture.start(session!, () => held === lease && visible && session !== null &&
+      session.ready && session.mayShare && session.current());
   }
   function cancelCapture(consume = true) {
     if (consume && intent !== null) intent = { ...intent, consumed: true };
-    capture?.();
-    capture = null;
-    if (consume && !stopCapture && session?.granted) {
-      captureCleanup = Promise.all([captureCleanup, session.synchronizeCamera?.(false)])
-        .then(() => undefined).catch(() => undefined);
-    }
-    if (stopCapture) {
-      captureCleanup = Promise.all([captureCleanup, stopCapture()]).then(() => undefined);
-    }
-    stopCapture = null;
+    capture.stop(consume && session?.granted ? session : null);
   }
 
   return {
@@ -310,9 +243,11 @@ export function createCallMediaRuntime(deps: Dependencies = {
     enter(next: CallMediaSession) {
       releaseScreen?.();
       releaseScreen = deps.screen.subscribe(observeScreen);
-      if (session?.prepareReception) retiring.push(session.prepareReception([]).catch(() => undefined));
+      if (session?.prepareReception) {
+        retiring.push(session.prepareReception([]).catch(() => undefined));
+      }
       preparedPage = null;
-      cancelCapture(session?.granted === true || stopCapture !== null);
+      cancelCapture(session?.granted === true || capture.active());
       for (const watch of watches.values()) retire(watch);
       watches.clear();
       retiring.push(stopScreen());
@@ -330,9 +265,11 @@ export function createCallMediaRuntime(deps: Dependencies = {
           if (lease !== token) return;
           releaseScreen?.();
           releaseScreen = null;
-          if (session?.prepareReception) retiring.push(session.prepareReception([]).catch(() => undefined));
+          if (session?.prepareReception) {
+            retiring.push(session.prepareReception([]).catch(() => undefined));
+          }
           preparedPage = null;
-          cancelCapture(session?.granted === true || stopCapture !== null);
+          cancelCapture(session?.granted === true || capture.active());
           backgroundStopped = false;
           session = null;
           lease = null;
@@ -345,8 +282,8 @@ export function createCallMediaRuntime(deps: Dependencies = {
     setVisible(shown: boolean) {
       if (visible === shown) return;
       visible = shown;
-      if (!shown && stopCapture) backgroundStopped = true;
-      if (!shown && (session?.granted || stopCapture)) cancelCapture();
+      if (!shown && capture.active()) backgroundStopped = true;
+      if (!shown && (session?.granted || capture.active())) cancelCapture();
       if (shown && backgroundStopped) {
         backgroundStopped = false;
         if (session?.current()) deps.notify({ tone: "info",
@@ -374,11 +311,11 @@ export function createCallMediaRuntime(deps: Dependencies = {
     },
     showCameras() { screen = null; sync(); },
     requestCamera(requestKey: string) {
-      if (stopCapture || session?.requestKey !== requestKey || !session.granted) return;
+      if (capture.active() || session?.requestKey !== requestKey || !session.granted) return;
       intent = { callId: requestKey, consumed: false };
       update(session);
     },
-    cameraOff() { cancelCapture(); return captureCleanup; },
+    cameraOff() { cancelCapture(); return capture.drained(); },
     cameraOn() {
       cancelCapture();
       if (!visible || !session?.ready || session.cancelled || !session.mayShare ||

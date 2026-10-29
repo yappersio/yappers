@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { useStore } from "zustand";
 import { Mic, MicOff, Headphones, HeadphoneOff, PhoneOff } from "lucide-react";
-import { ShareScreenIconButton } from "../../screenShare/ScreenSharePanelSection";
+import { ShareScreenIconButton } from "../../calls/ScreenSharePanelSection";
 import type { WorkspaceSourceContentProps } from "./WorkspaceSourceContent";
 import { SourceUnavailable } from "./WorkspaceSourceContent";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
@@ -19,7 +19,7 @@ import { VOICE_STAGE_ROW, voiceStageCrowd } from "../../scopedSpaces/voiceStageM
 import { streamers, streamersKey, peerKey } from "../../screenShare/streamersStore";
 import { watchController, watchStageShown } from "../../screenShare/watchController";
 import { useWatchState } from "../../screenShare/useScreenShare";
-import { StreamStage } from "../../screenShare/StreamStage";
+import { StreamStage } from "../../calls/StreamStage";
 
 export function WorkspaceVoiceContent(props: WorkspaceSourceContentProps) {
   const data = useWorkspaceScopedData(props.accountId, props.source);

@@ -1,106 +1,15 @@
-//! Plan milestone M12, slice V4 (ADR 0055 owner decisions 37, 43 and 45):
-//! who is in which voice channel. Presence is ephemeral: every state lives in
-//! this app's memory ([`ScopedVoicePresence`], held by the registry) and
-//! nothing of it enters the log, the outbox, a mailbox or the store.
+//! Ephemeral, signed voice presence for Space and group channels.
 //!
-//! ## This device's states
+//! One device joins one channel at a time. Each join has a fresh id; its sequence and
+//! timestamp increase on every authored state. Joining/leaving are immediate; flags and
+//! camera/screen presence coalesce over one second. Heartbeats repeat every 30 seconds,
+//! and remote states expire after 75 seconds. Local media uses pending state immediately.
 //!
-//! A device takes part in one voice channel of all its Spaces at most
-//! (`ScopedRoomUseCases::join_voice`, `leave_voice` and `set_voice_flags`),
-//! and joining needs voice standing there (decision 43). Each participation
-//! draws a fresh random join id; each state of it is one sequence above the
-//! last, created after the last and signed by the device key. Joining a
-//! channel first leaves the one the device is in, with a leaving state, and
-//! keeps its mute and deafen flags. While joined, the device repeats its
-//! state as a new one every [`VOICE_HEARTBEAT_INTERVAL_MS`] (30 s), and
-//! authors at most one state of a participation per
-//! [`VOICE_CHANGE_INTERVAL_MS`] (1 s): a mute or deafen change asked for
-//! sooner is held back and authored once the second has passed, the latest
-//! request winning. Joining and leaving are never held back.
-//!
-//! ## The book
-//!
-//! Each Space's book holds one state per account -- one presence per account
-//! per Space: the latest valid one, a leaving one included until it expires,
-//! so no older state of the participation it ended is ever taken again. A
-//! state is live while it does not leave and less than
-//! [`VOICE_STATE_EXPIRY_MS`] (75 s) have passed since its creation; this
-//! device's own state stays live while it is joined. One task per Space,
-//! started by the Space's first session and ending with the app, sweeps
-//! expired states at the soonest expiry -- no timer per state -- authors
-//! this device's heartbeats and held-back changes when they fall due, and,
-//! whenever the Space admits a Space or channel-authority operation (a kick,
-//! ban, leave, revoke or role change), drops at once every participant whose
-//! voice standing is gone, this device's own participation included.
-//!
-//! ## Sessions
-//!
-//! Every session registers with its Space's book ([`SessionVoice`]) and asks
-//! its peer for the states of every voice channel both sides read (frame 25,
-//! `VoiceStateRequest`) as it starts, and for each further one once its peer
-//! may read it, sending its own state there too (plan slice S44e) -- every
-//! one, for the first session of a device joining the Space, which starts
-//! before the device knows the Space's channels -- as a device also asks
-//! every session whose peer reads a channel it joins. A request is answered
-//! with the channel's live states when its sender may read the channel, and
-//! ignored otherwise.
-//!
-//! A received `VoiceState` (frame 24) on a topic its sender may not read is
-//! dropped whole (decision 37), and so is any state of this device itself.
-//! Every other state is validated before anything uses or forwards it
-//! (decision 45): fresh -- at most 90 seconds old or the allowed skew ahead,
-//! and not expired -- superseding the state the book holds for its account
-//! (a higher sequence within one join, or a newer join, which also drops a
-//! duplicate by account, join id and sequence), signed by its participant
-//! device's key in the account's current manifest, and its participant's
-//! current voice standing in the channel. Anything else is dropped silently;
-//! supersession is checked first, so a copy already held is never verified
-//! again. A valid new state replaces its account's -- ending this device's
-//! own participation when it is another device of the same account -- and is
-//! forwarded to every other session whose peer may read the channel (its
-//! topic's neighbours, [`gossip::GossipReaders`]), never back over the
-//! session it came on. The other devices of the account it came from are
-//! forwarded it too: each holds a book of its own, and one may hold no
-//! session with the device that sent it -- the session runtime keeps one
-//! sibling session per Space -- so it sees its own account's call, and the
-//! takeover a newer participation means, only through a member of another
-//! account. A copy reaching a device that holds it already is not taken, so
-//! nothing goes round. Every presence frame travels on the writer
-//! queue's control class and is dropped past its budget like any control
-//! frame; the next heartbeat repeats what it carried.
-//!
-//! The Space's online presence and typing signals (plan slices S44e and
-//! S45b, `super::space_presence` and `super::typing`) travel over the same
-//! sessions: they ask this registry for the queues of a topic's readers
-//! ([`ScopedVoicePresence::session_queues`]) and for the transport of the
-//! newest session with a peer ([`ScopedVoicePresence::peer_link`]) rather
-//! than registering every session again.
-//!
-//! A change of who is in a channel, or of their flags, publishes a state
-//! invalidation for the channel (`StateInvalidationScope::SpaceChannel`) and
-//! wakes whoever follows the book's changes ([`ScopedVoicePresence::subscribe_changes`]:
-//! this device's voice links, plan slice V5b).
-//!
-//! ## Media
-//!
-//! With media attached (`super::voice_links`), leaving stops this device's
-//! voice session, and a mute or deafen asked for here is the session's mute
-//! or deafen at once, even while the state that shows it is held back.
-//!
-//! ## Streaming
-//!
-//! T13 (`docs/design/screen-share.md`): while this device shares its screen
-//! in its voice channel, its states carry `STREAMING`, so every reader of the
-//! channel shows the badge ([`ScopedRoomUseCases::voice_streamers`]). A mute
-//! or deafen change keeps it; joining another channel, or leaving, drops it,
-//! as the share ends there.
-//!
-//! ## Clock
-//!
-//! States carry wall-clock milliseconds, read here on the Tokio clock
-//! ([`presence_now_ms`]): the wall clock itself outside a paused runtime,
-//! moved by virtual time inside one, so a test drives heartbeats and expiry
-//! by advancing time.
+//! Sessions validate freshness, supersession, participant signature and voice standing
+//! before admitting/forwarding frames 24/25 on readable channel topics. Each Space owns
+//! one sweep/heartbeat task; governance changes recheck standing and evict revoked peers.
+//! Nothing is persisted to the log, outbox, mailbox or store. Voice links subscribe to
+//! the book's changes; STREAMING identifies screens, and the ext video hint identifies cameras.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -312,9 +221,9 @@ struct LocalJoin {
     topic: RoomScopeId,
     /// The last state this device authored for it, the one the book holds.
     state: SignedVoiceState,
-    /// Flags a change asked for before [`VOICE_CHANGE_INTERVAL_MS`] passed
+    /// Flags and media hints asked for before [`VOICE_CHANGE_INTERVAL_MS`] passed
     /// since `state`, authored once it has.
-    pending: Option<VoiceStateFlags>,
+    pending: Option<(VoiceStateFlags, VoiceStateExt)>,
     camera_requested: bool,
     share_source: Option<hub_core::video_media::StreamSource>,
 }
@@ -327,7 +236,7 @@ impl LocalJoin {
         flags: VoiceStateFlags,
         now_ms: u64,
     ) -> Result<SignedVoiceState, ScopedRoomError> {
-        self.next_with(flags, self.state.unsigned.ext.clone(), now_ms)
+        self.next_with(flags, self.ext().clone(), now_ms)
     }
 
     /// [`Self::next`] with the extension region `ext`.
@@ -354,7 +263,14 @@ impl LocalJoin {
     /// The flags this device asks for now: a held-back change's, else its
     /// last state's.
     fn flags(&self) -> VoiceStateFlags {
-        self.pending.unwrap_or(self.state.unsigned.flags)
+        self.pending
+            .as_ref()
+            .map_or(self.state.unsigned.flags, |(flags, _)| *flags)
+    }
+    fn ext(&self) -> &VoiceStateExt {
+        self.pending
+            .as_ref()
+            .map_or(&self.state.unsigned.ext, |(_, ext)| ext)
     }
 }
 
@@ -625,7 +541,7 @@ impl ScopedVoicePresence {
             join_id: unsigned.join_id,
             muted: flags.contains(VoiceStateFlags::SELF_MUTED),
             deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
-            video: unsigned.ext.video.is_some(),
+            video: join.ext().video.is_some(),
         })
     }
 
@@ -794,45 +710,15 @@ impl ScopedVoicePresence {
     fn set_flags(&self, flags: VoiceStateFlags, now_ms: u64) -> Result<Effects, ScopedRoomError> {
         let mut presence = self.state();
         let PresenceState { rooms, local } = &mut *presence;
-        let mut effects = Effects::default();
+        let effects = Effects::default();
         let Some(join) = local.as_mut() else {
             return Err(ScopedRoomError::NotInVoiceChannel);
         };
         if join.flags() == flags {
             return Ok(effects);
         }
-        let room_id = join.room_id;
-        let room = rooms.entry(room_id).or_default();
-        let changed = effects.changed.entry(room_id).or_default();
-        changed.insert(join.state.unsigned.channel_id);
-        if flags == join.state.unsigned.flags {
-            // Back to what the last state says: nothing is held back any more.
-            join.pending = None;
-            return Ok(effects);
-        }
-        let too_soon = now_ms
-            < join
-                .state
-                .unsigned
-                .created_at_ms
-                .saturating_add(VOICE_CHANGE_INTERVAL_MS);
-        if too_soon && room.wake.is_some() {
-            join.pending = Some(flags);
-            room.wake();
-            return Ok(effects);
-        }
-        let next = join.next(flags, now_ms)?;
-        join.state = next.clone();
-        join.pending = None;
-        let topic = join.topic;
-        let frames = state_frames(topic, std::slice::from_ref(&next));
-        room.hold(next, topic, changed);
-        effects.outgoing.push(Outgoing {
-            queues: room.readers_of(&topic),
-            frames,
-        });
-        room.wake();
-        Ok(effects)
+        let ext = join.ext().clone();
+        publish_local_change(join, rooms, flags, ext, now_ms, true)
     }
 
     fn media_state(
@@ -847,7 +733,7 @@ impl ScopedVoicePresence {
             .as_mut()
             .filter(|join| join.state.unsigned.join_id == join_id)
             .ok_or(ScopedRoomError::NotInVoiceChannel)?;
-        let mut ext = join.state.unsigned.ext.clone();
+        let mut ext = join.ext().clone();
         let flags = join.flags();
         let flags = match change {
             MediaPresence::CameraRequest(video) => {
@@ -869,10 +755,10 @@ impl ScopedVoicePresence {
         let video =
             join.camera_requested || join.share_source.is_some_and(|source| source.is_camera());
         ext.video = video.then_some(());
-        if ext == join.state.unsigned.ext && flags == join.flags() {
+        if ext == *join.ext() && flags == join.flags() {
             return Ok(Effects::default());
         }
-        publish_local_change(join, rooms, flags, ext, now_ms)
+        publish_local_change(join, rooms, flags, ext, now_ms, true)
     }
 
     /// P-VOICE-FORWARDERS: this device's participation reports `capacity`
@@ -903,14 +789,14 @@ impl ScopedVoicePresence {
         let Some(join) = local.as_mut() else {
             return Ok(effects);
         };
-        let mut ext = join.state.unsigned.ext.clone();
+        let mut ext = join.ext().clone();
         ext.forward_capacity = (capacity > 0).then_some(capacity);
         ext.forwarding = forwarding.then_some(());
-        if ext == join.state.unsigned.ext {
+        if ext == *join.ext() {
             return Ok(effects);
         }
         let flags = join.flags();
-        publish_local_change(join, rooms, flags, ext, now_ms)
+        publish_local_change(join, rooms, flags, ext, now_ms, false)
     }
 
     /// P-VOICE-FORWARDERS: every live participant of `channel_id` in
@@ -975,8 +861,8 @@ impl ScopedVoicePresence {
             let created_at_ms = join.state.unsigned.created_at_ms;
             let change_due = now_ms >= created_at_ms.saturating_add(VOICE_CHANGE_INTERVAL_MS);
             let heartbeat_due = now_ms >= created_at_ms.saturating_add(VOICE_HEARTBEAT_INTERVAL_MS);
-            let due = match join.pending {
-                Some(flags) if change_due => Some(flags),
+            let due = match &join.pending {
+                Some((flags, _)) if change_due => Some(*flags),
                 None if heartbeat_due => Some(join.state.unsigned.flags),
                 _ => None,
             };
@@ -1201,7 +1087,11 @@ impl ScopedVoicePresence {
                     // Named by the projection, which reads the Space's cards.
                     display_name: None,
                     device_id: unsigned.device_id,
-                    video: unsigned.ext.video.is_some(),
+                    video: own
+                        .filter(|join| join.state.unsigned.join_id == unsigned.join_id)
+                        .map_or(&unsigned.ext, LocalJoin::ext)
+                        .video
+                        .is_some(),
                     muted: flags.contains(VoiceStateFlags::SELF_MUTED),
                     deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
                     since_ms: held.since_ms,
@@ -1501,8 +1391,29 @@ fn publish_local_change(
     flags: VoiceStateFlags,
     ext: VoiceStateExt,
     now_ms: u64,
+    throttled: bool,
 ) -> Result<Effects, ScopedRoomError> {
     let mut effects = Effects::default();
+    let room = rooms.entry(join.room_id).or_default();
+    let changed = effects.changed.entry(join.room_id).or_default();
+    changed.insert(join.state.unsigned.channel_id);
+    if throttled
+        && now_ms
+            < join
+                .state
+                .unsigned
+                .created_at_ms
+                .saturating_add(VOICE_CHANGE_INTERVAL_MS)
+        && room.wake.is_some()
+    {
+        join.pending = if flags == join.state.unsigned.flags && ext == join.state.unsigned.ext {
+            None
+        } else {
+            Some((flags, ext))
+        };
+        room.wake();
+        return Ok(effects);
+    }
     let next = join.next_with(flags, ext, now_ms)?;
     join.state = next.clone();
     join.pending = None;
@@ -1570,12 +1481,6 @@ impl ScopedRoomUseCases {
         let rejoin = presence
             .local_participation()
             .is_some_and(|local| local.room_id == room_id && local.channel_id == channel_id);
-        if rejoin && video {
-            let local = presence
-                .local_participation()
-                .ok_or(ScopedRoomError::NotInVoiceChannel)?;
-            return self.set_voice_video(local.join_id, true);
-        }
         if !rejoin {
             let members: Vec<CallMember> = presence
                 .call_members(room_id, channel_id)

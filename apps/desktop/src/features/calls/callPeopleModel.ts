@@ -3,7 +3,7 @@ import type { ScopedVoiceParticipant, ScopedVoiceSpeakers } from "../../bridge/s
 import { VOICE_STAGE_MAX_TILES, voiceTiles, type VoiceTileModel } from "../scopedSpaces/voiceStageModel";
 import { scopedVoiceSpeaksIn } from "../scopedSpaces/scopedVoiceModel";
 import { mediaPeerKey } from "./callMediaModel";
-import type { CameraWatch } from "./callMediaRuntime";
+import type { CameraWatch } from "./callMediaModel";
 
 export type CallScope = ({ kind: "scoped"; spaceId: string; channelId: string } |
   { kind: "dm"; callId: string }) & { ready: boolean };

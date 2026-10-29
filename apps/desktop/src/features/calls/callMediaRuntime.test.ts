@@ -1,6 +1,7 @@
+import { startCallCameraCapture } from "./callCameraCapture";
 import { expect, it, vi } from "vitest";
-import { createCallMediaRuntime, startCallCameraCapture,
-  type CallMediaSession } from "./callMediaRuntime";
+import { createCallMediaRuntime } from "./callMediaRuntime";
+import type { CallMediaSession } from "./callMediaModel";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import type { WatchController, WatchState, WatchResult } from "../screenShare/watchController";

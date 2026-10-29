@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { ScopedVoiceParticipant, ScopedVoiceSpeakers } from "../../bridge/scopedVoiceBridge";
-import type { CameraWatch } from "./callMediaRuntime";
+import type { CameraWatch } from "./callMediaModel";
 import { callPeople, callRoster, callPersonSpeaks, type CallScope } from "./callPeopleModel";
 
 function people(count: number) {

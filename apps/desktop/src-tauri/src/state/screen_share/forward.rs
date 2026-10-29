@@ -108,6 +108,8 @@ async fn room_for_a_frame(acked: &mut watch::Receiver<u64>, sent: u64) {
         .await;
 }
 
+const CAMERA_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Forwards a watch's events and frames to `sink`, up to the event that ends
 /// it. `acked` is the webview's count of received frames; `cancel` stops the
 /// forwarder at once, sending nothing more.
@@ -120,6 +122,7 @@ pub(super) async fn forward_viewer_events(
     let mut sent: u64 = 0;
     // The share the stream info named last: frames carry its number.
     let mut generation: Option<u64> = None;
+    let mut camera = false;
     loop {
         let event = tokio::select! {
             () = cancel.notified() => return ForwardEnd::Cancelled,
@@ -130,6 +133,7 @@ pub(super) async fn forward_viewer_events(
         };
         let message = match event {
             ViewerEvent::Info(info) => {
+                camera = info.source().is_camera();
                 generation = Some(info.generation);
                 ViewerMessage::Event(ViewerEventDto::info(info))
             }
@@ -149,8 +153,12 @@ pub(super) async fn forward_viewer_events(
                 };
                 tokio::select! {
                     () = cancel.notified() => return ForwardEnd::Cancelled,
-                    room = tokio::time::timeout(std::time::Duration::from_secs(5),
-                        room_for_a_frame(&mut acked, sent)) => {
+                    room = async {
+                        let room = room_for_a_frame(&mut acked, sent);
+                        if camera {
+                            tokio::time::timeout(CAMERA_ACK_TIMEOUT, room).await
+                        } else { Ok(room.await) }
+                    } => {
                         if room.is_err() {
                             sink(ViewerMessage::Event(ViewerEventDto::ended(WatchEnd::LinkLost)));
                             return ForwardEnd::SinkClosed;
@@ -490,6 +498,26 @@ pub(super) mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn screen_ack_wait_survives_the_camera_timeout_and_can_be_cancelled() {
+        let (events, receiver) = mpsc::channel(64);
+        let (_acks, acked) = FrameAcks::new();
+        let cancel = Arc::new(Notify::new());
+        let (sink, _) = recording_sink(100);
+        events.send(ViewerEvent::Info(info(7))).await.unwrap();
+        for sequence in 0..=MAX_FRAMES_IN_FLIGHT {
+            events.send(frame(sequence, sequence == 0)).await.unwrap();
+        }
+        let task = tokio::spawn({
+            let cancel = Arc::clone(&cancel);
+            async move { forward_viewer_events(receiver, &sink, acked, &cancel).await }
+        });
+        tokio::time::sleep(CAMERA_ACK_TIMEOUT * 2).await;
+        assert!(!task.is_finished());
+        cancel.notify_one();
+        assert_eq!(task.await.unwrap(), ForwardEnd::Cancelled);
+    }
+
     #[test]
     fn the_count_of_received_frames_only_grows() {
         let (acks, view) = FrameAcks::new();
@@ -500,13 +528,15 @@ pub(super) mod tests {
         acks.ack(11);
         assert_eq!(*view.borrow(), 11);
     }
-    #[tokio::test]
-    async fn a_watch_with_no_acks_exits_instead_of_retaining_its_receiver() {
+    #[tokio::test(start_paused = true)]
+    async fn a_camera_with_no_acks_exits_instead_of_retaining_its_receiver() {
         let (events, receiver) = mpsc::channel(64);
         let (_acks, acked) = FrameAcks::new();
         let cancel = Arc::new(Notify::new());
         let (sink, seen) = recording_sink(100);
-        events.send(ViewerEvent::Info(info(7))).await.unwrap();
+        let mut camera = info(7);
+        camera.set_source(hub_core::video_media::StreamSource::CAMERA);
+        events.send(ViewerEvent::Info(camera)).await.unwrap();
         for sequence in 0..=MAX_FRAMES_IN_FLIGHT {
             events.send(frame(sequence, sequence == 0)).await.unwrap();
         }

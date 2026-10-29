@@ -17,7 +17,7 @@ import { useScopedNaming } from "../features/scopedSpaces/useScopedNaming";
 import { scopedAuthor } from "../features/scopedSpaces/scopedTimelineAdapter";
 import { VOICE_STAGE_MAX_TILES } from "../features/scopedSpaces/voiceStageModel";
 import type { ScopedVoiceParticipant } from "../bridge/scopedVoiceBridge";
-import { useCamera } from "../features/screenShare/cameraHooks";
+import { useCamera } from "../features/calls/cameraHooks";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";

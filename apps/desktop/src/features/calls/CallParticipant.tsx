@@ -5,7 +5,7 @@ import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { ScopedVoiceTile, ScopedVoiceListRow } from "../scopedSpaces/ScopedVoiceTile";
 import type { VoiceTileModel } from "../scopedSpaces/voiceStageModel";
 import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
-import { startWatching } from "../screenShare/shareActions";
+import { callMediaRuntime } from "./callMediaRuntime";
 import { callPeer, callPersonSpeaks, type CallScope } from "./callPeopleModel";
 
 function useCallSpeaking(person: VoiceTileModel, scope: CallScope): boolean {
@@ -22,7 +22,7 @@ export const CallParticipant = memo(function CallParticipant({ person, scope, pi
   const speaking = useCallSpeaking(person, scope);
   const props = { tile: person, speaking,
     spaceId: scope.kind === "scoped" ? scope.spaceId : undefined,
-    pressable: true, onWatch: () => void startWatching(callPeer(person)) };
+    pressable: true, onWatch: () => void callMediaRuntime.watchScreen(callPeer(person)) };
   return compact ? <ScopedVoiceListRow {...props} /> :
     <ScopedVoiceTile {...props} picture={picture} />;
 });

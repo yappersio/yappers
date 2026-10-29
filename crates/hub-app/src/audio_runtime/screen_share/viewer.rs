@@ -32,6 +32,7 @@ use super::{
     tree::Capacity,
 };
 
+const CAMERA_REORDER_BYTES: usize = 2 * 1024 * 1024;
 /// A frame goes to the application only while this many places of its
 /// event queue stay free for the events that are not frames.
 const EVENT_HEADROOM: usize = 4;
@@ -148,6 +149,14 @@ impl Viewer {
         if self.events.try_send(event).is_err() {
             tracing::debug!("screen share: a viewer event was dropped");
         }
+    }
+
+    fn is_camera(&self) -> bool {
+        self.camera
+            || self
+                .info
+                .as_ref()
+                .is_some_and(|info| info.source().is_camera())
     }
 
     fn generation(&self) -> Option<u64> {
@@ -645,7 +654,7 @@ impl ShareHub {
             return;
         }
         if info.source().is_camera() {
-            viewer.reorder.set_limit(2 * 1024 * 1024);
+            viewer.reorder.set_limit(CAMERA_REORDER_BYTES);
         }
         viewer.info = Some(info.clone());
         viewer.emit(ViewerEvent::Info(info));
@@ -703,16 +712,14 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
-        if viewer.sharer != from || viewer.generation() != Some(parent.generation) {
+        if viewer.sharer != from {
             return;
         }
-        if viewer
-            .info
-            .as_ref()
-            .is_some_and(|info| info.source().is_camera())
-            && (parent.parent.is_some() || parent.depth != 1)
-        {
+        if viewer.is_camera() && (parent.parent.is_some() || parent.depth != 1) {
             let _ = self.stop_watch(WatchEnd::Unavailable);
+            return;
+        }
+        if viewer.generation() != Some(parent.generation) {
             return;
         }
         if let Some(relay) = parent.parent {
@@ -753,15 +760,14 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
-        if viewer.sharer != from || viewer.generation() != Some(child.generation) {
+        if viewer.sharer != from {
             return;
         }
-        if viewer
-            .info
-            .as_ref()
-            .is_some_and(|info| info.source().is_camera())
-        {
+        if viewer.is_camera() {
             self.refuse_child(child.child);
+            return;
+        }
+        if viewer.generation() != Some(child.generation) {
             return;
         }
         let peer = child.child;
@@ -995,10 +1001,7 @@ impl ShareHub {
                     && relay.help_relay
                     && !relay.privacy_mode
                     && relay_tree
-                    && !viewer
-                        .info
-                        .as_ref()
-                        .is_some_and(|info| info.source().is_camera()) =>
+                    && !viewer.is_camera() =>
             {
                 let children = budget.children(bitrate.max(1), own_reserved, true);
                 Capacity {

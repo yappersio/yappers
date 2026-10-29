@@ -1842,9 +1842,6 @@
 
 /* The dock's keys share one row (`.vd-ctrls`), Share screen among them where this device shares. */
 .hub-exp-horizon .hub-scope-voice-panel.hub-part-controls {
-  grid-template-columns: none;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-auto-flow: column;
   margin-block-start: 10px;
 }
 
@@ -2773,7 +2770,7 @@
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-controls {
-  grid-template-columns: 40px 40px 40px 1fr;
+  grid-template-columns: repeat(var(--voice-panel-icons, 3), 32px) minmax(0, 1fr);
   margin-block-start: 11px;
 }
 
@@ -2786,8 +2783,7 @@
   clip-path: var(--hub-cut-clip);
 }
 
-/* Leave's word and glyph sit centred with no inset, as in the concept: the 1fr column is about
- * 70 px at the narrowest window, and an inset left room for one letter. */
+/* Leave keeps its word beside the glyph without an extra inset. */
 .hub-exp-relay .hub-scope-voice-panel [data-voice-part="panel-leave"] {
   gap: 7px;
   padding-inline: 0;
