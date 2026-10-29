@@ -746,7 +746,8 @@ impl DesktopState {
     async fn discard_pairing_attempt(&self, attempt: JoinerPairingAttempt) {
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let _ = cancel_tx.send(());
-        let _ = attempt.complete(cancel_rx, |_| {}).await;
+        // Boxed: inline, the whole pairing completion would sit in every pairing start future.
+        let _ = Box::pin(attempt.complete(cancel_rx, |_| {})).await;
     }
 
     /// Directly installs an `Active` pairing attempt without going through a
