@@ -10,7 +10,9 @@ describe("horizontal navigation fit", () => {
     }
   });
   it("uses actual label widths and only the look's visible destinations", () => {
-    const measured: NavMeasurement[] = [{ id: "messages", width: 140 }, { id: "devices", width: 110 }];
+    const measured: NavMeasurement[] = [
+      { id: "messages", width: 140 }, { id: "devices", width: 110 },
+    ];
     expect(fitNav(measured, 254, 36, 4)).toEqual([]);
     expect(fitNav(measured, 220, 36, 4)).toEqual(["devices"]);
   });

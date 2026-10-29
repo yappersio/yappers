@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 
-/** Cache the sign's content, not the Space's unread/voice/query object. */
+/** Each sign's natural width, cached by its content rather than the Space's live state. */
 export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
   const [widths, setWidths] = useState<Record<string, number>>({});
   useLayoutEffect(() => {
@@ -35,13 +35,14 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
         probe.style.cssText = "position:absolute;visibility:hidden;display:flex;" +
           "inline-size:max-content;max-inline-size:none";
         probe.querySelectorAll<HTMLElement>('[data-part="name"]').forEach(name => {
-          name.style.cssText = "display:block;max-inline-size:none;inline-size:max-content;flex:none";
+          name.style.cssText = "display:block;max-inline-size:none;inline-size:max-content;" +
+            "flex:none";
         });
         sign.parentElement!.append(probe);
         pending.push({ id, key, probe });
       }
       for (const { id, key, probe } of pending) {
-        next[id] = Math.max(92, Math.ceil(probe.getBoundingClientRect().width / scale) + 2);
+        next[id] = Math.ceil(probe.getBoundingClientRect().width / scale) + 2;
         cache.set(id, { key, width: next[id] });
       }
       pending.forEach(({ probe }) => probe.remove());

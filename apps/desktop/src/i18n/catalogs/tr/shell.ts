@@ -22,7 +22,6 @@ export const shellMessages: MessageCatalog["shell"] = {
   sysnav: {
     more: "Diğer",
     peopleAttention: (count: number) => `Kişiler, ${count} bekleyen istek`,
-    activityAttention: (count: number) => `Etkinlik, ${count} sorunlu öğe`,
     messagesUnread: (count: number) => `Mesajlar, ${count} okunmamış`,
     settings: "Ayarlar",
   },

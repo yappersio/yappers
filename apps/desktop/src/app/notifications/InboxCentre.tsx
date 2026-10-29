@@ -1,5 +1,7 @@
 import { Bell, CheckCheck, Filter, Users } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent,
+} from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -38,8 +40,14 @@ const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
+/** The bell, or the header menu holding it while the nav has no room for it. */
+function inboxOpener(origin: HTMLElement | null) {
+  return [origin, ...document.querySelectorAll<HTMLElement>(
+    "[data-inbox-bell], [data-inbox-origin] button",
+  )].find((node) => node?.checkVisibility()) ?? null;
+}
 export function openInbox(origin: HTMLElement | null = null) {
-  const opener = origin ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
+  const opener = inboxOpener(origin);
   opener?.focus({ preventScroll: true });
   inboxStore.setState({ open: true, opener });
 }
@@ -51,37 +59,34 @@ export function useInboxUnreadCount() {
   ).length;
 }
 
-export function InboxBell({ mobile = false, name, compact = mobile }:
-  { mobile?: boolean; name?: string; compact?: boolean }) {
-  const { locale } = useI18n();
-  const text = inboxCopy(locale);
+/** Every bell's one name (shown, spoken and listed) and its dialog bindings. */
+export function useInboxBell() {
+  const title = inboxCopy(useI18n().locale).title;
   const open = useStore(inboxStore, (s) => s.open);
   const ready = useStore(inboxStore, (s) => s.ready);
   const count = useInboxUnreadCount();
-  const cap = compact ? 9 : 99;
-  const badge = count > 0 ? <HubBadge className="inbox-unread-badge" kind="attention"
-    tone="danger" emphasis="solid" size="xs" value={count}
-    format={(n) => (n > cap ? `${cap}+` : String(n))} /> : undefined;
+  return { title, count, props: {
+    "aria-label": `${title}${count ? ` (${count})` : ""}`,
+    "aria-haspopup": "dialog",
+    "aria-expanded": open,
+    "data-inbox-bell": "",
+    "data-inbox-count": count,
+    "data-inbox-ready": ready ? "true" : "false",
+    onClick: (event: MouseEvent<HTMLElement>) => {
+      if (open) inboxStore.setState({ open: false });
+      else openInbox(event.currentTarget);
+    },
+  } as const };
+}
+
+export function MobileInboxBell() {
+  const { count, props: { "aria-label": label, ...props } } = useInboxBell();
   return (
-    <HubIconButton
-      className={
-        mobile ? "inbox-bell mobile-inbox-bell" : "inbox-bell sysnav-control"
-      }
-      visibleLabel={name}
-      label={`${text.title}${count ? ` (${count})` : ""}`}
-      icon={mobile ? <span className="inbox-bell-glyph"><Bell size={22} aria-hidden="true" />
-        {badge}</span> : <Bell size={18} aria-hidden="true" />}
-      aria-haspopup="dialog"
-      aria-expanded={open}
-      data-inbox-bell=""
-      data-inbox-count={count}
-      data-inbox-ready={ready ? "true" : "false"}
-      onClick={(event) => {
-        if (open) inboxStore.setState({ open: false });
-        else openInbox(event.currentTarget);
-      }}
-      badge={mobile ? undefined : badge}
-    />
+    <HubIconButton className="inbox-bell mobile-inbox-bell" label={label} {...props}
+      icon={<span className="inbox-bell-glyph"><Bell size={22} aria-hidden="true" />
+        {count > 0 && <HubBadge className="inbox-unread-badge" kind="attention" tone="danger"
+          emphasis="solid" size="xs" value={count} format={(n) => (n > 9 ? "9+" : String(n))} />}
+      </span>} />
   );
 }
 

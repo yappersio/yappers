@@ -253,20 +253,12 @@
   }
 
   [data-layout="lens"] .hub-scope-sysnav.hub-part-item {
-    justify-content: center;
-    height: 30px;
-    padding: 0;
     border-radius: var(--hub-radius-sm);
     color: var(--hub-text-secondary);
   }
 
   [data-layout="lens"] .hub-scope-sysnav.hub-part-item:hover {
     color: var(--hub-text-primary);
-  }
-
-  [data-layout="lens"] .hub-scope-sysnav.hub-part-icon svg {
-    width: var(--hub-nav-icon-size);
-    height: var(--hub-nav-icon-size);
   }
 
   /* `.navbtn .badge`: a 16 px mention pill on the button's corner, ringed in the frame. */
@@ -327,26 +319,12 @@
     z-index: var(--hub-layer-local-raised);
     min-width: 0;
     height: 100%;
-    flex: 1 1 0;
-    width: auto;
-    inline-size: auto;
-    gap: var(--hub-space-2);
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-list {
-    /* Centre a fitting cluster; overflow must start at the first reachable lens. */
-    gap: 8px;
+    gap: var(--hub-space-2);
     height: 100%;
-    padding: 0 var(--hub-space-2);
-    flex: 0 1 auto;
-    inline-size: max-content;
-    justify-content: flex-start;
-    padding-inline: var(--hub-space-1);
-  }
-
-  /* The shared sidebar row has asymmetric padding; top-Dock content centres in its full box. */
-  [data-layout="lens"] .hub-scope-switcher.hub-part-root > .hub-scope-switcher.hub-part-list[data-scroller] {
-    padding-inline: var(--hub-space-1);
+    padding-block: 0;
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-entry:not([data-overflow]) {
@@ -355,7 +333,7 @@
 
   /* `.lens`: 42 px (the current one 50), a 2 px metal ring, the lens drop; it lifts on hover and
    * presses to 0.94 on the spring. */
-  [data-layout="lens"] :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock]))
+  [data-layout="lens"] [data-presentation="dock"]
     .hub-scope-switcher.hub-part-item {
     --_lens: 42px;
     display: block;
@@ -492,6 +470,12 @@
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
+    inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+    min-inline-size: var(--hub-header-badge-h);
+    max-inline-size: var(--hub-space-6);
+    block-size: var(--hub-header-badge-h);
+    padding-inline: var(--hub-space-0-5);
+    font: var(--hub-type-badge);
     border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-attention-fg);
     background: var(--hub-badge-attention-bg);
@@ -500,6 +484,9 @@
   }
 
   [data-layout="lens"] .hub-scope-switcher.hub-part-badge[data-kind="dot"] {
+    inset: var(--hub-space-2) var(--hub-space-2) auto auto;
+    inline-size: var(--hub-space-1-5);
+    block-size: var(--hub-space-1-5);
     border-radius: 50%;
     background: var(--hub-badge-dot);
     box-shadow: var(--hub-shadow-skins-shell-lens-1);
@@ -1315,7 +1302,16 @@
   }
 }
 
-.hub-exp-lens .hub-scope-switcher[data-empty-dock] [data-switcher-item][data-action] {
+.hub-exp-lens .hub-scope-switcher[data-presentation="empty"] [data-switcher-item][data-action] {
   padding-inline: var(--hub-space-2);
   border-radius: var(--hub-radius-control);
+}
+
+.hub-exp-lens .hub-scope-switcher[data-presentation="empty"] .hub-part-thumb-frame {
+  position: static;
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--hub-space-5);
+  block-size: var(--hub-space-5);
 }

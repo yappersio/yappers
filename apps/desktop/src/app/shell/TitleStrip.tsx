@@ -80,12 +80,11 @@ export function SearchPill() {
     <HubIconButton
       ref={pill}
       label={messages.shell.search.label}
-      tooltipLabel={`${messages.shell.search.label} (${keys.join(" ")})`}
+      shortcut={{ keys, ariaKeyShortcuts: "Control+K" }}
       icon={<Search size={16} />}
       data-shell-part="search"
       className="header-search"
       data-chrome="plain"
-      aria-keyshortcuts="Control+K"
       aria-expanded={open}
       aria-controls={open ? "command-palette" : undefined}
       data-focus-origin="command-shortcut"

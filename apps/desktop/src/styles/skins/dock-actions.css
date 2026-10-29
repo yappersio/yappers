@@ -31,10 +31,21 @@
   white-space: nowrap;
   font: var(--hub-type-caption);
 }
-.hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
+/* No Spaces yet: create and join sit inline, icon then name, on the header's one row. */
+.hub-scope-switcher[data-presentation="empty"] > [data-scroller]:empty { display: none; }
+.hub-scope-switcher[data-presentation="empty"] .hub-part-actions { gap: var(--hub-space-2); }
+.hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  inline-size: max-content;
+  block-size: var(--hub-header-control-h);
+  padding-inline: var(--hub-space-2);
+  white-space: nowrap;
+}
+.hub-scope-switcher[data-presentation="empty"]:not([data-density="icons"]) [data-dock-action-name] {
   display: block;
-  position: static;
-  transform: none;
 }
 .hub-exp-lens .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) solid var(--hub-line-default);

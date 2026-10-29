@@ -1,18 +1,17 @@
-import { HeaderContent } from "../../../../app/shell/HeaderContent";
 // Night Transit shell layout (design-system 4.2 Shell, 9.9; the mockup's
-// `.routebar` and `.shell`): the route bar across the top of the world --
-// ring mark and wordmark, the system destinations, a hairline separator,
-// the stations, search, the status, window controls -- then three glass
+// `.routebar` and `.shell`): the route bar across the top of the world -- ring
+// mark and wordmark, a hairline separator, the stations, the status and the
+// system destinations, then search and the window controls -- then three glass
 // panels on an 8 px gutter: the nav column (272), the stage and the context
 // column (264). The DOM order is the one of 9.2. The current Space's line
 // colour (`--space-accent`, `--night-line`) is set on the title strip and on
 // a box-less wrapper around each region, so every skin rides on the same
 // line while the world behind them never restyles when it changes.
-// HeaderContent keeps brand, flexible middle, search and captions in the owner order.
 
 import type { CSSProperties } from "react";
 import { useLocation } from "react-router";
 
+import { HeaderContent } from "../../../../app/shell/HeaderContent";
 import { spaceIdOfPath } from "../../../../app/shell/spaceTravel";
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
 import { lineColor } from "../palettes";

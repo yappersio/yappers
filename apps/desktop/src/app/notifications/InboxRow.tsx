@@ -9,7 +9,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
-import { acknowledgeInbox, markInboxUnread, removeInboxItem } from "./inboxStore";
+import { acknowledgeInbox, inboxStore, markInboxUnread, removeInboxItem } from "./inboxStore";
 import { inboxUnread, type InboxItem } from "./inboxModel";
 import { inboxDefinition, inboxTitleParts, type InboxCategory } from "./inboxRegistry";
 import { inboxCopy } from "./inboxCopy";
@@ -63,7 +63,7 @@ export function InboxRow({
   function fallbackFocus() {
     return rowRef.current
       ?? document.querySelector<HTMLElement>("[data-inbox-item]")
-      ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
+      ?? inboxStore.getState().opener;
   }
   function remove() {
     const row = rowRef.current;

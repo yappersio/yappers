@@ -268,12 +268,8 @@ function useDelayedBusyIndicator(state: HubButtonState): boolean {
 }
 
 export interface HubIconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> {
-  /** Required accessible name; also the tooltip unless `tooltipLabel` overrides it. */
+  /** Required: becomes `aria-label` and the automatic label tooltip. */
   label: string;
-  /** A short menu name when the accessible label also carries an unread count. */
-  tooltipLabel?: string;
-  /** Visible label in a measured navigation row. */
-  visibleLabel?: string;
   icon?: ReactNode;
   /** The pressed glyph, stacked in the same box, crossfaded in (design-system 6.8). */
   iconAlt?: ReactNode;
@@ -296,8 +292,6 @@ export interface HubIconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButton
 export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(function HubIconButton(
   {
     label,
-    tooltipLabel,
-    visibleLabel,
     icon,
     iconAlt,
     pressed,
@@ -327,7 +321,7 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
     onKeyDown?.(event);
   };
   return (
-    <HubTooltip content={tooltipLabel ?? label} shortcut={shortcut?.keys}>
+    <HubTooltip content={label} shortcut={shortcut?.keys}>
       <button ref={ref} {...anatomyProps("button", {
         "type": "button",
         "className": ["hub-icon-button", `hub-icon-button-${size}`, className].filter(Boolean).join(" "),
@@ -351,7 +345,6 @@ export const HubIconButton = forwardRef<HTMLButtonElement, HubIconButtonProps>(f
       })} >
           {icon ?? children}
         </span>
-        {visibleLabel && <span data-nav-name="">{visibleLabel}</span>}
         {iconAlt !== undefined && (
           <span {...anatomyProps("span", {
         "data-scope": "icon-button",

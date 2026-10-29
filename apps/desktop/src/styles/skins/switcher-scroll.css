@@ -102,9 +102,9 @@
   }
 
   .hub-scope-switcher.hub-part-actions {
-    gap: var(--hub-space-3);
+    gap: var(--hub-space-2);
     height: 100%;
-    padding: 0 var(--hub-space-0-5) 0 var(--hub-space-2);
+    padding: 0;
   }
 }
 
@@ -114,7 +114,6 @@
 .hub-exp-lens {
   [data-layout="lens"] .hub-scope-switcher.hub-part-list[data-scroller] {
     --_fade: 18px;
-    padding-inline: 16px 6px;
     scroll-padding-inline: calc(var(--_fade) + 8px);
   }
 
@@ -143,8 +142,6 @@
   .hub-scope-switcher.hub-part-actions > .hub-part-entry {
     height: 100%;
   }
-
-
 }
 
 /* ------------------------------------------------------------------------------------------ */

@@ -284,23 +284,6 @@ nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
   box-shadow: var(--hub-chrome-selected-edge);
 }
 
-/* The count hangs on the icon's top-end corner: a 14 px micro pill beside a
- * label, a dot on an icon alone. It never takes room in the row. */
-.hub-scope-sysnav.hub-part-badge {
-  position: absolute;
-  inset-block-start: calc(var(--hub-space-1) * -1);
-  inset-inline-start: calc(var(--hub-space-2) + 18px - var(--hub-space-1-5));
-  z-index: var(--hub-layer-local-raised);
-  display: flex;
-}
-
-.hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-  min-inline-size: 14px;
-  block-size: 14px;
-  padding-inline: var(--hub-space-1);
-  box-shadow: var(--hub-shadow-app-shell-1);
-}
-
 /* Switcher (default: a row of place tiles in the strip, 9.5). Only whole
  * items show; the rest wait behind "More" (hidden items keep their size out
  * of flow, so the row can measure them). */
@@ -842,6 +825,7 @@ nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
 .hub-scope-window-controls.hub-part-root {
   display: flex;
   align-self: stretch;
+  align-items: center;
   flex: none;
 }
 

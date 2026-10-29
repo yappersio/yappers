@@ -1,0 +1,121 @@
+/* The header's shared anatomy: packed edges around one flexible middle, the dock and the
+ * measured navigation. Skins (hub.skins) give it their look on top of this base. */
+.hub-scope-shell.hub-part-root {
+  --hub-header-control-h: var(--hub-control-md);
+  --hub-nav-icon-size: var(--hub-icon-lg);
+}
+.hub-scope-shell.hub-part-titlebar {
+  --hub-header-gap: var(--hub-space-2);
+  --hub-header-badge-h: var(--hub-space-3);
+  gap: var(--hub-header-gap);
+}
+.hub-part-header-middle {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-inline-size: 0;
+  block-size: 100%;
+  gap: var(--hub-header-gap);
+}
+.hub-part-header-nav {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-inline-start: auto;
+  gap: var(--hub-header-gap);
+}
+.hub-part-header-nav > .hub-part-status:empty { display: none; }
+.hub-part-header-right {
+  display: flex;
+  align-items: center;
+  flex: none;
+  block-size: 100%;
+  gap: var(--hub-space-1);
+}
+header.hub-scope-shell.hub-part-titlebar :is(
+  .hub-scope-sysnav[data-fit-axis="horizontal"], .hub-scope-window-controls.hub-part-root,
+  [data-shell-part="search"], .hub-scope-voice-chip.hub-part-root,
+  .hub-scope-status-pill.hub-part-root
+) {
+  block-size: var(--hub-header-control-h);
+  align-self: center;
+}
+.header-search { color: var(--hub-text-secondary); }
+
+/* The dock grows into the free middle; its places scroll before the navigation yields. */
+.hub-part-header-middle > .hub-scope-switcher.hub-part-root { gap: var(--hub-space-2); }
+.hub-part-header-middle > .hub-scope-switcher > [data-scroller] {
+  flex: 0 1 auto;
+  inline-size: max-content;
+  padding-inline: var(--hub-space-1);
+}
+
+/* The measured row: every control is one icon, its name, then its count. */
+.hub-scope-sysnav[data-fit-axis="horizontal"] {
+  position: relative;
+  margin: 0;
+}
+.hub-scope-sysnav[data-fit-axis="horizontal"] > .hub-part-list {
+  inline-size: max-content;
+  block-size: 100%;
+  white-space: nowrap;
+}
+.hub-scope-sysnav[data-fit-axis="horizontal"] .hub-part-entry {
+  display: flex;
+  flex: none;
+  block-size: 100%;
+  align-items: center;
+}
+.hub-scope-sysnav[data-fit-axis="horizontal"] :is(.hub-part-item,
+  [data-destination="overflow"] > .hub-scope-icon-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: max-content;
+  min-inline-size: var(--hub-control-md);
+  block-size: 100%;
+  padding-inline: var(--hub-space-2);
+  gap: var(--hub-space-1-5);
+}
+.hub-scope-sysnav .hub-part-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--hub-nav-icon-size);
+  block-size: var(--hub-nav-icon-size);
+}
+.hub-scope-sysnav .hub-part-icon svg {
+  inline-size: var(--hub-nav-icon-size);
+  block-size: var(--hub-nav-icon-size);
+}
+.hub-scope-sysnav[data-nav-mode="labels"] .hub-scope-sysnav.hub-part-label { display: block; }
+.hub-scope-sysnav[data-nav-mode="icons"] .hub-scope-sysnav.hub-part-label { display: none; }
+.hub-scope-sysnav .hub-part-badge { display: flex; }
+.hub-scope-sysnav .hub-scope-badge.hub-part-root {
+  min-inline-size: var(--hub-header-badge-h);
+  block-size: var(--hub-header-badge-h);
+  padding-inline: var(--hub-space-0-5);
+}
+/* The digits fill the chip less a hairline, in the look's badge face. */
+.hub-scope-sysnav .hub-scope-badge.hub-part-label {
+  font-size: calc(var(--hub-header-badge-h) - var(--hub-space-0-5));
+  line-height: 1;
+}
+
+/* Named, the count follows the name in the row. As an icon, it sits on the glyph's top-end
+ * corner, centred on it, outside the row's flow. */
+.hub-scope-sysnav[data-nav-mode="icons"] :is(.hub-part-item,
+  [data-destination="overflow"] > .hub-scope-icon-button) {
+  display: grid;
+  grid-template: var(--hub-nav-icon-size) / var(--hub-nav-icon-size);
+  place-content: center;
+}
+.hub-scope-sysnav[data-nav-mode="icons"] :is(.hub-part-icon, .hub-part-badge) {
+  grid-area: 1 / 1;
+}
+.hub-scope-sysnav[data-nav-mode="icons"] .hub-part-badge {
+  position: static;
+  place-self: start end;
+  margin-block-start: calc(var(--hub-header-badge-h) / -2);
+  margin-inline-end: calc(var(--hub-header-badge-h) / -2);
+}

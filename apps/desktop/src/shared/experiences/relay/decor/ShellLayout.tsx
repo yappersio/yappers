@@ -1,4 +1,3 @@
-import { HeaderContent } from "../../../../app/shell/HeaderContent";
 // Relay's shell layout (design-system 4.6 "Shell", 9.9; the mockup's
 // `.stage` grid at 1440 x 900): a 40 px title bar across the top, then the
 // 96 px door column, the 264 px nav column, the stage and the 272 px context
@@ -9,10 +8,10 @@ import { HeaderContent } from "../../../../app/shell/HeaderContent";
 // tokens; the portal covers the area right of the door column and below the
 // title bar, which stay live. The status line's pip breathes (the mockup's
 // `pip`, 2.4 s) as an ambient loop.
-// HeaderContent keeps brand, flexible middle, search and captions in the owner order.
 
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
+import { HeaderContent } from "../../../../app/shell/HeaderContent";
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { PIP_KEYS, PIP_MS } from "../portal/curves";

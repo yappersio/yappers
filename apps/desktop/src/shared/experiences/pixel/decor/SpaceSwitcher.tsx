@@ -229,7 +229,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         >
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
             <SpaceLandmark item={item} />
-
             {item.voiceLive === true && <LiveBars />}
           </span>
           <span data-scope="switcher" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
@@ -273,12 +272,12 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               <span data-scope="switcher" data-part="name" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-name">
                 {item.label}
               </span>
-            {item.unread !== null && item.unread > 0 && (
-              <b data-scope="switcher" data-part="count" data-numeric=""
-                className="hub-has-scope hub-scope-switcher hub-has-part hub-part-count">
-                {formatCount(item.unread)}
-              </b>
-            )}
+              {item.unread !== null && item.unread > 0 && (
+                <b data-scope="switcher" data-part="count" data-numeric=""
+                  className="hub-has-scope hub-scope-switcher hub-has-part hub-part-count">
+                  {formatCount(item.unread)}
+                </b>
+              )}
             </span>
           </button>
         </HubTooltip>
@@ -338,7 +337,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
 
   const { places: street, actions } = switcherSections(items);
   const signWidths = useSignWidths(list);
-  const widths = street.map(index => signWidths[items[index].id] ?? SPACE_W);
+  const widths = street.map(index => Math.max(SPACE_W, signWidths[items[index].id] ?? 0));
   let edge = 0;
   const xs = widths.map(width => {
     const centre = edge + width / 2;

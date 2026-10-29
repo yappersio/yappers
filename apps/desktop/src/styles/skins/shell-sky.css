@@ -357,8 +357,8 @@
   .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark {
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
+    width: var(--hub-header-control-h);
+    height: var(--hub-header-control-h);
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-secondary);
     transition: transform var(--hub-motion-control) var(--hub-ease-standard);
@@ -380,8 +380,8 @@
 
   /* The nav drawer's toggle (below 900 px) is a glass button like the home window. */
   .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
-    width: 38px;
-    height: 38px;
+    width: var(--hub-header-control-h);
+    height: var(--hub-header-control-h);
     border: var(--hub-line-width) solid var(--sky-line-glass);
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-secondary);
@@ -391,9 +391,7 @@
 
   /* The destinations share the glass material with the fixed edge controls. */
   .hub-scope-sysnav.hub-part-root {
-    flex: none;
     padding: 3px;
-    height: var(--hub-header-control-h);
     border-radius: var(--hub-radius-pill);
   }
 
@@ -410,9 +408,6 @@
   }
 
   .hub-scope-sysnav.hub-part-item {
-    justify-content: center;
-    height: 34px;
-    padding: 0;
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-primary);
     transition: transform var(--hub-motion-control) var(--hub-ease-standard);
@@ -438,11 +433,8 @@
 
   /* The window controls (`.winctl`). */
   .hub-scope-window-controls.hub-part-root {
-    align-self: center;
     gap: var(--hub-space-0-5);
-    margin-inline-start: var(--hub-space-1);
     padding: 3px;
-    height: var(--hub-header-control-h);
     border-radius: var(--hub-radius-pill);
   }
 
@@ -464,10 +456,6 @@
   .hub-scope-window-controls.hub-part-close:hover {
     color: var(--hub-danger-fill-fg);
     background: var(--hub-danger-fill);
-  }
-
-  .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
-    height: 30px;
   }
 
   .hub-scope-status-pill.hub-part-root {
@@ -492,23 +480,12 @@
     display: flex;
     min-width: 56px;
     height: 100%;
-    flex: 1 1 0;
-    width: auto;
-    inline-size: auto;
-    gap: var(--hub-space-2);
   }
 
   .hub-scope-switcher.hub-part-list {
-    position: relative;
-    display: flex;
-    align-items: center;
     gap: var(--hub-space-3);
     height: 100%;
-    padding: 0 var(--hub-space-0-5);
-    flex: 0 1 auto;
-    inline-size: max-content;
-    justify-content: flex-start;
-    padding-inline: var(--hub-space-1);
+    padding-block: 0;
   }
 
   /* The route between places: a dotted flight line behind the windows. */
@@ -683,7 +660,12 @@
     box-shadow: var(--sky-badge-ring);
     font-variant-numeric: tabular-nums;
     letter-spacing: 0;
-
+    inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+    min-inline-size: var(--hub-header-badge-h);
+    max-inline-size: var(--hub-space-6);
+    block-size: var(--hub-header-badge-h);
+    padding-inline: var(--hub-space-0-5);
+    font: var(--hub-type-badge);
   }
 
   /* A quiet count (a group's size, `.countbadge--quiet`), opaque over any window. */
@@ -696,7 +678,9 @@
     border-radius: var(--hub-radius-avatar);
     background: var(--sky-unread-dot);
     box-shadow: var(--sky-unread-dot-ring);
-
+    inset: var(--hub-space-2) var(--hub-space-2) auto auto;
+    inline-size: var(--hub-space-1-5);
+    block-size: var(--hub-space-1-5);
   }
 
   .hub-scope-switcher.hub-part-voice {
@@ -1520,12 +1504,21 @@
   }
 }
 
-.hub-exp-sky .hub-scope-switcher[data-empty-dock] [data-switcher-item] {
+.hub-exp-sky .hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
   border-radius: var(--hub-radius-pill);
   background: var(--hub-surface-chrome);
 }
 
-.hub-exp-sky .hub-scope-switcher[data-empty-dock] .hub-part-thumb {
+.hub-exp-sky .hub-scope-switcher[data-presentation="empty"] .hub-part-thumb-frame {
+  position: static;
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--hub-space-5);
+  block-size: var(--hub-space-5);
+}
+
+.hub-exp-sky .hub-scope-switcher[data-presentation="empty"] .hub-part-thumb {
   position: static;
   border: 0;
   inline-size: 100%;

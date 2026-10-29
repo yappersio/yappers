@@ -277,15 +277,12 @@
   height: 36px;
 }
 
-/* System destinations (`.nav`, `.navbtn`): 32 px icon buttons. */
+/* System destinations (`.nav`, `.navbtn`): ghost buttons on the route bar. */
 .hub-exp-night .hub-scope-sysnav.hub-part-list {
   gap: var(--hub-space-0-5);
 }
 
 .hub-exp-night .hub-scope-sysnav.hub-part-item {
-  justify-content: center;
-  height: 32px;
-  padding: 0;
   border-radius: var(--night-radius-nav);
   color: var(--hub-text-secondary);
 }
@@ -304,17 +301,12 @@
   box-shadow: none;
 }
 
-.hub-exp-night .hub-scope-sysnav.hub-part-icon > * {
-  width: 18px;
-  height: 18px;
-}
-
 /* The gear lives in the identity strip; Devices participates in the measured route bar. */
 .hub-exp-night .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
   display: none;
 }
 
-/* The count (`.navbtn__badge`): a sodium micro pill on the icon's top-end corner. */
+/* The count (`.navbtn__badge`): a sodium micro pill. */
 
 .hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   border-radius: var(--hub-radius-md);
@@ -340,20 +332,12 @@
   align-self: stretch;
   display: flex;
   min-width: 32px;
-  flex: 1 1 0;
-  width: auto;
-  inline-size: auto;
-  gap: var(--hub-space-2);
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-list {
   height: 100%;
   gap: 0;
-  padding: 0;
-  flex: 0 1 auto;
-  inline-size: max-content;
-  justify-content: flex-start;
-  padding-inline: var(--hub-space-1);
+  padding-block: 0;
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-entry {
@@ -630,10 +614,6 @@
 
 .hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-status-pill.hub-part-root[data-tone="danger"] .hub-part-dot {
   border-radius: var(--night-radius-line);
-}
-
-.hub-exp-night .hub-scope-window-controls.hub-part-root {
-  height: 100%;
 }
 
 .hub-exp-night .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
@@ -1601,7 +1581,7 @@
   transform: none;
 }
 
-.hub-exp-night .hub-scope-switcher[data-empty-dock] [data-action] {
+.hub-exp-night .hub-scope-switcher[data-presentation="empty"] [data-action] {
   inline-size: max-content;
   padding-inline: var(--hub-space-2);
 }

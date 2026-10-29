@@ -1,10 +1,10 @@
-import { HeaderContent } from "../../../../app/shell/HeaderContent";
 // Horizon's world fills the window. The brand, search and captions flank a centred arc
 // (design-system 4.4, 9.9); its beacons stay on the globe's limb. Smoked glass panels begin
 // just below their labels, with the world visible in the 12 px gaps. The vertical system rail
 // keeps its own lane beside nav, flexible stage and context. The brand is decorative: the
 // rail's first tab is Home. Geometry lives in styles/skins/shell-horizon.css.
 
+import { HeaderContent } from "../../../../app/shell/HeaderContent";
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
 
 export function ShellLayout({

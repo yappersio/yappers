@@ -1,6 +1,7 @@
-// Shared measured navigation: names, then icon tooltips, then individual overflow entries.
-import { InboxBell, openInbox, useInboxUnreadCount } from "../notifications/InboxCentre";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+// System navigation (design-system 9.4): Home, Messages, Workspaces, People, Spaces, the
+// notification bell and Devices, then the Settings gear. Every row control shares one anatomy
+// (icon, name, count). The header row measures its fit: names, then icons with tooltips, then
+// "More" takes destinations one at a time; the vertical rail counts how many rows fit.
 import {
   Bell,
   Boxes,
@@ -13,11 +14,7 @@ import {
   Settings,
   type LucideIcon,
 } from "lucide-react";
-import { useRef, type ReactNode } from "react";
-import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import { useVerticalNavFit } from "./useVerticalNavFit";
-import { useHorizontalNavFit } from "./useHorizontalNavFit";
-import { NAV_PRIORITY, type NavDestination } from "./horizontalNavFitModel";
+import { useRef, type HTMLAttributes, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
@@ -27,17 +24,23 @@ import {
 } from "../../features/messages/conversationStore";
 import { compareDecimalStrings } from "../../features/messages/messagesModel";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
-import { HubMenu } from "../../shared/ui/primitive/HubMenu";
+import { HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { SlidingIndicator } from "../../shared/ui/primitive/HubSegmented";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { openInbox, useInboxBell } from "../notifications/InboxCentre";
 import {
   buildSettingsRoute,
   productLocationState,
   productRoutePaths,
 } from "../router/routeDescriptors";
+import { NAV_PRIORITY, type NavDestination } from "./horizontalNavFitModel";
 import { useShellMetrics, type SystemDestination } from "./RegionSlots";
+import { useHorizontalNavFit } from "./useHorizontalNavFit";
+import { useVerticalNavFit } from "./useVerticalNavFit";
 
 type Destination = SystemDestination;
 
@@ -52,13 +55,18 @@ const DESTINATIONS: readonly { id: Destination; icon: LucideIcon }[] = [
 ];
 
 const INDICATOR_GROUP = "shell:sysnav:indicator";
+/** Lucide's drawing size; the skin shows every glyph at `--hub-nav-icon-size`. */
+const GLYPH = 18;
 
-function formatIconCount(value: number): string {
-  return value > 9 ? "9+" : String(value);
+/** An icon alone has room for one digit; a named control shows two. */
+function formatCount(value: number, compact: boolean): string {
+  const cap = compact ? 9 : 99;
+  return value > cap ? `${cap}+` : String(value);
 }
 
-function formatCount(value: number): string {
-  return value > 99 ? "99+" : String(value);
+function NavCount({ value, compact }: { value: number; compact: boolean }) {
+  return <HubBadge kind="attention" tone="danger" emphasis="solid" size="xs" value={value}
+    format={(n) => formatCount(n, compact)} />;
 }
 
 function isUnder(pathname: string, path: string): boolean {
@@ -96,162 +104,120 @@ function usePendingRequests(): number {
   );
 }
 
-interface SysnavLinkProps {
-  to: string;
-  active: boolean;
-  accountId: string;
-  /** The accessible name (with the attention count when there is one). */
-  label: string;
+interface NavFaceProps {
+  icon: ReactNode;
   /** The visible name; none for the gear. */
   name: string | null;
-  icon: ReactNode;
-  badge: ReactNode;
+  count: number;
+  compact: boolean;
+  active: boolean;
+}
+
+/** The anatomy every row control shares: icon, visible name, count, current marker. */
+function NavFace({ icon, name, count, compact, active }: NavFaceProps) {
+  return (
+    <>
+      <span data-scope="sysnav" data-part="icon" aria-hidden="true"
+        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-icon">
+        {icon}
+      </span>
+      {name !== null && (
+        <span data-scope="sysnav" data-part="label" data-type="nav-item" aria-hidden="true"
+          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-label">
+          {name}
+        </span>
+      )}
+      {count > 0 && (
+        <span data-scope="sysnav" data-part="badge" aria-hidden="true"
+          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-badge">
+          <NavCount value={count} compact={compact} />
+        </span>
+      )}
+      {active && (
+        <SlidingIndicator group={INDICATOR_GROUP} data-scope="sysnav" data-part="indicator"
+          aria-hidden="true"
+          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-indicator" />
+      )}
+    </>
+  );
+}
+
+interface NavEntryProps extends HTMLAttributes<HTMLLIElement> {
+  id: NavDestination | "overflow";
+  /** Folded into "More": it leaves the layout and stays in the DOM for the fit probe. */
+  folded?: boolean;
+  count?: number;
+}
+
+function NavEntry({ id, folded = false, count = 0, children, ...rest }: NavEntryProps) {
+  return (
+    <li {...rest} data-scope="sysnav" data-part="entry" data-destination={id}
+      data-nav-count={count ? formatCount(count, false) : undefined}
+      data-fit-hidden={folded ? "" : undefined} style={folded ? { display: "none" } : undefined}
+      className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry">
+      {children}
+    </li>
+  );
+}
+
+interface SysnavLinkProps extends NavFaceProps {
+  to: string;
+  accountId: string;
+  /** The accessible name: the visible name, with the attention count when there is one. */
+  label: string;
   tooltip: boolean;
   fallback: boolean;
 }
 
-function SysnavLink({
-  to,
-  active,
-  accountId,
-  label,
-  name,
-  icon,
-  badge,
-  tooltip,
-  fallback,
-}: SysnavLinkProps) {
-  const link = (
-    <Link
-      to={to}
-      state={productLocationState(accountId)}
-      aria-label={label}
-      aria-current={active ? "page" : undefined}
-      data-scope="sysnav"
-      data-part="item"
-      data-kind={name === null ? "settings" : "destination"}
-      data-route-focus-fallback={fallback ? "" : undefined}
-      className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item"
-    >
-      <span
-        data-scope="sysnav"
-        data-part="icon"
-        aria-hidden="true"
-        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-icon"
-      >
-        {icon}
-      </span>
-      {name !== null && (
-        <span
-          data-scope="sysnav"
-          data-part="label"
-          data-type="nav-item"
-          aria-hidden="true"
-          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-label"
-        >
-          {name}
-        </span>
-      )}
-      {badge}
-      {active && (
-        <SlidingIndicator
-          group={INDICATOR_GROUP}
-          data-scope="sysnav"
-          data-part="indicator"
-          aria-hidden="true"
-          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-indicator"
-        />
-      )}
-    </Link>
-  );
+function SysnavLink({ to, accountId, label, tooltip, fallback, ...face }: SysnavLinkProps) {
   return (
     <HubTooltip content={label} disabled={!tooltip}>
-      {link}
+      <Link to={to} state={productLocationState(accountId)} aria-label={label}
+        aria-current={face.active ? "page" : undefined} data-scope="sysnav" data-part="item"
+        data-kind={face.name === null ? "settings" : "destination"}
+        data-route-focus-fallback={fallback ? "" : undefined}
+        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item">
+        <NavFace {...face} />
+      </Link>
     </HubTooltip>
   );
 }
 
-interface DestinationEntryProps {
-  id: Destination;
-  icon: LucideIcon;
-  accountId: string;
-  /** What needs the user there (0: nothing). */
-  count: number;
-  hidden?: boolean;
-  compact: boolean;
+/** The bell is a row control like the others; it opens the inbox instead of a route. */
+function BellEntry({ bell, folded, face }: {
+  bell: ReturnType<typeof useInboxBell>; folded: boolean; face: Omit<NavFaceProps, "active">;
+}) {
+  return (
+    <NavEntry id="activity" folded={folded} count={face.count}>
+      <HubTooltip content={bell.props["aria-label"]} disabled={!face.compact}>
+        <button type="button" {...bell.props} data-scope="sysnav" data-part="item"
+          data-kind="destination"
+          className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item">
+          <NavFace {...face} active={false} />
+        </button>
+      </HubTooltip>
+    </NavEntry>
+  );
 }
 
-function DestinationEntry({
-  id, icon: Icon, accountId, count, hidden, compact,
-}: DestinationEntryProps) {
-  const { messages } = useI18n();
-  const { pathname } = useLocation();
-  const text = messages.shell;
-  const label =
-    id === "people" && count > 0
-      ? text.sysnav.peopleAttention(count)
-      : id === "activity" && count > 0
-        ? text.sysnav.activityAttention(count)
-        : id === "messages" && count > 0
-          ? text.sysnav.messagesUnread(count)
-          : text.routes[id];
-  if (id === "activity")
-    return (
-      <li
-        data-scope="sysnav"
-        data-part="entry"
-        data-destination="activity"
-        data-nav-count={formatIconCount(count)}
-        data-fit-hidden={hidden ? "" : undefined}
-        style={{ display: hidden ? "none" : undefined }}
-        inert={hidden || undefined}
-        aria-hidden={hidden || undefined}
-        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
-      >
-        <InboxBell name={text.routes.activity} compact={compact} />
-      </li>
-    );
+interface MoreEntryProps {
+  shown: boolean;
+  label: string;
+  /** The folded destinations' summed count. */
+  count: number;
+  /** "More" stands in for the bell as the inbox's origin while the bell is folded. */
+  holdsBell: boolean;
+  items: readonly HubMenuEntry[];
+}
+
+function MoreEntry({ shown, label, count, holdsBell, items }: MoreEntryProps) {
   return (
-    <li
-      data-scope="sysnav"
-      data-part="entry"
-      data-destination={id}
-      data-nav-count={formatCount(count)}
-      data-fit-hidden={hidden ? "" : undefined}
-      style={{ display: hidden ? "none" : undefined }}
-      inert={hidden || undefined}
-      aria-hidden={hidden || undefined}
-      className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
-    >
-      <SysnavLink
-        to={productRoutePaths[id]}
-        active={isUnder(pathname, productRoutePaths[id])}
-        accountId={accountId}
-        label={label}
-        name={text.routes[id]}
-        icon={<Icon size={18} />}
-        tooltip={compact}
-        fallback={id === "home"}
-        badge={
-          count > 0 ? (
-            <span
-              data-scope="sysnav"
-              data-part="badge"
-              className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-badge"
-            >
-              <HubBadge
-                kind="attention"
-                tone="danger"
-                emphasis="solid"
-                size="xs"
-                value={count}
-                format={compact ? formatIconCount : formatCount}
-              />
-            </span>
-          ) : null
-        }
-      />
-    </li>
+    <NavEntry id="overflow" folded={!shown} data-inbox-origin={holdsBell ? "" : undefined}>
+      {/* A fresh menu each time "More" returns: an open one never outlives its trigger. */}
+      <HubMenu key={String(shown)} label={`${label}${count ? ` (${count})` : ""}`} items={items}
+        trigger={{ kind: "icon", icon: <MoreHorizontal size={GLYPH} />,
+          badge: count ? <NavCount value={count} compact /> : undefined }} />
+    </NavEntry>
   );
 }
 
@@ -264,48 +230,55 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const vertical = experience === "horizon";
   const root = useRef<HTMLElement>(null);
   const capacity = useVerticalNavFit(root, vertical, DESTINATIONS.length + 1);
-  const pending = usePendingRequests();
-  const unread = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
-  const activity = useInboxUnreadCount();
-  const fit = useHorizontalNavFit(root, !vertical,
-    `${locale}:${experience}:${pathname}:${pending}:${unread}:${activity}`);
+  const bell = useInboxBell();
+  const counts: Partial<Record<Destination, number>> = {
+    people: usePendingRequests(),
+    messages: useStore(conversationStore, (state) => unreadDirectMessages(state.entries)),
+    activity: bell.count,
+  };
+  const fit = useHorizontalNavFit(root, !vertical, [locale, experience, pathname,
+    counts.people, counts.messages, counts.activity].join(":"));
   const compact = vertical ? compactNav : fit.icons;
   const text = messages.shell;
-  const counts: Partial<Record<Destination, number>> = {
-    people: pending, messages: unread, activity,
-  };
   const available = DESTINATIONS.filter(({ id }) => !(id === "workspaces" && isMobileRuntime()));
   const hidden = new Set<NavDestination>(vertical
-    ? capacity < DESTINATIONS.length + 1
-      ? NAV_PRIORITY.slice(Math.max(0, capacity - 1))
-      : []
+    ? capacity < DESTINATIONS.length + 1 ? NAV_PRIORITY.slice(Math.max(0, capacity - 1)) : []
     : fit.hidden);
   const overflow = hidden.size > 0;
-  const shown = available.filter(({ id }) =>
-    !vertical || !hidden.has(id),
-  );
-  const hiddenCount = available
-    .filter(({ id }) => hidden.has(id))
-    .reduce((total, { id }) => total + (counts[id] ?? 0), 0);
-  const overflowItems = available
-    .filter(({ id }) => hidden.has(id))
-    .map(({ id, icon: Icon }) => ({
+  const name = (id: Destination) => id === "activity" ? bell.title : text.routes[id];
+  const folded = available.filter(({ id }) => hidden.has(id));
+  const foldedCount = folded.reduce((total, { id }) => total + (counts[id] ?? 0), 0);
+  const settingsRoute = buildSettingsRoute("appearance");
+  const go = (to: string) => navigate(to, { state: productLocationState(accountId) });
+  const menuItems = [
+    ...folded.map(({ id, icon: Icon }) => ({
       id,
-      label: `${text.routes[id]}${counts[id] ? ` (${formatCount(counts[id]!)})` : ""}`,
-      icon: <Icon size={18} />,
-      onSelect: () => {
-        if (id === "activity") {
-          openInbox(root.current?.querySelector<HTMLButtonElement>(
-            '[data-destination="overflow"] button',
-          ) ?? null);
-        }
-        else navigate(productRoutePaths[id], { state: productLocationState(accountId) });
-      },
-    }));
-  const entries = shown.map(({ id, icon }) => (
-    <DestinationEntry key={id} id={id} icon={icon} accountId={accountId} count={counts[id] ?? 0}
-      compact={compact} hidden={!vertical && hidden.has(id)} />
-  ));
+      label: `${name(id)}${counts[id] ? ` (${formatCount(counts[id]!, false)})` : ""}`,
+      icon: <Icon size={GLYPH} />,
+      onSelect: () => (id === "activity" ? openInbox() : go(productRoutePaths[id])),
+    })),
+    ...(hidden.has("settings") ? [{
+      id: "settings", label: text.sysnav.settings, icon: <Settings size={GLYPH} />,
+      onSelect: () => go(settingsRoute),
+    }] : []),
+  ];
+  const shown = available.filter(({ id }) => !vertical || !hidden.has(id));
+  const entries = shown.map(({ id, icon: Icon }) => {
+    const count = counts[id] ?? 0;
+    const face = { icon: <Icon size={GLYPH} />, name: name(id), count, compact };
+    if (id === "activity") {
+      return <BellEntry key={id} bell={bell} folded={hidden.has(id)} face={face} />;
+    }
+    const label = id === "people" && count > 0 ? text.sysnav.peopleAttention(count)
+      : id === "messages" && count > 0 ? text.sysnav.messagesUnread(count) : text.routes[id];
+    return (
+      <NavEntry key={id} id={id} folded={hidden.has(id)} count={count}>
+        <SysnavLink {...face} to={productRoutePaths[id]} accountId={accountId} label={label}
+          active={isUnder(pathname, productRoutePaths[id])} tooltip={compact}
+          fallback={id === "home"} />
+      </NavEntry>
+    );
+  });
 
   return (
     <nav
@@ -316,72 +289,22 @@ export function SystemNav({ accountId }: { accountId: string }) {
       data-overflow={overflow ? "" : undefined}
       data-nav-mode={compact ? "icons" : "labels"}
       data-fit-axis={vertical ? "vertical" : "horizontal"}
-      data-fit-ready={fit.ready ? "" : undefined}
-      style={{ opacity: fit.ready ? undefined : 0 }}
-      inert={!fit.ready || undefined}
-      aria-hidden={!fit.ready || undefined}
       aria-label={text.regions.sysnav}
       className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-root"
     >
-      <ul
-        data-scope="sysnav"
-        data-part="list"
-        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list"
-      >
+      <ul data-scope="sysnav" data-part="list"
+        className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-list">
         {entries}
         {(!vertical || !overflow) && (
-          <li
-            data-scope="sysnav"
-            data-part="entry"
-            data-destination="settings"
-            data-fit-hidden={hidden.has("settings") ? "" : undefined}
-            style={{ display: hidden.has("settings") ? "none" : undefined }}
-            inert={hidden.has("settings") || undefined}
-            aria-hidden={hidden.has("settings") || undefined}
-            className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
-          >
-            <SysnavLink
-              to={buildSettingsRoute("appearance")}
-              active={isUnder(pathname, productRoutePaths.settings)}
-              accountId={accountId}
-              label={text.sysnav.settings}
-              name={null}
-              icon={<Settings size={18} />}
-              tooltip
-              fallback={false}
-              badge={null}
-            />
-          </li>
+          <NavEntry id="settings" folded={hidden.has("settings")}>
+            <SysnavLink to={settingsRoute} accountId={accountId} label={text.sysnav.settings}
+              name={null} icon={<Settings size={GLYPH} />} count={0} compact={compact}
+              active={isUnder(pathname, productRoutePaths.settings)} tooltip fallback={false} />
+          </NavEntry>
         )}
         {(!vertical || overflow) && (
-          <li className="hub-scope-sysnav hub-part-entry" data-destination="overflow"
-            data-fit-hidden={!overflow ? "" : undefined}
-            style={{ display: !overflow ? "none" : undefined }}
-            inert={!overflow || undefined} aria-hidden={!overflow || undefined}>
-            <HubMenu
-              label={`${text.sysnav.more}${hiddenCount ? ` (${hiddenCount})` : ""}`}
-              trigger={{
-                kind: "icon",
-                tooltipLabel: text.sysnav.more,
-                icon: <MoreHorizontal size={18} />,
-                badge: hiddenCount ? <HubBadge kind="attention" tone="danger"
-                  value={hiddenCount} format={formatIconCount} /> : undefined,
-              }}
-              items={[
-                ...overflowItems,
-                ...(hidden.has("settings") ? [{
-                  id: "settings",
-                  label: text.sysnav.settings,
-                  icon: <Settings size={18} />,
-                  onSelect: () => {
-                    navigate(buildSettingsRoute("appearance"), {
-                      state: productLocationState(accountId),
-                    });
-                  },
-                }] : []),
-              ]}
-            />
-          </li>
+          <MoreEntry shown={overflow} label={text.sysnav.more} count={foldedCount}
+            holdsBell={hidden.has("activity")} items={menuItems} />
         )}
       </ul>
     </nav>

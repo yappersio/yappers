@@ -23,8 +23,6 @@ export const shellMessages = {
   sysnav: {
     more: "More",
     peopleAttention: (count: number) => `People, ${count} pending request${count === 1 ? "" : "s"}`,
-    activityAttention: (count: number) =>
-      `Activity, ${count} item${count === 1 ? " needs" : "s need"} attention`,
     messagesUnread: (count: number) => `Messages, ${count} unread`,
     settings: "Settings",
   },

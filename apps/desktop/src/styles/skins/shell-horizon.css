@@ -281,7 +281,6 @@
     /* The dock shows its labels from 1440 px, in a column of its own; below that it is icons with
        tooltips (test round 1). */
     --hub-sysnav-labels-from: 1440;
-    --hub-nav-icon-size: 19px;
     --_dock-w: var(--hub-layout-ornament-w);
     --hub-context-toggle: overlay;
     /* C18 owner rest-state rule: reserve Members at1060px when at least320px of chat fits.
@@ -888,7 +887,7 @@
     min-inline-size: var(--hub-header-badge-h);
     block-size: var(--hub-header-badge-h);
     padding: 0 var(--hub-space-0-5);
-    font: 700 var(--hub-header-badge-font)/var(--hub-header-badge-h) var(--hub-font-ui);
+    font: var(--hub-type-badge);
     position: absolute;
     display: grid;
     place-items: center;
@@ -937,11 +936,11 @@
     transform: translateX(round(nearest, -50%, 1px));
   }
 
-  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock]))
+  [data-presentation="dock"]
     .hub-scope-switcher.hub-part-entry[data-arc-action] {
     position: absolute; width: 40px; height: 40px;
   }
-  :where(.hub-scope-switcher.hub-part-root:not([data-empty-dock]))
+  [data-presentation="dock"]
     .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
     display: grid; place-items: center; width: 40px; height: 40px;
     border: var(--hub-line-width) dashed var(--hub-line-default);
@@ -998,14 +997,6 @@
     border-radius: var(--hub-radius-panel);
   }
 
-  .hub-scope-sysnav[data-nav-mode="icons"] :is(.hub-part-item, .sysnav-control,
-    .hub-scope-icon-button.hub-part-root) {
-    display: flex;
-    padding-inline: 0;
-    justify-content: center;
-    gap: var(--hub-space-0-5);
-  }
-
   .hub-scope-sysnav.hub-part-list {
     flex-direction: column;
     align-items: stretch;
@@ -1016,7 +1007,8 @@
     display: block;
   }
 
-  .hub-scope-sysnav.hub-part-item {
+  .hub-scope-sysnav.hub-part-item,
+  .hub-scope-sysnav [data-destination="overflow"] > .hub-scope-icon-button.hub-part-root {
     gap: 12px;
     width: calc(var(--_dock-w) - 12px);
     height: 40px;
@@ -1024,6 +1016,13 @@
     border-radius: var(--hub-radius-control);
     color: var(--hub-text-secondary);
     white-space: nowrap;
+  }
+
+  /* Named rows start at their icon; "More" lines up with them. */
+  .hub-scope-sysnav[data-nav-mode="labels"]
+    [data-destination="overflow"] > .hub-scope-icon-button.hub-part-root {
+    display: flex;
+    align-items: center;
   }
 
   .hub-scope-sysnav.hub-part-item:hover {
@@ -2365,18 +2364,7 @@
   .hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc-action] { margin-block-start: 56px; }
 }
 
- .hub-exp-horizon .hub-scope-sysnav [data-destination="overflow"]
-  > .hub-scope-icon-button.hub-part-root {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-3);
-  block-size: 40px;
-  inline-size: calc(var(--_dock-w) - 12px);
-  justify-content: flex-start;
-  padding-inline: 11px;
-}
-
-.hub-exp-horizon .hub-scope-switcher[data-empty-dock] > .hub-part-list {
+.hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] > .hub-part-list {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2386,22 +2374,12 @@
   block-size: var(--hub-control-md);
   transform: translateX(round(nearest, -50%, 1px));
 }
-.hub-exp-horizon .hub-scope-switcher[data-empty-dock] [data-arc-action] {
+.hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] [data-arc-action] {
   position: static;
   inline-size: auto;
   block-size: auto;
 }
-.hub-exp-horizon .hub-scope-switcher[data-empty-dock] [data-action] {
+.hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] [data-action] {
   border-radius: var(--hub-radius-pill);
   border: var(--hub-line-width) dashed var(--hub-line-default);
-}
-
-.hub-exp-horizon .sysnav-control {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  inline-size: calc(var(--_dock-w) - 12px);
-  block-size: 40px;
-  padding-inline: 11px;
-  gap: 12px;
 }

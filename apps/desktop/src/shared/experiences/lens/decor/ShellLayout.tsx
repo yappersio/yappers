@@ -1,4 +1,3 @@
-import { HeaderContent } from "../../../../app/shell/HeaderContent";
 // Aperture's frame-coloured title band holds the aperture mark, flexible dock/navigation,
 // status and caption controls (design-system 4.3, 9.9). Below it, sidebar, stage and inspector
 // share the shell gutter. Each panel owns its reading plate; the transparent sheet groups
@@ -8,6 +7,7 @@ import { HeaderContent } from "../../../../app/shell/HeaderContent";
 import { useCallback, useEffect } from "react";
 import { useStore } from "zustand";
 
+import { HeaderContent } from "../../../../app/shell/HeaderContent";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
 import { textures } from "../../../ui/portal/textureCache";

@@ -8,7 +8,8 @@
     var(--hub-px) 0 0 var(--_nc);
 }
 .hub-exp-pixel [data-layout="pixel"] :is(
-  .hub-scope-sysnav.hub-part-root, .hub-scope-switcher[data-empty-dock] [data-switcher-item]
+  .hub-scope-sysnav.hub-part-root,
+  .hub-scope-switcher[data-presentation="empty"] [data-switcher-item]
 ) {
 
     --hub-shadow-skins-shell-pixel-2: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
