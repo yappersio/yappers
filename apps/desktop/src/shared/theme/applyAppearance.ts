@@ -128,7 +128,6 @@ export function writeEffective(effective: EffectiveAppearance, root: HTMLElement
   root.dataset.hubPortals = effective.portals;
   root.dataset.hubAmbient = effective.ambient;
   root.dataset.hubDensity = effective.density;
-  root.dataset.hubRelayLabels = effective.relayLabels;
   root.style.colorScheme = effective.scheme;
   root.style.setProperty("--hub-dpr", String(effective.dpr));
 }

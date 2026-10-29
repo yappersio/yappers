@@ -63,10 +63,7 @@ const PANE_SURFACES: Readonly<Record<GlassPane, string>> = {
   nav: '[data-scope="shell"][data-part="nav"]',
   stage: '[data-scope="shell"][data-part="stage"]',
   context: '[data-scope="shell"][data-part="context"][data-state="docked"] > [data-scope="sheet"][data-part="content"]',
-  pills: [
-    '[data-scope="status-pill"][data-part="root"]:not([data-quiet])',
-    '[data-scope="switcher"][data-part="item"][data-pill]',
-  ].join(", "),
+  pills: '[data-scope="status-pill"][data-part="root"]:not([data-quiet])',
 };
 
 interface PaneBox extends FrostBox {

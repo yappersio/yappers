@@ -11,7 +11,8 @@ export function collectHeaderBadges() {
   const candidates = [...header.querySelectorAll([
     '[data-scope="badge"][data-part="root"]', '[data-scope="switcher"][data-part="badge"]',
     '[data-scope="switcher"][data-part="dot"]', '[data-scope="switcher"][data-part="count"]',
-    '[data-scope="horizon-beacon"][data-part="badge"]', '[data-scope="relay-door"][data-part="badge"]',
+    '[data-scope="horizon-beacon"][data-part="badge"]',
+    '[data-scope="relay-door"][data-part="badge"]',
   ].join(','))].filter(visible).map(node => ({ node, pseudo: false }));
   for (const node of header.querySelectorAll('[data-switcher-item][data-join-requests]')) {
     const css = getComputedStyle(node, '::before');
@@ -49,7 +50,8 @@ export function collectHeaderBadges() {
     if (b.width < .5 || b.height < .5) continue;
     const control = badge.closest('button,a[href]');
     if (!control) { issues.push({ kind: 'badge-without-control' }); continue; }
-    const c = rect(control), name = control.getAttribute('aria-label') || control.textContent.trim();
+    const c = rect(control);
+    const name = control.getAttribute('aria-label') || control.textContent.trim();
     const scroller = badge.closest('[data-scroller]');
     if (scroller && !overlap(b, rect(scroller))) continue;
     const record = { control: name, scope: pseudo ? 'join-requests' : badge.dataset.scope,
@@ -77,7 +79,8 @@ export function collectHeaderBadges() {
       // Typography's transparent ink padding has matching negative margins.
       const top = l.top + (parseFloat(css.paddingTop) || 0) * scale;
       const bottom = l.bottom - (parseFloat(css.paddingBottom) || 0) * scale;
-      if (l.left < b.left - .5 || l.right > b.right + .5 || top < b.top - .5 || bottom > b.bottom + .5) {
+      if (l.left < b.left - .5 || l.right > b.right + .5 ||
+        top < b.top - .5 || bottom > b.bottom + .5) {
         issues.push({ kind: 'badge-text-outside-chip', ...record });
       }
     }
@@ -87,7 +90,8 @@ export function collectHeaderBadges() {
       issues.push({ kind: 'badge-outside-frame', ...record });
     }
     for (const neighbour of controls) {
-      if (neighbour === control || control.contains(neighbour) || neighbour.contains(control)) continue;
+      if (neighbour === control || control.contains(neighbour) ||
+        neighbour.contains(control)) continue;
       // A neighbour scrolled out of its row is clipped there and paints nothing here.
       const n = rect(neighbour), clip = neighbour.closest('[data-scroller]');
       const shown = clip ? { left: Math.max(n.left, rect(clip).left),

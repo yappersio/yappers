@@ -38,7 +38,7 @@ import {
 } from "../portal/curves";
 import { BarBuildingsContext, useBarBuildings, useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
-import { LANDMARK_FIRST_X, horizonY } from "./skyline";
+import { LANDMARK_FIRST_X, LANDMARK_PITCH, horizonY } from "./skyline";
 import { useSignWidths } from "./useSignWidths";
 
 const SKELETON_ITEMS = 4;
@@ -48,6 +48,8 @@ const ACTION_W = SPACE_W;
 /** The gaps before the crane and before the door (the mockup's `x + 2` after `x += 96` and `x += 70`). */
 const CREATE_LEAD = 4;
 const JOIN_LEAD = 4;
+/** The gap between the street's landmarks: the mockup's pitch less a landmark. */
+const STREET_GAP = LANDMARK_PITCH - SPACE_W;
 /** The room kept between the skyline and the search plate. */
 const TRAIL_ROOM = 16;
 
@@ -341,11 +343,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   let edge = 0;
   const xs = widths.map(width => {
     const centre = edge + width / 2;
-    edge += width + CREATE_LEAD;
+    edge += width + STREET_GAP;
     return centre;
   });
   const pinned = actionCentres(actions.map((index) => items[index]));
-  const content = Math.max(0, edge - CREATE_LEAD);
+  const content = Math.max(0, edge - STREET_GAP);
 
   // The street's room: from its start to the search plate, less the kept gap and the pinned
   // crane and door (observed, never in a commit).

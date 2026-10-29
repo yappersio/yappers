@@ -42,6 +42,7 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
         pending.push({ id, key, probe });
       }
       for (const { id, key, probe } of pending) {
+        // And the plate's 1 px edge on each side, a shadow outside the sign's box.
         next[id] = Math.ceil(probe.getBoundingClientRect().width / scale) + 2;
         cache.set(id, { key, width: next[id] });
       }
@@ -51,8 +52,9 @@ export function useSignWidths(list: RefObject<HTMLUListElement | null>) {
       setWidths(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     };
     const fontsChanged = () => { cache.clear(); schedule(); };
-    observe();
-    void document.fonts.ready.then(schedule);
+    // Measured before the first paint, again once the fonts are in.
+    measure();
+    void document.fonts.ready.then(fontsChanged);
     document.fonts.addEventListener("loadingdone", fontsChanged);
     return () => {
       live = false;

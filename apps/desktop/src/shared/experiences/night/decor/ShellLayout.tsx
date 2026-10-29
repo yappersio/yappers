@@ -53,7 +53,7 @@ export function ShellLayout({
         <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
           search={search} windowControls={windowControls}
           divider={<span data-scope="night-route" data-part="separator" aria-hidden="true"
-            className="hub-scope-night-route hub-part-separator" />} />
+            className="hub-has-scope hub-scope-night-route hub-has-part hub-part-separator" />} />
       </header>
       <div data-scope="night-line" data-part="region" style={style}
         className="hub-has-scope hub-scope-night-line hub-has-part hub-part-region"

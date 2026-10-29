@@ -930,7 +930,6 @@
 
   @container hub-shell (width < 900px) {
     .hub-scope-shell.hub-part-titlebar {
-      gap: var(--hub-space-1);
       --hub-header-gap: var(--hub-space-1);
     }
     .hub-scope-shell.hub-part-layout[data-layout="sky"] {
@@ -954,6 +953,9 @@
   }
 }
 
+/* Reduced transparency (solid material): the pills turn to cream paper, the glass layer goes.
+   The tinted material has no baked glass: the pills take the denser paper of a hovered pill,
+   so the sharp world does not show through. */
 :root[data-hub-material="solid"].hub-exp-sky {
   --sky-header-material: var(--hub-surface-chrome-solid);
 }

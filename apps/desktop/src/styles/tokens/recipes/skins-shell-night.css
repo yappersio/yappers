@@ -36,7 +36,6 @@
     --hub-shadow-skins-shell-night-5: 0 0 6px 1px var(--night-seg-b);
 }
 
-
 .hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-status-pill.hub-part-dot {
 
     --hub-shadow-skins-shell-night-8: 0 0 0 2px var(--hub-surface-chrome-solid), 0 0 8px var(--_dot, var(--hub-positive));

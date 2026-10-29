@@ -40,11 +40,12 @@ const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
-/** The bell, or the header menu holding it while the nav has no room for it. */
+/** The bell, or the header menu holding it while the nav has no room for it. WebKit before
+ * 17.4 (iOS 16.4 is supported) has no `checkVisibility`. */
 function inboxOpener(origin: HTMLElement | null): HTMLElement | null {
   return [origin, ...document.querySelectorAll<HTMLElement>(
     "[data-inbox-bell], [data-inbox-origin] button",
-  )].find((node) => node?.checkVisibility()) ?? null;
+  )].find((node) => node && (node.checkVisibility?.() ?? node.offsetParent !== null)) ?? null;
 }
 export function openInbox(origin: HTMLElement | null = null) {
   const opener = inboxOpener(origin);

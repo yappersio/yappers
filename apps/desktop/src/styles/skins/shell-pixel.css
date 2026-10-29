@@ -23,7 +23,6 @@
   --pixel-ink-500: #566f81; /* --ink-500: .place-meta, .search-plate, the channel start's text */
   --pixel-ink-600: #3f5a6d; /* --ink-600: .kbd, the card's kicker */
   --pixel-ink-200: #cfdbe5; /* --ink-200: .kbd's shelf, the card's empty meter */
-  --pixel-ink-100: #e4ecf2; /* --ink-100: .kbd */
   --pixel-line-warm: #ece4d0; /* --line-warm: .chead's rule, .day's dashes */
   --pixel-surface-chat: #fffdf8; /* --surface-chat: .main, .chead */
   --pixel-plate: rgba(255, 252, 242, 0.94); /* .icon-plate: a control on the place art */
@@ -92,7 +91,6 @@
   --pixel-ink-500: #8fa6b8;
   --pixel-ink-600: #aebfcc;
   --pixel-ink-200: #243a4a;
-  --pixel-ink-100: #1e3a52;
   --pixel-line-warm: #243a4a;
   --pixel-surface-chat: #0e1d2b;
   --pixel-plate: rgba(21, 41, 59, 0.94);
@@ -221,7 +219,6 @@
     var(--pixel-bar-5) 54px
   );
   display: flex;
-  gap: var(--hub-space-2);
 }
 
 .hub-exp-pixel .hub-scope-skyline.hub-part-art {
@@ -283,7 +280,7 @@
   image-rendering: pixelated;
 }
 
-/* The home dome: the wordmark as the Home link (x 12 to 76), its sign on the ground. */
+/* The home dome: the wordmark as the Home link, its sign on the ground. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand {
   z-index: var(--hub-layer-local-raised);
   display: flex;
@@ -421,7 +418,7 @@
   background: var(--pixel-dock-rule);
 }
 
-/* The Messages count (`.dock-btn .badge`), the Activity dot (`.dock-btn .dot`). */
+/* A destination's count (`.dock-btn .badge`). */
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   --_nc: var(--pixel-badge);
@@ -436,10 +433,9 @@
 }
 
 /* ======================================================================
-   LANDMARKS (the mockup's .lm): the switcher from x 270, every item placed by its centre.
+   LANDMARKS (the mockup's .lm): the switcher, every item placed by its centre.
    ====================================================================== */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-root {
-  /* Five system destinations plus their four grid seams and one clear gap. */
   z-index: var(--hub-layer-local-raised);
   height: var(--hub-layout-chrome-h);
   min-width: 0;
@@ -620,16 +616,13 @@
   font-weight: 700;
 }
 
-/* The mention count (`.badge.ment`): 4 px in from the sprite's end, 6 px above its top. */
+/* The mention count (`.badge.ment`), in the landmark's top-end corner (the rule at the end). */
 .hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"]
   .hub-scope-switcher.hub-part-badge[data-kind="count"] {
   --_nc: var(--pixel-badge);
-  position: absolute;
-  inset: -6px auto auto calc(100% - 4px);
   display: inline-grid;
   place-items: center;
   min-width: 18px;
-  max-inline-size: none;
   height: 16px;
   padding: 0 4px;
   color: var(--pixel-badge-ink);
@@ -723,7 +716,7 @@
 }
 
 /* ======================================================================
-   THE BAR'S RIGHT: the search plate, the status sign on the ground, the window controls.
+   THE BAR'S RIGHT: the search, the status sign, the window controls.
    ====================================================================== */
 
 /* The status sign (`.net-sign`): four green bars, the last blinking (ambient), and the word. The
@@ -792,7 +785,7 @@
   background: var(--_dot);
 }
 
-/* The window controls (`.winctl`): 46 x 32 at the bar's top end. */
+/* The window controls (`.winctl`) at the bar's top end. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls.hub-part-root {
   z-index: var(--hub-layer-local-raised);
   position: relative;
@@ -1747,7 +1740,7 @@
   block-size: var(--hub-control-md);
   margin-block-start: var(--hub-space-4);
 }
-.hub-exp-pixel .header-search { color: var(--pixel-cream); }
+.hub-exp-pixel [data-shell-part="search"] { color: var(--pixel-cream); }
 .hub-exp-pixel [data-layout="pixel"]
   .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) {
   inline-size: calc(var(--hub-space-8) + var(--hub-space-10));

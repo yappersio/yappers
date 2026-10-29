@@ -196,7 +196,6 @@ function BeaconEntry({
       ) : (
         <HubTooltip content={item.label}>{beacon}</HubTooltip>
       )}
-
       {item.kind === "space" && item.voiceLive === true && (
         <span data-scope="horizon-beacon" data-part="voice" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-voice">
           <AudioLines size={10} />
@@ -287,7 +286,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       const tall = (label: HTMLElement) => label.getBoundingClientRect().height / scale;
       for (const entry of element.querySelectorAll<HTMLElement>('[data-arc]:not([data-far])')) {
         const label = entry.querySelector<HTMLElement>('[data-scope="horizon-beacon"][data-part="label"]');
-        const css = getComputedStyle(entry);
+        // The destination pose is the entry's own style (the computed one glides there).
+        const css = entry.style;
         // Reserve the destination pose, even while a formerly hidden label fades in.
         // Its animated opacity can still be zero during this resize measurement.
         if (!label || parseFloat(css.getPropertyValue("--lab")) < 0.05) continue;

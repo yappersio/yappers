@@ -13,7 +13,8 @@ export function collectHeaderContent() {
     num(css.borderLeftWidth) + num(css.borderRightWidth);
   const selectors = ['[data-header-cluster]', '[data-header-middle]', '[data-region="sysnav"]',
     '[data-region="sysnav"] [data-part="list"]', '[data-region="sysnav"] [data-part="entry"]',
-    '[data-region="sysnav"] button', '[data-region="sysnav"] a[href]', '[data-shell-part="search"]'];
+    '[data-region="sysnav"] button', '[data-region="sysnav"] a[href]',
+    '[data-shell-part="search"]'];
   for (const parent of header.querySelectorAll(selectors.join(','))) {
     if (!visible(parent)) continue;
     const p = rect(parent);
@@ -32,7 +33,8 @@ export function collectHeaderContent() {
       const record = { parent: parent.dataset.scope || parent.className,
         child: child.dataset.scope || child.tagName, part: child.dataset.part, frame: p, box: c };
       children.push(record);
-      if (c.left < p.left - .5 || c.right > p.right + .5 || c.top < p.top - .5 || c.bottom > p.bottom + .5) {
+      if (c.left < p.left - .5 || c.right > p.right + .5 ||
+        c.top < p.top - .5 || c.bottom > p.bottom + .5) {
         issues.push({ kind: 'header-child-outside-container', ...record });
       }
     }
@@ -82,7 +84,8 @@ export function collectHeaderContent() {
       if (offset > 1) issues.push({ kind: 'search-caption-centre', offset });
     }
   }
-  for (const button of header.querySelectorAll('[data-presentation="empty"] [data-switcher-item]')) {
+  const empty = '[data-presentation="empty"] [data-switcher-item]';
+  for (const button of header.querySelectorAll(empty)) {
     const label = button.querySelector('[data-dock-action-name], [data-part="label"]');
     const glyph = button.querySelector('[data-part="thumb-frame"], svg');
     if (!label || !glyph || !visible(label)) continue;
@@ -98,7 +101,8 @@ export function collectHeaderContent() {
       if (!visible(name)) continue;
       const range = document.createRange();
       range.selectNodeContents(name);
-      const textWidth = range.getBoundingClientRect().width / scale, width = rect(name).width / scale;
+      const textWidth = range.getBoundingClientRect().width / scale;
+      const width = rect(name).width / scale;
       if (textWidth > width + .01) {
         issues.push({ kind: 'pixel-name-truncated', name: name.textContent, width, textWidth });
       }
@@ -113,7 +117,8 @@ export function collectHeaderContent() {
       num(getComputedStyle(a).getPropertyValue('--act')))[0];
     const target = apex?.querySelector('[data-switcher-item]') ??
       arcDock.querySelector('[data-part="list"]');
-    const bounds = rect(target), offset = Math.abs((bounds.left + bounds.right - innerWidth) / 2) / scale;
+    const bounds = rect(target);
+    const offset = Math.abs((bounds.left + bounds.right - innerWidth) / 2) / scale;
     fit.push({ kind: 'horizon-centre', offset, box: bounds });
     if (offset > 2) issues.push({ kind: 'horizon-centre', offset });
     for (const entry of arcEntries) {
@@ -121,7 +126,9 @@ export function collectHeaderContent() {
       const x = (box.left + box.right) / 2 / scale, y = (box.top + box.bottom) / 2 / scale;
       const curve = 3250 - Math.sqrt(3200 ** 2 - (x - innerWidth / scale / 2) ** 2);
       const compactLane = innerWidth / scale < 900 ? 56 : 0;
-      if (Math.abs(y - curve - compactLane) > 2) issues.push({ kind: 'horizon-off-arc', x, y, curve });
+      if (Math.abs(y - curve - compactLane) > 2) {
+        issues.push({ kind: 'horizon-off-arc', x, y, curve });
+      }
     }
   }
   return { children, fit, issues };

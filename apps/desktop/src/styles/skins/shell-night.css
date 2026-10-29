@@ -221,7 +221,6 @@
  * Route bar (the mockup's `.routebar`)
  * ====================================================================================== */
 .hub-exp-night .hub-scope-shell.hub-part-titlebar {
-  gap: var(--hub-header-gap);
   padding-inline-start: 14px;
   background: none;
 }
@@ -321,7 +320,7 @@
   flex: none;
   width: 1px;
   height: 22px;
-  margin: 0 10px 0 12px;
+  margin: 0;
   background: var(--hub-line-default);
 }
 
@@ -467,7 +466,6 @@
 .hub-exp-night .hub-scope-switcher.hub-part-badge {
   position: static;
   display: block;
-  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-badge:is([data-kind="attention"], [data-kind="group"]) {
@@ -1573,12 +1571,15 @@
   padding-inline: 0;
 }
 
-.hub-exp-night .hub-scope-night-route.hub-part-separator { margin-inline: 0; }
-
+/* At icon density a Space's count leaves the flow for the item's top-end corner. */
 .hub-exp-night .hub-scope-switcher[data-density="icons"] [data-switcher-item] .hub-part-badge {
-
-  inset: var(--hub-space-1-5) var(--hub-space-1-5) auto auto;
   transform: none;
+}
+
+.hub-exp-night .hub-scope-switcher[data-density="icons"]
+  .hub-part-item[data-kind="space"] .hub-part-badge {
+  position: absolute;
+  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
 }
 
 .hub-exp-night .hub-scope-switcher[data-presentation="empty"] [data-action] {

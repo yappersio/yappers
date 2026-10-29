@@ -8,17 +8,17 @@ export function HeaderContent({ brand, switcher, sysnav, status, search, windowC
   return <>
     {brand}
     <div data-scope="shell" data-part="header-middle" data-header-middle=""
-      className="hub-scope-shell hub-part-header-middle">
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-header-middle">
       {divider}
       {switcher}
       <div data-scope="shell" data-part="header-nav" data-header-nav=""
-        className="hub-scope-shell hub-part-header-nav">
+        className="hub-has-scope hub-scope-shell hub-has-part hub-part-header-nav">
         {status}
         {sysnav}
       </div>
     </div>
     <div data-scope="shell" data-part="header-right" data-header-cluster="right"
-      className="hub-scope-shell hub-part-header-right">
+      className="hub-has-scope hub-scope-shell hub-has-part hub-part-header-right">
       {search}
       {windowControls}
     </div>

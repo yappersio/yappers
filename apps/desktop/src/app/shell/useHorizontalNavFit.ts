@@ -125,7 +125,8 @@ export function useHorizontalNavFit(
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
     const candidates = [...root.current?.querySelectorAll<HTMLElement>(restoreFocus.current) ?? []]
-      .filter(node => node.checkVisibility());
+      // WebKit before 17.4 has no checkVisibility.
+      .filter(node => node.checkVisibility?.() ?? node.offsetParent !== null);
     (candidates.find(node => node.getAttribute("aria-current") === "page") ?? candidates[0])
       ?.focus();
     restoreFocus.current = null;
@@ -142,6 +143,7 @@ export function useHorizontalNavFit(
     let widthsKey = "";
     let floor = 0;
     let floorKey = "";
+    let observed: Element | null = null;
     const measure = () => {
       if (!header.clientWidth) return;
       const scale = header.getBoundingClientRect().width / header.offsetWidth || 1;
@@ -152,7 +154,11 @@ export function useHorizontalNavFit(
         // The floor follows the Space it keeps and the closed actions: a hover that opens them
         // changes neither, so it never re-probes.
         const first = dock.querySelector('[data-scroller] > [data-part="entry"]');
-        if (first) resize.observe(first);
+        if (first !== observed) {
+          if (observed) resize.unobserve(observed);
+          if (first) resize.observe(first);
+          observed = first;
+        }
         const key = [dock.dataset.density, dock.dataset.presentation,
           first?.getBoundingClientRect().width,
           dock.querySelector('[data-part="actions"]')?.childElementCount].join();

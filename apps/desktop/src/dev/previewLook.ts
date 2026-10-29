@@ -88,6 +88,14 @@ export function seedPreviewFullQuality(enabled: boolean): void {
   applyAppearanceToDocument(currentDocument(appearanceStore.getState()), readAppearanceEnv(window));
 }
 
+/** Before mount: commits Relay's icon-only header row, as its Settings switch does. */
+export function seedPreviewRelayLabelsOff(enabled: boolean): void {
+  if (!enabled) return;
+  appearanceStore.getState().previewPatch({ relayLabels: "off" });
+  appearanceStore.getState().commitPreview();
+  applyAppearanceToDocument(currentDocument(appearanceStore.getState()), readAppearanceEnv(window));
+}
+
 /** After mount: a real, committed switch to `look` (the same path the experience picker uses). */
 export function switchPreviewLook(look: string): Promise<void> {
   if (!isLookId(look)) return Promise.reject(new Error(`previewLook: "${look}" is not a look id`));

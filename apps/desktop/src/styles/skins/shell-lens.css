@@ -41,7 +41,6 @@
   --lens-mark-glass: radial-gradient(circle at 34% 28%, #454852, #17181b 68%);
   --lens-mark-rim: inset 0 0 0 0.75px rgba(0, 0, 0, 0.6);
   --lens-mark-glyph: #e9ebef;
-  /* .search: the band's search pill, its hover */
   /* .netstat .ok halo */
   --lens-ok-halo: 0 0 0 3px rgba(31, 168, 90, 0.15);
   /* .chhead (text view): the frosted glass header */
@@ -196,8 +195,6 @@
     padding-inline-start: 0;
     background: var(--hub-chrome-bg);
   }
-
-  /* Status and caption buttons keep their natural size at the right edge. */
 
   [data-layout="lens"] .hub-scope-shell.hub-part-brand {
     gap: 2px;

@@ -239,12 +239,6 @@
   gap: var(--hub-space-0-5);
 }
 
-/* Vertical layouts opt into the Spaces destination. */
-nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
-  .hub-part-entry[data-destination="spaces"] {
-  display: none;
-}
-
 .hub-scope-sysnav.hub-part-item {
   position: relative;
   display: flex;
@@ -268,11 +262,6 @@ nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
 
 .hub-scope-sysnav.hub-part-item[aria-current="page"] {
   color: var(--hub-chrome-selected-fg);
-}
-
-.hub-scope-sysnav.hub-part-icon {
-  display: grid;
-  place-items: center;
 }
 
 .hub-scope-sysnav.hub-part-indicator {
@@ -468,7 +457,6 @@ nav:where(.hub-scope-sysnav:not([data-fit-axis="horizontal"]))
 .hub-scope-switcher.hub-part-badge[data-kind="count"] {
   inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
   min-inline-size: var(--hub-header-badge-h);
-  max-inline-size: var(--hub-space-6);
   block-size: var(--hub-header-badge-h);
   padding-inline: var(--hub-space-0-5);
   font: var(--hub-type-badge);

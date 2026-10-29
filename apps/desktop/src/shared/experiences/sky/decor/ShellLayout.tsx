@@ -39,7 +39,7 @@ export function ShellLayout({
         <HeaderContent brand={home} switcher={switcher} sysnav={sysnav} status={status}
           search={search} windowControls={windowControls}
           divider={<span data-scope="sky-bar" data-part="rule" aria-hidden="true"
-            className="hub-scope-sky-bar hub-part-rule" />} />
+            className="hub-has-scope hub-scope-sky-bar hub-has-part hub-part-rule" />} />
       </header>
       {nav}
       {stage}

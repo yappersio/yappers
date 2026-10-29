@@ -40,7 +40,7 @@ header.hub-scope-shell.hub-part-titlebar :is(
   block-size: var(--hub-header-control-h);
   align-self: center;
 }
-.header-search { color: var(--hub-text-secondary); }
+[data-shell-part="search"] { color: var(--hub-text-secondary); }
 
 /* The dock grows into the free middle; its places scroll before the navigation yields. */
 .hub-part-header-middle > .hub-scope-switcher.hub-part-root { gap: var(--hub-space-2); }

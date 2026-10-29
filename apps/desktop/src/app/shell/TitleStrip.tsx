@@ -66,10 +66,10 @@ export function Brand({ homeFor = null }: { homeFor?: string | null }) {
   );
 }
 
-export function SearchPill() {
+export function HeaderSearch() {
   const { messages } = useI18n();
   const open = useUtilityStore((state) => state.command.status === "open");
-  const pill = useRef<HTMLButtonElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const keys = shortcutKeyNames(SHORTCUT_TABLE.palette.display?.[0] ?? { key: "k", ctrl: true }, {
     ctrl: messages.shell.keys.ctrl,
     alt: messages.shell.keys.alt,
@@ -78,17 +78,16 @@ export function SearchPill() {
   });
   return (
     <HubIconButton
-      ref={pill}
+      ref={trigger}
       label={messages.shell.search.label}
       shortcut={{ keys, ariaKeyShortcuts: "Control+K" }}
       icon={<Search size={16} />}
       data-shell-part="search"
-      className="header-search"
       data-chrome="plain"
       aria-expanded={open}
       aria-controls={open ? "command-palette" : undefined}
       data-focus-origin="command-shortcut"
-      onClick={() => toggleCommandPalette(pill.current)}
+      onClick={() => toggleCommandPalette(trigger.current)}
     />
   );
 }

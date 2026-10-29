@@ -10,7 +10,12 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import { DEFAULT_APPEARANCE, type AppearanceDocument, type PickerChoice } from "./appearanceSchema";
+import {
+  APPEARANCE_VERSION,
+  DEFAULT_APPEARANCE,
+  type AppearanceDocument,
+  type PickerChoice,
+} from "./appearanceSchema";
 import { readAppearanceWithState, writeAppearance } from "./appearanceStorage";
 
 export type AppearancePatch = Partial<Omit<AppearanceDocument, "version">>;
@@ -49,7 +54,7 @@ export interface AppearanceStoreOptions {
  * user's own choice.
  */
 function clearTunedFlags(base: AppearanceDocument, patch: AppearancePatch): AppearanceDocument {
-  const next: AppearanceDocument = { ...base, ...patch, version: 2 };
+  const next: AppearanceDocument = { ...base, ...patch, version: APPEARANCE_VERSION };
   if (patch.autoTuned !== undefined) return next;
   return {
     ...next,

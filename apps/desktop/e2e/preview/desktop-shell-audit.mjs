@@ -1,13 +1,13 @@
+// Run from apps/desktop against an already running local mocked preview.
+// node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port]
+import { chromium } from "playwright-core";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { collectHeaderIntegrity } from "./header-integrity-audit.mjs";
 import { collectHeaderContent } from "./header-content-audit.mjs";
 import { relayCutContract } from "./relay-cut-contract.mjs";
 import { collectHeaderGaps } from "./header-gap-audit.mjs";
 import { collectHeaderBadges } from "./header-badge-audit.mjs";
 import { collectHeaderLogo } from "./header-logo-audit.mjs";
-// Run from apps/desktop against an already running local mocked preview.
-// node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port]
-import { chromium } from "playwright-core";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 if (process.argv.includes("--help")) {
   console.log("Usage: node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port=1430] [scenario-list] [width-list]");
@@ -40,7 +40,9 @@ await writeFile(`${root}/configuration.json`, JSON.stringify({ minimumWidth, min
 /** Ambient artwork can continue; moving control boxes must settle after resize. */
 async function waitForHeaderLayout(page) {
   // Logo centring is measured at rest, after its intentional notification hop.
-  await page.waitForFunction(() => !document.querySelector('header [data-scope="brand-bird"][data-notifying]'));
+  await page.waitForFunction(
+    () => !document.querySelector('header [data-scope="brand-bird"][data-notifying]'),
+    undefined, { timeout: 10_000 });
   // Running finite header transitions (the arc re-standing after a resize) end before anything
   // is read; one still running after 2 s is reported rather than waited on forever.
   const stuck = await page.evaluate(() => {
@@ -189,7 +191,8 @@ function collectHeaderLayout() {
     const wanted = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-shell-gutter")) * scale;
     if (Number.isFinite(bottom) && Math.abs(gap-wanted)>2)
       issues.push({ kind: "orbit-panel-gap", gap, wanted });
-    for (const planet of switcher.querySelectorAll('[data-part="list"] > [data-arc]:not([data-far]) [data-switcher-item]')) {
+    const planets = '[data-part="list"] > [data-arc]:not([data-far]) [data-switcher-item]';
+    for (const planet of switcher.querySelectorAll(planets)) {
       const r = planet.getBoundingClientRect(), x=(r.left+r.right)/2/scale;
       const curve=3250-Math.sqrt(3200**2-(x-logicalWidth/2)**2);
       if (Math.abs((r.top+r.bottom)/2/scale-curve)>2)

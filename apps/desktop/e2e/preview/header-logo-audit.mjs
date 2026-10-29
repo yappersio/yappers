@@ -15,7 +15,8 @@ export function collectHeaderLogo() {
     if (node.matches('[data-scope="shell"][data-part="wordmark"]')) break;
   }
   const boxes = [];
-  for (const node of svg.querySelectorAll('.hub-logo-bird path,.hub-logo-bird rect,.hub-logo-bird circle')) {
+  const shapes = '.hub-logo-bird path,.hub-logo-bird rect,.hub-logo-bird circle';
+  for (const node of svg.querySelectorAll(shapes)) {
     if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const css = getComputedStyle(node);
     if (css.fill === 'none' && css.stroke === 'none') continue;

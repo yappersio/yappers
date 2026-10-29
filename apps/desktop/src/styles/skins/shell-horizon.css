@@ -8,6 +8,25 @@
  * and structure tokens and the pack tokens below.
  */
 
+/* A beacon's pose glides as one: its position and its physical box sizes both read it. */
+@property --hx {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --hy {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --hs {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* PACK TOKENS (plan 6.6, amended 2026-09-26): the mockup's values that no look token carries,  */
 /* copied literally. Nothing below this block writes a raw colour, shadow or gradient. The      */
@@ -61,7 +80,6 @@
   --horizon-pill-edge: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.07),
     0 8px 20px -10px rgba(2, 9, 26, 0.7);
   --horizon-pill-hover: rgba(11, 21, 42, 0.6);
-  /* .jump kbd */
   /* .brand: the wordmark's shadows */
   --horizon-brand-shadow: 0 1px 8px rgba(2, 10, 30, 0.6);
   --horizon-brand-mark-shadow: drop-shadow(0 1px 6px rgba(2, 10, 30, 0.5));
@@ -560,7 +578,6 @@
     letter-spacing: 0.01em;
     text-shadow: var(--horizon-brand-shadow);
     position: relative;
-    inset: auto;
   }
 
   .hub-scope-wordmark.hub-part-root {
@@ -597,7 +614,6 @@
     z-index: var(--hub-layer-local-overlay);
     height: 32px;
     position: relative;
-    inset: auto;
   }
 
   .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -635,7 +651,6 @@
     z-index: var(--hub-layer-local-overlay);
     height: 34px;
     position: relative;
-    inset: auto;
     align-self: center;
   }
 
@@ -684,7 +699,11 @@
     width: 0;
     height: 0;
     opacity: var(--beacon-opacity);
-    transition: opacity var(--_glide);
+    transition:
+      opacity var(--_glide),
+      --hx var(--_glide),
+      --hy var(--_glide),
+      --hs var(--_glide);
   }
 
   /* Invisible arc entries stay reachable by the keys, but never capture an empty-area press. */
@@ -702,9 +721,7 @@
     position: absolute;
     left: 0;
     top: 0;
-    transition:
-      transform var(--_glide),
-      opacity var(--_glide);
+    transition: opacity var(--_glide);
   }
 
   /* Physical box sizes avoid resampling the resting lenses. */
@@ -724,7 +741,6 @@
     transform: translate(
       round(nearest, calc(var(--hx) - var(--hs) * 29px), 1px),
       round(nearest, calc(var(--hy) - var(--hs) * 29px), 1px));
-    transition: transform var(--_glide);
     cursor: pointer;
   }
 
@@ -947,40 +963,6 @@
     border-radius: 50%; color: var(--hub-text-secondary); background: transparent;
   }
 
-  .hub-scope-switcher.hub-part-item[data-pill] {
-    position: relative;
-    display: grid;
-    place-items: center;
-    min-width: 32px;
-    height: 32px;
-    padding: 0;
-    border-radius: var(--hub-radius-pill);
-    color: var(--hub-text-primary);
-    background: var(--hub-surface-chrome);
-    box-shadow: var(--horizon-pill-edge);
-  }
-
-  .hub-scope-switcher.hub-part-item[data-pill]:hover {
-    background: var(--horizon-pill-hover);
-  }
-
-  .hub-scope-horizon-beacon.hub-part-more {
-    padding: 0 10px;
-    font: 600 12px/1 var(--hub-font-ui);
-  }
-
-  .hub-scope-switcher.hub-part-item[data-pill]
-    .hub-scope-horizon-beacon.hub-part-dot {
-    position: absolute;
-    top: 0;
-    right: -1px;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--horizon-sun);
-    box-shadow: var(--horizon-beacon-ring), var(--horizon-pip-glow);
-  }
-
   /* ---------------------------------------------------------------------------------------- */
   /* The ornament (.tabbar): the system navigation as a vertical glass bar at the left edge, its */
   /* glass the world's pane under it (frost, tint and rim across the whole bar). From 1440 px    */
@@ -1001,10 +983,6 @@
     flex-direction: column;
     align-items: stretch;
     gap: 4px;
-  }
-
-  .hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
-    display: block;
   }
 
   .hub-scope-sysnav.hub-part-item,

@@ -16,6 +16,7 @@ describe("parsePreviewUrl", () => {
       p: null,
       fullQuality: false,
       chatMode: null,
+      relayLabelsOff: false,
     });
   });
 
@@ -62,6 +63,12 @@ describe("parsePreviewUrl", () => {
     expect(parsePreviewUrl("?quality=full").fullQuality).toBe(true);
     expect(parsePreviewUrl("?quality=auto").fullQuality).toBe(false);
     expect(parsePreviewUrl("").fullQuality).toBe(false);
+  });
+
+  it("reads relayLabels=off and nothing else as Relay's icon-only row", () => {
+    expect(parsePreviewUrl("?relayLabels=off").relayLabelsOff).toBe(true);
+    expect(parsePreviewUrl("?relayLabels=on").relayLabelsOff).toBe(false);
+    expect(parsePreviewUrl("").relayLabelsOff).toBe(false);
   });
 
   it("reads run, including the none sentinel, verbatim", () => {

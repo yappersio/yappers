@@ -2,6 +2,7 @@
 export async function collectHeaderIntegrity() {
   // The product's own probe, checked below against what the page really renders.
   const { readNavWidths } = await import('/src/app/shell/useHorizontalNavFit.ts');
+  const { appliedAppearanceStore } = await import('/src/shared/theme/applyAppearance.ts');
   const header = document.querySelector('header[data-region="banner"]');
   const issues = [], clusters = [], glyphs = [], alignment = [], fit = [], context = [];
   const shell = header.closest('[data-scope="shell"][data-part="root"]');
@@ -202,9 +203,11 @@ export async function collectHeaderIntegrity() {
       issues.push({ kind: 'premature-nav-overflow', ...record });
     }
     // Relay with its tab labels off keeps the row to icons at every width.
-    const root = document.documentElement;
-    const iconsChosen = root.classList.contains('hub-exp-relay') &&
-      root.dataset.hubRelayLabels === 'off';
+    const { experience, relayLabels } = appliedAppearanceStore.getState().effective;
+    const iconsChosen = experience === 'relay' && relayLabels === 'off';
+    if (iconsChosen && nav.dataset.navMode !== 'icons') {
+      issues.push({ kind: 'relay-labels-ignored', ...record });
+    }
     if (nav.dataset.navMode === 'icons' && !iconsChosen && record.labelled <= budget + .1) {
       issues.push({ kind: 'premature-nav-icons', ...record });
     }

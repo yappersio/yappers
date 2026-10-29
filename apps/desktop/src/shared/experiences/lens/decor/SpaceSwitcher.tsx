@@ -103,11 +103,14 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               {formatCount(mentions)}
             </span>
           )}
-          {!current && unread && <span data-scope="switcher" data-part="badge"
-              aria-hidden="true" data-kind="dot"
-              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
-          {!current && item.voiceLive === true && <span data-scope="switcher" data-part="voice"
-              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
+          {!current && unread && (
+            <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="dot"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />
+          )}
+          {!current && item.voiceLive === true && (
+            <span data-scope="switcher" data-part="voice"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />
+          )}
         </button>
       );
       return (

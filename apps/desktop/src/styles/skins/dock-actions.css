@@ -124,14 +124,6 @@
 .hub-exp-night .hub-scope-switcher.hub-part-root[data-has-spaces] .hub-part-item[data-action] {
   inline-size: 44px;
 }
-.hub-exp-night
-  .hub-scope-switcher.hub-part-root[data-density="icons"]
-  .hub-part-item[data-kind="space"]
-  .hub-part-badge {
-  position: absolute;
-  inset-block-start: var(--hub-space-0-5);
-  inset-inline-end: var(--hub-space-0-5);
-}
 
 :root[data-hub-motion="reduced"]
   .hub-scope-switcher.hub-part-root

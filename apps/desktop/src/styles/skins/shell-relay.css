@@ -77,6 +77,7 @@
     ". doors . nav . stage . context ."
     ". . . . . . . . .";
   background: var(--hub-surface-reading-solid);
+  /* The doors hang from the full bar height (their height reads it): no short-window bar. */
   --_chrome-h: var(--hub-layout-chrome-h);
 }
 
@@ -93,7 +94,6 @@
   background: var(--hub-surface-chrome-solid);
   user-select: none;
   padding-inline-start: var(--hub-space-3);
-  gap: var(--hub-space-2);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
@@ -262,7 +262,6 @@
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status {
   align-self: stretch;
   gap: 8px;
-  order: 0;
   flex: none;
   margin-inline-start: 0;
   padding: 0;
@@ -310,10 +309,6 @@
 }
 
 /* Window controls: 46 wide on black, after a rule (the mockup's .tb-win). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-root {
-  order: 3;
-}
-
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
   color: var(--hub-text-secondary);
 }

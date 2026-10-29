@@ -237,9 +237,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     data.items.map(item => `${item.id}:${itemName(item)}`).join("|"), [...openFolders].join("|"),
   ].join(":");
   const emptyDock = !hasSpaces && data.status === "ready";
-  const density = useSwitcherFit(
-    root, (horizontalMenu || experience === "horizon") && !compactSwitcher, fitContent,
-  );
+  // Horizon's arc places its own beacons and actions; only a row of places measures its fit.
+  const density = useSwitcherFit(root, horizontalMenu && !compactSwitcher, fitContent);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 

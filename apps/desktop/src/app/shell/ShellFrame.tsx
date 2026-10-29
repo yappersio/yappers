@@ -100,7 +100,7 @@ import type { SwitcherSpaceItem } from "./switcherModel";
 import { adjacentSpace, switcherSpaceOrder } from "./switcherModel";
 import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
-import { Brand, SearchPill } from "./TitleStrip";
+import { Brand, HeaderSearch } from "./TitleStrip";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
 import { WindowControls } from "./WindowControls";
@@ -588,9 +588,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       short: measured.short,
       compactNav: measured.compactNav,
       drawer: measured.drawer,
-      labelsAlways: measured.labelsAlways,
       labelsFrom: measured.labelsFrom,
-      labelsNever: measured.labelsNever,
       switcherOrientation: measured.switcherOrientation,
       statusDetail: measured.statusDetail,
       contextToggle: measured.contextToggle,
@@ -599,9 +597,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       measured.compactNav,
       measured.contextToggle,
       measured.drawer,
-      measured.labelsAlways,
       measured.labelsFrom,
-      measured.labelsNever,
       measured.short,
       measured.statusDetail,
       measured.switcherOrientation,
@@ -821,7 +817,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 home={<Brand homeFor={accountId} />}
                 sysnav={<SystemNav accountId={accountId} />}
                 switcher={<SwitcherHost accountId={accountId} data={switcher} />}
-                search={<SearchPill />}
+                search={<HeaderSearch />}
                 status={
                   <div {...anatomyProps("div", {
         "data-scope": "shell",

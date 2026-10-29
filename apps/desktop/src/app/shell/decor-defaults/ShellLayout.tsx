@@ -1,4 +1,3 @@
-import { HeaderContent } from "../HeaderContent";
 // Default shell layout (design-system 9.2, 9.9): places the region nodes
 // ShellFrame builds, in the fixed DOM order -- world, title strip (drag
 // backplate, wordmark, middle (switcher, navigation, status), search, window
@@ -11,6 +10,7 @@ import { HeaderContent } from "../HeaderContent";
 // stable hosts, so replacing the layout never remounts region content.
 
 import type { ShellLayoutProps } from "../../../shared/theme/decorSlots";
+import { HeaderContent } from "../HeaderContent";
 
 export function ShellLayout({
   brand,

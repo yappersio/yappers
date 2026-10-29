@@ -31,7 +31,9 @@ export function collectHeaderGaps() {
   const b = box(brand), m = box(middle), r = box(right), s = box(search), h = box(header);
   const follows = (a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
   if (!follows(brand, middle) || !follows(middle, right)) issues.push({ kind: 'header-dom-order' });
-  if (header.querySelector('[data-header-space]')) issues.push({ kind: 'detached-flexible-spacer' });
+  if (header.querySelector('[data-header-space]')) {
+    issues.push({ kind: 'detached-flexible-spacer' });
+  }
   adjacent('left-edge', [...brand.querySelectorAll(
     '[data-shell-part="drawer-toggle"],[data-scope="shell"][data-part="wordmark"]')]);
   const controls = [...right.querySelectorAll('[data-scope="window-controls"] button')];
@@ -100,7 +102,8 @@ export function collectHeaderGaps() {
   const overflow = middle.querySelector('[data-destination="overflow"] button');
   const more = document.documentElement.lang.startsWith('tr') ? 'Di\u011fer' : 'More';
   if (visible(overflow) && !overflow.getAttribute('aria-label')?.startsWith(more)) {
-    issues.push({ kind: 'overflow-name', expected: more, actual: overflow.getAttribute('aria-label') });
+    issues.push({ kind: 'overflow-name', expected: more,
+      actual: overflow.getAttribute('aria-label') });
   }
   // Zoomed layouts land on fractional pixels; a hundredth over the limit is rounding.
   issues.push(...gaps.filter(g => g.gap > g.limit + .05).map(g => ({ kind: 'header-gap', ...g })));
