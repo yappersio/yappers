@@ -193,8 +193,15 @@ impl Fixture {
             config,
         )
         .await;
-        tokio::task::yield_now().await;
+        self.sessions_returned().await;
         report
+    }
+    /// Waits until neither device runs a session: a dialer can return while the session it
+    /// dialed still records and holds its reservation of the dialer.
+    async fn sessions_returned(&self) {
+        for app in &self.apps {
+            app.dm_history_sessions.wait_idle().await;
+        }
     }
 }
 
@@ -1023,6 +1030,7 @@ async fn simultaneous_cross_dials_converge_and_higher_device_can_nudge_again() {
         ),
     );
     assert!(a.is_ok() || b.is_ok(), "cross-dials: {a:?}, {b:?}");
+    fixture.sessions_returned().await;
     for app in &fixture.apps {
         assert!(
             app.store()
@@ -1039,7 +1047,6 @@ async fn simultaneous_cross_dials_converge_and_higher_device_can_nudge_again() {
                 .is_some()
         );
     }
-    tokio::task::yield_now().await;
     let higher = usize::from(fixture.devices[1].device_id() > fixture.devices[0].device_id());
     let lower = 1 - higher;
     let later = fixture.message(higher, 124, LocalMessageDirection::Outgoing);
