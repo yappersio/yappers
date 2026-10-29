@@ -183,6 +183,23 @@ jobs:
         shell: pwsh
         run: npm run build:web
 
+      # Product lint never enables the test-only harness feature; its code must still build.
+      - name: Lint the runtime-e2e harness build
+        shell: pwsh
+        env:
+          HUB_RUNTIME_E2E_BUILD: "1"
+        run: >-
+          cargo clippy --locked -p hub-desktop --features runtime-e2e --all-targets
+          -- -D warnings
+
+      - name: Test the runtime-e2e harness build
+        shell: pwsh
+        env:
+          HUB_RUNTIME_E2E_BUILD: "1"
+        run: >-
+          cargo test --locked -p hub-desktop --features runtime-e2e --lib
+          -- runtime_e2e provenance
+
   windows-test:
     name: Windows test
     if: inputs.full == true
