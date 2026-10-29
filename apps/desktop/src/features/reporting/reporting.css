@@ -1,7 +1,7 @@
 .report-form,
 .report-queue {
   display: grid;
-  gap: 16px;
+  gap: var(--hub-space-4);
   min-inline-size: 0;
 }
 .report-form p,
@@ -16,13 +16,13 @@
   overflow-wrap: anywhere;
 }
 .report-evidence {
-  max-block-size: 240px;
+  max-block-size: 15rem;
   overflow: auto;
   min-inline-size: 0;
 }
 .report-evidence blockquote {
-  margin: 0 0 12px;
-  padding-inline-start: 12px;
+  margin: 0 0 var(--hub-space-3);
+  padding-inline-start: var(--hub-space-3);
   border-inline-start: 2px solid currentColor;
 }
 .report-evidence time,
@@ -32,20 +32,20 @@
 }
 .report-row {
   display: grid;
-  gap: 12px;
-  padding-block: 16px;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-4);
   border-block-end: 1px solid color-mix(in srgb, currentColor 15%, transparent);
   min-inline-size: 0;
 }
 .report-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--hub-space-2);
   flex-wrap: wrap;
   align-items: center;
 }
 .report-review {
   display: grid;
-  gap: 12px;
+  gap: var(--hub-space-3);
   max-block-size: 45vh;
   overflow: auto;
 }
@@ -53,30 +53,18 @@
 .report-person {
   display: flex;
   align-items: center;
-  gap: var(--hub-space-2, 8px);
+  gap: var(--hub-space-2);
   min-inline-size: 0;
 }
 .report-target-group {
   min-inline-size: 0;
 }
-.hub-scope-sheet.hub-part-content.report-sheet {
-  block-size: fit-content;
-  max-block-size: calc(100dvh - 48px);
-}
-.report-sheet > .hub-part-body {
-  flex: 0 1 auto;
-  min-block-size: 0;
-}
-.report-sheet > .hub-part-footer {
-  padding: 16px 24px;
-}
-
 .report-action {
   inline-size: 100%;
-  min-block-size: 48px;
+  min-block-size: var(--hub-space-12);
 }
 .report-profile-actions {
   display: grid;
-  gap: var(--hub-space-2, 8px);
+  gap: var(--hub-space-2);
   inline-size: 100%;
 }

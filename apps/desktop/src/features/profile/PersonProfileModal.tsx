@@ -90,12 +90,20 @@ export function PersonProfileModal({
     </div>
   ) : undefined;
 
-  if (isMobileRuntime()) return <HubDialog open onClose={onClose} size="sm" title={messages.messages.profileEyebrow}
-    closeLabel={messages.common.close} initialFocus="close" contentProps={{ "data-person-profile": "" }}
-    footer={footer}>
-    <MobilePublicProfile key={peerAccountId} accountId={peerAccountId} name={name} presence={friend === null ? null : shown.dot}
-      status={friend === null ? null : shown.label} about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} />
-  </HubDialog>;
+  if (isMobileRuntime()) {
+    return (
+      <HubDialog open onClose={onClose} size="sm" title={messages.messages.profileEyebrow}
+        closeLabel={messages.common.close} initialFocus="close"
+        contentProps={{ "data-person-profile": "" }} footer={footer}>
+        <MobilePublicProfile
+          key={peerAccountId} accountId={peerAccountId} name={name}
+          presence={friend === null ? null : shown.dot}
+          status={friend === null ? null : shown.label}
+          about={friend?.profile?.about ?? null} banner={friend?.profile?.banner}
+        />
+      </HubDialog>
+    );
+  }
 
   return (
     <HubDialog

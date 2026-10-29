@@ -46,9 +46,10 @@ type SpacesText = MessageCatalog["scopedSpaces"];
 export function memberMenuItems(
   view: MemberView,
   context: MemberRowContext,
-  text: SpacesText,
+  messages: MessageCatalog,
   onViewRoles?: () => void,
 ): HubMenuEntry[] {
+  const text = messages.scopedSpaces;
   const { moderation, standing, onModerate, onTransfer } = context;
   const member = view.member;
   const items: HubMenuEntry[] = [];
@@ -62,7 +63,7 @@ export function memberMenuItems(
   }
   if (!member.isLocal && canReportSpace(context.spaceId)) {
     items.push({
-      id: "report", label: text.memberReport, tone: "danger",
+      id: "report", label: messages.reporting.report, tone: "danger",
       onSelect: () => openReport(personReport(accountId, view.name, context.spaceId)),
     });
   }

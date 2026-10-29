@@ -101,7 +101,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     anchor: HTMLElement | null;
   } | null>(null);
   const [rolesShown, setRolesShown] = useState(false);
-  const items = memberMenuItems(view, context, text, () => setRolesShown(true));
+  const items = memberMenuItems(view, context, messages, () => setRolesShown(true));
   // An offline member's name is dimmed like the rest of the row, so it wears no role colour.
   const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
   const tag = view.isOwner

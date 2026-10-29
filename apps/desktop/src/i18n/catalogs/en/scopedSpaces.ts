@@ -38,7 +38,6 @@ import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 
 
 export const scopedSpacesMessages = {
-  memberReport: "Report",
   relays: {
     title: "Space relays",
     priority: "Your own connection settings take priority.",
