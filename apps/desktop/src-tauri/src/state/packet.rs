@@ -249,7 +249,8 @@ impl DesktopState {
             content_type,
             payload,
         } = draft;
-        // A new text DM is at most `MESSAGE_TEXT_CHARS` characters; a stored longer one still reads.
+        // A new text DM is at most `MESSAGE_TEXT_CHARS` characters; a stored longer one still
+        // reads.
         if content_type.as_str() == hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE
             && std::str::from_utf8(&payload).is_ok_and(|text| {
                 hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)

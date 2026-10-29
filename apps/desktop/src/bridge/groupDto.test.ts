@@ -1,9 +1,8 @@
+import { describe, expect, it } from "vitest";
 import {
   parseGroupInvitation, parseCreatedGroup, parseGroupsPage, parseGroupAction, parseGroupApprovals,
-  parseApprovedGroupRequest, parseCreatedGroupLink,
+  parseApprovedGroupRequest, parseCreatedGroupLink, parseGroupCall, parseGroupInfo, parseGroups,
 } from "./groupDto";
-import { describe, expect, it } from "vitest";
-import { parseGroupCall, parseGroupInfo, parseGroups } from "./groupDto";
 const id=(n:number)=>n.toString(16).padStart(64,"0");
 const group={groupId:id(1),name:"Friends",description:null,textChannelId:id(2),voiceChannelId:id(3),memberCount:50,avatarOperationId:null,lastActivityMs:123,previewOperationId:null,unreadCount:null,unreadPartial:true,ongoingCall:false,revision:1,isOwner:false,isAdmin:false,canInvite:true,canEditInfo:false,everyoneInvites:true,everyoneEdits:false,requiresApproval:false,history:"full",syncing:false,archived:false,updateRequired:false};
 describe("current GROUP bridge shapes",()=>{

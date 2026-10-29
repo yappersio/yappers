@@ -34,13 +34,6 @@ pub type RoomScopedCheckpointAttestations =
 /// `AuthorityPage` on [`RoomScopedFrameKind`]).
 pub type RoomScopedAuthorityEnvelopes =
     BoundedVec<GovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
-#[derive(Debug, thiserror::Error)]
-pub enum JoinLinkTextError {
-    #[error(transparent)]
-    Limit(#[from] crate::bounded::LimitError),
-    #[error("join link text is malformed")]
-    Malformed,
-}
 
 /// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
 /// bounded, self-asserted display name -- see [`RoomScopedFrameKind::JoinLinkRequest`].
@@ -54,6 +47,15 @@ pub type RoomScopedJoinLinkDisplayName = BoundedString<ROOM_SCOPED_JOIN_LINK_DIS
 /// [`ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`] characters and free of control characters other than a
 /// line break.
 pub type RoomScopedJoinLinkNote = BoundedString<ROOM_SCOPED_JOIN_LINK_NOTE_BYTES>;
+
+/// Why [`typed_join_text`] refused a join-link display name or note.
+#[derive(Debug, thiserror::Error)]
+pub enum JoinLinkTextError {
+    #[error(transparent)]
+    Limit(#[from] crate::bounded::LimitError),
+    #[error("join link text is malformed")]
+    Malformed,
+}
 
 /// Normalizes user input before it enters a session command.
 pub fn typed_join_text<const N: usize>(

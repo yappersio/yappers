@@ -1117,39 +1117,6 @@ export function installTauriMock(initial) {
         },
       };
     },
-    setContacts(contacts, revision) {
-      snapshot = {
-        ...snapshot,
-        revision,
-        account: {
-          ...snapshot.account,
-          contacts: structuredClone(contacts),
-        },
-      };
-    },
-    setDevices(devices, revision, manifestId = mockId(0x2000 + revision)) {
-      snapshot = {
-        ...snapshot,
-        revision,
-        account: {
-          ...snapshot.account,
-          devices: {
-            manifestId,
-            items: structuredClone(devices),
-          },
-        },
-      };
-    },
-    setAdmin(isAdmin, revision) {
-      snapshot = {
-        ...snapshot,
-        revision,
-        account: {
-          ...snapshot.account,
-          isAdmin,
-        },
-      };
-    },
     setFriendInvite(friendInvite, revision) {
       snapshot = {
         ...snapshot,
