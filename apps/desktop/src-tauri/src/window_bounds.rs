@@ -8,8 +8,7 @@
 //!
 //! Windows, macOS and X11 report and take window positions; a Wayland client neither learns nor
 //! sets its own position, so there only the sizes apply. `tauri.conf.json` keeps the floor as the
-//! window's static minimum, which stands wherever no monitor is known. The link video window
-//! (`link_video_window.rs`) keeps its own minimum.
+//! window's static minimum, which stands wherever no monitor is known.
 
 use std::sync::{
     Mutex,

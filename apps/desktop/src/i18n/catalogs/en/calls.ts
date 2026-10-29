@@ -18,6 +18,11 @@ export const callsMessages = {
   peerNeedsUpdate: (name: string) => `${name} needs to update Yappers for this.`,
   // The call button in the conversation header.
   startCall: (name: string) => `Start a voice call with ${name}`,
+  startVideoCall: (name: string) => `Video call ${name}`,
+  incomingVideoCall: "Incoming video call",
+  noticeMissedVideo: (name: string) => `Missed video call from ${name}`,
+  missedVideoCall: "Missed video call",
+  notificationVideoTitle: (name: string) => `Incoming video call from ${name}`,
   callingThem: (name: string) => `Calling ${name}…`,
   theyAreCalling: (name: string) => `${name} is calling you`,
   inCallWith: (name: string) => `In a call with ${name}`,

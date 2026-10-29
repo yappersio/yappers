@@ -236,8 +236,8 @@ class MainActivity : TauriActivity() {
   /** A call accepted on the lock screen, accepted here once this Activity is resumed (audio needs it). */
   private var pendingColdAnswer: String? = null
   private external fun nativeAcceptColdCall(token: String)
-  private var pendingAnswer: String? = null
-  private external fun nativeAcceptCall(callId: String)
+  private var pendingAnswer: Pair<String, Boolean>? = null
+  private external fun nativeAcceptCall(callId: String, video: Boolean)
   /** A new default network or new addresses on it (`android_network.rs`). */
   private external fun nativeNetworkChanged()
 
@@ -251,7 +251,10 @@ class MainActivity : TauriActivity() {
     // before the receipt is consumed below.
     source.getStringExtra(LockedCallActivity.ANSWER)?.let { call ->
       val token = source.getStringExtra(AndroidNotificationEngine.TOKEN_EXTRA) ?: ""
-      if (source.action == AndroidNotificationEngine.TAP_ACTION && AndroidNotificationEngine.ringStillValid(this, token, call)) pendingAnswer = call
+      if (source.action == AndroidNotificationEngine.TAP_ACTION &&
+        AndroidNotificationEngine.ringStillValid(this, token, call)) {
+        pendingAnswer = call to source.getBooleanExtra(LockedCallActivity.VIDEO, false)
+      }
     }
     if (notificationEngine?.acceptIntent(source) == true) {
       activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:notification-click'))", null)
@@ -300,7 +303,11 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
-    pendingAnswer?.let { call -> pendingAnswer = null; try { nativeAcceptCall(call) } catch (_: Throwable) { /* The in-app card still offers Accept. */ } }
+    pendingAnswer?.let { (call, video) ->
+      pendingAnswer = null
+      try { nativeAcceptCall(call, video) }
+      catch (_: Throwable) { /* The in-app card still offers Accept. */ }
+    }
     pendingColdAnswer?.takeIf { getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true }?.let { token ->
       pendingColdAnswer = null
       try { nativeAcceptColdCall(token) } catch (_: UnsatisfiedLinkError) { /* Normal startup failed; receipt expires without joining. */ }

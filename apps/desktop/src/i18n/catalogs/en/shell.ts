@@ -47,8 +47,6 @@ export const shellMessages = {
     node: (id: string) => `Node ${id}`,
     jumping: (from: string, to: string) => `Jumping ${from} -> ${to}`,
     jumpingSpoken: (from: string, to: string) => `Jumping from ${from} to ${to}`,
-    e2ee: "E2EE",
-    e2eeSpoken: "End-to-end encrypted",
     paths: (direct: number, relayed: number) => `${direct} direct \u00b7 ${relayed} relay`,
   },
   window: {

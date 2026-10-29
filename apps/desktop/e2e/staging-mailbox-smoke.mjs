@@ -7,11 +7,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
+import {
+  runtimeExecutable, assertRuntimeE2eExecutable, assertRuntimeE2ePayload,
+} from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
-const executable = requiredPath("HUB_DESKTOP_EXE");
+const executable = process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repoRoot);
 const mailboxConfigPath = requiredPath("HUB_STAGING_MAILBOX_CONFIG");
 const evidencePath = requiredPath("HUB_STAGING_EVIDENCE");
 const allowLocalMailbox = process.env.HUB_STAGING_ALLOW_LOCAL === "1";
@@ -22,7 +25,9 @@ const operationTimeoutMs = 90_000;
 const deliveryTimeoutMs = 150_000;
 
 if (process.platform !== "win32") throw new Error("staging mailbox smoke requires Windows");
-await access(executable);
+if (process.env.HUB_STAGING_INSTALLER_SHA256) {
+  await assertRuntimeE2ePayload(executable, runtimeExecutable(repoRoot));
+} else await assertRuntimeE2eExecutable(executable);
 await access(mailboxConfigPath);
 
 const mailboxConfigBytes = await readFile(mailboxConfigPath);

@@ -74,6 +74,23 @@ describe("following the backend's deadhand", () => {
     expect(deadhandStore.getState().status).toBeNull();
     stop();
   });
+
+  it("recovers the panic shortcut from the status emitted after an unlock", async () => {
+    vi.mocked(invoke).mockRejectedValue({ code: "backend_unavailable" });
+    const stop = startDeadhand();
+    await settle();
+    expect(deadhandStore.getState().unreadable).toBe(true);
+    const handler = vi.mocked(listen).mock.calls[0]?.[1] as (event: { payload: unknown }) => void;
+    handler({ payload: ARMED });
+    expect(deadhandStore.getState().unreadable).toBe(false);
+    panicRegistrar.sync(deadhandStore.getState().status?.panicShortcut ?? null);
+    await panicRegistrar.settled();
+    expect(register).toHaveBeenCalledWith(ARMED.panicShortcut, expect.any(Function));
+    expect(deadhandStore.getState().shortcut).toBe("registered");
+    panicRegistrar.sync(null);
+    await panicRegistrar.settled();
+    stop();
+  });
 });
 
 describe("a press of the panic shortcut", () => {

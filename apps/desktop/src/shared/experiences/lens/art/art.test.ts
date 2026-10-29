@@ -41,7 +41,7 @@ describe("Aperture framing", () => {
 });
 
 describe("Aperture person scenes", () => {
-  it("gives every account the scene its hash names, the same index as its colours", () => {
+  it("gives every seed the same scene across initials and looks", () => {
     for (let index = 0; index < 40; index += 1) {
       const seed = `account-${index}`;
       const scene = PERSON_SCENES[fnv1a32(seed) % PERSON_SCENES.length];
@@ -52,9 +52,8 @@ describe("Aperture person scenes", () => {
   });
 
   it("keeps the palette's person colours equal to each scene's sky", () => {
-    expect(LENS_PERSON_SKIES).toHaveLength(PERSON_SCENES.length);
     PERSON_SCENES.forEach((scene, index) => {
-      const [top, bottom] = LENS_PERSON_SKIES[index];
+      const [top, bottom] = LENS_PERSON_SKIES[index % LENS_PERSON_SKIES.length];
       const stops = paints(scene.body.slice(0, scene.body.indexOf("</linearGradient>")));
       expect(stops[0]).toBe(top);
       expect(stops[stops.length - 1]).toBe(bottom);

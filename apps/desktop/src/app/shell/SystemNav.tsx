@@ -208,7 +208,7 @@ function DestinationEntry({
         aria-hidden={hidden || undefined}
         className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-entry"
       >
-        <InboxBell name={text.routes.activity} />
+        <InboxBell name={text.routes.activity} compact={compact} />
       </li>
     );
   return (

@@ -21,6 +21,7 @@ import { registerShortcut } from "../../app/shell/shortcuts";
 import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { shortId } from "../../shared/format/shortId";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -332,7 +333,8 @@ export function MessagesRoute({
           sharedOpen={sharedOpen}
           onShowProfile={() => {
             setContext(PROFILE);
-            revealContextColumn();
+            if (isMobileRuntime()) contextColumn.reveal();
+            else revealContextColumn();
           }}
           onToggleShared={toggleShared}
           onToggleAppearance={(trigger) => toggleAppearance("classic", classicTarget, trigger)}

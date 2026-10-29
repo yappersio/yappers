@@ -3,10 +3,6 @@
 import type { MessageCatalog } from "../../types";
 
 export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
-  encryption: {
-    short: "E2EE",
-    full: "U\u00e7tan uca \u015fifreli",
-  },
   skyline: {
     create: "Yeni",
     join: "Kat\u0131l",
@@ -56,6 +52,22 @@ export const experiencePixelMessages: MessageCatalog["experiencePixel"] = {
       skyscraper: "G\u00f6kdelen",
       windmill: "Yel de\u011firmeni",
       "tv-tower": "TV kulesi",
+      "harbour-crane": "Liman vinci",
+      "castle-keep": "Kale burcu",
+      "library": "Kütüphane",
+      "market-hall": "Pazar yeri",
+      "ferry": "Feribot",
+      "stadium": "Stadyum",
+      "dam": "Baraj",
+      "rocket-pad": "Roket rampası",
+      "radio-telescope": "Radyo teleskobu",
+      "oil-rig": "Petrol platformu",
+      "train-station": "Tren istasyonu",
+      "pyramid": "Piramit",
+      "aqueduct": "Su kemeri",
+      "cable-car": "Teleferik",
+      "coastal-beacon": "Kıyı feneri",
+      "campsite": "Kamp yeri",
     },
   },
   portal: {

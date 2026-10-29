@@ -17,6 +17,8 @@ import { useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../i18n/I18nProvider";
 import { SwitcherHost, useSwitcherItems } from "../app/shell/SwitcherHost";
 import { MobileDock } from "./MobileDock";
+import { BarBuildingsContext, useBarBuildings }
+  from "../shared/experiences/pixel/decor/barBuildings";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
 import { useMobileCopy } from "./mobileCopy";
 import { setMobileDrawerGestureEligible } from "./nativeMetrics";
@@ -93,6 +95,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
+  const buildings = useBarBuildings(accountId, spaces);
   const voiceOwner = useMemo(() => ({ accountId, spaces }), [accountId, spaces]);
   const messagesList = path === "/messages" || path === "/messages/classic";
   const homeOpen = path === productRoutePaths.home;
@@ -213,9 +216,12 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileHeaderSearchContext.Provider value={searchControl}>
     <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
+    <BarBuildingsContext.Provider value={buildings}>
     <MobileVoiceContext.Provider value={voiceOwner}>
     <MobileTabContext.Provider value={tab}>
-      <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"} data-group={path.startsWith("/messages/groups/") ? "" : undefined}
+      <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
+        data-channel={channelOpen ? "open" : "none"}
+        data-group={path.startsWith("/messages/groups/") ? "" : undefined}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}
         data-drawer={drawer.side ?? "closed"} data-backdrop={backdrop ? "" : undefined} data-scope="shell" data-part="root"
@@ -236,9 +242,12 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             </div>}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
-            {!headerSearch?.open && <InboxBell mobile />}
+            {!dmOpen && !headerSearch?.open && <InboxBell mobile />}
             {/* A tab root has no details drawer of its own (People: a tap on a person opens their sheet). */}
-            {!headerSearch?.open && !tabRoot && (!page && contextLabel !== null && !suspended ? <HubIconButton label={path.startsWith(`${productRoutePaths.spaces}/`) ? copy.members : dmOpen ? copy.more : contextLabel}
+            {!dmOpen && !headerSearch?.open && !tabRoot && (
+              !page && contextLabel !== null && !suspended ? <HubIconButton
+                label={path.startsWith(`${productRoutePaths.spaces}/`)
+                  ? copy.members : contextLabel}
               icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}
@@ -287,6 +296,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
       </div>
     </MobileTabContext.Provider>
     </MobileVoiceContext.Provider>
+    </BarBuildingsContext.Provider>
     </ScenePlacementContext.Provider>
     </MobileHeaderBackContext.Provider>
     </MobileHeaderSearchContext.Provider>

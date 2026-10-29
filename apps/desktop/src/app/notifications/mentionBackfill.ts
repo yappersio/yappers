@@ -61,7 +61,7 @@ export function backfillMentions(input: {
           message: message.createOperationId,
           createdAt: message.createdAtMs,
         },
-        ext: {},
+        ext: { actorId: message.authorAccountId },
       },
     ];
   });

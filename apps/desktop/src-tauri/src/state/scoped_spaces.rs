@@ -1495,7 +1495,7 @@ impl DesktopState {
     /// `mentions` -- the accounts the mention picker picked -- are each told
     /// of the message, best effort (P-PRESENCE-SCALE D4,
     /// `ScopedRoomUseCases::notify_mentions`).
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub async fn scoped_send_text(
         &self,
         space_id: String,
@@ -1508,7 +1508,7 @@ impl DesktopState {
             .await
     }
 
-    /// [`Self::scoped_send_text`] for the send request `request_id` of this
+    /// Sends text for the send request `request_id` of this
     /// device's user, when given (FE-02): the commit drops the request's
     /// unsent row and keeps the message as its receipt in one write, and a
     /// request that committed already answers with its message and commits

@@ -151,12 +151,6 @@ export const messagesMessages = {
   mobileComposerPlaceholder: "Message…",
   composerLabel: (name: string) => `Message to ${name}`,
   enterToSend: "Enter to send",
-  // The encryption statement, where the looks draw it: the content is end-to-end encrypted; a
-  // direct message may wait in a mailbox, so the wording never says "peer to peer".
-  e2eeStatement: "End-to-end encrypted",
-  e2eeAbbreviation: "E2EE",
-  composerE2eeTooltip: "End-to-end encrypted, stored on your devices first",
-  composerE2eeBandDetail: "stored on your devices first",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
   draftTooLarge: "This message is too long. Shorten it to send.",
   send: "Send",
@@ -262,11 +256,11 @@ export const messagesMessages = {
   profileUnavailableDetail:
     "You're no longer friends, so their profile is hidden.",
   profileAbout: "About",
-  profileRelationship: "Relationship",
   localControls: "On this device",
   localControlsDetail:
     "Each of your devices keeps its own history.",
   clearThisDeviceEllipsis: "Clear this device's copy…",
+  clearOnThisDeviceEllipsis: "Clear on this device…",
   clearThisDeviceTitle: "Clear this device's copy?",
   clearThisDeviceDetail: (name: string) =>
     `Your chat with ${name} is removed from this device. This can't be undone.`,

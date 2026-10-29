@@ -112,9 +112,6 @@
   --sky-composer-shadow: 0 0 0 1px rgba(19, 35, 59, 0.14), 0 10px 24px -18px rgba(12, 32, 64, 0.5);
   --sky-send-radius: var(--hub-radius-control);
   --sky-role-radius: var(--hub-radius-control);
-  /* .e2ee: the end-to-end encryption chip's ink and wash (P3's channel header, P5's stage title) */
-  --sky-e2ee-ink: #146b43;
-  --sky-e2ee-bg: rgba(28, 138, 82, 0.09);
   /* .dock button fill and hover (P5's voice dock) */
   --sky-dock-button: rgba(19, 35, 59, 0.05);
   --sky-dock-button-hover: rgba(19, 35, 59, 0.1);
@@ -181,8 +178,6 @@
   --sky-composer-shadow: 0 0 0 1px rgba(169, 200, 238, 0.16), 0 10px 24px -18px rgba(0, 0, 0, 0.6);
   --sky-send-radius: var(--hub-radius-control);
   --sky-role-radius: var(--hub-radius-control);
-  --sky-e2ee-ink: #86d6a6;
-  --sky-e2ee-bg: rgba(74, 192, 128, 0.14);
   --sky-dock-button: rgba(169, 200, 238, 0.08);
   --sky-dock-button-hover: rgba(169, 200, 238, 0.14);
 }
@@ -1123,6 +1118,17 @@
     color: var(--sky-sync-ink);
   }
 
+  /* Keep the empty status region mounted without reserving a grid row or strip. */
+  .hub-scope-space-header.hub-part-sync[data-state="calm"] {
+    position: absolute;
+    height: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
   .hub-scope-space-header.hub-part-sync-glyph {
     display: grid;
     place-items: center;
@@ -1139,19 +1145,6 @@
 
   .hub-scope-space-header.hub-part-sync[data-tone="danger"] .hub-part-status {
     color: var(--hub-danger-ink);
-  }
-
-  /* The calm line when all is well (THEME2); the empty live region gives its gap back. */
-  .hub-scope-space-header.hub-part-sync .hub-part-status:empty {
-    margin-inline-end: calc(-1 * var(--hub-space-2));
-  }
-
-  .hub-scope-space-header.hub-part-e2ee {
-    min-width: 0;
-    overflow: hidden;
-    font: 400 12px / 1.35 var(--hub-font-ui);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   /* The link map: flight lines between round windows on a pale sky card. */

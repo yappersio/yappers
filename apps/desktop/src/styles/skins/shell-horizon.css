@@ -1330,7 +1330,7 @@
     color: var(--hub-warning-ink);
   }
 
-  /* The facts wrap under each other before Retry or "E2EE" would be cut (a refresh error). */
+  /* The facts wrap under each other before Retry would be cut (a refresh error). */
   .hub-scope-space-header.hub-part-meta {
     display: flex;
     flex-wrap: wrap;
@@ -1360,20 +1360,9 @@
     background: var(--hub-presence-online);
   }
 
-  /* .e2e: the shield and "E2EE" at the meta line's end */
+  /* Retry keeps its width in the meta line. */
   .hub-scope-space-header.hub-part-meta > .hub-scope-button.hub-part-root {
     flex: none;
-  }
-
-  .hub-scope-space-header.hub-part-e2ee {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
-    margin-inline: auto 6px;
-    color: var(--hub-text-tertiary);
-    font: 400 11.5px/1.35 var(--hub-font-ui);
   }
 
   /* ---------------------------------------------------------------------------------------- */
@@ -1514,17 +1503,6 @@
   .hub-scope-horizon-network.hub-part-line[data-tone="warn"],
   .hub-scope-horizon-network.hub-part-line[data-tone="warn"] svg {
     color: var(--hub-warning);
-  }
-
-  .hub-scope-horizon-network.hub-part-foot {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    margin: 8px 0 0;
-    color: var(--hub-text-tertiary);
-    font: 500 10.5px/14px var(--hub-font-mono);
-    letter-spacing: 0.02em;
-    white-space: nowrap;
   }
 
   .hub-scope-horizon-mesh {

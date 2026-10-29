@@ -89,6 +89,7 @@ export const notificationsMessages = {
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,
     channelBody: (sender: string, text: string): string => `${sender}: ${text}`,
     mentionBody: (sender: string, text: string): string => `${sender} mentioned you: ${text}`,
+    unknownActor: "Unknown person",
     friendRequestTitle: "New friend request",
     friendRequestBody: (name: string): string => `${name} wants to be your friend.`,
     friendAcceptedTitle: "Friend request accepted",

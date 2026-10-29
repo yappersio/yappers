@@ -39,11 +39,6 @@
   .hub-scope-typing-line.hub-part-text b {
     color: var(--hub-text-body);
   }
-
-  /* The statement at the row's end keeps its whole sentence: the names give way first. */
-  .hub-scope-chat-security.hub-part-root[data-placement="band"] {
-    flex: none;
-  }
 }
 
 /* ------------------------------------------------------------------------------------------ */

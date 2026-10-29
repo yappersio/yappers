@@ -902,28 +902,10 @@
     box-shadow: var(--lens-stage-rim);
   }
 
-  /* `.chip`: the stage's chips (the live clock and "End-to-end encrypted" with the green shield,
-   * `.chip--right`) in translucent white over the out-of-focus place. */
-  .hub-scope-voice-stage.hub-part-root .hub-scope-voice-stage:is(.hub-part-live, .hub-part-top-e2ee) {
+  /* `.chip`: the live clock in translucent white over the out-of-focus place. */
+  .hub-scope-voice-stage.hub-part-root .hub-scope-voice-stage.hub-part-live {
     background: var(--lens-chip-bg);
     box-shadow: var(--lens-chip-shadow);
-  }
-
-  .hub-scope-voice-stage.hub-part-root .hub-scope-voice-stage.hub-part-top-e2ee {
-    gap: 7px;
-    height: 30px;
-    margin-inline-start: auto;
-    padding: 0 12px 0 10px;
-    border-radius: var(--hub-radius-control);
-    color: var(--hub-text-secondary);
-    font: 600 12px var(--hub-font-ui);
-    white-space: nowrap;
-  }
-
-  .hub-scope-voice-stage.hub-part-root .hub-scope-voice-stage.hub-part-top-e2ee > svg {
-    width: 14px;
-    height: 14px;
-    color: var(--hub-presence-online);
   }
 
   /* ---------------------------------------------------------------------------------------- */

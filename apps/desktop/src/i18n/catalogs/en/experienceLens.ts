@@ -20,7 +20,6 @@ export const experienceLensMessages = {
   portal: {
     members: (count: number) => `${count} member${count === 1 ? "" : "s"}`,
     channels: (count: number) => `${count} channel${count === 1 ? "" : "s"}`,
-    encrypted: "End-to-end encrypted",
     id: (code: string) => `ID ${code}`,
   },
 } as const;

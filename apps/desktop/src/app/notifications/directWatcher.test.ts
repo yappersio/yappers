@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { trCatalog } from "../../i18n/catalogs/tr";
 import type { ConversationMessageSnapshot } from "../../bridge/backend";
 import { CATCH_UP_DELAY_MS } from "../../features/messages/catchUpQueue";
 import { conversationKey } from "../../features/messages/conversationStore";
@@ -392,4 +393,15 @@ describe("a full invalidation", () => {
       expect(started).toHaveLength(2);
     });
   });
+});
+
+it.each(["en", "tr"])("unknown direct OS senders use a localized name in %s", async (locale) => {
+  const harness = createHarness({ contacts: [contact({ accountId: ALICE, profile: null })] });
+  if (locale === "tr") harness.deps.environment.copy = () => trCatalog.notifications.toast;
+  await harness.start();
+  harness.world.focused = false;
+  await arrive(harness, [newMessage(5)]);
+  expect(harness.notifier.show.mock.calls[0][0].title)
+    .toBe(harness.deps.environment.copy().unknownActor);
+  harness.engine.stop();
 });

@@ -48,7 +48,6 @@ import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 
-import { ChatSecurityNote, type ChatSecurityWording } from "./ChatSecurityNote";
 import {
   discardScopedAttachmentSelection,
   isScopedAttachmentSelectionAbsent,
@@ -178,8 +177,6 @@ export interface ScopedComposerProps {
   /** The edit was cancelled or saved. */
   onEditEnd(): void;
   inputRef?: Ref<HTMLTextAreaElement>;
-  /** The encryption statement, where the concept writes it (`ChatSecurityNote`); null for none. */
-  securityNote: ChatSecurityWording | null;
 }
 
 /**
@@ -239,7 +236,6 @@ export function ScopedComposer({
   onEditLast,
   onEditEnd,
   inputRef,
-  securityNote,
 }: ScopedComposerProps) {
   const { localeTag, messages } = useI18n();
   const text = messages.scopedSpaces;
@@ -731,12 +727,11 @@ export function ScopedComposer({
     <div ref={root} data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}
       className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-root"
     >
-      {/* The typing line, in the room the concept keeps for it; its end holds Night's statement. */}
+      {/* The typing line, in the room the concept keeps for it. */}
       <div data-scope="space-composer" data-part="typing"
         className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-typing"
       >
         <ScopedTypingLine spaceId={spaceId} channelId={channelId} />
-        {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="band" />}
       </div>
       <HubComposer
         value={value}
@@ -785,7 +780,6 @@ export function ScopedComposer({
         onEditLast={editing === null && selection === null ? onEditLast : undefined}
         hint={
           <>
-            {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="footer" />}
             {newcomer !== null && (
               <span data-scope="space-composer" data-part="newcomer" role="status"
                 data-tone={newcomerBlocked !== null ? "warning" : undefined}
@@ -829,7 +823,6 @@ export function ScopedComposer({
         }}
       />
       {mention.list}
-      {securityNote !== null && <ChatSecurityNote wording={securityNote} placement="bar" />}
       {drop.over && editing === null && attachAllowed && drop.rect !== null && (
         <DropOverlay rect={drop.rect} count={drop.count} />
       )}

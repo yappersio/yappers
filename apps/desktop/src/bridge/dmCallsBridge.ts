@@ -101,6 +101,8 @@ export const DM_CALL_MEDIA_ERRORS = [
 export type DmCallMediaError = (typeof DM_CALL_MEDIA_ERRORS)[number];
 
 export interface DmCall {
+  /** Whether the authenticated invite requested video. */
+  video: boolean;
   /** 32 lowercase hex digits, shared by every device the call rings. */
   callId: string;
   peerAccountId: string;
@@ -118,6 +120,8 @@ export interface DmCallState {
   owner: DmCallOwner | null;
   /** This device's current call, `null` when idle. */
   call: DmCall | null;
+  /** Incoming accept acknowledged a surface that displayed video. */
+  cameraOnAccept: boolean;
   /** Whether the devices are open on the call's media. */
   mediaActive: boolean;
   mediaError: DmCallMediaError | null;
@@ -129,6 +133,8 @@ export interface DmCallState {
 
 /** One call of this device's call log. */
 export interface DmCallLogEntry {
+  /** Whether the authenticated invite requested video. */
+  video: boolean;
   callId: string;
   peerAccountId: string;
   direction: DmCallDirection;
@@ -146,6 +152,8 @@ export interface DmCallLog {
 }
 
 export interface DmCallIncoming {
+  /** Whether the authenticated invite requested video. */
+  video: boolean;
   owner: DmCallOwner;
   callId: string;
   peerAccountId: string;
@@ -206,11 +214,13 @@ function assertOptionalCount(value: unknown, field: string): asserts value is nu
 
 function parseDmCall(value: unknown): DmCall {
   const call = record(value, "DM call");
+  assertBoolean(call.video, "DM call video");
   exactKeys(
     call,
     [
       "callId",
       "peerAccountId",
+      "video",
       "direction",
       "phase",
       "startedAtMs",
@@ -230,6 +240,7 @@ function parseDmCall(value: unknown): DmCall {
     throw new BridgeValidationError("DM call connectedAtMs is invalid");
   }
   return {
+    video: call.video,
     callId: call.callId,
     peerAccountId: call.peerAccountId,
     direction: call.direction,
@@ -244,12 +255,14 @@ function parseDmCallState(value: unknown): DmCallState {
   const state = record(value, "DM call state");
   exactKeys(
     state,
-    ["owner", "call", "mediaActive", "mediaError", "deviceState", "muted", "deafened"],
+    ["owner", "call", "cameraOnAccept", "mediaActive", "mediaError", "deviceState", "muted",
+      "deafened"],
     "DM call state",
   );
   const call = state.call === null ? null : parseDmCall(state.call);
   const owner = state.owner === null ? null : parseDmCallOwner(state.owner);
   if (call !== null && owner === null) throw new BridgeValidationError("DM call owner is missing");
+  assertBoolean(state.cameraOnAccept, "DM call cameraOnAccept");
   assertBoolean(state.mediaActive, "DM call state mediaActive");
   let mediaError: DmCallMediaError | null = null;
   if (state.mediaError !== null) {
@@ -262,6 +275,7 @@ function parseDmCallState(value: unknown): DmCallState {
   return {
     owner,
     call,
+    cameraOnAccept: state.cameraOnAccept,
     mediaActive: state.mediaActive,
     mediaError,
     deviceState,
@@ -277,11 +291,13 @@ function parseOwnedDmCallState(value: unknown, owner: DmCallOwner): DmCallState 
 
 function parseDmCallLogEntry(value: unknown): DmCallLogEntry {
   const entry = record(value, "DM call log entry");
+  assertBoolean(entry.video, "DM call video");
   exactKeys(
     entry,
     [
       "callId",
       "peerAccountId",
+      "video",
       "direction",
       "outcome",
       "startedAtMs",
@@ -300,6 +316,7 @@ function parseDmCallLogEntry(value: unknown): DmCallLogEntry {
   assertSafeCount(entry.endedAtMs, "DM call log entry endedAtMs");
   assertSafeCount(entry.durationMs, "DM call log entry durationMs");
   return {
+    video: entry.video,
     callId: entry.callId,
     peerAccountId: entry.peerAccountId,
     direction: entry.direction,
@@ -336,11 +353,14 @@ function parseDmCallSpeakers(value: unknown): DmCallSpeakers {
 
 function parseDmCallIncoming(value: unknown): DmCallIncoming {
   const ring = record(value, "DM call incoming");
-  exactKeys(ring, ["owner", "callId", "peerAccountId", "ringingSinceMs"], "DM call incoming");
+  assertBoolean(ring.video, "DM call video");
+  exactKeys(ring, ["owner", "callId", "peerAccountId", "ringingSinceMs", "video"],
+    "DM call incoming");
   assertCallId(ring.callId, "callId");
   assertScopedId(ring.peerAccountId, "peerAccountId");
   assertSafeCount(ring.ringingSinceMs, "DM call incoming ringingSinceMs");
   return {
+    video: ring.video,
     owner: parseDmCallOwner(ring.owner),
     callId: ring.callId,
     peerAccountId: ring.peerAccountId,
@@ -349,10 +369,13 @@ function parseDmCallIncoming(value: unknown): DmCallIncoming {
 }
 
 /** Calls a friend, ringing every device of theirs. */
-export async function dmCallStart(peerAccountId: string, owner: DmCallOwner): Promise<DmCallStartResponse> {
+export async function dmCallStart(peerAccountId: string, owner: DmCallOwner,
+  video: boolean): Promise<DmCallStartResponse> {
   assertScopedId(peerAccountId, "peerAccountId");
   parseDmCallOwner(owner);
-  const response = record(await invoke<unknown>("dm_call_start", { peerAccountId, owner }), "DM call start");
+  assertBoolean(video, "video");
+  const response = record(await invoke<unknown>("dm_call_start", { peerAccountId, owner, video }),
+    "DM call start");
   exactKeys(response, ["state", "initiation"], "DM call start");
   const initiation = record(response.initiation, "DM call initiation");
   exactKeys(initiation, ["owner", "callId"], "DM call initiation");
@@ -363,10 +386,13 @@ export async function dmCallStart(peerAccountId: string, owner: DmCallOwner): Pr
 }
 
 /** Accepts the call that rings here. */
-export async function dmCallAccept(callId: string, owner: DmCallOwner): Promise<DmCallState> {
+export async function dmCallAccept(callId: string, owner: DmCallOwner,
+  video: boolean): Promise<DmCallState> {
   assertCallId(callId, "callId");
   parseDmCallOwner(owner);
-  return invoke<unknown>("dm_call_accept", { callId, owner }).then((state) => parseOwnedDmCallState(state, owner));
+  assertBoolean(video, "video");
+  return invoke<unknown>("dm_call_accept", { callId, owner,
+    video }).then((state) => parseOwnedDmCallState(state, owner));
 }
 
 /**

@@ -260,7 +260,7 @@ export function screenShareBackend(context, options = {}) {
       streamAudio: state.streamAudio,
       streamVolume: { ...state.streamVolume },
       presets: screenSharePresets({ privacyMode: state.privacyMode }),
-      camera: false,
+      camera: context.world.dmCall?.camera === true,
     };
   }
 

@@ -842,30 +842,10 @@
   inset-block-start: 10px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--hub-space-2);
-  /* The mockup's row is as tall as its 28 px card buttons; the chip sits centred in it. */
+  /* The row is as tall as its 28 px card buttons. */
   min-height: 28px;
-}
-
-/* The glass chip (`.chip-glass`): Space channels are end-to-end encrypted. */
-.hub-exp-night .hub-scope-space-header.hub-part-e2ee {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 9px 0 7px;
-  border-radius: var(--hub-radius-xl);
-  background: var(--night-chip-bg);
-  box-shadow: var(--night-chip-glass-edge);
-  font: 500 11.5px/1 var(--hub-font-ui);
-  color: var(--hub-text-body);
-}
-
-.hub-exp-night .hub-scope-space-header.hub-part-e2ee > * {
-  width: 13px;
-  height: 13px;
-  color: var(--night-e2ee-ink);
 }
 
 /* The row's trailing controls (`.spacecard__acts`): the refresh spinner, Retry after a
@@ -888,14 +868,6 @@
 .hub-exp-night .hub-scope-space-nav.hub-part-header:has(> .hub-scope-space-nav.hub-part-actions > :nth-child(2))
   .hub-scope-space-header.hub-part-acts > .hub-scope-icon-button.hub-part-root:last-child:not(:first-child) {
   margin-inline-start: calc(2 * 28px + 3 * var(--hub-space-1));
-}
-
-/* A narrow phone's row holds Retry, the nav's plates and the menu, and no shield beside them;
-   a channel's details still state the end-to-end encryption. */
-@media (width < 360px) {
-  :root[data-mobile-runtime].hub-exp-night .hub-scope-space-header.hub-part-e2ee[data-compact] {
-    display: none;
-  }
 }
 
 /* A phone's plates are 48 px (MobileSurfaces.css), the nav's set a little further in. */
@@ -1003,9 +975,9 @@
 
 .hub-exp-night .hub-scope-night-lines.hub-part-train {
   position: absolute;
-  inset-inline-start: 22px;
+  inset-inline-start: calc(var(--hub-space-2) + var(--night-rail-x) - var(--night-rail-w));
   inset-block-start: 0;
-  width: 4px;
+  width: calc(2 * var(--night-rail-w));
   height: 34px;
   border-radius: var(--night-radius-train);
   opacity: 0;
@@ -1130,13 +1102,6 @@
   margin-block-end: 6px;
   font: 600 24px/1.2 var(--hub-font-display);
   color: var(--hub-text-primary);
-}
-
-/* The channel's promise (`.empty p`). */
-.hub-exp-night .hub-scope-channel-start.hub-part-e2ee {
-  margin: 0;
-  font: 400 13.5px/20px var(--hub-font-ui);
-  color: var(--hub-text-secondary);
 }
 
 /* The Night block is the whole beginning (its title says what the timeline head's sentence says). */

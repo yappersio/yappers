@@ -28,7 +28,7 @@ static NATIVE: OnceLock<Call> = OnceLock::new();
 /// device that owns it.
 #[derive(Clone, Copy, Debug)]
 enum CallAction {
-    Accept,
+    Accept(bool),
     Decline,
     HangUp,
     Mute(bool),
@@ -48,8 +48,8 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
                         return;
                     };
                     let result = match action {
-                        CallAction::Accept => {
-                            let result = state.dm_call_accept_ringing(&call_id).await;
+                        CallAction::Accept(video) => {
+                            let result = state.dm_call_accept_ringing(&call_id, video).await;
                             answer_result(&call_id, result.is_ok());
                             result
                         }
@@ -111,6 +111,8 @@ struct NoticeArgs<'a> {
     call_id: Option<&'a str>,
     /// The caller's name for the answered lock-screen call's title; none when names are hidden.
     caller_name: Option<&'a str>,
+    video: bool,
+    video_title_hidden: &'a str,
 }
 
 pub(crate) fn notify(account_id: &str, notice: &Notice) {
@@ -123,11 +125,20 @@ pub(crate) fn notify(account_id: &str, notice: &Notice) {
             target: notice.target.as_deref(),
             call_id: None,
             caller_name: None,
+            video: false,
+            video_title_hidden: "",
         },
     );
 }
 
-pub(crate) fn ring(account_id: &str, call_id: &str, notice: &Notice, caller_name: Option<&str>) {
+pub(crate) fn ring(
+    account_id: &str,
+    call_id: &str,
+    notice: &Notice,
+    caller_name: Option<&str>,
+    video: bool,
+    video_title_hidden: &str,
+) {
     send(
         "ring",
         NoticeArgs {
@@ -137,6 +148,8 @@ pub(crate) fn ring(account_id: &str, call_id: &str, notice: &Notice, caller_name
             target: notice.target.as_deref(),
             call_id: Some(call_id),
             caller_name,
+            video: video && !notice.title.is_empty(),
+            video_title_hidden,
         },
     );
 }
@@ -279,7 +292,7 @@ fn answer_result(call_id: &str, ok: bool) {
 
 /// An Accept that never reaches the call: its screen hears so at once.
 fn refuse_answer(call_id: &str, action: CallAction) {
-    if matches!(action, CallAction::Accept) && !call_id.is_empty() {
+    if matches!(action, CallAction::Accept(_)) && !call_id.is_empty() {
         answer_result(call_id, false);
     }
 }
@@ -314,8 +327,9 @@ pub extern "system" fn Java_io_yappers_app_LockedCallActivity_nativeAccept(
     mut env: JNIEnv<'_>,
     _: JObject<'_>,
     call_id: JString<'_>,
+    video: tauri::tao::platform::android::prelude::jni::sys::jboolean,
 ) {
-    act(&mut env, &call_id, CallAction::Accept);
+    act(&mut env, &call_id, CallAction::Accept(video != 0));
 }
 
 /// Hang up an answered call from the lock-screen call screen.
@@ -346,6 +360,7 @@ pub extern "system" fn Java_io_yappers_app_MainActivity_nativeAcceptCall(
     mut env: JNIEnv<'_>,
     _: JObject<'_>,
     call_id: JString<'_>,
+    video: tauri::tao::platform::android::prelude::jni::sys::jboolean,
 ) {
-    act(&mut env, &call_id, CallAction::Accept);
+    act(&mut env, &call_id, CallAction::Accept(video != 0));
 }

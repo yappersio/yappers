@@ -1,38 +1,40 @@
 import {
-  Bell,
-  Boxes,
-  CheckCheck,
-  Download,
-  MessageCircle,
-  Phone,
-  ShieldCheck,
-  Users,
+  ArrowRight, Bell, Boxes, Check, Download, Mail, MailOpen,
+  MessageCircle, Phone, ShieldCheck, Trash2, UserRound, Users, X,
 } from "lucide-react";
-import { useStore } from "zustand";
+import { Fragment, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
-import { conversationStore, conversationKey } from "../../features/messages/conversationStore";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubContextMenu } from "../../shared/ui/primitive/HubMenu";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { notificationPreferencesStore } from "./notificationPreferences";
-import { acknowledgeInbox, inboxStore } from "./inboxStore";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { acknowledgeInbox, markInboxUnread, removeInboxItem } from "./inboxStore";
 import { inboxUnread, type InboxItem } from "./inboxModel";
-import { inboxDefinition, registeredInboxContext } from "./inboxRegistry";
-import { inboxCopy, inboxTitle } from "./inboxCopy";
+import { inboxDefinition, inboxTitleParts, type InboxCategory } from "./inboxRegistry";
+import { inboxCopy } from "./inboxCopy";
+import type { ResolvedInboxActor } from "./inboxActor";
+import {
+  inboxMetaLine, inboxRelativeTime, inboxRemovalNeighbour, inboxRowActions,
+  type InboxActionIcon, type InboxActionPresentation,
+} from "./inboxRowPresentation";
+import { InboxTitle } from "./InboxTitle";
+
+const actionIcons: Record<InboxActionIcon, typeof Check> = {
+  check: Check, close: X, phone: Phone, shield: ShieldCheck, arrow: ArrowRight,
+};
+const categoryIcons: Record<InboxCategory, typeof Bell> = {
+  security: ShieldCheck, backup: ShieldCheck, files: Download, friends: Users,
+  spaces: Boxes, calls: Phone, app: Bell, messages: MessageCircle,
+};
 
 export function InboxRow({
-  item,
-  index,
-  position,
-  total,
-  now,
-  localeTag,
-  busy,
-  disabled,
-  onOpen,
-  onAction,
+  item, actor, context, index, position, total, now, localeTag,
+  busy, disabled, onOpen, onAction,
 }: {
   item: InboxItem;
+  actor: ResolvedInboxActor;
+  context: string;
   index: number;
   position: number;
   total: number;
@@ -41,167 +43,155 @@ export function InboxRow({
   busy: boolean;
   disabled: boolean;
   onOpen(): void;
-  onAction(negative?: boolean): void;
+  onAction(actor: string, negative?: boolean): void;
 }) {
-  const { locale } = useI18n(),
-    text = inboxCopy(locale);
-  const definition = inboxDefinition(item.kind);
-  const title = inboxTitle(item.kind, locale, item.actor || text.unknownActor, item.count);
-  const showContent = useStore(
-    notificationPreferencesStore,
-    (state) => state.preferences.showContent,
-  );
-  const owner = useStore(inboxStore, (state) => state.accountId);
-  const liveExcerpt = useStore(conversationStore, (state) => {
-    if (!showContent || item.source.type !== "direct" || !owner) return "";
-    const source = item.source;
-    const entry = state.entries[conversationKey(owner, source.peer)];
-    return (
-      entry?.messages.find(
-        (message) =>
-          message.deliveryId === source.delivery || message.archiveSeq === source.sequence,
-      )?.text ?? ""
-    );
-  });
-  const context = liveExcerpt || item.context || registeredInboxContext(item.kind, locale);
+  const { locale } = useI18n();
+  const text = inboxCopy(locale);
+  const parts = inboxTitleParts(item.kind, locale, actor.name, item.count,
+    item.source.type === "call" && item.source.video === true);
+  const unread = inboxUnread(item);
+  const [negativeBusy, setNegativeBusy] = useState(false);
+  const rowRef = useRef<HTMLElement>(null);
   const source = item.source;
-  const peer = "peer" in source ? source.peer : null;
-  const Icon =
-    definition.category === "security" || definition.category === "backup"
-      ? ShieldCheck
-      : definition.category === "files"
-        ? Download
-        : definition.category === "friends"
-          ? Users
-          : definition.category === "spaces"
-            ? Boxes
-            : definition.category === "calls"
-              ? Phone
-              : definition.category === "app"
-                ? Bell
-                : MessageCircle;
-  const minutes = Math.max(0, Math.floor((now - item.at) / 60_000));
-  const time =
-    minutes === 0
-      ? text.now
-      : new Intl.RelativeTimeFormat(localeTag, { numeric: "auto", style: "short" }).format(
-          minutes < 60
-            ? -minutes
-            : minutes < 1440
-              ? -Math.floor(minutes / 60)
-              : -Math.floor(minutes / 1440),
-          minutes < 60 ? "minute" : minutes < 1440 ? "hour" : "day",
-        );
-  const action = !item.outcome ? definition.action : undefined;
-  const secondary = action === "buddy" ? text.later : text.decline;
-  const primary =
-    action === "friend"
-      ? text.accept
-      : action === "join"
-        ? text.approve
-        : action === "buddy"
-          ? text.add
-          : action === "call"
-            ? text.call
-            : text.recheck;
+  const showAvatar = actor.peer !== undefined && !actor.unknown;
+  const Icon = actor.unknown ? UserRound : categoryIcons[inboxDefinition(item.kind).category];
+  const actions = inboxRowActions(item.kind, item.outcome, locale);
+  const time = inboxRelativeTime(item.at, now, locale, localeTag);
+  const meta = inboxMetaLine(context, item.outcome, time, locale);
+  const dateTime = new Date(item.at).toISOString();
+
+  function fallbackFocus() {
+    return rowRef.current
+      ?? document.querySelector<HTMLElement>("[data-inbox-item]")
+      ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
+  }
+  function remove() {
+    const row = rowRef.current;
+    if (!row) return;
+    const feed = row.closest('[role="feed"]');
+    const rows = [...(feed?.querySelectorAll<HTMLElement>("[data-inbox-item]") ?? [])];
+    const neighbour = inboxRemovalNeighbour(rows, rows.indexOf(row));
+    removeInboxItem(item.id);
+    requestAnimationFrame(() => {
+      (neighbour?.isConnected ? neighbour : fallbackFocus())?.focus();
+    });
+  }
+  function toggleRead() {
+    if (unread) acknowledgeInbox(item.id);
+    else markInboxUnread(item.id);
+  }
+  function actionButton(button: InboxActionPresentation, negative = false) {
+    const ActionIcon = actionIcons[button.icon];
+    const pending = busy && (negative === negativeBusy);
+    const subject = parts.actor ? actor.name : parts.text;
+    function activate() {
+      setNegativeBusy(negative);
+      if (actions.action === "invite") onOpen();
+      else onAction(actor.name, negative);
+    }
+    return (
+      <HubIconButton
+        className={negative ? undefined : "inbox-action-primary"}
+        size="sm"
+        label={`${button.label}: ${subject}`}
+        data-inbox-action={negative ? "secondary" : "primary"}
+        aria-busy={pending || undefined}
+        disabled={disabled || busy}
+        icon={pending ? <HubSpinner size={16} /> : <ActionIcon size={16} aria-hidden="true" />}
+        onClick={activate}
+      />
+    );
+  }
   return (
-    <article
-      tabIndex={0}
-      data-inbox-index={index}
-      data-inbox-item={item.id}
-      className="inbox-row"
-      data-action-kind={definition.action}
-      data-unread={inboxUnread(item) ? "" : undefined}
-      aria-posinset={position}
-      aria-setsize={total}
-      aria-label={`${title}${inboxUnread(item) ? `. ${text.unread}` : ""}`}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && event.target === event.currentTarget) {
-          event.preventDefault();
-          onOpen();
-        }
-      }}
-    >
-      <span className="inbox-row-avatar">
-        {peer ? (
-          <HubAvatar
-            seed={peer}
-            name={item.actor || text.unknownActor}
-            size="lg"
-            standalone={false}
-          />
-        ) : (
-          <Icon size={28} aria-hidden="true" />
-        )}
-      </span>
-      <HubTooltip content={title}>
-        <HubButton
-          variant="quiet"
-          size="sm"
-          className="inbox-item-button"
-          aria-label={title}
-          aria-describedby={`${context ? `inbox-context-${index} ` : ""}inbox-meta-${index}`}
-          style={{ blockSize: "auto", padding: 0 }}
-          onClick={onOpen}
+    <HubContextMenu
+      label={parts.text}
+      disabled={busy}
+      focusFallback={fallbackFocus}
+      items={[
+        { id: "open", label: text.open, icon: <ArrowRight size={16} />, onSelect: onOpen },
+        {
+          id: "read", label: unread ? text.read : text.markUnread,
+          icon: unread ? <MailOpen size={16} /> : <Mail size={16} />,
+          onSelect: toggleRead,
+        },
+        { id: "remove", label: text.remove, icon: <Trash2 size={16} />, onSelect: remove },
+      ]}
+      renderTarget={(menuProps) => (
+        <article
+          {...menuProps}
+          ref={rowRef}
+          tabIndex={0}
+          data-inbox-index={index}
+          data-inbox-item={item.id}
+          data-inbox-kind={item.kind}
+          data-inbox-outcome={item.outcome ?? "pending"}
+          data-inbox-acknowledged={item.acknowledgedAt === null ? "false" : "true"}
+          data-inbox-peer={actor.peer}
+          data-inbox-space={"space" in source ? source.space ?? undefined : undefined}
+          data-inbox-channel={"channel" in source ? source.channel : undefined}
+          data-inbox-message={"message" in source ? source.message : undefined}
+          data-inbox-event-count={item.count}
+          className="inbox-row"
+          data-action-kind={actions.action}
+          data-unread={unread ? "" : undefined}
+          aria-posinset={position}
+          aria-setsize={total}
+          aria-label={`${parts.text}${unread ? `. ${text.unread}` : ""}`}
+          aria-describedby={`inbox-meta-${index}`}
+          onClick={(event) => {
+            // Long-press and portaled menu presses must not also open the row.
+            if (event.defaultPrevented || menuProps["aria-expanded"]) return;
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            onOpen();
+          }}
+          onPointerDown={(event) => {
+            if (!(event.target as Element).closest("button")) menuProps.onPointerDown?.(event);
+          }}
+          onKeyDown={(event) => {
+            menuProps.onKeyDown?.(event);
+            if (event.defaultPrevented || event.target !== event.currentTarget) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              onOpen();
+            }
+          }}
         >
-          <span className="inbox-row-copy" data-user-text="">
-            <strong className="inbox-title">{title}</strong>
-            {context && (
-              <span
-                id={`inbox-context-${index}`}
-                className="inbox-context"
-                data-user-text={item.context ? "" : undefined}
-                dir="auto"
-              >
-                {context}
-              </span>
-            )}
-            {item.outcome ? (
-              <span id={`inbox-meta-${index}`} className="inbox-outcome">
-                {text.outcome(item.outcome)}
-              </span>
-            ) : (
-              <time id={`inbox-meta-${index}`} dateTime={new Date(item.at).toISOString()}>
-                {time}
-              </time>
-            )}
+          <span className="inbox-unread-dot" aria-hidden="true" />
+          <span className="inbox-row-avatar" data-actor={showAvatar ? "" : undefined}>
+            {showAvatar ? (
+              <HubAvatar seed={actor.peer} name={actor.name} size="lg" standalone={false} />
+            ) : <Icon size={18} aria-hidden="true" />}
           </span>
-        </HubButton>
-      </HubTooltip>
-      <div className="inbox-row-actions">
-        {action ? (
-          <>
-            <HubButton
-              size="sm"
-              variant="primary"
-              aria-label={`${primary}: ${item.actor || item.context || title}`}
-              busy={busy}
-              disabled={disabled}
-              onClick={() => onAction()}
-            >
-              {primary}
-            </HubButton>
-            {(action === "friend" || action === "join" || action === "buddy") && (
-              <HubButton
-                size="sm"
-                variant="quiet"
-                aria-label={`${secondary}: ${item.actor || text.unknownActor}`}
-                disabled={disabled}
-                onClick={() => onAction(true)}
-              >
-                {secondary}
-              </HubButton>
-            )}
-          </>
-        ) : inboxUnread(item) ? (
-          <HubIconButton
-            size="sm"
-            label={`${text.read}: ${title}`}
-            icon={<CheckCheck size={16} />}
-            onClick={() => acknowledgeInbox(item.id)}
-          />
-        ) : null}
-      </div>
-    </article>
+          <div className="inbox-row-copy">
+            <InboxTitle parts={parts} />
+            <div id={`inbox-meta-${index}`} className="inbox-meta">
+              {meta.map((part, partIndex) => (
+                <Fragment key={part.kind}>
+                  {partIndex > 0 && (
+                    <span className="inbox-meta-divider" aria-hidden="true">·</span>
+                  )}
+                  {part.kind === "time" ? <time dateTime={dateTime}>{part.text}</time> : (
+                    <HubTooltip kind="truncation" content={part.text}>
+                      <span
+                        className={part.kind === "context" ? "inbox-context" : "inbox-outcome"}
+                        data-truncate=""
+                        data-user-text={part.kind === "context" ? "" : undefined}
+                        dir="auto"
+                      >{part.text}</span>
+                    </HubTooltip>
+                  )}
+                </Fragment>
+              ))}
+            </div>
+          </div>
+          {actions.primary && (
+            <div className="inbox-row-actions" onClick={(event) => event.stopPropagation()}>
+              {actionButton(actions.primary)}
+              {actions.secondary && actionButton(actions.secondary, true)}
+            </div>
+          )}
+        </article>
+      )}
+    />
   );
 }

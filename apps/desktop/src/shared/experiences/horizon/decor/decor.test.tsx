@@ -163,16 +163,14 @@ describe("Horizon Space header", () => {
     place: defaultSpacePlace("s"),
   };
 
-  it("shows the place line, the counts the app knows and the Space's encryption", () => {
+  it("shows the place line and the counts the app knows", () => {
     const facts = { syncing: null, members: 12, online: 3, peers: null };
     const markup = render(<SpaceHeader {...props} status="ready" facts={facts} />);
     const root = parseMarkup(markup);
     expect(textContent(findAll(root, { "data-part": "place" })[0])).toBe("IST \u00b7 7F3A9C21");
     expect(textContent(findAll(root, { "data-part": "online" })[0])).toBe("3 online");
     expect(textContent(findAll(root, { "data-part": "members" })[0])).toBe("12 members");
-    const e2ee = findAll(root, { "data-part": "e2ee" })[0];
-    expect(textContent(e2ee)).toContain("E2EE");
-    expect(textContent(e2ee)).toContain("End-to-end encrypted");
+    expect(findAll(root, { "data-part": "e2ee" })).toHaveLength(0);
   });
 
   it("claims no counts it does not know", () => {
@@ -186,7 +184,7 @@ describe("Horizon Space header", () => {
     const root = parseMarkup(markup);
     expect(findAll(root, { "data-part": "state" })[0].attrs.role).toBe("status");
     expect(markup).toContain("Tekrar dene");
-    expect(markup).toContain("U\u00e7tan uca \u015fifreli");
+    expect(markup).toContain("Yenilenemedi");
   });
 });
 

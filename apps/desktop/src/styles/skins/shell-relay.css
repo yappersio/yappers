@@ -1153,7 +1153,7 @@
   color: var(--hub-text-secondary);
 }
 
-/* The sync row (the mockup's .syncbar): 30 tall, always there; the refresh state while it is true, E2EE at the end. */
+/* The sync row (the mockup's .syncbar): 30 tall, only while refreshing or after a failure. */
 .hub-exp-relay .hub-scope-space-header.hub-part-sync {
   display: flex;
   flex: none;
@@ -1169,26 +1169,34 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-relay .hub-scope-space-header:is(.hub-part-sync-state, .hub-part-e2ee) {
+/* Keep the empty status region mounted without reserving a grid row or strip. */
+.hub-exp-relay .hub-scope-space-header.hub-part-sync[data-state="calm"] {
+  position: absolute;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   margin: 0;
   white-space: nowrap;
-}
-
-.hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
   min-width: 0;
   color: var(--hub-text-secondary);
 }
 
-/* Retry reads as the row's text action, so "Yenilenemedi · Tekrar dene" and E2EE share one line. */
+/* Retry reads as the row's text action, so "Yenilenemedi · Tekrar dene" fits on one line. */
 .hub-exp-relay .hub-scope-space-header.hub-part-sync-state > .hub-scope-button.hub-part-root {
   padding-inline: 0;
 }
 
-/* A phone's row has no room for the words, Retry and E2EE together: the warning glyph and Retry
-   say it, and the words stay for assistive technology. */
+/* A phone's compact row shows the warning glyph and Retry; the words stay
+   available to assistive technology. */
 :root[data-mobile-runtime].hub-exp-relay .hub-scope-space-header.hub-part-sync-state:has(> .hub-scope-button.hub-part-root)
   > .hub-scope-space-header.hub-part-sync-label {
   position: absolute;

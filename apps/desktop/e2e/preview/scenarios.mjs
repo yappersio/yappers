@@ -53,6 +53,8 @@ export const PREVIEW_SCENARIOS = {
   "push-privacy": "Wake-up push follows the mobile privacy-mode default",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
   "dock-many": "Fifteen Spaces with the Workspace and connected voice fixtures",
+  "content-people": "Twenty people for Lens avatar scene variety",
+  "content-landmarks": "Twenty Spaces for skyline art variety at desktop and phone sizes",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
@@ -82,6 +84,9 @@ export const PREVIEW_SCENARIOS = {
   "link-map-alone": "Like default, with nobody but this device reachable in Tokyo Crew",
   "link-map-crowd": "Like default, plus Fifty Friends: 50 members, 16 with a live session, 18 more online, long and international names",
   "link-map-voice": "Like voice-connected, with this account's laptop in the Lounge too, through a relay",
+  "dm-video-header": "Direct conversation with voice and video call actions",
+  "dm-video-incoming": "Incoming video call",
+  "dm-video-missed": "Missed video call in the notification panel",
   "dm-call-incoming": "Like default, with Aiko ringing this device (the incoming call card)",
   "dm-call-incoming-in-voice": "Like voice-connected, with Aiko ringing this device (accepting leaves the Lounge)",
   "dm-call-ringing-out": "Like default, with this device calling Aiko (calling, then ringing)",
@@ -339,7 +344,8 @@ export function buildPreviewWorld(scenario, options = {}) {
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
   const spaceSpecs =
     linkMapSpaces(scenario, baseSpecs) ?? withMessageLab(scenario, baseSpecs) ?? baseSpecs;
-  const crowdSpecs = scenario === "dock-many" ? Array.from({ length: 10 }, (_, index) => ({
+  const crowdSpecs = scenario === "dock-many" || scenario === "content-landmarks"
+    ? Array.from({ length: scenario === "content-landmarks" ? 15 : 10 }, (_, index) => ({
     ...DEFAULT_SPACES[3], key: `dock-${index}`, name: CROWD_SPACES[index].name,
   })) : options.crowd === true ? CROWD_SPACES : [];
   const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
@@ -537,7 +543,8 @@ export function buildPreviewWorld(scenario, options = {}) {
           networkStarting,
           networkColdStart,
           contactsOverride:
-            mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
+            mockup?.contacts ?? (scenario === "content-people" ? FIFTY_CONTACTS.slice(0, 20) : null)
+              ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,
           displayNameOverride: mockup?.localDisplayName ?? null,
           mailboxRecoveryFields: mailboxRecoveryFieldsFor(scenario),

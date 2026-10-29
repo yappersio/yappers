@@ -141,11 +141,8 @@ export function catalogSet(set:CatalogSet):readonly CatalogImage[] {
 export function lookSet(look:LookId):CatalogSet {
   return LOOKS[look].experience;
 }
-/**
- * A stable image of the look's own set for `seed` (a Space or an account without a choice);
- * with `kind`, only of that kind (Open Sky's Spaces: its abstracts, never a city).
- */
-export function seededCatalogImage(seed:string,look:LookId,kind?:CatalogKind):CatalogImageId {
-  const options=catalogSet(lookSet(look)).filter((image)=>kind===undefined||image.kind===kind);
+/** A stable image of the look's own set for a Space or an account without a choice. */
+export function seededCatalogImage(seed:string,look:LookId):CatalogImageId {
+  const options=catalogSet(lookSet(look));
   return options[fnv1a32(seed)%options.length].id;
 }

@@ -142,21 +142,6 @@
   display: none;
 }
 
-/* The title pill's "E2EE" chip (`.e2ee`). */
-.hub-exp-sky .hub-scope-voice-stage.hub-part-e2ee-chip {
-  display: inline-flex;
-  flex: none;
-  gap: 5px;
-  block-size: 24px;
-  margin: 0 6px 0 2px;
-  padding: 0 8px 0 7px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--sky-e2ee-bg, var(--hub-positive-soft));
-  color: var(--sky-e2ee-ink, var(--hub-positive-ink));
-  font: 500 10.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.02em;
-}
-
 .hub-exp-sky .hub-scope-voice-stage.hub-part-header-actions {
   margin-inline-start: auto;
   padding: 0 5px;
@@ -389,36 +374,14 @@
 /* ============================================================================================ */
 /* Night Transit: the call drawn as a line, people are stations (mockup `.vstage`, `.vp`).       */
 
+/* The category owns the track; the row's upper curve feeds one roster branch. */
 .hub-exp-night .hub-scope-voice-channel.hub-part-row {
-  block-size: 30px;
+  margin-block: 0;
   gap: 0;
-  padding: 0 8px 0 36px;
+  padding: 0 8px 0 var(--night-branch-x);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
   font: 400 14.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-night .hub-scope-voice-channel.hub-part-row::before {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: 12px;
-  inline-size: 8px;
-  border-inline: 2px solid var(--night-line, var(--hub-accent));
-  opacity: 0.5;
-}
-
-.hub-exp-night .hub-scope-voice-channel.hub-part-row::after {
-  content: "";
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-start: 9px;
-  inline-size: 14px;
-  block-size: 10px;
-  margin-block-start: -5px;
-  border: 2.5px solid var(--night-line, var(--hub-accent));
-  border-radius: var(--hub-radius-xs);
-  background: var(--hub-surface-raised);
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-row:hover {
@@ -430,23 +393,10 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-night .hub-scope-voice-channel.hub-part-row[data-connected="true"]::after {
-  background: var(--night-line, var(--hub-accent));
-}
-
 .hub-exp-night .hub-scope-voice-channel.hub-part-row[data-active] {
   background: var(--hub-surface-selected);
   box-shadow: none;
   font-weight: 600;
-}
-
-.hub-exp-night .hub-scope-voice-channel.hub-part-row[data-active]::after {
-  inset-inline-start: 8px;
-  inline-size: 16px;
-  block-size: 12px;
-  margin-block-start: -6px;
-  border: 3px solid var(--night-line, var(--hub-accent));
-  background: var(--hub-text-primary);
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-icon {
@@ -469,7 +419,24 @@
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-participants {
+  position: relative;
   margin: 0;
+  padding-block-end: 10px;
+}
+
+.hub-exp-night .hub-scope-voice-channel.hub-part-participants::before {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(-1 * var(--night-voice-half));
+  inset-block-end: 0;
+  inset-inline-start: calc(var(--night-rail-x) + 1.5 * var(--night-rail-w));
+  inline-size: calc(var(--night-branch-x) - var(--night-rail-x) - 1.5 * var(--night-rail-w));
+  border-block: var(--night-rail-w) solid var(--night-line, var(--hub-accent));
+  border-inline-end: var(--night-rail-w) solid var(--night-line, var(--hub-accent));
+  border-start-end-radius: 10px;
+  border-end-end-radius: 10px;
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 /* Riders hang off the channel's own branch (`.rider`): first names, "you" in small grey. */
@@ -477,40 +444,37 @@
   position: relative;
   gap: 8px;
   block-size: 28px;
-  padding: 0 8px 0 56px;
+  padding: 0 8px 0 calc(var(--night-branch-x) + 36px);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
   font: 400 13.5px/1 var(--hub-font-ui);
 }
 
-.hub-exp-night .hub-scope-voice-participant.hub-part-root::before {
-  content: "";
+.hub-exp-night .hub-scope-voice-participant.hub-part-root > .hub-scope-avatar {
   position: absolute;
-  inset-block: 0;
-  inset-inline-start: 12px;
-  inline-size: 8px;
-  border-inline: 2px solid var(--night-line, var(--hub-accent));
-  opacity: 0.5;
+  inset-block-start: 4px;
+  inset-inline-start: calc(var(--night-branch-x) + 8px);
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-branch {
   position: absolute;
-  inset-block: 0;
-  inset-inline-start: 35px;
+  inset-inline-start: calc(var(--night-branch-x) - var(--night-rail-w) / 2);
+  inset-block-start: calc(14px - var(--night-rail-w) / 2);
   display: block;
-  inline-size: 2px;
+  inline-size: 6px;
+  block-size: var(--night-rail-w);
   background: var(--night-line, var(--hub-accent));
-  opacity: 0.55;
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--hub-motion-micro), opacity var(--hub-motion-micro);
+  :root[data-hub-motion="reduced"] & { transition: none; }
 }
 
-.hub-exp-night .hub-scope-voice-participant.hub-part-root[data-last] .hub-part-branch {
-  inset-block-end: 50%;
-}
-
-.hub-exp-night .hub-scope-voice-participant.hub-part-root > .hub-scope-avatar {
-  position: absolute;
-  inset-block-start: 4px;
-  inset-inline-start: 26px;
+.hub-exp-night .hub-scope-voice-participant.hub-part-root[data-speaking="true"] > .hub-part-branch {
+  transform: none;
+  opacity: 1;
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-root:hover {
@@ -739,7 +703,7 @@
   background: var(--hub-line-default);
 }
 
-/* The links chip (`.sync`): "Encrypted . 3 direct, 1 relay". */
+/* The links chip (`.sync`): "3 direct, 1 relay". */
 .hub-exp-night .hub-scope-voice-stage.hub-part-links-chip {
   display: flex;
   gap: 7px;
@@ -752,11 +716,6 @@
   color: var(--hub-text-primary);
   font: 500 12.5px/1 var(--hub-font-ui);
   white-space: nowrap;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-links-e2ee {
-  margin-inline-end: -7px;
-  white-space: pre;
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-links-chip > b {
@@ -1244,7 +1203,6 @@
 
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-mode,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-muted,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-e2ee,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-codec,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-ptt,
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-mode[data-state="voice-activity"] .hub-part-mode-sentence {
@@ -1288,14 +1246,6 @@
   margin-inline-end: 4px;
 }
 
-/* "End-to-end encrypted" at the footer's end (`.vfoot__stat`). */
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-e2ee {
-  gap: 6px;
-  margin-inline-start: auto;
-  color: var(--hub-text-secondary);
-  font: 400 12.5px/1 var(--hub-font-ui);
-}
-
 /* Then the separator and `opus . 48 kHz` in code (`.vfoot__sep`, `.vfoot__stat code`). */
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-codec {
   order: 1;
@@ -1317,10 +1267,6 @@
 .hub-exp-night .hub-scope-voice-stage-bar.hub-part-codec-code {
   display: inline;
   font: 400 11.5px/1 var(--hub-font-mono);
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-e2ee > svg {
-  color: var(--night-e2ee-ink, var(--hub-voice-live));
 }
 
 /* ============================================================================================ */
@@ -1497,11 +1443,6 @@
   display: none;
 }
 
-/* "Voice . 4 connected . end-to-end encrypted" (`.chtitle__topic`); Aperture's pack styles it. */
-.hub-exp-lens .hub-scope-voice-stage:is(.hub-part-meta-e2ee-sep, .hub-part-meta-e2ee) {
-  display: inline;
-}
-
 .hub-exp-lens [data-voice-part="invite"],
 .hub-exp-lens [data-voice-part="chat"] {
   inline-size: 36px;
@@ -1560,26 +1501,7 @@
   font: 600 12px/1 var(--hub-font-ui);
 }
 
-/* "End-to-end encrypted" at the top band's end (`.chip--right`), in a neutral chip until
- * Aperture's pack styles it. */
-.hub-exp-lens .hub-scope-voice-stage.hub-part-top-e2ee {
-  display: flex;
-  gap: 7px;
-  block-size: 30px;
-  margin: 0 0 0 auto;
-  padding: 0 12px 0 10px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-overlay);
-  box-shadow: var(--hub-shadow-raised);
-  color: var(--hub-text-secondary);
-  font: 600 12px/1 var(--hub-font-ui);
-}
-
-.hub-exp-lens .hub-scope-voice-stage.hub-part-top-e2ee > svg {
-  color: var(--hub-voice-live);
-}
-
-/* "Relays forward sealed packets only" at the session's foot (`.aside__foot`), neutral. */
+/* The session foot (`.aside__foot`) holds only the node id. */
 .hub-exp-lens .hub-scope-voice-session.hub-part-footer {
   display: flex;
   align-items: center;
@@ -1587,16 +1509,6 @@
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
   color: var(--hub-text-secondary);
   font: 400 12.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-lens .hub-scope-voice-session.hub-part-footer-sealed {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.hub-exp-lens .hub-scope-voice-session.hub-part-footer-sealed > svg {
-  color: var(--hub-voice-live);
 }
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-footer-node {
@@ -2907,12 +2819,6 @@
   text-transform: uppercase;
 }
 
-.hub-exp-relay .hub-scope-voice-stage.hub-part-kicker-e2ee {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-}
-
 .hub-exp-relay .hub-scope-voice-stage.hub-part-kicker-sep::before,
 .hub-exp-relay .hub-scope-voice-session.hub-part-kicker-sep::before {
   content: "\00b7" / "";
@@ -3320,27 +3226,6 @@
   display: none;
 }
 
-/* "E2EE AUDIO" with its shield; the full phrase stays for assistive technology. */
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-e2ee > svg {
-  display: block;
-  inline-size: 12px;
-  block-size: 12px;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-e2ee-long {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-e2ee-short {
-  display: inline;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-e2ee,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links,
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-mode,
@@ -3348,11 +3233,6 @@
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-ns {
   display: inline-flex;
   gap: 8px;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-e2ee {
-  position: relative;
-  order: 1;
 }
 
 .hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec {

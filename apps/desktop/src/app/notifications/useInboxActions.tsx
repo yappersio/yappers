@@ -66,18 +66,18 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
       },
     });
   }
-  async function act(item: InboxItem, negative = false) {
+  async function act(item: InboxItem, actor: string, negative = false) {
     if (busy) return;
     const source = item.source;
     if (source.type === "buddy") {
       if (negative) recordInboxOutcome(item.id, "dismissed");
-      else openBackupBuddy(source.peer, item.actor);
+      else openBackupBuddy(source.peer, actor);
       return;
     }
     if (source.type === "call") {
       setBusy(item.id);
       try {
-        await startDmCall(dmCallStore, source.peer);
+        await startDmCall(dmCallStore, source.peer, source.video);
       } catch {
         toast.show({ tone: "danger", title: text.failed });
       } finally {
@@ -102,7 +102,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
     }
     const result = await confirm({
       title: negative ? text.decline : source.type === "join" ? text.approve : text.accept,
-      description: text.confirmRequest(item.actor || text.unknownActor, item.context),
+      description: text.confirmRequest(actor, item.context),
       confirmLabel: negative ? text.decline : source.type === "join" ? text.approve : text.accept,
       tone: negative ? "danger" : "neutral",
       target: {

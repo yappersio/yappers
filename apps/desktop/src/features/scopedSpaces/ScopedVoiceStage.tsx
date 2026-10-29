@@ -1,9 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   Ellipsis,
-  Lock,
   MessageSquareText,
-  ShieldCheck,
   TriangleAlert,
   UserPlus,
   Volume2,
@@ -40,7 +38,6 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
-import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { registerAmbientLoop } from "../../shared/ui/motion/ambientPolicy";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -791,15 +788,6 @@ export function ScopedVoiceStageView({
                 >
                   {text.kickerVoice}
                 </span>
-                <span data-scope="voice-stage" data-part="kicker-sep"
-                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-sep"
-                />
-                <span data-scope="voice-stage" data-part="kicker-e2ee"
-                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-e2ee"
-                >
-                  <Lock size={10} />
-                  {text.e2eeAudio}
-                </span>
               </span>
             )}
             <h1
@@ -843,47 +831,22 @@ export function ScopedVoiceStageView({
                   {view.spaceName}
                 </span>
               )}
-              <span data-scope="voice-stage" data-part="meta-e2ee-sep" aria-hidden="true"
-                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-e2ee-sep"
-              >
-                {"\u00b7"}
-              </span>
-              <span data-scope="voice-stage" data-part="meta-e2ee"
-                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-meta-e2ee"
-              >
-                {text.e2eeTopic}
-              </span>
             </p>
-            <span data-scope="voice-stage" data-part="e2ee-chip"
-              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-e2ee-chip"
-            >
-              <Lock size={12} aria-hidden="true" />
-              <span aria-hidden="true">{text.e2eeShort}</span>
-              <HubVisuallyHidden>{text.e2eeLong}</HubVisuallyHidden>
-            </span>
           </div>
           <div data-scope="voice-stage" data-part="header-actions"
             className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-header-actions"
           >
             {view.joined && view.counts.direct + view.counts.relayed > 0 && (
-              <HubTooltip kind="description" content={text.e2eeVoiceHint}>
-                <span data-scope="voice-stage" data-part="links-chip" tabIndex={0}
-                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-chip"
-                >
-                  <span data-scope="voice-stage" data-part="links-dot" aria-hidden="true"
-                    className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-dot"
-                  />
-                  <span data-scope="voice-stage" data-part="links-e2ee"
-                    className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-e2ee"
-                  >
-                    {text.e2eeWord}
-                    <span aria-hidden="true">{" \u00b7 "}</span>
-                  </span>
-                  <b data-numeric="">
-                    {text.linkCountsList(view.counts.direct, view.counts.relayed)}
-                  </b>
-                </span>
-              </HubTooltip>
+              <span data-scope="voice-stage" data-part="links-chip"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-chip"
+              >
+                <span data-scope="voice-stage" data-part="links-dot" aria-hidden="true"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-dot"
+                />
+                <b data-numeric="">
+                  {text.linkCountsList(view.counts.direct, view.counts.relayed)}
+                </b>
+              </span>
             )}
             {view.liveSinceMs !== null && loaded && crowd !== "empty" && (
               <span data-scope="voice-stage" data-part="header-live"
@@ -985,12 +948,6 @@ export function ScopedVoiceStageView({
               <VoiceClock sinceMs={view.liveSinceMs} label={text.liveFor} />
             </p>
           )}
-          <p data-scope="voice-stage" data-part="top-e2ee"
-            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-top-e2ee"
-          >
-            <ShieldCheck size={14} aria-hidden="true" />
-            {text.e2eeLong}
-          </p>
         </div>
         {mediaError !== null && (
           <HubCallout

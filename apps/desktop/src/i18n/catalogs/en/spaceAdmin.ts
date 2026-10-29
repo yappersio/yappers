@@ -114,7 +114,6 @@ export const spaceAdminMessages = {
   offlineReach: "Messages reach them when they're back",
   showAll: (total: number) => (total === 1 ? "Show the 1 member" : `Show all ${total} members`),
   showHereNow: "Show who's here",
-  endToEnd: "End-to-end encrypted",
   spaceIdLabel: "Space ID",
   linkedPeers: (count: number) =>
     count === 0 ? "No live links right now" : count === 1 ? "Connected to 1 person" : `Connected to ${count} people`,

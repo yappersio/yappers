@@ -667,22 +667,6 @@
   align-items: center;
 }
 
-/*
- * The encryption statements (voice media is end-to-end encrypted; relays forward sealed packets),
- * each where a concept draws it: the title chip (Open Sky), the topic's clause (Aperture), the
- * kicker's clause (Relay), the stage's chip (Aperture), the footer's part (Night Transit, Relay).
- */
-.hub-scope-voice-stage:is(
-    .hub-part-e2ee-chip,
-    .hub-part-meta-e2ee-sep,
-    .hub-part-meta-e2ee,
-    .hub-part-top-e2ee
-  ) {
-  display: none;
-  align-items: center;
-  gap: 5px;
-}
-
 /* ------------------------------------------------------------------ */
 /* Voice stage body: a top band (the live sign), the tile area (which  */
 /* scrolls when its rows do not fit), a line for the members on the    */
@@ -1364,7 +1348,6 @@
   gap: 6px;
 }
 
-.hub-scope-voice-stage-bar.hub-part-e2ee-short,
 .hub-scope-voice-stage-bar.hub-part-codec-code {
   display: none;
 }
@@ -1395,7 +1378,6 @@
   gap: 8px;
 }
 
-.hub-scope-voice-session.hub-part-footer-sealed,
 .hub-scope-voice-session.hub-part-kicker,
 .hub-scope-voice-session.hub-part-title-links,
 .hub-scope-voice-session.hub-part-count-connected,
