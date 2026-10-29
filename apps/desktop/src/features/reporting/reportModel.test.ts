@@ -13,13 +13,13 @@ import {
 } from "./reportModel";
 import { reportingMessages as en } from "../../i18n/catalogs/en/reporting";
 import { reportingMessages as tr } from "../../i18n/catalogs/tr/reporting";
+import { trCatalog } from "../../i18n/catalogs/tr";
 const evidence: Evidence[] = Array.from({ length: 9 }, (_, i) => ({
   channelId: "channel",
   messageId: String(i),
   authorId: "author",
   createdAtMs: 1000 + i,
   text: `text ${i}`,
-
 }));
 const draft = (): ReportDraft => ({
   nonce: "cd".repeat(16),
@@ -77,9 +77,6 @@ describe("report privacy and pure logic", () => {
       "7",
     ]);
     expect(selectEvidence(input, "other", "8")).toEqual([]);
-    const long = { ...evidence[0], text: "😀".repeat(4001) };
-    const selected = selectEvidence([long], "channel", "0")[0];
-    expect([...selected.text]).toHaveLength(4000);
   });
   it("has EN/TR key parity and uses Şikayet separately from notification copy", () => {
     expect(Object.keys(tr)).toEqual(Object.keys(en));
@@ -89,7 +86,6 @@ describe("report privacy and pure logic", () => {
   });
 });
 
-import { trCatalog } from "../../i18n/catalogs/tr";
 it("guards all Turkish copy against mojibake and replacement glyphs", () => {
   function inspect(value: unknown) {
     if (typeof value === "string") {

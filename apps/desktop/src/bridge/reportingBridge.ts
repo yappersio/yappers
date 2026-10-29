@@ -1,4 +1,4 @@
-import { REPORT_PAGE_SIZE } from "../features/reporting/reportModel";
+import { REPORT_PAGE_SIZE, REPORT_STATES } from "../features/reporting/reportModel";
 import { invoke } from "@tauri-apps/api/core";
 import { BridgeValidationError } from "./commandErrors";
 import { assertScopedId, assertSafeCount, array, record, exactKeys } from "./scopedValidation";
@@ -63,9 +63,8 @@ export function parseReports(value: unknown, account: string, space: string): Re
     );
     if (
       typeof row.reason !== "number" ||
-      typeof row.state !== "string" ||
       ![1, 2, 3, 4, 5, 6, 7].includes(row.reason) ||
-      !["open", "dismissed", "resolved", "delivered"].includes(String(row.state)) ||
+      !REPORT_STATES.includes(row.state as ReportState) ||
       typeof row.note !== "string" ||
       [...row.note].length > 500
     )
@@ -111,7 +110,7 @@ export function parseReportFacts(value: unknown, account: string, space: string)
     exactKeys(row, ["reportId", "createdAtMs", "state"], "Report fact");
     assertScopedId(row.reportId, "Report");
     assertSafeCount(row.createdAtMs, "Report time");
-    if (typeof row.state !== "string" || !["open", "dismissed", "resolved", "delivered"].includes(String(row.state))) fail();
+    if (!REPORT_STATES.includes(row.state as ReportState)) fail();
   }
   if (page.nextCursor !== null) assertScopedId(page.nextCursor, "Report cursor");
   if (new Set(rows.map((row) => (row as ReportFact).reportId)).size !== rows.length) fail();

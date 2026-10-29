@@ -66,7 +66,7 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
   const { messages } = useI18n(),
     text = messages.reporting;
   const confirm = useConfirm();
-  const overlayAtOpen = reportStore.getState().overlay;
+  const [overlayAtOpen] = useState(() => reportStore.getState().overlay);
   const [draft, setDraft] = useState<ReportDraft>(() => ({
     nonce: randomHex(16),
     createdAtMs: Date.now(),

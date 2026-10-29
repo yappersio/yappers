@@ -174,13 +174,12 @@ mod tests {
             "differs"
         );
     }
-    #[cfg(windows)]
     #[tokio::test]
     async fn reporting_forged_target_cannot_open_or_delete_another_authors_message() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(dir.path())).unwrap();
         state.create_account().await.unwrap();
-        let device = state.app.unlock_local_device_windows().unwrap();
+        let device = state.app.unlock_local_device_platform_user().await.unwrap();
         let key = device.signing_device();
         let uc = state.app.scoped_rooms();
         let at = now_ms().unwrap();
@@ -248,13 +247,12 @@ mod tests {
             .is_err()
         );
     }
-    #[cfg(windows)]
     #[tokio::test]
     async fn reporting_private_bridge_round_trips_and_resolves_without_network() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(dir.path())).unwrap();
         state.create_account().await.unwrap();
-        let device = state.app.unlock_local_device_windows().unwrap();
+        let device = state.app.unlock_local_device_platform_user().await.unwrap();
         let room = state
             .app
             .scoped_rooms()
@@ -289,7 +287,6 @@ mod tests {
             "a moderator is not notified of their own report"
         );
         let facts_json = serde_json::to_value(&facts).unwrap();
-
         assert!(!facts_json.to_string().contains("private note"));
         assert!(!facts_json.to_string().contains("evidence"));
         assert_eq!(

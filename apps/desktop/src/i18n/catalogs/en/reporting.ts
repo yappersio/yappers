@@ -39,7 +39,7 @@ export const reportingMessages = {
   open: "Pending",
   empty: "No reports",
   more: "Load more",
-  spaceFull: "Reports are full. Wait for moderators to review them.",
+  spaceFull: "Too many reports are still waiting to be delivered. Try again later.",
   error: "Could not complete this action. Try again.",
   matches: "Matches the message",
   differs: "Differs from the message",

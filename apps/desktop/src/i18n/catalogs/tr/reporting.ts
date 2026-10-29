@@ -39,7 +39,7 @@ export const reportingMessages = {
   open: "Bekliyor",
   empty: "Şikayet yok",
   more: "Daha fazla yükle",
-  spaceFull: "Şikayet alanı dolu. Moderatörlerin incelemesini bekleyin.",
+  spaceFull: "İletilmeyi bekleyen çok fazla şikayet var. Daha sonra tekrar dene.",
   error: "İşlem tamamlanamadı. Tekrar dene.",
   matches: "Mesajla eşleşiyor",
   differs: "Mesajdan farklı",

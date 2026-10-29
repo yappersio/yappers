@@ -1,5 +1,5 @@
-import { commandErrorCode } from "../../bridge/commandErrors";
 /** Pure evidence selection, consent payload and local comparison. */
+import { commandErrorCode } from "../../bridge/commandErrors";
 export const REASONS = [1, 2, 3, 4, 5, 6, 7] as const;
 export interface Evidence {
   channelId: string;
@@ -52,17 +52,15 @@ export function selectEvidence(
   const conversation = messages.filter((message) => message.channelId === channelId);
   const index = conversation.findIndex((message) => message.messageId === messageId);
   if (index < 0) return [];
-  return conversation.slice(Math.max(0, index - 5), index + 1).map((message) => ({
-    ...message,
-    text: [...message.text].slice(0, 4000).join(""),
-  }));
+  return conversation.slice(Math.max(0, index - 5), index + 1);
 }
 export function canSubmit(draft: ReportDraft): boolean {
   return REASONS.includes(draft.reason as 1)
     && validNote(draft.note) && draft.target.spaceId !== null;
 }
 
-export type ReportState = "open" | "dismissed" | "resolved" | "delivered";
+export const REPORT_STATES = ["open", "dismissed", "resolved", "delivered"] as const;
+export type ReportState = (typeof REPORT_STATES)[number];
 export const REPORT_PAGE_SIZE = 50;
 export const REPORT_MAX_PAGES = Math.ceil(4096 / REPORT_PAGE_SIZE);
 export function reportErrorMessage(error: unknown, text: { spaceFull: string; error: string }) {

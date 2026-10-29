@@ -82,7 +82,6 @@ export function scopedMessageReport(
                   authorId: m.authorAccountId,
                   createdAtMs: m.createdAtMs,
                   text: m.content.text ?? "",
-
                 },
               ]
             : [],

@@ -1,9 +1,9 @@
-import { mayReadReports } from "../reporting/reportPermissions";
 // Space settings > Moderation: the local log for any moderation permission.
 // Only moderate_messages also grants the review queue and word filter editor;
 // manage_channels with delete_others_messages the old-message prune
 // (P-MODERATION-SCALE).
 
+import { mayReadReports } from "../reporting/reportPermissions";
 import { useMemo } from "react";
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";

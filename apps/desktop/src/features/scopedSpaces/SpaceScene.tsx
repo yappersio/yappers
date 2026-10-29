@@ -1,4 +1,3 @@
-import { canReportSpace, openReport } from "../reporting/reportStore";
 // One Space's scene (design-system 8.6, 9.3, 10.2, 10.3): what the Spaces
 // route shows of a Space in the shell's regions -- the Space header and the
 // channel list in the nav column, the channel's header, the text channel or
@@ -16,6 +15,7 @@ import { canReportSpace, openReport } from "../reporting/reportStore";
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
+import { canReportSpace, openReport } from "../reporting/reportStore";
 import { FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus } from "lucide-react";
 import {
   lazy,

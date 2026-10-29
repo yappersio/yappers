@@ -1,5 +1,10 @@
 import { scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
-import { queuedReportRefresh, nextReportRefresh, NO_REPORT_REFRESH } from "./reportModel";
+import {
+  NO_REPORT_REFRESH,
+  nextReportRefresh,
+  queuedReportRefresh,
+  type ReportState,
+} from "./reportModel";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { privateReports, resolveReport, type ReportRow } from "../../bridge/reportingBridge";
@@ -48,6 +53,12 @@ function ReportPerson({ id, name, prefix, count }: {
 export function ScopedReports({ spaceId, permissions }: { spaceId: string; permissions: readonly string[] }) {
   const { messages, localeTag } = useI18n();
   const text = messages.reporting;
+  const stateLabel: Record<ReportState, string> = {
+    open: text.open,
+    delivered: text.sent,
+    dismissed: text.dismissed,
+    resolved: text.resolved,
+  };
   const load = useCanonicalStore((s) => s.loadState);
   const ready =
     load.kind === "ready" && load.snapshot.account.state === "ready" ? load.snapshot.account : null;
@@ -211,9 +222,7 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
                   prefix={`${text.filedBy}: `} />
                 <div className="report-actions">
                   <strong>{text.reasons[row.reason - 1]}</strong>
-                  <small>
-                    {row.state === "resolved" ? text.resolved : row.state === "dismissed" ? text.dismissed : row.state === "delivered" ? text.sent : text.open}
-                  </small>
+                  <small>{stateLabel[row.state]}</small>
                 </div>
                 <small>{new Date(row.createdAtMs).toLocaleString(localeTag)}</small>
                 {row.canOpenMessage && (
@@ -230,7 +239,6 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
                           {text[e.check]} · {new Date(e.createdAtMs).toLocaleString(localeTag)}
                         </small>
                         <p dir="auto">{e.text}</p>
-
                       </blockquote>
                     ))}
                   </div>
