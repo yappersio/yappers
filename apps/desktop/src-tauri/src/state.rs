@@ -3783,7 +3783,14 @@ fn map_friend_decision_error(error: FriendPrivateDecisionError) -> DesktopStateE
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ACCOUNT_ID_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_account_id(value: &str) -> Result<AccountId, DesktopStateError> {
+    #[cfg(test)]
+    ACCOUNT_ID_PARSE_COUNT.set(ACCOUNT_ID_PARSE_COUNT.get() + 1);
     if value.len() != 64 {
         return Err(DesktopStateError::InvalidAccountId);
     }

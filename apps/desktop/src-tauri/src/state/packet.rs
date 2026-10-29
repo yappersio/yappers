@@ -214,22 +214,6 @@ impl DesktopState {
         content_type: String,
         payload: Vec<u8>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
-        self.send_packet_for_request(peer_account_id, content_type, payload, None)
-            .await
-    }
-
-    /// [`Self::send_packet`] for the send request `request_id` of this
-    /// device's user, when given (FE-02): the enqueue drops the request's
-    /// unsent row and keeps the delivery as its receipt in one write, and a
-    /// request that committed already answers with its delivery and queues
-    /// nothing.
-    pub(super) async fn send_packet_for_request(
-        &self,
-        peer_account_id: String,
-        content_type: String,
-        payload: Vec<u8>,
-        request_id: Option<hub_store::SendRequestId>,
-    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         if content_type.len() > ContentType::MAX_BYTES {
             return Err(DesktopStateError::ContentTypeTooLong);
@@ -248,6 +232,32 @@ impl DesktopState {
         {
             return Err(DesktopStateError::PacketPayloadTooLarge);
         }
+        self.send_packet_for_request(
+            peer_account,
+            hub_app::DirectMessageDraft {
+                content_type,
+                payload,
+            },
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::send_packet`] for the send request `request_id` of this
+    /// device's user, when given (FE-02): the enqueue drops the request's
+    /// unsent row and keeps the delivery as its receipt in one write, and a
+    /// request that committed already answers with its delivery and queues
+    /// nothing.
+    pub(super) async fn send_packet_for_request(
+        &self,
+        peer_account: hub_core::ids::AccountId,
+        draft: hub_app::DirectMessageDraft,
+        request_id: Option<hub_store::SendRequestId>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let hub_app::DirectMessageDraft {
+            content_type,
+            payload,
+        } = draft;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }

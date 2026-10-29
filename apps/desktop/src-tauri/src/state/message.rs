@@ -304,13 +304,8 @@ impl DesktopState {
                     _ => DesktopStateError::MessageHistory,
                 })?
         };
-        self.send_packet_for_request(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-            request_id,
-        )
-        .await
+        self.send_packet_for_request(peer_account, draft, request_id)
+            .await
     }
 
     /// Build a local authenticated draft, then use the encrypted send/outbox path.

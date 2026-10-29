@@ -4579,3 +4579,23 @@ fn recovery_snapshot_serializes_frontend_contract() {
         1
     );
 }
+
+#[tokio::test]
+async fn direct_message_parses_the_peer_only_at_the_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    assert!(matches!(
+        state
+            .send_direct_message_for_request("invalid".to_owned(), "x".repeat(4_001), None, None)
+            .await,
+        Err(DesktopStateError::InvalidAccountId)
+    ));
+    for reply_to in [None, Some("cd".repeat(16))] {
+        ACCOUNT_ID_PARSE_COUNT.set(0);
+        let _ = state
+            .send_direct_message_for_request("ab".repeat(32), "hello".to_owned(), reply_to, None)
+            .await;
+        assert_eq!(ACCOUNT_ID_PARSE_COUNT.get(), 1);
+    }
+}
