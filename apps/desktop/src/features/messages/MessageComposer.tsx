@@ -7,7 +7,6 @@ import { logoComposerInput } from "../../shared/ui/brand/logoMotionSignals";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
-import { ChatSecurityNote, type ChatSecurityWording } from "../scopedSpaces/ChatSecurityNote";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/HubComposer";
 import { counterView } from "../../shared/ui/composite/sendMorphModel";
@@ -63,9 +62,7 @@ function keepDraft(key: string, value: string): void {
  * failed) until the conversation holds it. The draft is kept per
  * conversation for the session. It sits in the Space composer's wrapper
  * (`space-composer`), so each look places and dresses it exactly as its
- * channel's. The encryption statement sits where each look writes it (the
- * typing line, the footer hint, or beside Send): the content is end-to-end
- * encrypted to the other person's devices.
+ * channel's.
  *
  * The attach button (test round 1, T29h) opens the native picker over the
  * conversation's tray (`dmTrayStore.ts`, which any other way of adding files
@@ -107,15 +104,6 @@ export function MessageComposer({
   const { effective } = useAppearance();
   const glyphs = COMPOSER_GLYPHS[effective.experience];
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
-  const securityNote = useMemo<ChatSecurityWording>(
-    () => ({
-      statement: text.e2eeStatement,
-      abbreviation: text.e2eeAbbreviation,
-      tooltip: text.composerE2eeTooltip,
-      bandDetail: text.composerE2eeBandDetail,
-    }),
-    [text],
-  );
   const key = directSendKey(accountId, peerAccountId);
   const target = useMemo(() => ({ accountId, peerAccountId }), [accountId, peerAccountId]);
   const tray = useDmTray(target);
@@ -285,12 +273,11 @@ export function MessageComposer({
     <div ref={root} data-scope="space-composer" data-part="root" onBlur={() => typing.stop()}
       className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-root"
     >
-      {/* The typing line, in the room the concept keeps for it; its end holds Night's statement. */}
+      {/* The typing line, in the room the concept keeps for it. */}
       <div data-scope="space-composer" data-part="typing"
         className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-typing"
       >
         <DmTypingLine accountId={accountId} peerAccountId={peerAccountId} peerName={peerName} />
-        <ChatSecurityNote wording={securityNote} placement="band" />
       </div>
       <HubComposer
         value={draft}
@@ -341,14 +328,11 @@ export function MessageComposer({
         onInputSelect={mention.onSelect}
         inputAria={mention.inputAria}
         hint={
-          <>
-            <ChatSecurityNote wording={securityNote} placement="footer" />
-            <span data-scope="space-composer" data-part="enter-hint"
-              className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-enter-hint"
-            >
-              {text.enterToSend}
-            </span>
-          </>
+          <span data-scope="space-composer" data-part="enter-hint"
+            className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-enter-hint"
+          >
+            {text.enterToSend}
+          </span>
         }
         labels={{
           send: text.send,
@@ -362,7 +346,6 @@ export function MessageComposer({
         }}
       />
       {mention.list}
-      <ChatSecurityNote wording={securityNote} placement="bar" />
       {drop.over && drop.rect !== null && <DropOverlay rect={drop.rect} count={drop.count} />}
     </div>
   );

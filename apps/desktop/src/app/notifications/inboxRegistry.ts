@@ -1,5 +1,5 @@
-import { inboxMessages as enCopy, inboxTitles as enTitles } from "../../i18n/catalogs/en/inbox";
-import { inboxMessages as trCopy, inboxTitles as trTitles } from "../../i18n/catalogs/tr/inbox";
+import { inboxTitles as enTitles } from "../../i18n/catalogs/en/inbox";
+import { inboxTitles as trTitles } from "../../i18n/catalogs/tr/inbox";
 export const INBOX_CATEGORIES = [
   "friends",
   "spaces",
@@ -15,10 +15,9 @@ type Definition = {
   category: InboxCategory;
   default: boolean;
   os: "on" | "quiet";
-  action?: "friend" | "join" | "buddy" | "call" | "recheck" | "report";
+  action?: "friend" | "join" | "buddy" | "call" | "recheck" | "invite" | "report";
   optIn?: "reactions" | "voice";
   followUp?: string;
-  prompt?: boolean;
 };
 /** The catalogue is the sole authority for category, defaults, OS delivery and row actions. */
 export const INBOX_KINDS = {
@@ -34,7 +33,7 @@ export const INBOX_KINDS = {
   joinRequest: { category: "spaces", default: true, os: "on", action: "join" },
   joinApproved: { category: "spaces", default: true, os: "on" },
   joinDeclined: { category: "spaces", default: true, os: "on" },
-  spaceInvite: { category: "spaces", default: true, os: "on" },
+  spaceInvite: { category: "spaces", default: true, os: "on", action: "invite" },
   roleChanged: { category: "spaces", default: true, os: "on" },
   spaceRemoved: { category: "spaces", default: true, os: "on" },
   mention: { category: "messages", default: true, os: "on" },
@@ -54,7 +53,7 @@ export const INBOX_KINDS = {
     os: "on",
     followUp: "Device snapshots do not expose restore-versus-pair provenance",
   },
-  buddyPicked: { category: "backup", default: true, os: "on", action: "buddy", prompt: true },
+  buddyPicked: { category: "backup", default: true, os: "on", action: "buddy" },
   backupStale: { category: "backup", default: true, os: "on", action: "recheck" },
   backupFound: { category: "backup", default: true, os: "on" },
   downloadComplete: { category: "files", default: true, os: "on" },
@@ -69,13 +68,36 @@ export function registeredInboxTitle(
   locale: string,
   actor: string,
   count = 1,
+  video = false,
 ): string {
+  if (kind === "missedCall" && video) {
+    return (locale === "tr" ? trTitles : enTitles).missedVideoCall(actor);
+  }
   const title = (locale === "tr" ? trTitles : enTitles)[kind];
   return typeof title === "function" ? title(actor, count) : title;
 }
-export function registeredInboxContext(kind: InboxKind, locale: string): string {
-  return inboxDefinition(kind).prompt ? (locale === "tr" ? trCopy : enCopy).addBackPrompt : "";
+export interface InboxTitleParts {
+  before: string;
+  actor: string;
+  after: string;
+  text: string;
 }
+
+/** Split the catalogue interpolation marker, never a substring of a person's name. */
+export function inboxTitleParts(
+  kind: InboxKind,
+  locale: string,
+  actor: string,
+  count = 1,
+  video = false,
+): InboxTitleParts {
+  const marker = "\uFFFC";
+  const template = registeredInboxTitle(kind, locale, marker, count, video);
+  const [before, after] = template.split(marker);
+  if (after === undefined) return { before: template, actor: "", after: "", text: template };
+  return { before, actor, after, text: `${before}${actor}${after}` };
+}
+
 export interface InboxPreferences {
   categories: Record<InboxCategory, boolean>;
   reactions: boolean;

@@ -334,6 +334,7 @@ fn request_quit(app: &AppHandle) {
             &app.state::<QuitCoordinator>(),
             QUIT_SHUTDOWN_TIMEOUT,
             app.state::<DesktopState>().shutdown_network(),
+            || app.state::<DesktopState>().flush_deadhand_activity(),
         )
         .await;
         let clean = app
@@ -347,11 +348,13 @@ async fn finish_shutdown<F>(
     coordinator: &QuitCoordinator,
     timeout: Duration,
     shutdown: F,
+    flush_activity: impl FnOnce(),
 ) -> Option<DesktopShutdownOutcome>
 where
     F: Future<Output = DesktopShutdownOutcome>,
 {
     let outcome = tokio::time::timeout(timeout, shutdown).await.ok();
+    flush_activity();
     coordinator.mark_ready_to_exit();
     outcome
 }
@@ -421,6 +424,7 @@ mod tests {
             &coordinator,
             Duration::from_millis(1),
             std::future::pending::<DesktopShutdownOutcome>(),
+            || {},
         )
         .await;
         assert!(outcome.is_none());
@@ -436,11 +440,31 @@ mod tests {
             &coordinator,
             Duration::from_secs(1),
             std::future::ready(DesktopShutdownOutcome::for_test(false)),
+            || {},
         )
         .await;
         assert!(outcome.is_some_and(|outcome| !outcome.is_clean()));
         assert_eq!(coordinator.phase(), QuitPhase::ReadyToExit);
         assert_eq!(shutdown_exit_code(false), DEGRADED_EXIT_CODE);
         assert_eq!(shutdown_exit_code(true), CLEAN_EXIT_CODE);
+    }
+    #[tokio::test]
+    async fn graceful_quit_attempts_activity_flush_even_if_shutdown_times_out() {
+        let coordinator = QuitCoordinator::default();
+        assert!(coordinator.begin_shutdown());
+        let flushed = AtomicBool::new(false);
+        let outcome = finish_shutdown(
+            &coordinator,
+            Duration::from_millis(1),
+            std::future::pending::<DesktopShutdownOutcome>(),
+            || {
+                assert_eq!(coordinator.phase(), QuitPhase::ShuttingDown);
+                flushed.store(true, Ordering::Release);
+            },
+        )
+        .await;
+        assert!(outcome.is_none());
+        assert!(flushed.load(Ordering::Acquire));
+        assert_eq!(coordinator.phase(), QuitPhase::ReadyToExit);
     }
 }

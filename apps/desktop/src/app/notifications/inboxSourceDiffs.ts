@@ -41,8 +41,8 @@ export function diffContactRequests(
     for (const previous of previousOutgoing) {
       const contact = current.get(previous.peer);
       if (contact?.state === "accepted")
-        events.push(
-          statusNews(
+        events.push({
+          ...statusNews(
             "friendAccepted",
             `friend-accepted:${contact.accountId}:${previous.requestId}`,
             now,
@@ -50,7 +50,8 @@ export function diffContactRequests(
             "",
             names.get(contact.accountId),
           ),
-        );
+          ext: { actorId: contact.accountId },
+        });
     }
   }
   for (const contact of after) {
@@ -239,8 +240,8 @@ export function diffPresence(
   if (before === null) return [];
   return after
     .filter((row) => !before.has(row.id) && friends.has(row.peer))
-    .map((row) =>
-      statusNews(
+    .map((row) => ({
+      ...statusNews(
         kind,
         `${kind}:${row.id}`,
         now,
@@ -248,7 +249,8 @@ export function diffPresence(
         "",
         names.get(row.peer),
       ),
-    );
+      ext: { actorId: row.peer },
+    }));
 }
 
 export function diffCallHistory(
@@ -275,6 +277,7 @@ export function diffCallHistory(
           peer: call.peerAccountId,
           callId: call.callId,
           endedAt: call.endedAtMs,
+          video: call.video === true,
         },
         ext: {},
       })),

@@ -30,7 +30,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
         </span>
       )}
       {buddy?.trustsBack && !buddy.trusted ? (
-        <p className="backup-buddy-note">
+        <p className="backup-buddy-note" data-backup-buddy-note="">
           <em>
             {text.note}
             <HubButton
@@ -38,6 +38,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
               variant="link"
               size="sm"
               className="backup-buddy-link"
+              data-backup-buddy-add-back=""
               onClick={(event) => openBackupBuddy(peer, name, event.currentTarget)}
             >
               <em>{text.addBack}</em>

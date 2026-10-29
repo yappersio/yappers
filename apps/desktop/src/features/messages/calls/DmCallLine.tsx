@@ -48,7 +48,9 @@ export function DmCallLine({ entry, timeLabel }: { entry: DmCallLogEntry; timeLa
       <span data-scope="dm-call-line" data-part="text" data-type="caption"
         className="hub-has-scope hub-scope-dm-call-line hub-has-part hub-part-text"
       >
-        {messages.calls.callLine(entry.outcome, entry.direction, length)}
+        {entry.video && entry.outcome === "missed"
+          ? messages.calls.missedVideoCall
+          : messages.calls.callLine(entry.outcome, entry.direction, length)}
       </span>
       <time
         data-scope="dm-call-line"

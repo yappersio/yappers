@@ -102,14 +102,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Protokol sabiti (hub-audio src/live_codec.rs): Opus, mono, 48 kHz; bit hızı gösterilmez.
   codec: "Opus 48 kHz",
   codecCode: "opus · 48 kHz",
-  e2eeShort: "E2EE",
-  e2eeLong: "Uçtan uca şifreli",
-  e2eeAudioShort: "E2EE ses",
-  e2eeAudio: "Uçtan uca şifreli ses",
-  e2eeTopic: "uçtan uca şifreli",
-  e2eeWord: "Şifreli",
-  e2eeVoiceHint: "Ses uçtan uca şifreli",
-  sealedRelays: "Sunucular sesini duyamaz",
   relayNodeHint: "Sunucu · sesini duyamaz",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"

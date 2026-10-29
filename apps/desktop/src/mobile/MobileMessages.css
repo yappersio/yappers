@@ -1,5 +1,34 @@
-/* A conversation's person in the app bar and the timeline's touch states (hub.mobile). */
+/* Phone chat identity, actions and timeline touch states (hub.mobile). */
 @layer hub.mobile {
+  :root[data-mobile-runtime] .group-info-drawer { padding: var(--hub-space-4); }
+  :root[data-mobile-runtime] .mobile-drawer-right:has(
+    .hub-scope-messages-profile.hub-part-root, .group-info-drawer
+  ) {
+    inline-size: 100%; max-inline-size: 100%; inset-inline: 0;
+    padding-block-start: max(var(--hub-mobile-safe-top, 0px), env(safe-area-inset-top));
+  }
+  :root[data-mobile-runtime] .mobile-conversation-actions {
+    display: grid; gap: var(--hub-space-1);
+  }
+  :root[data-mobile-runtime] .mobile-conversation-actions > button {
+    inline-size: 100%; min-block-size: 48px; padding: 0; border: 0;
+    background: transparent; color: var(--hub-text-body); text-align: start;
+    border-radius: var(--hub-radius-row);
+  }
+  :root[data-mobile-runtime] .mobile-conversation-actions > button[data-tone="danger"] {
+    color: var(--hub-danger-ink);
+  }
+  :root[data-mobile-runtime] .mobile-conversation-actions .hub-list-row {
+    min-block-size: 48px; color: inherit;
+  }
+
+  :root[data-mobile-runtime] .mobile-shell[data-chat] .mobile-header {
+    padding-inline-end: var(--hub-space-4);
+  }
+  :root[data-mobile-runtime] .mobile-chat-call-tools {
+    display: flex; align-items: center; gap: 0; flex: none;
+    margin-inline-end: calc((var(--hub-space-7) - var(--hub-space-12)) / 2);
+  }
   :root[data-mobile-runtime] .mobile-message-person {
     display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%;
     min-inline-size: 0; min-block-size: 48px; padding: 0; border: 0;

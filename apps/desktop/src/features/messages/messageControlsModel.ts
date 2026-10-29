@@ -13,7 +13,6 @@ export interface ConversationProfileProjection {
   displayName: string | null;
   about: string | null;
   status: string | null;
-  relationship: ContactSnapshot["state"];
 }
 
 export function projectConversationProfile(
@@ -24,7 +23,6 @@ export function projectConversationProfile(
     displayName: contact.profile?.displayName ?? null,
     about: contact.profile?.about ?? null,
     status: contact.profile?.status ?? null,
-    relationship: contact.state,
   };
 }
 

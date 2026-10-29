@@ -1,6 +1,10 @@
 // With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
+#[cfg(feature = "runtime-e2e")]
+mod runtime_e2e;
+mod webview_environment;
+pub use webview_environment::clear_webview_runtime_overrides;
 mod account_backup_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
@@ -162,9 +166,11 @@ pub(crate) fn shutdown_on_worker(
     let app = app.clone();
     block_on_worker(async move {
         let state = app.try_state::<state::DesktopState>()?;
-        tokio::time::timeout(timeout, state.shutdown_network())
+        let outcome = tokio::time::timeout(timeout, state.shutdown_network())
             .await
-            .ok()
+            .ok();
+        state.flush_deadhand_activity();
+        outcome
     })
     .flatten()
 }
@@ -291,7 +297,7 @@ pub fn run() {
             .open_js_links_on_click(false)
             .build(),
     );
-    #[cfg(all(feature = "webdriver", target_os = "linux"))]
+    #[cfg(all(feature = "runtime-e2e", feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
             .expect("webdriver builds require TAURI_WEBDRIVER_PORT")
@@ -722,11 +728,7 @@ pub fn run() {
             link_preview_commands::cancel_link_image,
             link_preview_commands::fetch_link_metadata,
             link_preview_commands::fetch_link_media,
-            link_video_window::link_video_window_supported,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_open,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_close
+            link_video_window::link_video_browser_required
         ]);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder

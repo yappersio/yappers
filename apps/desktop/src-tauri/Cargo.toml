@@ -13,7 +13,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
+webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
+# Unsigned local runtime harnesses only; build.rs refuses product/signing builds.
+runtime-e2e = []
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
@@ -203,24 +205,6 @@ objc2-core-audio-types = { version = "=0.3.2", default-features = false, feature
     "std",
     "CoreAudioBaseTypes",
 ] }
-# The YouTube window's UI delegate (`link_video_window.rs`), which refuses
-# the page the microphone and the camera; the versions wry already locks.
-objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
-    "std",
-    "block2",
-    "objc2-app-kit",
-    "WKFrameInfo",
-    "WKNavigation",
-    "WKSecurityOrigin",
-    "WKUIDelegate",
-    "WKWebView",
-] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
-    "std",
-    "NSResponder",
-    "NSView",
-] }
-
 [dev-dependencies]
 redb.workspace = true
 # Tests stand for another writer's route commit during the network start

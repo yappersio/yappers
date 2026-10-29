@@ -332,11 +332,6 @@
       "app": "[data-scope=\"space-header\"][data-part=\"shade\"]"
     },
     {
-      "label": "station sign encryption chip",
-      "mockup": ".spacecard__top .chip-glass",
-      "app": "[data-scope=\"space-header\"][data-part=\"e2ee\"]"
-    },
-    {
       "label": "station sign line badge",
       "mockup": ".spacecard .linebadge",
       "app": "[data-scope=\"space-header\"][data-part=\"code\"]"

@@ -69,6 +69,69 @@ fn assert_fresh_install(state: &DesktopState) {
 }
 
 #[tokio::test]
+async fn corrupt_settings_can_be_reset_and_reenabled_from_the_password_checked_screen() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let path = directory.path().join("deadhand.bin");
+    std::fs::write(&path, b"junk settings").unwrap();
+    let view = state.deadhand_status().unwrap();
+    assert!(view.available && view.recovery_words_available);
+    assert!(view.panic_shortcut.is_none() && view.inactivity_days.is_none());
+    let reset = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), None, None)
+        .await
+        .unwrap();
+    assert!(reset.inactivity_days.is_none());
+    assert!(!path.exists());
+    std::fs::write(&path, b"junk settings").unwrap();
+    assert_refused(
+        state
+            .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), None)
+            .await,
+        DeadhandErrorKind::RecoveryProofRequired,
+    );
+    let proof = words_proof(&state).await;
+    let enabled = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    assert_eq!(enabled.inactivity_days, Some(3));
+    assert!(enabled.seq > view.seq);
+}
+
+#[tokio::test]
+async fn panic_status_survives_broken_activity_and_unlock_moves_its_sequence() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_panic(
+            PASSWORD.to_owned(),
+            Some("Control+Alt+KeyP".to_owned()),
+            Some(proof),
+        )
+        .await
+        .unwrap();
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+    std::fs::write(directory.path().join("deadhand.activity"), b"junk activity").unwrap();
+    let before = state.deadhand_status().unwrap();
+    assert_eq!(before.panic_shortcut.as_deref(), Some("Control+Alt+KeyP"));
+    assert!(matches!(
+        state.app_unlock(PASSWORD.to_owned()).await.unwrap(),
+        AppUnlock::Unlocked { .. }
+    ));
+    let after = state.deadhand_status().unwrap();
+    assert!(after.seq > before.seq);
+    assert_eq!(after.panic_shortcut, before.panic_shortcut);
+    assert!(after.last_unlocked_at_ms >= before.last_unlocked_at_ms);
+}
+
+#[tokio::test]
 async fn the_status_follows_the_app_password_and_every_change_moves_it_on() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
@@ -536,4 +599,88 @@ fn the_inactivity_timer_sleeps_until_its_next_deadline() {
         Some(MIN_DEADHAND_WAIT),
         "a presence long due is looked at again after a minute, not in a busy loop"
     );
+}
+
+#[tokio::test]
+async fn a_marker_write_failure_keeps_the_inactivity_owner_alive_for_a_bounded_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+    let start = state
+        .deadhand_status()
+        .unwrap()
+        .last_unlocked_at_ms
+        .unwrap();
+    assert_eq!(state.deadhand_tick(start + 3 * DAY_MS), DeadhandTick::Idle);
+    let tick = state.deadhand_tick(start + 4 * DAY_MS);
+    assert_eq!(tick, DeadhandTick::Wipe);
+    let marker = directory.path().join("deadhand.wipe");
+    std::fs::create_dir(&marker).unwrap();
+    let stop = crate::deadhand_commands::inactivity_timer_step(&state, tick, async {
+        state.deadhand_wipe().await.map_err(Into::into)
+    })
+    .await;
+    assert!(!stop, "a recoverable marker failure must not end the owner");
+    assert!(
+        tokio::time::timeout(Duration::ZERO, state.deadhand_woken().notified())
+            .await
+            .is_err(),
+        "the failed wipe must not leave its own immediate retry wake"
+    );
+    assert!(!state.deadhand_wiping());
+    assert!(directory.path().join("vault").exists());
+    assert_eq!(
+        next_deadhand_wait(
+            start + 4 * DAY_MS,
+            Some(true),
+            true,
+            Some(start + 4 * DAY_MS),
+            start,
+        ),
+        Some(MIN_DEADHAND_WAIT)
+    );
+    std::fs::remove_dir(&marker).unwrap();
+    // Reevaluate instead of blindly retrying an old wipe: a new presence defers it.
+    state.record_deadhand_presence(start + 4 * DAY_MS);
+    assert_eq!(state.deadhand_tick(start + 4 * DAY_MS), DeadhandTick::Idle);
+    assert_eq!(state.deadhand_tick(start + 7 * DAY_MS), DeadhandTick::Idle);
+    let tick = state.deadhand_tick(start + 8 * DAY_MS);
+    assert_eq!(tick, DeadhandTick::Wipe);
+    assert!(
+        crate::deadhand_commands::inactivity_timer_step(&state, tick, async {
+            state.deadhand_wipe().await.map_err(Into::into)
+        })
+        .await,
+        "an actual wipe owns shutdown"
+    );
+}
+
+#[tokio::test]
+async fn the_unlocked_owner_heals_a_saved_forward_clock_excursion_on_its_next_tick() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = password_state(directory.path()).await;
+    let proof = words_proof(&state).await;
+    let timer = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap();
+    let start = timer.last_unlocked_at_ms.unwrap();
+    assert_eq!(
+        state.deadhand_tick(start + 300 * DAY_MS),
+        DeadhandTick::Idle
+    );
+    assert_eq!(
+        state.deadhand_status().unwrap().last_unlocked_at_ms,
+        Some(start + 300 * DAY_MS)
+    );
+    let corrected = start + PRESENCE_INTERVAL_MS;
+    assert_eq!(state.deadhand_tick(corrected), DeadhandTick::Idle);
+    let settings = state.deadhand_status().unwrap();
+    assert_eq!(settings.last_unlocked_at_ms, Some(corrected));
+    assert_eq!(settings.wipe_due_at_ms, Some(corrected + 4 * DAY_MS));
 }

@@ -49,7 +49,8 @@ function callState(peer: string, overrides: Partial<DmCall> = {}): DmCallState {
     call: {
       callId: CALL_ID,
       peerAccountId: peer,
-      direction: "outgoing",
+      video: false,
+    direction: "outgoing",
       phase: "in_call",
       startedAtMs: 1_000,
       connectedAtMs: 2_000,

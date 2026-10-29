@@ -90,7 +90,6 @@ export const messageBodyMessages = {
     spotifyManualPlay: "Spotify requires Play inside its player after loading.",
     stopVideo: "Stop",
     openInBrowser: "Open in browser",
-    playingInWindow: "Playing in its own window",
   },
 
   // The line above a reply.

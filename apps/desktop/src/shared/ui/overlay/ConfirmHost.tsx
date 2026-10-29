@@ -147,7 +147,7 @@ function ConfirmDialog({
       busy={busy}
       initialFocus={focusFirst}
       portal={portal}
-      contentProps={{ "data-tone": danger ? "danger" : "neutral" }}
+      contentProps={{ "data-tone": danger ? "danger" : "neutral", "data-confirm-dialog": "" }}
       feedback={
         failure === null ? null : (
           <p data-scope="dialog" data-part="feedback-notice" data-tone="danger"
@@ -175,6 +175,7 @@ function ConfirmDialog({
           </div>
           <HubButton
             ref={confirmRef}
+            data-confirm-action="confirm"
             type="button"
             variant={danger ? "danger" : "primary"}
             busy={busy}

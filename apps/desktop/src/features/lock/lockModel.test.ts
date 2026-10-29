@@ -165,6 +165,14 @@ describe("the clock", () => {
 });
 
 describe("what a refusal says", () => {
+  it("explains an activity save refusal in EN and TR", () => {
+    const refusal = { code: "app_password_activity_not_saved", retryAtMs: null };
+    expect(refusalText(en, refusal, 0))
+      .toBe("Couldn't save to this device. Free up space and try again.");
+    expect(refusalText(tr, refusal, 0))
+      .toBe("Bu cihaza kaydedilemedi. Yer açıp tekrar dene.");
+  });
+
   it("names every code the lock commands refuse with, in both languages", () => {
     const codes = [
       "app_password_wrong",
@@ -180,6 +188,7 @@ describe("what a refusal says", () => {
       "app_password_conflict",
       "app_password_same_as_duress",
       "app_password_restore_pending",
+      "app_password_activity_not_saved",
       "backend_unavailable",
     ];
     const fallback = en.refusal("something_else");

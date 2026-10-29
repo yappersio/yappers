@@ -137,3 +137,17 @@ describe("the friend watcher's run", () => {
     expect(harness.notifier.show).not.toHaveBeenCalled();
   });
 });
+
+it.each(["en", "tr"])("unknown friend OS notices use a localized name in %s", async (locale) => {
+  const harness = createHarness({ contacts: [] });
+  if (locale === "tr") harness.deps.environment.copy = () => trCatalog.notifications.toast;
+  await harness.start();
+  harness.acceptContacts([contact({
+    accountId: BOB, state: "pending", canAccept: true,
+    requestId: "unknown-name", profile: null,
+  })]);
+  const notice = harness.notifier.show.mock.calls[0][0];
+  expect(notice.body).toContain(harness.deps.environment.copy().unknownActor);
+  expect(notice.body).not.toContain(BOB.slice(0, 7));
+  harness.engine.stop();
+});

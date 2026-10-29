@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { ShieldCheck, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { memo, useId, useMemo } from "react";
 
 import type { ScopedVoiceDevice } from "../../bridge/scopedVoiceBridge";
@@ -201,10 +201,6 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
           </div>
         </section>
         <footer data-scope="voice-session" data-part="footer" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-footer">
-          <span data-scope="voice-session" data-part="footer-sealed" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-footer-sealed">
-            <ShieldCheck size={14} aria-hidden="true" />
-            {text.sealedRelays}
-          </span>
           {deviceId !== null && (
             <span data-scope="voice-session" data-part="footer-node" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-footer-node">
               <span data-numeric="">{text.nodeLabel(voiceDeviceCode(deviceId))}</span>

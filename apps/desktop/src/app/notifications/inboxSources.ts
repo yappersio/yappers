@@ -103,6 +103,7 @@ export function startInboxSources(
     if (event.full && event.fullCause !== "command") {
       spaces.reset();
     }
+    spaces.invalidateReadMarkers(event);
     if (event.full || event.scopes.some((scope) => scope.kind === "account")) {
       void refreshBackupBuddies().catch(() => {});
     }

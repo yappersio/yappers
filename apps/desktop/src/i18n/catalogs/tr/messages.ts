@@ -148,10 +148,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   mobileComposerPlaceholder: "Mesaj…",
   composerLabel: (name: string) => `${name} kişisine mesaj`,
   enterToSend: "Göndermek için Enter",
-  e2eeStatement: "Uçtan uca şifreli",
-  e2eeAbbreviation: "E2EE",
-  composerE2eeTooltip: "Uçtan uca şifreli, önce senin cihazlarında saklanır",
-  composerE2eeBandDetail: "önce senin cihazlarında saklanır",
   byteCount: (count: string, limit: string) => `${count} / ${limit}`,
   draftTooLarge: "Mesaj çok uzun. Göndermek için kısalt.",
   send: "Gönder",
@@ -256,11 +252,11 @@ export const messagesMessages: MessageCatalog["messages"] = {
   profileUnavailableDetail:
     "Bu kişiyle artık arkadaş değilsin; profili gösterilmiyor.",
   profileAbout: "Hakkında",
-  profileRelationship: "İlişki",
   localControls: "Bu cihazda",
   localControlsDetail:
     "Her cihazın kendi geçmişini tutar.",
   clearThisDeviceEllipsis: "Bu cihazdan temizle…",
+  clearOnThisDeviceEllipsis: "Bu cihazda temizle…",
   clearThisDeviceTitle: "Bu cihazdan temizlensin mi?",
   clearThisDeviceDetail: (name: string) =>
     `${name} ile sohbetin bu cihazdan silinir. Geri alınamaz.`,

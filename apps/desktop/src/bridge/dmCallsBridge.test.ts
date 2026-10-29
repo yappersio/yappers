@@ -37,6 +37,7 @@ const owner = { accountId: "b".repeat(64), localDeviceId: "c".repeat(64), localD
 const idleState = {
   owner: null,
   call: null,
+  cameraOnAccept: false,
   mediaActive: false,
   mediaError: null,
   deviceState: null,
@@ -49,12 +50,14 @@ const ringingState = {
   call: {
     callId: CALL_ID,
     peerAccountId: PEER_ACCOUNT_ID,
+    video: false,
     direction: "outgoing",
     phase: "ringing",
     startedAtMs: 1_000,
     connectedAtMs: null,
     peerRinging: true,
   },
+  cameraOnAccept: false,
   mediaActive: true,
   mediaError: null,
   deviceState: "ready",
@@ -72,7 +75,8 @@ const initiation = { owner, callId: CALL_ID };
 const logEntry = {
   callId: CALL_ID,
   peerAccountId: PEER_ACCOUNT_ID,
-  direction: "incoming",
+  video: false,
+    direction: "incoming",
   outcome: "completed",
   startedAtMs: 1_000,
   connectedAtMs: 2_000,
@@ -86,15 +90,25 @@ beforeEach(() => {
 });
 
 describe("dmCallStart", () => {
+  it("carries a video hint through start and the returned call", async () => {
+    const response = { state: { ...ringingState, call: { ...ringingState.call, video: true } },
+      initiation };
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner, true)).resolves.toEqual(response);
+    expect(invoke).toHaveBeenCalledWith("dm_call_start", {
+      peerAccountId: PEER_ACCOUNT_ID, owner, video: true,
+    });
+  });
   it("passes the friend's account id and returns the ringing state", async () => {
     const response = { state: ringingState, initiation };
     vi.mocked(invoke).mockResolvedValue(response);
-    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).resolves.toEqual(response);
-    expect(invoke).toHaveBeenCalledWith("dm_call_start", { peerAccountId: PEER_ACCOUNT_ID, owner });
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner, false)).resolves.toEqual(response);
+    expect(invoke).toHaveBeenCalledWith("dm_call_start", { peerAccountId: PEER_ACCOUNT_ID, owner,
+      video: false });
   });
 
   it("refuses a malformed account id before invoking", async () => {
-    await expect(dmCallStart("short", owner)).rejects.toThrow("peerAccountId is invalid");
+    await expect(dmCallStart("short", owner, false)).rejects.toThrow("peerAccountId is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -115,22 +129,23 @@ describe("dmCallStart", () => {
     ["negative start", { ...ringingState, call: { ...ringingState.call, startedAtMs: -1 } }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue({ state: response, initiation });
-    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).rejects.toThrow();
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner, false)).rejects.toThrow();
   });
   it("requires a matching initiation receipt even when the returned state is already idle", async () => {
     const response = { state: idleState, initiation };
     vi.mocked(invoke).mockResolvedValue(response);
-    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).resolves.toEqual(response);
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner, false)).resolves.toEqual(response);
     vi.mocked(invoke).mockResolvedValue({ ...response, initiation: { ...initiation, owner: { ...owner, callSession: "2" } } });
-    await expect(dmCallStart(PEER_ACCOUNT_ID, owner)).rejects.toThrow();
+    await expect(dmCallStart(PEER_ACCOUNT_ID, owner, false)).rejects.toThrow();
   });
 });
 
 describe("answering a ring", () => {
   it("accepts and declines by call id", async () => {
     vi.mocked(invoke).mockResolvedValue(inCallState);
-    await expect(dmCallAccept(CALL_ID, owner)).resolves.toEqual(inCallState);
-    expect(invoke).toHaveBeenLastCalledWith("dm_call_accept", { callId: CALL_ID, owner });
+    await expect(dmCallAccept(CALL_ID, owner, false)).resolves.toEqual(inCallState);
+    expect(invoke).toHaveBeenLastCalledWith("dm_call_accept", { callId: CALL_ID, owner,
+      video: false });
 
     vi.mocked(invoke).mockResolvedValue(idleState);
     await expect(dmCallDecline(CALL_ID, owner)).resolves.toEqual(idleState);
@@ -138,7 +153,7 @@ describe("answering a ring", () => {
   });
 
   it("refuses a malformed call id before invoking", async () => {
-    await expect(dmCallAccept("A".repeat(32), owner)).rejects.toThrow("callId is invalid");
+    await expect(dmCallAccept("A".repeat(32), owner, false)).rejects.toThrow("callId is invalid");
     await expect(dmCallDecline("a".repeat(33), owner)).rejects.toThrow("callId is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -218,7 +233,8 @@ describe("events", () => {
     await expect(listenForDmCallIncoming(onIncoming)).resolves.toBe(unlisten);
 
     const handler = registeredHandler(DM_CALL_INCOMING_EVENT);
-    const ring = { owner, callId: CALL_ID, peerAccountId: PEER_ACCOUNT_ID, ringingSinceMs: 1_000 };
+    const ring = { owner, callId: CALL_ID, peerAccountId: PEER_ACCOUNT_ID, video: false,
+      ringingSinceMs: 1_000 };
     handler({ payload: ring });
     handler({ payload: { ...ring, callId: "x" } });
     expect(onIncoming.mock.calls).toEqual([[ring]]);

@@ -3,9 +3,6 @@
 import type { MessageCatalog } from "../../types";
 
 export const experienceNightMessages: MessageCatalog["experienceNight"] = {
-  spaceCard: {
-    e2ee: "Uçtan uca şifreli",
-  },
   peek: {
     travel: "Git",
   },

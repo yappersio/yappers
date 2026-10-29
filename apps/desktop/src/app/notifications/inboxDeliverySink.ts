@@ -2,10 +2,10 @@ import type { NotificationEnvironment } from "./watcherContext";
 import type { NotificationPreferences } from "./notificationPreferences";
 import type { NotificationSounds } from "./notificationSounds";
 import type { OsNotifier } from "./osNotifier";
+import { notificationCopy } from "./notificationText";
 import type { InboxItem } from "./inboxModel";
 import { isChannelOpen, isDirectOpen } from "./openConversation";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
-import { registeredInboxContext } from "./inboxRegistry";
 import { deliveredNotice } from "./notificationDeliveryPolicy";
 import type { InboxDeliverySink } from "./inboxPublisher";
 function viewingDestination(event: InboxItem, environment: NotificationEnvironment): boolean {
@@ -69,10 +69,13 @@ export function createInboxDeliverySink(options: {
           title: inboxTitle(
             event.kind,
             locale,
-            event.actor || inboxCopy(locale).unknownActor,
+            event.actor || notificationCopy(locale).unknownActor,
             event.count,
+            source.type === "call" && source.video === true,
           ),
-          body: event.context || registeredInboxContext(event.kind, locale),
+          body: event.context || (
+            event.kind === "buddyPicked" ? inboxCopy(locale).buddyNotificationBody : ""
+          ),
           target,
         }
       : original;

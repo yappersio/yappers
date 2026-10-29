@@ -1,4 +1,5 @@
 import { seedInboxPreview } from "./previewInboxSeed";
+import { refreshGroups } from "../features/groups/groupData";
 // Extends the mocked backend's `window.__HUB_PREVIEW__` (`scenario` and
 // `backend`, set by `installPreviewBackend` in e2e/preview/install-preview.mjs)
 // with what a live preview tab adds on top: a readiness signal, translated
@@ -55,6 +56,9 @@ export type PreviewStep =
     }
   | { readonly kind: "wait"; readonly ms: number }
   | { readonly kind: "wait-for" | "click-target" | "scroll-target"; readonly selector: string }
+  | { readonly kind: "context-menu"; readonly selector: string; readonly keyboard?: boolean }
+  | { readonly kind: "assert-inbox"; readonly names: Readonly<Record<string, string>>;
+      readonly readElsewhere?: boolean }
   | { readonly kind: "seed-group-controls" }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
@@ -251,10 +255,17 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       case "wait":
         await new Promise((resolve) => window.setTimeout(resolve, step.ms));
         break;
+      case "context-menu":
+        document.querySelector(step.selector)?.dispatchEvent(new MouseEvent("contextmenu", {
+          bubbles: true, cancelable: true,
+        }));
+        break;
+      case "assert-inbox": break; // Browser assertions are owned by capture.mjs.
       case "seed-inbox": await seedInboxPreview(step.variant); break;
       case "scroll-inbox": { const scroll = document.querySelector<HTMLElement>(".inbox-scroll"); if (scroll) scroll.scrollTop = scroll.scrollHeight * step.fraction; break; }
       case "seed-group-controls": {
         const created = await window.__HUB_PREVIEW__!.backend.invoke("scoped_create_group", { name: "Preview group", members: [] }) as { group: { groupId: string } };
+        refreshGroups();
         navigate(`/messages/groups/${created.group.groupId}`);
         break;
       }

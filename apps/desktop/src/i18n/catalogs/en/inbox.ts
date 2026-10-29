@@ -1,12 +1,13 @@
 export const inboxMessages = {
-  addBackPrompt: "Add them too?",
-  unknownActor: "Someone",
+  buddyNotificationBody: "Add them too?",
   unread: "Unread",
   approved: "Approved",
   confirmRequest: (actor: string, space: string) => (space ? `${actor} / ${space}` : actor),
   title: "Notifications",
   empty: "No new notifications",
   markAll: "Mark all read",
+  markUnread: "Mark unread",
+  remove: "Remove notification",
   read: "Mark read",
   recent: "Recent requests",
   all: "All",
@@ -75,6 +76,8 @@ export const inboxMessages = {
     )[key],
 };
 export const inboxTitles = {
+  missedVideoCall: (a: string) => `Missed video call from ${a}`,
+
   reportReceived: "Report received",
   friendRequest: (a: string) => `${a} wants to be friends`,
   friendAccepted: (a: string) => `${a} is now your friend`,

@@ -31,7 +31,7 @@ export type InboxSource =
       linkHash?: string;
       delivery?: string;
     }
-  | { type: "call"; peer: string; callId: string; endedAt: number }
+  | { type: "call"; peer: string; callId: string; endedAt: number; video: boolean }
   | { type: "status"; key: string; route: string };
 export interface InboxEvent {
   /** Transient catch-up provenance, removed before persistence. */
@@ -47,6 +47,8 @@ export interface InboxEvent {
 }
 export interface InboxItem extends InboxEvent {
   acknowledgedAt: number | null;
+  /** Explicit local attention, independent of the source action outcome. */
+  manuallyUnread?: true;
   outcome: InboxOutcome | null;
   count: number;
   /** Bounded source receipts prevent a coalesced burst being replayed after restart. */
@@ -174,7 +176,7 @@ export function reconcileInbox(items: readonly InboxItem[], facts: InboxFacts): 
   });
 }
 export function inboxUnread(item: InboxItem): boolean {
-  return item.acknowledgedAt === null && item.outcome === null;
+  return item.manuallyUnread === true || (item.acknowledgedAt === null && item.outcome === null);
 }
 export function trimInbox(items: readonly InboxItem[], now: number): InboxItem[] {
   const seen = new Set<string>();
@@ -321,6 +323,7 @@ export function parseInboxItem(value: unknown): InboxItem | null {
     !record(value.source) ||
     !record(value.ext) ||
     (value.acknowledgedAt !== null && !Number.isSafeInteger(value.acknowledgedAt)) ||
+    (value.manuallyUnread !== undefined && value.manuallyUnread !== true) ||
     !Number.isSafeInteger(value.count) ||
     Number(value.count) < 1 ||
     !Array.isArray(value.receipts) ||
@@ -420,7 +423,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
       !["approved", "declined"].includes(String(source.verdict)))
   )
     return null;
-  if (source.type === "call" && !Number.isSafeInteger(source.endedAt)) return null;
+  if (source.type === "call" &&
+    (!Number.isSafeInteger(source.endedAt) ||
+      typeof source.video !== "boolean")) return null;
   if (
     (source.type === "direct" || source.type === "invite") &&
     !/^\d{1,20}$/.test(String(source.sequence))
