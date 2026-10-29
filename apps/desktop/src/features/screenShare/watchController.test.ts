@@ -980,9 +980,23 @@ it("stops the native watch when allocating its decoder fails", async () => {
   const world = setup();
   world.dependencies.createDecoder = () => { throw { code: "worker_failed" }; };
   await expect(world.controller.watch(AIKO)).resolves.toEqual({
-    ok: false, reason: "backend", code: "worker_failed",
+    ok: false, reason: "backend", code: "screen_share_decode_failed",
   });
   expect(world.watches[0]!.handle.stop).toHaveBeenCalledOnce();
   expect(world.pendingTimers()).toBe(0);
   expect(world.visibilityWatchers()).toBe(0);
+});
+
+it("lets a terminal-failure observer dispose the watch without leaving notice timers", async () => {
+  const world = await started();
+  const release = world.controller.subscribe(() => {
+    if (world.controller.getState().ended) void world.controller.stop();
+  });
+  world.watches[0]!.handlers.onEnded("full");
+  await flush();
+  expect(world.pendingTimers()).toBe(0);
+  expect(world.visibilityWatchers()).toBe(0);
+  expect(world.callWatchers()).toBe(0);
+  expect(world.decoders[0]!.closed).toBe(true);
+  release();
 });

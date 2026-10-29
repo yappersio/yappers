@@ -5,6 +5,8 @@ import type { StreamInfo, ViewerFrame } from "../../bridge/screenShareBridge";
 import type { DecodeRequest, DecodeResponse } from "./decodeRuntime";
 import {
   createStreamDecoder,
+  MAX_DECODE_MESSAGES,
+  MAX_DECODE_BYTES,
   type DecodeWorkerLike,
   type StreamDecoderHooks,
 } from "./streamDecoder";
@@ -84,6 +86,7 @@ describe("the stream decoder", () => {
     createStreamDecoder(hooks(), () => worker).decode(frame);
     expect(posted[0]?.request).toEqual({
       type: "frame",
+      id: 1,
       keyframe: true,
       sequence: 7,
       timestampUs: 231_000,
@@ -137,4 +140,83 @@ describe("the stream decoder", () => {
     expect(seen.onQueue).not.toHaveBeenCalled();
     expect(seen.onFailed).not.toHaveBeenCalled();
   });
+});
+
+function pausedWorker() {
+  type Frame = Extract<DecodeRequest, { type: "frame" }>;
+  const buffers = new Map<number, Frame>();
+  const worker: DecodeWorkerLike = {
+    onmessage: null, onerror: null,
+    postMessage(request, transfer) {
+      if (request.type === "frame") {
+        const owned = structuredClone(request, { transfer: transfer ?? [] });
+        buffers.set(owned.id, owned);
+      }
+    },
+    terminate: vi.fn(() => buffers.clear()),
+  };
+  return { worker, buffers,
+    bytes: () => [...buffers.values()].reduce((sum, f) => sum + f.message.byteLength, 0),
+    consume() {
+      const id = buffers.keys().next().value!;
+      buffers.delete(id);
+      worker.onmessage?.({ data: { type: "consumed", id } } as MessageEvent<DecodeResponse>);
+    },
+  };
+}
+
+it("bounds a non-consuming worker independently by message count and bytes while another watch flows", () => {
+  for (const size of [64 * 1024, MAX_DECODE_BYTES / 2]) {
+    const blocked = pausedWorker(), healthy = pausedWorker();
+    const seen = { ...hooks(), onOverload: vi.fn() };
+    const decoder = createStreamDecoder(seen, () => blocked.worker);
+    const other = createStreamDecoder(hooks(), () => healthy.worker);
+    for (let i = 0; i < 50; i++) {
+      const frame = { ...viewerFrame(), sequence: i, message: new ArrayBuffer(size) };
+      decoder.decode(frame);
+      other.decode({ ...viewerFrame(), sequence: i });
+      healthy.consume();
+      expect(blocked.buffers.size).toBeLessThanOrEqual(MAX_DECODE_MESSAGES);
+      expect(blocked.bytes()).toBeLessThanOrEqual(MAX_DECODE_BYTES);
+      expect(healthy.bytes()).toBe(0);
+    }
+    expect(blocked.buffers.size).toBe(size < MAX_DECODE_BYTES / 2 ? 4 : 2);
+    expect(seen.onOverload).toHaveBeenCalledOnce();
+    decoder.close(); other.close();
+    expect(blocked.bytes()).toBe(0);
+    expect(blocked.worker.onmessage).toBeNull();
+    expect(blocked.worker.onerror).toBeNull();
+  }
+});
+
+it("resumes at a keyframe after worker-inbox overflow, with one coalesced request", () => {
+  const stalled = pausedWorker(), seen = hooks();
+  const decoder = createStreamDecoder(seen, () => stalled.worker);
+  for (let i = 0; i <= MAX_DECODE_MESSAGES; i++) {
+    decoder.decode({ ...viewerFrame(), sequence: i });
+  }
+  stalled.consume();
+  expect(seen.onKeyframeNeeded).toHaveBeenCalledOnce();
+  const room = stalled.buffers.size;
+  decoder.decode({ ...viewerFrame(), sequence: 6, keyframe: false });
+  expect(stalled.buffers.size).toBe(room);
+  decoder.decode({ ...viewerFrame(), sequence: 7, keyframe: true });
+  expect(stalled.buffers.size).toBe(room + 1);
+  decoder.close();
+});
+
+it("releases transferred buffers and callbacks across repeated decoder lifetimes", () => {
+  for (let i = 0; i < 50; i++) {
+    const stalled = pausedWorker(), seen = hooks();
+    const decoder = createStreamDecoder(seen, () => stalled.worker);
+    const frame = viewerFrame();
+    decoder.decode(frame);
+    expect(frame.message.byteLength).toBe(0);
+    expect(stalled.bytes()).toBeGreaterThan(0);
+    decoder.close();
+    expect(stalled.bytes()).toBe(0);
+    expect(stalled.worker.terminate).toHaveBeenCalledOnce();
+    expect(stalled.worker.onmessage).toBeNull();
+    expect(stalled.worker.onerror).toBeNull();
+  }
 });

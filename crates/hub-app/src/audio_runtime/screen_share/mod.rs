@@ -753,38 +753,30 @@ impl ScreenShareRuntime {
         })
     }
 
-    async fn set_watch_video(&self, video: bool) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::WatchVideo {
-            id: None,
-            video,
-            reply,
-        })
-        .await
-    }
-
-    async fn request_keyframe(&self) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::RequestKeyframe { id: None, reply })
+    async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchVideo { id, video, reply })
             .await
     }
 
-    fn report_decoder_queue(&self, frames: u16) {
+    async fn request_keyframe(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::RequestKeyframe { id, reply })
+            .await
+    }
+
+    fn report_decoder_queue(&self, id: u64, frames: u16) {
         let current = lock(&self.current);
         if let Some(hub) = current.as_ref() {
-            hub.input(HubInput::DecoderQueue(None, frames));
+            hub.input(HubInput::DecoderQueue(id, frames));
         }
     }
 
-    async fn unwatch(&self, end: WatchEnd) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::Unwatch {
-            id: None,
-            end,
-            reply,
-        })
-        .await
+    async fn unwatch(&self, id: u64, end: WatchEnd) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::Unwatch { id, end, reply })
+            .await
     }
 
-    async fn watch_status(&self) -> Result<WatchStatus, ScreenShareError> {
-        self.ask(|reply| HubCommand::WatchStatus { id: None, reply })
+    async fn watch_status(&self, id: u64) -> Result<WatchStatus, ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchStatus { id, reply })
             .await
     }
 
@@ -876,30 +868,40 @@ impl ScreenShareUseCases {
     /// Pauses (`false`) or resumes the video of the stream this device
     /// watches: its stage is hidden or shown again. Resuming starts at a
     /// keyframe.
-    pub async fn set_watch_video(&self, video: bool) -> Result<(), ScreenShareError> {
-        self.runtime().set_watch_video(video).await
+    pub async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
+        self.runtime().set_watch_video(id, video).await
     }
 
     /// The decoder needs a keyframe.
-    pub async fn request_keyframe(&self) -> Result<(), ScreenShareError> {
-        self.runtime().request_keyframe().await
+    pub async fn request_keyframe(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.runtime().request_keyframe(id).await
     }
 
     /// How many frames wait in the decoder now, for the viewer's reports.
-    pub fn report_decoder_queue(&self, frames: u16) {
-        self.runtime().report_decoder_queue(frames);
+    pub fn report_decoder_queue(&self, id: u64, frames: u16) {
+        self.runtime().report_decoder_queue(id, frames);
     }
 
     /// Stops watching.
-    pub async fn unwatch(&self) -> Result<(), ScreenShareError> {
-        self.runtime().unwatch(WatchEnd::Stopped).await
+    pub async fn unwatch(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.runtime().unwatch(id, WatchEnd::Stopped).await
     }
 
     /// The stream this device watches, as it sees it now: where it comes
     /// from, whom this device relays it to and what it counted. `None`
     /// while this device watches nothing. For diagnostics and load tests.
-    pub async fn watch_status(&self) -> Option<WatchStatus> {
-        self.runtime().watch_status().await.ok()
+    pub async fn watch_status(&self, id: u64) -> Option<WatchStatus> {
+        self.runtime().watch_status(id).await.ok()
+    }
+
+    /// Explicit shutdown for a page reset; individual controls always require an ID.
+    pub async fn stop_watches(&self) -> Result<(), ScreenShareError> {
+        self.runtime()
+            .ask(|reply| HubCommand::StopWatches {
+                end: WatchEnd::Stopped,
+                reply,
+            })
+            .await
     }
 
     /// Opens an additional root-only camera watch, up to the device's camera limit.
@@ -909,51 +911,6 @@ impl ScreenShareUseCases {
         decoders: VideoDecoders,
     ) -> Result<WatchSession, ScreenShareError> {
         self.runtime().open_watch(sharer, decoders, true).await
-    }
-
-    pub async fn watch_video_for(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
-        self.runtime()
-            .ask(|reply| HubCommand::WatchVideo {
-                id: Some(id),
-                video,
-                reply,
-            })
-            .await
-    }
-
-    pub async fn keyframe_for(&self, id: u64) -> Result<(), ScreenShareError> {
-        self.runtime()
-            .ask(|reply| HubCommand::RequestKeyframe {
-                id: Some(id),
-                reply,
-            })
-            .await
-    }
-
-    pub async fn unwatch_for(&self, id: u64) -> Result<(), ScreenShareError> {
-        self.runtime()
-            .ask(|reply| HubCommand::Unwatch {
-                id: Some(id),
-                end: WatchEnd::Stopped,
-                reply,
-            })
-            .await
-    }
-
-    pub async fn status_for(&self, id: u64) -> Option<WatchStatus> {
-        self.runtime()
-            .ask(|reply| HubCommand::WatchStatus {
-                id: Some(id),
-                reply,
-            })
-            .await
-            .ok()
-    }
-
-    pub fn decoder_queue_for(&self, id: u64, frames: u16) {
-        if let Some(hub) = lock(&self.runtime().current).as_ref() {
-            hub.input(HubInput::DecoderQueue(Some(id), frames));
-        }
     }
 
     /// Takes `settings` from now on, in this call and the next.

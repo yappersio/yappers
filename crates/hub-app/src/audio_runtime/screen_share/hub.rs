@@ -80,16 +80,16 @@ pub(super) enum HubCommand {
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     WatchVideo {
-        id: Option<u64>,
+        id: u64,
         video: bool,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     RequestKeyframe {
-        id: Option<u64>,
+        id: u64,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     Unwatch {
-        id: Option<u64>,
+        id: u64,
         end: WatchEnd,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
@@ -98,7 +98,7 @@ pub(super) enum HubCommand {
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
     WatchStatus {
-        id: Option<u64>,
+        id: u64,
         reply: oneshot::Sender<Result<WatchStatus, ScreenShareError>>,
     },
 }
@@ -117,7 +117,7 @@ pub(super) enum HubInput {
     MayShare(bool),
     StreamPermissions(BTreeSet<StreamPeer>),
     Relay(RelaySettings, Arc<()>),
-    DecoderQueue(Option<u64>, u16),
+    DecoderQueue(u64, u16),
     /// The call is over for this device.
     End {
         share: ShareEnd,
@@ -334,6 +334,7 @@ pub(super) struct ShareHub {
     pub(super) sharer: Option<Sharer>,
     pub(super) viewer: Option<Viewer>,
     pub(super) cameras: BTreeMap<StreamPeer, Viewer>,
+    metadata_dirty: bool,
     /// The peers that announced they are live.
     pub(super) announced: BTreeMap<StreamPeer, StreamInfo>,
     stream_permissions: BTreeSet<StreamPeer>,
@@ -363,6 +364,7 @@ impl ShareHub {
             sharer: None,
             viewer: None,
             cameras: BTreeMap::new(),
+            metadata_dirty: true,
             announced: BTreeMap::new(),
             stream_permissions: BTreeSet::new(),
             inbound,
@@ -425,6 +427,15 @@ impl ShareHub {
     }
 
     fn handle_input(&mut self, input: HubInput) {
+        self.metadata_dirty |= !matches!(
+            &input,
+            HubInput::DecoderQueue(..)
+                | HubInput::Command(
+                    HubCommand::WatchStatus { .. }
+                        | HubCommand::WatchVideo { .. }
+                        | HubCommand::RequestKeyframe { .. }
+                )
+        );
         match input {
             HubInput::Command(command) => self.handle_command(command),
             HubInput::LinkUp {
@@ -520,7 +531,7 @@ impl ShareHub {
                 }
                 let result = self.open_watch(id, camera, sharer, decoders, events);
                 if reply.send(result).is_err() {
-                    let _ = self.with_watch(Some(id), |hub| hub.stop_watch(WatchEnd::Stopped));
+                    let _ = self.with_watch(id, |hub| hub.stop_watch(WatchEnd::Stopped));
                 }
             }
             HubCommand::WatchVideo { id, video, reply } => {
@@ -857,6 +868,7 @@ impl ShareHub {
 
     /// The one-second check, while this device shares or watches.
     fn tick(&mut self) {
+        self.metadata_dirty = true;
         self.upload_tick();
         self.sharer_tick();
         self.viewer_tick();
@@ -864,6 +876,14 @@ impl ShareHub {
     }
 
     fn handle_control(&mut self, serial: u64, control: StreamControl) {
+        self.metadata_dirty |= !matches!(
+            &control,
+            StreamControl::KeyGrant(_)
+                | StreamControl::Report(_)
+                | StreamControl::KeyframeRequest { .. }
+                | StreamControl::CatchingUp { .. }
+                | StreamControl::Progress(_)
+        );
         let Some(link) = self.links.get(&serial) else {
             return;
         };
@@ -978,7 +998,10 @@ impl ShareHub {
         );
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) -> bool {
+        if !std::mem::replace(&mut self.metadata_dirty, false) {
+            return false;
+        }
         let live = self.sharer.as_ref().map(|sharer| LiveShare {
             generation: sharer.generation,
             settings: sharer.settings,
@@ -1009,6 +1032,7 @@ impl ShareHub {
             },
             self.viewer_link_wants(),
         );
+        true
     }
 }
 

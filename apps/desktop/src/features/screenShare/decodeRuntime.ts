@@ -41,12 +41,13 @@ export type DecodeRequest =
   /** The canvas frames are drawn to; a new one replaces the old and takes over its picture. */
   | { type: "attach"; canvas: OffscreenCanvas }
   | ({ type: "configure" } & DecodeConfigure)
-  | ({ type: "frame" } & DecodeFrame)
+  | ({ type: "frame"; id: number } & DecodeFrame)
   | { type: "close" };
 
 export type DecodeFailure = "unsupported" | "decode_error";
 
 export type DecodeResponse =
+  | { type: "consumed"; id: number }
   /** How many frames wait in the decoder. */
   | { type: "queue"; frames: number }
   | { type: "keyframe-needed" }
@@ -285,7 +286,8 @@ export function createDecodeRuntime(scope: DecodeScope): DecodeRuntime {
           configure(request);
           return;
         case "frame":
-          decode(request);
+          try { decode(request); }
+          finally { scope.postMessage({ type: "consumed", id: request.id }); }
           return;
         case "close":
           close();

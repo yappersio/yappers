@@ -584,3 +584,60 @@ async fn a_sharer_adding_children_past_the_fan_out_is_refused() {
         "{wants:?}"
     );
 }
+
+#[tokio::test]
+async fn steady_frames_do_not_rebuild_the_call_metadata() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let _events = watch(&mut hub, &root);
+    let info = StreamInfo {
+        generation: 7,
+        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        audio: false,
+        ext: Default::default(),
+    };
+    hub.handle_control(2, StreamControl::Info(info));
+    assert!(hub.publish());
+    assert_eq!(hub.publisher.state.borrow().streams.len(), 1);
+    for sequence in 0..100 {
+        hub.receive_frame(InboundFrame {
+            serial: 999,
+            frame: super::super::frame::ShareFrame::sign(
+                &hub.scope.device,
+                (hub.scope.room_id, hub.scope.channel_id),
+                7,
+                sequence,
+                EncodedVideoFrame {
+                    keyframe: sequence == 0,
+                    capture_timestamp_us: sequence,
+                    codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+                    payload: vec![42],
+                },
+            )
+            .unwrap()
+            .into(),
+        });
+        assert!(
+            !hub.publish(),
+            "frame counters must not rebuild announcements"
+        );
+    }
+    hub.handle_input(HubInput::DecoderQueue(0, 3));
+    let (reply, _status) = oneshot::channel();
+    hub.handle_input(HubInput::Command(HubCommand::WatchStatus { id: 0, reply }));
+    assert!(
+        !hub.publish(),
+        "queue reports and status reads change no metadata"
+    );
+    let mut info = hub.announced[&root.peer.peer].clone();
+    info.generation = 8;
+    hub.handle_control(2, StreamControl::Info(info));
+    assert!(
+        hub.publish(),
+        "a metadata change still publishes immediately"
+    );
+}

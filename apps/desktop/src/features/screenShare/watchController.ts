@@ -95,6 +95,7 @@ export interface WatchState {
   notice: ViewerNotice | null;
   /** Whether the sharer sends video to this device now. */
   video: boolean;
+  overloaded?: true;
   ended: WatchEnded | null;
 }
 
@@ -183,6 +184,7 @@ const IDLE: WatchState = {
   size: null,
   notice: null,
   video: true,
+  overloaded: undefined,
   ended: null,
 };
 
@@ -336,7 +338,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       return;
     }
     endedSeq += 1;
-    update({ ...IDLE, ended: { sharer, reason, seq: endedSeq } });
     if (reason === "stream_ended" || reason === "not_live") {
       const seq = endedSeq;
       stageEndedTimer = dependencies.setTimeout(() => {
@@ -348,6 +349,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       endedTimer = null;
       update({ ended: null });
     }, ENDED_LINGER_MS);
+    update({ ...IDLE, ended: { sharer, reason, seq: endedSeq } });
   };
 
   const endRestartWait = () => {
@@ -406,6 +408,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   const hooksOf = (session: Session): StreamDecoderHooks => ({
     onKeyframeNeeded: () => void session.handle?.requestKeyframe().catch(() => undefined),
     onQueue: (frames) => session.handle?.reportDecoderQueue(frames),
+    onOverload: () => { if (!session.over) update({ overloaded: true }); },
     onSize: (size) => {
       if (session.over) return;
       if (session.restartOld !== null && session.generation === null) return;
@@ -532,7 +535,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     } catch (error) {
       closeSession(session);
       await handle.stop().catch(() => undefined);
-      return { ok: false, code: dependencies.errorCode(error) };
+      return { ok: false, code: "screen_share_decode_failed" };
     }
   };
 

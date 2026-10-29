@@ -301,14 +301,16 @@ describe("settings and state", () => {
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
       "screen_share_state",
       "screen_share_stop",
-      "screen_share_unwatch",
+      "screen_share_stop_watches",
     ]);
   });
 
-  it("stops only what Rust holds, and takes what is already gone for done", async () => {
+  it("resets orphaned watches even when legacy state is empty, and ignores already-gone state", async () => {
     vi.mocked(invoke).mockResolvedValue(idleState);
     await stopOrphanedScreenShares();
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("screen_share_state");
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
+      "screen_share_state", "screen_share_stop_watches",
+    ]);
 
     vi.mocked(invoke).mockReset();
     vi.mocked(invoke).mockImplementation(async (command) => {
@@ -318,7 +320,7 @@ describe("settings and state", () => {
     await expect(stopOrphanedScreenShares()).resolves.toBeUndefined();
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
       "screen_share_state",
-      "screen_share_unwatch",
+      "screen_share_stop_watches",
     ]);
 
     vi.mocked(invoke).mockImplementation(async (command) => {
@@ -588,7 +590,9 @@ describe("a share's handle", () => {
       stream: { codec: "vp8", width: 1_280, height: 720, fps: 15, audio: false, source: "screen" },
     };
     await handle.update(next);
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_update", { settings: next });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_update",
+      { settings: next },
+    );
     const odd = { ...next, quality: { resolution: "p720", frameRate: 20 } };
     await expect(handle.update(odd as unknown as ShareSettings)).rejects.toThrow();
   });
@@ -891,18 +895,30 @@ describe("watching", () => {
     vi.mocked(invoke).mockReset();
     vi.mocked(invoke).mockResolvedValue(null);
     await handle.setVideo(false);
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_watch_video", { video: false, channel: channel.id });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_watch_video",
+      { video: false, channel: channel.id },
+    );
     await handle.setVideo(true);
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_watch_video", { video: true, channel: channel.id });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_watch_video",
+      { video: true, channel: channel.id },
+    );
     await handle.requestKeyframe();
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_request_keyframe", { channel: channel.id });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_request_keyframe",
+      { channel: channel.id },
+    );
 
     handle.reportDecoderQueue(3);
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_report_decoder", { frames: 3, channel: channel.id });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_report_decoder",
+      { frames: 3, channel: channel.id },
+    );
     handle.reportDecoderQueue(-4);
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_report_decoder", { frames: 0, channel: channel.id });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_report_decoder",
+      { frames: 0, channel: channel.id },
+    );
     handle.reportDecoderQueue(70_000.9);
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_report_decoder", { frames: 65_535, channel: channel.id });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_report_decoder",
+      { frames: 65_535, channel: channel.id },
+    );
   });
 
   it("takes a late pause or keyframe request for a watch that is over as no error", async () => {
@@ -933,7 +949,9 @@ describe("watching", () => {
     channel.send(frameMessage(9, true));
     channel.send({ type: "ended", reason: "stopped" });
     await stopping;
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("screen_share_unwatch", { channel: channel.id });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("screen_share_unwatch",
+      { channel: channel.id },
+    );
     expect(handlers.onFrame).not.toHaveBeenCalled();
     expect(handlers.onEnded).not.toHaveBeenCalled();
   });
@@ -944,7 +962,9 @@ describe("watching", () => {
     const second = await watchScreenShare(SHARER, decoders, watchHandlers(), true);
     const secondChannel = lastChannel();
     await first.stop();
-    expect(invoke).toHaveBeenLastCalledWith("screen_share_unwatch", { channel: firstChannel.id });
+    expect(invoke).toHaveBeenLastCalledWith("screen_share_unwatch",
+      { channel: firstChannel.id },
+    );
     await second.setVideo(false);
     expect(invoke).toHaveBeenLastCalledWith("screen_share_watch_video", {
       video: false, channel: secondChannel.id,

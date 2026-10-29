@@ -355,6 +355,13 @@ export function screenShareBackend(context, options = {}) {
     state.watch = null;
   }
 
+  function unwatch() {
+    if (state.watch === null) refuse("screen_share_not_watching");
+    stopWatch();
+    changed();
+    return null;
+  }
+
   function endWatch(reason) {
     const watch = state.watch;
     if (watch === null) return;
@@ -525,12 +532,8 @@ export function screenShareBackend(context, options = {}) {
       }
       return null;
     },
-    screen_share_unwatch() {
-      if (state.watch === null) refuse("screen_share_not_watching");
-      stopWatch();
-      changed();
-      return null;
-    },
+    screen_share_unwatch: unwatch,
+    screen_share_stop_watches: unwatch,
     screen_share_watch_video(args) {
       const watch = state.watch;
       if (watch === null) refuse("screen_share_not_watching");

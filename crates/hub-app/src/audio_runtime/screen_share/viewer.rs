@@ -532,6 +532,13 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
+        if viewer
+            .reorder
+            .gap_deadline()
+            .is_none_or(|due| due > Instant::now())
+        {
+            return;
+        }
         let step = viewer.reorder.expire_gap();
         self.deliver(step);
     }

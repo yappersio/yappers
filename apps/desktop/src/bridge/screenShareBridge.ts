@@ -644,7 +644,7 @@ export async function stopOrphanedScreenShares(): Promise<void> {
   const gone = ["screen_share_not_live", "screen_share_not_watching", "screen_share_not_in_call"];
   const ignoreGone = ignoreRefusals(gone);
   if (state.live !== null) await invoke<unknown>("screen_share_stop").catch(ignoreGone);
-  if (state.watching !== null) await invoke<unknown>("screen_share_unwatch").catch(ignoreGone);
+  await invoke<unknown>("screen_share_stop_watches").catch(ignoreGone);
 }
 
 /**

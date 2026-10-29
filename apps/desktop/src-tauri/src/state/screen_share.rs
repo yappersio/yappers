@@ -66,7 +66,7 @@ use std::{
 
 use hub_app::{
     EncodedVideoFrame, HubApp, LockStopped, MAX_PEER_GAIN_PERCENT, PeerVolume, PushOutcome,
-    RelaySettings, ScreenShareError, ScreenShareState, WatchEnd,
+    RelaySettings, ScreenShareError, ScreenShareState, WatchEnd, WatchSession,
 };
 use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
@@ -315,7 +315,6 @@ struct ShareSlot {
 struct WatchSlot {
     /// The number of the webview's channel, which names the watch.
     id: u64,
-    camera: bool,
     sink: ViewerSink,
     acks: FrameAcks,
     cancel: Arc<Notify>,
@@ -436,13 +435,11 @@ impl DesktopScreenShare {
         false
     }
 
-    fn watch_id(&self, channel: Option<u32>) -> Option<u64> {
-        let watches = lock(&self.watch);
-        match channel {
-            Some(channel) => watches.get(&channel),
-            None => watches.values().find(|slot| !slot.camera),
-        }
-        .map(|slot| slot.id)
+    fn watch_id(&self, channel: u32) -> Result<u64, DesktopStateError> {
+        lock(&self.watch)
+            .get(&channel)
+            .map(|slot| slot.id)
+            .ok_or_else(|| map_screen_share_error(ScreenShareError::NotWatching))
     }
 }
 
@@ -696,42 +693,10 @@ impl DesktopState {
         }
         .map_err(map_screen_share_error)?;
         let id = session.id;
-        let (acks, acked) = FrameAcks::new();
-        let cancel = Arc::new(Notify::new());
-        // A watch this one replaces was ended by hub-app: its forwarder sends
-        // what it holds and ends with the event, since its count is gone.
-        {
-            let mut watches = lock(&self.screen_share.watch);
-            watches.retain(|_, slot| {
-                let keep = camera && slot.camera;
-                if !keep {
-                    slot.cancel.notify_one();
-                }
-                keep
-            });
-            if let Some(old) = watches.insert(
-                channel,
-                WatchSlot {
-                    id,
-                    camera,
-                    sink: Arc::clone(&sink),
-                    acks,
-                    cancel: Arc::clone(&cancel),
-                },
-            ) {
-                old.cancel.notify_one();
-            }
+        if let Err(error) = self.attach_watch(session, channel, sink) {
+            let _ = share.unwatch(id).await;
+            return Err(error);
         }
-        let screen = Arc::clone(&self.screen_share);
-        let app = Arc::clone(&self.app);
-        tokio::spawn(async move {
-            let end = forward_viewer_events(session.events, &sink, acked, &cancel).await;
-            // Nothing shows a stream whose webview is gone.
-            if screen.finish_watch(channel, id) && end == ForwardEnd::SinkClosed {
-                let _ = app.screen_share().unwatch_for(id).await;
-            }
-        });
-        // The app locked between the check and the watch: the watch ends.
         if self.app_locked() == Some(true) {
             self.screen_share_lock_stop().await;
             return Err(DesktopStateError::AppLock(super::AppLockErrorKind::Locked));
@@ -739,36 +704,69 @@ impl DesktopState {
         Ok(())
     }
 
-    pub async fn screen_share_watch_video_for(
+    fn attach_watch(
         &self,
-        channel: Option<u32>,
+        session: WatchSession,
+        channel: u32,
+        sink: ViewerSink,
+    ) -> Result<(), DesktopStateError> {
+        let id = session.id;
+        let (acks, acked) = FrameAcks::new();
+        let cancel = Arc::new(Notify::new());
+        {
+            let mut watches = lock(&self.screen_share.watch);
+            if watches.contains_key(&channel) {
+                return Err(map_screen_share_error(ScreenShareError::AlreadyWatching));
+            }
+            watches.insert(
+                channel,
+                WatchSlot {
+                    id,
+                    sink: Arc::clone(&sink),
+                    acks,
+                    cancel: Arc::clone(&cancel),
+                },
+            );
+        }
+        let screen = Arc::clone(&self.screen_share);
+        let app = Arc::clone(&self.app);
+        tokio::spawn(async move {
+            let end = forward_viewer_events(session.events, &sink, acked, &cancel).await;
+            screen.finish_watch(channel, id);
+            // Cancellation belongs to this accepted ID, even if its slot was retired already.
+            if end != ForwardEnd::Ended {
+                let _ = app.screen_share().unwatch(id).await;
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn screen_share_watch_video(
+        &self,
+        channel: u32,
         video: bool,
     ) -> Result<(), DesktopStateError> {
-        let share = self.app.screen_share();
-        match self.screen_share.watch_id(channel) {
-            Some(id) => share.watch_video_for(id, video).await,
-            None if channel.is_none() => share.set_watch_video(video).await,
-            None => Err(ScreenShareError::NotWatching),
-        }
-        .map_err(map_screen_share_error)
+        self.app
+            .screen_share()
+            .set_watch_video(self.screen_share.watch_id(channel)?, video)
+            .await
+            .map_err(map_screen_share_error)
     }
 
-    pub async fn screen_share_request_keyframe_for(
+    pub async fn screen_share_request_keyframe(
         &self,
-        channel: Option<u32>,
+        channel: u32,
     ) -> Result<(), DesktopStateError> {
-        let share = self.app.screen_share();
-        match self.screen_share.watch_id(channel) {
-            Some(id) => share.keyframe_for(id).await,
-            None if channel.is_none() => share.request_keyframe().await,
-            None => Err(ScreenShareError::NotWatching),
-        }
-        .map_err(map_screen_share_error)
+        self.app
+            .screen_share()
+            .request_keyframe(self.screen_share.watch_id(channel)?)
+            .await
+            .map_err(map_screen_share_error)
     }
 
-    pub fn screen_share_report_decoder_for(&self, channel: Option<u32>, frames: u16) {
-        if let Some(id) = self.screen_share.watch_id(channel) {
-            self.app.screen_share().decoder_queue_for(id, frames);
+    pub fn screen_share_report_decoder(&self, channel: u32, frames: u16) {
+        if let Ok(id) = self.screen_share.watch_id(channel) {
+            self.app.screen_share().report_decoder_queue(id, frames);
         }
     }
 
@@ -778,32 +776,28 @@ impl DesktopState {
         }
     }
 
-    pub async fn screen_share_unwatch_for(
-        &self,
-        channel: Option<u32>,
-    ) -> Result<(), DesktopStateError> {
-        let id = {
-            let mut watches = lock(&self.screen_share.watch);
-            let channel = channel.or_else(|| {
-                watches
-                    .iter()
-                    .find(|(_, slot)| !slot.camera)
-                    .map(|(channel, _)| *channel)
-            });
-            channel
-                .and_then(|channel| watches.remove(&channel))
-                .map(|slot| {
-                    slot.cancel.notify_one();
-                    slot.id
-                })
-        };
-        let share = self.app.screen_share();
-        match id {
-            Some(id) => share.unwatch_for(id).await,
-            None if channel.is_none() => share.unwatch().await,
-            None => Err(ScreenShareError::NotWatching),
+    pub async fn screen_share_unwatch(&self, channel: u32) -> Result<(), DesktopStateError> {
+        let slot = lock(&self.screen_share.watch)
+            .remove(&channel)
+            .ok_or_else(|| map_screen_share_error(ScreenShareError::NotWatching))?;
+        slot.cancel.notify_one();
+        self.app
+            .screen_share()
+            .unwatch(slot.id)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    pub async fn screen_share_stop_watches(&self) -> Result<(), DesktopStateError> {
+        let watches = std::mem::take(&mut *lock(&self.screen_share.watch));
+        for (_, slot) in watches {
+            slot.cancel.notify_one();
         }
-        .map_err(map_screen_share_error)
+        self.app
+            .screen_share()
+            .stop_watches()
+            .await
+            .map_err(map_screen_share_error)
     }
 
     /// The app locks (T30): a locked app keeps neither broadcasting nor

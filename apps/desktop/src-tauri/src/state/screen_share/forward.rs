@@ -177,7 +177,7 @@ pub(super) async fn forward_viewer_events(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::{sync::Mutex, time::Duration};
 
     use hub_app::{
@@ -212,7 +212,9 @@ mod tests {
 
     /// A sink that keeps what it is given, and takes `room` messages before it
     /// says the webview is gone.
-    fn recording_sink(room: usize) -> (ViewerSink, Arc<Mutex<Vec<ViewerMessage>>>) {
+    pub(in crate::state::screen_share) fn recording_sink(
+        room: usize,
+    ) -> (ViewerSink, Arc<Mutex<Vec<ViewerMessage>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&seen);
         let sink: ViewerSink = Arc::new(move |message| {
@@ -226,7 +228,7 @@ mod tests {
         (sink, seen)
     }
 
-    fn frames_seen(seen: &Mutex<Vec<ViewerMessage>>) -> usize {
+    pub(in crate::state::screen_share) fn frames_seen(seen: &Mutex<Vec<ViewerMessage>>) -> usize {
         seen.lock()
             .unwrap()
             .iter()

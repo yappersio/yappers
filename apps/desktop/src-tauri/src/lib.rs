@@ -668,6 +668,7 @@ pub fn run() {
             screen_share_commands::screen_share_report_decoder,
             screen_share_commands::screen_share_ack_frames,
             screen_share_commands::screen_share_unwatch,
+            screen_share_commands::screen_share_stop_watches,
             #[cfg(target_os = "macos")]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(target_os = "macos")]
