@@ -63,17 +63,15 @@ export function observeStartupPhase(onPhase: (optimizing: boolean) => void): () 
   };
 }
 
+const ACCOUNT_RESTORE_REASONS = [
+  "mailbox_unavailable", "history_not_found", "unsupported", "invalid_history",
+  "discovery_unavailable", "activation_failed", "device_limit",
+] as const;
+
 /** Local restore progress; credentials and recovered history never cross this DTO. */
 export interface AccountRestoreStatus {
   phase: "pending" | "fetching_history" | "authorizing_device" | "activating" | "incomplete";
-  reason:
-    | "mailbox_unavailable"
-    | "history_not_found"
-    | "unsupported"
-    | "invalid_history"
-    | "discovery_unavailable"
-    | "activation_failed"
-    | null;
+  reason: (typeof ACCOUNT_RESTORE_REASONS)[number] | null;
   /** True only while the native retry owner for this exact attempt is alive. */
   retrying: boolean;
   binding: {
@@ -105,14 +103,7 @@ function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
   if (status.reason !== null)
     assertClosedValue(
       status.reason,
-      [
-        "mailbox_unavailable",
-        "history_not_found",
-        "unsupported",
-        "invalid_history",
-        "discovery_unavailable",
-        "activation_failed",
-      ] as const,
+      ACCOUNT_RESTORE_REASONS,
       "Restore reason",
     );
   assertBoolean(status.retrying, "Restore retry ownership");
