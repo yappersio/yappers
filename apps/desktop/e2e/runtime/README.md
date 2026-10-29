@@ -31,8 +31,10 @@ by default; add `--paired-device-read` to open its third window. It records
 `expected-pending` plus `observed: pass/fail`. Cleanup and external-request
 failures always fail.
 
-Deep-links installs `npm --prefix apps/desktop run build:runtime-e2e -- --nsis`
-output, or `HUB_DEEP_LINK_INSTALLER`; add `--build` to run that build first.
+Deep-links takes the owner's focus by design (a link must bring the window to
+the front), so it refuses to run without `--foreground`: run it only when asked.
+It installs `npm --prefix apps/desktop run build:runtime-e2e -- --nsis` output,
+or `HUB_DEEP_LINK_INSTALLER`; add `--build` to run that build first.
 Both Windows install/staging wrappers require `-InstallerPath` from the same
 build; installed payloads must match that isolated runtime binary before CDP can
 start. The Windows updater proof is described in `scripts/prove-windows-updater.mjs`.

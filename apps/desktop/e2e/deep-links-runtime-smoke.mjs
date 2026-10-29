@@ -15,10 +15,16 @@ const repoRoot = path.resolve(desktopDir, "..", "..");
 const targetRoot = path.join(repoRoot, "target");
 const executable = process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repoRoot);
 assert.equal(process.platform, "win32", "installed deep-link smoke requires Windows");
-const args = process.argv.slice(2);
-assert.ok(args.length === 0 || (args.length === 1 && args[0] === "--build"), "usage: [--build]");
+const args = new Set(process.argv.slice(2));
+assert.ok(
+  args.size === process.argv.length - 2 &&
+    [...args].every((arg) => arg === "--foreground" || arg === "--build"),
+  "usage: --foreground [--build]",
+);
+// A deep link must bring the window to the front, so this smoke takes the owner's focus.
+assert.ok(args.has("--foreground"), "deep-links takes the owner's focus: pass --foreground");
 // A release and NSIS build is heavy on a shared machine, so it runs only when asked.
-if (args[0] === "--build") {
+if (args.has("--build")) {
   assert.ok(!process.env.HUB_DEEP_LINK_INSTALLER, "--build replaces HUB_DEEP_LINK_INSTALLER");
   const builder = path.join(here, "runtime/build-runtime-e2e.mjs");
   const build = spawnSync(process.execPath, [builder, "--nsis"], {

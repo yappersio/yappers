@@ -244,6 +244,8 @@ async function ready(app) {
   await app.page.locator('[data-inbox-bell][data-inbox-ready="true"]').first().waitFor({ timeout });
   app.productReady = true;
   await settle(app);
+  // The frontend's reveal shows the window only now, after launch.
+  if (!foreground) assertBackground(`${app.label} ready`);
 }
 /** The inbox is idle: its bell and committed rows are unchanged across two samples. */
 async function settle(app) {
@@ -262,10 +264,10 @@ async function settle(app) {
 /** Default runs: one read-only native sample; a client owning the foreground stops the run. */
 function assertBackground(label) {
   const sample = readForegroundWindow();
-  const owner = [...apps.values()].find((app) => app.appPid === sample?.pid);
-  const owned = owner?.label ?? null;
-  trace.focusChecks.push({ label, at: Date.now(), foreground: sample, owner: owned });
-  assert.ok(!owner, `${label}: ${owned} took the owner's foreground`);
+  const holder = [...apps.values()].find((app) => app.appPid === sample?.pid);
+  const held = holder?.label ?? null;
+  trace.focusChecks.push({ label, at: Date.now(), foreground: sample, owner: held });
+  assert.ok(!holder, `${label}: ${held} took the owner's foreground`);
 }
 /** `--foreground` only: summons the window and proves it owns focus, as viewed reads need. */
 async function focus(app) {
@@ -284,11 +286,11 @@ async function focus(app) {
     10_000,
   );
   // One native sample after focus. Never spawn PowerShell/Add-Type in the poll.
-  const foreground = readForegroundWindow();
-  const check = { client: app.client.clientId, at: Date.now(), foreground, view };
+  const sample = readForegroundWindow();
+  const check = { client: app.client.clientId, at: Date.now(), foreground: sample, view };
   trace.focusChecks.push(check);
   assert.ok(
-    !foreground || foreground.pid === app.appPid,
+    !sample || sample.pid === app.appPid,
     `${app.label} did not own native focus: ${JSON.stringify(check)}`,
   );
 }
@@ -342,7 +344,7 @@ async function rows(app) {
       })),
     );
     assert.equal(
-      new Set(batch.map((row) => row.id)).size,
+      new Set(batch.map((item) => item.id)).size,
       batch.length,
       "duplicate rendered inbox ids",
     );
@@ -358,16 +360,21 @@ async function rows(app) {
       return false;
     }, pass);
     if (done) break;
-    // The virtualizer renders the new position within two frames of the scroll.
-    await app.page.evaluate(
-      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    // The virtualizer renders the new position within two frames of the scroll. Bounded: a page
+    // that produces no frames must fail the step, not hang the run with its clients alive.
+    await withTimeout(
+      app.page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      ),
+      5_000,
+      `${app.label} rendered no frame after scrolling the inbox`,
     );
   }
   if (await scroller.count())
     await scroller.evaluate((node) => {
       node.scrollTop = 0;
     });
-  return [...collected.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return [...collected.values()].sort((left, right) => left.id.localeCompare(right.id));
 }
 async function ui(app) {
   return { bell: await bell(app), rows: await rows(app) };
