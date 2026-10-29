@@ -84,10 +84,11 @@ pub async fn scoped_group_members(
 #[tauri::command]
 pub async fn scoped_join_group_call(
     group_id: String,
+    video: bool,
     state: State<'_, DesktopState>,
 ) -> Result<crate::state::ScopedVoiceStateResponse, CommandError> {
     state
-        .scoped_join_group_call(group_id)
+        .scoped_join_group_call(group_id, video)
         .await
         .map_err(Into::into)
 }

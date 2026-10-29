@@ -1,3 +1,4 @@
+import { CallStripPortal } from "../calls/CallStripPortal";
 import {
   AudioLines,
   HeadphoneOff,
@@ -135,7 +136,7 @@ export function ScopedVoicePanelContainer({
   const channel = voice?.channel ?? null;
   if (voice === null || channel === null) return null;
   return (
-    <ConnectedVoicePanel accountId={accountId} spaces={spaces} voice={voice} channel={channel} />
+    <><CallStripPortal /><ConnectedVoicePanel accountId={accountId} spaces={spaces} voice={voice} channel={channel} /></>
   );
 }
 

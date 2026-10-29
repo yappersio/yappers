@@ -16,6 +16,15 @@ import type {
 } from "../../../bridge/scopedVoiceBridge";
 
 export const voiceMessages = {
+  collapseCall: "Collapse call",
+  expandCall: "Expand call",
+  joinWithCamera: "Join with camera",
+  joinVideo: "Join video call",
+  previousCameras: "Previous",
+  nextCameras: "Next",
+  cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  callPeople: (count: number) => `${count} people in this call`,
+
   // Channel list.
   joinChannel: (name: string) => `Join voice channel ${name}`,
   connectedChannel: (name: string) => `Voice channel ${name}, connected`,

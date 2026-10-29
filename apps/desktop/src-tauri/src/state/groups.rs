@@ -90,6 +90,7 @@ pub struct CreatedGroupDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupCallDto {
+    pub video: bool,
     pub group_id: String,
     pub voice_channel_id: String,
     pub participants: Vec<String>,
@@ -217,6 +218,7 @@ impl DesktopState {
             .group_call(room)
             .map_err(map_scoped_room_error)?;
         Ok(GroupCallDto {
+            video: call.video,
             group_id,
             voice_channel_id: encode_id(call.voice_channel_id.as_bytes()),
             participants: call
@@ -270,6 +272,7 @@ impl DesktopState {
     pub async fn scoped_join_group_call(
         &self,
         group_id: String,
+        video: bool,
     ) -> Result<super::ScopedVoiceStateResponse, DesktopStateError> {
         let group = self.scoped_group_info(group_id.clone()).await?;
         if group.syncing {
@@ -277,7 +280,7 @@ impl DesktopState {
                 missing: 1,
             }));
         }
-        self.scoped_voice_join(group_id, group.voice_channel_id)
+        self.scoped_voice_join(group_id, group.voice_channel_id, video)
             .await
     }
     pub async fn scoped_group_action(

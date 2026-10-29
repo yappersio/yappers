@@ -58,6 +58,7 @@ export const NO_VOICE_PRESENCE: VoicePresence = { links: new Map(), online: new 
 const NOBODY_LIVE: ReadonlySet<string> = new Set();
 
 export interface VoiceTileModel {
+  video: boolean;
   /** `scopedVoiceDeviceKey`: one tile per participant device. */
   key: string;
   accountId: string;
@@ -169,6 +170,7 @@ export function voiceTiles(
     const key = scopedVoiceDeviceKey(participant.accountId, participant.deviceId);
     return {
       key,
+      video: participant.video,
       accountId: participant.accountId,
       deviceId: participant.deviceId,
       name,

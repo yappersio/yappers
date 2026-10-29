@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
+import { bindCallMedia } from "../../calls/useCallMedia";
 import { currentSessions } from "../../../state/session/currentSession";
 import { callMediaRuntime, type CallMediaRuntime, type CallMediaSession } from "../../calls/callMediaRuntime";
 import { screenShareStore } from "../../screenShare/screenShareStore";
@@ -10,21 +12,17 @@ export function bindDmCallMedia(
   store: DmCallStore, runtime: CallMediaRuntime,
   facts: () => Pick<CallMediaSession, "streams" | "available"> & { visible: boolean },
 ) {
-  let key: string | null = null;
-  let lease: ReturnType<CallMediaRuntime["enter"]> | null = null;
-  const update = () => {
+  const binding = bindCallMedia(runtime, () => {
     const session = store.getState(), call = session.state.call;
-    const nextKey = call && session.current()
-      ? `${session.accountId}:${session.activation}:${session.state.owner?.callSession}:${call.callId}`
-      : null;
-    if (key !== nextKey) { lease?.release(); lease = null; key = nextKey; }
-    if (call === null || key === null) return;
+    if (!call || !session.current() || (call.direction === "incoming" &&
+      call.phase === "ringing" && scopedVoiceStore.getState().voice?.channel)) return { session: null, visible: false };
+    const key = `${session.accountId}:${session.activation}:${session.state.owner?.callSession}:${call.callId}`;
     const now = facts();
     const cancelled = session.pending === "hangUp" || session.pending === "decline" ||
       session.outgoing?.cancelled === true;
     const streams = now.streams.filter(stream => stream.sharer.accountId === call.peerAccountId);
     const descriptor: CallMediaSession = {
-      key, requestKey: `${session.accountId}:dm:${call.callId}`, ready: call.phase === "in_call" && !cancelled, mayShare: !cancelled,
+      cancelled, key, requestKey: `${session.accountId}:dm:${call.callId}`, ready: call.phase === "in_call" && !cancelled, mayShare: !cancelled,
       requested: call.video,
       granted: call.video && (call.direction === "outgoing" || session.state.cameraOnAccept),
       available: now.available, streams, participants: streams.map(stream => stream.sharer), cap: 1,
@@ -35,14 +33,13 @@ export function bindDmCallMedia(
           now.pending !== "hangUp" && now.pending !== "decline" && !now.outgoing?.cancelled;
       },
     };
-    runtime.setVisible(now.visible);
-    if (lease) lease.update(descriptor);
-    else lease = runtime.enter(descriptor);
-    if (cancelled) void runtime.cameraOff();
-  };
-  let unsubscribe = store.subscribe(update);
-  update();
-  return { update, stop() { unsubscribe(); unsubscribe = () => {}; lease?.release(); lease = null; } };
+    return { session: descriptor, visible: now.visible };
+  });
+  let unsubscribe = store.subscribe(binding.update);
+  return { update: binding.update, stop() {
+    unsubscribe(); unsubscribe = () => {}; binding.stop();
+  } };
+
 }
 
 export function useDmVideoIntent(): void {

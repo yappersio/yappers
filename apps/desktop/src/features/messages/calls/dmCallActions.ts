@@ -19,6 +19,7 @@ import {
   type DmCallOwner,
 } from "../../../bridge/dmCallsBridge";
 import { commandErrorCode } from "../../../bridge/scopedValidation";
+import { callMediaRuntime } from "../../calls/callMediaRuntime";
 import { uiSound } from "../../../app/sounds/uiSounds";
 import type { MessageCatalog } from "../../../i18n/types";
 import { toast } from "../../../shared/ui/overlay/toast";
@@ -147,7 +148,12 @@ export async function acceptDmCall(
     );
     return result.status === "done" ? result.value : null;
   });
-  if (accepted && store.getState().state.call?.callId === callId) uiSound("callJoin");
+  if (accepted && store.getState().state.call?.callId === callId) {
+    uiSound("callJoin");
+    if (video && store.getState().state.cameraOnAccept) {
+      callMediaRuntime.requestCamera(`${store.getState().accountId}:dm:${callId}`);
+    }
+  }
 }
 
 export async function declineDmCall(

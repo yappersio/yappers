@@ -34,7 +34,7 @@ export interface GroupInfo {
 }
 export interface GroupInvitation { accountId: string; operationId: string | null; pendingApproval: boolean; linkText: string | null; failed: boolean }
 export interface CreatedGroup { genesisOperationId: string; group: GroupInfo; invitations: GroupInvitation[] }
-export interface GroupCall { groupId: string; voiceChannelId: string; participants: string[]; ringing: boolean; ringUntilMs: number | null; localJoined: boolean }
+export interface GroupCall { video: boolean; groupId: string; voiceChannelId: string; participants: string[]; ringing: boolean; ringUntilMs: number | null; localJoined: boolean }
 export type GroupAdminAction = "leave" | "kick" | "ban" | "appoint_admin" | "remove_admin" | "transfer" | "delete";
 
 export const listGroups = async (): Promise<GroupInfo[]> => parseGroups(await invoke("scoped_list_groups"));
@@ -46,7 +46,7 @@ export const inviteToGroup = (groupId: string, accountId: string): Promise<Group
 export const groupAction = (groupId: string, action: GroupAdminAction, accountId: string | null = null): Promise<{ kind: "one"; result: { operationId: string } } | { kind: "many"; result: { operationIds: string[] } }> => invoke("scoped_group_action", { groupId, action, accountId });
 export const setGroupSettings = (groupId: string, everyoneInvites: boolean, everyoneEdits: boolean, approval: boolean, fullHistory: boolean): Promise<void> => invoke("scoped_group_settings", { groupId, everyoneInvites, everyoneEdits, approval, fullHistory });
 export const groupCall = async (groupId: string): Promise<GroupCall> => {const call=parseGroupCall(await invoke("scoped_group_call", { groupId }));if(call.groupId!==groupId)throw new Error("Group call target changed");return call;};
-export const joinGroupCall = (groupId: string): Promise<ScopedVoiceState> => invoke("scoped_join_group_call", { groupId }).then(parseScopedVoiceState);
+export const joinGroupCall = (groupId: string, video = false): Promise<ScopedVoiceState> => invoke("scoped_join_group_call", { groupId, video }).then(parseScopedVoiceState);
 export const declineGroupCall = (groupId: string): Promise<void> => invoke("scoped_decline_group_call", { groupId });
 export const setGroupCallAttention = (groupId: string, muted: boolean, dnd: boolean): Promise<void> => invoke("scoped_group_call_attention", { groupId, muted, dnd });
 

@@ -1102,3 +1102,56 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn camera_presence_is_atomic_source_aware_and_guarded_by_join_incarnation() {
+    let owner = TestAccount::create("camera-presence-owner").await;
+    let (room, _) = space_with_members(&owner, &[], 1_000);
+    let voice = open_voice_channel(&owner, room, "Cameras", 1_100);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .join_voice_with_video(&owner.device, room, voice, true)
+        .unwrap();
+    let presence = owner.app.scoped_room_runtime.voice_presence();
+    let (_, first) = presence.own_state(room).unwrap();
+    assert_eq!(first.unsigned.sequence, 1);
+    assert!(first.unsigned.ext.video.is_some());
+    assert!(rooms.voice_streamers(room, voice).is_empty());
+    let old = first.unsigned.join_id;
+    rooms.leave_voice().unwrap();
+    rooms
+        .join_voice_with_video(&owner.device, room, voice, true)
+        .unwrap();
+    let (_, next) = presence.own_state(room).unwrap();
+    let current = next.unsigned.join_id;
+    assert_ne!(old, current);
+    let identity = presence.live_participations(room, voice);
+    rooms.set_voice_video(current, false).unwrap();
+    assert_eq!(presence.live_participations(room, voice), identity);
+    rooms.set_voice_video(current, true).unwrap();
+    assert!(rooms.set_voice_video(old, false).is_err());
+    voice_presence::set_streaming(&owner.app, old, None);
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    voice_presence::set_streaming(
+        &owner.app,
+        current,
+        Some(hub_core::video_media::StreamSource::SCREEN),
+    );
+    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
+    assert_eq!(rooms.voice_streamers(room, voice).len(), 1);
+    rooms.set_voice_video(current, true).unwrap();
+    voice_presence::set_streaming(&owner.app, current, None);
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    assert!(rooms.voice_streamers(room, voice).is_empty());
+    voice_presence::set_streaming(
+        &owner.app,
+        current,
+        Some(hub_core::video_media::StreamSource::CAMERA),
+    );
+    rooms.set_voice_flags(true, false).unwrap();
+    rooms.set_voice_video(current, false).unwrap();
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    assert!(rooms.voice_streamers(room, voice).is_empty());
+    voice_presence::set_streaming(&owner.app, current, None);
+    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
+}

@@ -6,13 +6,14 @@ import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey, scopedVoiceParticipantsKey } 
 import { landingChannel } from "../features/scopedSpaces/spaceLanding";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { fetchScopedVoiceParticipants } from "../features/scopedSpaces/scopedVoiceParticipantsQuery";
-import { joinScopedVoiceChannel, leaveScopedVoiceChannel, retryScopedVoiceMedia, toggleScopedVoiceFlag } from "../features/scopedSpaces/scopedVoiceActions";
+import { joinScopedVoiceWithCamera, joinScopedVoiceChannel, leaveScopedVoiceChannel, retryScopedVoiceMedia, toggleScopedVoiceFlag } from "../features/scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
 import { useScopedNaming } from "../features/scopedSpaces/useScopedNaming";
 import { scopedAuthor } from "../features/scopedSpaces/scopedTimelineAdapter";
 import { scopedVoiceDeviceKey, scopedVoiceSpeaksIn } from "../features/scopedSpaces/scopedVoiceModel";
 import { VOICE_STAGE_MAX_TILES } from "../features/scopedSpaces/voiceStageModel";
 import type { ScopedVoiceParticipant } from "../bridge/scopedVoiceBridge";
+import { useCamera } from "../features/screenShare/cameraHooks";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
@@ -58,7 +59,8 @@ const MobileVoiceCard=memo(function MobileVoiceCard({accountId,spaceId,channelId
 });
 
 /** A native-sized voice presentation over the same query, command and session owners. */
-export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvite,renderStream}:{accountId:string;spaceId:string;channelId:string;channelName:string;onInvite:(()=>void)|null;renderStream:(name:string)=>ReactNode}) {
+export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvite,renderStream,canStream}:{accountId:string;spaceId:string;channelId:string;channelName:string;canStream:boolean;onInvite:(()=>void)|null;renderStream:(name:string)=>ReactNode}) {
+  const camera=useCamera();
   const {messages}=useI18n();const copy=useMobileVoiceCopy();const navigate=useNavigate();
   const bound=useScopedVoiceStore(state=>state.accountId===accountId);
   const voice=useScopedVoiceStore(state=>state.accountId===accountId?state.voice:null);const pending=useScopedVoiceStore(state=>state.accountId===accountId?state.pending:null);const error=useScopedVoiceStore(state=>state.accountId===accountId?state.errorCode:null);
@@ -128,7 +130,8 @@ export function MobileVoiceView({accountId,spaceId,channelId,channelName,onInvit
     <footer className="mobile-voice-footer">
       {joined?<MobileVoiceControls muted={muted} deafened={voice.channel!.deafened} disabled={busy} flagsDisabled={syncing} audio={audio}
         onMute={()=>void toggleScopedVoiceFlag(scopedVoiceStore,scopedSpaceQueryStore,"mute")} onDeafen={()=>void toggleScopedVoiceFlag(scopedVoiceStore,scopedSpaceQueryStore,"deafen")} onLeave={()=>void leaveScopedVoiceChannel(scopedVoiceStore,scopedSpaceQueryStore)}/>
-        :<HubButton variant="primary" disabled={busy} onClick={()=>void joinScopedVoiceChannel(scopedVoiceStore,scopedSpaceQueryStore,spaceId,channelId)}>{messages.voice.joinVoice}</HubButton>}
+        :<div className="call-join-actions"><HubButton variant="primary" disabled={busy} onClick={()=>void joinScopedVoiceChannel(scopedVoiceStore,scopedSpaceQueryStore,spaceId,channelId)}>{participants.some(person=>person.video)?messages.voice.joinVideo:messages.voice.joinVoice}</HubButton>
+          {camera.available&&canStream&&<HubButton disabled={busy} onClick={()=>void joinScopedVoiceWithCamera(scopedVoiceStore,scopedSpaceQueryStore,spaceId,channelId)}>{messages.voice.joinWithCamera}</HubButton>}</div>}
     </footer>
   </section>;
 }

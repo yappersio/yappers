@@ -50,7 +50,7 @@ function fixture(locale: "en" | "tr" = "en") {
     sharer: { accountId: String(i), deviceId: "d" },
     info: { source: "camera", generation: "1" },
   })) as AnnouncedStream[];
-  const session: CallMediaSession = { key: "account:join", requestKey: "account:request", ready: true, mayShare: true,
+  const session: CallMediaSession = { key: "account:join", requestKey: "account:request", ready: true, cancelled: false, mayShare: true,
     requested: true, granted: false, available: true, current: () => true, streams,
     participants: streams.map(s => s.sharer), cap: 2 };
   return { runtime, screen, controllers, start, stop, session, notify, text,
@@ -304,4 +304,35 @@ it.each(["en", "tr"] as const)("reports a refused screen watch once in %s and re
   expect(f.runtime.getSnapshot().mode).toBe("cameras");
   expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
   lease.release(); await settle(f.runtime);
+});
+
+it("stage holds survive owner attachment and an old stage cannot hide its replacement", async () => {
+  const f = fixture();
+  f.runtime.setStageShown(false);
+  const oldStage = f.runtime.holdStage(f.session.requestKey);
+  const lease = await enter(f);
+  expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
+  const next = { ...f.session, key: "next", requestKey: "next" };
+  const nextStage = f.runtime.holdStage(next.requestKey);
+  f.runtime.enter(next); oldStage(); lease.release(); await settle(f.runtime);
+  expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
+  nextStage(); await settle(f.runtime);
+  expect(f.runtime.getSnapshot().cameras).toHaveLength(0);
+});
+
+it("prepares only the selected pending camera page, then opens once after its real info", async () => {
+  const f = fixture(), prepareReception = vi.fn(async () => {});
+  const session = { ...f.session, streams: [], cameraHints: f.session.participants, prepareReception };
+  const lease = await enter(f, session);
+  expect(prepareReception).toHaveBeenLastCalledWith(session.participants.slice(0, 2));
+  expect(f.runtime.getSnapshot().cameras).toHaveLength(2);
+  expect(f.controllers).toHaveLength(3);
+  expect(f.controllers.slice(1).every(c => vi.mocked(c.watch).mock.calls.length === 0)).toBe(true);
+  lease.update({ ...session, streams: f.session.streams }); await settle(f.runtime);
+  expect(f.controllers).toHaveLength(3);
+  expect(f.controllers.slice(1).every(c => vi.mocked(c.watch).mock.calls.length === 1)).toBe(true);
+  f.runtime.setPage(1); await settle(f.runtime);
+  expect(prepareReception).toHaveBeenLastCalledWith(session.participants.slice(2, 4));
+  lease.release(); await settle(f.runtime);
+  expect(prepareReception).toHaveBeenLastCalledWith([]);
 });

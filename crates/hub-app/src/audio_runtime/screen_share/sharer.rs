@@ -202,7 +202,7 @@ impl ShareHub {
         for link in self.links.values() {
             link.send(StreamControl::Info(info.clone()));
         }
-        (self.scope.on_live)(true);
+        (self.scope.on_live)(Some(info.source()));
         Ok(generation)
     }
 
@@ -265,7 +265,7 @@ impl ShareHub {
             link.share_sender = None;
         }
         sharer.emit(SharerEvent::Ended(end));
-        (self.scope.on_live)(false);
+        (self.scope.on_live)(None);
         Ok(())
     }
 

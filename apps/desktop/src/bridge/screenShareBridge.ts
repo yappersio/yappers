@@ -1052,3 +1052,9 @@ export async function watchScreenShare(
     },
   };
 }
+
+/** Select bounded camera links before their stream info arrives in a forwarded voice call. */
+export async function prepareCameraWatches(joinId: string, peers: readonly StreamPeer[]): Promise<void> {
+  if (!/^[a-f0-9]{32}$/u.test(joinId)) throw new Error("Invalid voice join id");
+  await invoke("screen_share_prepare_cameras", { joinId, peers: [...peers] });
+}

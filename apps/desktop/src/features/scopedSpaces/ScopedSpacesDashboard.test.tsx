@@ -40,7 +40,7 @@ function space(id = SPACE, overrides: Partial<ScopedDashboardSpace> = {}): Scope
       ] })], ...overrides };
 }
 function voice(channelSpace = SPACE, channelId = VOICE): ScopedVoiceState {
-  return { channel: { spaceId: channelSpace, channelId, muted: false, deafened: false }, mediaActive: false,
+  return { channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: channelSpace, channelId, muted: false, deafened: false }, mediaActive: false,
     mediaError: null, deviceState: null, pushToTalk: false, transmitHeld: false, inputDeviceId: null, outputDeviceId: null,
     aiNoiseSuppression: true, inputSensitivity: 50,
     call: { forwarded: false, relayingFor: 0, notice: null } };

@@ -60,7 +60,7 @@ function participant(
   sinceMs: number,
   overrides: Partial<ScopedVoiceParticipant> = {},
 ): ScopedVoiceParticipant {
-  return {
+  return { video: false,
     accountId,
     displayName: null,
     deviceId: `${accountId.slice(0, 1)}-device`,
@@ -76,7 +76,7 @@ function participant(
 
 function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState {
   return {
-    channel: { spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: false, deafened: false },
+    channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: false, deafened: false },
     mediaActive: true,
     mediaError: null,
     deviceState: "ready",
@@ -210,7 +210,7 @@ describe("ScopedVoiceStageView", () => {
       channelView(
         roster(),
         voiceState({
-          channel: { spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: true, deafened: false },
+          channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: true, deafened: false },
         }),
       ),
     );

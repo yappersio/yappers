@@ -11,17 +11,14 @@ import type { ReactNode } from "react";
 
 import { StageNoticeSlot, useSuspendContextColumn } from "../../../app/shell/RegionSlots";
 import { useStageNotices } from "../../../app/shell/StageFrame";
-import type { DmCall, DmCallMediaError } from "../../../bridge/dmCallsBridge";
+import type { DmCallMediaError } from "../../../bridge/dmCallsBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
-import { useCallMediaStage } from "../../calls/useCallMedia";
-import { PeerStream } from "../../screenShare/PeerStream";
+import { CallSurface } from "../../../shared/ui/media/CallSurface";
 import { ShareScreenIconButton } from "../../screenShare/ScreenSharePanelSection";
-import { useAnnouncedScreenSharer } from "../../screenShare/screenShareStore";
-import { CameraIconButton, PeerCameraView, SelfCameraView } from "../../screenShare/CameraViews";
-import { useWatchingCamera } from "../../screenShare/cameraHooks";
+import { CameraIconButton } from "../../screenShare/CameraViews";
 import { useShareScreenAvailable } from "../../screenShare/useScreenShare";
 import {
   VoiceLocalMuteFlag,
@@ -30,12 +27,9 @@ import {
 import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
 import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
 import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
-import { retryScopedVoiceMedia } from "../../scopedSpaces/scopedVoiceActions";
-import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 
-import { cancelStartingDmCall, hangUpDmCall, toggleDmCallFlag } from "./dmCallActions";
+import { cancelStartingDmCall } from "./dmCallActions";
 import {
-  dmCallDisplay,
   dmCallHeldStage,
   dmCallWith,
   type DmCallDisplay,
@@ -43,10 +37,8 @@ import {
 } from "./dmCallModel";
 import { usePeerName } from "./dmCallPeer";
 import { dmCallStore, useDmCallStore, type DmCallCommand } from "./dmCallStore";
-import { useDmCallSpeakers } from "./useDmCallSpeakers";
 import { isMobileRuntime } from "../../../shared/platform/mobileRuntime";
 import { MobileDmCallView } from "../../../mobile/MobileDmCallView";
-import { StreamStage } from "../../screenShare/StreamStage";
 import { openAppSettings, refusalNeedsSettings } from "../../../shared/platform/appSettings";
 
 /**
@@ -67,10 +59,8 @@ export function DmCallStageSlot({
   const starting = useDmCallStore((state) => state.accountId === accountId && call === null
     && state.outgoing?.peerAccountId === peerAccountId ? state.outgoing : null);
   const shown = held !== null || starting !== null;
-  useCallMediaStage(shown);
   useStageNotices(shown);
-  // The call takes the conversation: the side panel steps aside while it shows (#8), and comes
-  // back as it was when the call ends.
+  // Keep the chat wide while the gallery is open.
   useSuspendContextColumn(shown);
   if (starting !== null) {
     return (
@@ -81,9 +71,7 @@ export function DmCallStageSlot({
   }
   if (call === null || held === null) return null;
   return (
-    <StageNoticeSlot>
-      <ConnectedDmCallStage accountId={accountId} call={call} stage={held} />
-    </StageNoticeSlot>
+    <CallSurface />
   );
 }
 
@@ -125,60 +113,6 @@ function StartingDmCallStage({ accountId, peerAccountId, cancelled }: {
       onToggleDeafen={() => undefined}
       onHangUp={cancel}
       onRetryMedia={() => undefined}
-    />
-  );
-}
-
-function ConnectedDmCallStage({
-  accountId,
-  call,
-  stage,
-}: {
-  accountId: string;
-  call: DmCall;
-  stage: DmHeldStage;
-}) {
-  const { messages } = useI18n();
-  const peerName = usePeerName(call.peerAccountId);
-  const selfName = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? (state.loadState.snapshot.account.profile?.displayName ?? null)
-      : null,
-  );
-  const { muted, deafened, mediaError, mediaActive } = useDmCallStore((state) => state.state);
-  const pending = useDmCallStore((state) => state.pending);
-  const sharer = useAnnouncedScreenSharer(call.peerAccountId);
-  const cameraShown = useWatchingCamera();
-  const speakers = useDmCallSpeakers(call.callId);
-  const own = selfName !== null && selfName.trim().length > 0 ? selfName : messages.voice.you;
-  if (isMobileRuntime()) return <MobileDmCallView key={call.callId} callId={call.callId} connectedAtMs={call.connectedAtMs} stage={stage} display={dmCallDisplay(stage, mediaError)}
-    self={{ accountId, name: own }} peer={{ accountId: call.peerAccountId, name: peerName }} mediaActive={mediaActive}
-    speakers={speakers} muted={muted} deafened={deafened} mediaError={mediaError} pending={pending} sharer={sharer}
-    renderStream={name => <StreamStage name={name} />} renderCamera={name => <PeerCameraView name={name} />} selfCamera={<SelfCameraView flip />}
-    onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")} onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
-    onHangUp={() => void hangUpDmCall(dmCallStore)} onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)} />;
-  return (
-    <DmCallStage
-      stage={stage}
-      display={dmCallDisplay(stage, mediaError)}
-      self={{ accountId, name: own }}
-      peer={{ accountId: call.peerAccountId, name: peerName }}
-      connectedAtMs={call.connectedAtMs}
-      speakers={speakers}
-      muted={muted}
-      deafened={deafened}
-      mediaError={mediaError}
-      pending={pending}
-      stream={
-        <div className="hub-camera-call">
-          {cameraShown ? <PeerCameraView name={peerName} /> : <PeerStream name={peerName} sharer={sharer} />}
-          <SelfCameraView />
-        </div>
-      }
-      onToggleMute={() => void toggleDmCallFlag(dmCallStore, "mute")}
-      onToggleDeafen={() => void toggleDmCallFlag(dmCallStore, "deafen")}
-      onHangUp={() => void hangUpDmCall(dmCallStore)}
-      onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)}
     />
   );
 }

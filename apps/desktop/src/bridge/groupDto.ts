@@ -22,10 +22,11 @@ export function parseGroups(value: unknown): GroupInfo[] {
   return groups;
 }
 export function parseGroupCall(value: unknown): GroupCall {
-  const row=record(value,"Group call");exactKeys(row,["groupId","voiceChannelId","participants","ringing","ringUntilMs","localJoined"],"Group call");
+  const row=record(value,"Group call");exactKeys(row,["groupId","voiceChannelId","participants","ringing","ringUntilMs","localJoined","video"],"Group call");
   assertScopedId(row.groupId,"Group call id");assertScopedId(row.voiceChannelId,"Group call channel");
   const people=array(row.participants,"Group call participants");for(const id of people)assertScopedId(id,"Group call participant");
   if(new Set(people).size!==people.length)throw new BridgeValidationError("Duplicate call participant");
+  assertBoolean(row.video,"Group video");
   assertBoolean(row.ringing,"Group ringing");assertBoolean(row.localJoined,"Group joined");if(row.ringUntilMs!==null)assertSafeCount(row.ringUntilMs,"Group ring deadline");
   return row as unknown as GroupCall;
 }

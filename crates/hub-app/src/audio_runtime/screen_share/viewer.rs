@@ -875,21 +875,30 @@ impl ShareHub {
     /// participant of a large call links to while it shares: its relay
     /// parent and its children, placed or waiting for their link.
     pub(super) fn viewer_link_wants(&self) -> BTreeSet<StreamPeer> {
+        let mut wanted: BTreeSet<_> = self
+            .prepared_cameras
+            .iter()
+            .copied()
+            .chain(self.cameras.keys().copied())
+            .filter(|peer| self.stream_allowed(*peer) && !self.is_blocked(*peer))
+            .collect();
         let Some(viewer) = self.viewer.as_ref() else {
-            return BTreeSet::new();
+            return wanted;
         };
-        viewer
-            .parent
-            .flatten()
-            .into_iter()
-            .chain(
-                viewer
-                    .awaiting_parent
-                    .and_then(|(placement, _)| placement.parent),
-            )
-            .chain(viewer.children.iter().copied())
-            .chain(viewer.awaiting_children.keys().copied())
-            .collect()
+        wanted.extend(
+            viewer
+                .parent
+                .flatten()
+                .into_iter()
+                .chain(
+                    viewer
+                        .awaiting_parent
+                        .and_then(|(placement, _)| placement.parent),
+                )
+                .chain(viewer.children.iter().copied())
+                .chain(viewer.awaiting_children.keys().copied()),
+        );
+        wanted
     }
 
     /// A placement or a child whose link did not stand within [`LINK_WAIT`]

@@ -474,6 +474,8 @@ pub struct ScopedChannelSummary {
 /// whenever this device heard of it from its first state on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedVoiceParticipant {
+    pub video: bool,
+    pub can_stream: bool,
     pub account_id: AccountId,
     /// The participant's display name, as [`ScopedSpaceMember::display_name`]
     /// has it (plan slice S47b).
@@ -1387,6 +1389,9 @@ impl ScopedRoomUseCases {
         Ok(participants
             .into_iter()
             .map(|participant| ScopedVoiceParticipant {
+                can_stream: state.stream_standing(participant.account_id, channel_id),
+                video: participant.video
+                    && state.stream_standing(participant.account_id, channel_id),
                 display_name: names.get(&participant.account_id).cloned(),
                 blocked: blocked.contains(&participant.account_id),
                 ..participant

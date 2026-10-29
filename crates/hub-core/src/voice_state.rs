@@ -175,6 +175,8 @@ extensions! {
         6 => forwarding: (),
         /// The signing device's clock when this join began, the same in every state of the join.
         8 => joined_at_ms: u64,
+        /// Camera requested, starting or live in this participation.
+        10 => video: (),
     }
 }
 

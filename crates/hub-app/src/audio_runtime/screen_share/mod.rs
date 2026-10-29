@@ -476,7 +476,7 @@ pub(crate) struct ShareScope {
     pub(crate) may_share: bool,
     /// Told whenever this device goes live or stops: a Space shows it in
     /// its presence.
-    pub(crate) on_live: Arc<dyn Fn(bool) + Send + Sync>,
+    pub(crate) on_live: Arc<dyn Fn(Option<StreamSource>) + Send + Sync>,
 }
 
 impl ShareScope {
@@ -863,6 +863,21 @@ impl ScreenShareUseCases {
         decoders: VideoDecoders,
     ) -> Result<WatchSession, ScreenShareError> {
         self.runtime().watch(sharer, decoders).await
+    }
+
+    /// Prepare only a selected scoped camera page, including peers not linked for audio.
+    pub async fn prepare_cameras(
+        &self,
+        join_id: hub_core::voice_state::VoiceJoinId,
+        peers: Vec<StreamPeer>,
+    ) -> Result<(), ScreenShareError> {
+        self.runtime()
+            .ask(|reply| HubCommand::PrepareCameras {
+                join_id,
+                peers,
+                reply,
+            })
+            .await
     }
 
     /// Pauses (`false`) or resumes the video of the stream this device

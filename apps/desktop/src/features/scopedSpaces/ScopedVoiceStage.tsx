@@ -41,6 +41,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { registerAmbientLoop } from "../../shared/ui/motion/ambientPolicy";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { useCamera } from "../screenShare/cameraHooks";
 import { StreamStage } from "../screenShare/StreamStage";
 import { streamers, useLiveKeys } from "../screenShare/streamersStore";
 import { useWatchState } from "../screenShare/useScreenShare";
@@ -59,7 +60,7 @@ import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQuerySt
 import { watchVoiceTile } from "./scopedScreenShareActions";
 import { scopedAuthor } from "./scopedTimelineAdapter";
 import { useScopedNaming } from "./useScopedNaming";
-import { joinScopedVoiceChannel, retryScopedVoiceMedia } from "./scopedVoiceActions";
+import { joinScopedVoiceWithCamera, joinScopedVoiceChannel, retryScopedVoiceMedia } from "./scopedVoiceActions";
 import { scopedVoiceBindingLabel } from "./scopedVoiceKeyBinding";
 import { scopedVoiceSpeaksIn } from "./scopedVoiceModel";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
@@ -560,6 +561,7 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
   const view = useVoiceChannelView(accountId, spaceId, channelId);
   const binding = useScopedVoiceStore((state) => state.shortcut.binding);
   const chatChannel = view.chatChannel;
+  const camera = useCamera();
   return (
     <ScopedVoiceStageView
       view={view}
@@ -576,6 +578,8 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
                 state: productLocationState(accountId),
               })
       }
+      onJoinWithCamera={canStream && camera.available ? () =>
+        void joinScopedVoiceWithCamera(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId) : undefined}
       onJoin={() =>
         void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)
       }
@@ -653,6 +657,7 @@ export function ScopedVoiceStageView({
   canStream,
   onOpenChat,
   onJoin,
+  onJoinWithCamera,
   onRetryMedia,
   onRetryParticipants,
 }: {
@@ -666,6 +671,7 @@ export function ScopedVoiceStageView({
   /** Opens the Space's first text channel; `null` without one. */
   onOpenChat: (() => void) | null;
   onJoin(): void;
+  onJoinWithCamera?(): void;
   onRetryMedia(): void;
   onRetryParticipants(): void;
 }) {
@@ -736,7 +742,7 @@ export function ScopedVoiceStageView({
   }, [view.joined, state, crowd]);
 
   const joinButton = (size: "md" | "lg") => (
-    <HubButton
+    <div className="call-join-actions"><HubButton
       variant="primary"
       size={size}
       data-voice-part="join"
@@ -744,8 +750,9 @@ export function ScopedVoiceStageView({
       disabled={joinDisabled}
       onClick={(event) => join(event.currentTarget === document.activeElement)}
     >
-      {text.joinVoice}
-    </HubButton>
+      {view.tiles.some(tile => tile.video) ? text.joinVideo : text.joinVoice}
+    </HubButton>{onJoinWithCamera && <HubButton disabled={joinDisabled} onClick={onJoinWithCamera}>
+      {text.joinWithCamera}</HubButton>}</div>
   );
 
   return (

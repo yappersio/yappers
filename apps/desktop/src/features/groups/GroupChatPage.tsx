@@ -1,8 +1,12 @@
+import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
+import { GroupCallStage } from "./GroupCallStage";
+import { useCamera } from "../screenShare/cameraHooks";
+import { toast } from "../../shared/ui/overlay/toast";
 import { joinGroupConversationCall } from "./groupVoice";
 import { scopedSetOnScreen } from "../../bridge/scopedSpacesBridge";
 import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { GroupPhoto } from "./GroupPhoto";
-import { Phone, Users, ArrowLeft } from "lucide-react";
+import { Phone, Video, Users, ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
@@ -31,7 +35,7 @@ import "./groups.css";
 
 export function GroupChatPage({accountId,contacts,localName}:{accountId:string;contacts:readonly ContactSnapshot[];localName:string|null}) {
   const {groupId}=useParams<{groupId:string}>(), copy=useGroupsCopy(), navigate=useNavigate(), data=useGroups(accountId);
-  const [fetched,setFetched]=useState<{id:string;info:GroupInfo}|null>(null), [failed,setFailed]=useState(false), [sheet,setSheet]=useState(false), [shared,setShared]=useState(false), [busy,setBusy]=useState(false), [error,setError]=useState<string|null>(null);
+  const [fetched,setFetched]=useState<{id:string;info:GroupInfo}|null>(null), [failed,setFailed]=useState(false), [sheet,setSheet]=useState(false), [shared,setShared]=useState(false), [busy,setBusy]=useState(false);
   const composer=useRef<HTMLTextAreaElement>(null), jumpGeneration=useRef(0);
   const info=data.groups.find(g=>g.groupId===groupId) ?? (fetched && fetched.id===groupId ? fetched.info : null);
   const channels=useScopedSpaceQuery(accountId,scopedChannelsKey(groupId ?? "")), memberEntry=useScopedSpaceQuery(accountId,scopedMembersKey(groupId ?? ""));
@@ -42,7 +46,7 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
   const mobile = isMobileRuntime(), contextColumn = useContextColumn();
   const openDetails = () => { setSheet(true); if (mobile) contextColumn.reveal(); };
   const closeDetails = () => { setSheet(false); if (mobile) contextColumn.hide(); };
-  useEffect(()=>{setBusy(false);setError(null);setSheet(false);},[session?.epoch]);
+  useEffect(()=>{setBusy(false);setSheet(false);},[session?.epoch]);
   const current=()=>session?.accountId===accountId && session.current();
   useEffect(()=> {
     let live=true; setFetched(null); setFailed(false); setSheet(false); setShared(false); ++jumpGeneration.current;
@@ -75,13 +79,29 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
     }
     return result;
   },[accountId,info?.groupId,info?.textChannelId]);
-  async function join() { if(!info || busy) return; setBusy(true);setError(null); try {const joined=await joinGroupConversationCall(info);if(current()){if(!joined)setError(copy.failed);refreshGroups();}} catch {if(current())setError(copy.callBusy);}finally {if(current())setBusy(false);} }
+  async function join(video = false) {
+    if (!info || busy) return;
+    setBusy(true);
+    try {
+      const joined = await joinGroupConversationCall(info, video);
+      if (current()) {
+        if (!joined) void toast.show({ tone: "warning", title: copy.failed });
+        refreshGroups();
+      }
+    } catch { if (current()) void toast.show({ tone: "warning", title: copy.callBusy }); }
+    finally { if (current()) setBusy(false); }
+  }
+  const camera = useCamera();
+  const voiceChannel = useScopedVoiceStore(state => state.voice?.channel);
   const members=memberEntry?.kind==="members" ? memberEntry.members : null;
   const owner=members?.find(m=>m.isOwner)?.accountId ?? (info?.isOwner ? accountId : null);
   const channel=channels?.kind==="channels" ? channels.channels.find(c=>c.channelId===info?.textChannelId&&c.channelType==="text") : null;
   const call=info ? data.calls[info.groupId] : null;
-  const callButton = <HubIconButton label={copy.call} icon={<Phone size={20} />}
-    disabled={!info || info.syncing || info.archived || busy} onClick={() => void join()} />;
+  const callButton = <><HubIconButton label={copy.call} icon={<Phone size={20} />}
+    disabled={!info || info.syncing || info.archived || busy} onClick={() => void join()} />{camera.available && <HubIconButton label={copy.videoCall}
+    icon={<Video size={20} />} disabled={!info || info.syncing || info.archived || busy ||
+      (voiceChannel?.spaceId === info.groupId && !voiceChannel.canShare)}
+    onClick={() => void join(true)} />}</>;
   const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
   const subtitle = info ? `${memberCount} · ${copy.members}` : copy.syncing;
   const header = <div className="group-chat-header">
@@ -100,8 +120,10 @@ export function GroupChatPage({accountId,contacts,localName}:{accountId:string;c
       avatar={info ? <GroupPhoto info={info} size="md" />
         : <HubAvatar name={copy.groups} size="md" icon={<Users />} />} />}
     <section className="group-chat-stage" data-group-chat="" aria-label={info?.name ?? copy.groups}>
-      {error && <p role="alert" className="group-feedback">{error}</p>}
-      {info?.ongoingCall && <div className="group-call-banner"><Phone size={18}/><span>{call?.localJoined ? copy.inCall : copy.ongoing}</span><HubButton disabled={busy||call?.localJoined} onClick={()=>void join()}>{copy.join}</HubButton></div>}
+      {info && <GroupCallStage groupId={info.groupId} />}
+      {info?.ongoingCall && !call?.localJoined && <div className="group-call-banner"><Phone size={18}/><span>{call?.video ? copy.ongoingVideo : call?.localJoined ? copy.inCall : copy.ongoing}</span><HubButton disabled={busy||call?.localJoined} onClick={()=>void join()}>{call?.video ? copy.joinVideo : copy.join}</HubButton>
+        {!call?.localJoined && camera.available && <HubButton disabled={busy} onClick={() => void join(true)}>
+          {copy.joinWithCamera}</HubButton>}</div>}
       {!info ? <div className="group-list-empty"><p>{failed ? copy.unavailable : copy.syncing}</p><HubButton icon={<ArrowLeft size={16}/>} onClick={()=>void navigate("/messages/classic",{state:productLocationState(accountId)})}>{copy.back}</HubButton></div>
         : info.archived ? <p className="group-list-empty">{copy.deleted}</p>
         : info.syncing || !channel ? <p className="group-list-empty">{copy.syncing}</p>

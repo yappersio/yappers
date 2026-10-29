@@ -89,6 +89,9 @@ const NOBODY_SPEAKING = { spaceId: null, channelId: null, speakers: [] };
 /** `commands` answers the voice commands; `tick()` moves the speaking set on. */
 export function voiceBackend(context) {
   const { state } = context;
+  if (state.voice.channel) Object.assign(state.voice.channel, {
+    joinId: context.nextId("voice-join").slice(0, 32), video: false, canShare: true,
+  });
   let frame = 0;
   let levelStep = 0;
   let speaking = NOBODY_SPEAKING;
@@ -242,6 +245,7 @@ export function voiceBackend(context) {
         via: null,
       });
       state.voice.channel = {
+        joinId: context.nextId("voice-join").slice(0, 32), video: args.video === true, canShare: true,
         spaceId: space.spaceId,
         channelId: channel.channelId,
         muted,
@@ -257,6 +261,16 @@ export function voiceBackend(context) {
         context.invalidate(scope.spacePresence(space.spaceId));
       }, LINK_SETUP_MS);
       announceMicTest();
+      return stateView();
+    },
+    scoped_voice_set_video(args) {
+      if (state.voice.channel?.joinId !== args.joinId) refuse("scoped_rejected");
+      if (args.video) context.requirePermission(current().space, "stream");
+      state.voice.channel.video = args.video;
+      const self = current().self;
+      if (self) self.video = args.video;
+      context.invalidate(scope.channel(current().space.spaceId, current().channel.channelId));
+      context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
       return stateView();
     },
     scoped_voice_leave() {
@@ -327,8 +341,9 @@ export function voiceBackend(context) {
       const self = channel.participants.find(isLocalDevice) ?? null;
       return {
         participants: channel.participants.map((participant) => ({
+          video: participant.video === true,
           accountId: participant.accountId,
-          displayName: null,
+          displayName: participant.displayName ?? null,
           deviceId: participant.deviceId,
           muted: participant.muted,
           deafened: participant.deafened,

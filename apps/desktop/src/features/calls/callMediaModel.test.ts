@@ -31,3 +31,18 @@ it("pages only current authorized cameras in stable device order", () => {
   expect(last.streams.map(s => s.sharer.accountId)).toEqual(["3", "4"]);
   expect(cameraPage(streams, [], 4, -1)).toEqual({ streams: [], page: 0, pages: 1 });
 });
+
+it("pages signed camera hints before stream info exists without inventing stream metadata", () => {
+  const peers = Array.from({ length: 5 }, (_, i) => ({ accountId: String(i), deviceId: "d" }));
+  const page = cameraPage([], peers, 2, 1, peers);
+  expect(page.pages).toBe(3);
+  expect(page.streams.map(s => s.sharer.accountId)).toEqual(["2", "3"]);
+  expect(page.streams.every(s => s.generation === null)).toBe(true);
+  expect(cameraPage([], peers.slice(0, 1), 4, 0, peers).streams).toHaveLength(1);
+});
+
+it("camera hints project presence DTOs to the exact media peer boundary", () => {
+  const hint = { accountId: "account", deviceId: "device", video: true, muted: false };
+  const selected = cameraPage([], [hint], 4, 0, [hint]);
+  expect(selected.streams[0]?.sharer).toEqual({ accountId: "account", deviceId: "device" });
+});

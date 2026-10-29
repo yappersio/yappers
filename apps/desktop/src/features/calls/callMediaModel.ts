@@ -19,13 +19,26 @@ export function cameraIntentStep(
 
 export const mediaPeerKey = (peer: StreamPeer): string => `${peer.accountId}:${peer.deviceId}`;
 
+export interface CameraCandidate { sharer: StreamPeer; generation: string | null }
+
 export function cameraPage(
   streams: readonly AnnouncedStream[], participants: readonly StreamPeer[], cap: 1 | 2 | 4,
-  page: number,
-): { streams: AnnouncedStream[]; page: number; pages: number } {
+  page: number, hints: readonly StreamPeer[] = [],
+): { streams: CameraCandidate[]; page: number; pages: number } {
   const allowed = new Set(participants.map(mediaPeerKey));
-  const cameras = streams.filter(s => s.info.source === "camera" && allowed.has(mediaPeerKey(s.sharer)))
-    .sort((a, b) => mediaPeerKey(a.sharer).localeCompare(mediaPeerKey(b.sharer)));
+  const candidates = new Map<string, CameraCandidate>();
+  for (const peer of hints) {
+    const key = mediaPeerKey(peer);
+    if (allowed.has(key) && !streams.some(s => mediaPeerKey(s.sharer) === key && s.info.source === "screen")) {
+      candidates.set(key, { sharer: { accountId: peer.accountId, deviceId: peer.deviceId }, generation: null });
+    }
+  }
+  for (const stream of streams) {
+    if (stream.info.source === "camera" && allowed.has(mediaPeerKey(stream.sharer))) {
+      candidates.set(mediaPeerKey(stream.sharer), { sharer: stream.sharer, generation: stream.info.generation });
+    }
+  }
+  const cameras = [...candidates.values()].sort((a, b) => mediaPeerKey(a.sharer).localeCompare(mediaPeerKey(b.sharer)));
   const pages = Math.max(1, Math.ceil(cameras.length / cap));
   const selected = Math.max(0, Math.min(Math.trunc(page), pages - 1));
   return { streams: cameras.slice(selected * cap, (selected + 1) * cap), page: selected, pages };

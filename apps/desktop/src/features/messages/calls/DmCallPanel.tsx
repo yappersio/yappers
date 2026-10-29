@@ -1,3 +1,4 @@
+import { CallStripPortal } from "../../calls/CallStripPortal";
 import { AudioLines, HeadphoneOff, Headphones, Mic, MicOff, PhoneOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
@@ -40,7 +41,7 @@ export function DmCallPanelContainer({ accountId }: { accountId: string }) {
   const call = useDmCallStore((state) => state.state.call);
   const held = call === null ? null : dmCallHeldStage(call);
   if (call === null || held === null) return null;
-  return <ConnectedDmCallPanel accountId={accountId} call={call} stage={held} />;
+  return <><CallStripPortal /><ConnectedDmCallPanel accountId={accountId} call={call} stage={held} /></>;
 }
 
 function ConnectedDmCallPanel({

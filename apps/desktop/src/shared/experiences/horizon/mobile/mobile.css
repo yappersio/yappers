@@ -8,6 +8,7 @@
 @layer hub.mobile-skins {
   :root.hub-exp-horizon[data-mobile-runtime] {
 
+    --mobile-header-after-space: 12px;
     --m-card-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-4);
 
     --m-dock-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-5);

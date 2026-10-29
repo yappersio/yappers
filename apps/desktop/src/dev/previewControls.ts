@@ -57,7 +57,11 @@ export type PreviewStep =
   | { readonly kind: "context-menu"; readonly selector: string; readonly keyboard?: boolean }
   | { readonly kind: "assert-inbox"; readonly names: Readonly<Record<string, string>>;
       readonly readElsewhere?: boolean }
+  | { readonly kind: "assert-call-layout" }
+  | { readonly kind: "navigate"; readonly route: string }
+  | { readonly kind: "assert-call-media"; readonly cameras: number; readonly page?: number; readonly collapsed?: boolean; readonly dm?: boolean }
   | { readonly kind: "seed-group-controls" }
+  | { readonly kind: "seed-call-media"; readonly cameras: number; readonly roster?: number; readonly group?: boolean; readonly dm?: boolean; readonly joined?: boolean }
   | { readonly kind: "seed-inbox"; readonly variant: string }
   | { readonly kind: "scroll-inbox"; readonly fraction: number }
   | { readonly kind: "pairing-script"; readonly name: string }
@@ -260,6 +264,77 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
       case "assert-inbox": break; // Browser assertions are owned by capture.mjs.
       case "seed-inbox": await seedInboxPreview(step.variant); break;
       case "scroll-inbox": { const scroll = document.querySelector<HTMLElement>(".inbox-scroll"); if (scroll) scroll.scrollTop = scroll.scrollHeight * step.fraction; break; }
+      case "assert-call-layout": {
+        const strip = document.querySelector<HTMLElement>('[data-call-strip]');
+        if (strip) {
+          const controls = [...strip.querySelectorAll<HTMLElement>('.call-strip-actions button')]
+            .map(button => button.getBoundingClientRect());
+          if (document.querySelector('[data-platform="mobile"]') && controls.some(r => r.width < 47.5 || r.height < 47.5)) {
+            throw new Error("Call quick action below 48px");
+          }
+          if (controls.some((a, i) => controls.slice(i + 1).some(b =>
+            Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+            Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1))) throw new Error("Call controls overlap");
+          const header = document.querySelector<HTMLElement>(".mobile-header");
+          const title = strip.querySelector<HTMLElement>(".call-strip-label");
+          if (header && title && getComputedStyle(header).overflow === "visible" &&
+            [...header.querySelectorAll(".mobile-header-art svg")].some(art =>
+              art.getBoundingClientRect().bottom > title.getBoundingClientRect().top + 1)) {
+            throw new Error("Header artwork overlaps call strip title");
+          }
+          const composer = document.querySelector<HTMLElement>('[data-chat-surface] textarea');
+          const gallery = document.querySelector<HTMLElement>('[data-call-expansion][data-expanded="true"]');
+          if (composer && gallery && gallery.getBoundingClientRect().bottom > composer.getBoundingClientRect().top + 1) {
+            throw new Error("Call covers chat composer");
+          }
+        }
+        const incoming = document.querySelector<HTMLElement>(".group-incoming-call");
+        const header = document.querySelector<HTMLElement>(".mobile-header");
+        if (incoming && header && incoming.getBoundingClientRect().top < header.getBoundingClientRect().bottom) {
+          throw new Error("Incoming group consent covers phone header");
+        }
+        const surface = document.querySelector<HTMLElement>('[data-expanded="true"] .call-surface');
+        if (surface) {
+          const bounds = surface.getBoundingClientRect();
+          for (const tile of surface.querySelectorAll<HTMLElement>('.call-media-tile, .call-media-pager')) {
+            const rect = tile.getBoundingClientRect();
+            if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
+              throw new Error("Camera tile or pager clipped");
+            }
+          }
+        }
+        break;
+      }
+      case "navigate": navigate(step.route); break;
+      case "assert-call-media": {
+        const cap = step.dm ? 1 : document.querySelector('[data-platform="mobile"]') ? 2 : 4;
+        const expected = step.collapsed ? 0 : Math.min(cap, Math.max(0, step.cameras - (step.page ?? 0) * cap));
+        const deadline = performance.now() + 15_000;
+        while (true) {
+          const playing = document.querySelectorAll('[data-call-camera-grid] .hub-camera-peer[data-playing]').length;
+          const watches = window.__HUB_PREVIEW__!.backend.screenShare.watchCount();
+          if (playing === expected && watches === expected) {
+            if (document.querySelector('.call-screen-invites button')) throw new Error("Camera advertised as a screen");
+            break;
+          }
+          if (performance.now() >= deadline) throw new Error(`Camera bound: ${playing} pictures / ${watches} watches, expected ${expected}`);
+          await new Promise(resolve => window.setTimeout(resolve, 50));
+        }
+        break;
+      }
+      case "seed-call-media": {
+        const backend = window.__HUB_PREVIEW__!.backend;
+        let groupId: string | undefined;
+        if (step.group) {
+          const created = await backend.invoke("scoped_create_group", { name: "Weekend friends", members: [] }) as { group: { groupId: string } };
+          groupId = created.group.groupId;
+          if (step.joined === false) backend.groups.ring(groupId);
+        }
+        const seeded = await backend.invoke("preview_call_media", { cameras: step.cameras, groupId,
+          joined: step.joined, dm: step.dm, roster: step.roster }) as { route: string };
+        refreshGroups(); navigate(seeded.route);
+        break;
+      }
       case "seed-group-controls": {
         const created = await window.__HUB_PREVIEW__!.backend.invoke("scoped_create_group", { name: "Preview group", members: [] }) as { group: { groupId: string } };
         refreshGroups();

@@ -58,6 +58,11 @@ const TICK: Duration = Duration::from_secs(1);
 static NEXT_HUB: AtomicU64 = AtomicU64::new(1);
 
 pub(super) enum HubCommand {
+    PrepareCameras {
+        join_id: hub_core::voice_state::VoiceJoinId,
+        peers: Vec<StreamPeer>,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
     Start {
         settings: ShareSettings,
         events: mpsc::Sender<SharerEvent>,
@@ -334,6 +339,7 @@ pub(super) struct ShareHub {
     pub(super) sharer: Option<Sharer>,
     pub(super) viewer: Option<Viewer>,
     pub(super) cameras: BTreeMap<StreamPeer, Viewer>,
+    pub(super) prepared_cameras: BTreeSet<StreamPeer>,
     metadata_dirty: bool,
     /// The peers that announced they are live.
     pub(super) announced: BTreeMap<StreamPeer, StreamInfo>,
@@ -364,6 +370,7 @@ impl ShareHub {
             sharer: None,
             viewer: None,
             cameras: BTreeMap::new(),
+            prepared_cameras: BTreeSet::new(),
             metadata_dirty: true,
             announced: BTreeMap::new(),
             stream_permissions: BTreeSet::new(),
@@ -505,6 +512,16 @@ impl ShareHub {
 
     fn handle_command(&mut self, command: HubCommand) {
         match command {
+            HubCommand::PrepareCameras {
+                join_id,
+                peers,
+                reply,
+            } => {
+                if reply.is_closed() {
+                    return;
+                }
+                let _ = reply.send(self.prepare_cameras(join_id, peers));
+            }
             HubCommand::Start {
                 settings,
                 events,

@@ -1,3 +1,5 @@
+import { useCamera } from "../screenShare/cameraHooks";
+import { toast } from "../../shared/ui/overlay/toast";
 import { joinGroupConversationCall } from "./groupVoice";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router";
@@ -27,20 +29,22 @@ export function GroupCallNotice({accountId}:{accountId:string}) {
   const notices=useSyncExternalStore(notificationPreferencesStore.subscribe,()=>notificationPreferencesStore.getState().preferences);
   const dm=useSyncExternalStore(dmCallStore.subscribe,()=>dmCallStore.getState().state.call);
   const voice=useSyncExternalStore(scopedVoiceStore.subscribe,()=>scopedVoiceStore.getState().voice);
-  const [now,setNow]=useState(()=>Date.now()), [busy,setBusy]=useState(false), [error,setError]=useState<string|null>(null);
-  useEffect(()=>{setBusy(false);setError(null);},[session?.epoch]);
+  const [now,setNow]=useState(()=>Date.now()), [busy,setBusy]=useState(false);
+  useEffect(()=>{setBusy(false);},[session?.epoch]);
   const ringing=data.groups.filter(g=>data.calls[g.groupId]?.ringing && (data.calls[g.groupId].ringUntilMs ?? 0)>now && !g.archived
     && !notices.doNotDisturb && !notices.mutedSpaces.includes(g.groupId) && !prefs.muted.includes(`group:${g.groupId}`));
   const group=!session?.current() || session.accountId!==accountId || dm || voice?.channel ? null : ringing[0] ?? null;
   const ringer=useMemo(()=>createDmCallRinger({player:soundPlayer,preferences:()=>notificationPreferencesStore.getState().preferences,experience:()=>appliedAppearanceStore.getState().effective.experience,
     every:(tick,ms)=>{const timer=setInterval(tick,ms);return()=>clearInterval(timer);}}),[]);
-  const notified=useRef(new Set<string>());
+  const camera=useCamera();
+  const notified=useRef(new Map<string, boolean>());
   const notifier=useMemo(()=>isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier(),[]);
   useEffect(()=>{
     if(!group)return;const key=`${accountId}:${group.groupId}:${data.calls[group.groupId]?.ringUntilMs}`;
-    if(notified.current.has(key))return;notified.current.add(key);
-    if(notified.current.size>64)notified.current.delete(notified.current.values().next().value!);
-    if(incomingCallToast(notices,windowAttention.attended()))notifier.show({title:notices.showContent ? group.name : copy.incoming,body:copy.incoming,target:{kind:"channel",spaceId:group.groupId,channelId:group.textChannelId}});
+    const video=data.calls[group.groupId]?.video===true;
+    if(notified.current.get(key)===video)return;notified.current.set(key,video);
+    if(notified.current.size>64)notified.current.delete(notified.current.keys().next().value!);
+    if(incomingCallToast(notices,windowAttention.attended()))notifier.show({title:notices.showContent ? group.name : copy.incoming,body:notices.showContent && video ? copy.incomingVideo : copy.incoming,target:{kind:"channel",spaceId:group.groupId,channelId:group.textChannelId}});
   },[group?.groupId,data.calls,notices,notifier,copy.incoming]);
   useEffect(()=>{ringer.follow(group ? "incoming" : null);return()=>ringer.stop();},[ringer,group?.groupId,notices.doNotDisturb,notices.sounds,notices.volume]);
   useEffect(()=> {
@@ -50,11 +54,17 @@ export function GroupCallNotice({accountId}:{accountId:string}) {
   },[group?.groupId,data.calls]);
   useEffect(()=> {setNow(Date.now());},[data.calls]);
   if(!group)return null;
-  async function act(join:boolean) {
-    if(!group || busy)return;const captured=currentSessions.getSnapshot();setBusy(true);setError(null);
-    try {if(join) {const joined=await joinGroupConversationCall(group);if(!captured?.current())return;if(!joined){setError(copy.failed);return;}void navigate(`/messages/groups/${group.groupId}`,{state:productLocationState(accountId)});}else await declineGroupCall(group.groupId);refreshGroups();}
-    catch{if(captured?.current())setError(copy.callBusy);}finally{if(captured?.current())setBusy(false);}
+  async function act(join:boolean, video=false) {
+    if(!group || busy)return;const captured=currentSessions.getSnapshot();setBusy(true);
+    try {if(join) {const joined=await joinGroupConversationCall(group,video);if(!captured?.current())return;if(!joined){void toast.show({tone:"warning",title:copy.failed});return;}void navigate(`/messages/groups/${group.groupId}`,{state:productLocationState(accountId)});}else await declineGroupCall(group.groupId);refreshGroups();}
+    catch{if(captured?.current())void toast.show({tone:"warning",title:copy.callBusy});}finally{if(captured?.current())setBusy(false);}
   }
-  return <aside className="group-incoming-call" role="alert" aria-label={copy.incoming}><Phone aria-hidden="true"/><div><strong dir="auto">{group.name}</strong><span>{copy.incoming}</span>{error&&<span>{error}</span>}</div>
-    <HubButton disabled={busy} icon={<PhoneOff size={16}/>} onClick={()=>void act(false)}>{copy.decline}</HubButton><HubButton variant="primary" disabled={busy} onClick={()=>void act(true)}>{copy.join}</HubButton></aside>;
+  const video=data.calls[group.groupId]?.video===true;
+  const incoming=video ? copy.incomingVideo : copy.incoming;
+  return <aside className="group-incoming-call" role="alert" aria-label={incoming}>
+    <Phone aria-hidden="true"/><div><strong dir="auto">{group.name}</strong><span>{incoming}</span></div>
+    <div className="group-call-accept-actions"><HubButton disabled={busy} icon={<PhoneOff size={16}/>} onClick={()=>void act(false)}>{copy.decline}</HubButton>
+    <HubButton variant="primary" disabled={busy} onClick={()=>void act(true)}>{video ? copy.joinVideo : copy.join}</HubButton>
+    {camera.available&&<HubButton disabled={busy} onClick={()=>void act(true,true)}>{copy.joinWithCamera}</HubButton>}</div>
+  </aside>;
 }

@@ -675,6 +675,26 @@ impl DesktopState {
         Ok(())
     }
 
+    pub async fn screen_share_prepare_cameras(
+        &self,
+        join_id: String,
+        peers: Vec<StreamPeerDto>,
+    ) -> Result<(), DesktopStateError> {
+        if !peers.is_empty() {
+            self.require_app_unlocked()?;
+        }
+        let join_id = super::scoped_voice::parse_voice_join_id(&join_id)?;
+        let peers = peers
+            .into_iter()
+            .map(StreamPeerDto::into_hub)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.app
+            .screen_share()
+            .prepare_cameras(join_id, peers)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
     pub(crate) async fn screen_share_watch(
         &self,
         sharer: StreamPeerDto,

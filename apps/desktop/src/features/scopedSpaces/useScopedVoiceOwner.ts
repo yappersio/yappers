@@ -16,6 +16,7 @@
 // `createScopedInvalidationOwner` does, so its start, stop and event
 // routing are testable without the Tauri event system.
 
+import { useScopedCallMedia } from "./scopedCallMedia";
 import { useEffect, useRef } from "react";
 
 import {
@@ -145,6 +146,7 @@ export function createScopedVoiceOwner(
 
 /** Mounts one voice owner and the push-to-talk controller for the calling component's lifetime, restarted per account. */
 export function useScopedVoiceOwner(accountId: string): void {
+  useScopedCallMedia();
   const ownerRef = useRef<ScopedVoiceOwner | null>(null);
   if (ownerRef.current === null) {
     ownerRef.current = createScopedVoiceOwner();

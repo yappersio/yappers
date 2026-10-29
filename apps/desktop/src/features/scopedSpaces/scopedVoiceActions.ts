@@ -30,6 +30,7 @@ import {
   type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { callMediaRuntime } from "../calls/callMediaRuntime";
 import { uiSound } from "../../app/sounds/uiSounds";
 import type { CallArbiter, VoiceSide } from "../calls/callArbiter";
 import { callArbiter } from "../calls/callArbiterRuntime";
@@ -94,10 +95,14 @@ export async function joinScopedVoiceChannel(
   spaceId: string,
   channelId: string,
   arbiter: CallArbiter = callArbiter,
-  join: () => Promise<ScopedVoiceState> = () => scopedVoiceJoin(spaceId, channelId),
+  join: () => Promise<ScopedVoiceState> = () => scopedVoiceJoin(spaceId, channelId, video),
+  video = false,
 ): Promise<void> {
   const previous = store.getState().voice?.channel ?? null;
-  if (previous?.spaceId === spaceId && previous.channelId === channelId) return;
+  if (previous?.spaceId === spaceId && previous.channelId === channelId) {
+    if (video && !previous.video) callMediaRuntime.cameraOn();
+    return;
+  }
   const joined = await runScopedVoiceCommand(
     store,
     "join",
@@ -113,11 +118,23 @@ export async function joinScopedVoiceChannel(
     channelId,
   );
   if (!joined) return;
+  const channel = store.getState().voice?.channel;
+  if (video && channel?.spaceId === spaceId && channel.channelId === channelId) {
+    store.setState({ cameraJoinId: channel.joinId });
+    callMediaRuntime.requestCamera(`${store.getState().accountId}:voice:${channel.joinId}`);
+  }
   uiSound("callJoin");
   refreshCachedScopedVoiceParticipants(queryStore, spaceId, channelId);
   if (previous !== null) {
     refreshCachedScopedVoiceParticipants(queryStore, previous.spaceId, previous.channelId);
   }
+}
+
+export function joinScopedVoiceWithCamera(
+  store: ScopedVoiceStore, queries: ScopedSpaceQueryStore, spaceId: string, channelId: string,
+): Promise<void> {
+  return joinScopedVoiceChannel(store, queries, spaceId, channelId, undefined,
+    () => scopedVoiceJoin(spaceId, channelId, true), true);
 }
 
 export async function leaveScopedVoiceChannel(

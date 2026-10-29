@@ -647,3 +647,38 @@ async fn steady_frames_do_not_rebuild_the_call_metadata() {
         "a metadata change still publishes immediately"
     );
 }
+
+#[tokio::test]
+async fn camera_preparation_is_bounded_authorized_and_incarnation_guarded_before_info() {
+    use hub_core::voice_state::VoiceJoinId;
+    let mut hub = hub();
+    let join_id = VoiceJoinId::from_bytes([3; 16]);
+    hub.scope.key = ShareScopeKey::Space {
+        room_id: hub.scope.room_id,
+        channel_id: hub.scope.channel_id,
+        join_id,
+    };
+    let peers: Vec<_> = (10..15).map(|id| ControlsOnly::new(id).peer.peer).collect();
+    hub.handle_input(HubInput::StreamPermissions(peers.iter().copied().collect()));
+    assert!(hub.announced.is_empty());
+    hub.prepare_cameras(
+        join_id,
+        peers[..super::super::cameras::CAMERA_LIMIT].to_vec(),
+    )
+    .unwrap();
+    assert_eq!(
+        hub.viewer_link_wants().len(),
+        super::super::cameras::CAMERA_LIMIT
+    );
+    assert!(hub.prepare_cameras(join_id, peers.clone()).is_err());
+    assert!(
+        hub.prepare_cameras(VoiceJoinId::from_bytes([4; 16]), vec![])
+            .is_err()
+    );
+    assert!(!hub.viewer_link_wants().is_empty());
+    hub.handle_input(HubInput::StreamPermissions(BTreeSet::new()));
+    assert!(hub.viewer_link_wants().is_empty());
+    hub.handle_input(HubInput::StreamPermissions(peers.iter().copied().collect()));
+    hub.stop_watches(WatchEnd::Stopped).unwrap();
+    assert!(hub.viewer_link_wants().is_empty());
+}

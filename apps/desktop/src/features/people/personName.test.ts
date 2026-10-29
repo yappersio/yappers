@@ -73,7 +73,7 @@ describe("the name People shows", () => {
         requestGeneration: 1,
         errorCode: null,
         participants: [
-          {
+          { video: false,
             accountId: MERT,
             displayName: "Mert Kaya",
             deviceId: "d1",

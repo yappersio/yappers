@@ -248,7 +248,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}
           </header>
-          {headerBack === null && <div className="mobile-global-call-strip"><MobileVoiceBar /></div>}
+          <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           {/* #34: above every page, the chat list included (the stage notice host follows the route deck). */}
           <UnusedDevicesStrip accountId={accountId} inline />

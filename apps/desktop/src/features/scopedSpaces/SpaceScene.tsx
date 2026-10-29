@@ -75,6 +75,9 @@ import { ScopedSpaceRelaysDialog } from "./ScopedSpaceRelayControls";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { ScopedSceneEmpty } from "./ScopedSpacesEmpty";
 import { ScopedVoiceSession, useVoiceContextMode } from "./ScopedVoiceSession";
+import { CallChat } from "./CallChat";
+import { CallSurface } from "../../shared/ui/media/CallSurface";
+import { useScopedVoiceStore } from "./scopedVoiceStore";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
 import { StreamStage } from "../screenShare/StreamStage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -735,6 +738,10 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     </>
   );
 
+  const localVoice = useScopedVoiceStore(state => state.voice?.channel);
+  const inVoice = localVoice?.spaceId === spaceId && localVoice.channelId === shownId;
+  const callChat = channels.find(channel => channel.channelType === "text" && channel.mode !== "read_only")
+    ?? channels.find(channel => channel.channelType === "text");
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
   useStageContextControls(active && textChannel !== null);
   let stageHeader: ReactNode = null;
@@ -794,10 +801,18 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     );
   } else if (channel !== null && channel.channelType === "voice") {
-    stage = active ? (isMobileRuntime() ? (
+    stage = active && inVoice ? <div className="call-chat-layout"><CallSurface />
+      {callChat && <CallChat accountId={accountId} spaceId={spaceId} spaceName={name} place={place}
+        channel={callChat} localName={localName} contacts={contacts}
+        ownerAccountId={space?.ownerAccountId ?? null}
+        members={membersEntry?.kind === "members" ? membersEntry.members : null}
+        roles={rolesEntry?.kind === "roles" ? rolesEntry.roles : null}
+        canDeleteOthers={canDeleteOthers} canPin={false}
+        canAttachFiles={permissions.includes("attach_files")} canReact={permissions.includes("add_reactions")} />}
+    </div> : active ? (isMobileRuntime() ? (
       <Suspense fallback={null}>
         <LazyMobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
-          channelName={channel.name} onInvite={canInvite ? openInvite : null}
+          channelName={channel.name} onInvite={canInvite ? openInvite : null} canStream={channelCapabilities.stream && channel.mode !== "read_only"}
           renderStream={streamName => <StreamStage name={streamName}/>}/>
       </Suspense>
     ) : (
@@ -806,7 +821,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         spaceId={spaceId}
         channelId={channel.channelId}
         onInvite={canInvite ? openInvite : null}
-        canStream={channelCapabilities.stream}
+        canStream={channelCapabilities.stream && channel.mode !== "read_only"}
       />
     )) : null;
   } else if (textChannel !== null) {

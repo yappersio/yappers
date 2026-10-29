@@ -44,7 +44,7 @@ const PEER_ACCOUNT_ID = "5".repeat(64);
 const PEER_DEVICE_ID = "6".repeat(64);
 
 const joinedState = {
-  channel: { spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
+  channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
   mediaActive: true,
   mediaError: null,
   deviceState: "ready",
@@ -134,6 +134,7 @@ describe("scopedVoiceJoin", () => {
     expect(invoke).toHaveBeenCalledWith("scoped_voice_join", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
+      video: false,
     });
   });
 
@@ -200,6 +201,7 @@ describe("state commands", () => {
 
 describe("scopedVoiceParticipants", () => {
   const local = {
+    video: false,
     accountId: ACCOUNT_ID,
     displayName: null,
     deviceId: DEVICE_ID,
@@ -211,6 +213,7 @@ describe("scopedVoiceParticipants", () => {
     blocked: false,
   };
   const peer = {
+    video: false,
     accountId: PEER_ACCOUNT_ID,
     displayName: null,
     deviceId: PEER_DEVICE_ID,

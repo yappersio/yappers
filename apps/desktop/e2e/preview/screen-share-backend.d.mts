@@ -29,6 +29,7 @@ export function screenSharePresets(options: { privacyMode: boolean }): MockPrese
 
 /** What a scripted streamer's console controls do (`__HUB_PREVIEW__.backend.screenShare`). */
 export interface ScreenShareControls {
+  watchCount(): number;
   /** A scripted streamer stops sharing. */
   endStream(personKey: string): void;
   /** A scripted streamer goes live again. */

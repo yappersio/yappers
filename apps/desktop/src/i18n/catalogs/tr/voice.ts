@@ -8,6 +8,15 @@ import type {
 import type { MessageCatalog } from "../../types";
 
 export const voiceMessages: MessageCatalog["voice"] = {
+  collapseCall: "Aramayı küçült",
+  expandCall: "Aramayı büyüt",
+  joinWithCamera: "Kamerayla katıl",
+  joinVideo: "Görüntülü aramaya katıl",
+  previousCameras: "Önceki",
+  nextCameras: "Sonraki",
+  cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  callPeople: (count: number) => `Aramada ${count} kişi`,
+
   // Channel list.
   joinChannel: (name: string) => `${name} ses kanalına katıl`,
   connectedChannel: (name: string) => `${name} ses kanalı, bağlı`,

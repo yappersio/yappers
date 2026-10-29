@@ -203,6 +203,7 @@ pub(super) struct LocalVoiceParticipation {
     pub(super) join_id: VoiceJoinId,
     pub(super) muted: bool,
     pub(super) deafened: bool,
+    pub(super) video: bool,
 }
 
 /// One live participation the book holds, for voice links (plan slice
@@ -274,12 +275,13 @@ impl HeldState {
     }
 
     /// What a participant list shows of it; nothing for a leaving state.
-    fn shown(&self) -> Option<(RoomChannelId, VoiceJoinId, VoiceStateFlags)> {
+    fn shown(&self) -> Option<(RoomChannelId, VoiceJoinId, VoiceStateFlags, bool)> {
         let unsigned = &self.state.unsigned;
         (!unsigned.flags.contains(VoiceStateFlags::LEAVING)).then_some((
             unsigned.channel_id,
             unsigned.join_id,
             unsigned.flags,
+            unsigned.ext.video.is_some(),
         ))
     }
 
@@ -313,6 +315,8 @@ struct LocalJoin {
     /// Flags a change asked for before [`VOICE_CHANGE_INTERVAL_MS`] passed
     /// since `state`, authored once it has.
     pending: Option<VoiceStateFlags>,
+    camera_requested: bool,
+    share_source: Option<hub_core::video_media::StreamSource>,
 }
 
 impl LocalJoin {
@@ -598,7 +602,7 @@ impl ScopedVoicePresence {
 
     /// This device's own last state in `room_id` and its channel's topic,
     /// while it takes part there.
-    fn own_state(&self, room_id: RoomId) -> Option<(RoomScopeId, SignedVoiceState)> {
+    pub(super) fn own_state(&self, room_id: RoomId) -> Option<(RoomScopeId, SignedVoiceState)> {
         let presence = self.state();
         let join = presence
             .local
@@ -621,6 +625,7 @@ impl ScopedVoicePresence {
             join_id: unsigned.join_id,
             muted: flags.contains(VoiceStateFlags::SELF_MUTED),
             deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
+            video: unsigned.ext.video.is_some(),
         })
     }
 
@@ -677,6 +682,7 @@ impl ScopedVoicePresence {
         channel_id: RoomChannelId,
         join_id: VoiceJoinId,
         capacity: u8,
+        video: bool,
         now_ms: u64,
     ) -> Result<Effects, ScopedRoomError> {
         let mut presence = self.state();
@@ -711,6 +717,7 @@ impl ScopedVoicePresence {
                 voice_features: Some(VoiceFeatures::FORWARDED_RECEIVE),
                 forward_capacity: (capacity > 0).then_some(capacity),
                 joined_at_ms: Some(created_at_ms),
+                video: video.then_some(()),
                 ..VoiceStateExt::default()
             },
         };
@@ -752,6 +759,8 @@ impl ScopedVoicePresence {
             topic,
             state: joined,
             pending: None,
+            camera_requested: video,
+            share_source: None,
         });
         Ok(effects)
     }
@@ -826,6 +835,46 @@ impl ScopedVoicePresence {
         Ok(effects)
     }
 
+    fn media_state(
+        &self,
+        join_id: VoiceJoinId,
+        change: MediaPresence,
+        now_ms: u64,
+    ) -> Result<Effects, ScopedRoomError> {
+        let mut presence = self.state();
+        let PresenceState { rooms, local } = &mut *presence;
+        let join = local
+            .as_mut()
+            .filter(|join| join.state.unsigned.join_id == join_id)
+            .ok_or(ScopedRoomError::NotInVoiceChannel)?;
+        let mut ext = join.state.unsigned.ext.clone();
+        let flags = join.flags();
+        let flags = match change {
+            MediaPresence::CameraRequest(video) => {
+                join.camera_requested = video;
+                flags
+            }
+            MediaPresence::ShareSource(source) => {
+                join.share_source = source;
+                if source.is_some() {
+                    join.camera_requested = false;
+                }
+                if source.is_some_and(|source| !source.is_camera()) {
+                    flags | VoiceStateFlags::STREAMING
+                } else {
+                    flags.without(VoiceStateFlags::STREAMING)
+                }
+            }
+        };
+        let video =
+            join.camera_requested || join.share_source.is_some_and(|source| source.is_camera());
+        ext.video = video.then_some(());
+        if ext == join.state.unsigned.ext && flags == join.flags() {
+            return Ok(Effects::default());
+        }
+        publish_local_change(join, rooms, flags, ext, now_ms)
+    }
+
     /// P-VOICE-FORWARDERS: this device's participation reports `capacity`
     /// and whether it forwards, in a new state at once when either changed;
     /// nothing when it takes part nowhere. Its link manager calls this on a
@@ -850,7 +899,7 @@ impl ScopedVoicePresence {
     ) -> Result<Effects, ScopedRoomError> {
         let mut presence = self.state();
         let PresenceState { rooms, local } = &mut *presence;
-        let mut effects = Effects::default();
+        let effects = Effects::default();
         let Some(join) = local.as_mut() else {
             return Ok(effects);
         };
@@ -860,19 +909,8 @@ impl ScopedVoicePresence {
         if ext == join.state.unsigned.ext {
             return Ok(effects);
         }
-        let next = join.next_with(join.flags(), ext, now_ms)?;
-        join.state = next.clone();
-        join.pending = None;
-        let (room_id, topic) = (join.room_id, join.topic);
-        let room = rooms.entry(room_id).or_default();
-        let frames = state_frames(topic, std::slice::from_ref(&next));
-        room.hold(next, topic, effects.changed.entry(room_id).or_default());
-        effects.outgoing.push(Outgoing {
-            queues: room.readers_of(&topic),
-            frames,
-        });
-        room.wake();
-        Ok(effects)
+        let flags = join.flags();
+        publish_local_change(join, rooms, flags, ext, now_ms)
     }
 
     /// P-VOICE-FORWARDERS: every live participant of `channel_id` in
@@ -1158,10 +1196,12 @@ impl ScopedVoicePresence {
                     .filter(|join| join.state.unsigned.join_id == unsigned.join_id)
                     .map_or(unsigned.flags, LocalJoin::flags);
                 ScopedVoiceParticipant {
+                    can_stream: false,
                     account_id: unsigned.account_id,
                     // Named by the projection, which reads the Space's cards.
                     display_name: None,
                     device_id: unsigned.device_id,
+                    video: unsigned.ext.video.is_some(),
                     muted: flags.contains(VoiceStateFlags::SELF_MUTED),
                     deafened: flags.contains(VoiceStateFlags::SELF_DEAFENED),
                     since_ms: held.since_ms,
@@ -1195,7 +1235,7 @@ impl ScopedVoicePresence {
                     .iter()
                     .filter_map(|(account_id, held)| {
                         held.shown()
-                            .map(|(channel_id, join_id, _)| (*account_id, channel_id, join_id))
+                            .map(|(channel_id, join_id, ..)| (*account_id, channel_id, join_id))
                     })
                     .collect()
             })
@@ -1450,6 +1490,34 @@ impl SessionVoice {
     }
 }
 
+enum MediaPresence {
+    CameraRequest(bool),
+    ShareSource(Option<hub_core::video_media::StreamSource>),
+}
+
+fn publish_local_change(
+    join: &mut LocalJoin,
+    rooms: &mut BTreeMap<RoomId, RoomPresence>,
+    flags: VoiceStateFlags,
+    ext: VoiceStateExt,
+    now_ms: u64,
+) -> Result<Effects, ScopedRoomError> {
+    let mut effects = Effects::default();
+    let next = join.next_with(flags, ext, now_ms)?;
+    join.state = next.clone();
+    join.pending = None;
+    let (room_id, topic) = (join.room_id, join.topic);
+    let room = rooms.entry(room_id).or_default();
+    let frames = state_frames(topic, std::slice::from_ref(&next));
+    room.hold(next, topic, effects.changed.entry(room_id).or_default());
+    effects.outgoing.push(Outgoing {
+        queues: room.readers_of(&topic),
+        frames,
+    });
+    room.wake();
+    Ok(effects)
+}
+
 impl ScopedRoomUseCases {
     /// Joins `channel_id`, a voice channel of `room_id`, on this device
     /// (plan slice V4, ADR 0055 owner decisions 43 and 45; see
@@ -1470,9 +1538,26 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<(), ScopedRoomError> {
+        self.join_voice_with_video(device, room_id, channel_id, false)
+    }
+
+    pub fn join_voice_with_video(
+        &self,
+        device: &Arc<DeviceKeyBundle>,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        video: bool,
+    ) -> Result<(), ScopedRoomError> {
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         if state.voice_standing(account_id, channel_id).is_none() {
+            return Err(ScopedRoomError::NoVoiceStanding {
+                room_id,
+                channel_id,
+                account_id,
+            });
+        }
+        if video && !state.stream_standing(account_id, channel_id) {
             return Err(ScopedRoomError::NoVoiceStanding {
                 room_id,
                 channel_id,
@@ -1485,6 +1570,12 @@ impl ScopedRoomUseCases {
         let rejoin = presence
             .local_participation()
             .is_some_and(|local| local.room_id == room_id && local.channel_id == channel_id);
+        if rejoin && video {
+            let local = presence
+                .local_participation()
+                .ok_or(ScopedRoomError::NotInVoiceChannel)?;
+            return self.set_voice_video(local.join_id, true);
+        }
         if !rejoin {
             let members: Vec<CallMember> = presence
                 .call_members(room_id, channel_id)
@@ -1525,6 +1616,7 @@ impl ScopedRoomUseCases {
                 channel_id,
                 VoiceJoinId::from_bytes(join_id),
                 capacity,
+                video,
                 now_ms,
             )?
             .apply(&self.app);
@@ -1541,6 +1633,44 @@ impl ScopedRoomUseCases {
             .voice_presence()
             .local_participation()
             .map(|local| (local.room_id, local.channel_id))
+    }
+
+    #[must_use]
+    pub fn local_voice_video(&self) -> Option<(RoomId, RoomChannelId, VoiceJoinId, bool)> {
+        self.app
+            .scoped_room_runtime
+            .voice_presence()
+            .local_participation()
+            .map(|local| (local.room_id, local.channel_id, local.join_id, local.video))
+    }
+
+    pub fn set_voice_video(
+        &self,
+        join_id: VoiceJoinId,
+        video: bool,
+    ) -> Result<(), ScopedRoomError> {
+        let presence = self.app.scoped_room_runtime.voice_presence();
+        let local = presence
+            .local_participation()
+            .ok_or(ScopedRoomError::NotInVoiceChannel)?;
+        if video
+            && !governance::state(&self.app, local.room_id)?
+                .stream_standing(local.account_id, local.channel_id)
+        {
+            return Err(ScopedRoomError::NoVoiceStanding {
+                room_id: local.room_id,
+                channel_id: local.channel_id,
+                account_id: local.account_id,
+            });
+        }
+        presence
+            .media_state(
+                join_id,
+                MediaPresence::CameraRequest(video),
+                presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?,
+            )?
+            .apply(&self.app);
+        Ok(())
     }
 
     /// Leaves the voice channel this device is in (plan slice V4) with a
@@ -1598,27 +1728,21 @@ impl ScopedRoomUseCases {
 
 /// T13: this device's participation shows it shares its screen, or no
 /// longer; nothing when it takes part nowhere.
-pub(super) fn set_streaming(app: &HubApp, streaming: bool) {
-    let presence = app.scoped_room_runtime.voice_presence();
-    let Some(current) = presence.local_flags() else {
-        return;
-    };
-    let flags = if streaming {
-        current | VoiceStateFlags::STREAMING
-    } else {
-        current.without(VoiceStateFlags::STREAMING)
-    };
+pub(super) fn set_streaming(
+    app: &HubApp,
+    join_id: VoiceJoinId,
+    source: Option<hub_core::video_media::StreamSource>,
+) {
     let Some(now_ms) = presence_now_ms() else {
         return;
     };
-    match presence.set_flags(flags, now_ms) {
+    match app.scoped_room_runtime.voice_presence().media_state(
+        join_id,
+        MediaPresence::ShareSource(source),
+        now_ms,
+    ) {
         Ok(effects) => effects.apply(app),
-        Err(error) => {
-            tracing::debug!(
-                ?error,
-                "scoped voice presence: the streaming flag did not change"
-            );
-        }
+        Err(error) => tracing::debug!(?error, "scoped share presence did not change"),
     }
 }
 

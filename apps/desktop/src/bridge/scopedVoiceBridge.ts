@@ -128,6 +128,9 @@ export const AUDIO_DEVICE_STATES = ["ready", "fallback", "lost"] as const;
 export type AudioDeviceState = (typeof AUDIO_DEVICE_STATES)[number];
 
 export interface ScopedVoiceChannel {
+  joinId: string;
+  video: boolean;
+  canShare: boolean;
   spaceId: string;
   channelId: string;
   /** This device's own flags, as its presence carries them. */
@@ -175,6 +178,7 @@ export type ScopedVoiceLink =
   | { state: "retrying"; reason: ScopedVoiceLinkRetryReason };
 
 export interface ScopedVoiceParticipant {
+  video: boolean;
   accountId: string;
   /**
    * The member's display name as the Space's member list has it; `null` until this device holds
@@ -297,12 +301,18 @@ function parseScopedVoiceDevicesResponse(value: unknown): ScopedVoiceDevicesResp
 
 function parseScopedVoiceChannel(value: unknown): ScopedVoiceChannel {
   const channel = record(value, "Scoped voice channel");
-  exactKeys(channel, ["spaceId", "channelId", "muted", "deafened"], "Scoped voice channel");
+  exactKeys(channel, ["spaceId", "channelId", "muted", "deafened", "joinId", "video", "canShare"], "Scoped voice channel");
   assertScopedId(channel.spaceId, "spaceId");
   assertScopedId(channel.channelId, "channelId");
+  if (typeof channel.joinId !== "string" || !/^[a-f0-9]{32}$/u.test(channel.joinId)) {
+    throw new BridgeValidationError("Invalid voice join id");
+  }
+  assertBoolean(channel.video, "Scoped voice video");
+  assertBoolean(channel.canShare, "Scoped voice stream standing");
   assertBoolean(channel.muted, "Scoped voice channel muted");
   assertBoolean(channel.deafened, "Scoped voice channel deafened");
   return {
+    joinId: channel.joinId, video: channel.video, canShare: channel.canShare,
     spaceId: channel.spaceId,
     channelId: channel.channelId,
     muted: channel.muted,
@@ -426,6 +436,7 @@ function parseScopedVoiceParticipant(value: unknown): ScopedVoiceParticipant {
       "isLocal",
       "link",
       "blocked",
+      "video",
     ],
     "Scoped voice participant",
   );
@@ -437,8 +448,10 @@ function parseScopedVoiceParticipant(value: unknown): ScopedVoiceParticipant {
   assertSafeCount(participant.sinceMs, "Scoped voice participant sinceMs");
   assertBoolean(participant.isLocal, "Scoped voice participant isLocal");
   const link = participant.link === null ? null : parseScopedVoiceLink(participant.link);
+  assertBoolean(participant.video, "Scoped voice participant video");
   assertBoolean(participant.blocked, "Scoped voice participant blocked");
   return {
+    video: participant.video,
     accountId: participant.accountId,
     displayName: participant.displayName,
     deviceId: participant.deviceId,
@@ -573,10 +586,17 @@ export async function scopedVoiceSelectDevices(
 export async function scopedVoiceJoin(
   spaceId: string,
   channelId: string,
+  video = false,
 ): Promise<ScopedVoiceState> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
-  return invoke<unknown>("scoped_voice_join", { spaceId, channelId }).then(parseScopedVoiceState);
+  return invoke<unknown>("scoped_voice_join", { spaceId, channelId, video }).then(parseScopedVoiceState);
+}
+
+export async function scopedVoiceSetVideo(joinId: string, video: boolean): Promise<ScopedVoiceState> {
+  if (!/^[a-f0-9]{32}$/u.test(joinId)) throw new BridgeValidationError("Invalid voice join id");
+  assertBoolean(video, "voice video");
+  return invoke<unknown>("scoped_voice_set_video", { joinId, video }).then(parseScopedVoiceState);
 }
 
 export async function scopedVoiceLeave(): Promise<ScopedVoiceState> {
