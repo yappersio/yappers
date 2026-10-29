@@ -155,6 +155,8 @@ const ROUTES = {
 
 /** The routes each committed world makes sense on, when `--scenario` names a bare world rather than a catalogue id. */
 const SCENARIO_ROUTES = {
+  "content-landmarks": ["home", "spaces", "tokyo"],
+  "content-people": ["people"],
   "push-privacy": ["settings-notifications"],
   default: Object.keys(ROUTES).filter(
     (key) => key !== "entry" && !key.startsWith("sunday-hikes"),

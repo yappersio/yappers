@@ -92,10 +92,23 @@ function motif(kind: EmptyArtKind, ink: EmptyInk, dusk: boolean): string {
         plane(ink, 118, 128, 0.8)
       );
     case "no-messages-dm":
-    case "voice-empty":
-    case "blank-canvas":
       // Two round windows joined by a dotted flight line.
       return placeWindow(ids, ink, 52, 112, 36, true, dusk) + placeWindow(ids, ink, 148, 112, 36, true, dusk) + dottedLine(ink, 88, 104, 112, 104);
+    case "voice-empty":
+      return (
+        placeWindow(ids, ink, 48, 108, 30, true, dusk) +
+        placeWindow(ids, ink, 152, 108, 30, true, dusk) +
+        `<path d="M88 100v16 M100 92v32 M112 100v16" fill="none" ` +
+        `stroke="${ink.accent}" stroke-width="4" stroke-linecap="round"/>`
+      );
+    case "blank-canvas":
+      return (
+        `<path d="M100 24v136 M76 176l24-40 24 40" fill="none" ` +
+        `stroke="${ink.terra}" stroke-width="6" stroke-linecap="round"/>` +
+        placeWindow(ids, ink, 100, 88, 54, true, dusk) +
+        `<rect x="40" y="144" width="120" height="8" rx="4" fill="${ink.ground}"/>` +
+        plane(ink, 122, 124, 0.7)
+      );
     case "no-friends":
     case "no-requests":
     case "no-ignored":
@@ -111,6 +124,13 @@ function motif(kind: EmptyArtKind, ink: EmptyInk, dusk: boolean): string {
         `<rect x="24" y="164" width="160" height="6" rx="3" fill="${ink.ground}"/>`
       );
     case "no-results":
+      return (
+        placeWindow(ids, ink, 88, 82, 44, true, dusk) +
+        `<path d="M120 114l38 38" stroke="${ink.terra}" stroke-width="12" ` +
+        `stroke-linecap="round"/>` +
+        `<circle cx="88" cy="82" r="44" fill="none" ` +
+        `stroke="${ink.accent}" stroke-width="6"/>`
+      );
     case "no-activity":
     case "nothing-needs-you":
       // Clear sky, one cloud, a sun.
