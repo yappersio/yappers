@@ -33,7 +33,8 @@ import {
 import { useShareScreenAvailable } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
-import { VoiceClock, useVoicePresence, voiceLinkSignature } from "./ScopedVoiceStage";
+import { VoiceClock } from "./ScopedVoiceStage";
+import { useVoicePresence, voiceLinkSignature } from "./voicePresenceStore";
 import { voiceShortcut } from "./ScopedVoiceStageBar";
 import { useVoiceExperience } from "./ScopedVoiceTile";
 import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";

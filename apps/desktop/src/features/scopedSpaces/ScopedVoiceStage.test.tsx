@@ -1,3 +1,4 @@
+import { holdVoicePresence, refreshVoicePresence, voicePresenceOf } from "./voicePresenceStore";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,9 +20,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import {
   ScopedVoiceStageView,
-  holdVoicePresence,
-  refreshVoicePresence,
-  voicePresenceOf,
   type VoiceChannelView,
 } from "./ScopedVoiceStage";
 import { ScopedVoiceListRow, ScopedVoiceTile } from "./ScopedVoiceTile";
