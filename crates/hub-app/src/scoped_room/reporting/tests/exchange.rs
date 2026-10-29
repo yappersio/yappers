@@ -18,7 +18,7 @@ fn reporting_exchange_pages_batch_offers_and_wants_and_deduplicate_versions() {
     let offers: Vec<_> = (0..4096)
         .filter_map(|n| {
             let id = id(n);
-            queue.relay_offer(id, None).then_some(ReportOffer {
+            queue.reports().offer(id, None).then_some(ReportOffer {
                 id,
                 reporter: AccountId::from_bytes([1; 32]),
                 target: None,
@@ -33,16 +33,16 @@ fn reporting_exchange_pages_batch_offers_and_wants_and_deduplicate_versions() {
         if let RoomScopedFrameKind::ReportExchange { offers, .. } = frame.frame.kind {
             assert_eq!(offers.len(), 4);
             count += offers.len();
-            assert!(queue.relay_inbound(REPORT_EXCHANGE_BYTES));
+            assert!(queue.reports().charge(REPORT_EXCHANGE_BYTES));
         }
     }
     assert_eq!(count, 4096);
-    assert!(!queue.relay_offer(id(0), None));
-    assert!(queue.relay_offer(id(0), Some(id(5000))));
+    assert!(!queue.reports().offer(id(0), None));
+    assert!(queue.reports().offer(id(0), Some(id(5000))));
     let wants: Vec<_> = (0..32)
-        .filter_map(|n| queue.relay_request(id(n), None).then_some(id(n)))
+        .filter_map(|n| queue.reports().request(id(n), None).then_some(id(n)))
         .collect();
-    assert_eq!(queue.take_report_wants(), wants);
+    assert_eq!(queue.reports().take_wants(), wants);
     exchange_frames(&queue, topic, vec![], wants);
     let mut pages = 0;
     while let Ok(frame) = frames.try_recv() {
@@ -52,7 +52,7 @@ fn reporting_exchange_pages_batch_offers_and_wants_and_deduplicate_versions() {
         }
     }
     assert_eq!(pages, 2);
-    assert!(!queue.relay_request(id(0), None));
+    assert!(!queue.reports().request(id(0), None));
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn reporting_receiver_rejects_offers_to_members_and_wants_from_members() {
             ext: Default::default(),
         };
         assert!(receive_stored(&receiver.app, room, peer, &queue, frame.clone(), 1100).is_err());
-        assert!(!queue.report_ingress_allowed(&frame));
+        assert!(!queue.reports().accepts(&frame));
     }
 }
 
@@ -114,7 +114,7 @@ fn reporting_successful_relay_is_not_offered_back() {
             vec![ReportBytes::from_value(&report).unwrap()],
         )
         .unwrap();
-    assert!(queue.report_known(report.report_id));
+    assert!(queue.reports().has_report(report.report_id));
     while frames.try_recv().is_ok() {}
     offer_changes(
         &owner.app,
@@ -144,7 +144,7 @@ fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
     owner
         .app
         .scoped_rooms()
-        .resolve_report(owner.device(), room, id, 2, at)
+        .resolve_report(owner.device(), room, id, ReportState::Resolved, at)
         .unwrap();
     let (queue, mut frames) = WriterQueue::new_for_test();
     access(&queue, &owner, &member, room);
@@ -170,7 +170,7 @@ fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
     .unwrap();
     offer_changes(&owner.app, room, member.id, &queue, Some(vec![id])).unwrap();
     for report_id in [id, ReportId::from_bytes([88; 32])] {
-        let status = signed_status(&owner, room, report_id, 2, at);
+        let status = signed_status(&owner, room, report_id, ReportState::Resolved, at);
         receive_stored(
             &owner.app,
             room,
@@ -195,11 +195,11 @@ fn reporting_terminal_holder_repairs_a_later_stale_body_on_the_same_session() {
     let a_store = owner.app.store();
     let b_store = member.app.store();
     let id = submit(&owner, room, 1, at);
-    let stale = a_store.private_report(room, id).unwrap().unwrap().report;
+    let stale = a_store.private_report(room, id).unwrap().unwrap();
     owner
         .app
         .scoped_rooms()
-        .resolve_report(owner.device(), room, id, 2, at + 1)
+        .resolve_report(owner.device(), room, id, ReportState::Resolved, at + 1)
         .unwrap();
     let (a, mut af) = WriterQueue::new_for_test();
     let (b, mut bf) = WriterQueue::new_for_test();
@@ -227,16 +227,8 @@ fn reporting_terminal_holder_repairs_a_later_stale_body_on_the_same_session() {
     assert!(forward(&mut af, &member, &owner, room, &b, at + 3) > 0);
     forward(&mut bf, &owner, &member, room, &a, at + 3);
     assert_eq!(
-        a_store
-            .private_report_status(room, id)
-            .unwrap()
-            .unwrap()
-            .status,
-        b_store
-            .private_report_status(room, id)
-            .unwrap()
-            .unwrap()
-            .status
+        a_store.private_report_status(room, id).unwrap().unwrap(),
+        b_store.private_report_status(room, id).unwrap().unwrap()
     );
     assert_eq!(
         b_store
@@ -244,7 +236,54 @@ fn reporting_terminal_holder_repairs_a_later_stale_body_on_the_same_session() {
             .unwrap()
             .unwrap()
             .state,
-        2
+        ReportState::Resolved
     );
     assert!(b_store.private_report(room, id).unwrap().is_none());
+}
+
+#[test]
+fn reporting_matching_terminal_offer_receipts_stop_tick_retries() {
+    let (owner, member, room) = moderators();
+    let at = now().unwrap();
+    let id = submit(&owner, room, 1, at);
+    let body = owner.app.store().private_report(room, id).unwrap().unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .receive_report(room, owner.id, topic(room).unwrap(), body, at)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .resolve_report(owner.device(), room, id, ReportState::Resolved, at)
+        .unwrap();
+    let status = owner
+        .app
+        .store()
+        .private_report_status(room, id)
+        .unwrap()
+        .unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .receive_report_status(room, owner.id, topic(room).unwrap(), status, at)
+        .unwrap();
+    let (a, mut af) = WriterQueue::new_for_test();
+    let (b, mut bf) = WriterQueue::new_for_test();
+    access(&a, &owner, &member, room);
+    access(&b, &member, &owner, room);
+    offer_changes(&owner.app, room, member.id, &a, Some(vec![id])).unwrap();
+    assert_eq!(forward(&mut af, &member, &owner, room, &b, at), 1);
+    assert_eq!(forward(&mut bf, &owner, &member, room, &a, at), 1);
+    assert!(a.reports().has_report(id));
+    a.reports().tick(at + u64::from(transport::RETRY_MIN_MS));
+    offer_changes(
+        &owner.app,
+        room,
+        member.id,
+        &a,
+        a.reports().take_changes(false),
+    )
+    .unwrap();
+    assert!(af.try_recv().is_err());
 }

@@ -74,10 +74,15 @@ pub(super) fn relay(app: &HubApp, room_id: RoomId, entries: Vec<RoomScopedRelaye
     if frames.is_empty() {
         return;
     }
-    for (_, queue) in
-        super::privileged_relay::eligible(app, room_id, |peer| holds_invite(&state, peer))
-    {
-        super::privileged_relay::pages(&queue, frames.clone());
+    for (peer, queue) in app.scoped_room_runtime.viewing().session_queues(room_id) {
+        if !holds_invite(&state, peer) {
+            continue;
+        }
+        for frame in &frames {
+            if let Err(error) = queue.enqueue_required(frame.clone()) {
+                tracing::debug!(?error, "scoped join requests: a relay did not encode");
+            }
+        }
     }
 }
 
@@ -91,8 +96,18 @@ fn send_to(
     let Ok(frames) = relay_frames(room_id, entries) else {
         return;
     };
-    for (_, queue) in super::privileged_relay::eligible(app, room_id, |account| account == peer) {
-        super::privileged_relay::pages(&queue, frames.clone());
+    for (_, queue) in app
+        .scoped_room_runtime
+        .viewing()
+        .session_queues(room_id)
+        .into_iter()
+        .filter(|(account, _)| *account == peer)
+    {
+        for frame in &frames {
+            if let Err(error) = queue.enqueue_required(frame.clone()) {
+                tracing::debug!(?error, "scoped join requests: a relay did not encode");
+            }
+        }
     }
 }
 
@@ -122,7 +137,11 @@ pub(super) fn session_started(app: &HubApp, room_id: RoomId, peer: AccountId, qu
     let Ok(frames) = relay_frames(room_id, entries) else {
         return;
     };
-    super::privileged_relay::pages(queue, frames);
+    for frame in frames {
+        if let Err(error) = queue.enqueue_required(frame) {
+            tracing::debug!(?error, "scoped join requests: a relay did not encode");
+        }
+    }
 }
 
 /// Takes the peer's `JoinRequestRelay` of `topic` (see the module doc):

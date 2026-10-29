@@ -4,7 +4,7 @@ it("accepts only device-bound notification metadata, excluding private report pa
   const page = {
     accountId: "a",
     spaceId: "b",
-    rows: [{ reportId: "ab".repeat(32), createdAtMs: 1000, state: 0 }],
+    rows: [{ reportId: "ab".repeat(32), createdAtMs: 1000, state: "open" }],
     nextCursor: null,
   };
   expect(parseReportFacts(page, "a", "b")).toEqual(page);

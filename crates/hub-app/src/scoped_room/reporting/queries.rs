@@ -15,11 +15,13 @@ impl ScopedRoomUseCases {
         let mut rows = Vec::new();
         let mut cursor = after;
         'pages: loop {
-            let page = self
-                .app
-                .store()
-                .private_report_metadata_page(room, cursor, now, 64)?;
-            let complete = page.len() < 64;
+            let page = self.app.store().private_report_metadata_page(
+                room,
+                cursor,
+                now,
+                REPORT_SCAN_SIZE,
+            )?;
+            let complete = page.len() < REPORT_SCAN_SIZE;
             cursor = page.last().map(|(id, _)| *id);
             for (id, meta) in page {
                 if meta.target_account == Some(local) {
@@ -28,7 +30,7 @@ impl ScopedRoomUseCases {
                 if let Some(row) = project(id, meta, local)? {
                     rows.push((id, row));
                 }
-                if rows.len() == 51 {
+                if rows.len() == REPORT_PAGE_SIZE + 1 {
                     break 'pages;
                 }
             }
@@ -48,11 +50,11 @@ impl ScopedRoomUseCases {
         now: u64,
     ) -> Result<ScopedReportsPage, ReportError> {
         let mut rows = self.read_report_page(room, after, now, |id, meta, _| {
-            let statement = if meta.state == 0 {
+            let statement = if meta.state == ReportState::Open {
                 let Some(row) = self.app.store().private_report(room, id)? else {
                     return Ok(None);
                 };
-                let Ok(statement) = row.report.decode().and_then(|r| r.statement.decode()) else {
+                let Ok(statement) = row.decode().and_then(|r| r.statement.decode()) else {
                     return Ok(None);
                 };
                 Some(statement)
@@ -65,7 +67,7 @@ impl ScopedRoomUseCases {
                 statement,
             }))
         })?;
-        let next = if rows.len() > 50 {
+        let next = if rows.len() > REPORT_PAGE_SIZE {
             rows.pop();
             rows.last().map(|(id, _)| *id)
         } else {

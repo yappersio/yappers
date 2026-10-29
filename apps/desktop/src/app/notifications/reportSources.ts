@@ -1,3 +1,5 @@
+import { REPORT_MAX_PAGES } from "../../features/reporting/reportModel";
+import type { ReportState } from "../../features/reporting/reportModel";
 import { mayReadReports, reportInvalidationSpace } from "../../features/reporting/reportPermissions";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { privateReportFacts } from "../../bridge/reportingBridge";
@@ -10,9 +12,13 @@ import type { InboxSourceContext } from "./inboxSourceContext";
 /** Bounded local command reads only. No report payload enters an inbox record. */
 export function createReportSources(context: InboxSourceContext) {
   const spaces = new Map<string, {
-    checked: number; seen: boolean; dirty: boolean; facts?: Record<string, number>;
+    checked: number;
+    seen: boolean;
+    dirty: boolean;
+    facts?: Record<string, ReportState>;
   }>();
-  let flight = false, stopped = false;
+  let flight = false;
+  let stopped = false;
   const active = () => !stopped && context.active()
     && scopedSpaceQueryStore.getState().accountId === context.accountId;
   function eligibleSpaces(): ScopedSpaceSummary[] {
@@ -36,7 +42,7 @@ export function createReportSources(context: InboxSourceContext) {
         try {
           const rows = [];
           let cursor: string | null = null;
-          for (let page = 0; page < 82; page++) {
+          for (let page = 0; page < REPORT_MAX_PAGES; page++) {
             const result = await privateReportFacts(context.accountId, id, cursor);
             if (!active()) return;
             if (spaces.get(id) !== entry) continue readSpaces;
@@ -48,7 +54,7 @@ export function createReportSources(context: InboxSourceContext) {
           if (!eligibleSpaces().some((s) => s.spaceId === id)) continue;
           entry.facts = Object.fromEntries(rows.map((row) => [row.reportId, row.state]));
           for (const row of rows)
-            if (row.state === 0 && context.allowed("reportReceived"))
+            if (row.state === "open" && context.allowed("reportReceived"))
               context.emit(
                 {
                   id: `report:${id}:${row.reportId}`,

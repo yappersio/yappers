@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  queuedReportRefresh,
+  nextReportRefresh,
+  NO_REPORT_REFRESH,
+  reportErrorMessage,
   canSubmit,
-  evidenceCheck,
   pendingReportSteps,
   selectEvidence,
   validNote,
@@ -16,7 +19,7 @@ const evidence: Evidence[] = Array.from({ length: 9 }, (_, i) => ({
   authorId: "author",
   createdAtMs: 1000 + i,
   text: `text ${i}`,
-  truncated: false,
+
 }));
 const draft = (): ReportDraft => ({
   nonce: "cd".repeat(16),
@@ -77,13 +80,6 @@ describe("report privacy and pure logic", () => {
     const long = { ...evidence[0], text: "😀".repeat(4001) };
     const selected = selectEvidence([long], "channel", "0")[0];
     expect([...selected.text]).toHaveLength(4000);
-    expect(selected.truncated).toBe(true);
-  });
-  it("compares only available canonical evidence without treating uncheckable as a match", () => {
-    expect(evidenceCheck(evidence[0], null)).toBe("notCheckable");
-    expect(evidenceCheck(evidence[0], evidence[0])).toBe("matches");
-    expect(evidenceCheck({ ...evidence[0], text: "forged" }, evidence[0])).toBe("differs");
-    expect(evidenceCheck({ ...evidence[0], truncated: true }, evidence[0])).toBe("matches");
   });
   it("has EN/TR key parity and uses Şikayet separately from notification copy", () => {
     expect(Object.keys(tr)).toEqual(Object.keys(en));
@@ -104,4 +100,24 @@ it("guards all Turkish copy against mojibake and replacement glyphs", () => {
     }
   }
   inspect(trCatalog);
+});
+
+it("gives a full report book its own short EN/TR copy", () => {
+  for (const text of [en, tr]) {
+    expect(reportErrorMessage({ code: "scoped_space_full" }, text)).toBe(text.spaceFull);
+    expect(reportErrorMessage({ code: "scoped_rejected" }, text)).toBe(text.error);
+    expect(text.spaceFull).not.toBe(text.error);
+  }
+});
+
+it("keeps invalidations and Load more, using the refreshed cursor in order", () => {
+  let pending = NO_REPORT_REFRESH;
+  for (const cursor of ["old-next", null, null]) pending = queuedReportRefresh(pending, cursor);
+  const [refresh, remaining] = nextReportRefresh(pending, "stale-next");
+  expect(refresh).toBe(null);
+  const [more, empty] = nextReportRefresh(remaining, "fresh-next");
+  expect(more).toBe("fresh-next");
+  expect(empty).toEqual(NO_REPORT_REFRESH);
+  expect(nextReportRefresh(remaining, null)[0]).toBe(false);
+  expect(nextReportRefresh(NO_REPORT_REFRESH, "next")[0]).toBe(false);
 });

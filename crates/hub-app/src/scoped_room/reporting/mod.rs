@@ -22,6 +22,7 @@ mod lifecycle;
 mod maintenance;
 mod queries;
 mod session;
+pub(in crate::scoped_room) mod transport;
 mod use_cases;
 
 use super::privileged_relay;

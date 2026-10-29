@@ -35,45 +35,49 @@ impl Incoming<'_> {
         let mut receipts = Vec::new();
         let mut statuses = Vec::new();
         for o in offers {
-            if o.target
-                .is_some_and(|target| target == self.local || target == self.peer)
-                || (!is_report_moderator(&self.state, self.peer) && o.reporter != self.peer)
+            if o.target == Some(self.peer)
+                || !transport::sharing(
+                    self.peer,
+                    is_report_moderator(&self.state, self.peer),
+                    self.local,
+                    o.reporter,
+                    o.target,
+                )
             {
                 continue;
             }
             let held = self.uc.app.store().private_report_meta(self.room, o.id)?;
             let mut need = o.status.is_none();
             if let Some(m) = held {
-                if m.target_account
-                    .is_some_and(|target| target == self.local || target == self.peer)
-                    || (!is_report_moderator(&self.state, self.peer) && m.reporter != self.peer)
+                if m.target_account == Some(self.peer)
+                    || !transport::sharing(
+                        self.peer,
+                        is_report_moderator(&self.state, self.peer),
+                        self.local,
+                        m.reporter,
+                        m.target_account,
+                    )
                 {
                     continue;
                 }
-                self.queue.remember_report_receipt(o.id);
-                receipts.push(o.id);
+                self.queue.reports().received(o.id);
                 let status = self.uc.app.store().private_report_status(self.room, o.id)?;
                 let hash = status
                     .as_ref()
-                    .map(|r| {
-                        r.status
-                            .decode()
-                            .map(|s| report_status_id(s.statement.as_bytes()))
-                    })
+                    .map(|r| r.decode().map(|s| report_status_id(s.statement.as_bytes())))
                     .transpose()?;
                 need = o.status.is_some_and(|remote| Some(remote) != hash);
+                receipts.push(o.id);
                 if is_report_moderator(&self.state, self.peer)
                     && o.status != hash
                     && let Some(row) = status
                 {
-                    statuses.push(row.status);
+                    statuses.push(row);
                 }
             }
-            if let Some(hash) = o.status {
-                self.queue.remember_report_status(o.id, hash);
-            }
+            self.queue.reports().version(o.id, o.status);
             if need {
-                self.queue.relay_request(o.id, o.status);
+                self.queue.reports().request(o.id, o.status);
             }
         }
         Ok((receipts, statuses))
@@ -88,22 +92,25 @@ impl Incoming<'_> {
             let Some(m) = self.uc.app.store().private_report_meta(self.room, id)? else {
                 continue;
             };
-            if m.target_account == Some(self.peer)
-                || (!is_report_moderator(&self.state, self.local) && m.reporter != self.local)
-            {
+            if !transport::sharing(
+                self.local,
+                is_report_moderator(&self.state, self.local),
+                self.peer,
+                m.reporter,
+                m.target_account,
+            ) {
                 continue;
             }
-            if !self.queue.report_known(id)
-                && self.queue.relay_ready(id, self.at)
+            if !self.queue.reports().has_report(id)
                 && let Some(row) = self.uc.app.store().private_report(self.room, id)?
             {
-                send_report(self.queue, remote, row.report);
+                send_report(self.queue, remote, row);
             }
             if is_report_moderator(&self.state, self.local)
                 && let Some(row) = self.uc.app.store().private_report_status(self.room, id)?
             {
-                self.queue.remember_report_receipt(id);
-                statuses.push(row.status);
+                self.queue.reports().received(id);
+                statuses.push(row);
             }
         }
         Ok(statuses)
@@ -118,24 +125,24 @@ impl Incoming<'_> {
         }
         for entry in entries {
             let id = entry.peek_id()?;
-            let retry = match self
+            let mut retry = match self
                 .uc
                 .receive_report(self.room, self.peer, topic, entry, self.at)
             {
                 Ok(id) => {
-                    self.queue.remember_report_receipt(id);
+                    self.queue.reports().received(id);
+                    self.queue.reports().accepted(id);
                     None
                 }
                 Err(error) => Some(match error {
                     ReportError::Store(hub_store::reporting::ReportStoreError::RateLimited) => {
-                        3_600_000
+                        transport::RETRY_MAX_MS
                     }
-                    _ => 60_000,
+                    _ => transport::RETRY_MIN_MS,
                 }),
             };
             if let Some(delay) = retry {
-                self.queue
-                    .relay_reject(id, self.at.saturating_add(u64::from(delay)));
+                retry = Some(self.queue.reports().refused(id, self.at, delay));
             }
             send_receipts(self.queue, topic, vec![id], false, retry);
         }
@@ -163,21 +170,29 @@ impl Incoming<'_> {
                 continue;
             }
             let hash = report_status_id(status.statement.as_bytes());
-            self.queue.remember_report_status(st.report_id, hash);
+            self.queue.reports().version(st.report_id, Some(hash));
             if self
                 .uc
                 .receive_report_status(self.room, self.peer, topic, entry, self.at)
                 .is_ok()
             {
+                self.queue.reports().accepted(st.report_id);
                 receipts.push(hash);
             } else {
                 self.queue
-                    .relay_reject(st.report_id, self.at.saturating_add(60_000));
+                    .reports()
+                    .refused(st.report_id, self.at, transport::RETRY_MIN_MS);
                 refused.push(hash);
             }
         }
         send_receipts(self.queue, topic, receipts, true, None);
-        send_receipts(self.queue, topic, refused, true, Some(60_000));
+        send_receipts(
+            self.queue,
+            topic,
+            refused,
+            true,
+            Some(transport::RETRY_MIN_MS),
+        );
         Ok(())
     }
     pub(super) fn receipts(
@@ -190,21 +205,24 @@ impl Incoming<'_> {
             return Err(ReportError::Denied);
         }
         for id in ids {
-            if let Some(delay) = ext.retry_after_ms {
-                self.queue
-                    .relay_reject(id, self.at.saturating_add(u64::from(delay)));
+            let status = ext.status_receipt.unwrap_or(false);
+            let Some(report) = (if status {
+                self.queue.reports().pending_status(id)
+            } else {
+                Some(id)
+            }) else {
                 continue;
-            }
-            if ext.status_receipt.unwrap_or(false) {
-                if let Some(report) = self.queue.pending_report_status(id) {
-                    self.queue.remember_report_status(report, id);
-                }
+            };
+            if let Some(delay) = ext.retry_after_ms {
+                self.queue.reports().refused(report, self.at, delay);
+            } else if status {
+                self.queue.reports().version(report, Some(id));
             } else if self
                 .uc
-                .receive_report_receipt(self.room, self.peer, topic, id)
+                .receive_report_receipt(self.room, self.peer, topic, report)
                 .is_ok()
             {
-                self.queue.remember_report_receipt(id);
+                self.queue.reports().received(report);
             }
         }
         Ok(())

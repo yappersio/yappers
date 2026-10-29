@@ -137,7 +137,7 @@ fn signed_status(
     author: &Account,
     room: RoomId,
     id: ReportId,
-    state: u8,
+    state: ReportState,
     at: u64,
 ) -> ReportStatusBytes {
     ReportStatusBytes::from_value(
@@ -189,9 +189,9 @@ fn deliver(
 ) {
     let bytes = hub_core::codec::encode_canonical_body(&frame).unwrap();
     let frame: RoomScopedFrame = hub_core::codec::decode_canonical_body(&bytes).unwrap();
-    assert!(queue.report_ingress_allowed(&frame.kind));
+    assert!(queue.reports().accepts(&frame.kind));
     assert!(
-        queue.relay_inbound(bytes.len()),
+        queue.reports().charge(bytes.len()),
         "legal report traffic exceeded its allowance"
     );
     receive_stored(&to.app, room, from.id, queue, frame.kind, at).unwrap();

@@ -49,7 +49,6 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
             author_id: s.target_account.unwrap(),
             created_at_ms: u64::MAX,
             text: BoundedString::new("😀".repeat(4000)).unwrap(),
-            truncated: false,
         });
     }
     evidence.last_mut().unwrap().message_id = s.message_id.unwrap();
@@ -98,7 +97,7 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
         device_id: s.device_id,
         device_generation: u32::MAX,
         author_manifest_id: crate::ids::ManifestId::from_bytes([8; 32]),
-        state: 2,
+        state: ReportState::Resolved,
         created_at_ms: u64::MAX,
         ext: region(256, 2),
     };
@@ -149,25 +148,8 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
         encode_canonical_body(&frame).unwrap().len() + 1024,
         REPORT_RECEIPT_BYTES
     );
-    let row = ReportRow {
-        version: 1,
-        report: ReportBytes::from_value(&report).unwrap(),
-        expires_at_ms: u64::MAX,
-        ext: region(256, 2),
-    };
-    assert_eq!(encode_canonical_body(&row).unwrap().len(), REPORT_ROW_BYTES);
-    let row = ReportStatusRow {
-        version: 1,
-        status: ReportStatusBytes::from_value(&status).unwrap(),
-        expires_at_ms: u64::MAX,
-        ext: region(256, 2),
-    };
-    assert_eq!(
-        encode_canonical_body(&row).unwrap().len(),
-        REPORT_STATUS_ROW_BYTES
-    );
     let row = ReportRateRow {
-        version: 1,
+        version: WireVersion::new(),
         times: BoundedVec::new(vec![u64::MAX; 10]).unwrap(),
         ext: region(256, 2),
     };
@@ -295,7 +277,7 @@ fn reporting_exchange_and_metadata_caps_are_exact() {
     );
     let s = statement();
     let m = ReportMeta {
-        version: 1,
+        version: WireVersion::new(),
         reporter: s.reporter,
         target_kind: s.target_kind,
         target_account: s.target_account,
@@ -304,7 +286,7 @@ fn reporting_exchange_and_metadata_caps_are_exact() {
         reason: 7,
         created_at_ms: u64::MAX,
         expires_at_ms: u64::MAX,
-        state: 2,
+        state: ReportState::Resolved,
         receipts: BoundedVec::new(vec![s.reporter; 8]).unwrap(),
         ext: region(256, 2),
     };

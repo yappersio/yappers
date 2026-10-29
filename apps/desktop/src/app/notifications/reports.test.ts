@@ -32,9 +32,9 @@ it("registers reports in Spaces and strips identity, text and extra metadata", (
 it("resolves terminal source truth, never absence while loading or reading the queue", () => {
   expect(resolveInboxItem(item, {})).toBe(null);
   const acknowledged = { ...item, acknowledgedAt: 1001 };
-  expect(resolveInboxItem(acknowledged, { reports: { r: { "1": 0 } } })).toBe(null);
-  expect(resolveInboxItem(item, { reports: { r: { "1": 1 } } })).toBe("dismissed");
-  expect(resolveInboxItem(item, { reports: { r: { "1": 2 } } })).toBe("handled");
+  expect(resolveInboxItem(acknowledged, { reports: { r: { "1": "open" } } })).toBe(null);
+  expect(resolveInboxItem(item, { reports: { r: { "1": "dismissed" } } })).toBe("dismissed");
+  expect(resolveInboxItem(item, { reports: { r: { "1": "resolved" } } })).toBe("handled");
   expect(resolveInboxItem(item, { reports: { r: {} } })).toBe("gone");
 });
 it("deduplicates catch-up replays by the stable report id", () => {

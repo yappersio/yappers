@@ -1,3 +1,4 @@
+import { mayReadReports } from "../reporting/reportPermissions";
 // Space settings > Moderation: the local log for any moderation permission.
 // Only moderate_messages also grants the review queue and word filter editor;
 // manage_channels with delete_others_messages the old-message prune
@@ -18,6 +19,7 @@ import { ScopedPruneControl } from "./ScopedPruneControl";
 import { ScopedReports } from "../reporting/ScopedReports";
 
 export function ScopedModerationSection({
+  permissions,
   spaceId,
   spaceName,
   channels,
@@ -27,6 +29,7 @@ export function ScopedModerationSection({
   canPrune,
   rolesEntry,
 }: {
+  permissions: readonly string[];
   spaceId: string;
   /** What the prune's confirmation asks typed. */
   spaceName: string;
@@ -81,7 +84,7 @@ export function ScopedModerationSection({
     >
       {canPrune && <ScopedPruneControl spaceId={spaceId} spaceName={spaceName} />}
       <ScopedModerationLog spaceId={spaceId} names={logNames} />
-      <ScopedReports spaceId={spaceId} />
+      {mayReadReports(permissions) && <ScopedReports spaceId={spaceId} permissions={permissions} />}
       {canModerateMessages && <>
         <ScopedReviewQueue
           spaceId={spaceId}

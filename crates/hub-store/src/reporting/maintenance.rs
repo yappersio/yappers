@@ -34,10 +34,10 @@ pub(super) fn cleanup(
         if remove_reporter || m.as_ref().is_none_or(|m| m.expires_at_ms < now) {
             changes.push((k.value().to_vec(), None));
         } else if let Some(mut m) = m
-            && m.state == 0
+            && m.state == ReportState::Open
             && banned.contains(&m.reporter)
         {
-            m.state = 1;
+            m.state = ReportState::Dismissed;
             changes.push((k.value().to_vec(), Some(m)));
         }
     }

@@ -82,12 +82,22 @@ pub(super) fn key_at(
     if !member_at_creation {
         return Err(ReportError::Denied);
     }
-    if state.device_losses().any(|(id, loss)| {
-        loss.subject_account_id == account
-            && loss.device_id == device
-            && loss.device_generation == generation
-            && !before_end(id)
-    }) {
+    let losses: Vec<_> = state
+        .device_losses()
+        .filter(|(_, loss)| {
+            loss.subject_account_id == account
+                && loss.device_id == device
+                && loss.device_generation == generation
+        })
+        .collect();
+    let active = authority
+        .current_manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|d| d.device_id == device && d.device_generation == generation);
+    if (!active && losses.is_empty()) || losses.iter().any(|(id, _)| !before_end(*id)) {
         return Err(ReportError::Denied);
     }
     authority

@@ -119,8 +119,6 @@
 //! for [`SCOPED_SYNC_WRITE_STALL_LIMIT`] (30 s) for dead, however long the
 //! whole frame takes while bytes move: a slow reader is slow, not dead.
 
-use super::privileged_relay::BoundedSet;
-use hub_core::reporting::ReportId;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
@@ -147,7 +145,7 @@ use hub_core::{
 use hub_net::{GenericFrameIoError, ScopedSendStream};
 use tokio::{
     io::AsyncWriteExt,
-    sync::{Notify, Semaphore, mpsc},
+    sync::{Notify, mpsc},
     time::Instant,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -193,7 +191,7 @@ pub(super) const SCOPED_SYNC_WRITE_STALL_LIMIT: Duration = Duration::from_secs(3
 
 /// A frame's class (see the module doc's "Classes").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FrameClass {
+pub(in crate::scoped_room) enum FrameClass {
     Control,
     Repair,
     Live,
@@ -304,7 +302,7 @@ impl FrameKey {
 /// push, when it expires unsent.
 pub(super) struct QueuedFrame {
     pub(super) frame: RoomScopedFrame,
-    encoded_len: usize,
+    pub(in crate::scoped_room) encoded_len: usize,
     class: FrameClass,
     key: Option<FrameKey>,
     expires_at: Option<Instant>,
@@ -315,7 +313,10 @@ pub(super) struct QueuedFrame {
 }
 
 impl QueuedFrame {
-    fn new(frame: RoomScopedFrame, class: FrameClass) -> Result<Self, ScopedSyncError> {
+    pub(in crate::scoped_room) fn new(
+        frame: RoomScopedFrame,
+        class: FrameClass,
+    ) -> Result<Self, ScopedSyncError> {
         let encoded_len = encode_canonical_body(&frame)?.len();
         let key = match class {
             FrameClass::Control | FrameClass::Ephemeral => FrameKey::of(&frame),
@@ -332,60 +333,9 @@ impl QueuedFrame {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ReportAccess {
-    local: AccountId,
-    peer: AccountId,
-    local_member: bool,
-    local_moderator: bool,
-    peer_moderator: bool,
-}
-fn report_frame_allowed(frame: &RoomScopedFrame, access: Option<ReportAccess>) -> bool {
-    match &frame.kind {
-        RoomScopedFrameKind::ReportRelay { entries, .. } => access.is_some_and(|a| {
-            a.local_member
-                && a.peer_moderator
-                && entries.as_slice().iter().all(|e| {
-                    e.decode()
-                        .ok()
-                        .and_then(|r| r.statement.decode().ok())
-                        .is_some_and(|s| {
-                            s.target_account != Some(a.peer)
-                                && (a.local_moderator || s.reporter == a.local)
-                        })
-                })
-        }),
-        RoomScopedFrameKind::ReportStatusRelay { .. } => {
-            access.is_some_and(|a| a.local_member && a.local_moderator && a.peer_moderator)
-        }
-        RoomScopedFrameKind::ReportReceipt { ext, .. } => access.is_some_and(|a| {
-            a.local_member
-                && a.local_moderator
-                && (!ext.status_receipt.unwrap_or(false) || a.peer_moderator)
-        }),
-        RoomScopedFrameKind::ReportExchange { offers, want, .. } => access.is_some_and(|a| {
-            a.local_member
-                && (offers.is_empty() || a.peer_moderator)
-                && (want.is_empty() || a.local_moderator)
-                && offers.as_slice().iter().all(|o| {
-                    o.target != Some(a.peer) && (a.local_moderator || o.reporter == a.local)
-                })
-        }),
-        _ => true,
-    }
-}
 /// What one queue holds; see the module doc.
 #[derive(Default)]
-struct QueueState {
-    relay: super::privileged_relay::Flow,
-    report_unsupported: bool,
-    report_dirty: BTreeSet<ReportId>,
-    report_full: bool,
-    report_refresh_scheduled: bool,
-    report_access: Option<ReportAccess>,
-    report_sent: BoundedSet<ReportId>,
-    report_status_sent: BoundedSet<(ReportId, ReportId), (), 8192>,
-    report_status_pending: BoundedSet<ReportId, ReportId, 8192>,
+pub(in crate::scoped_room) struct QueueState {
     /// Waiting frames, per class, oldest first.
     queues: [VecDeque<QueuedFrame>; CLASSES],
     /// Bytes queued and not yet written, per class: a frame the writer took
@@ -420,20 +370,7 @@ impl QueueState {
     /// whether it was taken. `requested` marks a graft's answer. A frame
     /// showing a withheld topic is never taken (module doc "Authority
     /// loss").
-    fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
-        if self.report_unsupported
-            && matches!(
-                queued.frame.kind,
-                RoomScopedFrameKind::ReportRelay { .. }
-                    | RoomScopedFrameKind::ReportStatusRelay { .. }
-                    | RoomScopedFrameKind::ReportReceipt { .. }
-            )
-        {
-            return false;
-        }
-        if !report_frame_allowed(&queued.frame, self.report_access) {
-            return false;
-        }
+    pub(in crate::scoped_room) fn admit(&mut self, queued: QueuedFrame, requested: bool) -> bool {
         if self.closing {
             return false;
         }
@@ -924,21 +861,12 @@ fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
     })
 }
 
-const REPORT_WORK_BACKLOG: usize = 7;
-// Bound submissions to the blocking pool across sessions, including cancelled jobs.
-static REPORT_BLOCKING_JOBS: Semaphore = Semaphore::const_new(REPORT_WORK_BACKLOG + 1);
-
-/// A queue's state, its writer task's wake-up, and -- in a test's stand-in
-/// queue ([`WriterQueue::new_for_test`]) -- where its frames go instead of a
-/// stream.
-struct QueueShared {
+pub(in crate::scoped_room) struct QueueShared {
+    pub(in crate::scoped_room) reports: super::reporting::transport::Session,
     #[cfg(feature = "swarm-hooks")]
     trace_context: OnceLock<super::sync_trace::Context>,
     state: Mutex<QueueState>,
-    ready: Notify,
-    report_changes: Notify,
-    report_worker: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>>,
-    report_stop: CancellationToken,
+    pub(in crate::scoped_room) ready: Notify,
     capacity: Notify,
     /// SP-4: set once a session of another account starts its writer
     /// ([`WriterQueue::gate_evidence`]).
@@ -948,14 +876,14 @@ struct QueueShared {
 }
 
 impl QueueShared {
-    fn state(&self) -> MutexGuard<'_, QueueState> {
+    pub(in crate::scoped_room) fn state(&self) -> MutexGuard<'_, QueueState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes `queued` (see [`QueueState::admit`]) and wakes the writer.
     /// Delivery evidence is stamped with the relayed commits it waits for
     /// (module doc "Delivery evidence waits for the disk").
-    fn admit(&self, mut queued: QueuedFrame, requested: bool) -> bool {
+    pub(in crate::scoped_room) fn admit(&self, mut queued: QueuedFrame, requested: bool) -> bool {
         #[cfg(feature = "swarm-hooks")]
         let trace = self.trace_context.get().and_then(|context| {
             super::sync_trace::metadata(&queued.frame).map(|metadata| (*context, metadata))
@@ -1033,7 +961,7 @@ impl QueueShared {
 
     /// Every handle on the queue is gone.
     fn release(&self) {
-        self.report_stop.cancel();
+        self.reports.stop.cancel();
         self.state().released = true;
         self.ready.notify_one();
     }
@@ -1041,7 +969,7 @@ impl QueueShared {
     /// Cuts the queue for the peer's lost authority, its `DONE` close next
     /// (see [`QueueState::cut`]), and wakes the writer.
     fn cut(&self) {
-        self.report_stop.cancel();
+        self.reports.stop.cancel();
         {
             let mut state = self.state();
             state.cut(close_frame(RoomScopedCloseCode::DONE));
@@ -1056,7 +984,7 @@ impl QueueShared {
     /// Test-only: a stand-in queue hands every frame it takes to its test at
     /// once, still charged until the test writes it.
     #[cfg(test)]
-    fn pump_for_test(&self, state: &mut QueueState) {
+    pub(in crate::scoped_room) fn pump_for_test(&self, state: &mut QueueState) {
         let Some(sink) = &self.test_sink else {
             return;
         };
@@ -1106,281 +1034,20 @@ pub(super) struct WriterQueue {
 }
 
 impl WriterQueue {
-    /// Seven queued jobs plus one running job; frame size is already wire-bounded.
-    pub(super) async fn report_work(&self, run: impl FnOnce() + Send + 'static) -> bool {
-        let shared = self.shared();
-        if shared.report_stop.is_cancelled() {
-            return false;
-        }
-        let sender = shared.report_worker.get_or_init(|| {
-            let (sender, mut receiver) =
-                mpsc::channel::<Box<dyn FnOnce() + Send>>(REPORT_WORK_BACKLOG);
-            let stop = shared.report_stop.clone();
-            tokio::spawn(async move {
-                loop {
-                    let run = tokio::select! {
-                        biased;
-                        _ = stop.cancelled() => break,
-                        run = receiver.recv() => match run { Some(run) => run, None => break },
-                    };
-                    let permit = tokio::select! {
-                        biased;
-                        _ = stop.cancelled() => break,
-                        permit = REPORT_BLOCKING_JOBS.acquire() =>
-                            permit.expect("report limiter stays open"),
-                    };
-                    // A pool-queued task must not retain its captures after session cancellation.
-                    let work = Arc::new(Mutex::new(Some(run)));
-                    let slot = work.clone();
-                    let cancelled = stop.clone();
-                    let mut task = tokio::task::spawn_blocking(move || {
-                        let _permit = permit;
-                        let run = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-                        if let Some(run) = run
-                            && !cancelled.is_cancelled()
-                        {
-                            run();
-                        }
-                    });
-                    tokio::select! {
-                        biased;
-                        _ = stop.cancelled() => {
-                            drop(work.lock().unwrap_or_else(PoisonError::into_inner).take());
-                            task.abort();
-                            break;
-                        }
-                        result = &mut task => if result.is_err() { break; },
-                    }
-                }
-            });
-            sender
-        });
-        tokio::select! {
-            biased;
-            _ = shared.report_stop.cancelled() => false,
-            result = sender.send(Box::new(run)) => result.is_ok(),
-        }
-    }
-    pub(super) fn begin_report_refresh(&self, snapshot: bool) -> bool {
-        let mut state = self.shared().state();
-        if snapshot {
-            state.report_full = true;
-            state.report_dirty.clear();
-        }
-        !std::mem::replace(&mut state.report_refresh_scheduled, true)
-    }
-    pub(super) fn finish_report_refresh(&self) {
-        let mut state = self.shared().state();
-        state.report_refresh_scheduled = false;
-        if !state.report_unsupported
-            && !self.shared().report_stop.is_cancelled()
-            && (state.report_full || !state.report_dirty.is_empty())
-        {
-            self.shared().report_changes.notify_one();
-        }
-    }
-    pub(super) fn relay_retries(&self, now: u64) -> Vec<ReportId> {
-        self.shared().state().relay.retry.take_if(|at| *at <= now)
-    }
-    pub(super) fn report_admitted(&self, id: Option<ReportId>) {
-        let mut state = self.shared().state();
-        if !state
-            .report_access
-            .is_some_and(|a| a.local_member && a.peer_moderator)
-        {
-            return;
-        }
-        match id {
-            Some(id) if !state.report_full => {
-                state.report_dirty.insert(id);
-                if state.report_dirty.len() >= hub_store::reporting::MAX_ROOM_ENTRIES {
-                    state.report_full = true;
-                    state.report_dirty.clear();
-                }
-            }
-            Some(_) => {}
-            None => {
-                state.report_full = true;
-                state.report_dirty.clear();
-            }
-        }
-        drop(state);
-        self.shared().report_changes.notify_one();
-    }
-    pub(super) async fn report_changes(&self) {
-        self.shared().report_changes.notified().await;
-    }
-    pub(super) fn take_report_changes(&self) -> Option<Vec<ReportId>> {
-        let mut state = self.shared().state();
-        let ids = std::mem::take(&mut state.report_dirty)
-            .into_iter()
-            .collect();
-        (!std::mem::take(&mut state.report_full)).then_some(ids)
-    }
-    /// Fast cached policy before offloading any store work. During initial
-    /// setup the bounded worker repeats the complete current-authority check.
-    pub(super) fn report_ingress_allowed(&self, frame: &RoomScopedFrameKind) -> bool {
-        self.shared().state().report_access.is_none_or(|a| {
-            a.local_member
-                && match frame {
-                    RoomScopedFrameKind::ReportExchange { offers, want, .. } => {
-                        (offers.is_empty() || a.local_moderator)
-                            && (want.is_empty() || a.peer_moderator)
-                    }
-                    RoomScopedFrameKind::ReportRelay { .. } => a.local_moderator,
-                    RoomScopedFrameKind::ReportStatusRelay { .. } => {
-                        a.local_moderator && a.peer_moderator
-                    }
-                    RoomScopedFrameKind::ReportReceipt { .. } => a.peer_moderator,
-                    _ => false,
-                }
-        })
-    }
-    pub(super) fn relay_offer(&self, id: ReportId, status: Option<ReportId>) -> bool {
-        let mut s = self.shared().state();
-        if s.relay.offered.get(&id) == Some(&status) {
-            return false;
-        }
-        s.relay.offered.insert(id, status);
-        true
-    }
-    pub(super) fn relay_request(&self, id: ReportId, status: Option<ReportId>) -> bool {
-        let mut s = self.shared().state();
-        if s.relay.requested.get(&id) == Some(&status) {
-            return false;
-        }
-        s.relay.requested.insert(id, status);
-        s.relay.wants.insert(id);
-        drop(s);
-        self.shared().report_changes.notify_one();
-        true
-    }
-    pub(super) fn take_report_wants(&self) -> Vec<ReportId> {
-        std::mem::take(&mut self.shared().state().relay.wants)
-            .into_iter()
-            .collect()
-    }
-    pub(super) fn relay_ready(&self, id: ReportId, at: u64) -> bool {
-        self.shared().state().relay.begin(id, at)
-    }
-    pub(super) fn relay_inbound(&self, bytes: usize) -> bool {
-        let mut s = self.shared().state();
-        s.relay.inbound_frames += 1;
-        s.relay.inbound = s.relay.inbound.saturating_add(bytes);
-        s.relay.inbound_frames
-            <= if s.report_access.is_some_and(|a| !a.peer_moderator) {
-                super::privileged_relay::REPORTER_FRAMES
-            } else {
-                super::privileged_relay::SESSION_FRAMES
-            }
-            && s.relay.inbound <= super::privileged_relay::SESSION_BYTES
-    }
-    pub(super) fn relay_reject(&self, id: ReportId, until: u64) {
-        let mut s = self.shared().state();
-        let report = s.report_status_pending.remove(&id).unwrap_or(id);
-        s.relay.in_flight.remove(&id);
-        s.relay.reject(report, until);
-    }
-    pub(super) fn relay_pending(&self) -> bool {
-        !self.shared().state().relay.pending.is_empty()
-    }
-    pub(super) fn relay_page(&self, id: ReportId, frame: RoomScopedFrame, now: u64) -> bool {
-        let body = matches!(frame.kind, RoomScopedFrameKind::ReportRelay { .. });
-        let join = matches!(frame.kind, RoomScopedFrameKind::JoinRequestRelay { .. });
-        {
-            let mut s = self.shared().state();
-            if !report_frame_allowed(&frame, s.report_access) || s.report_unsupported && !join {
-                return false;
-            }
-            if body && !s.relay.begin(id, now) || join && s.relay.pages.contains(&id) {
-                return true;
-            }
-            if body {
-                s.relay.in_flight.insert(id);
-            }
-        }
-        let Ok(bytes) = encode_canonical_body(&frame) else {
-            return false;
-        };
-        if self.shared().state().relay.outbound + bytes.len()
-            > super::privileged_relay::SESSION_BYTES
-        {
-            self.shared().state().relay.in_flight.remove(&id);
-            return false;
-        }
-        let accepted = match frame.kind {
-            RoomScopedFrameKind::ReportReceipt { .. } => self.enqueue_required(frame.clone()),
-            _ => self.enqueue_bulk(frame.clone()),
-        };
-        if accepted.unwrap_or(false) {
-            let mut s = self.shared().state();
-            s.relay.outbound += bytes.len();
-            if join {
-                s.relay.pages.insert(id, ());
-            }
-            true
-        } else {
-            let mut s = self.shared().state();
-            s.relay.in_flight.remove(&id);
-            if !report_frame_allowed(&frame, s.report_access) {
-                return false;
-            }
-            s.relay.pending.insert(id, frame);
-            false
-        }
-    }
-    pub(super) fn relay_resume(&self) {
-        loop {
-            let next = self.shared().state().relay.pending.pop_front();
-            let Some((id, frame)) = next else { break };
-            if !self.relay_page(id, frame, 0) {
-                break;
-            }
-        }
+    pub(crate) fn reports(&self) -> &super::reporting::transport::Session {
+        &self.shared().reports
     }
 
-    pub(super) fn report_unsupported(&self) -> bool {
-        self.shared().state().report_unsupported
-    }
-    /// An old peer explicitly refused reporting. Leave the durable outbox
-    /// pending, without repeating unsupported requests on this session.
-    pub(super) fn mark_report_unsupported(&self) {
-        self.shared().state().report_unsupported = true;
-    }
-    /// Revokes queued private material atomically with this queue's policy.
-    /// A frame already taken is finished, as with ordinary Space authority loss.
-    pub(super) fn set_report_access(
-        &self,
-        local: AccountId,
-        peer: AccountId,
-        local_member: bool,
-        local_moderator: bool,
-        peer_moderator: bool,
-    ) -> bool {
-        let access = ReportAccess {
-            local,
-            peer,
-            local_member,
-            local_moderator,
-            peer_moderator,
-        };
+    pub(in crate::scoped_room) fn discard_report_frames(&self) {
         let mut state = self.shared().state();
-        if state.report_access == Some(access) {
-            return false;
-        }
-        state.report_access = Some(access);
-        state.report_sent = Default::default();
-        state.report_status_sent = Default::default();
-        state.report_status_pending = Default::default();
-        state.relay = Default::default();
         let mut dropped = [0_usize; CLASSES];
         for (queue, bytes) in state.queues.iter_mut().zip(&mut dropped) {
             queue.retain(|q| {
-                let allowed = report_frame_allowed(&q.frame, Some(access));
-                if !allowed {
+                let report = super::reporting::transport::is_report(&q.frame.kind);
+                if report {
                     *bytes += q.encoded_len;
                 }
-                allowed
+                !report
             });
         }
         for class in TAKE_ORDER {
@@ -1388,37 +1055,6 @@ impl WriterQueue {
         }
         drop(state);
         self.shared().capacity.notify_one();
-        true
-    }
-    pub(super) fn report_known(&self, id: ReportId) -> bool {
-        self.shared().state().report_sent.contains(&id)
-    }
-    pub(super) fn remember_report_receipt(&self, id: ReportId) {
-        let mut state = self.shared().state();
-        state.relay.in_flight.remove(&id);
-        state.report_sent.insert(id, ());
-    }
-    pub(super) fn report_status_known(&self, id: ReportId, hash: ReportId) -> bool {
-        self.shared()
-            .state()
-            .report_status_sent
-            .contains(&(id, hash))
-    }
-    pub(super) fn remember_report_status(&self, id: ReportId, hash: ReportId) {
-        let mut state = self.shared().state();
-        state.relay.in_flight.remove(&hash);
-        state.report_status_sent.insert((id, hash), ());
-        state.report_status_pending.remove(&hash);
-    }
-    pub(super) fn pending_report_status(&self, hash: ReportId) -> Option<ReportId> {
-        self.shared()
-            .state()
-            .report_status_pending
-            .get(&hash)
-            .copied()
-    }
-    pub(super) fn remember_pending_report_status(&self, id: ReportId, hash: ReportId) {
-        self.shared().state().report_status_pending.insert(hash, id);
     }
 
     /// A queue with no writer task yet: [`Self::start`] starts it, once the
@@ -1433,16 +1069,14 @@ impl WriterQueue {
             #[cfg(feature = "swarm-hooks")]
             trace_context: OnceLock::new(),
             state: Mutex::default(),
+            reports: super::reporting::transport::Session::new(report_stop.clone()),
             ready: Notify::new(),
-            report_changes: Notify::new(),
-            report_worker: OnceLock::new(),
-            report_stop,
             capacity: Notify::new(),
             gate: OnceLock::new(),
             #[cfg(test)]
             test_sink: None,
         });
-        let reporting = shared.report_stop.clone().drop_guard();
+        let reporting = shared.reports.stop.clone().drop_guard();
         Self {
             handle: Arc::new(QueueHandle { shared }),
             _reporting: Some(reporting),
@@ -1497,15 +1131,13 @@ impl WriterQueue {
             #[cfg(feature = "swarm-hooks")]
             trace_context: OnceLock::new(),
             state: Mutex::default(),
+            reports: Default::default(),
             ready: Notify::new(),
-            report_changes: Notify::new(),
-            report_worker: OnceLock::new(),
-            report_stop: CancellationToken::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             test_sink: Some(sink),
         });
-        let reporting = shared.report_stop.clone().drop_guard();
+        let reporting = shared.reports.stop.clone().drop_guard();
         let handle = Arc::new(QueueHandle { shared });
         (
             Self {
@@ -1533,7 +1165,7 @@ impl WriterQueue {
         self.shared().capacity.notified().await;
     }
 
-    fn shared(&self) -> &QueueShared {
+    pub(in crate::scoped_room) fn shared(&self) -> &QueueShared {
         &self.handle.shared
     }
 
@@ -1611,7 +1243,7 @@ impl WriterQueue {
     /// Queues the session's close frame, carrying `code`, its last (module
     /// doc "Closing").
     pub(super) fn enqueue_close(&self, code: RoomScopedCloseCode) {
-        self.shared().report_stop.cancel();
+        self.shared().reports.stop.cancel();
         {
             let mut state = self.shared().state();
             state.close(close_frame(code));
@@ -1714,7 +1346,7 @@ async fn write_queued(
     shared: Arc<QueueShared>,
     failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
 ) {
-    let _reporting = shared.report_stop.clone().drop_guard();
+    let _reporting = shared.reports.stop.clone().drop_guard();
     while let Some(queued) = shared.next().await {
         #[cfg(feature = "swarm-hooks")]
         let trace = shared.trace_context.get().and_then(|context| {
@@ -2003,332 +1635,5 @@ mod evidence_gate_tests {
             false
         ));
         assert!(queue.store_reopened);
-    }
-}
-
-#[cfg(test)]
-mod reporting_tests {
-    use super::*;
-    use hub_core::{
-        bounded::{BoundedString, BoundedVec},
-        codec::CanonicalBytes,
-        ids::{DeviceId, RoomId},
-        reporting::*,
-        wire::Ed25519Signature,
-    };
-    fn frame(reporter: AccountId) -> RoomScopedFrame {
-        let statement = CanonicalBytes::from_value(&ReportStatement {
-            version: WireVersion::new(),
-            room_id: RoomId::from_bytes([7; 32]),
-            reporter,
-            device_id: DeviceId::from_bytes([8; 32]),
-            device_generation: 1,
-            author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
-            nonce: [1; 16],
-            created_at_ms: 1000,
-            target_kind: 2,
-            target_account: Some(AccountId::from_bytes([9; 32])),
-            channel_id: None,
-            message_id: None,
-            reason: 1,
-            note: BoundedString::new(String::new()).unwrap(),
-            evidence: BoundedVec::new(vec![]).unwrap(),
-            ext: Default::default(),
-        })
-        .unwrap();
-        let report = SignedReport {
-            report_id: report_id(statement.as_bytes()),
-            statement,
-            signature: Ed25519Signature::from_bytes([1; 64]),
-            ext: Default::default(),
-        };
-        RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportRelay {
-                topic: RoomScopeId::from_bytes([7; 32]),
-                entries: BoundedVec::new(vec![ReportBytes::from_value(&report).unwrap()]).unwrap(),
-                ext: Default::default(),
-            },
-        }
-    }
-    #[test]
-    fn reporting_queue_revokes_waiting_frames_and_refuses_ordinary_recipients() {
-        let local = AccountId::from_bytes([1; 32]);
-        let peer = AccountId::from_bytes([3; 32]);
-        let reporter = AccountId::from_bytes([2; 32]);
-        let queue = WriterQueue::new();
-        assert!(!queue.enqueue_required(frame(reporter)).unwrap());
-        queue.set_report_access(local, peer, true, true, true);
-        assert!(queue.enqueue_required(frame(reporter)).unwrap());
-        assert_eq!(
-            queue.shared().state().queues[FrameClass::Repair.index()].len(),
-            1
-        );
-        queue.set_report_access(local, peer, true, true, false);
-        assert!(queue.shared().state().queues[FrameClass::Repair.index()].is_empty());
-        assert!(!queue.enqueue_required(frame(reporter)).unwrap());
-        queue.set_report_access(local, peer, true, false, true);
-        assert!(!queue.enqueue_required(frame(reporter)).unwrap());
-        assert!(queue.enqueue_required(frame(local)).unwrap());
-        queue.withhold_topics(&[RoomScopeId::from_bytes([7; 32])]);
-        assert!(queue.shared().state().queues[FrameClass::Repair.index()].is_empty());
-    }
-}
-
-#[cfg(test)]
-mod reporting_exchange_gate_tests {
-    use super::*;
-    use hub_core::{
-        bounded::BoundedVec,
-        reporting::{ReportId, ReportOffer},
-    };
-    #[test]
-    fn reporting_metadata_and_wants_require_the_receiving_and_requesting_moderator() {
-        let queue = WriterQueue::new();
-        let local = AccountId::from_bytes([1; 32]);
-        let peer = AccountId::from_bytes([2; 32]);
-        let frame = |offers, want| RoomScopedFrame {
-            version: hub_core::wire::WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportExchange {
-                topic: RoomScopeId::from_bytes([3; 32]),
-                offers: BoundedVec::new(offers).unwrap(),
-                want: BoundedVec::new(want).unwrap(),
-                ext: Default::default(),
-            },
-        };
-        let offer = ReportOffer {
-            id: ReportId::from_bytes([4; 32]),
-            reporter: local,
-            target: None,
-            status: None,
-        };
-        queue.set_report_access(local, peer, true, true, false);
-        assert!(
-            !queue
-                .enqueue_required(frame(vec![offer.clone()], vec![]))
-                .unwrap()
-        );
-        assert!(
-            queue
-                .enqueue_required(frame(vec![], vec![offer.id]))
-                .unwrap()
-        );
-        queue.set_report_access(local, peer, true, false, true);
-        assert!(
-            queue
-                .enqueue_required(frame(vec![offer.clone()], vec![]))
-                .unwrap()
-        );
-        assert!(
-            !queue
-                .enqueue_required(frame(vec![], vec![offer.id]))
-                .unwrap()
-        );
-    }
-    #[test]
-    fn reporting_receipt_cache_evicts_the_oldest_arrival_not_the_smallest_id() {
-        let queue = WriterQueue::new();
-        let old = ReportId::from_bytes([255; 32]);
-        queue.remember_report_receipt(old);
-        for n in 0u64..hub_store::reporting::MAX_ROOM_ENTRIES as u64 {
-            let mut id = [0; 32];
-            id[..8].copy_from_slice(&n.to_be_bytes());
-            queue.remember_report_receipt(ReportId::from_bytes(id));
-        }
-        assert!(!queue.report_known(old));
-    }
-    #[test]
-    fn reporting_changes_are_session_local_and_coalesce_without_room_broadcast_loss() {
-        let (queue, other) = (WriterQueue::new(), WriterQueue::new());
-        let local = AccountId::from_bytes([1; 32]);
-        let peer = AccountId::from_bytes([2; 32]);
-        queue.set_report_access(local, peer, true, true, true);
-        for n in 0u64..300 {
-            let mut id = [3; 32];
-            id[..8].copy_from_slice(&n.to_be_bytes());
-            queue.report_admitted(Some(ReportId::from_bytes(id)));
-            queue.report_admitted(Some(ReportId::from_bytes(id)));
-        }
-        assert_eq!(queue.take_report_changes().unwrap().len(), 300);
-        assert!(other.take_report_changes().unwrap().is_empty());
-        assert!(queue.begin_report_refresh(false));
-        for n in 0u64..10_000 {
-            let mut id = [3; 32];
-            id[..8].copy_from_slice(&n.to_be_bytes());
-            queue.report_admitted(Some(ReportId::from_bytes(id)));
-            assert!(!queue.begin_report_refresh(false));
-        }
-        assert!(
-            queue.shared().state().report_dirty.len() <= hub_store::reporting::MAX_ROOM_ENTRIES
-        );
-        queue.report_admitted(None);
-        assert!(queue.take_report_changes().is_none());
-    }
-    #[test]
-    fn reporting_full_request_cache_accepts_a_new_version_of_an_existing_id() {
-        let queue = WriterQueue::new();
-        let id = |n: u64| {
-            let mut bytes = [5; 32];
-            bytes[..8].copy_from_slice(&n.to_be_bytes());
-            ReportId::from_bytes(bytes)
-        };
-        for n in 0..hub_store::reporting::MAX_ROOM_ENTRIES as u64 {
-            assert!(queue.relay_request(id(n), None));
-        }
-        assert!(queue.relay_request(id(0), Some(id(5000))));
-        assert!(!queue.relay_request(id(0), Some(id(5000))));
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reporting_worker_is_one_serial_fifo_without_parking_blocking_threads() {
-        let queue = WriterQueue::new();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let (finish, done) = tokio::sync::oneshot::channel();
-        for n in 0..32 {
-            let seen = seen.clone();
-            queue
-                .report_work(move || seen.lock().unwrap().push(n))
-                .await;
-        }
-        queue
-            .report_work(move || {
-                let _ = finish.send(());
-            })
-            .await;
-        tokio::time::timeout(std::time::Duration::from_secs(5), done)
-            .await
-            .unwrap()
-            .unwrap();
-        let seen = seen.lock().unwrap();
-        assert_eq!(*seen, (0..32).collect::<Vec<_>>());
-    }
-    #[test]
-    fn reporting_worker_backpressures_and_drops_queued_captures_on_session_end() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .max_blocking_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        for writer_error in [false, true] {
-            runtime.block_on(reporting_worker_teardown(writer_error));
-        }
-    }
-    async fn reporting_worker_teardown(writer_error: bool) {
-        let queue = WriterQueue::new();
-        let observer = queue.downgrade().upgrade().unwrap();
-        let (started, start) = tokio::sync::oneshot::channel();
-        let (release, gate) = std::sync::mpsc::channel();
-        let blocker = tokio::task::spawn_blocking(move || {
-            let _ = started.send(());
-            gate.recv().unwrap();
-        });
-        start.await.unwrap();
-        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut captures = Vec::new();
-        let local = AccountId::from_bytes([1; 32]);
-        let peer = AccountId::from_bytes([2; 32]);
-        for n in 0..=REPORT_WORK_BACKLOG {
-            queue.set_report_access(local, peer, true, n % 2 == 0, true);
-            let payload = Arc::new(());
-            captures.push(Arc::downgrade(&payload));
-            let ran = ran.clone();
-            queue
-                .report_work(move || {
-                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    drop(payload);
-                })
-                .await;
-        }
-        let mut waiting = Box::pin(queue.report_work(|| {}));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), &mut waiting)
-                .await
-                .is_err()
-        );
-        drop(waiting);
-        if writer_error {
-            fail_reporting_writer(&queue).await;
-        }
-        drop(queue);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while captures.iter().any(|p| p.upgrade().is_some()) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 0);
-        release.send(()).unwrap();
-        blocker.await.unwrap();
-        drop(observer);
-    }
-
-    async fn fail_reporting_writer(queue: &WriterQueue) {
-        let (send, peer) = tokio::io::duplex(1);
-        let (failed, mut failure) = mpsc::unbounded_channel();
-        drop(peer); // Only the stream fails; no session/link cancellation is delivered.
-        queue
-            .enqueue_required(RoomScopedFrame {
-                version: hub_core::wire::WireVersion::new(),
-                kind: RoomScopedFrameKind::HeadsDigest {
-                    topic: RoomScopeId::from_bytes([1; 32]),
-                    digest: hub_core::room_scoped_session::RoomScopedHeadsDigest::from_bytes(
-                        [1; 32],
-                    ),
-                    request: false,
-                },
-            })
-            .unwrap();
-        let writer = queue.start(Box::pin(send), failed);
-        assert!(
-            !tokio::time::timeout(std::time::Duration::from_secs(5), queue.report_work(|| {}))
-                .await
-                .unwrap()
-        );
-        assert!(failure.recv().await.is_some());
-        writer.await.unwrap();
-    }
-
-    #[test]
-    fn reporting_bounded_version_caches_keep_new_ids_after_capacity() {
-        let queue = WriterQueue::new();
-        let id = |n: u64| {
-            let mut b = [1; 32];
-            b[..8].copy_from_slice(&n.to_be_bytes());
-            ReportId::from_bytes(b)
-        };
-        for n in 0..9000 {
-            assert!(queue.relay_offer(id(n), None));
-            assert!(queue.relay_request(id(n), None));
-        }
-        let state = queue.shared().state();
-        assert!(state.relay.offered.get(&id(0)).is_none());
-        assert!(state.relay.offered.get(&id(8999)).is_some());
-        assert!(state.relay.requested.get(&id(0)).is_none());
-        assert!(state.relay.requested.get(&id(8999)).is_some());
-    }
-    #[test]
-    fn reporting_idle_workers_leave_the_blocking_pool_available() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .max_blocking_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let queues: Vec<_> = (0..8).map(|_| WriterQueue::new()).collect();
-            for queue in &queues {
-                let (sent, received) = tokio::sync::oneshot::channel();
-                queue
-                    .report_work(move || {
-                        let _ = sent.send(());
-                    })
-                    .await;
-                tokio::time::timeout(std::time::Duration::from_secs(5), received)
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
-        });
     }
 }

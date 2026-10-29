@@ -48,7 +48,7 @@ pub async fn private_reports(
 pub async fn resolve_private_report(
     space_id: String,
     report_id: String,
-    terminal: u8,
+    terminal: hub_core::reporting::ReportState,
     state: State<'_, DesktopState>,
 ) -> Result<(), CommandError> {
     state

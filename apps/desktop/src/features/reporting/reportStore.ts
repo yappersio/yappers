@@ -1,19 +1,24 @@
+import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { create } from "zustand";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import { groupDataSnapshot } from "../groups/groupData";
 import { productRouter } from "../../app/router/router";
 import { selectEvidence, type ReportTarget } from "./reportModel";
+type ReportOverlay =
+  | { kind: "closed" }
+  | { kind: "compose"; target: ReportTarget; account: string }
+  | { kind: "queue"; space: string; account: string };
 export const reportStore = create<{
-  target: ReportTarget | null;
-  account: string;
+  overlay: ReportOverlay;
   open(target: ReportTarget, account: string): void;
+  openQueue(account: string, space: string): void;
   close(): void;
 }>((set) => ({
-  target: null,
-  account: "",
-  open: (target, account) => set({ target, account }),
-  close: () => set({ target: null, account: "" }),
+  overlay: { kind: "closed" },
+  open: (target, account) => set({ overlay: { kind: "compose", target, account } }),
+  openQueue: (account, space) => set({ overlay: { kind: "queue", account, space } }),
+  close: () => set({ overlay: { kind: "closed" } }),
 }));
 export function canReportSpace(spaceId: string | null): spaceId is string {
   return spaceId !== null && !groupDataSnapshot().groups.some((group) => group.groupId === spaceId);
@@ -29,9 +34,7 @@ export function personReport(
   name: string,
   spaceId: string,
 ): ReportTarget {
-  const entry = Object.values(scopedSpaceQueryStore.getState().entries).find(
-    (e) => e.kind === "spaceList",
-  );
+  const entry = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
   const space =
     entry?.kind === "spaceList" ? entry.spaces.find((s) => s.spaceId === spaceId) : null;
   return {
@@ -79,7 +82,7 @@ export function scopedMessageReport(
                   authorId: m.authorAccountId,
                   createdAtMs: m.createdAtMs,
                   text: m.content.text ?? "",
-                  truncated: false,
+
                 },
               ]
             : [],

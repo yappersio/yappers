@@ -23,11 +23,7 @@ fn reporting_moderator_demotion_denies_reads_and_purges_other_reporters() {
     let member_store = member.app.store();
     let owner_store = owner.app.store();
     let id = submit(&owner, room, 1, at);
-    let report = owner_store
-        .private_report(room, id)
-        .unwrap()
-        .unwrap()
-        .report;
+    let report = owner_store.private_report(room, id).unwrap().unwrap();
     member_rooms
         .receive_report(room, owner.id, topic(room).unwrap(), report, at)
         .unwrap();
@@ -69,7 +65,7 @@ fn reporting_ban_invalidates_after_compacting_reporter_evidence_and_facts() {
         .unwrap();
     assert_eq!(
         owner_rooms.report_facts(room, None, at).unwrap()[0].1.state,
-        0
+        ReportState::Open
     );
     let mut events = owner.app.subscribe_state_invalidations();
     owner_rooms
@@ -77,7 +73,7 @@ fn reporting_ban_invalidates_after_compacting_reporter_evidence_and_facts() {
         .unwrap();
     await_report_invalidation(&mut events, room);
     let page = owner_rooms.reports(room, None, at + 2).unwrap();
-    assert_eq!(page.rows[0].meta.state, 1);
+    assert_eq!(page.rows[0].meta.state, ReportState::Dismissed);
     assert!(page.rows[0].statement.is_none());
     assert!(
         owner_store
@@ -89,7 +85,7 @@ fn reporting_ban_invalidates_after_compacting_reporter_evidence_and_facts() {
         owner_rooms.report_facts(room, None, at + 2).unwrap()[0]
             .1
             .state,
-        1
+        ReportState::Dismissed
     );
 }
 

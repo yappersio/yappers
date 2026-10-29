@@ -217,6 +217,7 @@ export function ScopedSpaceSettingsSections({
     roles: <ScopedRolesSection spaceId={spaceId} entry={rolesEntry} held={permissions} />,
     moderation: (
       <ScopedModerationSection
+        permissions={permissions}
         spaceId={spaceId}
         spaceName={spaceName}
         channels={channels}

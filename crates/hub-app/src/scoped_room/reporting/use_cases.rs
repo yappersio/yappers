@@ -15,7 +15,7 @@ impl ScopedRoomUseCases {
     pub fn submit_report(
         &self,
         device: &DeviceKeyBundle,
-        mut statement: ReportStatement,
+        statement: ReportStatement,
         now: u64,
     ) -> Result<ReportId, ReportError> {
         let room = statement.room_id;
@@ -40,10 +40,7 @@ impl ScopedRoomUseCases {
             {
                 return Err(ReportError::Denied);
             }
-            statement.device_id = device.device_id();
-            statement.device_generation = device.generation();
             let authority = self.resolve_authority(room, local)?;
-            statement.author_manifest_id = authority.current_manifest().manifest_id;
             let report = device.sign_space_report(statement)?;
             verified(&authority, &state, room, &report, now)?;
             let admitted = store.admit_private_report_from(&report, now, true)?;
@@ -57,7 +54,7 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room: RoomId,
         report_id: ReportId,
-        terminal: u8,
+        terminal: ReportState,
         now: u64,
     ) -> Result<(), ReportError> {
         self.with_report_room(room, |local, state| {

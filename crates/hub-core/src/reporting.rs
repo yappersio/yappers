@@ -11,16 +11,14 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_TEXT_BYTES: usize = 16_000;
-pub const REPORT_EVIDENCE_BYTES: usize = 16_109;
-pub const REPORT_STATEMENT_BYTES: usize = 99_174;
-pub const SIGNED_REPORT_BYTES: usize = 99_529;
+pub const REPORT_EVIDENCE_BYTES: usize = 16_108;
+pub const REPORT_STATEMENT_BYTES: usize = 99_168;
+pub const SIGNED_REPORT_BYTES: usize = 99_523;
 pub const REPORT_STATUS_STATEMENT_BYTES: usize = 433;
 pub const SIGNED_REPORT_STATUS_BYTES: usize = 755;
-pub const REPORT_RELAY_BYTES: usize = 100_591;
+pub const REPORT_RELAY_BYTES: usize = 100_585;
 pub const REPORT_STATUS_RELAY_BYTES: usize = 13_171;
 pub const REPORT_RECEIPT_BYTES: usize = 1_571;
-pub const REPORT_ROW_BYTES: usize = 99_799;
-pub const REPORT_STATUS_ROW_BYTES: usize = 1024;
 pub const REPORT_RATE_ROW_BYTES: usize = 358;
 pub const REPORT_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 pub const REPORT_RATE_WINDOW_MS: u64 = 60 * 60 * 1000;
@@ -43,14 +41,44 @@ pub struct ReportOffer {
     pub target: Option<AccountId>,
     pub status: Option<ReportId>,
 }
-impl std::fmt::Debug for ReportOffer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReportOffer([PRIVATE])")
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReportState {
+    Open,
+    Dismissed,
+    Resolved,
+    Delivered,
+}
+impl ReportState {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Dismissed | Self::Resolved)
     }
 }
+pub const REPORT_PAGE_SIZE: usize = 50;
+pub const REPORT_SCAN_SIZE: usize = 64;
+macro_rules! redacted_debug {
+    ($($ty:ty),+ $(,)?) => {$ (
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($ty), "([PRIVATE])"))
+            }
+        }
+    )+};
+}
+redacted_debug!(
+    ReportOffer,
+    ReportBytes,
+    ReportStatusBytes,
+    SignedReportStatus,
+    SignedReport,
+    ReportEvidence,
+    ReportStatement,
+    ReportStatusStatement,
+    ReportMeta
+);
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportMeta {
-    pub version: u8,
+    pub version: WireVersion,
     pub reporter: AccountId,
     pub target_kind: u8,
     pub target_account: Option<AccountId>,
@@ -59,7 +87,7 @@ pub struct ReportMeta {
     pub reason: u8,
     pub created_at_ms: u64,
     pub expires_at_ms: u64,
-    pub state: u8,
+    pub state: ReportState,
     pub receipts: BoundedVec<AccountId, 8>,
     pub ext: OpaqueExtensions,
 }
@@ -69,16 +97,6 @@ pub const REPORT_WANTS: usize = 16;
 pub const REPORT_EXCHANGE_BYTES: usize =
     2 + 32 + 1 + REPORT_OFFERS * 130 + 1 + REPORT_WANTS * 32 + 1024;
 const _: () = assert!(REPORT_EXCHANGE_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
-impl std::fmt::Debug for ReportBytes {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReportBytes([PRIVATE])")
-    }
-}
-impl std::fmt::Debug for ReportStatusBytes {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReportStatusBytes([PRIVATE])")
-    }
-}
 
 const _: () = assert!(REPORT_RELAY_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
 const _: () = assert!(REPORT_STATUS_RELAY_BYTES <= crate::limits::ROOM_SCOPED_SESSION_FRAME_BYTES);
@@ -91,7 +109,6 @@ pub struct ReportEvidence {
     pub author_id: AccountId,
     pub created_at_ms: u64,
     pub text: BoundedString<REPORT_TEXT_BYTES>,
-    pub truncated: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,13 +138,6 @@ pub struct SignedReport {
     pub signature: Ed25519Signature,
     pub ext: OpaqueExtensions,
 }
-impl std::fmt::Debug for SignedReport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SignedReport")
-            .field("id", &self.report_id)
-            .finish_non_exhaustive()
-    }
-}
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportStatusStatement {
     pub version: WireVersion,
@@ -137,7 +147,7 @@ pub struct ReportStatusStatement {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub author_manifest_id: ManifestId,
-    pub state: u8,
+    pub state: ReportState,
     pub created_at_ms: u64,
     pub ext: OpaqueExtensions,
 }
@@ -147,28 +157,9 @@ pub struct SignedReportStatus {
     pub signature: Ed25519Signature,
     pub ext: OpaqueExtensions,
 }
-impl std::fmt::Debug for SignedReportStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignedReportStatus([PRIVATE])")
-    }
-}
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReportRow {
-    pub version: u8,
-    pub report: ReportBytes,
-    pub expires_at_ms: u64,
-    pub ext: OpaqueExtensions,
-}
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReportStatusRow {
-    pub version: u8,
-    pub status: ReportStatusBytes,
-    pub expires_at_ms: u64,
-    pub ext: OpaqueExtensions,
-}
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportRateRow {
-    pub version: u8,
+    pub version: WireVersion,
     pub times: BoundedVec<u64, 10>,
     pub ext: OpaqueExtensions,
 }
@@ -287,8 +278,8 @@ impl SignedReport {
 }
 impl ReportStatusStatement {
     pub fn check(&self) -> Result<(), CanonicalShapeError> {
-        if !(1..=2).contains(&self.state) {
-            return Err(CanonicalShapeError::unknown(u16::from(self.state)));
+        if !self.state.is_terminal() {
+            return Err(CanonicalShapeError::new("invalid report decision"));
         }
         if self.room_id.as_bytes() == &[0; 32]
             || self.report_id.as_bytes() == &[0; 32]
@@ -323,7 +314,10 @@ impl SignedReportStatus {
     }
 }
 macro_rules! body {
-    ($ty:ty, $name:literal, $cap:expr, $check:expr $(, $nested:expr)?) => {
+    ($ty:ty, $name:literal, $cap:expr) => {
+        body!($ty, $name, $cap, |_: &$ty| Ok(()));
+    };
+    ($ty:ty, $name:literal, $cap:expr, $check:expr $(, $nested:ident)?) => {
         impl private::Sealed for $ty {}
         impl CanonicalBody for $ty {
             const BODY_NAME: &'static str = $name;
@@ -331,7 +325,7 @@ macro_rules! body {
             const MAX_EXTENSION_BYTES: usize = 256;
             fn extensions(&self) -> Option<&dyn ExtensionRegion> { Some(&self.ext) }
             fn validate_shape(&self) -> Result<(), CanonicalShapeError> { ($check)(self) }
-            fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> { $(($nested)(self)?;)? Ok(()) }
+            fn validate_nested_regions(&self) -> Result<(), CanonicalWireError> { $(self.$nested.decode()?;)? Ok(()) }
         }
     }
 }
@@ -346,10 +340,7 @@ body!(
     "space-report-v1",
     SIGNED_REPORT_BYTES,
     SignedReport::check,
-    |s: &SignedReport| {
-        s.statement.decode()?;
-        Ok::<(), CanonicalWireError>(())
-    }
+    statement
 );
 body!(
     ReportStatusStatement,
@@ -362,70 +353,15 @@ body!(
     "space-report-status-v1",
     SIGNED_REPORT_STATUS_BYTES,
     SignedReportStatus::check,
-    |s: &SignedReportStatus| {
-        s.statement.decode()?;
-        Ok::<(), CanonicalWireError>(())
-    }
-);
-body!(
-    ReportRow,
-    "space-report-row-v1",
-    REPORT_ROW_BYTES,
-    |s: &ReportRow| if s.version == 1 {
-        Ok(())
-    } else {
-        Err(CanonicalShapeError::new("report row version"))
-    }
-);
-body!(
-    ReportStatusRow,
-    "space-report-status-row-v1",
-    REPORT_STATUS_ROW_BYTES,
-    |s: &ReportStatusRow| if s.version == 1 {
-        Ok(())
-    } else {
-        Err(CanonicalShapeError::new("status row version"))
-    }
+    statement
 );
 body!(
     ReportRateRow,
     "space-report-rate-row-v1",
-    REPORT_RATE_ROW_BYTES,
-    |s: &ReportRateRow| if s.version == 1 {
-        Ok(())
-    } else {
-        Err(CanonicalShapeError::new("rate row version"))
-    }
+    REPORT_RATE_ROW_BYTES
 );
 
 #[cfg(test)]
 mod tests;
 
-body!(
-    ReportMeta,
-    "space-report-metadata-v1",
-    REPORT_META_BYTES,
-    |s: &ReportMeta| if s.version == 1 {
-        Ok(())
-    } else {
-        Err(CanonicalShapeError::new("report metadata version"))
-    }
-);
-
-impl std::fmt::Debug for ReportEvidence {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReportEvidence([PRIVATE])")
-    }
-}
-
-impl std::fmt::Debug for ReportStatement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReportStatement([PRIVATE])")
-    }
-}
-
-impl std::fmt::Debug for ReportStatusStatement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReportStatusStatement([PRIVATE])")
-    }
-}
+body!(ReportMeta, "space-report-metadata-v1", REPORT_META_BYTES);

@@ -207,3 +207,23 @@ fn reporting_maintenance_cross_room_saturation_releases_admission() {
     producer.join().unwrap();
     eventually(|| pending_count(&maintenance) == 0);
 }
+
+#[test]
+fn reporting_empty_demotion_starts_no_background_store_owner() {
+    let (owner, member, room) = moderators();
+    owner
+        .app
+        .scoped_rooms()
+        .remove_admin(owner.device(), room, member.id, now().unwrap())
+        .unwrap();
+    exchange(&owner, &member, room);
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .reporting
+            .maintenance
+            .get()
+            .is_none()
+    );
+}

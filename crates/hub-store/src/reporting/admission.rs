@@ -2,7 +2,7 @@ use super::*;
 
 fn meta(s: &ReportStatement, expires: u64) -> ReportMeta {
     ReportMeta {
-        version: 1,
+        version: WireVersion::new(),
         reporter: s.reporter,
         target_kind: s.target_kind,
         target_account: s.target_account,
@@ -11,7 +11,7 @@ fn meta(s: &ReportStatement, expires: u64) -> ReportMeta {
         reason: s.reason,
         created_at_ms: s.created_at_ms,
         expires_at_ms: expires,
-        state: 0,
+        state: ReportState::Open,
         receipts: BoundedVec::new(vec![]).expect("empty receipts"),
         ext: Default::default(),
     }
@@ -66,13 +66,7 @@ impl Store {
             .created_at_ms
             .saturating_add(REPORT_TTL_MS)
             .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-        let row = ReportRow {
-            version: 1,
-            report: ReportBytes::from_value(r)?,
-            expires_at_ms: expires,
-            ext: Default::default(),
-        };
-        let bytes = encode_canonical_body(&row)?;
+        let bytes = encode_canonical_body(r)?;
         check_capacity(&write, s)?;
         if direct {
             charge_rate(&write, s, now)?;
@@ -100,7 +94,7 @@ fn check_capacity(
         let (_, v) = item?;
         room_records += 1;
         if let Ok(m) = decode_canonical_body::<ReportMeta>(v.value())
-            && m.state == 0
+            && m.state == ReportState::Open
         {
             count += 1;
             if m.reporter == s.reporter {
@@ -142,7 +136,7 @@ fn charge_rate(
     rates.insert(
         rk.as_slice(),
         encode_canonical_body(&ReportRateRow {
-            version: 1,
+            version: WireVersion::new(),
             times: BoundedVec::new(times).expect("at most ten admissions"),
             ext: Default::default(),
         })?

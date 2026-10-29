@@ -4,7 +4,6 @@ import { privateReports } from "../bridge/reportingBridge";
 import { scopedMessageReport, reportStore } from "../features/reporting/reportStore";
 import { fetchScopedSpaceMembers } from "../features/scopedSpaces/scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
-import { reportQueueStore } from "../features/reporting/reportQueueStore";
 import { previewIds } from "../../e2e/preview/index.mjs";
 /** Seeds real report components through the preview backend, without replacing UI markup. */
 export async function seedReportingPreview(
@@ -23,7 +22,7 @@ export async function seedReportingPreview(
   }
   const space = previewIds.space("tokyo");
   if (view === "queue") {
-    reportQueueStore.getState().open(account, space);
+    reportStore.getState().openQueue(account, space);
     return;
   }
   await fetchScopedSpaceMembers(scopedSpaceQueryStore, space);

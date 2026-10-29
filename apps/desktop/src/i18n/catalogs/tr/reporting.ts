@@ -26,9 +26,9 @@ export const reportingMessages = {
   include: "Şikayet edilen mesajları ekle",
   block: "Bu kişiyi ayrıca engelle",
   consent:
-    "Şikayet kimliği, neden, not, hesap/Space/mesaj kimlikleri, Space adı ve mesaj zamanları paylaşılır. Mesaj metinleri paylaşılmaz.",
+    "Şikayet kimliği, neden, not, hesap/Space/mesaj kimlikleri ve şikayet zamanı paylaşılır. Mesaj metinleri ve zamanları paylaşılmaz.",
   consentIncluded:
-    "Şikayet kimliği, neden, not, hesap/Space/mesaj kimlikleri, Space adı ve mesaj zamanları ile önizlemedeki mesaj metinleri paylaşılır.",
+    "Şikayet kimliği, neden, not, hesap/Space/mesaj kimlikleri ve şikayet zamanı ile önizlenen mesaj metinleri, yazarları ve zamanları paylaşılır.",
   destination: (name: string) => `${name} moderatörlerine`,
   sent: "Şikayet moderatörlere ulaştı",
   pending: "Kaydedildi; bir moderatör bekleniyor",
@@ -39,10 +39,10 @@ export const reportingMessages = {
   open: "Bekliyor",
   empty: "Şikayet yok",
   more: "Daha fazla yükle",
+  spaceFull: "Şikayet alanı dolu. Moderatörlerin incelemesini bekleyin.",
   error: "İşlem tamamlanamadı. Tekrar dene.",
   matches: "Mesajla eşleşiyor",
   differs: "Mesajdan farklı",
   notCheckable: "Kontrol edilemiyor",
-  truncated: "Kısaltıldı",
   messageDeleted: "Mesaj silindi",
 } as const;

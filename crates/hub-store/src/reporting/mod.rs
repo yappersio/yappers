@@ -8,6 +8,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomId},
     reporting::*,
+    wire::WireVersion,
 };
 pub use maintenance::ReportMaintenance;
 use maintenance::cleanup;
@@ -29,8 +30,8 @@ pub const MAX_ENTRIES: usize = 16384;
 const MAX_ROOM_RATES: usize = 256;
 const MAX_RATES: usize = 4096;
 const fn book_bytes(reports: usize, entries: usize, rates: usize) -> usize {
-    reports * (REPORT_ROW_BYTES + 64)
-        + entries * (REPORT_META_BYTES + REPORT_STATUS_ROW_BYTES + 128)
+    reports * (SIGNED_REPORT_BYTES + 64)
+        + entries * (REPORT_META_BYTES + SIGNED_REPORT_STATUS_BYTES + 128)
         + rates * (REPORT_RATE_ROW_BYTES + 64)
 }
 const _: () = assert!(book_bytes(MAX_REPORTS, MAX_ENTRIES, MAX_RATES) <= REPORT_BOOK_BYTES);
@@ -87,18 +88,27 @@ fn rate_times(bytes: Option<&[u8]>, now: u64) -> Vec<u64> {
         .unwrap_or_default()
 }
 macro_rules! report_reader {
-    ($name:ident, $row:ty, $table:ident) => {
+    ($name:ident, $row:ty, $table:ident, $decode:expr) => {
         pub fn $name(&self, room: RoomId, id: ReportId) -> Result<Option<$row>, ReportStoreError> {
             let read = self.database().begin_read()?;
             Ok(read
                 .open_table($table)?
                 .get(key(room, id.as_bytes()).as_slice())?
-                .and_then(|v| decode_canonical_body(v.value()).ok()))
+                .and_then(|v| ($decode)(v.value()).ok()))
         }
     };
 }
 impl Store {
-    report_reader!(private_report_meta, ReportMeta, META);
+    pub fn has_private_reports(&self, room: RoomId) -> Result<bool, ReportStoreError> {
+        let read = self.database().begin_read()?;
+        Ok(read
+            .open_table(META)?
+            .range(key(room, &[0; 32]).as_slice()..=key(room, &[255; 32]).as_slice())?
+            .next()
+            .transpose()?
+            .is_some())
+    }
+    report_reader!(private_report_meta, ReportMeta, META, decode_canonical_body);
     pub fn private_report_metadata_page(
         &self,
         room: RoomId,
@@ -143,8 +153,15 @@ impl Store {
         Ok(rate_times(rate.as_ref().map(|v| v.value()), now).len() < 10)
     }
 
-    report_reader!(private_report, ReportRow, REPORTS);
-    report_reader!(private_report_status, ReportStatusRow, STATUSES);
+    report_reader!(private_report, ReportBytes, REPORTS, |b: &[u8]| {
+        ReportBytes::from_bytes(b.to_vec())
+    });
+    report_reader!(
+        private_report_status,
+        ReportStatusBytes,
+        STATUSES,
+        |b: &[u8]| ReportStatusBytes::from_bytes(b.to_vec())
+    );
     pub fn merge_private_report_status(
         &self,
         status: &SignedReportStatus,
@@ -161,23 +178,16 @@ impl Store {
             return Err(ReportStoreError::Invalid);
         }
         if let Some(held) = self.private_report_status(s.room_id, s.report_id)?
-            && !status.wins_over(&held.status.decode()?)?
+            && !status.wins_over(&held.decode()?)?
         {
             return Ok(false);
         }
         m.state = s.state;
         let write = self.begin_durable_write()?;
         let id = key(s.room_id, s.report_id.as_bytes());
-        write.open_table(STATUSES)?.insert(
-            id.as_slice(),
-            encode_canonical_body(&ReportStatusRow {
-                version: 1,
-                status: ReportStatusBytes::from_value(status)?,
-                expires_at_ms: m.expires_at_ms,
-                ext: Default::default(),
-            })?
-            .as_slice(),
-        )?;
+        write
+            .open_table(STATUSES)?
+            .insert(id.as_slice(), encode_canonical_body(status)?.as_slice())?;
         write
             .open_table(META)?
             .insert(id.as_slice(), encode_canonical_body(&m)?.as_slice())?;
@@ -191,6 +201,7 @@ impl Store {
         id: ReportId,
         reporter: AccountId,
         peer: AccountId,
+        delivered: bool,
     ) -> Result<bool, ReportStoreError> {
         let Some(mut m) = self.private_report_meta(room, id)? else {
             return Ok(false);
@@ -206,6 +217,10 @@ impl Store {
         m.receipts = BoundedVec::new(receipts).expect("at most eight receipts");
         let write = self.begin_durable_write()?;
         let key = key(room, id.as_bytes());
+        if delivered && m.state == ReportState::Open {
+            m.state = ReportState::Delivered;
+            write.open_table(REPORTS)?.remove(key.as_slice())?;
+        }
         write
             .open_table(META)?
             .insert(key.as_slice(), encode_canonical_body(&m)?.as_slice())?;

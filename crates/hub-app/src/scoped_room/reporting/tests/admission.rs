@@ -16,8 +16,7 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
         .store()
         .private_report(room, id)
         .unwrap()
-        .unwrap()
-        .report;
+        .unwrap();
     let uc = owner.app.scoped_rooms();
     let mut events = owner.app.subscribe_state_invalidations();
     assert_eq!(
@@ -75,14 +74,20 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
             .unwrap()
             .0
     );
-    uc.resolve_report(owner.device(), room, id, 1, 1101)
+    uc.resolve_report(owner.device(), room, id, ReportState::Dismissed, 1101)
         .unwrap();
     uc.receive_report(room, member.id, topic(room).unwrap(), bytes, 1102)
         .unwrap();
-    assert_eq!(uc.reports(room, None, 1102).unwrap().rows[0].meta.state, 1);
-    uc.resolve_report(owner.device(), room, id, 2, 1103)
+    assert_eq!(
+        uc.reports(room, None, 1102).unwrap().rows[0].meta.state,
+        ReportState::Dismissed
+    );
+    uc.resolve_report(owner.device(), room, id, ReportState::Resolved, 1103)
         .unwrap();
-    assert_eq!(uc.reports(room, None, 1103).unwrap().rows[0].meta.state, 2);
+    assert_eq!(
+        uc.reports(room, None, 1103).unwrap().rows[0].meta.state,
+        ReportState::Resolved
+    );
 }
 
 #[test]

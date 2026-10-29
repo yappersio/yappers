@@ -1118,7 +1118,11 @@ pub(super) fn state(
     app: &HubApp,
     room_id: RoomId,
 ) -> Result<Arc<GovernanceState>, ScopedRoomError> {
-    with(app, room_id, |governance| Ok(governance.read()))
+    let (state, committed) = with(app, room_id, |g| Ok((g.read(), g.uncommitted.is_none())))?;
+    if committed {
+        super::reporting::permissions_changed(app, room_id, None, &state);
+    }
+    Ok(state)
 }
 
 /// Whether an anchor naming `heads` holds the loss `loss` in `room_id`'s

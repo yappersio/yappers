@@ -1,3 +1,8 @@
+import { useStore } from "zustand";
+import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
+import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
+import { mayReadReports } from "./reportPermissions";
+import { reportErrorMessage } from "./reportModel";
 import { watchReportDelivery } from "./watchReportDelivery";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -22,7 +27,6 @@ import {
   type ReportTarget,
 } from "./reportModel";
 import { reportStore } from "./reportStore";
-import { reportQueueStore } from "./reportQueueStore";
 import { ScopedReports } from "./ScopedReports";
 import "./reporting.css";
 const randomHex = (size: number) =>
@@ -31,47 +35,38 @@ const randomHex = (size: number) =>
     .join("");
 export function ReportOwner() {
   const { messages } = useI18n();
-  const queue = reportQueueStore();
-  const target = reportStore((s) => s.target),
-    account = reportStore((s) => s.account);
+  const { overlay, close } = reportStore();
   const load = useCanonicalStore((s) => s.loadState);
   const current =
     load.kind === "ready" && load.snapshot.account.state === "ready"
       ? load.snapshot.account.accountId
       : "";
+  const list = useStore(scopedSpaceQueryStore, (s) =>
+    s.accountId === current ? s.entries[SCOPED_SPACE_LIST_KEY] : undefined);
+  const permissions = list?.kind === "spaceList" && overlay.kind === "queue"
+    ? list.spaces.find((s) => s.spaceId === overlay.space)?.permissions ?? [] : [];
   useEffect(() => {
-    if (target && account !== current) reportStore.getState().close();
-  }, [target, account, current]);
-  useEffect(() => {
-    if (queue.space && queue.account !== current) queue.close();
-  }, [queue, current]);
-  if (queue.space && queue.account === current)
-    return (
-      <HubSheet
-        presentation="overlay"
-        open
-        width={480}
-        onClose={queue.close}
-        title={messages.reporting.reports}
-        closeLabel={messages.common.close}
-      >
-        <SheetPanel>
-          <ScopedReports spaceId={queue.space} />
-        </SheetPanel>
-      </HubSheet>
-    );
-  return target && account === current ? (
+    if (overlay.kind !== "closed" && overlay.account !== current) close();
+  }, [overlay, close, current]);
+  if (overlay.kind === "closed" || overlay.account !== current) return null;
+  if (overlay.kind === "queue" && !mayReadReports(permissions)) return null;
+  return overlay.kind === "queue" ? (
+    <HubSheet presentation="overlay" open width={480} onClose={close}
+      title={messages.reporting.reports} closeLabel={messages.common.close}>
+      <SheetPanel><ScopedReports spaceId={overlay.space} permissions={permissions} /></SheetPanel>
+    </HubSheet>
+  ) : (
     <ReportSheet
-      key={`${account}:${target.kind}:${target.accountId}:${target.messageId}:${target.spaceId}`}
-      target={target}
-      account={account}
+      key={`${current}:${overlay.target.kind}:${overlay.target.accountId}:${overlay.target.messageId}:${overlay.target.spaceId}`}
+      target={overlay.target} account={current}
     />
-  ) : null;
+  );
 }
 export function ReportSheet({ target, account }: { target: ReportTarget; account: string }) {
   const { messages } = useI18n(),
     text = messages.reporting;
   const confirm = useConfirm();
+  const overlayAtOpen = reportStore.getState().overlay;
   const [draft, setDraft] = useState<ReportDraft>(() => ({
     nonce: randomHex(16),
     createdAtMs: Date.now(),
@@ -123,7 +118,8 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
         isCurrent: () => {
           const state = canonicalStore.getState().loadState;
           return (
-            reportStore.getState().target === target &&
+            reportStore.getState().overlay.kind === "compose" &&
+            reportStore.getState().overlay === overlayAtOpen &&
             state.kind === "ready" &&
             state.snapshot.account.state === "ready" &&
             state.snapshot.account.accountId === account
@@ -159,8 +155,8 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
             progress.current.blocked = true;
           }
           return { ok: true } as const;
-        } catch {
-          return { ok: false, message: text.error } as const;
+        } catch (error) {
+          return { ok: false, message: reportErrorMessage(error, text) } as const;
         } finally {
           setBusy(false);
         }
@@ -231,7 +227,7 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
                 <blockquote key={e.messageId}>
                   <time>{new Date(e.createdAtMs).toLocaleString()}</time>
                   <p dir="auto">{e.text}</p>
-                  {e.truncated && <small>{text.truncated}</small>}
+
                 </blockquote>
               ))}
             </div>

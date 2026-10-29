@@ -19,13 +19,7 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         .scoped_rooms()
         .submit_report(owner.device(), s, at)
         .unwrap();
-    let report = owner
-        .app
-        .store()
-        .private_report(room, id)
-        .unwrap()
-        .unwrap()
-        .report;
+    let report = owner.app.store().private_report(room, id).unwrap().unwrap();
     member
         .app
         .scoped_rooms()
@@ -36,23 +30,22 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
     for queue in [&first, &sibling] {
         queue.set_report_access(owner.id, member.id, true, true, true);
         assert!(send_report(queue, topic(room).unwrap(), report.clone()));
-        assert!(!queue.report_known(id));
+        assert!(!queue.reports().has_report(id));
     }
     owner
         .app
         .scoped_rooms()
-        .resolve_report(owner.device(), room, id, 2, at)
+        .resolve_report(owner.device(), room, id, ReportState::Resolved, at)
         .unwrap();
     let status = owner
         .app
         .store()
         .private_report_status(room, id)
         .unwrap()
-        .unwrap()
-        .status;
+        .unwrap();
     let hash = report_status_id(status.decode().unwrap().statement.as_bytes());
     send_statuses(&first, topic(room).unwrap(), vec![status.clone()]);
-    assert_eq!(first.pending_report_status(hash), None);
+    assert_eq!(first.reports().pending_status(hash), None);
     receive_stored(
         &owner.app,
         room,
@@ -66,9 +59,9 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         now().unwrap(),
     )
     .unwrap();
-    assert!(first.report_known(id));
-    assert!(!sibling.report_known(id));
-    assert_eq!(first.pending_report_status(hash), None);
+    assert!(first.reports().has_report(id));
+    assert!(!sibling.reports().has_report(id));
+    assert_eq!(first.reports().pending_status(hash), None);
     receive_stored(
         &owner.app,
         room,
@@ -83,8 +76,8 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         now().unwrap(),
     )
     .unwrap();
-    assert_eq!(first.pending_report_status(hash), Some(id));
-    assert!(!first.report_status_known(id, hash));
+    assert_eq!(first.reports().pending_status(hash), Some(id));
+    assert!(!first.reports().has_version(id, Some(hash)));
     member
         .app
         .scoped_rooms()
@@ -105,22 +98,20 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         now().unwrap(),
     )
     .unwrap();
-    assert!(first.report_status_known(id, hash));
-    assert!(!sibling.report_status_known(id, hash));
+    assert!(first.reports().has_version(id, Some(hash)));
+    assert!(!sibling.reports().has_version(id, Some(hash)));
     first.mark_report_unsupported();
-    assert!(first.report_unsupported());
-    assert!(
-        !first
-            .enqueue_required(RoomScopedFrame {
-                version: WireVersion::new(),
-                kind: RoomScopedFrameKind::ReportRelay {
-                    topic: topic(room).unwrap(),
-                    entries: BoundedVec::new(vec![report]).unwrap(),
-                    ext: Default::default()
-                }
-            })
-            .unwrap()
-    );
+    assert!(!first.report_frame(
+        RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::ReportRelay {
+                topic: topic(room).unwrap(),
+                entries: BoundedVec::new(vec![report]).unwrap(),
+                ext: Default::default()
+            }
+        },
+        0
+    ));
 }
 
 #[test]
@@ -167,7 +158,7 @@ fn reporting_wrong_author_manifests_are_refused_for_report_and_status() {
                 .unwrap()
                 .current_manifest()
                 .manifest_id,
-            state: 2,
+            state: ReportState::Resolved,
             created_at_ms: 1100,
             ext: Default::default(),
         })
@@ -214,7 +205,7 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
                 .unwrap()
                 .current_manifest()
                 .manifest_id,
-            state: 2,
+            state: ReportState::Resolved,
             created_at_ms: 1100,
             ext: Default::default(),
         })
@@ -238,13 +229,7 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
         .appoint_admin(owner.device(), room, member.id, 1050)
         .unwrap();
     exchange(&owner, &member, room);
-    let report = owner
-        .app
-        .store()
-        .private_report(room, id)
-        .unwrap()
-        .unwrap()
-        .report;
+    let report = owner.app.store().private_report(room, id).unwrap().unwrap();
     member
         .app
         .scoped_rooms()
@@ -253,15 +238,14 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
     member
         .app
         .scoped_rooms()
-        .resolve_report(member.device(), room, id, 2, 1100)
+        .resolve_report(member.device(), room, id, ReportState::Resolved, 1100)
         .unwrap();
     let decision = member
         .app
         .store()
         .private_report_status(room, id)
         .unwrap()
-        .unwrap()
-        .status;
+        .unwrap();
     owner
         .app
         .scoped_rooms()
@@ -295,6 +279,6 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
             .rows[0]
             .meta
             .state,
-        2
+        ReportState::Resolved
     );
 }

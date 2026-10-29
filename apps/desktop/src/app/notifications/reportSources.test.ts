@@ -89,7 +89,7 @@ it("prunes departed Space bookkeeping and fetches rejoined Spaces afresh", async
   show(all);
   vi.mocked(privateReportFacts).mockImplementation(async (accountId, spaceId) => ({
     accountId, spaceId, nextCursor: null,
-    rows: [{ reportId: "r", state: 0, createdAtMs: 0 }],
+    rows: [{ reportId: "r", state: "open", createdAtMs: 0 }],
   }));
   const emit = vi.fn();
   const reports = source({ emit, allowed: () => true });

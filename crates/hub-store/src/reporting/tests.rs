@@ -63,7 +63,8 @@ fn reporting_receipt_is_durable_and_retry_does_not_charge_rate_again() {
                     room,
                     r.report_id,
                     AccountId::from_bytes([9; 32]),
-                    AccountId::from_bytes([8; 32])
+                    AccountId::from_bytes([8; 32]),
+                    false
                 )
                 .unwrap()
         );
@@ -73,7 +74,8 @@ fn reporting_receipt_is_durable_and_retry_does_not_charge_rate_again() {
                     room,
                     r.report_id,
                     reporter,
-                    AccountId::from_bytes([8; 32])
+                    AccountId::from_bytes([8; 32]),
+                    false
                 )
                 .unwrap()
         );
@@ -126,23 +128,23 @@ fn reporting_terminal_wins_converges_and_unknown_report_has_no_status() {
     };
     assert!(
         store
-            .merge_private_report_status(&status(1, r.report_id), 1001)
+            .merge_private_report_status(&status(ReportState::Dismissed, r.report_id), 1001)
             .is_err()
     );
     store.admit_private_report_from(&r, 1000, true).unwrap();
     assert!(
         store
-            .merge_private_report_status(&status(1, r.report_id), 1001)
+            .merge_private_report_status(&status(ReportState::Dismissed, r.report_id), 1001)
             .unwrap()
     );
     assert!(
         store
-            .merge_private_report_status(&status(2, r.report_id), 1001)
+            .merge_private_report_status(&status(ReportState::Resolved, r.report_id), 1001)
             .unwrap()
     );
     assert!(
         !store
-            .merge_private_report_status(&status(1, r.report_id), 1001)
+            .merge_private_report_status(&status(ReportState::Dismissed, r.report_id), 1001)
             .unwrap()
     );
     assert!(!store.admit_private_report_from(&r, 1001, true).unwrap());
@@ -151,14 +153,13 @@ fn reporting_terminal_wins_converges_and_unknown_report_has_no_status() {
             .private_report_status(room, r.report_id)
             .unwrap()
             .unwrap()
-            .status
             .decode()
             .unwrap()
             .statement
             .decode()
             .unwrap()
             .state,
-        2
+        ReportState::Resolved
     );
     store
         .maintain_private_reports(Some(room), 1001, &[], Some(AccountId::from_bytes([9; 32])))
@@ -184,10 +185,10 @@ fn reporting_receipts_count_distinct_accounts_and_empty_purge_is_read_only() {
     let a = AccountId::from_bytes([8; 32]);
     let b = AccountId::from_bytes([9; 32]);
     store
-        .receipt_private_report_by(room, report.report_id, reporter, a)
+        .receipt_private_report_by(room, report.report_id, reporter, a, false)
         .unwrap();
     store
-        .receipt_private_report_by(room, report.report_id, reporter, a)
+        .receipt_private_report_by(room, report.report_id, reporter, a, false)
         .unwrap();
     assert_eq!(
         store
@@ -199,7 +200,7 @@ fn reporting_receipts_count_distinct_accounts_and_empty_purge_is_read_only() {
         1
     );
     store
-        .receipt_private_report_by(room, report.report_id, reporter, b)
+        .receipt_private_report_by(room, report.report_id, reporter, b, false)
         .unwrap();
     assert_eq!(
         store

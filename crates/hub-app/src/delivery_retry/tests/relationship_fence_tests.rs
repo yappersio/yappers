@@ -49,12 +49,22 @@ pub(super) struct RelationshipAccountFixture {
 
 impl RelationshipAccountFixture {
     pub(super) fn new(mnemonic: &str, marker: u8) -> Self {
+        Self::with_endpoint(
+            mnemonic,
+            marker,
+            IrohSecretKey::from_bytes(&[marker.wrapping_add(20); 32]),
+        )
+    }
+    pub(super) fn with_endpoint(
+        mnemonic: &str,
+        marker: u8,
+        endpoint_secret: IrohSecretKey,
+    ) -> Self {
         let root = AccountMnemonic::import(mnemonic)
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap());
-        let endpoint_secret = IrohSecretKey::from_bytes(&[marker.wrapping_add(20); 32]);
         let authorize = root
             .authorize_device(
                 device.as_ref(),

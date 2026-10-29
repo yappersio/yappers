@@ -18,9 +18,15 @@ impl ScopedRoomUseCases {
             if let Some(m) = store.private_report_meta(room, id)? {
                 if !state.is_member(peer)
                     || !is_report_moderator(&state, local)
-                    || m.target_account
-                        .is_some_and(|target| target == local || target == peer)
-                    || (!is_report_moderator(&state, peer) && m.reporter != peer)
+                    || m.target_account == Some(local)
+                    || !transport::sharing(
+                        peer,
+                        is_report_moderator(&state, peer),
+                        local,
+                        m.reporter,
+                        m.target_account,
+                    )
+                    || m.target_account == Some(peer)
                 {
                     return Err(ReportError::Denied);
                 }
@@ -30,8 +36,13 @@ impl ScopedRoomUseCases {
             let unverified = report.statement.decode()?;
             if !recipient(&state, local, unverified.target_account)
                 || !state.is_member(peer)
-                || (peer != unverified.reporter
-                    && !recipient(&state, peer, unverified.target_account))
+                || !transport::sharing(
+                    peer,
+                    is_report_moderator(&state, peer),
+                    local,
+                    unverified.reporter,
+                    unverified.target_account,
+                )
                 || unverified.target_account == Some(peer)
                 || state.is_banned(unverified.reporter)
             {
@@ -88,7 +99,7 @@ impl ScopedRoomUseCases {
                 return Err(ReportError::Denied);
             }
             if let Some(held) = store.private_report_status(room, st.report_id)?
-                && held.status == status
+                && held == status
             {
                 return Ok(());
             }
@@ -128,9 +139,29 @@ impl ScopedRoomUseCases {
             {
                 return Err(ReportError::Denied);
             }
+            let needed = required(
+                &state,
+                state.report_moderator_count(),
+                local,
+                m.target_account,
+            );
+            let received = m
+                .receipts
+                .as_slice()
+                .iter()
+                .copied()
+                .chain((!m.receipts.as_slice().contains(&peer)).then_some(peer))
+                .filter(|id| *id != local && recipient(&state, *id, m.target_account))
+                .count();
             if m.reporter == local
                 && peer != local
-                && store.receipt_private_report_by(room, id, local, peer)?
+                && store.receipt_private_report_by(
+                    room,
+                    id,
+                    local,
+                    peer,
+                    needed > 0 && received >= needed,
+                )?
             {
                 invalidate_reports(&self.app, room, None);
             }

@@ -1,3 +1,4 @@
+import { commandErrorCode } from "../../bridge/commandErrors";
 /** Pure evidence selection, consent payload and local comparison. */
 export const REASONS = [1, 2, 3, 4, 5, 6, 7] as const;
 export interface Evidence {
@@ -6,7 +7,6 @@ export interface Evidence {
   authorId: string;
   createdAtMs: number;
   text: string;
-  truncated: boolean;
 }
 export interface ReportTarget {
   kind: "message" | "person" | "space";
@@ -52,31 +52,30 @@ export function selectEvidence(
   const conversation = messages.filter((message) => message.channelId === channelId);
   const index = conversation.findIndex((message) => message.messageId === messageId);
   if (index < 0) return [];
-  return conversation.slice(Math.max(0, index - 5), index + 1).map((message) => {
-    const chars = [...message.text];
-    return {
-      ...message,
-      text: chars.slice(0, 4000).join(""),
-      truncated: message.truncated || chars.length > 4000,
-    };
-  });
-}
-export function evidenceCheck(
-  snapshot: Evidence,
-  canonical: Evidence | null,
-): "matches" | "differs" | "notCheckable" {
-  if (canonical === null) return "notCheckable";
-  return snapshot.channelId === canonical.channelId &&
-    snapshot.messageId === canonical.messageId &&
-    snapshot.authorId === canonical.authorId &&
-    snapshot.createdAtMs === canonical.createdAtMs &&
-    (snapshot.truncated
-      ? canonical.text.startsWith(snapshot.text)
-      : snapshot.text === canonical.text)
-    ? "matches"
-    : "differs";
+  return conversation.slice(Math.max(0, index - 5), index + 1).map((message) => ({
+    ...message,
+    text: [...message.text].slice(0, 4000).join(""),
+  }));
 }
 export function canSubmit(draft: ReportDraft): boolean {
   return REASONS.includes(draft.reason as 1)
     && validNote(draft.note) && draft.target.spaceId !== null;
+}
+
+export type ReportState = "open" | "dismissed" | "resolved" | "delivered";
+export const REPORT_PAGE_SIZE = 50;
+export const REPORT_MAX_PAGES = Math.ceil(4096 / REPORT_PAGE_SIZE);
+export function reportErrorMessage(error: unknown, text: { spaceFull: string; error: string }) {
+  return commandErrorCode(error) === "scoped_space_full" ? text.spaceFull : text.error;
+}
+
+export type QueuedReportRefresh = Readonly<{ refresh: boolean; more: boolean }>;
+export const NO_REPORT_REFRESH: QueuedReportRefresh = { refresh: false, more: false };
+export function queuedReportRefresh(pending: QueuedReportRefresh, cursor: string | null) {
+  return { refresh: pending.refresh || cursor === null, more: pending.more || cursor !== null };
+}
+export function nextReportRefresh(pending: QueuedReportRefresh, next: string | null) {
+  // Refresh dirty loaded pages before using their new cursor for Load more.
+  if (pending.refresh) return [null, { refresh: false, more: pending.more }] as const;
+  return [pending.more ? next ?? false : false, NO_REPORT_REFRESH] as const;
 }

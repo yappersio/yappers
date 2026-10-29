@@ -25,6 +25,7 @@ impl Maintenance {
         let store = Arc::downgrade(&app.store);
         let governances = Arc::downgrade(app.scoped_room_runtime.governances());
         let publisher = Arc::downgrade(&app.state_invalidations);
+        let seen = Arc::downgrade(&app.scoped_room_runtime.reporting.seen);
         #[cfg(test)]
         let gate = Arc::new(Mutex::new(()));
         #[cfg(test)]
@@ -52,7 +53,15 @@ impl Maintenance {
                     return;
                 };
                 let state = governances.upgrade().and_then(|g| g.current_state(room));
-                clean(&store, &publisher, room, request, state);
+                let complete = clean(&store, &publisher, room, request, state);
+                if let Some(seen) = seen.upgrade() {
+                    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                    if complete {
+                        seen.insert(room, ());
+                    } else {
+                        seen.remove(&room);
+                    }
+                }
                 #[cfg(test)]
                 active.store(false, std::sync::atomic::Ordering::SeqCst);
             }
@@ -101,9 +110,9 @@ fn clean(
     room: RoomId,
     request: Request,
     state: Option<Arc<GovernanceState>>,
-) {
+) -> bool {
     if state.is_none() && !request.purge {
-        return;
+        return false;
     }
     let moderator = state
         .as_ref()
@@ -118,6 +127,7 @@ fn clean(
         &banned,
         (request.purge || !moderator).then_some(request.local),
     );
+    let success = result.is_ok();
     if result.is_ok_and(|change| change == ReportMaintenance::ReportsChanged || request.invalidate)
     {
         let _ = publisher.publish(
@@ -125,4 +135,5 @@ fn clean(
             [StateInvalidationScope::SpaceReports { room_id: room }],
         );
     }
+    success
 }

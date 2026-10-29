@@ -1895,7 +1895,6 @@ enum LoopStep {
     HistoryWake,
     HistoryCapacity,
     ReportChanged,
-    RelayCapacity,
     Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
     /// ADR 0055 plan slice S23c2a: one command from this session's own
     /// `permit_commands` channel; `None` once every sender (every
@@ -2266,8 +2265,7 @@ async fn run_scoped_sync_loop_body(
                     ScopedSyncError::Protocol("writer task ended without reporting an error"),
                 )),
                 work = async { tokio::select! {
-                _ = queue.report_changes() => LoopStep::ReportChanged,
-                _ = queue.capacity_changed(), if queue.relay_pending() => LoopStep::RelayCapacity,
+                _ = queue.reports().changes() => LoopStep::ReportChanged,
                 _ = interval.tick() => LoopStep::Tick,
                 _ = app.sibling_wake.catchup.notified() => LoopStep::Tick,
                 _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
@@ -2352,14 +2350,10 @@ async fn run_scoped_sync_loop_body(
                 super::reporting::session_changed(app, room_id, peer_account_id, queue, false)
                     .await;
             }
-            LoopStep::RelayCapacity => {
-                queue.relay_resume();
-            }
             LoopStep::Tick => {
-                for id in queue.relay_retries(super::voice_presence::presence_now_ms().unwrap_or(0))
-                {
-                    queue.report_admitted(Some(id));
-                }
+                queue
+                    .reports()
+                    .tick(super::voice_presence::presence_now_ms().unwrap_or(0));
                 answered_digests.clear();
                 send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer)?;
                 // ADR 0055 plan slice S27a: piggybacks on the existing

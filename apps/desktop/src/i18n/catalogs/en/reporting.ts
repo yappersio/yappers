@@ -26,9 +26,9 @@ export const reportingMessages = {
   include: "Include the reported message(s)",
   block: "Also block this person",
   consent:
-    "Shares the report ID, reason, note, account/Space/message IDs, Space name and message times. Message texts are excluded.",
+    "Shares the report ID, reason, note, account/Space/message IDs and the report time. Message texts and message times are excluded.",
   consentIncluded:
-    "Shares the report ID, reason, note, account/Space/message IDs, Space name and message times, plus the previewed message texts.",
+    "Shares the report ID, reason, note, account/Space/message IDs and the report time, plus the previewed message texts, authors and times.",
   destination: (name: string) => `For ${name}'s moderators`,
   sent: "Report received by moderators",
   pending: "Saved; waiting for a moderator",
@@ -39,10 +39,10 @@ export const reportingMessages = {
   open: "Pending",
   empty: "No reports",
   more: "Load more",
+  spaceFull: "Reports are full. Wait for moderators to review them.",
   error: "Could not complete this action. Try again.",
   matches: "Matches the message",
   differs: "Differs from the message",
   notCheckable: "Not checkable",
-  truncated: "Truncated",
   messageDeleted: "Message deleted",
 } as const;

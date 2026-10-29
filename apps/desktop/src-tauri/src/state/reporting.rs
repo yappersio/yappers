@@ -20,7 +20,6 @@ pub struct ReportEvidenceInput {
     pub author_id: String,
     pub created_at_ms: u64,
     pub text: String,
-    pub truncated: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -57,14 +56,13 @@ pub struct ReportDto {
     reporter: String,
     can_open_message: bool,
     created_at_ms: u64,
-    target_kind: u8,
     target_account: Option<String>,
     channel_id: Option<String>,
     message_id: Option<String>,
     reason: u8,
     note: String,
     evidence: Vec<ReportEvidenceDto>,
-    state: u8,
+    state: ReportState,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +77,7 @@ pub struct ReportsResponse {
 pub struct ReportFactDto {
     report_id: String,
     created_at_ms: u64,
-    state: u8,
+    state: ReportState,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,11 +112,7 @@ fn evidence_verdict(
     if snapshot.message_id == message
         && snapshot.author_id == author
         && snapshot.created_at_ms == time
-        && (if snapshot.truncated {
-            text.starts_with(snapshot.text.as_str())
-        } else {
-            snapshot.text.as_str() == text
-        })
+        && snapshot.text.as_str() == text
     {
         "matches"
     } else {
@@ -131,13 +125,12 @@ mod tests {
     use super::*;
     #[test]
     fn reporting_evidence_distinguishes_matches_differences_and_unavailable_canonical_content() {
-        let mut snapshot = ReportEvidence {
+        let snapshot = ReportEvidence {
             channel_id: hub_core::ids::RoomChannelId::from_bytes([1; 32]),
             message_id: RoomOperationId::from_bytes([2; 32]),
             author_id: AccountId::from_bytes([3; 32]),
             created_at_ms: 1000,
             text: BoundedString::new("hello".into()).unwrap(),
-            truncated: false,
         };
         assert_eq!(evidence_verdict(&snapshot, None), "notCheckable");
         assert_eq!(
@@ -146,6 +139,13 @@ mod tests {
                 Some((snapshot.message_id, snapshot.author_id, 1000, "hello"))
             ),
             "matches"
+        );
+        assert_eq!(
+            evidence_verdict(
+                &snapshot,
+                Some((snapshot.message_id, snapshot.author_id, 1000, "hello world"))
+            ),
+            "differs"
         );
         assert_eq!(
             evidence_verdict(
@@ -173,14 +173,61 @@ mod tests {
             ),
             "differs"
         );
-        snapshot.truncated = true;
-        assert_eq!(
-            evidence_verdict(
-                &snapshot,
-                Some((snapshot.message_id, snapshot.author_id, 1000, "hello"))
-            ),
-            "matches"
-        );
+    }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn reporting_forged_target_cannot_open_or_delete_another_authors_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(dir.path())).unwrap();
+        state.create_account().await.unwrap();
+        let device = state.app.unlock_local_device_windows().unwrap();
+        let key = device.signing_device();
+        let uc = state.app.scoped_rooms();
+        let at = now_ms().unwrap();
+        let room = uc.create_space(key, "Reports", at).unwrap().room_id;
+        let channel = uc.create_channel(key, room, "general", at + 1).unwrap();
+        let message = uc
+            .send_text(key, room, channel, "canonical author", at + 2)
+            .unwrap();
+        let account = state.app.devices().list_readonly().unwrap().account_id;
+        let report = key
+            .sign_space_report(ReportStatement {
+                version: WireVersion::new(),
+                room_id: room,
+                reporter: account,
+                device_id: key.device_id(),
+                device_generation: key.generation(),
+                author_manifest_id: state
+                    .app
+                    .current_manifest_authority(account)
+                    .unwrap()
+                    .manifest()
+                    .manifest_id,
+                nonce: [1; 16],
+                created_at_ms: at + 3,
+                target_kind: 1,
+                target_account: Some(AccountId::from_bytes([99; 32])),
+                channel_id: Some(channel),
+                message_id: Some(message.operation_id),
+                reason: 1,
+                note: BoundedString::new(String::new()).unwrap(),
+                evidence: BoundedVec::new(vec![]).unwrap(),
+                ext: Default::default(),
+            })
+            .unwrap();
+        state
+            .app
+            .store()
+            .admit_private_report_from(&report, at + 3, false)
+            .unwrap();
+        device.lock();
+        let rows = state
+            .private_reports(encode_id(room.as_bytes()), None)
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].can_open_message);
     }
     #[test]
     fn reporting_input_refuses_unknown_fields_and_noncanonical_ids() {
@@ -197,7 +244,6 @@ mod tests {
                 author_id: "bad".into(),
                 created_at_ms: 1,
                 text: "private".into(),
-                truncated: false
             })
             .is_err()
         );
@@ -255,12 +301,12 @@ mod tests {
         assert_eq!(page.rows[0].report_id, receipt.report_id);
         assert_eq!(page.rows[0].note, "private note");
         state
-            .resolve_private_report(space_id.clone(), receipt.report_id, 2)
+            .resolve_private_report(space_id.clone(), receipt.report_id, ReportState::Resolved)
             .await
             .unwrap();
         assert_eq!(
             state.private_reports(space_id, None).await.unwrap().rows[0].state,
-            2
+            ReportState::Resolved
         );
     }
 }
@@ -271,7 +317,6 @@ fn evidence(input: ReportEvidenceInput) -> Result<ReportEvidence, DesktopStateEr
         author_id: parse_scoped_account_id(&input.author_id)?,
         created_at_ms: input.created_at_ms,
         text: BoundedString::new(input.text).map_err(|_| scoped_invalid_input())?,
-        truncated: input.truncated,
     })
 }
 enum ReportOperation {
@@ -310,7 +355,7 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(scoped_stale_binding());
         }
-        let next_cursor = if rows.len() > 50 {
+        let next_cursor = if rows.len() > REPORT_PAGE_SIZE {
             rows.pop();
             rows.last().map(|(id, _)| encode_id(id.as_bytes()))
         } else {
@@ -492,7 +537,7 @@ impl DesktopState {
                         .scoped_message_view(device, room, channel, message)
                         .ok()
                         .flatten()
-                        .is_some(),
+                        .is_some_and(|view| Some(view.author_account_id) == s.target_account),
                     _ => false,
                 };
                 let mut evidence = Vec::new();
@@ -522,7 +567,6 @@ impl DesktopState {
                             author_id: encode_id(e.author_id.as_bytes()),
                             created_at_ms: e.created_at_ms,
                             text: e.text.as_str().to_owned(),
-                            truncated: e.truncated,
                         },
                         check,
                     });
@@ -532,7 +576,6 @@ impl DesktopState {
                     reporter: encode_id(s.reporter.as_bytes()),
                     can_open_message,
                     created_at_ms: s.created_at_ms,
-                    target_kind: s.target_kind,
                     target_account: s.target_account.map(|id| encode_id(id.as_bytes())),
                     channel_id: s.channel_id.map(|id| encode_id(id.as_bytes())),
                     message_id: s.message_id.map(|id| encode_id(id.as_bytes())),
@@ -567,11 +610,11 @@ impl DesktopState {
         &self,
         space_id: String,
         report_id: String,
-        state: u8,
+        state: ReportState,
     ) -> Result<(), DesktopStateError> {
         let room = parse_scoped_room_id(&space_id)?;
         let id = parse_scoped_operation_id(&report_id)?;
-        if !(1..=2).contains(&state) {
+        if !state.is_terminal() {
             return Err(scoped_invalid_input());
         }
         let app = self.app.clone();

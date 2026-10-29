@@ -1,3 +1,4 @@
+import type { ReportState } from "../../features/reporting/reportModel";
 import { INBOX_KINDS, inboxDefinition, type InboxKind } from "./inboxRegistry";
 export const INBOX_LIMIT = 500;
 export const INBOX_RECEIPT_LIMIT = 20;
@@ -58,7 +59,7 @@ export interface InboxItem extends InboxEvent {
 }
 export interface InboxFacts {
   reportSpaces?: ReadonlySet<string>;
-  reports?: Readonly<Record<string,Readonly<Record<string,number>>>>;
+  reports?: Readonly<Record<string, Readonly<Record<string, ReportState>>>>;
   contacts?: Readonly<
     Record<string, { state: string; requestId: string | null; canAccept: boolean }>
   >;
@@ -95,7 +96,9 @@ export function resolveInboxItem(item: InboxItem, facts: InboxFacts): InboxOutco
       const reports = facts.reports?.[source.space];
       if (reports === undefined) return null;
       const state = reports[source.report];
-      return state === 2 ? "handled" : state === 1 ? "dismissed" : state === undefined ? "gone" : null;
+      if (state === "resolved") return "handled";
+      if (state === "dismissed") return "dismissed";
+      return state === undefined ? "gone" : null;
     }
     case "friend": {
       if (!facts.contacts) return null;

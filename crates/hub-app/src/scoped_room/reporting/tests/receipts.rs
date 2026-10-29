@@ -10,8 +10,8 @@ fn descending_statuses(
     (at..at + 1000)
         .find_map(|time| {
             let pair = vec![
-                signed_status(author, room, ids[0], 2, time),
-                signed_status(author, room, ids[1], 2, time),
+                signed_status(author, room, ids[0], ReportState::Resolved, time),
+                signed_status(author, room, ids[1], ReportState::Resolved, time),
             ];
             (hash(&pair[0]) > hash(&pair[1])).then_some(pair)
         })
@@ -92,22 +92,20 @@ fn reporting_receipt_resumes_after_actual_writer_saturation() {
         .store()
         .private_report(room, id)
         .unwrap()
-        .unwrap()
-        .report;
+        .unwrap();
     assert!(send_report(&sender, topic(room).unwrap(), body));
     let payload = outgoing.try_recv().unwrap().frame;
-    while receiver.enqueue_bulk(payload.clone()).unwrap() {}
-    let tiny = RoomScopedFrame {
+    let filler = RoomScopedFrame {
         version: WireVersion::new(),
-        kind: RoomScopedFrameKind::ReportReceipt {
+        kind: RoomScopedFrameKind::HeadsDigest {
             topic: topic(room).unwrap(),
-            reports: BoundedVec::new(vec![id]).unwrap(),
-            ext: Default::default(),
+            digest: hub_core::room_scoped_session::RoomScopedHeadsDigest::from_bytes([1; 32]),
+            request: false,
         },
     };
-    while receiver.enqueue_required(tiny.clone()).unwrap() {}
+    while receiver.enqueue_bulk(filler.clone()).unwrap() {}
+    while receiver.enqueue_required(filler.clone()).unwrap() {}
     deliver(&owner, &member, room, &receiver, payload, at);
-    assert!(receiver.relay_pending());
     assert!(
         !member
             .app
@@ -117,14 +115,17 @@ fn reporting_receipt_resumes_after_actual_writer_saturation() {
             .0
     );
     receiver.drain_queued_for_test();
-    receiver.relay_resume();
+    sender.reports().tick(at + 60_000);
+    offer_changes(&member.app, room, owner.id, &sender, Some(vec![id])).unwrap();
+    while let Ok(frame) = outgoing.try_recv() {
+        deliver(&owner, &member, room, &receiver, frame.frame, at + 60_000);
+    }
     let receipts = receiver.drain_queued_for_test();
     assert_eq!(receipts.len(), 1);
     for frame in receipts {
         deliver(&member, &owner, room, &sender, frame, at);
     }
-    assert!(!receiver.relay_pending());
-    assert!(sender.report_known(id));
+    assert!(sender.reports().has_report(id));
     assert!(
         member
             .app
@@ -133,4 +134,36 @@ fn reporting_receipt_resumes_after_actual_writer_saturation() {
             .unwrap()
             .0
     );
+}
+
+#[test]
+fn reporting_required_receipts_compact_outbox_and_allow_a_seventeenth_report() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let at = now().unwrap();
+    let uc = member.app.scoped_rooms();
+    for n in 1..=17 {
+        let time = at + n * REPORT_RATE_WINDOW_MS;
+        let id = submit(&member, room, n, time);
+        uc.receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
+            .unwrap();
+        let m = member
+            .app
+            .store()
+            .private_report_meta(room, id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.state, ReportState::Delivered);
+        assert_eq!(m.receipts.as_slice(), &[owner.id]);
+        assert!(
+            member
+                .app
+                .store()
+                .private_report(room, id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(uc.report_delivery(room, id).unwrap().0);
+    }
 }

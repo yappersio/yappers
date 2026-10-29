@@ -1,20 +1,20 @@
+import { REPORT_PAGE_SIZE } from "../features/reporting/reportModel";
 import { invoke } from "@tauri-apps/api/core";
 import { BridgeValidationError } from "./commandErrors";
 import { assertScopedId, assertSafeCount, array, record, exactKeys } from "./scopedValidation";
-import type { Evidence, ReportDraft } from "../features/reporting/reportModel";
+import type { Evidence, ReportDraft, ReportState } from "../features/reporting/reportModel";
 export interface ReportRow {
   reporter: string;
   canOpenMessage: boolean;
   reportId: string;
   createdAtMs: number;
-  targetKind: number;
   targetAccount: string | null;
   channelId: string | null;
   messageId: string | null;
   reason: number;
   note: string;
   evidence: (Evidence & { check: "matches" | "differs" | "notCheckable" })[];
-  state: number;
+  state: ReportState;
 }
 export interface ReportsPage {
   accountId: string;
@@ -37,7 +37,7 @@ export function parseReports(value: unknown, account: string, space: string): Re
   exactKeys(page, ["accountId", "spaceId", "rows", "nextCursor"], "Reports");
   if (page.accountId !== account || page.spaceId !== space) fail();
   const rows = array(page.rows, "Reports");
-  if (rows.length > 50) fail();
+  if (rows.length > REPORT_PAGE_SIZE) fail();
   for (const value of rows) {
     const row = record(value, "Report");
     assertScopedId(row.reporter, "Reporter");
@@ -51,7 +51,6 @@ export function parseReports(value: unknown, account: string, space: string): Re
         "canOpenMessage",
         "reportId",
         "createdAtMs",
-        "targetKind",
         "targetAccount",
         "channelId",
         "messageId",
@@ -63,12 +62,10 @@ export function parseReports(value: unknown, account: string, space: string): Re
       "Report",
     );
     if (
-      typeof row.targetKind !== "number" ||
       typeof row.reason !== "number" ||
-      typeof row.state !== "number" ||
-      ![1, 2, 3].includes(row.targetKind) ||
+      typeof row.state !== "string" ||
       ![1, 2, 3, 4, 5, 6, 7].includes(row.reason) ||
-      ![0, 1, 2].includes(row.state) ||
+      !["open", "dismissed", "resolved", "delivered"].includes(String(row.state)) ||
       typeof row.note !== "string" ||
       [...row.note].length > 500
     )
@@ -79,12 +76,12 @@ export function parseReports(value: unknown, account: string, space: string): Re
     if (evidence.length > 6) fail();
     for (const value of evidence) {
       const e = record(value, "Evidence");
+      exactKeys(e, ["channelId", "messageId", "authorId", "createdAtMs", "text", "check"], "Evidence");
       for (const key of ["channelId", "messageId", "authorId"]) assertScopedId(e[key], key);
       assertSafeCount(e.createdAtMs, "Evidence time");
       if (
         typeof e.text !== "string" ||
         [...e.text].length > 4000 ||
-        typeof e.truncated !== "boolean" ||
         !["matches", "differs", "notCheckable"].includes(String(e.check))
       )
         fail();
@@ -108,13 +105,13 @@ export function parseReportFacts(value: unknown, account: string, space: string)
   exactKeys(page, ["accountId", "spaceId", "rows", "nextCursor"], "Report facts");
   if (page.accountId !== account || page.spaceId !== space) fail();
   const rows = array(page.rows, "Report facts");
-  if (rows.length > 50) fail();
+  if (rows.length > REPORT_PAGE_SIZE) fail();
   for (const value of rows) {
     const row = record(value, "Report fact");
     exactKeys(row, ["reportId", "createdAtMs", "state"], "Report fact");
     assertScopedId(row.reportId, "Report");
     assertSafeCount(row.createdAtMs, "Report time");
-    if (typeof row.state !== "number" || ![0, 1, 2].includes(row.state)) fail();
+    if (typeof row.state !== "string" || !["open", "dismissed", "resolved", "delivered"].includes(String(row.state))) fail();
   }
   if (page.nextCursor !== null) assertScopedId(page.nextCursor, "Report cursor");
   if (new Set(rows.map((row) => (row as ReportFact).reportId)).size !== rows.length) fail();
@@ -160,7 +157,7 @@ export async function submitReport(draft: ReportDraft) {
     hasRecipients: response.hasRecipients as boolean,
   };
 }
-export async function resolveReport(spaceId: string, reportId: string, terminal: 1 | 2) {
+export async function resolveReport(spaceId: string, reportId: string, terminal: "dismissed" | "resolved") {
   assertScopedId(spaceId, "Space");
   assertScopedId(reportId, "Report");
   await invoke("resolve_private_report", { spaceId, reportId, terminal });

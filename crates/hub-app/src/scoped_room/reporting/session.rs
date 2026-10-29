@@ -19,11 +19,7 @@ pub(super) fn session_context(
 }
 
 pub(super) fn send_report(queue: &WriterQueue, topic: RoomScopeId, report: ReportBytes) -> bool {
-    let Ok(id) = report.peek_id() else {
-        return false;
-    };
-    queue.relay_page(
-        id,
+    queue.report_frame(
         RoomScopedFrame {
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::ReportRelay {
@@ -50,27 +46,29 @@ pub(super) fn send_statuses(
                 return false;
             };
             let hash = report_status_id(signed.statement.as_bytes());
-            if !queue.report_known(s.report_id)
-                || queue.report_status_known(s.report_id, hash)
-                || queue.pending_report_status(hash).is_some()
+            if !queue.reports().has_report(s.report_id)
+                || queue.reports().has_version(s.report_id, Some(hash))
+                || queue.reports().pending_status(hash).is_some()
             {
                 return false;
             }
-            queue.remember_pending_report_status(s.report_id, hash);
+            queue.reports().sending_status(s.report_id, hash);
             true
         })
         .collect();
-    super::privileged_relay::pages(
-        queue,
-        entries.chunks(REPORT_WANTS).map(|part| RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportStatusRelay {
-                topic,
-                entries: BoundedVec::new(part.to_vec()).expect("status page"),
-                ext: Default::default(),
+    for part in entries.chunks(REPORT_WANTS) {
+        queue.report_frame(
+            RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::ReportStatusRelay {
+                    topic,
+                    entries: BoundedVec::new(part.to_vec()).expect("status page"),
+                    ext: Default::default(),
+                },
             },
-        }),
-    );
+            0,
+        );
+    }
 }
 pub(super) fn exchange(
     queue: &WriterQueue,
@@ -78,23 +76,27 @@ pub(super) fn exchange(
     offers: Vec<ReportOffer>,
     want: Vec<ReportId>,
 ) {
-    let frames = offers
+    for (offers, want) in offers
         .chunks(REPORT_OFFERS)
         .map(|part| (part.to_vec(), vec![]))
         .chain(
             want.chunks(REPORT_WANTS)
                 .map(|part| (vec![], part.to_vec())),
         )
-        .map(|(offers, want)| RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportExchange {
-                topic,
-                offers: BoundedVec::new(offers).expect("offer page"),
-                want: BoundedVec::new(want).expect("want page"),
-                ext: Default::default(),
+    {
+        queue.report_frame(
+            RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::ReportExchange {
+                    topic,
+                    offers: BoundedVec::new(offers).expect("offer page"),
+                    want: BoundedVec::new(want).expect("want page"),
+                    ext: Default::default(),
+                },
             },
-        });
-    super::privileged_relay::pages(queue, frames);
+            0,
+        );
+    }
 }
 pub(in crate::scoped_room) async fn session_changed(
     app: &Arc<HubApp>,
@@ -103,23 +105,17 @@ pub(in crate::scoped_room) async fn session_changed(
     queue: &WriterQueue,
     snapshot: bool,
 ) {
-    if !queue.begin_report_refresh(snapshot) {
-        return;
-    }
     let app = app.clone();
     let weak = queue.downgrade();
-    if !queue
-        .report_work(move || {
+    queue
+        .reports()
+        .work(move || {
             if let Some(queue) = weak.upgrade() {
-                let ids = queue.take_report_changes();
+                let ids = queue.reports().take_changes(snapshot);
                 let _ = offer_changes(&app, room, peer, &queue, ids);
-                queue.finish_report_refresh();
             }
         })
-        .await
-    {
-        queue.finish_report_refresh();
-    }
+        .await;
 }
 
 pub(super) fn offer_changes(
@@ -129,9 +125,6 @@ pub(super) fn offer_changes(
     queue: &WriterQueue,
     ids: Option<Vec<ReportId>>,
 ) -> Result<(), ReportError> {
-    if queue.report_unsupported() {
-        return Ok(());
-    }
     let (local, state) = session_context(&app.scoped_rooms(), room, peer, queue)?;
     let local_mod = is_report_moderator(&state, local);
     if !state.is_member(local) || !state.is_member(peer) {
@@ -163,32 +156,25 @@ pub(super) fn offer_changes(
     let moderators = state.report_moderator_count();
     let mut offers = Vec::new();
     for (id, m) in book {
-        if m.target_account == Some(peer)
+        if !transport::sharing(local, local_mod, peer, m.reporter, m.target_account)
             || (!local_mod
-                && (m.reporter != local
-                    || m.receipts
-                        .as_slice()
-                        .iter()
-                        .filter(|id| recipient(&state, **id, m.target_account))
-                        .count()
-                        >= required(&state, moderators, local, m.target_account)))
+                && (m
+                    .receipts
+                    .as_slice()
+                    .iter()
+                    .filter(|id| recipient(&state, **id, m.target_account))
+                    .count()
+                    >= required(&state, moderators, local, m.target_account)))
         {
             continue;
         }
         let status = app
             .store()
             .private_report_status(room, id)?
-            .map(|r| {
-                r.status
-                    .decode()
-                    .map(|s| report_status_id(s.statement.as_bytes()))
-            })
+            .map(|r| r.decode().map(|s| report_status_id(s.statement.as_bytes())))
             .transpose()?;
-        let known = status.map_or_else(
-            || queue.report_known(id),
-            |hash| queue.report_status_known(id, hash),
-        );
-        if !known && queue.relay_offer(id, status) {
+        let known = queue.reports().has_version(id, status);
+        if !known && queue.reports().offer(id, status) {
             offers.push(ReportOffer {
                 id,
                 reporter: m.reporter,
@@ -197,7 +183,7 @@ pub(super) fn offer_changes(
             });
         }
     }
-    exchange(queue, topic(room)?, offers, queue.take_report_wants());
+    exchange(queue, topic(room)?, offers, queue.reports().take_wants());
     Ok(())
 }
 pub(in crate::scoped_room) async fn received(
@@ -207,7 +193,7 @@ pub(in crate::scoped_room) async fn received(
     queue: &WriterQueue,
     frame: RoomScopedFrameKind,
 ) {
-    if !queue.report_ingress_allowed(&frame) {
+    if !queue.reports().accepts(&frame) {
         return;
     }
     let frame = RoomScopedFrame {
@@ -217,13 +203,14 @@ pub(in crate::scoped_room) async fn received(
     let Ok(bytes) = postcard::experimental::serialized_size(&frame) else {
         return;
     };
-    if !queue.relay_inbound(bytes) {
+    if !queue.reports().charge(bytes) {
         return;
     }
     let app = app.clone();
     let weak = queue.downgrade();
     queue
-        .report_work(move || {
+        .reports()
+        .work(move || {
             if let Some(queue) = weak.upgrade() {
                 let _ =
                     now().and_then(|at| receive_stored(&app, room, peer, &queue, frame.kind, at));
@@ -286,15 +273,17 @@ pub(super) fn send_receipts(
     let mut ext = ReportReceiptExt::default();
     ext.status_receipt = status.then_some(true);
     ext.retry_after_ms = retry;
-    super::privileged_relay::pages(
-        queue,
-        ids.chunks(REPORT_WANTS).map(|part| RoomScopedFrame {
-            version: WireVersion::new(),
-            kind: RoomScopedFrameKind::ReportReceipt {
-                topic,
-                reports: BoundedVec::new(part.to_vec()).expect("receipt page"),
-                ext: ext.clone(),
+    for part in ids.chunks(REPORT_WANTS) {
+        queue.report_frame(
+            RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::ReportReceipt {
+                    topic,
+                    reports: BoundedVec::new(part.to_vec()).expect("receipt page"),
+                    ext: ext.clone(),
+                },
             },
-        }),
-    );
+            0,
+        );
+    }
 }

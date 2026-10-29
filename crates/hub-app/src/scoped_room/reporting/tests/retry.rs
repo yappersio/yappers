@@ -57,43 +57,42 @@ fn reporting_body_and_status_refusals_retry_without_reconnect() {
         assert!(store.private_report_meta(room, id).unwrap().is_none());
         if let Some(held) = held {
             owner_uc
-                .resolve_report(owner.device(), room, held, 2, at + 1)
+                .resolve_report(owner.device(), room, held, ReportState::Resolved, at + 1)
                 .unwrap();
         }
-        assert!(a.relay_retries(at + 59_999).is_empty());
-        assert_eq!(a.relay_retries(at + 60_000), vec![id]);
+        assert!(a.reports().retries(at + 59_999).is_empty());
+        assert_eq!(a.reports().retries(at + 60_000), vec![id]);
         offer_changes(&member.app, room, owner.id, &a, Some(vec![id])).unwrap();
         turn(&member, &owner, room, &a, &mut af, &b, &mut bf, at + 60_000);
         assert!(uc.report_delivery(room, id).unwrap().0);
-        assert!(a.report_known(id));
+        assert!(a.reports().has_report(id));
         assert!(store.private_report(room, id).unwrap().is_some());
         if future_body {
             continue;
         }
 
         let future = at + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 120_000;
-        uc.resolve_report(member.device(), room, id, 2, future)
+        uc.resolve_report(member.device(), room, id, ReportState::Resolved, future)
             .unwrap();
         let status = member
             .app
             .store()
             .private_report_status(room, id)
             .unwrap()
-            .unwrap()
-            .status;
+            .unwrap();
         let hash = report_status_id(status.decode().unwrap().statement.as_bytes());
         send_statuses(&a, topic(room).unwrap(), vec![status]);
         turn(&member, &owner, room, &a, &mut af, &b, &mut bf, at + 60_000);
-        assert!(!a.report_status_known(id, hash));
+        assert!(!a.reports().has_version(id, Some(hash)));
         let due = at + 120_000;
-        assert!(a.relay_retries(due - 1).is_empty());
-        assert_eq!(a.relay_retries(due), vec![id]);
+        assert!(a.reports().retries(due - 1).is_empty());
+        assert_eq!(a.reports().retries(due), vec![id]);
         offer_changes(&member.app, room, owner.id, &a, Some(vec![id])).unwrap();
         turn(&member, &owner, room, &a, &mut af, &b, &mut bf, due);
-        assert!(a.report_status_known(id, hash));
+        assert!(a.reports().has_version(id, Some(hash)));
         assert_eq!(
             store.private_report_meta(room, id).unwrap().unwrap().state,
-            2
+            ReportState::Resolved
         );
     }
 }

@@ -113,7 +113,7 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
             device_id: DeviceId::from_bytes([3; 32]),
             device_generation: 1,
             author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
-            state: 2,
+            state: ReportState::Resolved,
             created_at_ms: 1001,
             ext: Default::default(),
         })
@@ -128,7 +128,7 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
     );
     assert_eq!(
         store.private_report_meta(room, id).unwrap().unwrap().state,
-        2
+        ReportState::Resolved
     );
     assert!(
         !store
@@ -153,7 +153,7 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
             .private_report_metadata_page(room, None, 1001, MAX_ROOM_ENTRIES)
             .unwrap()
             .iter()
-            .all(|(_, m)| m.state != 0)
+            .all(|(_, m)| m.state != ReportState::Open)
     );
 }
 
