@@ -32,7 +32,6 @@ export const callsMessages = {
   incomingLabel: "Incoming call",
   incomingCaption: "Incoming voice call",
   accept: "Accept",
-  accepting: "Accepting…",
   decline: "Decline",
   acceptCall: (name: string) => `Accept the call from ${name}`,
   declineCall: (name: string) => `Decline the call from ${name}`,
@@ -52,7 +51,6 @@ export const callsMessages = {
   cancelCallLabel: (name: string) => `Cancel the call to ${name}`,
   hangUp: "Hang up",
   hangUpLabel: (name: string) => `Hang up on ${name}`,
-  peerVolumeLabel: (name: string) => `Volume for ${name}`,
 
   // The call panel in the nav footer.
   panelLabel: "Voice call",

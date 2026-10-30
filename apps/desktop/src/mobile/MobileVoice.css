@@ -5,19 +5,12 @@
   .mobile-voice-header strong { display:block; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .mobile-voice-header small { display:block; font:var(--mobile-caption); color:var(--hub-text-secondary); }
   .mobile-voice-body { flex:1; min-block-size:0; overflow-y:auto; padding:var(--mobile-inset); }
-  .mobile-voice-back { margin-block-end:var(--hub-space-3); }
   .mobile-voice-tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; }
   .mobile-voice-person { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:8px; min-inline-size:0; padding:16px 8px 12px; box-sizing:border-box; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); background:var(--hub-surface-reading-solid); }
   .mobile-voice-person strong { display:block; max-inline-size:100%; font:var(--mobile-section); text-align:center; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-transform:none; }
   .mobile-voice-avatar { border-radius:50%; padding:4px; border:2px solid transparent; }
   .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:64px; block-size:64px; }
-  .mobile-voice-person[data-speaking] .mobile-voice-avatar { border-color:var(--hub-voice-speaking); box-shadow:var(--hub-shadow-mobile-mobile-voice-1); animation:mobile-speaking-ring 1s ease-in-out infinite alternate; }
-  @keyframes mobile-speaking-ring { from { transform:scale(1); opacity:.8; } to { transform:scale(1.04); opacity:1; } }
-  @media (prefers-reduced-motion:reduce) { .mobile-voice-person[data-speaking] .mobile-voice-avatar { animation:none; } }
-  :root[data-hub-motion="reduced"] .mobile-voice-person[data-speaking] .mobile-voice-avatar { animation:none; }
   .mobile-voice-person-flags { display:flex; gap:var(--hub-space-2); min-block-size:20px; color:var(--hub-text-secondary); }
-  .mobile-voice-path { min-block-size:16px; max-inline-size:100%; font:var(--mobile-caption); color:var(--hub-text-secondary); text-align:center; overflow-wrap:anywhere; }
-  .mobile-voice-path[data-path="relayed"] { color:var(--hub-warning-ink); }
   .mobile-voice-person-flags:empty { display:none; }
   /* The whole card opens the person's volume sheet: one transparent button over it, under Watch. */
   .mobile-voice-person { position:relative; }
@@ -28,16 +21,12 @@
   .mobile-voice-muted-for-me { font:var(--mobile-caption); color:var(--hub-text-secondary); text-align:center; }
   /* Past the card cap the rows of a big room skip layout and paint while off screen. */
   .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person { content-visibility:auto; contain-intrinsic-size:auto 72px; }
-  .mobile-voice-person[data-self] { border-color:var(--hub-line-strong); }
-  .mobile-voice-self-label { padding:2px 8px; border-radius:var(--hub-radius-control); font:var(--mobile-caption); color:var(--hub-accent-ink); background:var(--hub-surface-selected); }
   .mobile-voice-summary { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; padding:16px 0 20px; border-block-end:1px solid var(--hub-line-default); }
   .mobile-voice-summary-copy { min-inline-size:0; }
   .mobile-voice-summary-copy > p { margin:0 0 4px; font:var(--mobile-caption); color:var(--hub-text-secondary); text-transform:none; letter-spacing:normal; }
   .mobile-voice-summary-copy :is(h1,h2) { margin:0; font:var(--mobile-display,var(--mobile-title)); color:var(--hub-text-body); text-transform:none; letter-spacing:normal; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .mobile-voice-summary-status { display:flex; align-items:center; gap:6px; min-inline-size:0; white-space:nowrap; margin-block-start:8px; font:var(--mobile-caption); color:var(--hub-text-secondary); }
   .mobile-voice-status-dot { flex:none; inline-size:6px; block-size:6px; border-radius:50%; background:var(--hub-text-secondary); }
-  .mobile-voice-status-dot[data-live] { background:var(--hub-voice-live); }
-  .mobile-voice-elapsed { font-variant-numeric:tabular-nums; color:var(--hub-text-body); }
   .mobile-voice-summary-art { display:grid; place-items:center; inline-size:88px; block-size:72px; overflow:hidden; }
   .mobile-voice-summary-art .mobile-space-art { inline-size:100%; block-size:100%; }
   .mobile-voice-section-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:20px 0 12px; }
@@ -46,11 +35,12 @@
   .mobile-voice-invite-card { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; min-inline-size:0; padding:12px 8px; border:1px dashed var(--hub-line-strong); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); color:var(--hub-text-secondary); background:transparent; }
   .mobile-voice-invite-card > p { margin:0; font:var(--mobile-caption); text-align:center; overflow-wrap:anywhere; }
   .mobile-voice-invite-card button { min-inline-size:0; max-inline-size:100%; min-block-size:48px; }
-  .mobile-voice-alone, .mobile-voice-notice { margin-block:var(--hub-space-3); font:var(--mobile-body); overflow-wrap:anywhere; }
-  .mobile-voice-alone { font:var(--mobile-caption); margin-block:12px; }
+  .mobile-voice-notice { margin-block:var(--hub-space-3); font:var(--mobile-body); overflow-wrap:anywhere; }
   .mobile-voice-footer { flex:none; background:var(--hub-surface-nav-solid); }
-  .mobile-voice-footer > button { inline-size:calc(100% - 32px); margin:8px 16px; min-block-size:48px; }
-  .mobile-voice-body .hub-scope-stream-frame.hub-part-root { inline-size:100%; aspect-ratio:16 / 10; min-block-size:200px; margin-block-end:16px; }
+  .mobile-voice-footer > .call-join-actions { padding:8px 16px; }
+  .mobile-voice-footer .call-join-actions > button { flex:1 1 auto; }
+  /* In the call, alone: Invite above the call. */
+  .mobile-voice-view > .mobile-voice-invite-card { flex:none; margin:var(--hub-space-3) var(--mobile-inset); }
   /* Push to talk (#30): one wide hold target over the controls, lit while the microphone sends. */
   .mobile-voice-ptt { inline-size:100%; grid-column:1 / -1; display:flex; align-items:center; justify-content:center; gap:10px; block-size:auto; padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-control); background:var(--hub-surface-raised); color:var(--hub-text-primary); font:600 16px/24px var(--hub-font-ui); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
   .mobile-voice-ptt[data-held] { background:var(--hub-accent); color:var(--hub-text-on-accent); border-color:transparent; }
@@ -66,18 +56,9 @@
   /* One row at every width, 320 px too: the short label left, the switch right. */
   :root[data-mobile-runtime] .mobile-voice-peer-rows > .hub-scope-switch.hub-part-root { grid-template-columns:minmax(0,1fr) auto; align-content:center; }
   :root[data-mobile-runtime] .mobile-voice-peer-rows > .hub-scope-switch.hub-part-root > .hub-scope-switch.hub-part-track { grid-column:2; grid-row:1 / span 2; justify-self:end; }
-  .mobile-voice-stream-invite { display:grid; gap:8px; min-inline-size:0; }
-  :is(.mobile-native-voice-bar,.mobile-voice-controls) button[data-mobile-voice-leave] { background:var(--hub-danger-fill); color:var(--hub-danger-fill-fg); }
 }
 
 @layer hub.mobile-skins {
-  :root[data-mobile-runtime] .mobile-voice-controls-labelled { padding:12px; padding-block-end:max(12px,var(--hub-mobile-safe-bottom,0px)); }
-  :root[data-mobile-runtime] .mobile-dm-call-view .mobile-voice-controls.mobile-voice-controls-labelled { margin-inline:0; padding:12px; }
-  :root[data-mobile-runtime] .mobile-voice-controls-labelled > .hub-scope-icon-button.hub-part-root {
-    flex:none; inline-size:48px; min-inline-size:48px; max-inline-size:48px; block-size:48px; min-block-size:48px; max-block-size:48px; padding:0;
-    border-radius:var(--mobile-radius-control); background:var(--hub-surface-raised); border:1px solid var(--hub-line-default);
-  }
-  :root[data-mobile-runtime] .mobile-voice-controls-labelled > .hub-scope-icon-button.hub-part-root[data-mobile-voice-leave] { background:var(--hub-danger-fill); color:var(--hub-danger-fill-fg); }
   /* One room header in every look: the room and this device's state, closed by who is here; each
      look paints the plate. The kicker repeats the screen's title and goes. */
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-summary { row-gap:10px; margin-block-end:12px; }
@@ -93,19 +74,13 @@
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person {
     flex:0 0 calc(50% - 6px); display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:6px; min-inline-size:0; padding:20px 10px 12px; box-sizing:border-box;
   }
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person[data-speaking] { border-color:var(--hub-voice-speaking); outline:1px solid var(--hub-voice-speaking); outline-offset:0; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar { display:grid; place-items:center; inline-size:auto; block-size:auto; margin-block-end:2px; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:56px; block-size:56px; min-inline-size:56px; max-inline-size:56px; min-block-size:56px; max-block-size:56px; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > strong { max-inline-size:100%; padding:0; border:0; border-radius:0; background:transparent; text-align:center; }
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > :is(.mobile-voice-self-label, .mobile-voice-path, .mobile-voice-muted-for-me) { align-self:center; max-inline-size:100%; padding:0; border:0; border-radius:0; background:transparent; color:var(--hub-text-secondary); text-align:center; }
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-self-label { font:var(--mobile-caption); }
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path[data-path="relayed"] { color:var(--hub-warning-ink); }
-  /* This device and a direct link are no news on a card; the words stay for assistive technology. */
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-path:is([data-path="self"], [data-path="direct"]) { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-muted-for-me { align-self:center; max-inline-size:100%; padding:0; border:0; border-radius:0; background:transparent; color:var(--hub-text-secondary); text-align:center; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags { position:absolute; inset-block-start:8px; inset-inline-end:8px; gap:6px; min-block-size:0; padding:0; border:0; border-radius:0; background:transparent; color:var(--hub-text-secondary); }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-person-flags > svg { inline-size:16px; block-size:16px; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .hub-scope-icon-button { position:absolute; inset-block-start:2px; inset-inline-start:2px; inline-size:44px; block-size:44px; }
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-invite-card { flex:0 0 calc(50% - 6px); box-sizing:border-box; }
   /* A 320 px phone keeps two cards a row with a smaller lens, under the corner flags. */
   @media (max-width:359.98px) {
     :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { padding:24px 8px 10px; }
@@ -119,9 +94,7 @@
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > .mobile-voice-avatar { grid-column:1; grid-row:1 / span 2; padding:2px; box-sizing:border-box; inline-size:48px; block-size:48px; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:40px; block-size:40px; min-inline-size:40px; max-inline-size:40px; min-block-size:40px; max-block-size:40px; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > strong { grid-column:2; text-align:start; padding:0; background:transparent; }
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > .mobile-voice-path { grid-column:2; text-align:start; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > .hub-scope-icon-button { grid-column:3; grid-row:1 / span 2; inline-size:48px; block-size:48px; }
-  :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > .mobile-voice-self-label { grid-column:3; grid-row:1 / span 2; justify-self:end; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > .mobile-voice-person-flags { grid-column:2; }
   :root[data-mobile-runtime] .mobile-voice-view .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > .mobile-voice-muted-for-me { grid-column:2; text-align:start; }
 }

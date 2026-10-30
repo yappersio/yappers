@@ -242,11 +242,7 @@ html .hub-scope-people-stage.hub-part-search {
     .hub-scope-composer.hub-part-hint,
     .hub-scope-messages-header.hub-part-title
   ),
-.hub-exp-night
-  :is(
-    .hub-scope-voice-panel.hub-part-state,
-    .hub-scope-voice-stage.hub-part-now-name
-  ),
+.hub-exp-night .hub-scope-voice-panel.hub-part-state,
 .hub-exp-lens .hub-scope-status-pill.hub-part-label > span,
 .hub-scope-space-channel.hub-part-start-title {
   padding-block: var(--hub-ink-room);

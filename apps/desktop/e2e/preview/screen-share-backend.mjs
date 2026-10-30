@@ -439,7 +439,7 @@ export function screenShareBackend(context, options = {}) {
         if (!space.members.some(existing => existing.accountId === member.accountId)) space.members.push(member);
       }
       channel.participants = members.map((m, i) => ({ accountId: m.accountId,
-        deviceId: hexId(`camera:${m.accountId}`), displayName: ["Aiko Tanaka", "Kenji Sato", "Elif Demir", "Mert Kaya", "Shule Irem Yilmaz Ozturk"][i % 5], muted: i === 2, deafened: false, video: i < args.cameras,
+        deviceId: hexId(`camera:${m.accountId}`), displayName: ["Aiko Tanaka", "Kenji Sato", "Elif Demir", "Mert Kaya", "\u015eule \u0130rem Y\u0131lmaz \u00d6zt\u00fcrk"][i % 5], muted: i === 2, deafened: false, video: i < args.cameras,
         sinceMs: Date.now() - 120_000 + i * 100, via: i % 2 ? "relayed" : "direct" }));
       if (args.joined !== false) {
         const previous = context.state.voice.channel;

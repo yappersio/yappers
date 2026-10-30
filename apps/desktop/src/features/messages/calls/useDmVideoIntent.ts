@@ -1,7 +1,6 @@
-import { activeCallOwner } from "../../calls/activeCallOwner";
+import { activeCallOwner, callRequestKey } from "../../calls/activeCallOwner";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
-import { bindCallMedia, useCallMediaBinding } from "../../calls/useCallMedia";
-import { currentSessions } from "../../../state/session/currentSession";
+import { bindCallMedia, callMediaVisible, useCallMediaBinding } from "../../calls/useCallMedia";
 import { callMediaRuntime, type CallMediaRuntime } from "../../calls/callMediaRuntime";
 import type { CallMediaSession } from "../../calls/callMediaModel";
 import { screenShareStore } from "../../screenShare/screenShareStore";
@@ -26,7 +25,7 @@ export function bindDmCallMedia(
       session.outgoing?.cancelled === true;
     const streams = now.streams.filter(stream => stream.sharer.accountId === call.peerAccountId);
     const descriptor: CallMediaSession = {
-      cancelled, key, requestKey: `${session.accountId}:dm:${call.callId}`,
+      cancelled, key, requestKey: callRequestKey(session.accountId, call),
       ready: call.phase === "in_call" && !cancelled, mayShare: !cancelled,
       requested: call.video,
       granted: call.video && (call.direction === "outgoing" || session.state.cameraOnAccept),
@@ -47,7 +46,7 @@ export function bindDmCallMedia(
 function bindDmMedia(available: () => boolean | null) {
   return bindDmCallMedia(dmCallStore, callMediaRuntime, () => ({
     streams: screenShareStore.getState().state.streams, available: available(),
-    visible: document.visibilityState !== "hidden" && currentSessions.getSnapshot() !== null,
+    visible: callMediaVisible(dmCallStore.getState().accountId),
   }));
 }
 

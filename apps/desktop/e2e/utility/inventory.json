@@ -692,7 +692,7 @@
       "scrollOwner": "the expanded call surface",
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["surface lifetime, focus, state and feature behavior"],
-      "coverage": [["fixed","src/features/calls/call-media.css","position:fixed;",1],["scroll","src/features/calls/call-media.css","overflow:auto;",1]],
+      "coverage": [["scroll","src/features/calls/call-media.css","overflow:auto;",1]],
       "sourceMarkers": ["export function CallSurface"]
     },
     {
@@ -1024,21 +1024,6 @@
       "nonGoals": ["surface lifetime, focus, state and feature behavior"],
       "coverage": [["scroll","src/styles/features/scoped-voice.css","overflow-y:auto;",1]],
       "sourceMarkers": ["export function ScopedVoicePanelContainer"]
-    },
-    {
-      "id": "scroll.screen-share",
-      "semanticKind": "portal",
-      "descriptorKind": null,
-      "sourceComponent": "src/features/calls/StreamStage.tsx",
-      "styleOwners": ["src/styles/features/screen-share.css"],
-      "classification": "frame-only",
-      "targetPrimitive": "StreamStage",
-      "compactBehavior": "unchanged",
-      "scrollOwner": null,
-      "phase002Invariant": "no-modal-contract",
-      "nonGoals": ["surface lifetime, focus, state and feature behavior"],
-      "coverage": [["scroll","src/styles/features/screen-share.css","overflow-x:auto;",1]],
-      "sourceMarkers": ["export function StreamStageView"]
     },
     {
       "id": "scroll.shared-content",

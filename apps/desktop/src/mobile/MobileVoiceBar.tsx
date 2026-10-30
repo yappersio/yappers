@@ -30,14 +30,16 @@ export function MobileVoiceBar() {
         model.mediaError ? messages.voice.mediaError(model.mediaError)
           : messages.voice.connectedNoAudio;
     const key = model.key;
+    // The idle mute is news, not a fault: the strip's Mute key undoes it.
     void toast.show({ tone: notice === "idle" ? "info" : "warning", title,
       dedupeKey: `mobile-audio:${key}:${notice}:${reason}`,
-      action: { label: settings ? messages.voice.openSettings : copy.retry, onAction: () => {
-        if (current.current !== key) return;
-        if (settings) openAppSettings();
-        else if (notice === "route") void audio.toggle();
-        else void audio.recover(() => retryScopedVoiceMedia(scopedVoiceStore));
-      } } });
+      action: notice === "idle" ? undefined : {
+        label: settings ? messages.voice.openSettings : copy.retry, onAction: () => {
+          if (current.current !== key) return;
+          if (settings) openAppSettings();
+          else if (notice === "route") void audio.toggle();
+          else void audio.recover(() => retryScopedVoiceMedia(scopedVoiceStore));
+        } } });
   }, [model?.key, notice, reason, audio.busy, audio.result, messages, copy]);
   if (!model) return null;
   return <CallStrip model={{ ...model, muted: facts.muted, flagsDisabled: facts.flagsDisabled }}

@@ -72,19 +72,17 @@
     .mobile-lens-voice-stage, .mobile-lens-voice-stage .hub-scope-voice-stage-decor.hub-part-root { position: absolute; inset: 0; overflow: hidden; }
     .mobile-lens-voice-stage .hub-scope-voice-stage-decor.hub-part-place { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
     .mobile-voice-view[data-kit-stage] { background: var(--lens-stage-base); }
-    .mobile-dm-call-view[data-kit-stage] { position: relative; isolation: isolate; background: var(--lens-stage-base); }
     .mobile-voice-summary, .mobile-voice-section-heading { position: relative; padding: 12px 14px; border: 0; border-radius: var(--mobile-radius-panel); background: var(--hub-surface-reading-solid); }
     .mobile-voice-summary-copy > p, .mobile-voice-summary-art { display: none; }
     .mobile-voice-summary-copy :is(h1,h2) { font: 600 17px/22px var(--hub-font-display); letter-spacing: -.015em; }
     .mobile-voice-summary-status { margin-block-start: 2px; }
     .mobile-voice-section-heading h2 { font: 600 13px/18px var(--hub-font-ui); color: var(--hub-text-secondary); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-avatar { padding: 3px; background: var(--lens-metal); box-shadow: var(--lens-avatar-drop); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { border: 1px solid var(--hub-line-default); border-radius: var(--mobile-radius-panel); background: var(--hub-surface-raised); box-shadow: var(--hub-shadow-raised); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > strong { font: 600 15px/20px var(--hub-font-ui); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > :is(.mobile-voice-self-label, .mobile-voice-path, .mobile-voice-muted-for-me) { font: 400 12px/16px var(--hub-font-ui); }
-    :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-invite-card { border-radius: var(--mobile-radius-panel); background: color-mix(in srgb, var(--hub-surface-reading-solid) 92%, transparent); }
+    .mobile-voice-view[data-kit-stage] .mobile-voice-avatar { padding: 3px; background: var(--lens-metal); box-shadow: var(--lens-avatar-drop); }
+    .mobile-voice-view[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person { border: 1px solid var(--hub-line-default); border-radius: var(--mobile-radius-panel); background: var(--hub-surface-raised); box-shadow: var(--hub-shadow-raised); }
+    .mobile-voice-view[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > strong { font: 600 15px/20px var(--hub-font-ui); }
+    .mobile-voice-view[data-kit-stage] .mobile-voice-tiles:not([data-crowd="list"]) > .mobile-voice-person > .mobile-voice-muted-for-me { font: 400 12px/16px var(--hub-font-ui); }
     .mobile-voice-view[data-kit-stage] .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person { border: 1px solid var(--hub-line-default); border-radius: var(--mobile-radius-control); background: var(--hub-surface-reading-solid); }
-    .mobile-voice-view[data-kit-stage] .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > :is(strong, .mobile-voice-path, .mobile-voice-self-label, .mobile-voice-person-flags) { padding: 0; border-radius: 0; background: transparent; }
+    .mobile-voice-view[data-kit-stage] .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person > :is(strong, .mobile-voice-person-flags) { padding: 0; border-radius: 0; background: transparent; }
     &[data-hub-material="solid"] {
 
       .mobile-home-section, .mobile-shell .hub-scope-empty-state.hub-part-root { background:var(--hub-surface-reading-solid); }

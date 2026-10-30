@@ -10,14 +10,18 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { shortId } from "../../../shared/format/shortId";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { ConnectedVoiceListRow, ConnectedVoiceTile, useVoiceChannelView } from "../../scopedSpaces/ScopedVoiceStage";
-import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
+import { scopedVoiceStore, useScopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 import { joinScopedVoiceChannel, leaveScopedVoiceChannel, toggleScopedVoiceFlag } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { fetchScopedVoiceParticipants } from "../../scopedSpaces/scopedVoiceParticipantsQuery";
 import { scopedVoiceParticipantsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
 import { VOICE_STAGE_ROW, voiceStageCrowd } from "../../scopedSpaces/voiceStageModel";
 import { streamers, streamersKey, peerKey } from "../../screenShare/streamersStore";
-import { watchController, watchStageShown } from "../../screenShare/watchController";
+import { watchStageShown } from "../../screenShare/watchController";
+import type { StreamPeer } from "../../../bridge/screenShareBridge";
+import { callMediaRuntime } from "../../calls/callMediaRuntime";
+import { useCallMediaStage } from "../../calls/useCallMedia";
+import { callRequestKey } from "../../calls/activeCallOwner";
 import { useWatchState } from "../../screenShare/useScreenShare";
 import { StreamStage } from "../../calls/StreamStage";
 
@@ -65,8 +69,10 @@ export function WorkspaceShareContent(props: WorkspaceSourceContentProps) {
   if (availability !== "ready") return <SourceUnavailable loading={availability === "loading"} />;
   return <ShareBody {...props} spaceId={data.spaceId} channelId={data.channelId} />;
 }
-function ShareBody({ source, contacts, spaceId, channelId }: WorkspaceSourceContentProps & { spaceId: string; channelId: string }) {
+function ShareBody({ accountId, source, contacts, spaceId, channelId }: WorkspaceSourceContentProps & { spaceId: string; channelId: string }) {
   const { localeTag } = useI18n(), tr = localeTag.startsWith("tr");
+  const call = useScopedVoiceStore(state => state.voice?.channel);
+  const [request, setRequest] = useState<StreamPeer | null>(null);
   const entry = useStore(streamers.store, state => state.entries[streamersKey(spaceId, channelId)]);
   const watch = useWatchState();
   const [error, setError] = useState<string | null>(null);
@@ -75,9 +81,20 @@ function ShareBody({ source, contacts, spaceId, channelId }: WorkspaceSourceCont
   const selected = source.kind === "share" ? source.streamId : undefined;
   const watched = watch.sharer ?? watch.ended?.sharer;
   const matches = watched !== undefined && watched !== null && (selected ? peerKey(watched) === selected : peers.some(peer => peerKey(peer) === peerKey(watched)));
+  // The call's media owns the watch; this window holds the call's stage while it asks or shows.
+  const inCall = call?.spaceId === spaceId && call.channelId === channelId;
+  useCallMediaStage(inCall ? callRequestKey(accountId, call) : null,
+    request !== null || (matches && watchStageShown(watch)));
+  useEffect(() => {
+    if (request === null) return;
+    void callMediaRuntime.watchScreen(request).then(ok => {
+      setRequest(null);
+      if (!ok) setError(tr ? "Paylaşım açılamadı. Görüşmeye katılıp yeniden dene." : "Could not open the share. Join the call and try again.");
+    });
+  }, [request]);
   if (matches && watchStageShown(watch)) return <StreamStage name={contacts.find(contact => contact.accountId === watched.accountId)?.profile?.displayName ?? shortId(watched.accountId)} />;
   if (entry === undefined || entry.status === "loading") return <SourceUnavailable loading />;
   if (entry.status === "error" && peers.length === 0) return <SourceUnavailable onRetry={() => void streamers.fetch(spaceId, channelId)} />;
   const choices = selected ? peers.filter(peer => peerKey(peer) === selected) : peers;
-  return <div className="workspace-voice">{error && <p role="alert">{error}</p>}{choices.length === 0 ? <p role="status">{selected ? (tr ? "Ekran paylaşımı sona erdi." : "Screen share ended.") : (tr ? "Şu anda ekran paylaşan yok." : "No one is sharing their screen.")}</p> : choices.map(peer => <HubButton key={peerKey(peer)} onClick={() => { setError(null); void watchController.watch(peer).then(result => { if (!result.ok && result.reason !== "cancelled") setError(tr ? "Paylaşım açılamadı. Görüşmeye katılıp yeniden dene." : "Could not open the share. Join the call and try again."); }); }}>{contacts.find(contact => contact.accountId === peer.accountId)?.profile?.displayName ?? shortId(peer.accountId)} · {tr ? "İzle" : "Watch"}</HubButton>)}</div>;
+  return <div className="workspace-voice">{error && <p role="alert">{error}</p>}{choices.length === 0 ? <p role="status">{selected ? (tr ? "Ekran paylaşımı sona erdi." : "Screen share ended.") : (tr ? "Şu anda ekran paylaşan yok." : "No one is sharing their screen.")}</p> : choices.map(peer => <HubButton key={peerKey(peer)} onClick={() => { setError(null); setRequest(peer); }}>{contacts.find(contact => contact.accountId === peer.accountId)?.profile?.displayName ?? shortId(peer.accountId)} · {tr ? "İzle" : "Watch"}</HubButton>)}</div>;
 }

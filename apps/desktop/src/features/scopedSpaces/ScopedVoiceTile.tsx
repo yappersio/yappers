@@ -179,8 +179,9 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   );
 
   if (picture !== undefined) return (
-    <li className="call-media-tile" data-call-participant={tile.key}
-      data-speaking={shownSpeaking || undefined} aria-label={tile.name} {...menu.targetProps}>
+    <li className="call-media-tile" data-speaking={shownSpeaking || undefined}
+      aria-label={[tile.name, tile.muted && text.muted, tile.deafened && text.deafened]
+        .filter(Boolean).join(", ")} {...menu.targetProps}>
       {picture}
       <span className="call-media-name" dir="auto" style={look.style}>
         {tile.name}{tile.isLocal && <small>{text.youSuffix}</small>}

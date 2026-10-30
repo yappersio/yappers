@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff,
   PhoneOff } from "lucide-react";
 import type { ReactNode } from "react";
+import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { CameraIconButton } from "./CameraViews";
@@ -11,14 +12,13 @@ import type { CallStripModel } from "./useCallStrip";
 import { CallAvatar } from "./CallParticipant";
 import "./call-media.css";
 
-export function CallStrip({ model, floatingTile, auxiliary, talk, localSpeaking }: {
-  model: CallStripModel; floatingTile?: ReactNode; auxiliary?: ReactNode;
-  talk?: ReactNode; localSpeaking?: boolean;
+export function CallStrip({ model, auxiliary, talk, localSpeaking }: {
+  model: CallStripModel; auxiliary?: ReactNode; talk?: ReactNode; localSpeaking?: boolean;
 }) {
   const { messages } = useI18n(), camera = useCamera();
   const elapsed = useMobileCallElapsed(model.sinceMs), mobile = isMobileRuntime();
+  const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
   const shown = model.people.slice(0, 4);
-  const label = `${model.expanded ? messages.voice.collapseCall : messages.voice.expandCall}: `;
   const flagsDisabled = model.busy || model.flagsDisabled;
   return <section className="call-strip" data-call-strip="" data-mobile={mobile || undefined}
     aria-label={model.name} data-expanded={model.expanded}>
@@ -28,10 +28,10 @@ export function CallStrip({ model, floatingTile, auxiliary, talk, localSpeaking 
           : person.live ? messages.screenShare.screen : null,
       ].filter(Boolean).join(", ")).join("; ")}
       onClick={model.expanded ? model.collapse : model.expand}
-      aria-expanded={model.expanded} aria-label={label + model.name}>
+      aria-expanded={model.expanded}>
       <span className="call-strip-people" aria-hidden="true">
         {shown.map(person => <CallAvatar key={person.key} person={person}
-          scope={model.scope} localSpeaking={localSpeaking} />)}
+          scope={model.scope} dm={dm} localSpeaking={localSpeaking} />)}
         {model.people.length > 4 && <span>+{model.people.length - 4}</span>}
       </span>
       <span className="call-strip-label"><strong dir="auto">{model.name}</strong>
@@ -50,12 +50,11 @@ export function CallStrip({ model, floatingTile, auxiliary, talk, localSpeaking 
       <HubIconButton label={messages.voice.deafen} pressed={model.deafened} disabled={flagsDisabled}
         icon={model.deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
         onClick={() => model.toggle("deafen")} />
-      <CameraIconButton
-        disabled={model.busy || (!camera.on && (!model.ready || !model.canShare))} />
-      <HubIconButton label={messages.voice.leaveShort} tone="danger" disabled={model.busy}
+      <CameraIconButton mayStream={model.canShare}
+        disabled={model.busy || (!camera.on && !model.ready)} />
+      <HubIconButton label={model.leaveLabel} tone="danger" disabled={model.busy}
         icon={<PhoneOff size={18} />} onClick={model.leave} />
     </div>}
     {talk && <div className="call-strip-ptt">{talk}</div>}
-    {!model.expanded && floatingTile && <div className="call-strip-floating">{floatingTile}</div>}
   </section>;
 }

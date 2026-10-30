@@ -29,11 +29,13 @@ import { acknowledgeInbox, inboxStore, recordInboxOutcome } from "./inboxStore";
 import type { InboxItem } from "./inboxModel";
 import { inboxCopy } from "./inboxCopy";
 import { callBackVideo } from "./inboxRowPresentation";
+import { useCamera } from "../../features/calls/cameraHooks";
 
 export function useInboxActions(accountId: string, onNavigate: () => void) {
   const [busy, setBusy] = useState<string | null>(null);
   const { locale, preference } = useI18n();
   const text = inboxCopy(locale);
+  const cameraAvailable = useCamera().available;
   const navigate = useNavigate(),
     confirm = useConfirm();
   const password = useRootPassword(accountId);
@@ -78,7 +80,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
     if (source.type === "call") {
       setBusy(item.id);
       try {
-        await startDmCall(dmCallStore, source.peer, callBackVideo(source.video));
+        await startDmCall(dmCallStore, source.peer, callBackVideo(source.video, cameraAvailable));
       } catch {
         toast.show({ tone: "danger", title: text.failed });
       } finally {

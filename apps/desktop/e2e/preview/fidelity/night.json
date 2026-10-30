@@ -490,14 +490,6 @@
       ]
     },
     {
-      "label": "footer",
-      "mockup": ".vfoot",
-      "app": "[data-scope=\"voice-stage-bar\"][data-part=\"status\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "voice panel status",
       "mockup": ".vpanel__status",
       "app": "[data-scope=\"voice-panel\"][data-part=\"state\"]",

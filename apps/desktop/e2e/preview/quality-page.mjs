@@ -102,14 +102,13 @@ export function probeQuality({ state, look }) {
       covered: hit && !node.contains(hit) && hit !== node ? target(hit) : null });
   }
   const text = [];
-  const nodes = document.querySelectorAll('[data-type], [data-scope="voice-stage-bar"][data-part="status"] > span');
+  const nodes = document.querySelectorAll('[data-type]');
   for (const node of nodes) {
     if (!clipped(node) || !node.textContent.trim() || node.children.length > 2 ||
       node.closest('[aria-disabled="true"],button:disabled,[aria-hidden="true"]')) continue;
     const style = getComputedStyle(node), color = rgba(style.color);
     if (color[3] < 0.99) continue; // Disabled/decorative fades are separate from active text.
-    const type = node.dataset.type ?? (node.parentElement?.matches(
-      '[data-scope="voice-stage-bar"][data-part="status"]') ? 'caption' : undefined);
+    const type = node.dataset.type;
     const backed = backing(node);
     const requiresBacking = node.closest('[data-scope="space-edge"], [data-scope="settings-page"], ' +
       '[data-scope="messages-conversation"], [data-scope="viewer-text"], [data-scope="viewer-code"]') !== null ||

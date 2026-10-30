@@ -1,5 +1,5 @@
-import { memo, useEffect } from "react";
-import { HeadphoneOff, MicOff, MonitorPlay } from "lucide-react";
+import { memo, useEffect, type ReactNode } from "react";
+import { HeadphoneOff, MicOff, MonitorPlay, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router";
 import { buildSpaceChannelRoute, productRoutePaths,
   productLocationState } from "../app/router/routeDescriptors";
@@ -10,14 +10,13 @@ import { scopedSpaceQueryStore,
   useScopedSpaceQuery } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { fetchScopedVoiceParticipants }
   from "../features/scopedSpaces/scopedVoiceParticipantsQuery";
-import { joinScopedVoiceWithCamera,
-  joinScopedVoiceChannel } from "../features/scopedSpaces/scopedVoiceActions";
+import { joinScopedVoiceChannel } from "../features/scopedSpaces/scopedVoiceActions";
 import { scopedVoiceStore, useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
 import { useScopedNaming } from "../features/scopedSpaces/useScopedNaming";
 import { scopedAuthor } from "../features/scopedSpaces/scopedTimelineAdapter";
 import { VOICE_STAGE_MAX_TILES } from "../features/scopedSpaces/voiceStageModel";
 import type { ScopedVoiceParticipant } from "../bridge/scopedVoiceBridge";
-import { useCameraJoin } from "../features/calls/cameraHooks";
+import { CallJoinActions, useFocusAfterJoin } from "../features/calls/CallJoinActions";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
@@ -57,16 +56,25 @@ const MobileVoiceCard = memo(function MobileVoiceCard({
   </div>;
 });
 
-/** The phone's room preview and explicit joins; live calls use the shared surface. */
-export function MobileVoiceView({ accountId, spaceId, channelId, channelName, canStream }: {
+/**
+ * The phone's room: its preview and joins, then in the call `call` (the shared surface and its
+ * chat) under the same header, with Invite while nobody else is here.
+ */
+export function MobileVoiceView({ accountId, spaceId, channelId, channelName, canStream, onInvite,
+  call }: {
   accountId: string; spaceId: string; channelId: string; channelName: string; canStream: boolean;
+  onInvite: (() => void) | null; call: ReactNode;
 }) {
-  const cameraJoin = useCameraJoin(canStream), { messages } = useI18n();
+  const { messages } = useI18n();
   const copy = useMobileVoiceCopy();
   const navigate = useNavigate();
   const bound = useScopedVoiceStore(state => state.accountId === accountId);
   const pending = useScopedVoiceStore(state =>
     state.accountId === accountId ? state.pending : null);
+  const joined = useScopedVoiceStore(state => state.accountId === accountId &&
+    state.voice?.channel?.spaceId === spaceId && state.voice.channel.channelId === channelId);
+  useFocusAfterJoin(joined, () =>
+    document.querySelector<HTMLElement>("[data-call-strip] > .call-strip-summary"));
   const error = useScopedVoiceStore(state =>
     state.accountId === accountId ? state.errorCode : null);
   const entry = useScopedSpaceQuery(accountId, scopedVoiceParticipantsKey(spaceId, channelId));
@@ -96,17 +104,32 @@ export function MobileVoiceView({ accountId, spaceId, channelId, channelName, ca
       { state: text === null ? productLocationState(accountId) :
         { ...productLocationState(accountId), drawer: "left" } });
   };
-  const join = () => void joinScopedVoiceChannel(
-    scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId);
+  const join = (video = false) => void joinScopedVoiceChannel(
+    scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId, undefined, undefined, video);
+  const header = <>
+    <MobileHeaderBack onBack={back} />
+    <MobileHeaderPrimary><div data-mobile-voice-header="" className="mobile-voice-header">
+      <strong dir="auto" data-user-text="">{channelName}</strong>
+    </div></MobileHeaderPrimary>
+  </>;
+  if (joined) {
+    const alone = entry?.status === "ready" &&
+      participants.every(person => person.accountId === accountId);
+    return <section className="mobile-voice-view" data-mobile-full-call-view="true">
+      {header}
+      {alone && onInvite && <div className="mobile-voice-invite-card">
+        <UserPlus size={24} aria-hidden="true" /><p>{copy.aloneShort}</p>
+        <HubButton variant="secondary" onClick={onInvite}>{copy.inviteShort}</HubButton>
+      </div>}
+      {call}
+    </section>;
+  }
   return <section className="mobile-voice-view" data-mobile-full-call-view="true"
     data-kit-stage={VoiceStage ? "" : undefined}>
     {VoiceStage && art && <div className="mobile-voice-stage-art" aria-hidden="true">
       <VoiceStage place={art.place} participants={others.length} />
     </div>}
-    <MobileHeaderBack onBack={back} />
-    <MobileHeaderPrimary><div data-mobile-voice-header="" className="mobile-voice-header">
-      <strong dir="auto" data-user-text="">{channelName}</strong>
-    </div></MobileHeaderPrimary>
+    {header}
     <div className="mobile-voice-body">
       <header className="mobile-voice-summary">
         <div className="mobile-voice-summary-copy"><p>{copy.liveCall}</p>
@@ -125,7 +148,8 @@ export function MobileVoiceView({ accountId, spaceId, channelId, channelName, ca
       {loading && <div className="mobile-voice-tiles">
         {[0, 1, 2].map(key => <HubSkeleton key={key} shape="rect" />)}
       </div>}
-      <div className="mobile-voice-tiles" role="list" aria-label={copy.participants} data-crowd={crowd}>
+      <div className="mobile-voice-tiles" role="list" aria-label={copy.participants}
+        data-crowd={crowd}>
         {!loading && others.map(person => {
           const author = scopedAuthor(person.accountId, naming);
           return <MobileVoiceCard key={`${person.accountId}:${person.deviceId}`}
@@ -141,19 +165,12 @@ export function MobileVoiceView({ accountId, spaceId, channelId, channelName, ca
         </HubButton>
       </div>}
       {error && <div role="alert"><p>{messages.scopedSpaces.errorMessage(error)}</p>
-        <HubButton onClick={join} disabled={busy}>{copy.retry}</HubButton>
+        <HubButton onClick={() => join()} disabled={busy}>{copy.retry}</HubButton>
       </div>}
     </div>
-    <footer className="mobile-voice-footer"><div className="call-join-actions">
-      <HubButton variant="primary" disabled={busy} onClick={join}>
-        {participants.some(person => person.video)
-          ? messages.voice.joinVideo : messages.voice.joinVoice}
-      </HubButton>
-      {cameraJoin && <HubButton disabled={busy} onClick={() =>
-        void joinScopedVoiceWithCamera(
-          scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)}>
-        {messages.voice.joinWithCamera}
-      </HubButton>}
-    </div></footer>
+    <footer className="mobile-voice-footer">
+      <CallJoinActions video={participants.some(person => person.video)} canStream={canStream}
+        disabled={busy} onJoin={() => join()} onCamera={() => join(true)} />
+    </footer>
   </section>;
 }

@@ -367,12 +367,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
           const playing = document.querySelectorAll(
             '[data-call-camera-grid] .hub-camera-peer[data-playing]').length;
           const watches = window.__HUB_PREVIEW__!.backend.screenShare.watchCount();
-          if (playing === expected && watches === expected) {
-            if (document.querySelector('.call-screen-invites button')) {
-              throw new Error("Camera advertised as a screen");
-            }
-            break;
-          }
+          if (playing === expected && watches === expected) break;
           if (performance.now() >= deadline) {
             throw new Error(`Camera bound: ${playing} pictures / ${watches} watches, ` +
               `expected ${expected}`);

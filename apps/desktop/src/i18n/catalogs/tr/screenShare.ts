@@ -112,7 +112,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   youAreLive: "Yayındasın",
   watch: "İzle",
   watchLabel: (name: string) => `${name} kişisinin ekranını izle`,
-  isSharing: (name: string) => `${name} ekranını paylaşıyor`,
   watchingNow: (name: string) => `${name} izleniyor`,
   stopWatching: "İzlemeyi bırak",
   stopWatchingLabel: (name: string) => `${name} kişisinin ekranını izlemeyi bırak`,
@@ -131,7 +130,6 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   muteStream: "Yayının sesini kapat",
   unmuteStream: "Yayının sesini aç",
   streamVolumeFailed: "Yayın sesi kaydedilemedi.",
-  stripLabel: "Bu aramada",
   dismissEnded: "Kapat",
   viewerNotice: (notice: "reconnecting" | "catching_up"): string => {
     switch (notice) {

@@ -41,7 +41,7 @@
     align-items:center;
     gap:var(--hub-space-2);
     min-inline-size:0;
-    padding:4px 8px;
+    padding:var(--hub-space-1) var(--hub-space-2);
     color:var(--hub-text-body);
     background:var(--hub-surface-reading-solid);
     border-block-end:1px solid var(--hub-line-default);
@@ -49,7 +49,7 @@
   .call-strip-summary {
     display:flex;
     align-items:center;
-    gap:8px;
+    gap:var(--hub-space-2);
     flex:1;
     min-inline-size:0;
     min-block-size:48px;
@@ -62,7 +62,7 @@
   }
   .call-strip-label {
     display:grid;
-    gap:2px;
+    gap:var(--hub-space-0-5);
     flex:1;
     min-inline-size:0;
   }
@@ -80,7 +80,7 @@
     display:flex;
     align-items:center;
     flex:none;
-    gap:4px;
+    gap:var(--hub-space-1);
   }
   .call-strip-people > span {
     display:grid;
@@ -103,13 +103,13 @@
     display:flex;
     align-items:center;
     flex:none;
-    gap:4px;
+    gap:var(--hub-space-1);
   }
   .call-strip[data-mobile] {
     display:grid;
     grid-template-columns:minmax(0,1fr) auto;
     gap:0;
-    padding:0 8px 4px;
+    padding:0 var(--hub-space-2) var(--hub-space-1);
   }
   .call-strip[data-mobile] .call-strip-actions {
     grid-column:1/-1;
@@ -123,18 +123,12 @@
     min-inline-size:48px;
     min-block-size:48px;
   }
-  .call-strip-floating {
-    position:fixed;
-    inset-inline-end:16px;
-    inset-block-start:120px;
-    max-inline-size:160px;
-  }
   .call-expansion {
     display:grid;
     grid-template-rows:0fr;
     flex:none;
     min-block-size:0;
-    transition:grid-template-rows 180ms ease;
+    transition:grid-template-rows var(--hub-motion-fixed-180) ease;
   }
   .call-expansion[data-expanded="true"] {
     grid-template-rows:1fr;
@@ -145,11 +139,11 @@
   }
   .call-surface {
     --voice-pitch:200px;
-    --voice-gap:12px;
+    --voice-gap:var(--hub-space-3);
     --call-picture-h:min(26dvh,208px);
     max-block-size:min(38dvh,320px);
     overflow:auto;
-    padding:8px;
+    padding:var(--hub-space-2);
     border-block-end:1px solid var(--hub-line-default);
   }
   .call-surface:not([data-mobile]) {
@@ -177,7 +171,7 @@
     outline-offset:-2px;
   }
   .call-media-tile:has(.hub-camera-self-tile) .call-media-name {
-    inset-inline-end:56px;
+    inset-inline-end:var(--hub-space-14);
   }
   .call-media-picture {
     inline-size:100%;
@@ -187,8 +181,8 @@
     display:flex;
     justify-content:space-between;
     align-items:center;
-    gap:12px;
-    padding:8px;
+    gap:var(--hub-space-3);
+    padding:var(--hub-space-2);
   }
   .call-strip-ptt { grid-column:1/-1; }
   .call-media-pending {
@@ -199,16 +193,16 @@
   }
   .call-media-flags {
     position:absolute;
-    inset-inline-end:8px;
-    inset-block-start:8px;
+    inset-inline-end:var(--hub-space-2);
+    inset-block-start:var(--hub-space-2);
     display:flex;
-    gap:4px;
+    gap:var(--hub-space-1);
     color:var(--hub-text-body);
     background:var(--hub-surface-overlay);
     border-radius:var(--hub-radius-control);
   }
   .call-surface .call-media-name {
-    padding:2px 4px;
+    padding:var(--hub-space-0-5) var(--hub-space-1);
     border-radius:var(--hub-radius-control);
     color:var(--hub-text-body);
     background:var(--hub-surface-overlay);
@@ -228,10 +222,7 @@
     flex-wrap:wrap;
     align-items:center;
     justify-content:center;
-    gap:8px;
-  }
-  .call-join-actions > button {
-    min-block-size:48px;
+    gap:var(--hub-space-2);
   }
   @media (prefers-reduced-motion:reduce) {
     .call-expansion {

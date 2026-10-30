@@ -8,6 +8,7 @@ const src = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const primitives = new Set([
   "features/composer/EmojiPicker.tsx",
   // Call presentation is shared by phone and desktop, owned by the calls feature.
+  "features/calls/CallJoinActions.tsx",
   "features/calls/CallStrip.tsx",
   "features/dock/FolderArt.tsx",
   "features/profile/ProfileBannerArt.tsx",

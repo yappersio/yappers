@@ -65,9 +65,8 @@
   .group-header-identity { display: grid; flex: 1; min-inline-size: 0; gap: 4px; text-align: start; color: var(--hub-text-primary); }
   .group-header-identity strong { font-size: 17px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .group-header-identity span { font-size: 12px; color: var(--hub-text-secondary); }
-  .group-call-banner { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--hub-positive-soft); color: var(--hub-positive-ink); font-size: 13px; }
+  .group-call-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; background: var(--hub-positive-soft); color: var(--hub-positive-ink); font-size: 13px; }
   .group-call-banner > span { flex: 1; }
-  .group-feedback { padding: 8px 12px; margin: 0; color: var(--hub-attention-ink); }
   [data-group-chat] [data-scope="space-channel"][data-part="welcome"] { display: none; }
   [data-platform="mobile"] .group-chat-stage { flex: 1; }
   [data-platform="mobile"] .mobile-header-title { min-inline-size: 0; flex: 1; }
@@ -81,15 +80,12 @@
     grid-template-columns:24px minmax(0,1fr); align-items:center; gap:12px; padding:14px;
     border:1px solid var(--hub-accent); border-radius:var(--hub-radius-panel);
     background:var(--hub-surface-overlay-solid); box-shadow:var(--hub-shadow-overlay); color:var(--hub-text-primary); }
-  .group-incoming-call > div { min-inline-size:0; display:grid; gap:4px; }
+  .group-incoming-call > div:not(.call-join-actions) { min-inline-size:0; display:grid; gap:4px; }
   .group-incoming-call strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-  .group-incoming-call > div:not(.group-call-accept-actions) > span { font-size:12px; color:var(--hub-text-secondary); }
-  .group-call-accept-actions { grid-column:1/-1; grid-template-columns:repeat(3,minmax(0,1fr)); }
-  .group-call-accept-actions > button { min-block-size:48px; white-space:normal; }
-  @media(max-width:600px) {
-    .group-call-accept-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    .group-call-accept-actions > button:nth-child(3) { grid-column:1/-1; }
-  }
+  .group-incoming-call > div > span { font-size:12px; color:var(--hub-text-secondary); }
+  /* Each button keeps its whole label: a row too narrow wraps the next one under it. */
+  .group-incoming-call > .call-join-actions { grid-column:1/-1; }
+  .group-incoming-call .call-join-actions > button { flex:1 1 auto; }
 }
 
 @layer hub.mobile-skins {
@@ -138,7 +134,4 @@
     inset-block-start:calc(var(--m-header-h,60px) + var(--hub-mobile-safe-top,0px) +
       var(--mobile-header-after-space,0px) + var(--hub-space-3));
   }
-  .group-incoming-call > button, .group-call-banner > button { min-block-size:48px; }
-  .group-call-banner { flex-wrap:wrap; }
-  [data-platform="mobile"] .group-chat-header > button { min-inline-size:48px; min-block-size:48px; }
 }

@@ -1,7 +1,6 @@
-import { takeRingNotification } from "./groupVoice";
-import { useCameraJoin } from "../calls/cameraHooks";
+import { joinGroupConversationCall, takeRingNotification } from "./groupVoice";
+import { CallJoinActions } from "../calls/CallJoinActions";
 import { toast } from "../../shared/ui/overlay/toast";
-import { joinGroupConversationCall } from "./groupVoice";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router";
 import { Phone, PhoneOff } from "lucide-react";
@@ -22,13 +21,11 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useChatPreferences } from "./chatPreferences";
 import { useGroups, refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
-import { useI18n } from "../../i18n/I18nProvider";
 
 /** The existing sound loop follows each native ring episode. */
 export function GroupCallNotice({ accountId }: { accountId: string }) {
   const session = useSyncExternalStore(currentSessions.subscribe, currentSessions.getSnapshot);
   const data = useGroups(accountId), copy = useGroupsCopy(), prefs = useChatPreferences(accountId);
-  const voiceCopy = useI18n().messages.voice;
   const navigate = useNavigate();
   const notices = useSyncExternalStore(notificationPreferencesStore.subscribe,
     () => notificationPreferencesStore.getState().preferences);
@@ -54,7 +51,6 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
     ? createAndroidOsNotifier() : createOsNotifier(), []);
   const deadline = group ? data.calls[group.groupId]?.ringUntilMs : null;
   const video = group !== null && data.calls[group.groupId]?.video === true;
-  const cameraJoin = useCameraJoin(group?.canStream === true);
   useEffect(() => {
     if (!group || !incomingCallToast(notices, windowAttention.attended())) return;
     const key = `${accountId}:${group.groupId}:${deadline}`;
@@ -94,13 +90,10 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
   return <aside className="group-incoming-call" role="alert" aria-label={incoming}>
     <Phone aria-hidden="true" />
     <div><strong dir="auto">{group.name}</strong><span>{incoming}</span></div>
-    <div className="group-call-accept-actions">
+    <CallJoinActions video={video} canStream={group.canStream} voiceLabel={copy.join}
+      disabled={busy} onJoin={() => void act(true)} onCamera={() => void act(true, true)}>
       <HubButton disabled={busy} icon={<PhoneOff size={16} />} onClick={() => void act(false)}>
         {copy.decline}</HubButton>
-      <HubButton variant="primary" disabled={busy} onClick={() => void act(true)}>
-        {video ? voiceCopy.joinVideo : copy.join}</HubButton>
-      {cameraJoin && <HubButton disabled={busy} onClick={() => void act(true, true)}>
-        {voiceCopy.joinWithCamera}</HubButton>}
-    </div>
+    </CallJoinActions>
   </aside>;
 }

@@ -6,7 +6,6 @@ import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { scopedMemberNames } from "./scopedTimelineAdapter";
 import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
 import {
-  NO_VOICE_PRESENCE,
   VOICE_SELF_NODE,
   formatVoiceClock,
   formatVoiceDuration,
@@ -17,9 +16,7 @@ import {
   voiceFirstName,
   voiceJoinOrder,
   voiceLinkMap,
-  voiceOthersOnline,
   voiceParticipantName,
-  voiceSlowestRoundTrip,
   voiceStageCounts,
   voiceStageCrowd,
   voiceTileBaseState,
@@ -144,8 +141,6 @@ describe("voiceTiles", () => {
     // Presence says direct while the voice link is relayed: no number.
     expect(byAccount.get(AIKO)?.rttMs).toBeNull();
     expect(byAccount.get(LOCAL)?.rttMs).toBeNull();
-    expect(voiceSlowestRoundTrip(tiles)).toBe(24);
-    expect(voiceSlowestRoundTrip(voiceTiles(participants, true, nameOf, NO_LINKS))).toBeNull();
   });
 
   it("shows no round trip on an account's tiles while two of its devices take part", () => {
@@ -426,11 +421,5 @@ describe("presence", () => {
       parseVoicePresence({ members: [{ accountId: MERT, link: { path: "direct", rttMs: -3 } }] })
         .links.get(MERT),
     ).toEqual({ path: "direct", rttMs: null });
-  });
-
-  it("lists the members online who are neither in the call nor this account", () => {
-    const presence = { links: new Map(), online: new Set([MERT, LENA, LOCAL, AIKO]) };
-    expect(voiceOthersOnline(presence, [participant(LENA, 1)], LOCAL)).toEqual([MERT, AIKO]);
-    expect(voiceOthersOnline(NO_VOICE_PRESENCE, [], LOCAL)).toEqual([]);
   });
 });

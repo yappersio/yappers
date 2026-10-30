@@ -22,7 +22,7 @@ export function DmCallStageSlot({ accountId, peerAccountId }: {
   useSuspendContextColumn(held || starting !== null);
   if (starting) return <StageNoticeSlot>
     <div className="call-starting" role="status">
-      <span dir="auto">{messages.calls.calling} {name}</span>
+      <span dir="auto">{messages.calls.callingThem(name)}</span>
       <HubButton disabled={starting.cancelled} onClick={() => cancelStartingDmCall(dmCallStore)}>
         {messages.calls.cancelCall}
       </HubButton>

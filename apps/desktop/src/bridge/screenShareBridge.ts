@@ -48,6 +48,7 @@ import {
   assertClosedValue,
   assertScopedId,
   assertSafeCount,
+  assertVoiceJoinId,
   exactKeys,
   record,
 } from "./scopedValidation";
@@ -961,8 +962,9 @@ export interface WatchHandle {
 export const ACK_EVERY_FRAMES = 8;
 
 /**
- * Watches `sharer`'s stream, stopping any other this device watches. `decoders` lists the codecs
- * this device decodes; a sharer whose codec is not among them refuses the watch. Refused with
+ * Watches `sharer`'s stream in its own channel: the one screen, or one of a call's cameras.
+ * `decoders` lists the codecs this device decodes; a sharer whose codec is not among them refuses
+ * the watch. Refused with
  * `screen_share_not_in_call`, `screen_share_already_watching`, `screen_share_sharer_unreachable`,
  * `screen_share_blocked`, `screen_share_own_stream` or `app_locked`.
  */
@@ -1057,6 +1059,7 @@ export async function watchScreenShare(
 export async function prepareCameraWatches(
   joinId: string, peers: readonly StreamPeer[],
 ): Promise<void> {
-  if (!/^[a-f0-9]{32}$/u.test(joinId)) throw new Error("Invalid voice join id");
-  await invoke("screen_share_prepare_cameras", { joinId, peers: [...peers] });
+  assertVoiceJoinId(joinId);
+  const checked = peers.map(peer => parsePeer(peer, "Camera peer"));
+  await invoke("screen_share_prepare_cameras", { joinId, peers: checked });
 }

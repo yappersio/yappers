@@ -44,7 +44,7 @@ function fixture() {
   };
   const notify = vi.fn();
   const runtime = createCallMediaRuntime({ camera, screen, start, stop,
-    text: () => enCatalog.screenShare, notify });
+    cameraShared: () => start.mock.calls.length > stop.mock.calls.length, text: () => enCatalog.screenShare, notify });
   let streams: AnnouncedStream[] = [];
   let visible = true, available = true;
   const publish = vi.fn(async (join: string, on: boolean): Promise<ScopedVoiceState> => {

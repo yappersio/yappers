@@ -25,8 +25,13 @@ import {
   type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
+import { SHORTCUT_TABLE, shortcutKeyNames } from "../../app/shell/shortcuts";
 import { useI18n } from "../../i18n/I18nProvider";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import {
+  HubButton,
+  HubIconButton,
+  type HubButtonShortcut,
+} from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import {
@@ -37,9 +42,7 @@ import { useShareScreenAvailable } from "../screenShare/useScreenShare";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
 import { VoiceClock, useVoicePresence, voiceLinkSignature } from "./ScopedVoiceStage";
-import { voiceShortcut } from "./ScopedVoiceStageBar";
 import { useVoiceExperience } from "./ScopedVoiceTile";
-import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { scopedChannelsKey, scopedVoiceParticipantsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
@@ -62,13 +65,39 @@ import {
   voiceTilePath,
   type VoicePeerLink,
 } from "./voiceStageModel";
-import { useScopedChannelPermissions } from "./useScopedChannelPermissions";
 import { useScopedNaming } from "./useScopedNaming";
 import { openAppSettings, refusalNeedsSettings } from "../../shared/platform/appSettings";
 
 const NO_PARTICIPANTS: readonly ScopedVoiceParticipant[] = [];
 /** A large call's "Reconnecting audio..." shows only once the gap outlasts this. */
 const RECONNECTING_SHOWN_AFTER_MS = 1_000;
+
+type VoiceText = ReturnType<typeof useI18n>["messages"]["voice"];
+
+/**
+ * The shell's Ctrl+Shift+M and Ctrl+Shift+D (P2A's registry runs them): the
+ * localized key names shown in tooltips and key caps, and the ARIA form
+ * ("Control+Shift+M") for `aria-keyshortcuts`.
+ */
+export function voiceShortcut(id: "mute" | "deafen", text: VoiceText): HubButtonShortcut {
+  const keys = SHORTCUT_TABLE[id].display?.[0];
+  if (keys === undefined) return { keys: [] };
+  const aria = [
+    ...(keys.ctrl === true ? ["Control"] : []),
+    ...(keys.alt === true ? ["Alt"] : []),
+    ...(keys.shift === true ? ["Shift"] : []),
+    keys.key.toUpperCase(),
+  ].join("+");
+  return {
+    keys: shortcutKeyNames(keys, {
+      ctrl: text.modifierCtrl,
+      alt: text.modifierAlt,
+      shift: text.modifierShift,
+      keys: { m: "M", d: "D" },
+    }),
+    ariaKeyShortcuts: aria,
+  };
+}
 
 /** `notice` as the panel shows it: a reconnect only after [`RECONNECTING_SHOWN_AFTER_MS`]. */
 function useShownCallNotice(notice: ScopedVoiceCallNotice | null): ScopedVoiceCallNotice | null {
@@ -168,11 +197,6 @@ function ConnectedVoicePanel({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(channel.spaceId));
-  const channelPermissions = useScopedChannelPermissions(
-    accountId,
-    channel.spaceId,
-    channel.channelId,
-  );
   const participantsEntry = useScopedSpaceQuery(
     accountId,
     scopedVoiceParticipantsKey(channel.spaceId, channel.channelId),
@@ -202,16 +226,14 @@ function ConnectedVoicePanel({
       state: productLocationState(accountId),
     });
   const shareText = messages.screenShare;
-  const spacePermissions =
-    spaces.find((space) => space.spaceId === channel.spaceId)?.permissions ?? [];
-  const canStream = scopedChannelCapabilities(spacePermissions, channelPermissions).stream;
+  const canStream = channel.canShare;
   const shareDescription =
     channelName === null ? shareText.goLiveHere : shareText.goLiveIn(channelName);
   // Horizon's dock keeps its keys on one row (the concept's `.vd-ctrls`), Share screen among them,
   // so the channel list keeps its height in a call.
   const experience = useVoiceExperience();
   const shareAvailable = useShareScreenAvailable();
-  const shareKey = experience === "horizon" && shareAvailable;
+  const dockedShare = experience === "horizon" && shareAvailable;
   return (
     <ScopedVoicePanel
       voice={voice}
@@ -232,13 +254,13 @@ function ConnectedVoicePanel({
           nameOf={(member) => scopedAuthor(member, naming).name}
           sharerName={(sharer) => scopedAuthor(sharer.accountId, naming).name}
           onOpenStage={openStage}
-          shareButton={!shareKey}
+          shareButton={!dockedShare}
         />
       }
-      shareKey={
-        <><CameraIconButton voicePart="panel-camera"
-          disabled={pending !== null || !voice.mediaActive || !canStream} />
-        {shareKey ? (
+      cameraKey={
+        <><CameraIconButton voicePart="panel-camera" mayStream={canStream}
+          disabled={pending !== null || !voice.mediaActive} />
+        {dockedShare ? (
           <ShareScreenIconButton
             size="md"
             part="panel-share"
@@ -284,14 +306,14 @@ async function leaveFromPanel(fromFocus: boolean): Promise<void> {
  * trip, the channel line ("channel / Space", a button that opens the voice
  * stage) with push to talk's key at its end, the relay chip while any link
  * is relayed, the link counts, and the controls Mute, Deafen
- * (`aria-pressed`), `shareKey`, Voice settings and Leave. The channel line is the
+ * (`aria-pressed`), `cameraKey`, Voice settings and Leave. The channel line is the
  * reserved line: a notice (a media error with Try again, a large call's
  * notice, the global shortcut's failure, a refused command) takes its place,
  * in the panel's one alert region, and the panel never grows. In a call on
  * forwarders a line of its own says how many people this device relays it
  * to, or offers Try another route. Under it sits the screen sharing
  * (`screenShare`, T13): Share screen, the live section, or the stream being
- * watched. `shareKey` carries Camera, and Share screen for a dock that keeps it among its keys.
+ * watched. `cameraKey` carries Camera, and Share screen for a dock that keeps it among its keys.
  */
 export function ScopedVoicePanel({
   voice,
@@ -306,7 +328,7 @@ export function ScopedVoicePanel({
   speaking,
   selfSinceMs,
   screenShare,
-  shareKey,
+  cameraKey,
   onOpenStage,
   onToggleMute,
   onToggleDeafen,
@@ -330,8 +352,8 @@ export function ScopedVoicePanel({
   selfSinceMs: number | null;
   /** The screen sharing section (T13), under the link line. */
   screenShare?: ReactNode;
-  /** Share screen as a key, between Deafen and Voice settings. */
-  shareKey?: ReactNode;
+  /** Camera (and a docked Share screen) as keys, between Deafen and Voice settings. */
+  cameraKey?: ReactNode;
   onOpenStage(): void;
   onToggleMute(): void;
   onToggleDeafen(): void;
@@ -632,7 +654,7 @@ export function ScopedVoicePanel({
           icon={channel.deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}
           onClick={onToggleDeafen}
         />
-        {shareKey}
+        {cameraKey}
         <ScopedVoiceSettingsPopover part="panel-settings" />
         <HubButton
           variant="danger"

@@ -54,6 +54,7 @@ import {
   assertOptionalString,
   assertSafeCount,
   assertScopedId,
+  assertVoiceJoinId,
   exactKeys,
   record,
 } from "./scopedValidation";
@@ -305,9 +306,7 @@ function parseScopedVoiceChannel(value: unknown): ScopedVoiceChannel {
     "Scoped voice channel");
   assertScopedId(channel.spaceId, "spaceId");
   assertScopedId(channel.channelId, "channelId");
-  if (typeof channel.joinId !== "string" || !/^[a-f0-9]{32}$/u.test(channel.joinId)) {
-    throw new BridgeValidationError("Invalid voice join id");
-  }
+  assertVoiceJoinId(channel.joinId);
   assertBoolean(channel.video, "Scoped voice video");
   assertBoolean(channel.canShare, "Scoped voice stream standing");
   assertBoolean(channel.muted, "Scoped voice channel muted");
@@ -598,7 +597,7 @@ export async function scopedVoiceJoin(
 export async function scopedVoiceSetVideo(
   joinId: string, video: boolean,
 ): Promise<ScopedVoiceState> {
-  if (!/^[a-f0-9]{32}$/u.test(joinId)) throw new BridgeValidationError("Invalid voice join id");
+  assertVoiceJoinId(joinId);
   assertBoolean(video, "voice video");
   return invoke<unknown>("scoped_voice_set_video", { joinId, video }).then(parseScopedVoiceState);
 }

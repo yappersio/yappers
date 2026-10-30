@@ -58,20 +58,6 @@
 
     --hub-shadow-skins-voice-10: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
 }
-.hub-exp-night .hub-scope-voice-stage.hub-part-on-line {
-
-    --hub-shadow-skins-voice-10: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-on-line-avatars > .hub-scope-avatar {
-
-    --hub-shadow-skins-voice-11: 0 0 0 2px var(--hub-surface-sunken);
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status {
-
-    --hub-shadow-skins-voice-10: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
-}
 
 .hub-exp-lens .hub-scope-voice-panel.hub-part-signal {
 
@@ -122,15 +108,6 @@
 
     --hub-shadow-skins-voice-18: inset 0 0 0 var(--hub-line-width) var(--hub-warning-soft);
 }
-.hub-exp-horizon .hub-scope-voice-stage.hub-part-relay-note {
-
-    --hub-shadow-skins-voice-5: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
-}
-
-.hub-exp-horizon .hub-scope-voice-stage-bar.hub-part-status > span {
-
-    --hub-shadow-skins-voice-5: inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle);
-}
 
 .hub-exp-pixel .hub-scope-voice-channel.hub-part-row[data-connected="true"] {
 
@@ -166,13 +143,6 @@
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-badge {
-
-    --hub-shadow-skins-voice-22: 0 calc(var(--hub-px) * -1) 0 var(--hub-surface-raised),
-    0 var(--hub-px) 0 var(--hub-surface-raised),
-    calc(var(--hub-px) * -1) 0 0 var(--hub-surface-raised),
-    var(--hub-px) 0 0 var(--hub-surface-raised);
-}
-.hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-status > span {
 
     --hub-shadow-skins-voice-22: 0 calc(var(--hub-px) * -1) 0 var(--hub-surface-raised),
     0 var(--hub-px) 0 var(--hub-surface-raised),

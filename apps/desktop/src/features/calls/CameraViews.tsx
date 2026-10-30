@@ -1,6 +1,6 @@
-// A call's camera (`cameraActions.ts`, `cameraHooks.ts`): the desktop's Camera button, the
-// person's own picture, and a friend's picture in place of their tile. The phone's call view gets
-// the pictures from the call stage, and has its own labelled button.
+// A call's camera (`cameraActions.ts`, `cameraHooks.ts`): the Camera key of the call's controls
+// (the desktop panel, the phone's call strip), the person's own picture, and a friend's picture in
+// place of their tile.
 
 import { SwitchCamera, Video, VideoOff } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
@@ -19,20 +19,22 @@ import { type WatchController } from "../screenShare/watchController";
 import "./CameraViews.css";
 
 /**
- * The Camera toggle of the call's controls; nothing where this device sends no camera. A phone
- * keeps it in its call strip: its nav drawer panel stays four touch-sized keys.
+ * The Camera toggle of the call's controls; nothing where this device sends no camera or the
+ * person may not stream here (unless the camera is on). A phone keeps it in its call strip: its
+ * nav drawer panel stays four touch-sized keys.
  */
-export function CameraIconButton({ disabled = false, voicePart }: {
-  disabled?: boolean; voicePart?: "panel-camera";
+export function CameraIconButton({ disabled = false, mayStream = true, voicePart }: {
+  disabled?: boolean; mayStream?: boolean; voicePart?: "panel-camera";
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
   const camera = useCamera();
-  if (!camera.available || (voicePart && isMobileRuntime())) return null;
+  if (!camera.available || (!mayStream && !camera.on) || (voicePart && isMobileRuntime())) {
+    return null;
+  }
   return (
     <HubIconButton
       size="md"
-      data-share-part="dm-camera"
       data-voice-part={voicePart}
       label={camera.on ? text.cameraOff : text.cameraOn}
       pressed={camera.on}

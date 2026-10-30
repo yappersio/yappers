@@ -3,10 +3,10 @@ import type { AnnouncedStream } from "../../bridge/screenShareBridge";
 import type { ShareControllerState } from "../screenShare/shareController";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { callPeople } from "./callPeopleModel";
-import type { activeCallOwner } from "./activeCallOwner";
+import { callRequestKey, type activeCallOwner } from "./activeCallOwner";
 import type { MessageCatalog } from "../../i18n/types";
 import { buildConversationRoute, buildSpaceChannelRoute } from "../../app/router/routeDescriptors";
-import { dmCallHeldStage } from "../messages/calls/dmCallModel";
+import { dmCallDisplay, dmCallHeldStage } from "../messages/calls/dmCallModel";
 import { dmCallStore } from "../messages/calls/dmCallStore";
 import { hangUpDmCall, toggleDmCallFlag } from "../messages/calls/dmCallActions";
 import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
@@ -20,7 +20,7 @@ export function callStripAdapter(
   if (owner.kind === "scoped") {
     const { channel, voice, state } = owner;
     return {
-      key: `${account}:voice:${channel.joinId}`,
+      key: callRequestKey(account, channel),
       target: buildSpaceChannelRoute(channel.spaceId, channel.channelId),
       scope: { kind: "scoped", spaceId: channel.spaceId, channelId: channel.channelId,
         ready: voice.mediaActive } as const,
@@ -29,21 +29,28 @@ export function callStripAdapter(
       status: voice.mediaError ? text.voice.connectedNoAudio :
         voice.call.notice === "reconnecting" ? text.voice.linkReconnecting :
           voice.mediaActive ? text.calls.inCall : text.calls.connecting,
+      leaveLabel: text.voice.leaveShort,
       toggle: (flag: "mute" | "deafen") =>
         void toggleScopedVoiceFlag(scopedVoiceStore, scopedSpaceQueryStore, flag),
       leave: () => void leaveScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore),
     };
   }
   const { call, state } = owner;
-  if (dmCallHeldStage(call) === null) return null;
+  const held = dmCallHeldStage(call);
+  if (held === null) return null;
   const ready = call.phase === "in_call";
+  // The strip says what the panel says: a call that still rings out is Calling or Ringing.
+  const display = dmCallDisplay(held, state.state.mediaError);
   return {
-    key: `${account}:dm:${call.callId}`, target: buildConversationRoute(call.peerAccountId),
+    key: callRequestKey(account, call), target: buildConversationRoute(call.peerAccountId),
     scope: { kind: "dm", callId: call.callId, ready } as const,
     ready, canShare: ready, busy: state.pending !== null,
     muted: state.state.muted, deafened: state.state.deafened, mediaError: state.state.mediaError,
-    status: state.state.mediaError ? text.voice.connectedNoAudio :
-      ready ? text.calls.inCall : text.calls.connecting,
+    status: { calling: text.calls.calling, ringing: text.calls.ringing,
+      connecting: text.calls.connecting, connected: text.calls.inCall,
+      no_audio: text.voice.connectedNoAudio }[display],
+    leaveLabel: held === "calling" || held === "ringing"
+      ? text.calls.cancelCall : text.voice.leaveShort,
     toggle: (flag: "mute" | "deafen") => void toggleDmCallFlag(dmCallStore, flag),
     leave: () => void hangUpDmCall(dmCallStore),
   };

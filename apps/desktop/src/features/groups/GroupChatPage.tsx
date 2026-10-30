@@ -1,5 +1,6 @@
 import { GroupCallStage } from "./GroupCallStage";
 import { useCameraJoin } from "../calls/cameraHooks";
+import { CallJoinActions } from "../calls/CallJoinActions";
 import { toast } from "../../shared/ui/overlay/toast";
 import { joinGroupConversationCall } from "./groupVoice";
 import { scopedSetOnScreen } from "../../bridge/scopedSpacesBridge";
@@ -54,7 +55,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
   const entry = useScopedSpaceQuery(accountId,
     scopedChannelMessagesKey(groupId ?? "", info?.textChannelId ?? ""));
   const [highlight, setHighlight] = useState<string | null>(null);
-  const { localeTag, messages } = useI18n();
+  const { localeTag } = useI18n();
   const mobile = isMobileRuntime(), contextColumn = useContextColumn();
   const openDetails = () => { setSheet(true); if (mobile) contextColumn.reveal(); };
   const closeDetails = () => { setSheet(false); if (mobile) contextColumn.hide(); };
@@ -123,7 +124,8 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     c => c.channelId === info?.textChannelId && c.channelType === "text") : null;
   const call = info ? data.calls[info.groupId] : null;
   const callDisabled = !info || info.syncing || info.archived || busy;
-  const callButton = <>
+  // In this group's call the strip and panel carry it: no second way to start it.
+  const callButton = call?.localJoined ? null : <>
     <HubIconButton label={copy.call} icon={<Phone size={20} />}
       disabled={callDisabled} onClick={() => void join()} />
     {cameraJoin && <HubIconButton label={copy.videoCall} icon={<Video size={20} />}
@@ -152,10 +154,9 @@ export function GroupChatPage({ accountId, contacts, localName }: {
       {info && <GroupCallStage groupId={info.groupId} />}
       {info?.ongoingCall && !call?.localJoined && <div className="group-call-banner">
         <Phone size={18} /><span>{call?.video ? copy.ongoingVideo : copy.ongoing}</span>
-        <HubButton disabled={busy} onClick={() => void join()}>
-          {call?.video ? messages.voice.joinVideo : copy.join}</HubButton>
-        {cameraJoin && <HubButton disabled={busy} onClick={() => void join(true)}>
-          {messages.voice.joinWithCamera}</HubButton>}
+        <CallJoinActions video={call?.video === true} canStream={info.canStream}
+          voiceLabel={copy.join} disabled={busy} onJoin={() => void join()}
+          onCamera={() => void join(true)} />
       </div>}
       {!info ? <div className="group-list-empty">
         <p>{failed ? copy.unavailable : copy.syncing}</p>

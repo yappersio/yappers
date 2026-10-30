@@ -15,3 +15,10 @@ export function activeCallOwner(
   }
   return call ? { kind: "dm", state: dm, call } as const : null;
 }
+
+/** One call's media key: the strip's stage hold, the runtime's session and camera requests. */
+export function callRequestKey(
+  account: string | null, call: { joinId: string } | { callId: string },
+): string {
+  return "joinId" in call ? `${account}:voice:${call.joinId}` : `${account}:dm:${call.callId}`;
+}

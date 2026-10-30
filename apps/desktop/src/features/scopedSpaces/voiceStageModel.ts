@@ -217,15 +217,6 @@ export function voiceStageCounts(tiles: readonly VoiceTileModel[]): VoiceStageCo
   return { connected: tiles.length, direct, relayed };
 }
 
-/** The slowest measured round trip among the call's links: what the call's latency is bound by. */
-export function voiceSlowestRoundTrip(tiles: readonly VoiceTileModel[]): number | null {
-  let slowest: number | null = null;
-  for (const tile of tiles) {
-    if (tile.rttMs !== null && (slowest === null || tile.rttMs > slowest)) slowest = tile.rttMs;
-  }
-  return slowest;
-}
-
 /** The earliest `sinceMs` among the participants: how long the channel has been live as far as this device knows. */
 export function voiceChannelLiveSince(
   participants: readonly ScopedVoiceParticipant[],
@@ -246,21 +237,6 @@ export function voiceChannelNumber(
     .filter((channel) => channel.channelType === "voice")
     .findIndex((channel) => channel.channelId === channelId);
   return index === -1 ? null : String(index + 1).padStart(2, "0");
-}
-
-/**
- * The members presence reports online who are not in the call and are not
- * this account, in the order presence listed them.
- */
-export function voiceOthersOnline(
-  presence: VoicePresence,
-  participants: readonly ScopedVoiceParticipant[],
-  localAccountId: string,
-): string[] {
-  const inCall = new Set(participants.map((participant) => participant.accountId));
-  return [...presence.online].filter(
-    (accountId) => accountId !== localAccountId && !inCall.has(accountId),
-  );
 }
 
 /** A Unix timestamp as a `performance.now()`-relative start for the voice clocks. */

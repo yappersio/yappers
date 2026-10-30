@@ -1,12 +1,11 @@
 import { useEffect } from "react";
-import { currentSessions } from "../../state/session/currentSession";
 import { prepareCameraWatches } from "../../bridge/screenShareBridge";
 import { scopedVoiceSetVideo } from "../../bridge/scopedVoiceBridge";
 import { callMediaRuntime, type CallMediaRuntime } from "../calls/callMediaRuntime";
-import { bindCallMedia, useCallMediaBinding } from "../calls/useCallMedia";
+import { bindCallMedia, callMediaVisible, useCallMediaBinding } from "../calls/useCallMedia";
 import { streamers } from "../screenShare/streamersStore";
 import { screenShareStore } from "../screenShare/screenShareStore";
-import { activeCallOwner } from "../calls/activeCallOwner";
+import { activeCallOwner, callRequestKey } from "../calls/activeCallOwner";
 import { dmCallStore } from "../messages/calls/dmCallStore";
 import { scopedVoiceStore, useScopedVoiceStore, nextScopedVoiceGeneration,
   type ScopedVoiceStore } from "./scopedVoiceStore";
@@ -55,7 +54,7 @@ export function bindScopedCallMedia(store: ScopedVoiceStore, runtime: CallMediaR
     }
     return { visible: now.visible, session: {
       key: `${state.accountId}:${state.activation}:${channel.joinId}`,
-      requestKey: `${state.accountId}:voice:${channel.joinId}`,
+      requestKey: callRequestKey(state.accountId, channel),
       ready: state.voice?.mediaActive === true, cancelled: state.pending === "leave",
       requested: channel.video, granted: channel.video && state.cameraJoinId === channel.joinId,
       mayShare: channel.canShare, ...now, current,
@@ -87,8 +86,7 @@ function bindScopedMedia(available: () => boolean | null) {
     const entry = channel ? scopedSpaceQueryStore.getState().entries[
       scopedVoiceParticipantsKey(channel.spaceId, channel.channelId)] : null;
     return { available: available(),
-      visible: currentSessions.getSnapshot()?.accountId === scopedVoiceStore.getState().accountId &&
-        document.visibilityState !== "hidden",
+      visible: callMediaVisible(scopedVoiceStore.getState().accountId),
       participants: entry?.kind === "voiceParticipants" ? entry.participants
         .filter(person => !person.isLocal && !person.blocked) : [],
       streams: screenShareStore.getState().state.streams,

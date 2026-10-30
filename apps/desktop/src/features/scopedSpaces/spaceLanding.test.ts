@@ -1,10 +1,13 @@
 import { expect, it } from "vitest";
-import { viewedSceneChannel } from "./spaceLanding";
+import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
+import { callChatChannel } from "./spaceLanding";
 
-it("publishes the embedded call conversation and restores route/hidden presence", () => {
-  expect(viewedSceneChannel(true, "voice", "text")).toBe("text");
-  expect(viewedSceneChannel(true, "voice", null)).toBe("voice");
-  expect(viewedSceneChannel(false, "voice", "text")).toBeNull();
-  expect(viewedSceneChannel(true, "other-text", null)).toBe("other-text");
-  expect(viewedSceneChannel(false, null, null)).toBeNull();
+const channel = (channelId: string, channelType: "text" | "voice", mode = "read_write") =>
+  ({ channelId, channelType, mode }) as ScopedChannelSummary;
+
+it("chats in the first writable text channel, else the first text channel", () => {
+  const news = channel("news", "text", "read_only"), chat = channel("chat", "text");
+  expect(callChatChannel([channel("lounge", "voice"), news, chat])).toBe(chat);
+  expect(callChatChannel([news, channel("lounge", "voice")])).toBe(news);
+  expect(callChatChannel([channel("lounge", "voice")])).toBeNull();
 });

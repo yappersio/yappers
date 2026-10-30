@@ -32,9 +32,10 @@ export function landingChannel(spaceId: string, channels: readonly ScopedChannel
   return (ordered.find((channel) => channel.channelType === "text") ?? null)?.channelId ?? null;
 }
 
-/** The scene owner publishes the text conversation actually on screen during a voice call. */
-export function viewedSceneChannel(
-  active: boolean, routed: string | null, embeddedText: string | null,
-): string | null {
-  return active ? embeddedText ?? routed : null;
+/** A voice call's chat: the Space's first text channel members can write in, else its first one. */
+export function callChatChannel(
+  channels: readonly ScopedChannelSummary[],
+): ScopedChannelSummary | null {
+  const text = channels.filter((channel) => channel.channelType === "text");
+  return text.find((channel) => channel.mode !== "read_only") ?? text[0] ?? null;
 }

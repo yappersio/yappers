@@ -98,6 +98,13 @@ const SCOPED_ID_PATTERN = /^[0-9a-f]{64}$/u;
  * `state/scoped_spaces.rs` places no such restriction on any scoped id type,
  * so rejecting it would be a stricter check than the wire contract itself.
  */
+/** A voice participation's join id: 16 bytes, lowercase hex. */
+export function assertVoiceJoinId(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !/^[a-f0-9]{32}$/u.test(value)) {
+    throw new BridgeValidationError("Invalid voice join id");
+  }
+}
+
 export function assertScopedId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !SCOPED_ID_PATTERN.test(value)) {
     throw new BridgeValidationError(`${field} is invalid`);

@@ -62,18 +62,14 @@
     .mobile-menu-group { font-family:var(--hub-font-mono); letter-spacing:.08em; text-transform:uppercase; }
     .mobile-menu-row:active { transform:translateY(1px); }
     .mobile-relay-voice-stage { position:absolute; inset:0; overflow:hidden; background:radial-gradient(var(--relay-tile-dots) 1px,transparent 1px) 0 0 / 14px 14px; }
-    .mobile-voice-view[data-kit-stage], .mobile-dm-call-view[data-kit-stage] { background:var(--hub-surface-reading-solid); }
+    .mobile-voice-view[data-kit-stage] { background:var(--hub-surface-reading-solid); }
     .mobile-voice-summary { border:1px solid var(--hub-line-default); padding:12px; background:var(--hub-surface-nav-solid); }
     .mobile-voice-summary-copy :is(h1,h2), .mobile-voice-section-heading h2 { font-family:var(--hub-font-display); font-stretch:87.5%; text-transform:uppercase; }
     .mobile-voice-person { position:relative; border-radius:var(--mobile-radius-panel); border:1px solid var(--hub-line-strong); background:var(--hub-surface-nav-solid); }
     .mobile-voice-person::before { content:""; position:absolute; inset:4px; pointer-events:none; border-inline:2px solid var(--relay-line-lime); opacity:.6; }
     .mobile-voice-avatar { border-radius:var(--mobile-radius-control); }
     .mobile-voice-person strong { font-family:var(--hub-font-display); font-stretch:87.5%; text-transform:uppercase; }
-    .mobile-voice-path { font:400 11px/16px var(--hub-font-mono); text-transform:uppercase; }
-    .mobile-voice-person:has(.mobile-voice-path[data-path="relayed"]) { border-color:var(--hub-warning); }
-    .mobile-voice-controls-labelled { border-block-start:1px solid var(--relay-line-lime); }
     .mobile-shell .hub-scope-composer.hub-part-root { border-radius:var(--mobile-radius-control); border:1px solid var(--hub-line-strong); }
-    .mobile-dm-call-view[data-kit-stage] { position:relative; isolation:isolate; }
   }
   .hub-exp-relay .mobile-relay-switch-cover { position:absolute; inset:0; background:var(--hub-surface-chrome-solid); }
   .hub-exp-relay .mobile-relay-switch-cover canvas { inline-size:100%; block-size:100%; object-fit:cover; opacity:.5; }

@@ -14,6 +14,7 @@ import {
   openScreenRecordingSettings,
   parseSharerEvent,
   parseViewerEvent,
+  prepareCameraWatches,
   SCREEN_SHARE_CHANGED_EVENT,
   SCREEN_SHARE_ERROR_CODES,
   setScreenShareHelpRelay,
@@ -972,4 +973,18 @@ describe("watching", () => {
     expect(firstChannel.id).not.toBe(secondChannel.id);
   });
 
+});
+
+describe("prepareCameraWatches", () => {
+  const peer = { accountId: "a".repeat(64), deviceId: "b".repeat(64) };
+  it("passes the join and checked peers, and refuses bad input before invoking", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    await prepareCameraWatches("1".repeat(32), [peer]);
+    expect(invoke).toHaveBeenCalledWith("screen_share_prepare_cameras",
+      { joinId: "1".repeat(32), peers: [peer] });
+    await expect(prepareCameraWatches("nope", [peer])).rejects.toThrow();
+    await expect(prepareCameraWatches("1".repeat(32), [{ ...peer, deviceId: "x" }]))
+      .rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
 });

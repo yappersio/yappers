@@ -340,8 +340,7 @@ export function MessagesRoute({
           onToggleAppearance={(trigger) => toggleAppearance("classic", classicTarget, trigger)}
         />
       </StageHeaderSlot>
-      {classicSurface(
-        <div className="call-chat-layout">
+      {classicSurface(<>
         <DmCallStageSlot accountId={accountId} peerAccountId={contact.accountId} />
         <ConversationPanel
           accountId={accountId}
@@ -349,8 +348,8 @@ export function MessagesRoute({
           canonicalRevision={canonicalRevision}
           onSnapshot={onSnapshot}
           placement="stage"
-        /></div>,
-      )}
+        />
+      </>)}
       {inspector ??
         (context.kind === "shared" ? (
           <SharedContext accountId={accountId} contact={contact} onBack={backFromShared} />

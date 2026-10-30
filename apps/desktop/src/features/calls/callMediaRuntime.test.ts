@@ -29,7 +29,7 @@ function fixture(locale: "en" | "tr" = "en") {
       stop: vi.fn(async () => { attempt++; emit({ phase: "idle", sharer: null, ended: null }); }),
       watch: vi.fn(async (peer) => {
         const mine = ++attempt;
-        emit({ phase: "starting", sharer: peer });
+        emit({ phase: "starting", sharer: peer, ended: null });
         const result = opening ?? Promise.resolve({ ok: true as const });
         pending.add(result);
         try {
@@ -47,7 +47,7 @@ function fixture(locale: "en" | "tr" = "en") {
   const text = (locale === "en" ? enCatalog : trCatalog).screenShare;
   const start = vi.fn(async (_current: () => boolean) => true), stop = vi.fn(async () => {});
   const runtime = createCallMediaRuntime({ camera: controller, screen, start, stop,
-    text: () => text, notify });
+    cameraShared: () => start.mock.calls.length > stop.mock.calls.length, text: () => text, notify });
   // The call stage shows, as `useCallMediaStage` holds it.
   let releaseStage = runtime.holdStage("account:request");
   const streams = Array.from({ length: 5 }, (_, i) => ({
@@ -382,7 +382,7 @@ it("prepares only the selected pending page, then opens once after its real info
   expect(prepareReception).toHaveBeenLastCalledWith([]);
 });
 
-it.each(["full", "stream_ended", "dismissed"] as const)(
+it.each(["full", "dismissed"] as const)(
   "returns from an asynchronously %s screen without retrying it on updates", async end => {
     const f = fixture(), peer = f.session.participants[0]!;
     const session = { ...f.session, streams: f.session.streams.map((stream, i) =>
@@ -401,3 +401,48 @@ it.each(["full", "stream_ended", "dismissed"] as const)(
     expect(f.screen.observers()).toBe(0);
   },
 );
+
+it.each([[30_000, 2], [61_000, 1]] as const)(
+  "watches a screen restarted %s ms after it ended again on its own while within a minute",
+  async (after, watches) => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture(), peer = f.session.participants[0]!;
+      const screenOf = (generation: string) => ({ ...f.session, streams: f.session.streams.map(
+        (stream, i) => i === 0 ? { ...stream, info: { source: "screen" as const, generation } }
+          : stream) }) as CallMediaSession;
+      const lease = await enter(f, screenOf("1"));
+      expect(await f.runtime.watchScreen(peer)).toBe(true);
+      f.screen.emit({ phase: "idle", sharer: null,
+        ended: { reason: "stream_ended", sharer: peer, seq: 1 } });
+      await settle();
+      expect(f.runtime.getSnapshot().mode).toBe("cameras");
+      lease.update(screenOf("1"));
+      await vi.advanceTimersByTimeAsync(after);
+      lease.update(screenOf("2"));
+      await settle();
+      expect(f.screen.watch).toHaveBeenCalledTimes(watches);
+      expect(f.runtime.getSnapshot().mode).toBe(watches === 2 ? "screen" : "cameras");
+      lease.release(); await settle();
+    } finally { vi.useRealTimers(); }
+  },
+);
+
+it("keeps a screen watched from another window's stage hold across call updates", async () => {
+  const f = fixture(), peer = f.session.participants[0]!;
+  const session = { ...f.session, streams: f.session.streams.map((stream, i) =>
+    i === 0 ? { ...stream, info: { ...stream.info, source: "screen" as const } } : stream) };
+  f.hideStage();
+  const lease = await enter(f, session);
+  // A Workspace window holds the call's stage while it asks for the screen and shows it.
+  const release = f.runtime.holdStage(session.requestKey);
+  expect(await f.runtime.watchScreen(peer)).toBe(true);
+  const stops = vi.mocked(f.screen.stop).mock.calls.length;
+  for (let i = 0; i < 3; i++) { lease.update({ ...session }); await settle(); }
+  expect(f.screen.stop).toHaveBeenCalledTimes(stops);
+  expect(f.screen.getState().phase).toBe("watching");
+  expect(f.runtime.getSnapshot().mode).toBe("screen");
+  release(); await settle();
+  expect(f.screen.stop).toHaveBeenCalledTimes(stops + 1);
+  lease.release(); await settle();
+});

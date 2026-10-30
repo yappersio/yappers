@@ -746,13 +746,6 @@
   background: var(--hub-voice-speaking);
 }
 
-/* Who speaks now: the dialects that sign it show it, its room reserved. */
-.hub-scope-voice-stage.hub-part-now {
-  display: none;
-  align-items: center;
-  gap: 8px;
-}
-
 .hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
   font-family: var(--hub-font-mono);
   font-weight: 500;
@@ -835,17 +828,6 @@
 [data-voice-part="empty"],
 [data-voice-part="error"] {
   margin: auto;
-}
-
-/* The stage-level relay sentence repeats each relayed tile's own note; only dialects that draw it show it. */
-.hub-scope-voice-stage.hub-part-relay-note {
-  display: none;
-}
-
-/* The members online but not in the call; only dialects that draw them show them. */
-.hub-scope-voice-stage.hub-part-on-line {
-  display: none;
-  grid-area: line;
 }
 
 .hub-scope-voice-stage.hub-part-foot {
@@ -1229,139 +1211,6 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* Stage bar.                                                          */
-
-.hub-scope-voice-stage-bar.hub-part-root {
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-  inline-size: 100%;
-}
-
-.hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  block-size: 60px;
-  padding: 0 8px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-chrome);
-  box-shadow: var(--hub-shadow-float);
-}
-
-.hub-scope-voice-stage-bar [data-voice-part^="bar-"],
-.hub-scope-voice-stage-bar.hub-part-ptt {
-  min-inline-size: 44px;
-  block-size: 44px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-voice-button-bg);
-  color: var(--hub-voice-button-fg);
-}
-
-.hub-scope-voice-stage-bar [data-voice-part^="bar-"][data-pressed] {
-  background: var(--hub-voice-toggle-on-bg);
-  color: var(--hub-voice-toggle-on-fg);
-}
-
-.hub-scope-voice-stage-bar [data-voice-part="bar-leave"] {
-  padding: 0 18px;
-  background: var(--hub-danger-fill);
-  color: var(--hub-danger-fill-fg);
-}
-
-/* The 20 px glyph gets a slot of its own size (the primitive's 16 px slot squeezed it and pushed it
-   down), so the glyph and the word centre as one group. */
-.hub-scope-voice-stage-bar [data-voice-part="bar-leave"] > .hub-scope-button.hub-part-icon {
-  inline-size: auto;
-  block-size: auto;
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  border: 0;
-  font: var(--hub-type-button);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt[aria-disabled="true"] {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt-track {
-  position: relative;
-  flex: none;
-  inline-size: 30px;
-  block-size: 18px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-switch-track);
-  box-shadow: var(--hub-switch-edge);
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt-thumb {
-  position: absolute;
-  inset-block-start: 2px;
-  inset-inline-start: 2px;
-  inline-size: 14px;
-  block-size: 14px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-switch-thumb);
-  transition: transform var(--hub-motion-control) var(--hub-ease-standard);
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-track {
-  background: var(--hub-switch-track-on);
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
-  background: var(--hub-switch-thumb-on);
-  transform: translateX(12px);
-}
-
-[dir="rtl"] .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
-  transform: translateX(-12px);
-}
-
-.hub-scope-voice-stage-bar.hub-part-status {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--hub-text-secondary);
-  font: var(--hub-type-meta);
-  white-space: nowrap;
-}
-
-/* The status line's parts: each dialect shows the ones its concept prints. */
-.hub-scope-voice-stage-bar.hub-part-status > span,
-.hub-scope-voice-stage-bar.hub-part-mode-sentence,
-.hub-scope-voice-stage-bar.hub-part-mode-ptt,
-.hub-scope-voice-stage-bar.hub-part-mode-kv,
-.hub-scope-voice-stage-bar.hub-part-muted-hint {
-  display: none;
-  align-items: center;
-  gap: 6px;
-}
-
-.hub-scope-voice-stage-bar.hub-part-codec-code {
-  display: none;
-}
-
-.hub-scope-voice-stage-bar.hub-part-muted-chip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.hub-scope-voice-stage-bar.hub-part-muted-chip > svg {
-  color: var(--hub-danger);
-}
 
 /* ------------------------------------------------------------------ */
 /* Voice session (context column).                                     */
@@ -1569,8 +1418,7 @@
 @media (forced-colors: active) {
   .hub-scope-voice-tile.hub-part-root,
   .hub-scope-voice-list-row.hub-part-root,
-  .hub-scope-voice-panel.hub-part-root,
-  .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
+  .hub-scope-voice-panel.hub-part-root {
     border: 1px solid CanvasText;
   }
 
@@ -1598,28 +1446,7 @@
     forced-color-adjust: none;
   }
 
-  .hub-scope-voice-stage-bar.hub-part-ptt-track {
-    border: 1px solid ButtonText;
-    background: ButtonFace;
-    box-shadow: none;
-    forced-color-adjust: none;
-  }
-
-  .hub-scope-voice-stage-bar.hub-part-ptt-thumb {
-    background: ButtonText;
-  }
-
-  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-track {
-    border-color: Highlight;
-    background: Highlight;
-  }
-
-  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
-    background: HighlightText;
-  }
-
-  :is([data-voice-part^="panel-"], [data-voice-part^="bar-"])[data-pressed],
-  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] {
+  :is([data-voice-part^="panel-"], [data-voice-part^="bar-"])[data-pressed] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

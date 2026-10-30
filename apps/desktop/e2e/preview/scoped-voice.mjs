@@ -14,6 +14,7 @@ import {
   VOICE_CHANGED_EVENT,
   VOICE_SPEAKING_EVENT,
 } from "./scoped-context.mjs";
+import { permissionsOf } from "./scoped-state.mjs";
 
 const VOICE_LEVEL_EVENT = "scoped-voice-level";
 const VOICE_MIC_TEST_EVENT = "scoped-voice-mic-test";
@@ -265,7 +266,10 @@ export function voiceBackend(context) {
         via: null,
       });
       state.voice.channel = {
-        joinId: context.nextId("voice-join").slice(0, 32), video: args.video === true, canShare: true,
+        // As native: a camera join without stream standing joins with the camera off.
+        joinId: context.nextId("voice-join").slice(0, 32), canShare: true,
+        video: args.video === true &&
+          permissionsOf(space, context.localAccountId()).includes("stream"),
         spaceId: space.spaceId,
         channelId: channel.channelId,
         muted,

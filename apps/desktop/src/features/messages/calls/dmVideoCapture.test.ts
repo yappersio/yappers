@@ -49,6 +49,7 @@ function fixture() {
   const screen = controller(), start = vi.fn(async (_current: () => boolean) => true);
   const stop = vi.fn(async () => {});
   const runtime = createCallMediaRuntime({ camera: controller, screen, start, stop,
+    cameraShared: () => start.mock.calls.length > stop.mock.calls.length,
     text: () => enCatalog.screenShare, notify: vi.fn() });
   const facts = () => ({ streams, available, visible });
   // The call stage shows, as `useCallMediaStage` holds it.

@@ -4,33 +4,33 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 import { ScopedVoiceTile, ScopedVoiceListRow } from "../scopedSpaces/ScopedVoiceTile";
 import type { VoiceTileModel } from "../scopedSpaces/voiceStageModel";
-import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
 import { callMediaRuntime } from "./callMediaRuntime";
 import { callPeer, callPersonSpeaks, type CallScope } from "./callPeopleModel";
 
-function useCallSpeaking(person: VoiceTileModel, scope: CallScope): boolean {
-  const scoped = useScopedVoiceStore(state => scope.kind === "scoped" &&
-    callPersonSpeaks(person, scope, state.speakers, []));
-  const dm = useDmCallSpeakers(scope.kind === "dm" ? scope.callId : "");
-  return scope.kind === "scoped" ? scoped : scope.ready && !person.muted &&
-    !person.deafened && dm.includes(person.accountId);
+/** `dm` is the DM call's speakers, read once by the surface that lists the people. */
+function useCallSpeaking(person: VoiceTileModel, scope: CallScope, dm: readonly string[]) {
+  return useScopedVoiceStore(state => callPersonSpeaks(person, scope, state.speakers, dm));
 }
 
-export const CallParticipant = memo(function CallParticipant({ person, scope, picture, compact }: {
-  person: VoiceTileModel; scope: CallScope; picture?: ReactNode; compact: boolean;
+export const CallParticipant = memo(function CallParticipant({ person, scope, dm, picture,
+  compact }: {
+  person: VoiceTileModel; scope: CallScope; dm: readonly string[]; picture?: ReactNode;
+  compact: boolean;
 }) {
-  const speaking = useCallSpeaking(person, scope);
+  const speaking = useCallSpeaking(person, scope, dm);
+  // Only the DM friend's tile is one button; a Space tile keeps its menu on right-click and keys.
   const props = { tile: person, speaking,
     spaceId: scope.kind === "scoped" ? scope.spaceId : undefined,
-    pressable: true, onWatch: () => void callMediaRuntime.watchScreen(callPeer(person)) };
+    pressable: scope.kind === "dm",
+    onWatch: () => void callMediaRuntime.watchScreen(callPeer(person)) };
   return compact ? <ScopedVoiceListRow {...props} /> :
     <ScopedVoiceTile {...props} picture={picture} />;
 });
 
-export const CallAvatar = memo(function CallAvatar({ person, scope, localSpeaking }: {
-  person: VoiceTileModel; scope: CallScope; localSpeaking?: boolean;
+export const CallAvatar = memo(function CallAvatar({ person, scope, dm, localSpeaking }: {
+  person: VoiceTileModel; scope: CallScope; dm: readonly string[]; localSpeaking?: boolean;
 }) {
-  const known = useCallSpeaking(person, scope);
+  const known = useCallSpeaking(person, scope, dm);
   const speaking = person.isLocal ? localSpeaking ?? known : known;
   return <span data-speaking={speaking || undefined}>
     <HubAvatar seed={person.accountId} name={person.name} size="xs" />

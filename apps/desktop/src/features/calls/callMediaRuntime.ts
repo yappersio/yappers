@@ -1,6 +1,7 @@
 import { createCallCameraCapture } from "./callCameraCapture";
 import type { StreamPeer } from "../../bridge/screenShareBridge";
-import { startCamera, stopCamera } from "../screenShare/cameraActions";
+import { isCameraShare, startCamera, stopCamera } from "../screenShare/cameraActions";
+import { shareController } from "../screenShare/shareController";
 import { createCameraWatchController, watchController,
   type WatchController, type WatchEndedReason } from "../screenShare/watchController";
 import { callMessages } from "../../i18n/callMessages";
@@ -23,6 +24,8 @@ interface Dependencies {
   screen: WatchController;
   start(current: () => boolean): Promise<boolean>;
   stop(): Promise<void>;
+  /** This device's camera is being shared now, whoever ended it last. */
+  cameraShared(): boolean;
   text(): MessageCatalog["screenShare"];
   notify(notice: ScreenShareNotice): void;
 }
@@ -30,6 +33,7 @@ interface Dependencies {
 export function createCallMediaRuntime(deps: Dependencies = {
   camera: createCameraWatchController, screen: watchController,
   start: startCamera, stop: stopCamera,
+  cameraShared: () => isCameraShare(shareController.getState()),
   text: () => callMessages().screenShare,
   notify: ({ tone, title, key }) => void toast.show({ tone, title, dedupeKey: key }),
 }) {
@@ -44,6 +48,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
   let preparedPage: string | null = null;
   let screen: StreamPeer | null = null;
   let screenOpened = false;
+  // A share that starts again within a minute keeps its viewers.
+  let restart: { peer: StreamPeer; old: string[]; until: number } | null = null;
+  let retryPrepare: ReturnType<typeof setTimeout> | null = null;
   let releaseScreen: (() => void) | null = null;
   let revision = 0;
   let work = Promise.resolve();
@@ -144,17 +151,31 @@ export function createCallMediaRuntime(deps: Dependencies = {
     if (state.phase === "watching") screenOpened = true;
     // A terminal screen returns to the selected camera page; only a new Watch may retry.
     if (state.ended || (screenOpened && state.phase === "idle")) {
-      if (state.ended && visible && session?.current()) {
-        deps.notify(watchEndedNotice(deps.text(), state.ended.reason));
+      const reason = state.ended?.reason;
+      if (reason && visible && session?.current()) {
+        deps.notify(watchEndedNotice(deps.text(), reason));
       }
+      restart = reason === "stream_ended" || reason === "not_live" ? { peer: screen,
+        old: screenGenerations(screen), until: Date.now() + RESTART_WAIT_MS } : null;
       screen = null;
       screenOpened = false;
       sync();
     }
   }
 
+  function screenGenerations(peer: StreamPeer) {
+    return (session?.streams ?? []).filter(stream => stream.info.source === "screen" &&
+      mediaPeerKey(stream.sharer) === mediaPeerKey(peer)).map(stream => stream.info.generation);
+  }
+
   function sync() {
     const mine = ++revision;
+    const back = screen === null && restart !== null && Date.now() <= restart.until ? restart : null;
+    restart = back;
+    if (back !== null && screenGenerations(back.peer).some(g => !back.old.includes(g))) {
+      screen = back.peer;
+      restart = null;
+    }
     const shown = [...stageHolds.values()].includes(session?.requestKey ?? "");
     const selectedScreen = screen;
     if (selectedScreen && (!authorized(selectedScreen) || session?.streams.some(stream =>
@@ -178,9 +199,10 @@ export function createCallMediaRuntime(deps: Dependencies = {
       watches.delete(key);
       retire(watch);
     }
-    const showing = deps.screen.getState().sharer;
-    if (screen === null || !visible || !shown || !session?.ready || !session.current() ||
-      showing === null || mediaPeerKey(showing) !== mediaPeerKey(screen)) {
+    const showing = deps.screen.getState();
+    if ((showing.sharer !== null || showing.phase !== "idle") && (screen === null || !visible ||
+      !shown || !session?.ready || !session.current() || showing.sharer === null ||
+      mediaPeerKey(showing.sharer) !== mediaPeerKey(screen))) {
       retiring.push(stopScreen());
     }
     snapshot = { ...snapshot, mode: screen === null ? "cameras" : "screen",
@@ -198,10 +220,16 @@ export function createCallMediaRuntime(deps: Dependencies = {
   async function receive(mine: number, shown: boolean,
     cameras: readonly { sharer: StreamPeer }[],
     wanted: ReadonlyMap<string, { sharer: StreamPeer; generation: string | null }>) {
+    let prepared = true;
     if (session?.prepareReception) {
       const peers = cameras.map(camera => camera.sharer);
       const key = `${session.key}:${peers.map(mediaPeerKey).join(",")}`;
-      if (preparedPage !== key) { await session.prepareReception(peers); preparedPage = key; }
+      if (preparedPage !== key) {
+        prepared = await session.prepareReception(peers).then(() => true, () => false);
+        if (prepared) preparedPage = key;
+        // A page the hub refused shows its cameras as unavailable and is asked for again.
+        else retryPrepare ??= setTimeout(() => { retryPrepare = null; sync(); }, PREPARE_RETRY_MS);
+      }
     }
     if (mine !== revision || !visible || !shown || !session?.ready || !session.current()) return;
     if (screen !== null) {
@@ -222,7 +250,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
         controller: deps.camera(), reason: null, active: false, unsubscribe: () => {},
         fullDelay: null });
     }
-    openCameras();
+    if (prepared) openCameras();
     publish();
   }
 
@@ -280,6 +308,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       receiveLimit = next.cap;
       screen = null;
       screenOpened = false;
+      restart = null;
       update(next);
       return {
         update(next: CallMediaSession) { if (lease === token) update(next); },
@@ -296,6 +325,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
           session = null;
           lease = null;
           screen = null;
+          restart = null;
           sync();
         },
       };
@@ -304,7 +334,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     setVisible(shown: boolean) {
       if (visible === shown) return;
       visible = shown;
-      if (!shown && capture.active()) backgroundStopped = true;
+      if (!shown && deps.cameraShared()) backgroundStopped = true;
       if (!shown && (session?.granted || capture.active())) cancelCapture();
       if (shown && backgroundStopped) {
         backgroundStopped = false;
@@ -323,13 +353,14 @@ export function createCallMediaRuntime(deps: Dependencies = {
       if (!authorized(peer)) return false;
       screenOpened = false;
       screen = peer;
+      restart = null;
       sync();
       let pending: Promise<void>;
       do { pending = work; await pending; } while (pending !== work);
       return screen !== null && mediaPeerKey(screen) === mediaPeerKey(peer) &&
         deps.screen.getState().phase === "watching";
     },
-    showCameras() { screen = null; sync(); },
+    showCameras() { screen = null; restart = null; sync(); },
     requestCamera(requestKey: string) {
       if (capture.active() || session?.requestKey !== requestKey || !session.granted) return;
       intent = { callId: requestKey, consumed: false };
@@ -344,6 +375,10 @@ export function createCallMediaRuntime(deps: Dependencies = {
     },
   };
 }
+
+/** How long after a watched screen ended the sharer's next screen is watched on its own. */
+export const RESTART_WAIT_MS = 60_000;
+const PREPARE_RETRY_MS = 15_000;
 
 export type CallMediaRuntime = ReturnType<typeof createCallMediaRuntime>;
 

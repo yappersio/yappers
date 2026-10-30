@@ -109,7 +109,7 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
-import { viewedSceneChannel, landingChannel, rememberChannel,
+import { callChatChannel, landingChannel, rememberChannel,
   rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
 import { useStageContextControls } from "../../app/shell/StageFrame";
@@ -263,10 +263,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const shownType = channel?.channelType ?? null;
   const localVoice = useScopedVoiceStore(state => state.voice?.channel);
   const inVoice = localVoice?.spaceId === spaceId && localVoice.channelId === shownId;
-  const callChat = inVoice ? channels.find(channel =>
-    channel.channelType === "text" && channel.mode !== "read_only")
-    ?? channels.find(channel => channel.channelType === "text") : undefined;
-  const viewedId = viewedSceneChannel(active, shownId, callChat?.channelId ?? null);
+  const callChat = inVoice ? callChatChannel(channels) : null;
+  // In a call the conversation on screen is the call's chat.
+  const viewedId = active ? (callChat?.channelId ?? shownId) : null;
   const messagesEntry = useScopedSpaceQuery(accountId, scopedChannelMessagesKey(spaceId, shownId ?? ""));
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
@@ -804,30 +803,33 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       />
     );
   } else if (channel !== null && channel.channelType === "voice") {
-    stage = active && inVoice ? <div className="call-chat-layout"><CallSurface />
+    // The stage stays across a join (focus, Invite and Chat with it); in the call it shows the
+    // call and its chat.
+    const call = inVoice ? <div className="call-chat-layout"><CallSurface />
       {callChat && <CallChat accountId={accountId} spaceId={spaceId} spaceName={name} place={place}
         channel={callChat} localName={localName} contacts={contacts}
         ownerAccountId={space?.ownerAccountId ?? null}
         members={membersEntry?.kind === "members" ? membersEntry.members : null}
         roles={rolesEntry?.kind === "roles" ? rolesEntry.roles : null}
-        canDeleteOthers={canDeleteOthers} canPin={false}
-        canAttachFiles={permissions.includes("attach_files")}
-        canReact={permissions.includes("add_reactions")} />}
-    </div> : active ? (isMobileRuntime() ? (
+        canDeleteOthers={canDeleteOthers} spacePermissions={permissions} />}
+    </div> : null;
+    const canStream = channelCapabilities.stream && channel.mode !== "read_only";
+    const onInvite = canInvite ? openInvite : null;
+    stage = !active ? null : isMobileRuntime() ? (
       <Suspense fallback={null}>
         <LazyMobileVoiceView accountId={accountId} spaceId={spaceId} channelId={channel.channelId}
-          channelName={channel.name}
-          canStream={channelCapabilities.stream && channel.mode !== "read_only"} />
+          channelName={channel.name} canStream={canStream} onInvite={onInvite} call={call} />
       </Suspense>
     ) : (
       <ScopedVoiceStage
         accountId={accountId}
         spaceId={spaceId}
         channelId={channel.channelId}
-        onInvite={canInvite ? openInvite : null}
-        canStream={channelCapabilities.stream && channel.mode !== "read_only"}
+        onInvite={onInvite}
+        canStream={canStream}
+        call={call}
       />
-    )) : null;
+    );
   } else if (textChannel !== null) {
     // A reply's quoted line jumps to the message it answers through this scene's jump (T20).
     stage = (

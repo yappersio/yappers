@@ -425,14 +425,6 @@
       ]
     },
     {
-      "label": "dock",
-      "mockup": ".dock",
-      "app": "[data-scope=\"voice-stage-bar\"] [data-scope=\"toolbar\"][data-part=\"root\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "dock mute",
       "mockup": ".dock__btn",
       "app": "[data-voice-part=\"bar-mute\"]",

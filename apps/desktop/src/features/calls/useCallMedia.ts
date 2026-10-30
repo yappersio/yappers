@@ -12,16 +12,25 @@ import type { CallMediaSession, CallMediaSnapshot } from "./callMediaModel";
 export function useActiveCallOwner() {
   const voice = useScopedVoiceStore(state => state.voice);
   const pending = useScopedVoiceStore(state => state.pending);
+  const voiceAccount = useScopedVoiceStore(state => state.accountId);
   const dm = useDmCallStore(state => state.state);
   const dmPending = useDmCallStore(state => state.pending);
+  const dmAccount = useDmCallStore(state => state.accountId);
   return useMemo(() => activeCallOwner(
-    { ...scopedVoiceStore.getState(), voice, pending },
-    { ...dmCallStore.getState(), state: dm, pending: dmPending },
-  ), [voice, pending, dm, dmPending]);
+    { ...scopedVoiceStore.getState(), accountId: voiceAccount, voice, pending },
+    { ...dmCallStore.getState(), accountId: dmAccount, state: dm, pending: dmPending },
+  ), [voice, pending, voiceAccount, dm, dmPending, dmAccount]);
 }
 
-export function useCallMedia(runtime: CallMediaRuntime = callMediaRuntime): CallMediaSnapshot {
-  return useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
+export function useCallMedia(): CallMediaSnapshot {
+  return useSyncExternalStore(callMediaRuntime.subscribe, callMediaRuntime.getSnapshot,
+    callMediaRuntime.getSnapshot);
+}
+
+/** One rule for every call: media is received and captured only for the shown, unlocked account. */
+export function callMediaVisible(account: string | null): boolean {
+  return document.visibilityState !== "hidden" &&
+    currentSessions.getSnapshot()?.accountId === account;
 }
 
 /** Stage visibility changes reception, never camera consent or the call's lifetime. */
@@ -33,7 +42,7 @@ export function useCallMediaStage(requestKey: string | null, shown: boolean): vo
 /** Owners supply facts; this binding alone replaces and releases their runtime leases. */
 export function bindCallMedia(runtime: CallMediaRuntime,
   read: () => { session: CallMediaSession | null; visible: boolean },
-  sources: readonly ((update: () => void) => () => void)[] = []) {
+  sources: readonly ((update: () => void) => () => void)[]) {
   let key: string | null = null;
   let lease: ReturnType<CallMediaRuntime["enter"]> | null = null;
   const update = () => {

@@ -7,3 +7,9 @@ describe("current GROUP bridge shapes",()=>{
  it("refuses missing/extra fields, unknown history, colliding slots and oversize info",()=>{const {history:_,...missing}=group;for(const value of [missing,{...group,extra:1},{...group,history:"old"},{...group,voiceChannelId:id(2)},{...group,name:"ü".repeat(65)},{...group,unreadCount:-1}])expect(()=>parseGroupInfo(value)).toThrow();});
  it("refuses duplicate room and participant identities",()=>{expect(()=>parseGroups([group,group])).toThrow();expect(()=>parseGroupCall({video:false,groupId:id(1),voiceChannelId:id(3),participants:[id(4),id(4)],ringing:true,ringUntilMs:123,localJoined:false})).toThrow();});
 });
+
+it("refuses a non-boolean stream standing or call kind", () => {
+  expect(() => parseGroupInfo({ ...group, canStream: "yes" })).toThrow();
+  expect(() => parseGroupCall({ video: 1, groupId: id(1), voiceChannelId: id(3),
+    participants: [], ringing: false, ringUntilMs: null, localJoined: false })).toThrow();
+});

@@ -17,7 +17,7 @@ import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { ScreenSharePanelSection } from "../../calls/ScreenSharePanelSection";
 import { ScopedVoiceSettingsPopover } from "../../scopedSpaces/ScopedVoiceSettings";
 import { VoiceClock } from "../../scopedSpaces/ScopedVoiceStage";
-import { voiceShortcut } from "../../scopedSpaces/ScopedVoiceStageBar";
+import { voiceShortcut } from "../../scopedSpaces/ScopedVoicePanel";
 import { retryScopedVoiceMedia } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceBindingLabel } from "../../scopedSpaces/scopedVoiceKeyBinding";
 import { scopedVoiceStore, useScopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";

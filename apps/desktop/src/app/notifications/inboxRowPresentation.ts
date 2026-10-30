@@ -8,14 +8,17 @@ export interface InboxActionPresentation {
   label: string;
 }
 
-/** Call back keeps a missed video call's kind; `false` makes every call back a voice call. */
+/**
+ * Call back keeps a missed video call's kind where this device has a camera; `false` makes every
+ * call back a voice call.
+ */
 export const CALL_BACK_KEEPS_VIDEO = true;
-export const callBackVideo = (missedVideo: boolean): boolean =>
-  missedVideo && CALL_BACK_KEEPS_VIDEO;
+export const callBackVideo = (missedVideo: boolean, cameraAvailable: boolean): boolean =>
+  missedVideo && cameraAvailable && CALL_BACK_KEEPS_VIDEO;
 
 /** One action/wording table for all row renderers and languages. */
 export function inboxRowActions(
-  kind: InboxKind, outcome: InboxOutcome | null, locale: string, missedVideo = false,
+  kind: InboxKind, outcome: InboxOutcome | null, locale: string, videoCallBack = false,
 ) {
   const action = inboxDefinition(kind).action;
   const text = inboxCopy(locale);
@@ -23,7 +26,7 @@ export function inboxRowActions(
     friend: { icon: "check", label: text.accept },
     join: { icon: "check", label: text.approve },
     buddy: { icon: "check", label: text.add },
-    call: callBackVideo(missedVideo)
+    call: videoCallBack
       ? { icon: "video", label: text.videoCall } : { icon: "phone", label: text.call },
     recheck: { icon: "shield", label: text.recheck },
     invite: { icon: "arrow", label: text.open },

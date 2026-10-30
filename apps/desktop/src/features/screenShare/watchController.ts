@@ -29,12 +29,10 @@
 //   - A watch that ends with `link_lost` while the sharer is still live is made again, once on
 //     its own (owner decision): the person sees "Reconnecting" meanwhile. A second loss before a
 //     picture was drawn again is not chased.
-//   - A stream that ends (`stream_ended`, `not_live`) is watched again on its own when the same
-//     sharer announces a new one within a minute (owner decision 2026-10-03): a share that
-//     restarts keeps its viewers. Another sharer, a longer gap, a watch of another stream, a stop,
-//     the stage closed or the call left (or handed media to another call) takes that back. A
-//     refusal as full waits for a click; a call's cameras ask again on their own
-//     (`callMediaRuntime`).
+//   - A stream that ends (`stream_ended`, `not_live`) ends the watch; the call's media
+//     (`callMediaRuntime`) watches the sharer's next screen within a minute on its own, so a
+//     share that restarts keeps its viewers. A refusal as full waits for a click; a call's
+//     cameras ask again on their own.
 //   - A watch made again on its own first waits a random moment of up to 1.5 s, so the viewers
 //     that lost a stream together do not all ask the sharer in the same instant.
 //   - `state.ended` says why the last watch ended, until it is dismissed, the next watch starts or
@@ -46,7 +44,6 @@ import {
   getScreenShareState,
   getScreenShareStreamers,
   watchScreenShare,
-  type AnnouncedStream,
   type ScreenShareCodec,
   type StreamInfo,
   type StreamPeer,
@@ -63,7 +60,6 @@ import { scopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 
 import { screenShareCapabilities } from "./capabilityProbe";
 import type { DecodeFailure } from "./decodeRuntime";
-import { screenShareStore } from "./screenShareStore";
 import { createStreamDecoder, type StreamDecoder, type StreamDecoderHooks } from "./streamDecoder";
 import { loadedStreamerChannels } from "./streamersStore";
 
@@ -142,9 +138,6 @@ export interface WatchControllerDependencies {
   createCanvas(): HTMLCanvasElement;
   /** Whether `sharer` is live in the call now, asked after a lost link. */
   isSharerLive(sharer: StreamPeer): Promise<boolean>;
-  /** The streams the call's peers announced now. */
-  streams(): readonly AnnouncedStream[];
-  onStreams(listener: () => void): () => void;
   onCallChange(listener: () => void): () => void;
   /** The call this device is in now, `null` in none; another value is another call. */
   callKey(): string | null;
@@ -173,8 +166,6 @@ export const UNREACHABLE_RETRY_MS = 750;
 export const UNREACHABLE_GIVE_UP_MS = 12_000;
 /** A watch made again on its own first waits a random moment below this. */
 export const REWATCH_JITTER_MS = 1_500;
-/** How long after a stream ended a new one of the same sharer is watched again on its own. */
-export const RESTART_WAIT_MS = 60_000;
 
 const UNREACHABLE = "screen_share_sharer_unreachable";
 
@@ -213,9 +204,7 @@ interface Session {
   decoder: StreamDecoder | null;
   handle: WatchHandle | null;
   canvases: Set<WeakRef<HTMLCanvasElement>>;
-  restartOld: readonly string[] | null;
   call: string | null;
-  announcedAtStart: readonly string[];
 }
 
 type Opened = "cancelled" | { ok: true } | { ok: false; code: string };
@@ -246,8 +235,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   let stageEndedTimer: number | null = null;
   let unwatchCall: (() => void) | null = null;
   let noticeAt = 0;
-  /** Waiting for a stream that ended to start again, while it may. */
-  let restartWait: { timer: number; unsubscribe: () => void } | null = null;
 
   const update = (change: Partial<WatchState>) => {
     state = { ...state, ...change };
@@ -298,7 +285,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       const session = current;
       attempts += 1;
       cancelWaits();
-      endRestartWait();
       void endCurrent();
       finish(session.sharer, "call_left");
     });
@@ -355,53 +341,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     update({ ...IDLE, ended: { sharer, reason, seq: endedSeq } });
   };
 
-  const endRestartWait = () => {
-    if (restartWait === null) return;
-    dependencies.clearTimeout(restartWait.timer);
-    restartWait.unsubscribe();
-    restartWait = null;
-  };
-
-  /**
-   * The stream of `sharer` this device watched ended: a new one the sharer announces in the same
-   * call within `RESTART_WAIT_MS` is watched again on its own. `generation` is the share that
-   * ended; unknown, every share the sharer announces now counts as the old one.
-   */
-  const awaitRestart = (sharer: StreamPeer, generation: string | null, announcedAtStart:readonly string[]) => {
-    endRestartWait();
-    const announced = (stream: AnnouncedStream) => samePeer(stream.sharer, sharer);
-    const old =
-      generation !== null
-        ? [generation]
-        : [...new Set([...announcedAtStart, ...dependencies.streams().filter(announced).map(stream=>stream.info.generation)])];
-    // Without any old identity, an announcement cannot prove a different generation.
-    if(old.length===0)return;
-    const call = dependencies.callKey();
-    const check = () => {
-      if (dependencies.callKey() !== call) {
-        endRestartWait();
-        clearEndedTimer();update(IDLE);
-        return;
-      }
-      const restarted = dependencies
-        .streams()
-        .some((stream) => announced(stream) && !old.includes(stream.info.generation));
-      if (!restarted) return;
-      endRestartWait();
-      clearEndedTimer();
-      update({ended:null});
-      void rewatch(sharer, old);
-    };
-    restartWait = {
-      timer: dependencies.setTimeout(endRestartWait, RESTART_WAIT_MS),
-      unsubscribe: (() => {
-        const stopStreams=dependencies.onStreams(check),stopCall=dependencies.onCallChange(check);
-        return ()=>{stopStreams();stopCall();};
-      })(),
-    };
-    check();
-  };
-
   const frameClearsNotice = (frame: ViewerFrame): boolean => {
     if (state.notice === null) return false;
     const shown = dependencies.now() - noticeAt;
@@ -414,7 +353,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     onOverload: () => { if (!session.over) update({ overloaded: true }); },
     onSize: (size) => {
       if (session.over) return;
-      if (session.restartOld !== null && session.generation === null) return;
       session.healthy = true;
       // The picture is back: the notice of a watch made again on its own has nothing to say.
       update({ playing: true, size, ...(session.auto ? { notice: null } : {}) });
@@ -433,17 +371,12 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       if (session.over) return;
       if (dependencies.callKey() !== session.call) { void session.handle?.stop().catch(()=>undefined);closeSession(session);finish(session.sharer,"call_left");return; }
       if (session.generation !== null && session.generation !== info.generation) return;
-      const firstInfo=session.generation===null;
-      if (session.restartOld !== null && (session.restartOld.includes(info.generation) ||
-        !dependencies.streams().some(stream=>samePeer(stream.sharer,session.sharer)&&stream.info.generation===info.generation))) return;
       session.generation = info.generation;
       session.decoder?.configure(info);
-      update({phase:"watching",sharer:session.sharer,session:session.id,info,ended:null,
-        ...(session.restartOld!==null&&firstInfo?{playing:false,size:null,notice:"reconnecting" as const}:{} )});
+      update({ phase: "watching", sharer: session.sharer, session: session.id, info, ended: null });
     },
     onFrame: (frame) => {
       if (session.over) return;
-      if (session.restartOld !== null && session.generation === null) return;
       if (session.generation !== null && frame.generation.toString() !== session.generation) return;
       if (frameClearsNotice(frame)) update({ notice: null });
       session.decoder?.decode(frame);
@@ -462,19 +395,13 @@ export function createWatchController(dependencies: WatchControllerDependencies)
         void rewatch(session.sharer);
         return;
       }
-      const endedAttempt = attempts;
       finish(session.sharer, reason);
-      // The share may start again: its new stream is watched on its own, as a lost link is.
-      if (endedAttempt === attempts && chased &&
-        (reason === "stream_ended" || reason === "not_live")) {
-        awaitRestart(session.sharer, session.generation, session.announcedAtStart);
-      }
     },
   });
 
   /** Asks the sharer to send once; a session comes of it or a refusal. */
   const openOnce = async (sharer: StreamPeer, attempt: number, auto: boolean,
-    restartOld: readonly string[] | null, call: string | null): Promise<Opened> => {
+    call: string | null): Promise<Opened> => {
     let decoders: readonly ScreenShareCodec[];
     try {
       decoders = await dependencies.decoders();
@@ -497,11 +424,11 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       over: false,
       decoder: null,
       handle: null,
-      canvases:new Set(),restartOld,call,
-      announcedAtStart:dependencies.streams().filter(stream=>samePeer(stream.sharer,sharer)).map(stream=>stream.info.generation),
+      canvases: new Set(),
+      call,
     };
     current = session;
-    if (restartOld === null) update({
+    update({
       phase: "starting",
       sharer,
       session: session.id,
@@ -535,7 +462,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       session.decoder = dependencies.createDecoder(hooksOf(session));
       session.decoder.attachCanvas(dependencies.createCanvas());
       watchWindow();
-      if (restartOld === null) update({ phase: "watching" });
+      update({ phase: "watching" });
       syncVideo();
       return { ok: true };
     } catch (error) {
@@ -553,7 +480,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   };
 
   /** `open`, asking again while the sharer has no link to this device yet. */
-  const run = async (sharer: StreamPeer, attempt: number, auto: boolean, restartOld:readonly string[]|null=null): Promise<WatchResult> => {
+  const run = async (sharer: StreamPeer, attempt: number, auto: boolean): Promise<WatchResult> => {
     const startedAt = dependencies.now();
     const call = dependencies.callKey();
     for (;;) {
@@ -563,7 +490,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
         update(IDLE);
         return CANCELLED;
       }
-      const opened = await open(sharer, attempt, auto, restartOld, call);
+      const opened = await open(sharer, attempt, auto, call);
       if (opened === "cancelled" || attempt !== attempts) return CANCELLED;
       if (opened.ok) return { ok: true };
       if (opened.code === UNREACHABLE && dependencies.now() - startedAt < UNREACHABLE_GIVE_UP_MS) {
@@ -577,16 +504,13 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     }
   };
 
-  /**
-   * The link to the sharer was lost, or its share started again: watch again once, after a random
-   * moment, if the sharer is still live.
-   */
-  const rewatch = async (sharer: StreamPeer, restartOld:readonly string[]|null=null): Promise<void> => {
+  /** The link to the sharer was lost: watch again once, after a random moment, if still live. */
+  const rewatch = async (sharer: StreamPeer): Promise<void> => {
     attempts += 1;
     cancelWaits();
     const attempt = attempts;
     const call=dependencies.callKey();
-    if (restartOld === null) update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });
+    update({ ...IDLE, phase: "starting", sharer, notice: "reconnecting" });
     const wait = Math.floor(dependencies.random() * REWATCH_JITTER_MS);
     if (wait > 0) {
       await waitFor(wait);
@@ -600,7 +524,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       finish(sharer, "link_lost");
       return;
     }
-    await run(sharer, attempt, true, restartOld);
+    await run(sharer, attempt, true);
   };
 
   return {
@@ -618,7 +542,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       const attempt = attempts;
       const call = dependencies.callKey();
       clearEndedTimer();
-      endRestartWait();
       update({ ...IDLE, phase: "starting", sharer });
       await endCurrent();
       if (attempt !== attempts) return CANCELLED;
@@ -634,7 +557,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       cancelWaits();
       const attempt = attempts;
       clearEndedTimer();
-      endRestartWait();
       await endCurrent();
       if (attempt === attempts) update(IDLE);
     },
@@ -659,7 +581,6 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     },
     dismissEnded() {
       clearEndedTimer();
-      endRestartWait();
       update({ ended: null });
     },
   };
@@ -697,8 +618,6 @@ function browserDependencies(camera = false): WatchControllerDependencies {
     createDecoder: (hooks) => createStreamDecoder(hooks),
     createCanvas: () => document.createElement("canvas"),
     isSharerLive: isPeerLive,
-    streams: () => screenShareStore.getState().state.streams,
-    onStreams: (listener) => screenShareStore.subscribe(() => listener()),
     onCallChange(listener) {
       let before=currentCallKey();
       const changed=()=>{const next=currentCallKey();if(next!==before){before=next;listener();}};
