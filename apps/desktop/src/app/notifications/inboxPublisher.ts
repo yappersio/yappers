@@ -70,7 +70,7 @@ export function publishInboxEvent(
   const prefs = notificationPreferencesStore.getState().preferences;
   const source = event.source;
   if (
-    (source.type === "channel" || source.type === "invite") &&
+    (source.type === "channel" || source.type === "invite" || source.type === "report") &&
     source.space &&
     isSpaceMuted(prefs, source.space)
   )

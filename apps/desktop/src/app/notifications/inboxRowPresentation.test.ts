@@ -9,6 +9,7 @@ it("returns title parts without finding a name inside static text or action word
     before: "", actor: "you", after: " invited you", text: "you invited you",
   });
   expect(inboxTitleParts("joinApproved", "en", "Your").actor).toBe("");
+  expect(inboxTitleParts("reportReceived", "en", "private actor").actor).toBe("");
   expect(inboxTitleParts("mention", "en", "new", 3).actor).toBe("");
 });
 
@@ -27,6 +28,7 @@ it.each([
   ["missedCall", "call", "phone", "Call back", undefined],
   ["backupStale", "recheck", "shield", "Re-check", undefined],
   ["spaceInvite", "invite", "arrow", "Open", undefined],
+  ["reportReceived", "report", "arrow", "Open", undefined],
 ] as const)("maps %s to its action icons and wording", (kind, action, icon, label, secondary) => {
   const result = inboxRowActions(kind, null, "en");
   expect(result.action).toBe(action);

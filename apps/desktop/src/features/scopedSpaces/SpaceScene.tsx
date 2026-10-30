@@ -15,7 +15,10 @@
 // them back when it shows again. Without the shell (tests, galleries) the
 // scene renders inline through the slots' own fallbacks.
 
-import { FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus } from "lucide-react";
+import { canReportSpace, openReport } from "../reporting/reportStore";
+import {
+  Flag, FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus,
+} from "lucide-react";
 import {
   lazy,
   memo,
@@ -646,6 +649,16 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     icon: <ImageIcon aria-hidden="true" />,
     onSelect: () => setBackdropOpen(true),
   });
+  if (space?.isMember && !space.archived && canReportSpace(spaceId)) {
+    menuEntries.push({
+      id: "report-space", label: messages.reporting.reportSpace, tone: "danger",
+      icon: <Flag aria-hidden="true" />,
+      onSelect: () => openReport({
+        kind: "space", name, spaceId, spaceName: name,
+        accountId: null, channelId: null, messageId: null, evidence: [],
+      }),
+    });
+  }
   // A phone cannot serve while in the background, so mirroring stays a desktop choice.
   if (!isMobileRuntime() && scopedMayMirror(space)) menuEntries.push(mirrorMenuEntry(mirror, text.mirrorOnDevice));
   if (space?.isMember && !space.isOwner && !space.archived) {

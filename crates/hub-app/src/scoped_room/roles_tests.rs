@@ -792,6 +792,10 @@ fn summary_permissions_follow_an_assignment_and_an_unassignment() {
 
     let mut bob_invalidations = bob.app.subscribe_state_invalidations();
     import_space(&owner, &bob, room_id);
+    assert_eq!(
+        bob_invalidations.try_recv().unwrap().scopes.as_ref(),
+        &[StateInvalidationScope::SpaceReports { room_id }]
+    );
     let bob_published = bob_invalidations
         .try_recv()
         .expect("the admitted assignment's invalidation");
@@ -819,6 +823,58 @@ fn summary_permissions_follow_an_assignment_and_an_unassignment() {
         owner_rooms.unassign_role(device, room_id, kickers, bob_account, 2_040),
         Err(ScopedRoomError::RoleNotAssigned { account_id, .. }) if account_id == bob_account
     ));
+}
+
+#[test]
+fn role_changes_preserve_space_list_in_addition_to_report_access_events() {
+    let owner = TestAccount::create("report-scope-owner");
+    let bob = TestAccount::create("report-scope-bob");
+    let (room_id, _) = room_with_members(&owner, &[&bob], 1000);
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let peer = bob.account_id();
+    let mut assigned = Vec::new();
+    let mut events = bob.app.subscribe_state_invalidations();
+    let cases = [
+        ("Channels", RoomPermissions::MANAGE_CHANNELS, false),
+        ("Kickers", RoomPermissions::KICK, true),
+    ];
+    for (index, (name, mask, gains_access)) in cases.into_iter().enumerate() {
+        let at = 2000 + index as u64 * 10;
+        let role = rooms
+            .define_role(device, room_id, name, mask, Default::default(), at)
+            .unwrap();
+        rooms
+            .assign_role(device, room_id, role, peer, at + 1)
+            .unwrap();
+        assigned.push(role);
+        import_space(&owner, &bob, room_id);
+        let actual: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| event.scopes.as_ref().to_vec())
+            .collect();
+        let mut expected = vec![
+            vec![StateInvalidationScope::SpaceList],
+            vec![StateInvalidationScope::Space { room_id }],
+        ];
+        if gains_access {
+            expected.insert(0, vec![StateInvalidationScope::SpaceReports { room_id }]);
+        }
+        assert_eq!(actual, expected);
+    }
+    rooms
+        .unassign_role(device, room_id, assigned[0], peer, 2030)
+        .unwrap();
+    import_space(&owner, &bob, room_id);
+    let actual: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .map(|event| event.scopes.as_ref().to_vec())
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            vec![StateInvalidationScope::SpaceList],
+            vec![StateInvalidationScope::Space { room_id }]
+        ]
+    );
 }
 
 /// Only the owner appoints a system Admin -- every assignable bit, in its

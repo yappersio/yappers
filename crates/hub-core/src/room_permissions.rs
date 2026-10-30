@@ -87,6 +87,10 @@ impl RoomPermissions {
         self.0 & wanted == wanted
     }
 
+    pub const fn grants_report_moderation(self) -> bool {
+        self.0 & (Self::DELETE_OTHERS_MESSAGES.0 | Self::KICK.0 | Self::BAN.0) != 0
+    }
+
     /// Whether this mask lets its holder mirror the Space: MANAGE_SPACE or
     /// MIRROR_SPACE. The owner and Admins hold every bit, so this is the whole
     /// rule once their mask is resolved.

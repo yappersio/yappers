@@ -148,6 +148,7 @@ use tokio::{
     sync::{Notify, mpsc},
     time::Instant,
 };
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::{relayed_flush::DurabilityGate, sync::ScopedSyncError};
 
@@ -709,6 +710,10 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
         | RoomScopedFrameKind::ObjectHave { topic, .. }
         | RoomScopedFrameKind::CheckpointAttestations { topic, .. }
         | RoomScopedFrameKind::JoinRequestRelay { topic, .. }
+        | RoomScopedFrameKind::ReportExchange { topic, .. }
+        | RoomScopedFrameKind::ReportRelay { topic, .. }
+        | RoomScopedFrameKind::ReportStatusRelay { topic, .. }
+        | RoomScopedFrameKind::ReportReceipt { topic, .. }
         | RoomScopedFrameKind::TopicPullEnd { topic, .. } => topics.contains(topic),
         RoomScopedFrameKind::TopicPull(pull) => topics.contains(&pull.topic),
         RoomScopedFrameKind::HistoryPull(pull) => topics.contains(&pull.topic),
@@ -857,6 +862,7 @@ fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
 /// queue ([`WriterQueue::new_for_test`]) -- where its frames go instead of a
 /// stream.
 struct QueueShared {
+    reports: super::reporting::transport::Session,
     #[cfg(feature = "swarm-hooks")]
     trace_context: OnceLock<super::sync_trace::Context>,
     state: Mutex<QueueState>,
@@ -955,6 +961,7 @@ impl QueueShared {
 
     /// Every handle on the queue is gone.
     fn release(&self) {
+        self.reports.stop.cancel();
         self.state().released = true;
         self.ready.notify_one();
     }
@@ -962,6 +969,7 @@ impl QueueShared {
     /// Cuts the queue for the peer's lost authority, its `DONE` close next
     /// (see [`QueueState::cut`]), and wakes the writer.
     fn cut(&self) {
+        self.reports.stop.cancel();
         {
             let mut state = self.state();
             state.cut(close_frame(RoomScopedCloseCode::DONE));
@@ -1022,24 +1030,66 @@ impl Drop for QueueHandle {
 /// session's handle only as a [`WriterCut`].
 pub(super) struct WriterQueue {
     handle: Arc<QueueHandle>,
+    _reporting: Option<DropGuard>,
 }
 
 impl WriterQueue {
+    pub(super) fn reports(&self) -> &super::reporting::transport::Session {
+        &self.shared().reports
+    }
+
+    /// Whether `frame` still waits for the writer.
+    pub(super) fn holds(&self, frame: &RoomScopedFrame) -> bool {
+        self.shared()
+            .state()
+            .queues
+            .iter()
+            .flatten()
+            .any(|queued| queued.frame == *frame)
+    }
+
+    pub(super) fn discard_report_frames(&self) {
+        let mut state = self.shared().state();
+        let mut dropped = [0_usize; CLASSES];
+        for (queue, bytes) in state.queues.iter_mut().zip(&mut dropped) {
+            queue.retain(|q| {
+                let report = super::reporting::transport::is_report(&q.frame.kind);
+                if report {
+                    *bytes += q.encoded_len;
+                }
+                !report
+            });
+        }
+        for class in TAKE_ORDER {
+            state.written(class, dropped[class.index()]);
+        }
+        drop(state);
+        self.shared().capacity.notify_one();
+    }
+
     /// A queue with no writer task yet: [`Self::start`] starts it, once the
     /// session's stream is there. What is queued before waits for it.
+    #[cfg(test)]
     pub(super) fn new() -> Self {
+        Self::with_cancellation(CancellationToken::new())
+    }
+
+    pub(super) fn with_cancellation(report_stop: CancellationToken) -> Self {
         let shared = Arc::new(QueueShared {
             #[cfg(feature = "swarm-hooks")]
             trace_context: OnceLock::new(),
             state: Mutex::default(),
+            reports: super::reporting::transport::Session::new(report_stop.clone()),
             ready: Notify::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             #[cfg(test)]
             test_sink: None,
         });
+        let reporting = shared.reports.stop.clone().drop_guard();
         Self {
             handle: Arc::new(QueueHandle { shared }),
+            _reporting: Some(reporting),
         }
     }
 
@@ -1091,13 +1141,34 @@ impl WriterQueue {
             #[cfg(feature = "swarm-hooks")]
             trace_context: OnceLock::new(),
             state: Mutex::default(),
+            reports: Default::default(),
             ready: Notify::new(),
             capacity: Notify::new(),
             gate: OnceLock::new(),
             test_sink: Some(sink),
         });
+        let reporting = shared.reports.stop.clone().drop_guard();
         let handle = Arc::new(QueueHandle { shared });
-        (Self { handle }, receiver)
+        (
+            Self {
+                handle,
+                _reporting: Some(reporting),
+            },
+            receiver,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_queued_for_test(&self) -> Vec<RoomScopedFrame> {
+        let mut state = self.shared().state();
+        let mut frames = Vec::new();
+        while let Some(frame) = state.take(Instant::now(), u64::MAX) {
+            state.written(frame.class, frame.encoded_len);
+            frames.push(frame.frame);
+        }
+        drop(state);
+        self.shared().capacity.notify_one();
+        frames
     }
 
     pub(super) async fn capacity_changed(&self) {
@@ -1182,6 +1253,7 @@ impl WriterQueue {
     /// Queues the session's close frame, carrying `code`, its last (module
     /// doc "Closing").
     pub(super) fn enqueue_close(&self, code: RoomScopedCloseCode) {
+        self.shared().reports.stop.cancel();
         {
             let mut state = self.shared().state();
             state.close(close_frame(code));
@@ -1251,6 +1323,7 @@ impl WeakWriterQueue {
     pub(super) fn upgrade(&self) -> Option<WriterQueue> {
         Some(WriterQueue {
             handle: self.handle.upgrade()?,
+            _reporting: None,
         })
     }
 }
@@ -1283,6 +1356,7 @@ async fn write_queued(
     shared: Arc<QueueShared>,
     failure_tx: mpsc::UnboundedSender<ScopedSyncError>,
 ) {
+    let _reporting = shared.reports.stop.clone().drop_guard();
     while let Some(queued) = shared.next().await {
         #[cfg(feature = "swarm-hooks")]
         let trace = shared.trace_context.get().and_then(|context| {

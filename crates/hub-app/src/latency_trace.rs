@@ -96,6 +96,9 @@ impl fmt::Display for Scopes<'_> {
                 StateInvalidationScope::Space { room_id } => {
                     write!(formatter, "space:{}", Short(room_id.as_bytes()))?;
                 }
+                StateInvalidationScope::SpaceReports { room_id } => {
+                    write!(formatter, "spaceReports:{}", Short(room_id.as_bytes()))?;
+                }
                 StateInvalidationScope::SpaceChannel { channel_id, .. } => {
                     write!(formatter, "spaceChannel:{}", Short(channel_id.as_bytes()))?;
                 }

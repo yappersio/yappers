@@ -4,7 +4,8 @@ use std::fmt;
 
 use hub_core::{
     audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
-    codec::decode_canonical_body,
+    codec::{CanonicalBody, CanonicalBytes, decode_canonical_body},
+    domains::{SignatureDomain, signature_preimage},
     friend_request_control::{
         FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
         SignedFriendCancellation, SignedFriendRejection, SignedFriendRequest,
@@ -26,12 +27,15 @@ use hub_core::{
     },
     profile_card::{ProfileCard, ProfileCardUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    reporting::{
+        ReportStatement, ReportStatusStatement, SignedReport, SignedReportStatus, report_id,
+    },
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_scoped_session::{RoomScopedProofUnsigned, SignedRoomScopedProof},
     sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
-    wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
+    wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey, derive_encryption_key_id},
 };
 use zeroize::Zeroizing;
 
@@ -139,6 +143,49 @@ pub struct DeviceKeyBundle {
 }
 
 impl DeviceKeyBundle {
+    /// Signs a private report as this Space member device, with a separate domain.
+    pub fn sign_space_report(
+        &self,
+        statement: ReportStatement,
+    ) -> Result<SignedReport, CryptoError> {
+        let signer = (statement.device_id, statement.device_generation);
+        let (statement, signature) =
+            self.sign_report_statement(SignatureDomain::SpaceReport, signer, &statement)?;
+        Ok(SignedReport {
+            report_id: report_id(statement.as_bytes()),
+            statement,
+            signature,
+        })
+    }
+    /// Signs a terminal private moderator decision.
+    pub fn sign_space_report_status(
+        &self,
+        statement: ReportStatusStatement,
+    ) -> Result<SignedReportStatus, CryptoError> {
+        let signer = (statement.device_id, statement.device_generation);
+        let (statement, signature) =
+            self.sign_report_statement(SignatureDomain::SpaceReportStatus, signer, &statement)?;
+        Ok(SignedReportStatus {
+            statement,
+            signature,
+        })
+    }
+    /// Signs the exact canonical bytes the envelope carries.
+    fn sign_report_statement<T: CanonicalBody, const N: usize>(
+        &self,
+        domain: SignatureDomain,
+        signer: (DeviceId, u32),
+        statement: &T,
+    ) -> Result<(CanonicalBytes<T, N>, Ed25519Signature), CryptoError> {
+        if signer != (self.device_id(), self.generation()) {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        let bytes =
+            CanonicalBytes::from_value(statement).map_err(|_| CryptoError::InvalidProtocolBody)?;
+        let preimage = signature_preimage(domain, bytes.as_bytes())
+            .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
+        Ok((bytes, self.signing_key.0.sign(&preimage)))
+    }
     pub fn generate(
         generation: u32,
         entropy: &mut impl EntropySource,

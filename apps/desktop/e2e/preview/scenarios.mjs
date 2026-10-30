@@ -35,6 +35,7 @@ import { SHELL_SCENARIOS } from "./scenarios/shell.mjs";
 import { PORTALS_SCENARIOS } from "./scenarios/portals.mjs";
 import { SPACES_SCENARIOS } from "./scenarios/spaces.mjs";
 import { SPACES_ADMIN_SCENARIOS } from "./scenarios/spaces-admin.mjs";
+import { REPORTING_SCENARIOS } from "./scenarios/reporting.mjs";
 import { VOICE_SCENARIOS } from "./scenarios/voice.mjs";
 import { MESSAGES_SCENARIOS } from "./scenarios/messages.mjs";
 import { PEOPLE_HOME_SCENARIOS } from "./scenarios/people-home.mjs";
@@ -597,9 +598,11 @@ export const SCENARIO_MODULE_OWNERS = {
   "devices-activity": "P8",
   settings: "P9",
   onboarding: "P10",
+  reporting: "P4",
 };
 
 const SCENARIO_MODULES = {
+  reporting: REPORTING_SCENARIOS,
   gallery: GALLERY_SCENARIOS,
   mockups: MOCKUPS_SCENARIOS,
   shell: SHELL_SCENARIOS,

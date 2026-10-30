@@ -78,6 +78,7 @@ export const inboxMessages = {
 export const inboxTitles = {
   missedVideoCall: (a: string) => `Cevapsız görüntülü arama: ${a}`,
 
+  reportReceived: "Şikayet alındı",
   friendRequest: (a: string) => `${a} arkadaş olmak istiyor`,
   friendAccepted: (a: string) => `${a} artık arkadaşın`,
   messageRequest: (a: string) => `${a} mesaj gönderdi`,

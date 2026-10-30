@@ -19,6 +19,7 @@ export function inboxRowActions(kind: InboxKind, outcome: InboxOutcome | null, l
     call: { icon: "phone", label: text.call },
     recheck: { icon: "shield", label: text.recheck },
     invite: { icon: "arrow", label: text.open },
+    report: { icon: "arrow", label: text.open },
   };
   const primary = action && !outcome ? table[action] : undefined;
   const secondary: InboxActionPresentation | undefined = primary
