@@ -434,17 +434,7 @@ impl std::fmt::Debug for PairingBootstrapBundle {
     }
 }
 
-macro_rules! redacted_debug {
-    ($type:ty, $name:literal) => {
-        impl std::fmt::Debug for $type {
-            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str(concat!($name, "([REDACTED])"))
-            }
-        }
-    };
-}
-redacted_debug!(PairingBootstrapEnvelope, "PairingBootstrapEnvelope");
-redacted_debug!(PairingBootstrapConfirmation, "PairingBootstrapConfirmation");
+crate::codec::redacted_debug!(PairingBootstrapEnvelope, PairingBootstrapConfirmation);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PairingBootstrapShapeError {

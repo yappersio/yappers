@@ -1127,12 +1127,17 @@ impl GovernanceState {
     }
 
     /// Whether both states ban the same accounts.
+    #[must_use]
     pub fn same_banned_accounts(&self, other: &Self) -> bool {
         self.bans.same_values_by(&other.bans, |_, _| true)
     }
+
+    /// How many accounts an effective ban holds.
+    #[must_use]
     pub fn banned_account_count(&self) -> usize {
         self.bans.len()
     }
+
     /// Every account an effective ban no effective unban lifted holds,
     /// ascending: a ban need not name a member.
     pub fn banned_accounts(&self) -> impl Iterator<Item = AccountId> + '_ {

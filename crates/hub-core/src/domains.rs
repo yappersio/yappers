@@ -402,6 +402,8 @@ pub enum IdentifierDomain {
     RoomScopedContentFingerprint,
     RoomScopeFrontierPage,
     RoomScopeFrontier,
+    SpaceReport,
+    SpaceReportStatus,
 }
 
 impl IdentifierDomain {
@@ -465,6 +467,8 @@ impl IdentifierDomain {
             Self::RoomScopedContentFingerprint => "hub.room-scoped-content-fingerprint.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
             Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
+            Self::SpaceReport => "hub.space-report-id.v1",
+            Self::SpaceReportStatus => "hub.space-report-status-id.v1",
         }
     }
 }

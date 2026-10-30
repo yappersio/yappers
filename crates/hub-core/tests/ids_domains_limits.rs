@@ -907,6 +907,8 @@ fn reserved_domains_are_never_reused() {
         IdentifierDomain::RoomScopedContentFingerprint,
         IdentifierDomain::RoomScopeFrontierPage,
         IdentifierDomain::RoomScopeFrontier,
+        IdentifierDomain::SpaceReport,
+        IdentifierDomain::SpaceReportStatus,
     );
     let current = signature
         .into_iter()

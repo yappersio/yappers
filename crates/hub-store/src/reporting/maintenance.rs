@@ -7,7 +7,8 @@ pub enum ReportMaintenance {
     ReportsChanged,
 }
 
-/// Shared startup/maintenance reclamation; no unexpired marker is evicted.
+/// Shared startup/maintenance reclamation. Only a purge of other reporters' rows evicts an
+/// unexpired marker; `banned` is ascending.
 pub(super) fn cleanup(
     write: &redb::WriteTransaction,
     room: Option<RoomId>,
@@ -35,7 +36,7 @@ pub(super) fn cleanup(
             changes.push((k.value().to_vec(), None));
         } else if let Some(mut m) = m
             && m.state == ReportState::Open
-            && banned.contains(&m.reporter)
+            && banned.binary_search(&m.reporter).is_ok()
         {
             m.state = ReportState::Dismissed;
             changes.push((k.value().to_vec(), Some(m)));

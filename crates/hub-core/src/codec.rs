@@ -216,6 +216,18 @@ macro_rules! extensions {
 }
 pub(crate) use extensions;
 
+/// A `Debug` that names the type and never its private fields.
+macro_rules! redacted_debug {
+    ($($type:ty),+ $(,)?) => {$(
+        impl std::fmt::Debug for $type {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(concat!(stringify!($type), "([REDACTED])"))
+            }
+        }
+    )+};
+}
+pub(crate) use redacted_debug;
+
 /// Implements [`CanonicalBody`] for a body owned by this crate:
 ///
 /// ```text

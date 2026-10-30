@@ -11,10 +11,6 @@ const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
 const BYTE_TABLE_NAMES: [&str; 194] = [
-    "space_private_report_meta",
-    "space_private_reports",
-    "space_private_report_statuses",
-    "space_private_report_rates",
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -202,6 +198,10 @@ const BYTE_TABLE_NAMES: [&str; 194] = [
     "room_scoped_seal_holders",
     "room_scoped_seal_recipients",
     "room_scoped_touches",
+    "space_private_report_meta",
+    "space_private_report_rates",
+    "space_private_report_statuses",
+    "space_private_reports",
     "stream_resume_state",
     "stream_resume_tickets",
     "stream_sessions",

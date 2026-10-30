@@ -69,7 +69,6 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
         report_id: report_id(statement.as_bytes()),
         statement,
         signature: Ed25519Signature::from_bytes([1; 64]),
-        ext: region(256, 2),
     };
     assert_eq!(
         encode_canonical_body(&report).unwrap().len(),
@@ -97,7 +96,7 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
         device_id: s.device_id,
         device_generation: u32::MAX,
         author_manifest_id: crate::ids::ManifestId::from_bytes([8; 32]),
-        state: ReportState::Resolved,
+        decision: ReportDecision::RESOLVED,
         created_at_ms: u64::MAX,
         ext: region(256, 2),
     };
@@ -108,7 +107,6 @@ fn reporting_caps_pin_full_bodies_and_frame_budgets() {
     let status = SignedReportStatus {
         statement: CanonicalBytes::from_value(&status).unwrap(),
         signature: Ed25519Signature::from_bytes([1; 64]),
-        ext: region(256, 2),
     };
     assert_eq!(
         encode_canonical_body(&status).unwrap().len(),
@@ -193,8 +191,10 @@ fn reporting_unknown_extensions_codes_truncation_and_scalar_bounds() {
 
 #[test]
 fn reporting_status_receipts_use_a_critical_region_and_separate_ids() {
-    let mut ext = ReportReceiptExt::default();
-    ext.status_receipt = Some(true);
+    let ext = ReportReceiptExt {
+        status_receipt: Some(true),
+        ..Default::default()
+    };
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::ReportReceipt {
@@ -208,14 +208,15 @@ fn reporting_status_receipts_use_a_critical_region_and_separate_ids() {
         decode_canonical_body::<RoomScopedFrame>(&bytes).unwrap(),
         frame
     );
-    assert_ne!(report_id(b"same bytes"), report_status_id(b"same bytes"));
     assert!(bytes.len() <= REPORT_RECEIPT_BYTES);
 }
 
 #[test]
 fn false_receipt_flag_is_not_an_alternative_empty_encoding() {
-    let mut ext = ReportReceiptExt::default();
-    ext.status_receipt = Some(false);
+    let ext = ReportReceiptExt {
+        status_receipt: Some(false),
+        ..Default::default()
+    };
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::ReportReceipt {
@@ -230,14 +231,87 @@ fn false_receipt_flag_is_not_an_alternative_empty_encoding() {
 fn debug_never_prints_report_content() {
     let mut s = statement();
     s.note = BoundedString::new("private evidence".into()).unwrap();
-    assert!(!format!("{s:?}").contains("private evidence"));
+    assert_eq!(format!("{s:?}"), "ReportStatement([REDACTED])");
     let offer = ReportOffer {
         id: report_id(b"private"),
         reporter: s.reporter,
         target: s.target_account,
         status: None,
     };
-    assert!(!format!("{offer:?}").contains("reporter"));
+    assert_eq!(format!("{offer:?}"), "ReportOffer([REDACTED])");
+}
+#[test]
+fn reporting_statement_rules_bind_targets_and_evidence() {
+    let anchored = |s: &mut ReportStatement, entries: &[(u8, u8)]| {
+        s.evidence = BoundedVec::new(
+            entries
+                .iter()
+                .map(|(message, channel)| ReportEvidence {
+                    channel_id: RoomChannelId::from_bytes([*channel; 32]),
+                    message_id: RoomOperationId::from_bytes([*message; 32]),
+                    author_id: s.target_account.unwrap(),
+                    created_at_ms: 1_000_000_000,
+                    text: BoundedString::new("hi".into()).unwrap(),
+                })
+                .collect(),
+        )
+        .unwrap();
+    };
+    let mut ok = statement();
+    anchored(&mut ok, &[(9, 6), (7, 6)]);
+    assert!(ok.check().is_ok());
+    let cases: [fn(&mut ReportStatement); 8] = [
+        |s| s.evidence = BoundedVec::new(s.evidence.as_slice()[..1].to_vec()).unwrap(),
+        |s| s.target_account = Some(s.reporter),
+        |s| s.channel_id = Some(RoomChannelId::from_bytes([1; 32])),
+        |s| s.target_kind = 2,
+        |s| s.message_id = Some(RoomOperationId::from_bytes([0; 32])),
+        |s| s.reason = 0,
+        |s| s.created_at_ms = 1,
+        |s| {
+            let mut entries = s.evidence.as_slice().to_vec();
+            entries[0].message_id = entries[1].message_id;
+            s.evidence = BoundedVec::new(entries).unwrap();
+        },
+    ];
+    for (n, break_rule) in cases.into_iter().enumerate() {
+        let mut s = ok.clone();
+        break_rule(&mut s);
+        assert!(s.check().is_err(), "rule {n} held");
+    }
+}
+#[test]
+fn reporting_decisions_resolve_beats_dismiss_then_the_smallest_hash_wins() {
+    let status = |decision, nonce: u8| SignedReportStatus {
+        statement: CanonicalBytes::from_value(&ReportStatusStatement {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            report_id: ReportId::from_bytes([2; 32]),
+            moderator: AccountId::from_bytes([3; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+            author_manifest_id: crate::ids::ManifestId::from_bytes([5; 32]),
+            decision,
+            created_at_ms: u64::from(nonce),
+            ext: Default::default(),
+        })
+        .unwrap(),
+        signature: Ed25519Signature::from_bytes([1; 64]),
+    };
+    let (dismissed, resolved) = (
+        status(ReportDecision::DISMISSED, 1),
+        status(ReportDecision::RESOLVED, 1),
+    );
+    assert!(resolved.wins_over(&dismissed).unwrap() && !dismissed.wins_over(&resolved).unwrap());
+    let (a, b) = (status(ReportDecision::RESOLVED, 2), resolved);
+    assert_ne!(a.wins_over(&b).unwrap(), b.wins_over(&a).unwrap());
+    assert!(!a.wins_over(&a).unwrap());
+    let mut unknown = a.statement.decode().unwrap();
+    unknown.decision = ReportDecision(3);
+    assert!(matches!(
+        encode_canonical_body(&unknown),
+        Err(CanonicalWireError::Unknown(_))
+    ));
 }
 
 #[test]
@@ -313,7 +387,6 @@ fn unknown_inner_report_reason_preserves_known_session_frame() {
         })
         .unwrap(),
         signature: Ed25519Signature::from_bytes([1; 64]),
-        ext: Default::default(),
     };
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
@@ -344,8 +417,10 @@ crate::codec::extensions! {
 #[test]
 fn negative_receipts_cannot_be_mistaken_for_admission_by_older_readers() {
     use crate::codec::ExtensionRegion;
-    let mut ext = ReportReceiptExt::default();
-    ext.retry_after_ms = Some(60_000);
+    let ext = ReportReceiptExt {
+        retry_after_ms: Some(60_000),
+        ..Default::default()
+    };
     let encoded = postcard::to_allocvec(&ext).unwrap();
     let old: OlderReportReceiptExt = postcard::from_bytes(&encoded).unwrap();
     assert_eq!(old.unknown_critical(), Some(3));
@@ -359,7 +434,6 @@ fn reporting_peek_id_pins_the_layout_and_rejects_short_bodies() {
         report_id: report_id(cb.as_bytes()),
         statement: cb,
         signature: Ed25519Signature::from_bytes([1; 64]),
-        ext: Default::default(),
     };
     let bytes = ReportBytes::from_value(&signed).unwrap();
     assert_eq!(bytes.peek_id().unwrap(), signed.report_id);

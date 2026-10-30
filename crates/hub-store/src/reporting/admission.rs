@@ -17,14 +17,33 @@ fn meta(s: &ReportStatement, expires: u64) -> ReportMeta {
     }
 }
 impl Store {
+    /// The local account's own report: rate-limited per Space, and outside the store-wide caps
+    /// that other Spaces' books share, so no Space can stop it.
+    pub fn admit_own_private_report(
+        &self,
+        report: &SignedReport,
+        now: u64,
+    ) -> Result<bool, ReportStoreError> {
+        self.admit_private_report(report, now, true, true)
+    }
     pub fn admit_private_report_from(
         &self,
         report: &SignedReport,
         now: u64,
         direct: bool,
     ) -> Result<bool, ReportStoreError> {
+        self.admit_private_report(report, now, direct, false)
+    }
+    fn admit_private_report(
+        &self,
+        report: &SignedReport,
+        now: u64,
+        direct: bool,
+        own: bool,
+    ) -> Result<bool, ReportStoreError> {
         let statement = report.statement.decode()?;
-        let result = self.admit_private_report_attempt(report, &statement, now, direct);
+        let attempt = || self.admit_private_report_attempt(report, &statement, now, direct, own);
+        let result = attempt();
         if !matches!(result, Err(ReportStoreError::Full)) {
             return result;
         }
@@ -42,7 +61,7 @@ impl Store {
             (!global).then_some(room)
         };
         if self.maintain_private_reports(scope, now, &[], None)? != ReportMaintenance::Unchanged {
-            self.admit_private_report_attempt(report, &statement, now, direct)
+            attempt()
         } else {
             result
         }
@@ -53,6 +72,7 @@ impl Store {
         s: &ReportStatement,
         now: u64,
         direct: bool,
+        own: bool,
     ) -> Result<bool, ReportStoreError> {
         let write = self.begin_durable_write()?;
         let id = key(s.room_id, r.report_id.as_bytes());
@@ -67,9 +87,9 @@ impl Store {
             .saturating_add(REPORT_TTL_MS)
             .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
         let bytes = encode_canonical_body(r)?;
-        check_capacity(&write, s)?;
+        check_capacity(&write, s, own)?;
         if direct {
-            charge_rate(&write, s, now)?;
+            charge_rate(&write, s, now, own)?;
         }
         write
             .open_table(REPORTS)?
@@ -82,11 +102,14 @@ impl Store {
         Ok(true)
     }
 }
+/// Other Spaces' reports each get a share of the store; the local account's own reports only
+/// count against their Space.
 fn check_capacity(
     write: &redb::WriteTransaction,
     s: &ReportStatement,
+    own: bool,
 ) -> Result<(), ReportStoreError> {
-    let (mut own, mut count, mut room_records) = (0, 0, 0);
+    let (mut own_open, mut count, mut room_records) = (0, 0, 0);
     for item in write
         .open_table(META)?
         .range(key(s.room_id, &[0; 32]).as_slice()..=key(s.room_id, &[255; 32]).as_slice())?
@@ -98,15 +121,21 @@ fn check_capacity(
         {
             count += 1;
             if m.reporter == s.reporter {
-                own += 1;
+                own_open += 1;
             }
         }
     }
+    let room_cap = if own {
+        MAX_ROOM_ENTRIES
+    } else {
+        MAX_RELAYED_ROOM_ENTRIES
+    };
     if count >= MAX_REPORTS_PER_ROOM
-        || own >= MAX_OPEN_REPORTS_PER_REPORTER
-        || room_records >= MAX_ROOM_ENTRIES
-        || write.open_table(REPORTS)?.len()? as usize >= MAX_REPORTS
-        || write.open_table(META)?.len()? as usize >= MAX_ENTRIES
+        || own_open >= MAX_OPEN_REPORTS_PER_REPORTER
+        || room_records >= room_cap
+        || (!own
+            && (write.open_table(REPORTS)?.len()? as usize >= MAX_REPORTS
+                || write.open_table(META)?.len()? as usize >= MAX_ENTRIES))
     {
         return Err(ReportStoreError::Full);
     }
@@ -116,11 +145,12 @@ fn charge_rate(
     write: &redb::WriteTransaction,
     s: &ReportStatement,
     now: u64,
+    own: bool,
 ) -> Result<(), ReportStoreError> {
     let mut rates = write.open_table(RATES)?;
     let rk = key(s.room_id, s.reporter.as_bytes());
     if rates.get(rk.as_slice())?.is_none()
-        && (rates.len()? as usize >= MAX_RATES
+        && ((!own && rates.len()? as usize >= MAX_RATES)
             || rates
                 .range(key(s.room_id, &[0; 32]).as_slice()..=key(s.room_id, &[255; 32]).as_slice())?
                 .count()

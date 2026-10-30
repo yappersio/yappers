@@ -113,13 +113,12 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
             device_id: DeviceId::from_bytes([3; 32]),
             device_generation: 1,
             author_manifest_id: hub_core::ids::ManifestId::from_bytes([8; 32]),
-            state: ReportState::Resolved,
+            decision: ReportDecision::RESOLVED,
             created_at_ms: 1001,
             ext: Default::default(),
         })
         .unwrap(),
         signature: Ed25519Signature::from_bytes([1; 64]),
-        ext: Default::default(),
     };
     store.merge_private_report_status(&status, 1001).unwrap();
     assert!(
@@ -190,6 +189,12 @@ fn reporting_expired_other_rooms_do_not_block_the_global_cap() {
             Err(ReportStoreError::Full)
         ));
     }
+    // Spaces that filled the store cannot stop the local account's own report elsewhere.
+    assert!(
+        store
+            .admit_own_private_report(&record(MAX_REPORTS + 20, 9, 1000), 1000)
+            .unwrap()
+    );
     assert_eq!(
         store
             .report_global_scans
