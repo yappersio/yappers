@@ -17,13 +17,13 @@
   [data-kind="create"]
   [data-switcher-item] {
   opacity: 0.55;
-  transform: scale(0.8);
 }
 .hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
   [data-kind="join"]
   [data-switcher-item] {
   opacity: 0;
-  transform: translate(var(--hub-dock-action-dx), var(--hub-dock-action-dy)) scale(0.65);
+  transform: translate(round(nearest, var(--hub-dock-action-dx), 1px),
+    round(nearest, var(--hub-dock-action-dy), 1px));
   pointer-events: none;
 }
 .hub-scope-switcher [data-dock-action-name] {
@@ -31,12 +31,28 @@
   white-space: nowrap;
   font: var(--hub-type-caption);
 }
-.hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
+/* No Spaces yet: create and join sit inline, icon then name, on the header's one row. */
+.hub-scope-switcher[data-presentation="empty"] > [data-scroller]:empty { display: none; }
+.hub-scope-switcher[data-presentation="empty"] .hub-part-actions { gap: var(--hub-space-2); }
+.hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  inline-size: max-content;
+  block-size: var(--hub-header-control-h);
+  padding-inline: var(--hub-space-2);
+  white-space: nowrap;
+}
+/* The glyph's frame joins the row; a look sizes it to its own action art. */
+.hub-scope-switcher[data-presentation="empty"] .hub-scope-switcher.hub-part-thumb-frame {
+  position: static;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.hub-scope-switcher[data-presentation="empty"]:not([data-density="icons"]) [data-dock-action-name] {
   display: block;
-  position: absolute;
-  inset-block-start: calc(100% + 2px);
-  inset-inline-start: 50%;
-  transform: translateX(-50%);
 }
 .hub-exp-lens .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) solid var(--hub-line-default);
@@ -48,14 +64,6 @@
 }
 .hub-exp-night .hub-scope-switcher [data-action]:hover {
   box-shadow: 0 0 10px color-mix(in srgb, var(--hub-accent) 18%, transparent);
-}
-.hub-exp-night .hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-action] {
-  inline-size: auto;
-}
-.hub-exp-night .hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
-  position: static;
-  transform: none;
-  margin-inline-start: var(--hub-space-2);
 }
 .hub-exp-sky .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) dashed var(--hub-line-default);
@@ -102,18 +110,6 @@
   }
 }
 
-:is(.hub-exp-lens, .hub-exp-sky)
-  .hub-scope-switcher.hub-part-root:not([data-has-spaces])
-  .hub-part-actions {
-  gap: 96px;
-  padding-inline: var(--hub-space-6);
-}
-.hub-scope-switcher.hub-part-root:not([data-has-spaces]) [data-dock-action-name] {
-  max-inline-size: 144px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* An emerging Join must not steal the pointer-up from a finger resting on +. */
 .hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-ready])
   [data-kind="join"]
@@ -127,14 +123,6 @@
 }
 .hub-exp-night .hub-scope-switcher.hub-part-root[data-has-spaces] .hub-part-item[data-action] {
   inline-size: 44px;
-}
-.hub-exp-night
-  .hub-scope-switcher.hub-part-root[data-density="icons"]
-  .hub-part-item[data-kind="space"]
-  .hub-part-badge {
-  position: absolute;
-  inset-block-start: -2px;
-  inset-inline-end: -2px;
 }
 
 :root[data-hub-motion="reduced"]

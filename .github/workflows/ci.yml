@@ -99,6 +99,11 @@ jobs:
         working-directory: apps/desktop
         run: npm run check
 
+      # Windowless: pure harness tests and a parse-only scope check of the runtime smoke.
+      - name: Check runtime smoke tooling
+        working-directory: apps/desktop
+        run: npm run test:runtime-utils
+
       - name: Build desktop web UI
         working-directory: apps/desktop
         run: npm run build:web
@@ -160,6 +165,17 @@ jobs:
         shell: pwsh
         run: cargo fmt --all -- --check
 
+      # The desktop build script hashes apps/desktop/dist, so the web UI comes before any build.
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci
+
+      - name: Build desktop web UI
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build:web
+
       - name: Lint Rust workspace
         shell: pwsh
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -168,20 +184,29 @@ jobs:
         shell: pwsh
         run: ./scripts/docs-checks.ps1
 
-      - name: Install desktop dependencies
-        working-directory: apps/desktop
-        shell: pwsh
-        run: npm ci
-
       - name: Check desktop types
         working-directory: apps/desktop
         shell: pwsh
         run: npm run check
 
-      - name: Build desktop web UI
-        working-directory: apps/desktop
+      # Product lint never enables the test-only harness feature; its code must still build.
+      - name: Lint the runtime-e2e harness build
         shell: pwsh
-        run: npm run build:web
+        env:
+          HUB_RUNTIME_E2E_BUILD: "1"
+        run: >-
+          cargo clippy --locked -p hub-desktop --features runtime-e2e --all-targets
+          -- -D warnings
+
+      - name: Test the runtime-e2e harness build
+        shell: pwsh
+        env:
+          HUB_RUNTIME_E2E_BUILD: "1"
+          # As in windows-test: no PDB per MSVC test binary, which defeats LNK1140.
+          RUSTFLAGS: "-C link-arg=/DEBUG:NONE"
+        run: >-
+          cargo test --locked -p hub-desktop --features runtime-e2e --lib
+          -- runtime_e2e provenance
 
   windows-test:
     name: Windows test
@@ -204,6 +229,24 @@ jobs:
         run: |
           rustup toolchain install 1.91.0 --profile minimal
           rustup default 1.91.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      # The desktop build script hashes apps/desktop/dist, so the web UI comes before the tests.
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci
+
+      - name: Build desktop web UI
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build:web
 
       - name: Test Rust workspace
         shell: pwsh

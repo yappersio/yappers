@@ -1,7 +1,7 @@
 //! T18's local aggregate DTO. Unlock only to open retained encrypted unread text; never
 //! creates/publishes anything or waits for the network mutex.
 use hub_app::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};
-use hub_core::room_scoped_control::RoomChannelType;
+use hub_core::{limits::MAX_JS_SAFE_INTEGER, room_scoped_control::RoomChannelType};
 use serde::Serialize;
 
 use super::scoped_channel_access::{ScopedChannelModeDto, scoped_channel_mode_dto};
@@ -124,7 +124,7 @@ impl DesktopState {
         device.lock();
         let spaces = result.map_err(map_scoped_projection_error)?;
         // Keep signed author times within this display clock and JavaScript's exact integer range.
-        let now = now_ms()?.min(9_007_199_254_740_991);
+        let now = now_ms()?.min(MAX_JS_SAFE_INTEGER);
         Ok(ScopedSpacesDashboardResponse {
             account_id: encode_id(identity.account_id().as_bytes()),
             spaces: spaces

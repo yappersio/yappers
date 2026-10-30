@@ -245,6 +245,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["account_restore_unsupported", "This mailbox cannot restore accounts. Bring another device or a backup friend online.", "Bu posta kutusu geri yükleme yapamıyor. Başka cihazını ya da yedek arkadaşını çevrimiçi yap."],
   ["account_restore_invalid_history", "The recovered history could not be verified. Choose another backup source and retry.", "Geri yüklenen geçmiş doğrulanamadı. Başka bir yedek seçip tekrar dene."],
   ["account_restore_discovery_unavailable", "Your backups can't be reached. Keep other devices or backup friends online and retry.", "Yedeklere ulaşılamıyor. Diğer cihazların ya da yedek arkadaşların çevrimiçiyken tekrar dene."],
+  ["account_restore_device_limit", "This account has reached its device limit. Remove a device on another device, then retry.", "Bu hesap cihaz sınırına ulaştı. Başka bir cihazından bir cihazı kaldırıp tekrar dene."],
   ["account_restore_pending", "Account recovery is still running. Keep Yappers open.", "Hesap geri yükleme sürüyor. Yappers açık kalsın."],
   ["clipboard_write_failed", "The clipboard could not be written. Select the text and copy it yourself.", "Panoya kopyalanamadı. Metni seçip kendin kopyala."],
   ["nothing_to_cut", "There is nothing to cut. Select some text first.", "Kesilecek bir şey yok. Önce metin seç."],

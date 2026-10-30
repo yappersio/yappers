@@ -781,7 +781,9 @@ fn spawn_available_peer_owners_at(
         let previous = active_cancellations.insert(key, cancel);
         debug_assert!(previous.is_none());
         flushes.spawn(async move {
-            let work = async move {
+            // Boxed: moved by value into the select below, this large flush is copied onto the
+            // poll stack at each step.
+            let work = Box::pin(async move {
                 match explicit {
                     Some((delivery_id, explicit_now_ms)) => {
                         flush_explicit_delivery(
@@ -807,7 +809,7 @@ fn spawn_available_peer_owners_at(
                         .await
                     }
                 }
-            };
+            });
             let (report, was_cancelled) = run_cancellable_peer_work(work, cancelled).await;
             PeerFlushCompletion {
                 key,

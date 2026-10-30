@@ -1,3 +1,4 @@
+import { assertNativeCounter } from "../../bridge/sessionBinding";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { invoke } from "@tauri-apps/api/core";
 import { appearanceStore } from "../../state/appearance/appearanceStore";
@@ -294,18 +295,36 @@ export interface AccountBackupStatus {
   unverified: boolean;
 }
 
+function backupCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 function readStatus(value: unknown): AccountBackupStatus {
   if (typeof value !== "object" || value === null) throw { code: "backup_status_unavailable" };
   const status = value as Record<string, unknown>;
   if (typeof status.importPending !== "boolean" || !Array.isArray(status.buddies) || typeof status.unverified !== "boolean"
     || typeof status.enabled !== "boolean" || typeof status.waitingForUnlock !== "boolean"
-    || !Number.isSafeInteger(status.heldForOthers) || !Number.isSafeInteger(status.heldBytes) || status.buddies.length > 65_536) {
+    || !backupCount(status.heldForOthers) || !backupCount(status.heldBytes)
+    || status.buddies.length > 65_536) {
     throw { code: "backup_status_unavailable" };
+  }
+  if (status.ownBackup !== null) {
+    if (typeof status.ownBackup !== "object"
+      || Array.isArray(status.ownBackup)) throw { code: "backup_status_unavailable" };
+    const own = status.ownBackup as Record<string, unknown>;
+    try { assertNativeCounter(own.versionCounter, "Backup version"); }
+    catch { throw { code: "backup_status_unavailable" }; }
+    if (!backupCount(own.createdAtMs) || !backupCount(own.bytes)) {
+      throw { code: "backup_status_unavailable" };
+    }
   }
   for (const buddy of status.buddies as unknown[]) {
     if (typeof buddy !== "object" || buddy === null) throw { code: "backup_status_unavailable" };
     const entry = buddy as Record<string, unknown>;
-    if (typeof entry.accountId !== "string" || typeof entry.trusted !== "boolean" || typeof entry.trustsBack !== "boolean") {
+    if (typeof entry.accountId !== "string" || typeof entry.trusted !== "boolean"
+      || typeof entry.trustsBack !== "boolean"
+      || (entry.verifiedAtMs !== null && !backupCount(entry.verifiedAtMs))
+      || (entry.holdingBytes !== null && !backupCount(entry.holdingBytes))) {
       throw { code: "backup_status_unavailable" };
     }
   }

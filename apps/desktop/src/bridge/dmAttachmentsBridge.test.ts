@@ -1,3 +1,5 @@
+import { parseDmAttachment } from "./dmAttachmentDto";
+import { packetFixture } from "./boundaryValidation.fixtures";
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,7 +10,6 @@ import {
   dmFetchAttachment,
   dmSendAttachments,
   dmSharedContent,
-  parseDmAttachment,
   pickDmAttachments,
   previewDmAttachment,
   removeDmAttachmentSelectionFile,
@@ -128,7 +129,7 @@ describe("the DM picker", () => {
 
 describe("dmSendAttachments", () => {
   it("passes the caption, reply and selection through", async () => {
-    vi.mocked(invoke).mockResolvedValue({ deliveryId: DELIVERY_ID });
+    vi.mocked(invoke).mockResolvedValue({ ...packetFixture, deliveryId: DELIVERY_ID });
     await dmSendAttachments(PEER_ACCOUNT_ID, "look", validSelection, DELIVERY_ID);
     expect(invoke).toHaveBeenCalledWith("dm_send_attachments", {
       peerAccountId: PEER_ACCOUNT_ID,
@@ -139,7 +140,7 @@ describe("dmSendAttachments", () => {
   });
 
   it("passes a caption at both bounds", async () => {
-    vi.mocked(invoke).mockResolvedValue({ deliveryId: DELIVERY_ID });
+    vi.mocked(invoke).mockResolvedValue({ ...packetFixture, deliveryId: DELIVERY_ID });
     for (const text of ["t".repeat(4_000), "ş".repeat(4_000), "\u{1f600}".repeat(2_048)]) {
       await dmSendAttachments(PEER_ACCOUNT_ID, text, validSelection);
       expect(invoke).toHaveBeenLastCalledWith("dm_send_attachments", expect.objectContaining({ text }));

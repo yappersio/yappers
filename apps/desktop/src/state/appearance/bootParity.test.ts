@@ -135,6 +135,8 @@ const STORED: Array<[string, string | null]> = [
   ["absent", null],
   ["default", doc({})],
   ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
+  ["relay without labels",
+    doc({ selection: { kind: "fixed", look: "relay-dark" }, relayLabels: "off" })],
   ["match windows sky", doc({ selection: { kind: "auto", day: "sky-light", night: "sky-dark" } })],
   ["day and night lens and pixel", doc({ selection: { kind: "auto", day: "lens-light", night: "pixel-dark" } })],
   [
@@ -147,6 +149,7 @@ const STORED: Array<[string, string | null]> = [
       portals: "quick",
       ambient: "low",
       density: "compact",
+      relayLabels: "off",
       autoTuned: { material: true, ambient: false },
       pickedAt: 1_758_800_000_000,
     }),
@@ -160,7 +163,8 @@ const STORED: Array<[string, string | null]> = [
   ["selection with an extra key", doc({ selection: { kind: "fixed", look: "sky-dark", day: "sky-light" } as never })],
   ["auto tuned with an extra key", doc({ autoTuned: { material: true, ambient: true, motion: true } as never })],
   ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
-  ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
+  ["version 1", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 1 })],
+  ["unknown relay labels", doc({ relayLabels: "icons" as "on" })],
   ["array", "[]"],
   ["null", "null"],
   ["not JSON", "{\"version\":1,"],
@@ -216,6 +220,14 @@ describe("boot-appearance.js parity with the app", () => {
       );
       expect(snapshot(boot)).toEqual(snapshot(expected));
     }
+  });
+
+  it("does not read a version 1 document under its old key", () => {
+    const v1 = { ...DEFAULT_APPEARANCE, version: 1, relayLabels: undefined,
+      selection: { kind: "fixed", look: "relay-dark" } };
+    const storage = new FakeStorage({ "hub.appearance.v1": JSON.stringify(v1) });
+    const defaults = snapshot(runApp(new FakeStorage({}), ENVS[0]));
+    expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaults);
   });
 
   it("never writes the document itself", () => {

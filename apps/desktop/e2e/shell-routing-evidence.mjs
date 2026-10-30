@@ -590,8 +590,10 @@ async function capturePairingStages(browser, url, artifacts) {
     {
       name: "waiting",
       pairing: {
+        session_id: "1",
         state: "waiting",
         pairing_code: "mock-pairing-code",
+        replaced_previous_session: false,
         expires_at_ms: Date.now() + 300_000,
       },
       heading: "Pair this device",
@@ -600,21 +602,21 @@ async function capturePairingStages(browser, url, artifacts) {
     },
     {
       name: "catching-up",
-      pairing: { state: "catching_up" },
+      pairing: { session_id: "1", state: "catching_up" },
       heading: "Syncing account",
       action: "Cancel",
       canCancel: true,
     },
     {
       name: "installing",
-      pairing: { state: "installing" },
+      pairing: { session_id: "1", state: "installing" },
       heading: "Preparing device",
       action: "Cancel",
       canCancel: true,
     },
     {
       name: "cancelling",
-      pairing: { state: "cancelling" },
+      pairing: { session_id: "1", state: "cancelling" },
       heading: "Cancelling pairing",
       action: null,
       canCancel: false,
@@ -622,6 +624,7 @@ async function capturePairingStages(browser, url, artifacts) {
     {
       name: "recovery",
       pairing: {
+        session_id: "1",
         state: "recovery",
         history_unavailable: true,
         reason: "source_unavailable",
@@ -633,7 +636,7 @@ async function capturePairingStages(browser, url, artifacts) {
     },
     {
       name: "failed",
-      pairing: { state: "failed", reason: "interrupted" },
+      pairing: { session_id: "1", state: "failed", reason: "interrupted" },
       heading: "Pairing was interrupted",
       action: "Retry",
       canCancel: true,

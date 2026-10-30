@@ -6,7 +6,7 @@
 // (`available`, `not_downloaded`, `downloading`, or `failed` with its code).
 // A friend's device that is away (Mert, Sofia) fails every fetch of theirs.
 
-import { accountId, minutesAgo } from "../ids.mjs";
+import { accountId, hexId, minutesAgo } from "../ids.mjs";
 import { LOCAL_DEVICE_ID } from "./people.mjs";
 
 /** A file of a DM: `state` is how this device holds it; a `failed` one names the code it failed with. */
@@ -139,8 +139,8 @@ function activityItem(index, peerKey, direction, state, minutes, packetKind = "g
   const createdAtMs = minutesAgo(minutes);
   const terminal = state === "received" || state === "sent" || state === "failed";
   return {
-    deliveryId: `preview-delivery-${index}`,
-    packetId: `preview-packet-${index}`,
+    deliveryId: hexId(`preview-delivery-${index}`).slice(0, 32),
+    packetId: hexId(`preview-packet-${index}`),
     localDeviceId: LOCAL_DEVICE_ID,
     localDeviceGeneration: 1,
     direction,

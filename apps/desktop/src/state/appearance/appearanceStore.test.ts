@@ -109,6 +109,16 @@ describe("appearanceStore", () => {
     expect(reopened.getState().committed).toEqual(store.getState().committed);
   });
 
+  it("keeps a Relay labels preview reversible across a picked look", () => {
+    const { store } = setup();
+    store.getState().previewPatch({ relayLabels: "off" });
+    store.getState().commitChoice({
+      selection: { kind: "fixed", look: "relay-dark" }, schemePreference: "dark",
+    });
+    expect(store.getState().committed.relayLabels).toBe("on");
+    expect(store.getState().preview?.relayLabels).toBe("off");
+  });
+
   it("drops a preview containing only the old night selection after a picked look is committed", () => {
     const { store } = setup();
     store.getState().previewPatch({ selection: { kind: "auto", day: "pixel-light", night: "night-dark" } });

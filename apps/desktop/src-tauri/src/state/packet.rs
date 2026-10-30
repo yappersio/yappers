@@ -214,32 +214,45 @@ impl DesktopState {
         content_type: String,
         payload: Vec<u8>,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
-        self.send_packet_for_request(peer_account_id, content_type, payload, None)
-            .await
-    }
-
-    /// [`Self::send_packet`] for the send request `request_id` of this
-    /// device's user, when given (FE-02): the enqueue drops the request's
-    /// unsent row and keeps the delivery as its receipt in one write, and a
-    /// request that committed already answers with its delivery and queues
-    /// nothing.
-    pub(super) async fn send_packet_for_request(
-        &self,
-        peer_account_id: String,
-        content_type: String,
-        payload: Vec<u8>,
-        request_id: Option<hub_store::SendRequestId>,
-    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         if content_type.len() > ContentType::MAX_BYTES {
             return Err(DesktopStateError::ContentTypeTooLong);
         }
         let content_type =
             ContentType::new(content_type).map_err(|_| DesktopStateError::InvalidContentType)?;
+        self.send_packet_for_request(
+            peer_account,
+            hub_app::DirectMessageDraft {
+                content_type,
+                payload,
+            },
+            None,
+        )
+        .await
+    }
+
+    /// The typed send every DM send reaches, [`Self::send_packet`] after its
+    /// IPC parse and each internal send alike: it holds the payload to its
+    /// bound and a text DM to its characters. With the send request
+    /// `request_id` of this device's user (FE-02), the enqueue drops the
+    /// request's unsent row and keeps the delivery as its receipt in one
+    /// write, and a request that committed already answers with its delivery
+    /// and queues nothing.
+    pub(super) async fn send_packet_for_request(
+        &self,
+        peer_account: hub_core::ids::AccountId,
+        draft: hub_app::DirectMessageDraft,
+        request_id: Option<hub_store::SendRequestId>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        let hub_app::DirectMessageDraft {
+            content_type,
+            payload,
+        } = draft;
         if payload.len() > INLINE_PLAINTEXT_PAYLOAD_BYTES {
             return Err(DesktopStateError::PacketPayloadTooLarge);
         }
-        // A new text DM is at most `MESSAGE_TEXT_CHARS` characters; a stored longer one still reads.
+        // A new text DM is at most `MESSAGE_TEXT_CHARS` characters; a stored longer one still
+        // reads.
         if content_type.as_str() == hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE
             && std::str::from_utf8(&payload).is_ok_and(|text| {
                 hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)
@@ -524,6 +537,14 @@ impl DesktopState {
     ) -> Result<DeliveryActionResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let delivery_id = parse_delivery_id(&delivery_id)?;
+        self.cancel_delivery_typed(peer_account, delivery_id).await
+    }
+
+    pub(super) async fn cancel_delivery_typed(
+        &self,
+        peer_account: hub_core::ids::AccountId,
+        delivery_id: hub_core::ids::DeliveryId,
+    ) -> Result<DeliveryActionResponse, DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }

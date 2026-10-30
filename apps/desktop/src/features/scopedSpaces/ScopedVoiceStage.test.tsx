@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant, ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
@@ -12,14 +12,10 @@ import {
   textContent,
 } from "../../test/markup";
 
-const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import {
   ScopedVoiceStageView,
-  holdVoicePresence,
-  refreshVoicePresence,
-  voicePresenceOf,
   type VoiceChannelView,
 } from "./ScopedVoiceStage";
 import { ScopedVoiceListRow, ScopedVoiceTile } from "./ScopedVoiceTile";
@@ -346,91 +342,5 @@ describe("a voice tile of a device that shares its screen", () => {
     const turkish = renderLive(mert, { locale: "tr" });
     const name = "Mert Kaya ki\u015fisinin ekran\u0131n\u0131 izle";
     expect(byRole(turkish, "button", name)).not.toBeNull();
-  });
-});
-
-describe("voice presence", () => {
-  const document = {
-    visibilityState: "visible",
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  };
-  let resolvers: Array<(value: unknown) => void> = [];
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.stubGlobal("document", document);
-    resolvers = [];
-    invoke.mockReset();
-    invoke.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolvers.push(resolve);
-        }),
-    );
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  });
-
-  const answer = (rttMs: number) => ({
-    members: [{ accountId: MERT, online: true, lastSeenMs: null, link: { path: "direct", rttMs } }],
-    sharing: true,
-  });
-
-  it("asks once per Space at a time, and once more after a change during a request", async () => {
-    const release = holdVoicePresence(SPACE_ID);
-    refreshVoicePresence(SPACE_ID);
-    refreshVoicePresence(SPACE_ID);
-    refreshVoicePresence(SPACE_ID);
-    expect(invoke).toHaveBeenCalledTimes(1);
-    resolvers[0]?.(answer(20));
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
-    expect(voicePresenceOf(SPACE_ID).links.get(MERT)?.rttMs).toBe(20);
-    resolvers[1]?.(answer(30));
-    await vi.waitFor(() => expect(voicePresenceOf(SPACE_ID).links.get(MERT)?.rttMs).toBe(30));
-    release();
-  });
-
-  it("keeps each Space's answer when requests for two Spaces overlap", async () => {
-    const other = "9".repeat(64);
-    const releaseA = holdVoicePresence(SPACE_ID);
-    const releaseB = holdVoicePresence(other);
-    refreshVoicePresence(SPACE_ID);
-    refreshVoicePresence(other);
-    resolvers[1]?.(answer(50));
-    resolvers[0]?.(answer(10));
-    await vi.waitFor(() => expect(voicePresenceOf(SPACE_ID).links.get(MERT)?.rttMs).toBe(10));
-    expect(voicePresenceOf(other).links.get(MERT)?.rttMs).toBe(50);
-    releaseA();
-    releaseB();
-  });
-
-  it("refreshes every 15 s while held and visible, never while hidden, and stops when released", async () => {
-    const release = holdVoicePresence(SPACE_ID);
-    vi.advanceTimersByTime(15_000);
-    expect(invoke).toHaveBeenCalledTimes(1);
-    resolvers[0]?.(answer(12));
-    await vi.waitFor(() => expect(voicePresenceOf(SPACE_ID).links.size).toBe(1));
-    document.visibilityState = "hidden";
-    vi.advanceTimersByTime(15_000);
-    expect(invoke).toHaveBeenCalledTimes(1);
-    document.visibilityState = "visible";
-    release();
-    expect(voicePresenceOf(SPACE_ID).links.size).toBe(0);
-    vi.advanceTimersByTime(60_000);
-    expect(invoke).toHaveBeenCalledTimes(1);
-  });
-
-  it("drops an answer that lands after the Space was released", async () => {
-    const release = holdVoicePresence(SPACE_ID);
-    refreshVoicePresence(SPACE_ID);
-    release();
-    resolvers[0]?.(answer(99));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(voicePresenceOf(SPACE_ID).links.size).toBe(0);
   });
 });

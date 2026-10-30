@@ -66,7 +66,8 @@ export function InboxRow({
   function fallbackFocus() {
     return rowRef.current
       ?? document.querySelector<HTMLElement>("[data-inbox-item]")
-      ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
+      // The last row gone, focus stays in the open dialog rather than behind it.
+      ?? document.querySelector<HTMLElement>("[data-inbox-centre] button");
   }
   function remove() {
     const row = rowRef.current;

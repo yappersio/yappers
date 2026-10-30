@@ -37,7 +37,7 @@ function deliveryIdFor(peerAccountId, seq) {
 }
 
 function packetIdFor(peerAccountId, seq) {
-  return `preview-dm-packet-${peerAccountId.slice(0, 8)}-${seq}`;
+  return hexId(`packet:${peerAccountId}:${seq}`);
 }
 
 export function createDirectMessageBackend(world, host, mock) {
@@ -151,6 +151,7 @@ export function createDirectMessageBackend(world, host, mock) {
       pageCursor: String(message.seq),
       text: message.text,
       editedAtMs: message.editedAtMs ?? null,
+      unreadable: false,
       replyTo: replyView(peerAccountId, message),
       attachments: (message.files ?? []).map((file, index) => dmFileView(peerAccountId, message.seq, index, file)),
       reactions: structuredClone(message.reactions ?? []),
@@ -254,6 +255,7 @@ export function createDirectMessageBackend(world, host, mock) {
         nextBeforeSeq:
           oldest !== undefined && older.length > PAGE_SIZE ? String(oldest.seq) : null,
         readThroughSeq: readThroughSeq > 0 ? String(readThroughSeq) : null,
+        readThroughCreatedAtMs: null,
       };
     },
     // The page that holds one DM (test round 1, T20 and T23): a window of messages around it, newest
@@ -270,6 +272,7 @@ export function createDirectMessageBackend(world, host, mock) {
         messages: page.map((message) => messageView(args.peerAccountId, message)),
         nextBeforeSeq: start > 0 ? String(page.at(-1).seq) : null,
         readThroughSeq: readThroughSeq > 0 ? String(readThroughSeq) : null,
+        readThroughCreatedAtMs: null,
         hasNewer: end < messages.length,
       };
     },

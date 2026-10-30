@@ -66,16 +66,19 @@ export function smokeStepOutcome(number, status) {
   };
 }
 
+/** `--foreground` is the only way a run may summon windows and take the owner's focus. */
 export function parseNotificationSmokeArgs(args) {
   let run,
-    pairedDeviceRead = false;
+    pairedDeviceRead = false,
+    foreground = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--run" && !run && args[i + 1] && !args[i + 1].startsWith("--"))
       run = args[++i];
     else if (args[i] === "--paired-device-read" && !pairedDeviceRead) pairedDeviceRead = true;
-    else throw new Error("usage: [--run unique-name] [--paired-device-read]");
+    else if (args[i] === "--foreground" && !foreground) foreground = true;
+    else throw new Error("usage: [--run unique-name] [--paired-device-read] [--foreground]");
   }
-  return { run, pairedDeviceRead };
+  return { run, pairedDeviceRead, foreground };
 }
 
 export function gatingStepsPassed(steps) {

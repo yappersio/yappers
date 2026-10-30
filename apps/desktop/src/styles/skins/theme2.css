@@ -46,7 +46,7 @@ html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[da
 }
 
 html .hub-scope-shell.hub-part-stage-header[data-empty] > .hub-scope-shell.hub-part-stage-header-end {
-  padding: var(--hub-space-2);
+  padding: 0 max(var(--hub-space-5), var(--hub-radius-panel), var(--hub-cut-tr, 0px));
   pointer-events: auto;
 }
 

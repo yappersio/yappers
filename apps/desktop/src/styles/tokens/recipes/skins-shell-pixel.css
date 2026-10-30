@@ -7,7 +7,10 @@
     calc(-1 * var(--hub-px)) 0 0 var(--_nc),
     var(--hub-px) 0 0 var(--_nc);
 }
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-root {
+.hub-exp-pixel [data-layout="pixel"] :is(
+  .hub-scope-sysnav.hub-part-root,
+  .hub-scope-switcher[data-presentation="empty"] [data-switcher-item]
+) {
 
     --hub-shadow-skins-shell-pixel-2: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
     0 var(--hub-px) 0 var(--_nc),
@@ -50,19 +53,7 @@
     calc(-1 * var(--hub-px)) 0 0 var(--_nc),
     var(--hub-px) 0 0 var(--_nc);
 }
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-root {
 
-    --hub-shadow-skins-shell-pixel-2: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),
-    0 var(--hub-px) 0 var(--_nc),
-    calc(-1 * var(--hub-px)) 0 0 var(--_nc),
-    var(--hub-px) 0 0 var(--_nc),
-    var(--pixel-shelf);
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-
-    --hub-shadow-skins-shell-pixel-4: 0 -1px 0 var(--pixel-ink-100), 0 var(--hub-px) 0 var(--pixel-ink-200);
-}
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-presence {
 
     --hub-shadow-skins-shell-pixel-5: 0 calc(-1 * var(--hub-px)) 0 var(--hub-surface-sunken),

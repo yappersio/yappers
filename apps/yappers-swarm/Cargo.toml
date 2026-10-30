@@ -3,7 +3,7 @@ name = "yappers-swarm"
 version = "0.1.0"
 publish = false
 edition.workspace = true
-license = "AGPL-3.0-only"
+license.workspace = true
 rust-version.workspace = true
 description = "Real-network bot swarm test: headless Yappers bots and their orchestrator"
 

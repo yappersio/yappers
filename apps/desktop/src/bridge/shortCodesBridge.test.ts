@@ -1,3 +1,4 @@
+import { friendFixture } from "./boundaryValidation.fixtures";
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -173,7 +174,7 @@ describe("Space codes", () => {
 
 describe("requests and joins by code", () => {
   it("passes a friend code as typed with the reader's name and the previewed account", async () => {
-    vi.mocked(invoke).mockResolvedValue({ snapshot: {} });
+    vi.mocked(invoke).mockResolvedValue(friendFixture);
     await requestFriendByCode("4xh2k 9mq7r", "Ayla", ACCOUNT_ID);
     expect(invoke).toHaveBeenCalledWith("request_friend_by_code", {
       code: "4xh2k 9mq7r",
@@ -186,7 +187,7 @@ describe("requests and joins by code", () => {
   });
 
   it("sends a Space member's request by Space and account", async () => {
-    vi.mocked(invoke).mockResolvedValue({ snapshot: {} });
+    vi.mocked(invoke).mockResolvedValue(friendFixture);
     await requestFriendFromSpace(SPACE_ID, ACCOUNT_ID, "Ayla");
     expect(invoke).toHaveBeenCalledWith("request_friend_from_space", {
       spaceId: SPACE_ID,

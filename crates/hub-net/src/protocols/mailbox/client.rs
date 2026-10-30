@@ -2046,8 +2046,9 @@ mod pool_cancellation_tests {
 
         // Park the real TLS incoming before accept. Cancelling the dial leader
         // must release its key so an existing waiter can connect once served.
+        // Not 113: the relay trust tests install a policy for that id, which any bind resets.
         let parked = EndpointConfig::new(
-            iroh::SecretKey::from_bytes(&[113; 32]),
+            iroh::SecretKey::from_bytes(&[231; 32]),
             EndpointMode::LocalOnly,
         )
         .bind()

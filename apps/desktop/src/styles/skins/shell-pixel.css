@@ -23,7 +23,6 @@
   --pixel-ink-500: #566f81; /* --ink-500: .place-meta, .search-plate, the channel start's text */
   --pixel-ink-600: #3f5a6d; /* --ink-600: .kbd, the card's kicker */
   --pixel-ink-200: #cfdbe5; /* --ink-200: .kbd's shelf, the card's empty meter */
-  --pixel-ink-100: #e4ecf2; /* --ink-100: .kbd */
   --pixel-line-warm: #ece4d0; /* --line-warm: .chead's rule, .day's dashes */
   --pixel-surface-chat: #fffdf8; /* --surface-chat: .main, .chead */
   --pixel-plate: rgba(255, 252, 242, 0.94); /* .icon-plate: a control on the place art */
@@ -92,7 +91,6 @@
   --pixel-ink-500: #8fa6b8;
   --pixel-ink-600: #aebfcc;
   --pixel-ink-200: #243a4a;
-  --pixel-ink-100: #1e3a52;
   --pixel-line-warm: #243a4a;
   --pixel-surface-chat: #0e1d2b;
   --pixel-plate: rgba(21, 41, 59, 0.94);
@@ -160,7 +158,6 @@
    2 px dividers are drawn inside the columns (the mockup's border-right / border-left).
    ====================================================================== */
 .hub-exp-pixel .hub-scope-shell.hub-part-root {
-  --hub-sysnav-labels: icons;
   --hub-chrome-bg: var(--pixel-bar-1);
   --hub-chrome-hover: var(--pixel-winctl-hover);
   --hub-chrome-selected: var(--pixel-cream);
@@ -208,7 +205,6 @@
    ====================================================================== */
 .hub-exp-pixel [data-layout="pixel"] > .hub-scope-shell.hub-part-titlebar {
   position: relative;
-  display: block;
   height: var(--hub-layout-chrome-h);
   padding: 0;
   overflow: hidden;
@@ -222,6 +218,7 @@
     var(--pixel-bar-4) 44px 54px,
     var(--pixel-bar-5) 54px
   );
+  display: flex;
 }
 
 .hub-exp-pixel .hub-scope-skyline.hub-part-art {
@@ -283,17 +280,15 @@
   image-rendering: pixelated;
 }
 
-/* The home dome: the wordmark as the Home link (x 12 to 76), its sign on the ground. */
+/* The home dome: the wordmark as the Home link, its sign on the ground. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand {
-  position: absolute;
-  top: 0;
-  left: 12px;
   z-index: var(--hub-layer-local-raised);
   display: flex;
   gap: 0;
   width: 64px;
   height: var(--hub-layout-chrome-h);
   padding: 0;
+  position: relative;
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark {
@@ -365,26 +360,22 @@
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
   position: absolute;
   top: 29px;
-  left: -8px;
+  left: 0;
   z-index: var(--hub-layer-local-raised);
   border-radius: 0;
   color: var(--hub-text-on-chrome);
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) .hub-part-wordmark {
-  margin-inline-start: 24px;
+  margin-inline-start: var(--hub-space-8);
   width: 40px;
 }
 
-/* The personal dock (the system navigation) at (94, 18): four 36 x 32 keys on a cream plate. */
+/* The personal dock (the system navigation): its keys on a cream plate. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-root {
   --_nc: var(--pixel-dock);
-  position: absolute;
-  top: 18px;
-  left: var(--pixel-dock-start);
   z-index: var(--hub-layer-local-raised);
-  height: 32px;
-  background: var(--pixel-dock);
+  background: var(--_nc);
   box-shadow:
     var(--hub-shadow-skins-shell-pixel-2);
 }
@@ -399,10 +390,6 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-item {
-  justify-content: center;
-  width: var(--pixel-dock-target);
-  height: 32px;
-  padding: 0;
   border-radius: 0;
   color: var(--hub-text-secondary);
 }
@@ -431,64 +418,29 @@
   background: var(--pixel-dock-rule);
 }
 
-/* The Messages count (`.dock-btn .badge`), the Activity dot (`.dock-btn .dot`). */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge {
-  inset-block-start: 1px;
-  inset-inline: auto 1px;
-}
+/* A destination's count (`.dock-btn .badge`). */
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   --_nc: var(--pixel-badge);
-  min-inline-size: 18px;
-  inline-size: auto;
-  block-size: 16px;
-  padding: 0 4px;
   border-radius: 0;
   color: var(--pixel-badge-ink);
   background: var(--pixel-badge);
   box-shadow:
     var(--hub-shadow-skins-shell-pixel-1);
-  font: 600 12px/16px var(--hub-font-label);
   font-stretch: 87.5%;
   letter-spacing: 0.02em;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: block;
-  line-height: 16px;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge {
-  inset-block-start: 6px;
-  inset-inline-end: 7px;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge .hub-scope-badge.hub-part-root {
-  min-inline-size: 6px;
-  inline-size: 6px;
-  block-size: 6px;
-  padding: 0;
-  background: var(--hub-presence-away);
-  box-shadow: var(--hub-shadow-skins-shell-pixel-3);
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge .hub-scope-badge.hub-part-label {
-  display: none;
+  font-family: var(--hub-font-label);
 }
 
 /* ======================================================================
-   LANDMARKS (the mockup's .lm): the switcher from x 270, every item placed by its centre.
+   LANDMARKS (the mockup's .lm): the switcher, every item placed by its centre.
    ====================================================================== */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-root {
-  position: absolute;
-  top: 0;
-  /* Five system destinations plus their four grid seams and one clear gap. */
-  left: calc(var(--pixel-dock-start) + 5 * var(--pixel-dock-target) + 4 * var(--hub-px) + var(--hub-space-4));
-  right: 0;
   z-index: var(--hub-layer-local-raised);
   height: var(--hub-layout-chrome-h);
   min-width: 0;
   pointer-events: none;
+  position: relative;
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-list {
@@ -531,118 +483,125 @@
   border-radius: 0;
 }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item {
-  position: absolute;
-  inset: 0;
-  z-index: var(--hub-layer-local-overlay);
-  display: block;
-  height: auto;
-  padding: 0;
-  border-radius: 0;
-  color: var(--pixel-sign-ink);
-  background: none;
-  box-shadow: none;
-  pointer-events: auto;
-}
+.hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"] {
+  .hub-scope-switcher.hub-part-item {
+    position: absolute;
+    inset: 0;
+    z-index: var(--hub-layer-local-overlay);
+    display: block;
+    height: auto;
+    padding: 0;
+    border-radius: 0;
+    color: var(--pixel-sign-ink);
+    background: none;
+    box-shadow: none;
+    pointer-events: auto;
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is(:hover, :active, [aria-expanded="true"], [aria-current="page"]) {
-  background: none;
-  box-shadow: none;
-}
+  .hub-scope-switcher.hub-part-item:is(:hover, :active, [aria-expanded="true"],
+    [aria-current="page"]) {
+    background: none;
+    box-shadow: none;
+  }
 
-/* The sprite stands on the horizon at its x; hover lifts it one unit in two steps. */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb-frame {
-  position: absolute;
-  left: 50%;
-  bottom: calc(var(--hub-layout-chrome-h) - var(--_horizon));
-  display: block;
-  transform: translateX(-50%);
-  transition: transform var(--hub-motion-micro) steps(2, jump-end);
-}
+  /* The sprite stands on the horizon at its x; hover lifts it one unit in two steps. */
+  .hub-scope-switcher.hub-part-thumb-frame {
+    position: absolute;
+    left: 50%;
+    bottom: calc(var(--hub-layout-chrome-h) - var(--_horizon));
+    display: block;
+    transform: translateX(round(nearest, -50%, 1px));
+    transition: transform var(--hub-motion-micro) steps(2, jump-end);
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:hover .hub-part-thumb-frame {
-  transform: translate(-50%, calc(-1 * var(--hub-px)));
-}
+  .hub-scope-switcher.hub-part-item:hover .hub-part-thumb-frame {
+    transform: translate(-50%, calc(-1 * var(--hub-px)));
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:active .hub-part-thumb-frame {
-  transform: translateX(-50%);
-}
+  .hub-scope-switcher.hub-part-item:active .hub-part-thumb-frame {
+    transform: translateX(round(nearest, -50%, 1px));
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb {
-  display: block;
-  width: auto;
-  height: auto;
-  overflow: visible;
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
-}
+  .hub-scope-switcher.hub-part-thumb {
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb > .hub-scope-pixel-sprite {
-  filter: drop-shadow(var(--hub-px) 0 0 var(--pixel-sprite-drop));
-}
+  .hub-scope-switcher.hub-part-thumb > .hub-scope-pixel-sprite {
+    filter: drop-shadow(var(--hub-px) 0 0 var(--pixel-sprite-drop));
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-thumb[data-glyph] {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 30px;
-  color: var(--pixel-cream);
-}
+  .hub-scope-switcher.hub-part-thumb[data-glyph] {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 30px;
+    color: var(--pixel-cream);
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[data-syncing] .hub-part-thumb {
-  opacity: 0.72;
-}
+  .hub-scope-switcher.hub-part-item[data-syncing] .hub-part-thumb {
+    opacity: 0.72;
+  }
 
-/* The sign (`.lm-lbl`): condensed caps on the ground; the current one a cream plate. */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-label {
-  position: absolute;
-  left: 50%;
-  bottom: 5px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  max-width: none;
-  height: 16px;
-  padding: 0 5px;
-  transform: translateX(-50%);
-  color: var(--pixel-sign-ink);
-  font: 600 12px/16px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
+  /* The sign (`.lm-lbl`): condensed caps on the ground; the current one a cream plate. */
+  .hub-scope-switcher.hub-part-label {
+    position: absolute;
+    left: 50%;
+    bottom: 5px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    max-width: none;
+    height: 16px;
+    padding: 0 5px;
+    transform: translateX(round(nearest, -50%, 1px));
+    color: var(--pixel-sign-ink);
+    font: 600 12px/16px var(--hub-font-label);
+    font-stretch: 87.5%;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:hover .hub-part-label {
-  color: var(--pixel-sign-hover);
-}
+  .hub-scope-switcher.hub-part-item:hover .hub-part-label {
+    color: var(--pixel-sign-hover);
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
-  --_nc: var(--pixel-cream);
-  display: flex;
-  color: var(--pixel-plate-ink);
-  background: var(--_nc);
-  box-shadow:
-    var(--hub-shadow-skins-shell-pixel-1);
-}
+  .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
+    --_nc: var(--pixel-cream);
+    display: flex;
+    color: var(--pixel-plate-ink);
+    background: var(--_nc);
+    box-shadow:
+      var(--hub-shadow-skins-shell-pixel-1);
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]) .hub-part-label {
-  color: var(--pixel-sign-action);
-}
+  .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]) .hub-part-label {
+    color: var(--pixel-sign-action);
+  }
 
-/* The crane and the door are buttons: the sign whitens on hover like a landmark's, and a press sets
-   the sprite and the sign down one unit (the action colour above would otherwise hide the hover). */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]):hover .hub-part-label {
-  color: var(--pixel-sign-hover);
-}
+  /* The crane and the door are buttons: the sign whitens on hover like a landmark's, and a
+     press sets the sprite and the sign down one unit (the action colour above would otherwise
+     hide the hover). */
+  .hub-scope-switcher.hub-part-item:is([data-kind="create"],
+    [data-kind="join"]):hover .hub-part-label {
+    color: var(--pixel-sign-hover);
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]):active .hub-part-thumb-frame {
-  transform: translate(-50%, var(--hub-px));
-}
+  .hub-scope-switcher.hub-part-item:is([data-kind="create"],
+    [data-kind="join"]):active .hub-part-thumb-frame {
+    transform: translate(-50%, var(--hub-px));
+  }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item:is([data-kind="create"], [data-kind="join"]):active .hub-part-label {
-  transform: translate(-50%, var(--hub-px));
+  .hub-scope-switcher.hub-part-item:is([data-kind="create"],
+    [data-kind="join"]):active .hub-part-label {
+    transform: translate(-50%, var(--hub-px));
+  }
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-dot {
@@ -652,16 +611,15 @@
   background: var(--pixel-cloud-50);
 }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-count {
+.hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"] .hub-scope-switcher.hub-part-count {
   color: var(--pixel-cream);
   font-weight: 700;
 }
 
-/* The mention count (`.badge.ment`): 4 px in from the sprite's end, 6 px above its top. */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-badge[data-kind="count"] {
+/* The mention count (`.badge.ment`), in the landmark's top-end corner (the rule at the end). */
+.hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"]
+  .hub-scope-switcher.hub-part-badge[data-kind="count"] {
   --_nc: var(--pixel-badge);
-  position: absolute;
-  inset: -6px auto auto calc(100% - 4px);
   display: inline-grid;
   place-items: center;
   min-width: 18px;
@@ -704,7 +662,8 @@
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-voice > i:nth-child(3) { height: 6px; }
 
 /* "+N": a sign on the ground. */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[data-switcher-more] .hub-part-label {
+.hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"]
+  .hub-scope-switcher.hub-part-item[data-switcher-more] .hub-part-label {
   color: var(--pixel-cream);
 }
 
@@ -757,88 +716,15 @@
 }
 
 /* ======================================================================
-   THE BAR'S RIGHT: the search plate, the status sign on the ground, the window controls.
+   THE BAR'S RIGHT: the search, the status sign, the window controls.
    ====================================================================== */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-root {
-  --_nc: var(--pixel-dock);
-  position: absolute;
-  top: 18px;
-  right: 154px;
-  z-index: var(--hub-layer-local-raised);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 188px;
-  height: 28px;
-  padding: 0 6px 0 10px;
-  border: 0;
-  border-radius: 0;
-  color: var(--pixel-ink-500);
-  background: var(--pixel-dock);
-  box-shadow:
-    var(--hub-shadow-skins-shell-pixel-2);
-  font: 400 13px/20px var(--hub-font-ui);
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-root:hover {
-  --_nc: var(--pixel-dock-hover);
-  background: var(--pixel-dock-hover);
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-placeholder {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: inherit;
-  font: inherit;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill.hub-part-kbd {
-  display: flex;
-  align-items: center;
-  margin-left: auto;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-  gap: 1ch;
-  height: 16px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 0;
-  color: var(--pixel-ink-600);
-  background: var(--pixel-ink-100);
-  box-shadow: var(--hub-shadow-skins-shell-pixel-4);
-  font: 500 10.5px/16px var(--hub-font-mono);
-  font-variant-ligatures: none;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
-  min-width: 0;
-  height: auto;
-  padding: 0;
-  border: 0;
-  color: inherit;
-  background: none;
-  box-shadow: none;
-  font: inherit;
-}
-
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
-  display: none;
-}
 
 /* The status sign (`.net-sign`): four green bars, the last blinking (ambient), and the word. The
    bars turn amber (`.sigbars.amber`) while it connects or is limited, and tower red on a refusal. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-status {
-  position: absolute;
-  right: 18px;
-  bottom: 5px;
+  position: relative;
   z-index: var(--hub-layer-local-raised);
-  height: 16px;
+  height: var(--hub-header-control-h);
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -899,17 +785,14 @@
   background: var(--_dot);
 }
 
-/* The window controls (`.winctl`): 46 x 32 at the bar's top end. */
+/* The window controls (`.winctl`) at the bar's top end. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls.hub-part-root {
-  position: absolute;
-  top: 0;
-  right: 0;
   z-index: var(--hub-layer-local-raised);
-  height: 32px;
+  position: relative;
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
-  height: 32px;
+  height: var(--hub-header-control-h);
   color: var(--hub-text-on-chrome);
 }
 
@@ -1783,14 +1666,134 @@
     background: Canvas;
   }
 
-  .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-label,
+  .hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-label,
   .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-sign {
     color: CanvasText;
   }
 
-  .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
+  .hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
     color: HighlightText;
     background: Highlight;
     box-shadow: none;
+  }
+}
+
+/* Pixel retains the lot and portal artwork, beside their sign instead of above it. */
+.hub-exp-pixel .hub-scope-switcher.hub-part-root[data-presentation="empty"] {
+  display: flex;
+  inline-size: max-content;
+  block-size: var(--hub-control-md);
+  align-self: flex-start;
+  margin-block-start: var(--hub-space-4);
+}
+
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] .hub-part-actions {
+  position: static;
+  display: flex;
+  inline-size: max-content;
+  block-size: auto;
+}
+
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] .hub-part-entry {
+  display: flex;
+  align-items: center;
+  position: static;
+  inline-size: auto;
+  block-size: auto;
+}
+
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
+  inset: auto;
+  --_nc: var(--pixel-dock);
+  background: var(--_nc);
+  box-shadow: var(--hub-shadow-skins-shell-pixel-2);
+}
+
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] .hub-part-thumb-frame {
+  inline-size: var(--hub-space-8);
+  block-size: var(--hub-space-7);
+  transform: none;
+}
+
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] .hub-scope-pixel-sprite {
+  max-inline-size: var(--hub-space-8);
+  max-block-size: var(--hub-space-7);
+}
+
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] .hub-part-label {
+  display: flex;
+  position: static;
+  transform: none;
+  padding-inline: 0;
+}
+
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] [data-dock-plus] { display: none; }
+
+.hub-exp-pixel .hub-part-header-nav {
+  align-self: flex-start;
+  margin-block-start: var(--hub-space-4);
+}
+.hub-exp-pixel .hub-part-header-right {
+  align-self: flex-start;
+  block-size: var(--hub-control-md);
+  margin-block-start: var(--hub-space-4);
+}
+.hub-exp-pixel [data-shell-part="search"] { color: var(--pixel-cream); }
+.hub-exp-pixel [data-layout="pixel"]
+  .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) {
+  inline-size: calc(var(--hub-space-8) + var(--hub-space-10));
+}
+
+.hub-exp-pixel .hub-scope-switcher [data-switcher-item] > .hub-part-badge {
+  position: absolute;
+  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+  transform: none;
+}
+
+.hub-exp-pixel [data-layout="pixel"] {
+  .hub-scope-switcher.hub-part-root:not([data-presentation="empty"]) {
+    display: block;
+  }
+
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-list[data-scroller] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: var(--pixel-street-w);
+    height: 100%;
+  }
+
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-list[data-scroller]:is([data-scroll-before], [data-scroll-after]) {
+    pointer-events: auto;
+  }
+
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before]:not([data-scroll-after]) {
+    mask-image: var(--hub-paint-skins-switcher-scroll-52);
+  }
+
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-after]:not([data-scroll-before]) {
+    mask-image: var(--hub-paint-skins-switcher-scroll-53);
+  }
+
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before][data-scroll-after] {
+    mask-image: var(--hub-paint-skins-switcher-scroll-54);
+  }
+
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-actions {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: var(--pixel-street-w);
+    display: block;
+    width: var(--pixel-actions-w);
+    height: 100%;
+    padding: 0;
   }
 }

@@ -143,7 +143,7 @@ export function StageFrame({
   const toggle =
     !stageContextToggleVisible(context.mode, contextToggle, contextControls) ? null : (
       <HubIconButton
-        size="sm"
+        size={header ? "sm" : "xs"}
         data-shell-part="context-toggle"
         label={context.shown ? text.hide : text.show}
         pressed={context.shown}

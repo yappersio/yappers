@@ -35,7 +35,7 @@ use serde::Serialize;
 use crate::network::DesktopShortCodeNetworkError;
 
 use super::friendship::{FriendControlResponse, parse_friend_display_name};
-use super::scoped_space_settings::ScopedRedeemJoinLinkResponse;
+use super::scoped_space_settings::{ScopedRedeemJoinLinkResponse, check_join_text};
 use super::scoped_spaces::{map_scoped_room_error, parse_scoped_account_id, parse_scoped_room_id};
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
@@ -433,7 +433,8 @@ impl DesktopState {
     /// invite, or as a request the Space may hold for approval through a
     /// join link, which alone carries `display_name` and `note`. Refused
     /// `code_wrong_kind` for a friend code and `code_target_changed` for
-    /// another Space.
+    /// another Space; a name or note no request could carry is refused
+    /// `scoped_invalid_input` before the code is looked up.
     pub async fn join_space_by_code(
         &self,
         code: String,
@@ -442,6 +443,7 @@ impl DesktopState {
         expected_space_id: String,
     ) -> Result<ScopedRedeemJoinLinkResponse, DesktopStateError> {
         let expected = parse_scoped_room_id(&expected_space_id)?;
+        check_join_text(display_name.as_deref(), note.as_deref())?;
         let (link_text, is_invite) = match self.resolve_code(&code).await? {
             ResolvedShortCode::FriendInvite { .. } => {
                 return Err(DesktopStateError::CodeWrongKind);

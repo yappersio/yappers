@@ -157,6 +157,7 @@ const ROUTES = {
 const SCENARIO_ROUTES = {
   "content-landmarks": ["home", "spaces", "tokyo"],
   "content-people": ["people"],
+  "link-map-crowd": ["home"],
   "push-privacy": ["settings-notifications"],
   default: Object.keys(ROUTES).filter(
     (key) => key !== "entry" && !key.startsWith("sunday-hikes"),
@@ -836,7 +837,12 @@ async function capture(browser, group, options, defects, notes) {
         } else await target.click({ button: "right" });
       } else if (step.kind === "assert-inbox") continue;
       else if (step.kind === "hover-target") await page.locator(step.selector).first().hover();
-      else if (step.kind === "click-target") await page.locator(step.selector).first().click();
+      else if (step.kind === "click-target") {
+        const target = page.locator(step.selector).first();
+        // A control folded into "More" has no box to click; the app's own runner still can.
+        if (await target.isVisible()) await target.click();
+        else await page.evaluate(s => window.__HUB_PREVIEW__.run([s]), step);
+      }
       else if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
       else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
       else if (step.kind === "wait") await page.waitForTimeout(step.ms);

@@ -17,7 +17,7 @@ import { useLiveKeys } from "../screenShare/streamersStore";
 import { useAnnouncedStreams } from "../screenShare/screenShareStore";
 import { useShareState } from "../screenShare/useScreenShare";
 import { callPeople } from "./callPeopleModel";
-import { useHeldVoicePresence } from "../scopedSpaces/ScopedVoiceStage";
+import { useHeldVoicePresence } from "../scopedSpaces/voicePresenceStore";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useCallExpanded, setCallExpanded } from "./callPresentation";
 

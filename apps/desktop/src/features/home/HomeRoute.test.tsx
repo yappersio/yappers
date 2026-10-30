@@ -233,7 +233,7 @@ describe("HomeRoute devices", () => {
       status: "active" as const,
       isLocal: index === 0,
       irohEndpointId: index === 1 ? null : "endpoint",
-      name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+      name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false,
     }));
     const html = render(null, [], devices(items), backend());
     expect(partOf(html, "home-devices", "device")).not.toBeNull();

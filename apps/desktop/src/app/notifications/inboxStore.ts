@@ -260,6 +260,7 @@ export function discardInbox(accountId?: string): Promise<void> {
       accountId: null,
       document: empty(),
       open: false,
+      opener: null,
       nudge: false,
       ready: false,
       readFailed: true,

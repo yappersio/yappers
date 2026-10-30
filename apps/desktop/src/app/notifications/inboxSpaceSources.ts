@@ -12,7 +12,7 @@ import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { inboxStore, resolveInbox } from "./inboxStore";
-import { MentionBackfillPlan, type BackfillChannel } from "./mentionBackfillPlan";
+import { MentionBackfillPlan, backfillChannels } from "./mentionBackfillPlan";
 import { channelLookState, channelLookVersion } from "./channelLookActivity";
 import { groupNotificationsSilent } from "./groupNotificationPolicy";
 import { backfillMentions } from "./mentionBackfill";
@@ -23,7 +23,7 @@ import {
   notificationPreferencesStore,
 } from "./notificationPreferences";
 import * as diff from "./inboxSourceDiffs";
-import { pruneInboxSpaceBaselines } from "./inboxSpaceBaselines";
+import { pruneInboxSpaceBaselines, readableInboxSpaceSources } from "./inboxSpaceBaselines";
 import {
   suppressedInboxEvent,
   type InboxSourceContext,
@@ -40,9 +40,7 @@ export function createInboxSpaceSources(
     now: number,
   ) => void,
 ) {
-  const { accountId, startedAt, changed, emit, allowed, spaceName, schedule } = context;
-  let stopped = false;
-  const active = () => !stopped && context.active();
+  const { accountId, startedAt, changed, emit, allowed, spaceName, schedule, active } = context;
   let beforeSpaces: readonly ScopedSpaceSummary[] | null = null;
   const ownNames = new Map<string, string>(),
     rolesSeen = new Map<string, string>();
@@ -58,11 +56,15 @@ export function createInboxSpaceSources(
     if (held) return held;
     const flight = scopedChannelReadMarker(space, channel)
       .then((cursor) => {
-        if (active() && inboxStore.getState().accountId === accountId) {
-          const { channels } = pruneInboxSpaceBaselines(
-            scopedSpaceQueryStore.getState(), accountId, baselines,
-          );
-          if (channels.has(key)) cursors[key] = cursor;
+        const query = scopedSpaceQueryStore.getState();
+        // A marker answers for the backend's account: stale once either store switched.
+        if (
+          active() &&
+          inboxStore.getState().accountId === accountId &&
+          query.accountId === accountId
+        ) {
+          // Only a channel still readable keeps a baseline; an evicted or hidden one has none.
+          if (readableInboxSpaceSources(query, accountId).channels.has(key)) cursors[key] = cursor;
           resolveInbox({ channelCursors: { [key]: cursor } });
         }
         return cursor;
@@ -77,8 +79,9 @@ export function createInboxSpaceSources(
   function invalidateReadMarkers(event: AppInvalidatedEvent) {
     // Manual reads and admitted own posts publish SpaceList when they advance
     // the local marker. That does not refresh cached channel unread counts.
-    // Channel-only arrivals must keep their existing live-look/backfill path
-    // without adding a marker IPC for every ordinary incoming message.
+    // Channel-only arrivals keep their live-look/backfill path and add no
+    // marker IPC. A channel read live publishes SpaceList for each message it
+    // marks, though: each read pass then re-reads up to 10 of these markers.
     if (
       !(event.full && event.fullCause !== "command") &&
       !event.scopes.some((scope) => scope.kind === "spaceList")
@@ -120,11 +123,11 @@ export function createInboxSpaceSources(
           ? groupData.groups.find((row) => row.groupId === space && row.textChannelId === channel)
           : null;
       if (groupNotificationsSilent(group, readChatPreferences(accountId).muted)) return;
-      // An archived or left Space costs no marker read or page fetch, as live looks skip it.
-      const list = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
-      const summary =
-        list?.kind === "spaceList" ? list.spaces.find((row) => row.spaceId === space) : undefined;
-      if (summary !== undefined && (!summary.isMember || summary.archived)) return;
+      // An archived or left Space or a hidden channel costs no marker read or page fetch, as
+      // live looks skip it, and one that becomes so during those reads emits nothing.
+      const readable = () =>
+        readableInboxSpaceSources(scopedSpaceQueryStore.getState(), accountId).channels.has(key);
+      if (!readable()) return;
       if (
         !active() ||
         inboxStore.getState().readFailed ||
@@ -139,7 +142,7 @@ export function createInboxSpaceSources(
       const account = load.snapshot.account;
       const cursor = await marker(space, channel);
       const page = (await scopedChannelMessages(space, channel, null, 20)).messages;
-      if (!active()) return;
+      if (!active() || !readable()) return;
       const channels = Object.values(scopedSpaceQueryStore.getState().entries).find(
         (entry) => entry.kind === "channels" && entry.spaceId === space,
       );
@@ -235,23 +238,9 @@ export function createInboxSpaceSources(
     unresolved: ReadonlySet<string>,
     entries: readonly ScopedQueryEntry[],
   ) {
-    const channelsForPass: BackfillChannel[] = [];
-    for (const entry of entries) {
-      if (entry.kind !== "channels" || entry.status !== "ready") continue;
-      for (const channel of entry.channels) {
-        if (channel.channelType !== "text") continue;
-        const key = `${entry.spaceId}/${channel.channelId}`;
-        const activity = channelLookState(accountId, key);
-        channelsForPass.push({
-          key,
-          unread: channel.unreadCount,
-          liveVersion: activity.version,
-          pending: activity.pending > 0,
-          unresolved: unresolved.has(key),
-        });
-      }
-    }
-    const pass = backfillPlan.pass(channelsForPass);
+    const pass = backfillPlan.pass(
+      backfillChannels(entries, unresolved, (key) => channelLookState(accountId, key)),
+    );
     backfill.add(pass.backfill);
     if (backfillPlan.deferred) schedule();
     for (const key of pass.markers) {
@@ -263,7 +252,9 @@ export function createInboxSpaceSources(
 
   function readSpaceSources(now: number): Set<string> | undefined {
     const query = scopedSpaceQueryStore.getState();
-    const { entries, canReadSpace } = pruneInboxSpaceBaselines(query, accountId, baselines);
+    const readable = readableInboxSpaceSources(query, accountId);
+    pruneInboxSpaceBaselines(readable, baselines, changed);
+    const { entries, canReadSpace } = readable;
     let joinedSpaces: Set<string> | undefined;
     if (query.accountId === accountId) {
       const list = query.entries[SCOPED_SPACE_LIST_KEY];
@@ -314,13 +305,7 @@ export function createInboxSpaceSources(
     read: (now: number) => ({ joinedSpaces: readSpaceSources(now), channelCursors: cursors }),
     reset: () => backfillPlan.reset(),
     invalidateReadMarkers,
-    stop: () => {
-      stopped = true;
-      beforeSpaces = null;
-      pruneInboxSpaceBaselines({ accountId: null, entries: {} }, accountId, baselines);
-      backfillPlan.reset();
-      pendingMarkers.clear();
-      backfill.setOpen(false);
-    },
+    // The owner clears `active()` first; closing the queue drops the catch-ups that wait.
+    stop: () => backfill.setOpen(false),
   };
 }
