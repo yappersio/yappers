@@ -50,6 +50,8 @@ pub(crate) enum ScopedErrorKind {
     AlreadyInCall,
     ClockUnavailable,
     NoChannelAccess,
+    /// The member may speak in the channel but not turn on a camera or share (no STREAM).
+    NoStreamAccess,
     NotFound,
     Rejected,
     SpaceFull,
@@ -121,6 +123,7 @@ impl ScopedErrorKind {
             Self::AlreadyInCall => "already_in_call",
             Self::ClockUnavailable => "clock_unavailable",
             Self::NoChannelAccess => "scoped_no_channel_access",
+            Self::NoStreamAccess => "scoped_no_stream_access",
             Self::NotFound => "scoped_not_found",
             Self::Rejected => "scoped_rejected",
             Self::SpaceFull => "scoped_space_full",
@@ -931,7 +934,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::NotGroup { .. } => ScopedErrorKind::NotGroup,
         E::AlreadyInCall => ScopedErrorKind::AlreadyInCall,
         E::ClockUnavailable => ScopedErrorKind::ClockUnavailable,
-        E::NoVoiceStanding { .. } | E::NoStreamStanding { .. } => ScopedErrorKind::NoChannelAccess,
+        E::NoVoiceStanding { .. } => ScopedErrorKind::NoChannelAccess,
+        E::NoStreamStanding { .. } => ScopedErrorKind::NoStreamAccess,
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         // A rotated channel key this device has not received yet (after a kick or ban) or a
@@ -2006,6 +2010,14 @@ mod tests {
                     account_id,
                 },
                 "scoped_no_channel_access",
+            ),
+            (
+                ScopedRoomError::NoStreamStanding {
+                    room_id,
+                    channel_id,
+                    account_id,
+                },
+                "scoped_no_stream_access",
             ),
             (
                 ScopedRoomError::NotSpaceMember {

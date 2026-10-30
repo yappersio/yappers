@@ -764,12 +764,15 @@ impl ShareHub {
             return;
         }
         if viewer.is_camera() {
-            // A camera never relays; the refusal names the sharer's share even before Info.
-            let refusal = StreamChild {
-                action: ChildAction::REMOVE,
-                ..child
-            };
-            self.send_to(from, StreamControl::Child(refusal));
+            // A camera never relays: an ADD is refused (naming the sharer's share even before
+            // Info), anything else is ignored, so two cameras never bounce a Child.
+            if child.action == ChildAction::ADD {
+                let refusal = StreamChild {
+                    action: ChildAction::REMOVE,
+                    ..child
+                };
+                self.send_to(from, StreamControl::Child(refusal));
+            }
             return;
         }
         if viewer.generation() != Some(child.generation) {

@@ -714,20 +714,30 @@ async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
                 Ok(ViewerEvent::Ended(WatchEnd::Unavailable))
             ));
         } else {
-            hub.handle_control(
-                2,
-                StreamControl::Child(StreamChild {
-                    generation: 7,
-                    child: relay.peer.peer,
-                    action: ChildAction::ADD,
-                }),
-            );
+            for action in [ChildAction::ADD, ChildAction::REMOVE] {
+                hub.handle_control(
+                    2,
+                    StreamControl::Child(StreamChild {
+                        generation: 7,
+                        child: relay.peer.peer,
+                        action,
+                    }),
+                );
+            }
             settle().await;
-            let refused = root.received.lock().unwrap().iter().any(|control| {
-                matches!(control, StreamControl::Child(child)
-                    if child.child == relay.peer.peer && child.action == ChildAction::REMOVE)
-            });
-            assert!(refused);
+            // Only the ADD is answered: a REMOVE coming back is never reflected again.
+            let received = root.received.lock().unwrap();
+            let children: Vec<_> = received
+                .iter()
+                .filter_map(|control| match control {
+                    StreamControl::Child(child) => Some(*child),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].child, relay.peer.peer);
+            assert_eq!(children[0].action, ChildAction::REMOVE);
+            drop(received);
             assert!(!hub.viewer_link_wants().contains(&relay.peer.peer));
         }
         assert!(hub.link_of(relay.peer.peer).unwrap().relay_sender.is_none());

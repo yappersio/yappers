@@ -30,6 +30,7 @@ use super::{
     sender::Pushed,
     tree::{Capacity, Placement, RelayTree},
     upload_estimate::UploadBudget,
+    viewer::CAMERA_FRAME_MAX_BYTES,
 };
 
 /// A queue never holds less than this, whatever the bitrate.
@@ -297,6 +298,11 @@ impl ShareHub {
                 return;
             }
         };
+        // Every camera watch would drop it on arrival, so it is not sent at all.
+        if sharer.is_camera() && signed.len() > CAMERA_FRAME_MAX_BYTES {
+            tracing::debug!("screen share: a camera frame is past the camera cap");
+            return;
+        }
         sharer.next_sequence = sequence.saturating_add(1);
         let frame = Arc::new(signed);
         if frame.is_keyframe() {
