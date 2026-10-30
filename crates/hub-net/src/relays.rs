@@ -380,18 +380,40 @@ pub fn bundled_pkarr_relays() -> Vec<Url> {
         .collect()
 }
 
-/// The relays of last resort (Wave R3): n0's public relays, which iroh
-/// names. n0 offers them for development, so they come in only while none
-/// of our relays, nor any custom one, connects (`last_resort`), and leave as
-/// soon as one of ours answers again. A build with the test-only
-/// `swarm-hooks` feature can name others (`crate::swarm_hooks`).
+/// The relays of last resort (Wave R3): n0's public relays ([`n0_relay_map`]).
+/// n0 offers them for development, so they come in only while none of our
+/// relays, nor any custom one, connects (`last_resort`), and leave as soon as
+/// one of ours answers again; never in privacy mode ([`last_resort_allowed`]).
+/// A build with the test-only `swarm-hooks` feature can name others
+/// (`crate::swarm_hooks`).
 #[must_use]
 pub fn last_resort_relay_map() -> RelayMap {
     #[cfg(feature = "swarm-hooks")]
     if let Some(urls) = crate::swarm_hooks::last_resort_relays() {
         return urls.into_iter().collect();
     }
+    n0_relay_map()
+}
+
+/// n0's public relays, which iroh names: the last resort outside privacy mode.
+pub(crate) fn n0_relay_map() -> RelayMap {
     iroh::defaults::prod::default_relay_map()
+}
+
+/// Whether an endpoint bound in `mode` may take the relays of last resort: the public mode
+/// only. Privacy mode never uses n0's relays, not even as the last resort (R7-4, owner
+/// decision 2026-10-30): with none of its own relays reachable it stays unreachable, and
+/// the local mode uses no relay. A `swarm-hooks` build whose run names its own stand-in
+/// (`crate::swarm_hooks`) takes it in privacy mode as well: its relay-only bots stand in for
+/// devices on separate networks, and the stand-in is the run's own loopback relay.
+#[must_use]
+pub fn last_resort_allowed(mode: crate::EndpointMode) -> bool {
+    #[cfg(feature = "swarm-hooks")]
+    if mode == crate::EndpointMode::RelayOnly && crate::swarm_hooks::last_resort_relays().is_some()
+    {
+        return true;
+    }
+    mode == crate::EndpointMode::Public
 }
 
 /// The build's default relays: the bundled operator relays

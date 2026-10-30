@@ -11,9 +11,11 @@
 //! names that the user entered or scanned from another device of theirs, is trusted for
 //! that attempt and toward its one peer only ([`trust_relays_for_attempt`]): another peer
 //! naming the same relay is not dialed over it. The relays in the endpoint's own relay
-//! map are trusted too, whatever put them there:
-//! its home relay is always one of them, the defaults while the custom relays' fallback
-//! stands in, and n0's relays while the last resort does (`super::last_resort`).
+//! map are trusted too, whatever put them there: its home relay is always one of them, and
+//! the defaults while the custom relays' fallback stands in. n0's public relays never are,
+//! not even as the last resort (owner decision 2026-10-30, `super::last_resort_allowed`),
+//! whether the map, an own device's route or a pairing code names one, unless the user
+//! chose that relay.
 //!
 //! iroh 1.3 opens a relay connection for any relay URL a dial names toward a peer
 //! (`iroh::socket::transports::relay::actor`, `RelayActor::active_relay_handle_for_endpoint`)
@@ -86,6 +88,8 @@ struct Trusted {
     /// Each running attempt the user started, by its guard's token: its one peer and the
     /// relays trusted toward it.
     attempts: BTreeMap<u64, (EndpointId, BTreeSet<RelayUrl>)>,
+    /// n0's public relays ([`super::n0_relay_map`]), trusted only when the user chose one.
+    n0: BTreeSet<RelayUrl>,
 }
 
 impl Trusted {
@@ -93,13 +97,14 @@ impl Trusted {
     /// which an attempt's relay never does.
     fn allows(&self, relay: &RelayUrl, remote: Option<EndpointId>) -> bool {
         self.chosen.contains(relay)
-            || self.own_devices.contains(relay)
-            || self.own.contains(relay)
-            || remote.is_some_and(|remote| {
-                self.attempts
-                    .values()
-                    .any(|(peer, relays)| *peer == remote && relays.contains(relay))
-            })
+            || (!self.n0.contains(relay)
+                && (self.own_devices.contains(relay)
+                    || self.own.contains(relay)
+                    || remote.is_some_and(|remote| {
+                        self.attempts
+                            .values()
+                            .any(|(peer, relays)| *peer == remote && relays.contains(relay))
+                    })))
     }
 }
 
@@ -139,6 +144,7 @@ pub(crate) fn install(
             chosen: chosen(choice),
             own_devices: BTreeSet::new(),
             attempts: BTreeMap::new(),
+            n0: super::n0_relay_map().urls(),
         })
     });
     let modes_meet = with_table(|table| {
@@ -403,6 +409,41 @@ mod tests {
         );
         drop(policy);
         trusts_none();
+    }
+
+    /// R7-4 (owner decision 2026-10-30): a privacy bind never trusts n0's relays, whether
+    /// its own map, an own device's route or a pairing code names one; only one the user
+    /// chose is.
+    #[test]
+    fn a_privacy_bind_never_trusts_n0s_relays_unless_the_user_chose_one() {
+        let local = SecretKey::from_bytes(&[0x7d; 32]).public();
+        let peer = SecretKey::from_bytes(&[0x7e; 32]).public();
+        let n0: Vec<RelayUrl> = super::super::n0_relay_map().urls();
+        let (named, chosen) = (n0[0].clone(), n0[1].clone());
+        let own = url("https://own.example.org");
+        let _policy = install(
+            local,
+            Some(RelayMap::from_iter([own.clone(), named.clone()])),
+            &custom(&[own.as_str()]),
+        );
+        trust_own_device_relays(local, [named.clone()]);
+        let _attempt = trust_relays_for_attempt(local, peer, [named.clone()]);
+        assert!(is_trusted(local, &own));
+        assert!(!is_trusted(local, &named));
+        assert!(names_only_untrusted_relays(
+            local,
+            &EndpointAddr::new(peer).with_relay_url(named.clone())
+        ));
+        // A Space the user trusts pins one.
+        trust_relay_choice(
+            local,
+            &custom(&[own.as_str()]).with_space_relays([chosen.clone()]),
+        );
+        assert!(
+            is_trusted(local, &chosen),
+            "a relay the user chose is theirs"
+        );
+        assert!(!is_trusted(local, &named));
     }
 
     /// A bind outside privacy mode trusts every relay, whatever the app hands the

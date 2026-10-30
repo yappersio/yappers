@@ -1,5 +1,7 @@
 //! The relays of last resort (Wave R3): n0's public relays
-//! ([`super::last_resort_relay_map`]) while none of ours connects.
+//! ([`super::last_resort_relay_map`]) while none of ours connects, on a public endpoint
+//! alone. Privacy mode never takes them ([`super::last_resort_allowed`], R7-4): with none of
+//! its own relays reachable it stays unreachable, as any endpoint without a relay is.
 //!
 //! [`LastResortMachine`] is pure; a thin driver feeds it the endpoint's home relay and
 //! carries its actions out. It works beside the custom-relay fallback (`fallback`), which
@@ -59,20 +61,28 @@ impl Default for LastResortTimings {
     }
 }
 
-/// Follows `endpoint`, whose own relays are `ours` (the custom ones and the defaults), and
-/// adds the `last_resort` relays while none of ours connects (see the module doc),
-/// publishing whether they stand in to `status`. `engaged` starts with them in at once, as
-/// on an endpoint bound again because they came in ([`avoid_dead_relays`]); our relays are
-/// then probed after `probe_initial`. Must be called within a Tokio runtime; the returned
-/// task is aborted when dropped.
+/// Follows `endpoint`, bound in `mode`, whose own relays are `ours` (the custom ones and the
+/// defaults), and adds the `last_resort` relays while none of ours connects (see the module
+/// doc), publishing whether they stand in to `status`. `engaged` starts with them in at
+/// once, as on an endpoint bound again because they came in ([`avoid_dead_relays`]); our
+/// relays are then probed after `probe_initial`. In a mode that takes no last resort
+/// ([`super::last_resort_allowed`], privacy mode) the task does nothing, `engaged` or not.
+/// Must be called within a Tokio runtime; the returned task is aborted when dropped.
 pub fn spawn_last_resort(
     endpoint: Endpoint,
+    mode: crate::EndpointMode,
     ours: Vec<RelayUrl>,
     last_resort: RelayMap,
     timings: LastResortTimings,
     status: RelayStatusPublisher,
     engaged: bool,
 ) -> LastResortTask {
+    if !super::last_resort_allowed(mode) {
+        return LastResortTask {
+            stop: None,
+            task: None,
+        };
+    }
     if engaged {
         avoid_dead_relays(endpoint.id(), &ours, &last_resort);
         // Reported at once, so the restart reads as one stretch on the last resort.
@@ -552,5 +562,91 @@ mod tests {
             vec![Action::CancelProbe, Action::RemoveLastResort]
         );
         assert!(!machine.in_use());
+    }
+
+    /// An endpoint bound in `mode` on `ours`, a relay nothing serves, and its last-resort
+    /// monitor with `stand_in` in n0's place, so nothing here reaches n0.
+    async fn monitored(
+        key: u8,
+        mode: crate::EndpointMode,
+        ours: &RelayUrl,
+        stand_in: &RelayUrl,
+    ) -> (Endpoint, RelayStatusPublisher, LastResortTask) {
+        let endpoint = crate::EndpointConfig::new(iroh::SecretKey::from_bytes(&[key; 32]), mode)
+            .relays(crate::RelayChoice::Custom(
+                crate::CustomRelays::parse(&[ours.as_str()]).unwrap(),
+            ))
+            .test_pkarr_relays(Vec::new())
+            .bind()
+            .await
+            .unwrap();
+        let status = RelayStatusPublisher::default();
+        let timings = LastResortTimings {
+            grace: Duration::from_millis(100),
+            probe_timeout: Duration::from_millis(300),
+            ..LastResortTimings::default()
+        };
+        let task = spawn_last_resort(
+            endpoint.clone(),
+            mode,
+            vec![ours.clone()],
+            RelayMap::from_iter([stand_in.clone()]),
+            timings,
+            status.clone(),
+            false,
+        );
+        (endpoint, status, task)
+    }
+
+    /// R7-4 (owner decision 2026-10-30): with none of its relays reachable, a privacy
+    /// endpoint never takes the last resort, nor trusts n0's relays, not even when started
+    /// on it; it stays unreachable. A public endpoint still falls back as before.
+    #[tokio::test]
+    async fn a_privacy_endpoint_without_a_reachable_relay_never_takes_the_last_resort() {
+        use crate::relays::{n0_relay_map, trusted::is_trusted, unreachable::is_unreachable};
+        let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let ours = url(&format!("https://127.0.0.1:{port}"));
+        let stand_in = url("https://last-resort.invalid");
+        let (public, public_status, public_monitor) =
+            monitored(0x8b, crate::EndpointMode::Public, &ours, &stand_in).await;
+        let (private, private_status, private_monitor) =
+            monitored(0x8c, crate::EndpointMode::RelayOnly, &ours, &stand_in).await;
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            public_status
+                .subscribe()
+                .wait_for(|update| update.last_resort),
+        )
+        .await
+        .expect("the public endpoint falls back in time")
+        .unwrap();
+        assert!(public.remove_relay(&stand_in).await.is_some());
+
+        // Over the same stretch the privacy endpoint's monitor did nothing, and one started
+        // on the last resort does nothing either.
+        let restarted = spawn_last_resort(
+            private.clone(),
+            crate::EndpointMode::RelayOnly,
+            vec![ours.clone()],
+            RelayMap::from_iter([stand_in.clone()]),
+            LastResortTimings::default(),
+            private_status.clone(),
+            true,
+        );
+        assert!(!private_status.current().last_resort);
+        assert!(private.remove_relay(&stand_in).await.is_none());
+        assert!(!is_unreachable(private.id(), &ours));
+        for n0 in n0_relay_map().urls::<Vec<_>>() {
+            assert!(!is_trusted(private.id(), &n0));
+        }
+        for monitor in [public_monitor, private_monitor, restarted] {
+            monitor.shutdown().await.unwrap();
+        }
+        public.close().await;
+        private.close().await;
     }
 }

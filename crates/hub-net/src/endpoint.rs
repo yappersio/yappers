@@ -337,14 +337,16 @@ pub async fn wait_until_reachable(
 /// recovery), which runs no last-resort monitor (Wave R3): when no home relay
 /// connects within `relay_wait`, the `last_resort` relays join its map and it
 /// waits once more, so the code it hands out still names a relay. An empty
-/// `last_resort` waits as [`wait_until_reachable`] alone.
+/// `last_resort`, or a mode that takes none ([`crate::relays::last_resort_allowed`]:
+/// privacy mode never uses n0's relays), waits as [`wait_until_reachable`] alone, and
+/// without a relay of its own it gets [`EndpointNotReachable`].
 pub async fn wait_until_reachable_or_last_resort(
     endpoint: &Endpoint,
     mode: EndpointMode,
     relay_wait: Duration,
     last_resort: &RelayMap,
 ) -> Result<(), EndpointNotReachable> {
-    if mode == EndpointMode::LocalOnly || last_resort.is_empty() {
+    if !crate::relays::last_resort_allowed(mode) || last_resort.is_empty() {
         return wait_until_reachable(endpoint, mode, relay_wait).await;
     }
     if tokio::time::timeout(relay_wait, endpoint.online())
@@ -780,6 +782,44 @@ mod tests {
         assert_eq!(endpoint.addr().relay_urls().count(), 0);
         assert!(endpoint.addr().ip_addrs().next().is_some());
         endpoint.close().await;
+    }
+
+    /// R7-4 (owner decision 2026-10-30): a short, attended endpoint (pairing, recovery) in
+    /// privacy mode never takes the last resort: with no relay of its own reachable it is
+    /// not reachable, and the last resort stays out of its map. A public one still takes
+    /// it. An unserved stand-in takes n0's place, so nothing here reaches n0.
+    #[tokio::test]
+    async fn a_privacy_pairing_endpoint_never_takes_the_last_resort() {
+        let stand_in: RelayUrl = "https://last-resort.invalid".parse().unwrap();
+        let last_resort = RelayMap::from_iter([stand_in.clone()]);
+        let bind = |key: u8, mode| {
+            EndpointConfig::new(SecretKey::from_bytes(&[key; 32]), mode)
+                .relays(unserved_relay())
+                .test_pkarr_relays(Vec::new())
+                .bind()
+        };
+        let wait = Duration::from_millis(300);
+        let private = bind(0x3d, EndpointMode::RelayOnly).await.unwrap();
+        assert_eq!(
+            wait_until_reachable_or_last_resort(
+                &private,
+                EndpointMode::RelayOnly,
+                wait,
+                &last_resort
+            )
+            .await,
+            Err(EndpointNotReachable)
+        );
+        assert!(private.remove_relay(&stand_in).await.is_none());
+        let public = bind(0x3e, EndpointMode::Public).await.unwrap();
+        assert_eq!(
+            wait_until_reachable_or_last_resort(&public, EndpointMode::Public, wait, &last_resort)
+                .await,
+            Ok(())
+        );
+        assert!(public.remove_relay(&stand_in).await.is_some());
+        private.close().await;
+        public.close().await;
     }
 
     #[tokio::test]
