@@ -156,6 +156,15 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+/** A synthetic camera frame: no preview ever opens a physical camera. */
+function paintCamera(ctx, width, height) {
+  ctx.fillStyle = "#21464b"; ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = "#6faaa4"; ctx.beginPath(); ctx.ellipse(width / 2, height * .93,
+    width * .38, height * .35, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#dfbca5"; ctx.beginPath(); ctx.ellipse(width / 2, height * .36,
+    Math.min(width, height) * .15, Math.min(width, height) * .2, 0, 0, Math.PI * 2); ctx.fill();
+}
+
 /**
  * `getDisplayMedia` for a tab with no screen: a stream of the made-up desktop, painted about as
  * often as the request's frame rate, for as long as its track lives. `displaySurface` picks the
@@ -165,12 +174,14 @@ export function fakeGetDisplayMedia(options = {}) {
   const video = options.video ?? {};
   const requested = video.frameRate?.ideal ?? video.frameRate?.max ?? 30;
   const canvas = document.createElement("canvas");
-  canvas.width = FAKE_DESKTOP.width;
-  canvas.height = FAKE_DESKTOP.height;
+  const camera = video.displaySurface === "camera";
+  canvas.width = camera ? 640 : FAKE_DESKTOP.width;
+  canvas.height = camera ? 360 : FAKE_DESKTOP.height;
   const ctx = canvas.getContext("2d");
   const surface = video.displaySurface === "window" ? "window" : "monitor";
   const started = performance.now();
-  const paint = () => paintDesktop(ctx, performance.now() - started, surface);
+  const paint = () => camera ? paintCamera(ctx, canvas.width, canvas.height) :
+    paintDesktop(ctx, performance.now() - started, surface);
   paint();
   const stream = canvas.captureStream(Math.min(30, requested));
   const timer = window.setInterval(paint, 1000 / Math.min(30, requested));
@@ -186,9 +197,10 @@ export function fakeGetDisplayMedia(options = {}) {
 }
 
 /** Encodes a short loop of the made-up desktop as VP8, or `null` where the page cannot encode. */
-export async function encodeDesktopClip({ frames = 45, fps = 15 } = {}) {
+export async function encodeDesktopClip({ frames = 30, fps = 15, source = "screen" } = {}) {
   if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return null;
-  const { width, height } = FAKE_DESKTOP;
+  const width = source === "screen" ? FAKE_DESKTOP.width : source === "portrait" ? 360 : 640;
+  const height = source === "screen" ? FAKE_DESKTOP.height : source === "portrait" ? 640 : 360;
   const config = {
     codec: "vp8",
     width,
@@ -214,13 +226,15 @@ export async function encodeDesktopClip({ frames = 45, fps = 15 } = {}) {
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   for (let index = 0; index < frames; index += 1) {
-    paintDesktop(ctx, (index * 1000) / fps + 800);
+    if (source === "screen") paintDesktop(ctx, (index * 1000) / fps + 800);
+    else paintCamera(ctx, width, height);
     const frame = new VideoFrame(canvas, { timestamp: Math.round((index * 1_000_000) / fps) });
     encoder.encode(frame, { keyFrame: index === 0 });
     frame.close();
   }
   await encoder.flush();
   encoder.close();
+  chunks.width = width; chunks.height = height;
   return chunks.length === 0 ? null : chunks;
 }
 
@@ -231,12 +245,17 @@ export async function encodeDesktopClip({ frames = 45, fps = 15 } = {}) {
 export function installScreenShareFakes() {
   if (typeof navigator !== "undefined" && navigator.mediaDevices !== undefined) {
     navigator.mediaDevices.getDisplayMedia = fakeGetDisplayMedia;
+    navigator.mediaDevices.getUserMedia = options => fakeGetDisplayMedia({
+      video: { ...options.video, displaySurface: "camera" }, audio: false,
+    });
+    navigator.mediaDevices.enumerateDevices = async () =>
+      [{ kind: "videoinput", deviceId: "", groupId: "", label: "" }];
   }
-  let clip = null;
+  const clips = new Map();
   window.__HUB_SCREEN_SHARE_FEED__ = {
-    clip() {
-      clip ??= encodeDesktopClip();
-      return clip;
+    clip(source = "screen") {
+      if (!clips.has(source)) clips.set(source, encodeDesktopClip({ source }));
+      return clips.get(source);
     },
     fps: 15,
   };

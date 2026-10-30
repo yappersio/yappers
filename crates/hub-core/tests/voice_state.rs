@@ -337,7 +337,7 @@ fn voice_state_ext_round_trips_and_a_bare_state_reads_capacity_as_zero() {
     // An unknown ignorable field is kept byte for byte; an empty region
     // written out, and a zero join time, are refused.
     let mut unknown = core.clone();
-    unknown.extend_from_slice(&[3, 10, 1, 0x2a]);
+    unknown.extend_from_slice(&[3, 12, 1, 0x2a]);
     let kept = decode_canonical_body::<VoiceStateUnsigned>(&unknown).unwrap();
     assert_eq!(kept.ext.unknown.len(), 1);
     assert_eq!(encode_canonical_body(&kept).unwrap(), unknown);
@@ -565,4 +565,32 @@ fn voice_state_topic_is_its_channel_authority_scope() {
             "channel_topic",
         )
     );
+}
+
+#[test]
+fn camera_hint_is_optional_signed_extension_ten_and_has_no_positional_fields() {
+    let plain = unsigned();
+    let old = encode_canonical_body(&plain).unwrap();
+    let mut camera = plain.clone();
+    camera.ext.video = Some(());
+    let bytes = encode_canonical_body(&camera).unwrap();
+    assert_eq!(&bytes[..old.len()], old.as_slice());
+    assert_eq!(&bytes[old.len()..], &[2, 10, 0]);
+    assert!(
+        decode_canonical_body::<VoiceStateUnsigned>(&bytes)
+            .unwrap()
+            .ext
+            .video
+            .is_some()
+    );
+    assert!(
+        decode_canonical_body::<VoiceStateUnsigned>(&old)
+            .unwrap()
+            .ext
+            .video
+            .is_none()
+    );
+    let mut malformed = old.clone();
+    malformed.extend_from_slice(&[3, 10, 1, 1]);
+    assert!(decode_canonical_body::<VoiceStateUnsigned>(&malformed).is_err());
 }

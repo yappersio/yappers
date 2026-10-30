@@ -790,6 +790,14 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         account_id: AccountId,
     },
+    /// [`ScopedRoomUseCases::set_voice_video`]'s refusal to turn on a camera
+    /// for an account that may not stream in the voice channel.
+    #[error("room {room_id:?} account {account_id:?} may not stream in channel {channel_id:?}")]
+    NoStreamStanding {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    },
     /// P-VOICE-FORWARDERS: [`ScopedRoomUseCases::join_voice`]'s refusal,
     /// before anything is signed, when the call cannot take this device.
     #[error("voice channel {channel_id:?} of room {room_id:?} is full: {reason:?}")]

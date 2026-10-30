@@ -1,8 +1,9 @@
 use std::time::Duration;
 
+use hub_app::ViewerEvent;
 use hub_core::wire::AudioCodecProfile;
 use serde_json::json;
-use tokio::time::timeout;
+use tokio::{sync::mpsc, time::timeout};
 
 use super::*;
 use crate::commands::CommandError;
@@ -90,11 +91,15 @@ fn stream_volume_of(settings: &ScreenShareSettingsResponse) -> serde_json::Value
 fn hold_watch(state: &DesktopState, channel: u32) -> (watch::Receiver<u64>, Arc<Notify>) {
     let (acks, view) = FrameAcks::new();
     let cancel = Arc::new(Notify::new());
-    *lock(&state.screen_share.watch) = Some(WatchSlot {
+    lock(&state.screen_share.watch).insert(
         channel,
-        acks,
-        cancel: Arc::clone(&cancel),
-    });
+        WatchSlot {
+            id: u64::from(channel),
+            sink: Arc::new(|_| true),
+            acks,
+            cancel: Arc::clone(&cancel),
+        },
+    );
     (view, cancel)
 }
 
@@ -380,7 +385,7 @@ async fn startup_applies_the_saved_choice_to_hub_app() {
 }
 
 #[tokio::test]
-async fn without_a_call_every_command_is_refused_as_not_in_a_call() {
+async fn without_a_call_commands_are_refused_as_not_in_a_call_or_not_watching() {
     let (_directory, state) = open_state();
     let sink: SharerSink = Arc::new(|_| true);
     assert_eq!(
@@ -399,13 +404,13 @@ async fn without_a_call_every_command_is_refused_as_not_in_a_call() {
     assert_eq!(
         kind_of(
             state
-                .screen_share_watch(peer(), &[CodecDto::H264Annexb], 3, viewer_sink)
+                .screen_share_watch(peer(), &[CodecDto::H264Annexb], 3, viewer_sink, false)
                 .await
         ),
         ScreenShareErrorKind::NotInCall
     );
     assert!(
-        lock(&state.screen_share.watch).is_none(),
+        lock(&state.screen_share.watch).is_empty(),
         "no watch is held"
     );
     assert!(
@@ -413,16 +418,16 @@ async fn without_a_call_every_command_is_refused_as_not_in_a_call() {
         "no share is held"
     );
     assert_eq!(
-        kind_of(state.screen_share_watch_video(false).await),
-        ScreenShareErrorKind::NotInCall
+        kind_of(state.screen_share_watch_video(7, false).await),
+        ScreenShareErrorKind::NotWatching
     );
     assert_eq!(
-        kind_of(state.screen_share_request_keyframe().await),
-        ScreenShareErrorKind::NotInCall
+        kind_of(state.screen_share_request_keyframe(7).await),
+        ScreenShareErrorKind::NotWatching
     );
     assert_eq!(
-        kind_of(state.screen_share_unwatch().await),
-        ScreenShareErrorKind::NotInCall
+        kind_of(state.screen_share_unwatch(7).await),
+        ScreenShareErrorKind::NotWatching
     );
     assert_eq!(state.screen_share_lock_stop().await, LockStopped::default());
 }
@@ -443,7 +448,7 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
     let viewer_sink: ViewerSink = Arc::new(|_| true);
     assert_app_locked(
         state
-            .screen_share_watch(peer(), &[CodecDto::H264Annexb], 3, viewer_sink)
+            .screen_share_watch(peer(), &[CodecDto::H264Annexb], 3, viewer_sink, false)
             .await,
     );
     assert_app_locked(state.screen_share_arm_capture());
@@ -452,7 +457,7 @@ async fn a_locked_app_starts_neither_a_share_nor_a_watch_nor_a_capture() {
         "no share is held"
     );
     assert!(
-        lock(&state.screen_share.watch).is_none(),
+        lock(&state.screen_share.watch).is_empty(),
         "no watch is held"
     );
 
@@ -502,7 +507,7 @@ async fn a_start_or_watch_with_a_malformed_request_is_refused_before_hub_app_hea
     let viewer_sink: ViewerSink = Arc::new(|_| true);
     assert!(matches!(
         state
-            .screen_share_watch(bad_peer, &[CodecDto::Vp8], 1, viewer_sink)
+            .screen_share_watch(bad_peer, &[CodecDto::Vp8], 1, viewer_sink, false)
             .await,
         Err(DesktopStateError::InvalidAccountId)
     ));
@@ -590,26 +595,29 @@ fn a_share_and_a_watch_are_emptied_only_by_their_own_number() {
 
     let _held = hold_watch(&state, 7);
     assert!(
-        !state.screen_share.finish_watch(8),
+        !state.screen_share.finish_watch(8, 8),
         "a replaced watch's end"
     );
-    assert!(state.screen_share.finish_watch(7));
-    assert!(lock(&state.screen_share.watch).is_none());
+    assert!(state.screen_share.finish_watch(7, 7));
+    assert!(lock(&state.screen_share.watch).is_empty());
 }
 
 #[test]
 fn the_webviews_frame_count_reaches_the_watch_it_names_only() {
     let (_directory, state) = open_state();
     let (view, _cancel) = hold_watch(&state, 7);
+    let (other, _other_cancel) = hold_watch(&state, 8);
     state.screen_share_ack_frames(7, 10);
     assert_eq!(*view.borrow(), 10);
     state.screen_share_ack_frames(8, 99);
+    assert_eq!(*other.borrow(), 99);
     state.screen_share_ack_frames(7, 3);
     assert_eq!(*view.borrow(), 10);
     state.screen_share_ack_frames(7, 11);
     assert_eq!(*view.borrow(), 11);
+    assert_eq!(*other.borrow(), 99);
 
-    assert!(state.screen_share.finish_watch(7));
+    assert!(state.screen_share.finish_watch(7, 7));
     state.screen_share_ack_frames(7, 50);
     assert_eq!(*view.borrow(), 11, "a watch that is over hears nothing");
 }
@@ -621,10 +629,10 @@ async fn stopping_a_watch_empties_its_slot_and_stops_its_forwarder() {
     // This device watches nothing in hub-app, so it says so; the slot is gone
     // all the same and the forwarder was told to stop.
     assert_eq!(
-        kind_of(state.screen_share_unwatch().await),
+        kind_of(state.screen_share_unwatch(7).await),
         ScreenShareErrorKind::NotInCall
     );
-    assert!(lock(&state.screen_share.watch).is_none());
+    assert!(lock(&state.screen_share.watch).is_empty());
     timeout(Duration::from_secs(1), cancel.notified())
         .await
         .expect("the forwarder was told to stop");
@@ -675,4 +683,130 @@ fn arming_the_capture_lets_one_capture_through() {
         !gate.take(Instant::now()),
         "a settled request takes it back"
     );
+}
+
+#[tokio::test]
+async fn camera_slots_isolate_stale_completion_and_lock_cancellation() {
+    let (_directory, state) = open_state();
+    let (_first, cancel_first) = hold_watch(&state, 7);
+    let (_second, cancel_second) = hold_watch(&state, 8);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&seen);
+    let screen = Arc::clone(&state.screen_share);
+    lock(&state.screen_share.watch).get_mut(&7).unwrap().sink = Arc::new(move |event| {
+        assert!(lock(&screen.watch).is_empty());
+        lock(&kept).push(event);
+        true
+    });
+    assert!(!state.screen_share.finish_watch(7, 6));
+    assert_eq!(state.screen_share.watch_id(7).unwrap(), 7);
+    state.screen_share_lock_stop().await;
+    assert!(lock(&state.screen_share.watch).is_empty());
+    assert_eq!(
+        *lock(&seen),
+        [ViewerMessage::Event(ViewerEventDto::ended(
+            WatchEnd::AppLocked
+        ),)]
+    );
+    for cancel in [cancel_first, cancel_second] {
+        timeout(Duration::from_secs(1), cancel.notified())
+            .await
+            .unwrap();
+    }
+}
+
+fn accepted_watch(id: u64, camera: bool) -> (WatchSession, mpsc::Sender<ViewerEvent>) {
+    let (events, receiver) = mpsc::channel(64);
+    let mut info = forward::tests::info(7);
+    if camera {
+        info.set_source(hub_app::StreamSource::CAMERA);
+    }
+    events.try_send(ViewerEvent::Info(info)).unwrap();
+    let sharer = hub_app::StreamPeer {
+        account_id: hub_core::ids::AccountId::from_bytes([id as u8; 32]),
+        device_id: hub_core::ids::DeviceId::from_bytes([id as u8; 32]),
+    };
+    (
+        WatchSession {
+            id,
+            sharer,
+            events: receiver,
+        },
+        events,
+    )
+}
+
+async fn send_frames(events: &mpsc::Sender<ViewerEvent>, count: u64) {
+    for sequence in 0..count {
+        events
+            .send(forward::tests::frame(sequence, sequence == 0))
+            .await
+            .unwrap();
+    }
+}
+
+async fn frames_reach(seen: &Mutex<Vec<ViewerMessage>>, count: usize) {
+    timeout(Duration::from_secs(1), async {
+        while forward::tests::frames_seen(seen) < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stale_completions_and_retired_cancellation_preserve_newer_frames_and_acks() {
+    use forward::MAX_FRAMES_IN_FLIGHT;
+    // An ended screen/camera can publish late; a retired forwarder can still be cancelling.
+    for (old_camera, retired) in [(false, false), (true, false), (false, true)] {
+        let (_directory, state) = open_state();
+        let (old, old_events) = accepted_watch(1, old_camera);
+        let (new, new_events) = accepted_watch(2, false);
+        let (sink, seen) = forward::tests::recording_sink(100);
+        let old_cancel;
+        if retired {
+            state.attach_watch(old, 11, Arc::new(|_| true)).unwrap();
+            old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
+            state.screen_share.finish_watch(11, 1);
+            state.attach_watch(new, 22, sink).unwrap();
+            old_cancel.notify_one();
+        } else {
+            old_events
+                .try_send(ViewerEvent::Ended(WatchEnd::Stopped))
+                .unwrap();
+            state.attach_watch(new, 22, sink).unwrap();
+            state.attach_watch(old, 11, Arc::new(|_| true)).unwrap();
+            old_cancel = Arc::clone(&lock(&state.screen_share.watch)[&11].cancel);
+        }
+        timeout(Duration::from_secs(1), old_events.closed())
+            .await
+            .unwrap();
+        assert_eq!(state.screen_share.watch_id(22).unwrap(), 2);
+        assert!(!new_events.is_closed());
+        for result in [
+            state.screen_share_watch_video(11, false).await,
+            state.screen_share_request_keyframe(11).await,
+            state.screen_share_unwatch(11).await,
+        ] {
+            assert_eq!(kind_of(result), ScreenShareErrorKind::NotWatching);
+        }
+        assert!(
+            timeout(Duration::from_millis(10), old_cancel.notified())
+                .await
+                .is_err()
+        );
+        send_frames(&new_events, MAX_FRAMES_IN_FLIGHT + 2).await;
+        frames_reach(&seen, MAX_FRAMES_IN_FLIGHT as usize).await;
+        state.screen_share_ack_frames(11, 99);
+        state.screen_share_ack_frames(22, MAX_FRAMES_IN_FLIGHT);
+        frames_reach(&seen, MAX_FRAMES_IN_FLIGHT as usize + 2).await;
+        new_events
+            .try_send(ViewerEvent::Ended(WatchEnd::Stopped))
+            .unwrap();
+        timeout(Duration::from_secs(1), new_events.closed())
+            .await
+            .unwrap();
+        assert!(lock(&state.screen_share.watch).is_empty());
+    }
 }

@@ -75,14 +75,6 @@ const started = (state: DmCallState): DmCallStartResponse => ({ state,
 const IN_CALL = call({ phase: "in_call", connectedAtMs: 2_000 });
 const RING = call({ direction: "incoming" });
 
-it("starts a video call through the same arbiter with the video hint", async () => {
-  const store = activeStore();
-  vi.mocked(dmCallStart).mockResolvedValue(started(state({ call: call({ video: true }) })));
-  await startDmCall(store, PEER, true, deps().deps);
-  expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER, true);
-  expect(store.getState().state.call?.video).toBe(true);
-});
-
 function activeStore(initial: DmCallState = IDLE_DM_CALL_STATE) {
   const store = createDmCallStore();
   store.getState().activateAccount(ACCOUNT_ID);
@@ -192,6 +184,14 @@ describe("DM command activation ownership", () => {
 });
 
 describe("startDmCall", () => {
+  it("starts a video call through the same arbiter with the video hint", async () => {
+    const store = activeStore();
+    vi.mocked(dmCallStart).mockResolvedValue(started(state({ call: call({ video: true }) })));
+    await startDmCall(store, PEER, true, deps().deps);
+    expect(dmCallStart).toHaveBeenCalledWith(PEER, OWNER, true);
+    expect(store.getState().state.call?.video).toBe(true);
+  });
+
   it("starts the call through the arbiter and lands the answered state", async () => {
     const store = activeStore();
     const { arbiter, intents } = passThrough();

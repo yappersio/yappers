@@ -20,6 +20,7 @@ export const inboxMessages = {
   add: "Add back",
   later: "Not now",
   call: "Call back",
+  videoCall: "Video call back",
   recheck: "Re-check",
   open: "Open",
   now: "Now",
@@ -76,8 +77,6 @@ export const inboxMessages = {
     )[key],
 };
 export const inboxTitles = {
-  missedVideoCall: (a: string) => `Missed video call from ${a}`,
-
   reportReceived: "Report received",
   friendRequest: (a: string) => `${a} wants to be friends`,
   friendAccepted: (a: string) => `${a} is now your friend`,
@@ -97,6 +96,7 @@ export const inboxTitles = {
   channelMessage: (a: string) => `${a} posted in the channel`,
   reaction: (a: string) => (a ? `${a} reacted to your message` : "A new reaction to your message"),
   missedCall: (a: string) => `${a}: missed call`,
+  missedVideoCall: (a: string) => `${a}: missed video call`,
   voiceActivity: (a: string) => `${a} is in voice`,
   screenShare: (a: string) => `${a} is sharing their screen`,
   deviceAdded: "A new device was added to your account",

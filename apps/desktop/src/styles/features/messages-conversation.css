@@ -27,6 +27,11 @@
   min-height: 0;
 }
 
+/* A DM call's surface sits above the conversation, which stays the surface's direct child. */
+.hub-scope-messages-surface.hub-part-root:has(> .call-expansion) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* The conversation: history, then the composer (which some looks float over the history)     */
 

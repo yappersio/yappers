@@ -8,6 +8,7 @@
 @layer hub.mobile-skins {
   :root.hub-exp-horizon[data-mobile-runtime] {
 
+    --mobile-header-after-space: 12px;
     --m-card-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-4);
 
     --m-dock-surface: var(--hub-paint-shared-experiences-horizon-mobile-mobile-5);
@@ -36,7 +37,9 @@
     background: linear-gradient(90deg, transparent, var(--horizon-glint), transparent);
   }
 
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-stage { margin-block-start: -12px; padding-block-start: 24px; }
+  :root.hub-exp-horizon[data-mobile-runtime]
+  .mobile-shell:not(:has(.mobile-global-call-strip [data-call-strip], .mobile-notice .call-starting))
+  .mobile-stage { margin-block-start: -12px; padding-block-start: 24px; }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-header-art { overflow: visible; }
 
   /* ---- the tab bar: the globe rising, the current tab's beacon on it ---- */
@@ -139,11 +142,10 @@
   }
   :root.hub-exp-horizon[data-mobile-runtime] .mobile-horizon-voice-limb { position: absolute; inset-inline: 0; inset-block-end: 14%; inline-size: 100%; block-size: 90px; overflow: visible; }
   /* The room header and every person on the same smoked tile (F31). */
-  :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] :is(.mobile-voice-person, .mobile-voice-summary) {
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] :is(.mobile-voice-person, .mobile-voice-summary) {
     border: 1px solid transparent; border-radius: var(--mobile-radius-panel); background: var(--horizon-card), var(--m-card-surface); box-shadow: var(--horizon-card-edge);
   }
-  :root.hub-exp-horizon[data-mobile-runtime] :is(.mobile-voice-view, .mobile-dm-call-view)[data-kit-stage] .mobile-voice-summary { padding: 14px 16px; }
-  :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] :is(.mobile-voice-summary, .mobile-voice-controls) { border-color: var(--horizon-tab-rule); }
+  :root.hub-exp-horizon[data-mobile-runtime] .mobile-voice-view[data-kit-stage] .mobile-voice-summary { padding: 14px 16px; border-color: var(--horizon-tab-rule); }
 
   /* ---- the Space switch: the beacon rises, the world opens from the crown ---- */
   :root.hub-exp-horizon .mobile-horizon-switch-veil { position: absolute; inset: 0; background: var(--hub-paint-shared-experiences-horizon-mobile-mobile-12); }

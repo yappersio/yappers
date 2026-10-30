@@ -174,10 +174,6 @@
   display: none;
 }
 
-.hub-exp-sky [data-voice-part="media-error"] {
-  margin-block-start: 72px;
-}
-
 .hub-exp-sky .hub-scope-voice-stage.hub-part-scroll {
   padding: 20px 16px 36px;
 }
@@ -256,85 +252,18 @@
   color: var(--hub-text-secondary);
 }
 
+/* The first name shows; the full one stays the tile's name for assistive technology. */
 .hub-exp-sky .hub-scope-voice-tile.hub-part-name-full {
-  display: none;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .hub-exp-sky .hub-scope-voice-tile.hub-part-name-first {
   display: block;
-}
-
-.hub-exp-sky .hub-scope-voice-tile.hub-part-path {
-  text-transform: lowercase;
-}
-
-.hub-exp-sky .hub-scope-voice-tile.hub-part-path[data-path="self"] .hub-part-path-dot {
-  background: var(--hub-link-mailbox);
-}
-
-/* The dock: one glass pill of call controls (`.dock`). */
-.hub-exp-sky .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  gap: 6px;
-  block-size: 60px;
-  padding: 0 8px;
-  border: var(--hub-line-width) solid var(--sky-line-glass, var(--hub-line-subtle));
-  background: var(--hub-surface-chrome);
-  box-shadow: var(--sky-shadow-glass, var(--hub-shadow-raised));
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar [data-voice-part^="bar-"],
-.hub-exp-sky .hub-scope-voice-stage-bar.hub-part-ptt {
-  min-inline-size: 44px;
-  block-size: 44px;
-  gap: 8px;
-  padding: 0 12px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--sky-dock-button, var(--hub-surface-hover));
-  color: var(--hub-text-primary);
-  font: 600 13px/1.35 var(--hub-font-ui);
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar [data-voice-part^="bar-"]:hover,
-.hub-exp-sky .hub-scope-voice-stage-bar.hub-part-ptt:hover {
-  background: var(--sky-dock-button-hover, var(--hub-action-ghost-bg-hover));
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar [data-voice-part^="bar-"][data-pressed] {
-  background: var(--hub-voice-toggle-on-bg);
-  color: var(--hub-voice-toggle-on-fg);
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar [data-voice-part="bar-leave"] {
-  padding: 0 18px;
-  background: var(--hub-danger-fill);
-  color: var(--hub-danger-fill-fg);
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar [data-voice-part="bar-leave"]:hover {
-  background: var(--hub-danger-fill-hover);
-  color: var(--hub-danger-fill-hover-fg);
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar [data-toolbar-item="leave"] {
-  display: flex;
-  align-items: center;
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar [data-toolbar-item="leave"]::before {
-  content: "";
-  inline-size: var(--hub-line-width);
-  block-size: 26px;
-  margin: 0 4px;
-  background: var(--hub-line-default);
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar.hub-part-ptt-track {
-  background: var(--hub-text-disabled);
-  box-shadow: none;
-}
-
-.hub-exp-sky .hub-scope-voice-stage-bar.hub-part-status {
-  display: none;
 }
 
 /* The panel: a paper card, controls in a sunken row (`.vpanel`). */
@@ -795,44 +724,6 @@
   text-transform: uppercase;
 }
 
-/* The sign keeps its width: the name has a reserved, truncating slot. */
-.hub-exp-night .hub-scope-voice-stage.hub-part-now {
-  display: flex;
-  flex: 1;
-  gap: 14px;
-  min-width: 0;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-now[data-state="idle"] {
-  visibility: hidden;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-now-label {
-  flex: none;
-  color: var(--night-now-key);
-  font: 600 12.5px/1 var(--hub-font-display);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-now-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--night-now-value);
-  font: 600 19px/1 var(--hub-font-display);
-  letter-spacing: 0.08em;
-  text-overflow: ellipsis;
-  text-shadow: var(--night-now-value-glow);
-  white-space: nowrap;
-  /* The speaking person's own name, at line-height 1: widen the clip box
-     instead of the line box so a Turkish capital's dot (I) or cedilla (C, S)
-     is never cut (the [data-truncate] trick, styles/base/type.css); the
-     negative margin-block cancels it so the "now speaking" row is unchanged. */
-  padding-block: 0.14em;
-  margin-block: -0.14em;
-}
-
 .hub-exp-night .hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
   flex: none;
   padding-inline-start: 14px;
@@ -848,10 +739,6 @@
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-live .hub-part-long {
   display: inline;
-}
-
-.hub-exp-night [data-voice-part="media-error"] {
-  margin-block-start: 14px;
 }
 
 /* Four stations lie on the line with their avatars' tops 284 px down the stage, as drawn. */
@@ -1126,147 +1013,13 @@
   visibility: hidden;
 }
 
-.hub-exp-night .hub-scope-voice-tile.hub-part-path {
-  order: 4;
-  align-self: center;
-  justify-content: center;
-  inline-size: min(190px, calc(100% - 18px));
-  margin-block-start: 8px;
-  padding: 0;
-  border: 0;
-  color: var(--night-text-lo);
-  font: 400 10.5px/1 var(--hub-font-mono);
-  text-transform: lowercase;
-}
-
-.hub-exp-night .hub-scope-voice-tile.hub-part-path[data-path="relayed"] {
-  color: var(--night-text-lo);
-}
-
-.hub-exp-night .hub-scope-voice-tile.hub-part-path-dot,
 .hub-exp-night .hub-scope-voice-tile.hub-part-level {
   display: none;
-}
-
-/* The riders nearby (`.vnear`): members online in the Space, not in the call. */
-.hub-exp-night .hub-scope-voice-stage.hub-part-on-line {
-  display: flex;
-  align-items: center;
-  justify-self: center;
-  gap: 10px;
-  block-size: 40px;
-  margin: 0 0 26px;
-  padding: 0 14px 0 8px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--night-near-strip-bg, var(--hub-surface-sunken));
-  box-shadow: var(--hub-shadow-skins-voice-10);
-  color: var(--hub-text-secondary);
-  font: 400 12.5px/1 var(--hub-font-ui);
-  white-space: nowrap;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-on-line-avatars {
-  display: flex;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-on-line-avatars > .hub-scope-avatar {
-  inline-size: 24px;
-  block-size: 24px;
-  box-shadow: var(--hub-shadow-skins-voice-11);
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-on-line-avatars > .hub-scope-avatar + .hub-scope-avatar {
-  margin-inline-start: -6px;
 }
 
 /* No dock on the line: the footer carries push to talk and the codec (`.vfoot`). */
 .hub-exp-night .hub-scope-voice-stage.hub-part-foot {
   padding: 0 20px 18px;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  display: none;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status {
-  justify-content: flex-start;
-  gap: 14px;
-  inline-size: 100%;
-  block-size: 48px;
-  padding: 0 14px;
-  border-radius: var(--hub-radius-xl);
-  background: var(--night-footer-bg, var(--hub-surface-sunken));
-  box-shadow: var(--hub-shadow-skins-voice-10);
-  color: var(--hub-text-primary);
-  font: 500 12.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-mode,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-muted,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-codec,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-ptt,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-mode[data-state="voice-activity"] .hub-part-mode-sentence {
-  display: flex;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-ptt {
-  gap: 8px;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-ptt > b {
-  font-weight: 500;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-ptt > svg,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-sentence > svg {
-  color: var(--hub-text-secondary);
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-mode-hint,
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-muted-hint {
-  color: var(--night-text-lo);
-  font-weight: 400;
-}
-
-/* "hold to speak . you are muted": the muted state joins the hint. */
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-muted {
-  margin-inline-start: -10px;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-muted-chip {
-  display: none;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-muted-hint {
-  display: flex;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-muted-hint::before {
-  content: "\00b7" / "";
-  margin-inline-end: 4px;
-}
-
-/* Then the separator and `opus . 48 kHz` in code (`.vfoot__sep`, `.vfoot__stat code`). */
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-codec {
-  order: 1;
-  gap: 14px;
-  color: var(--hub-text-secondary);
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-status-codec::before {
-  content: "";
-  inline-size: var(--hub-line-width);
-  block-size: 20px;
-  background: var(--hub-line-default);
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-codec-words {
-  display: none;
-}
-
-.hub-exp-night .hub-scope-voice-stage-bar.hub-part-codec-code {
-  display: inline;
-  font: 400 11.5px/1 var(--hub-font-mono);
 }
 
 /* ============================================================================================ */
@@ -1524,10 +1277,6 @@
   font: 500 11px/1 var(--hub-font-mono);
 }
 
-.hub-exp-lens [data-voice-part="media-error"] {
-  margin-block-start: 8px;
-}
-
 .hub-exp-lens .hub-scope-voice-stage.hub-part-scroll {
   padding: 24px;
 }
@@ -1636,8 +1385,8 @@
   display: none;
 }
 
-/* The path line stays in words for assistive technology; this dialect draws no line. */
-.hub-exp-lens .hub-scope-voice-tile.hub-part-path {
+/* A link's mark stays in words for assistive technology; this dialect draws only this device's. */
+.hub-exp-lens .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -1657,22 +1406,6 @@
 /* No dock: the muted hint chip sits at the stage's foot (`.stage__hint`). */
 .hub-exp-lens .hub-scope-voice-stage.hub-part-foot {
   padding: 0 0 20px;
-}
-
-.hub-exp-lens .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  display: none;
-}
-
-.hub-exp-lens .hub-scope-voice-stage-bar.hub-part-status-muted {
-  display: flex;
-  gap: 7px;
-  block-size: 30px;
-  padding: 0 12px 0 10px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-overlay);
-  box-shadow: var(--hub-shadow-raised);
-  color: var(--hub-text-secondary);
-  font: 600 12px/1 var(--hub-font-ui);
 }
 
 /* Voice session (`.aside` in the voice frame). */
@@ -1821,9 +1554,6 @@
 
 /* The dock's keys share one row (`.vd-ctrls`), Share screen among them where this device shares. */
 .hub-exp-horizon .hub-scope-voice-panel.hub-part-controls {
-  grid-template-columns: none;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-auto-flow: column;
   margin-block-start: 10px;
 }
 
@@ -1985,6 +1715,15 @@
   letter-spacing: 0.03em;
 }
 
+/* Horizon draws no link mark, so its relay chip carries the round trip: "Via relay · 80 ms". */
+.hub-exp-horizon .hub-scope-voice-tile.hub-part-relay-chip-rtt {
+  display: inline;
+}
+
+.hub-exp-horizon .hub-scope-voice-tile.hub-part-relay-chip-rtt::before {
+  content: "\00b7  " / "";
+}
+
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-name {
   gap: 6px;
   margin-block-start: 18px;
@@ -2032,12 +1771,8 @@
   display: none;
 }
 
-/* A relayed listener says how it is reached in the state line instead. */
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-state:is([data-state="listening"], [data-state="present"]) {
-  display: none;
-}
-
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-path {
+/* A link's mark stays in words for assistive technology; the relay chip shows a relayed link. */
+.hub-exp-horizon .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -2049,80 +1784,13 @@
   white-space: nowrap;
 }
 
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-root[data-path="relayed"]:is([data-state="listening"], [data-state="present"]) .hub-part-path {
-  position: static;
-  display: flex;
-  inline-size: auto;
-  block-size: auto;
-  overflow: visible;
-  clip-path: none;
-  margin-block-start: 5px;
-  padding: 0;
-  border: 0;
-  color: var(--hub-warning-ink);
-  font: 400 12px/16px var(--hub-font-ui);
-}
-
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-path-dot,
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-level {
   display: none;
-}
-
-/* The relay sentence under the pods (`.vrelay`), in the stage's line above the foot once the pods
- * run to rows. */
-.hub-exp-horizon .hub-scope-voice-stage.hub-part-relay-note {
-  display: flex;
-  grid-area: line;
-  align-items: center;
-  justify-self: center;
-  gap: 6px;
-  block-size: 30px;
-  margin: 0 0 12px;
-  padding: 0 12px 0 10px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-chrome);
-  box-shadow: var(--hub-shadow-skins-voice-5);
-  color: var(--hub-text-secondary);
-  font: 400 12px/1 var(--hub-font-ui);
-  white-space: nowrap;
-}
-
-.hub-exp-horizon .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-relay-note {
-  position: absolute;
-  inset-block-start: 478px;
-  inset-inline: 0;
-  inline-size: fit-content;
-  margin: 0 auto;
-}
-
-.hub-exp-horizon .hub-scope-voice-stage.hub-part-relay-note > svg {
-  color: var(--hub-warning);
 }
 
 /* No dock: two hint chips at the foot (`.vhint`). */
 .hub-exp-horizon .hub-scope-voice-stage.hub-part-foot {
   padding: 0 0 26px;
-}
-
-.hub-exp-horizon .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  display: none;
-}
-
-.hub-exp-horizon .hub-scope-voice-stage-bar.hub-part-status-links,
-.hub-exp-horizon .hub-scope-voice-stage-bar.hub-part-status-mode[data-state="ptt"],
-.hub-exp-horizon .hub-scope-voice-stage-bar.hub-part-status-mode[data-state="transmitting"],
-.hub-exp-horizon .hub-scope-voice-stage-bar.hub-part-status-mode .hub-part-mode-sentence {
-  display: flex;
-}
-
-.hub-exp-horizon .hub-scope-voice-stage-bar.hub-part-status > span {
-  block-size: 30px;
-  padding: 0 12px 0 10px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-chrome);
-  box-shadow: var(--hub-shadow-skins-voice-5);
-  color: var(--hub-text-secondary);
-  font: 400 12px/1 var(--hub-font-ui);
 }
 
 /* ============================================================================================ */
@@ -2456,7 +2124,8 @@
   display: none;
 }
 
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-path {
+/* The corner line names a link's path; the mark stays in words for assistive technology. */
+.hub-exp-pixel .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -2522,8 +2191,9 @@
   background: var(--hub-warning);
 }
 
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-root[data-path="self"] .hub-part-topline-path::before {
-  background: var(--hub-accent);
+/* A tile with no path words (this device, no link) draws no corner bar either. */
+.hub-exp-pixel .hub-scope-voice-tile.hub-part-topline-path:empty {
+  display: none;
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-relay-tag {
@@ -2538,27 +2208,6 @@
 /* No dock: one pill at the foot says the input mode (`.vfoot`). */
 .hub-exp-pixel .hub-scope-voice-stage.hub-part-foot {
   padding: 0 0 22px;
-}
-
-.hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  display: none;
-}
-
-.hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-status-mode,
-.hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-mode-sentence {
-  display: flex;
-}
-
-/* The foot pill pairs the active look's surface and readable text. */
-.hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-status > span {
-  block-size: 24px;
-  padding: 0 8px;
-  border-radius: var(--hub-radius-xs);
-  background: var(--hub-surface-raised);
-  box-shadow:
-    var(--hub-shadow-skins-voice-22);
-  color: var(--hub-text-secondary);
-  font: 500 12px/20px var(--hub-font-ui);
 }
 
 /* ============================================================================================ */
@@ -2756,6 +2405,11 @@
   margin-block-start: 11px;
 }
 
+/* Camera's fourth key narrows the keys, never Leave's word. */
+.hub-exp-relay .hub-scope-voice-panel.hub-part-controls:has(> [data-voice-part="panel-camera"]) {
+  grid-template-columns: repeat(4, minmax(0, 32px)) minmax(max-content, 1fr);
+}
+
 .hub-exp-relay .hub-scope-voice-panel [data-voice-part^="panel-"] {
   border-radius: var(--hub-radius-xs);
   --hub-cut-tl: 0px;
@@ -2921,12 +2575,6 @@
   display: none;
 }
 
-.hub-exp-relay [data-voice-part="media-error"] {
-  grid-area: foot;
-  align-self: center;
-  margin: 0;
-}
-
 .hub-exp-relay .hub-scope-voice-stage.hub-part-scroll {
   padding: 20px 24px 14px;
 }
@@ -3087,7 +2735,8 @@
   letter-spacing: 0.035em;
 }
 
-.hub-exp-relay .hub-scope-voice-tile.hub-part-path {
+/* The corner line names a link's path; the mark stays in words for assistive technology. */
+.hub-exp-relay .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -3204,78 +2853,6 @@
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-join {
   padding: 12px 0 20px;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  display: none;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status {
-  gap: 8px;
-  inline-size: 100%;
-  block-size: 60px;
-  padding: 0 24px;
-  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
-  color: var(--hub-text-tertiary);
-  font: 500 10px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status svg {
-  display: none;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec,
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links,
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-mode,
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-mode-kv,
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-ns {
-  display: inline-flex;
-  gap: 8px;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec {
-  order: 2;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links {
-  order: 3;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-mode {
-  order: 4;
-  margin-inline-start: auto;
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-ns {
-  order: 5;
-}
-
-/* A narrow stage keeps the readout on one line: the codec and the noise state step aside first,
-   and nothing ever runs over its neighbour (UI polish pass). */
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status {
-  min-inline-size: 0;
-  overflow: hidden;
-}
-
-@container hub-stage (width < 760px) {
-  .hub-exp-relay .hub-scope-voice-stage-bar:is(.hub-part-status-codec, .hub-part-status-ns) {
-    display: none;
-  }
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-codec::before,
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links::before,
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-ns::before {
-  content: "\00b7" / "";
-  color: var(--hub-accent);
-}
-
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-status-links > b,
-.hub-exp-relay .hub-scope-voice-stage-bar.hub-part-kv-value {
-  color: var(--hub-text-secondary);
-  font-weight: 500;
 }
 
 /* Voice session (`.peers` in the voice frame): "VOICE // LOUNGE" over "LINKS" and "4/4
@@ -3574,4 +3151,16 @@
 
 .hub-exp-pixel .hub-voice-meter .hub-scope-meter.hub-part-threshold {
   border-radius: 0;
+}
+
+/* Keyboard focus rings every look's tile, over the outlines the looks drop (a speaker's too). */
+.hub-scope-voice-tile.hub-part-root:is(.hub-exp-sky *, .hub-exp-night *, .hub-exp-lens *,
+  .hub-exp-horizon *, .hub-exp-pixel *, .hub-exp-relay *):focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+/* Relay's cut card clips anything outside it: its ring is drawn inside the cut. */
+.hub-exp-relay .hub-scope-voice-tile.hub-part-root:focus-visible {
+  outline-offset: calc(-1 * var(--hub-focus-width));
 }

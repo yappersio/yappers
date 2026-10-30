@@ -31,3 +31,11 @@ export function landingChannel(spaceId: string, channels: readonly ScopedChannel
   const ordered = groups.flatMap((group) => group.channels);
   return (ordered.find((channel) => channel.channelType === "text") ?? null)?.channelId ?? null;
 }
+
+/** A voice call's chat: the Space's first text channel members can write in, else its first one. */
+export function callChatChannel(
+  channels: readonly ScopedChannelSummary[],
+): ScopedChannelSummary | null {
+  const text = channels.filter((channel) => channel.channelType === "text");
+  return text.find((channel) => channel.mode !== "read_only") ?? text[0] ?? null;
+}

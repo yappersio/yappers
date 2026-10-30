@@ -1325,6 +1325,7 @@ impl LinkManager {
     /// in its presence.
     fn share_scope(&self) -> ShareScope {
         let app = self.app.clone();
+        let join_id = self.local.join_id;
         ShareScope {
             key: self.share_key(),
             local: StreamPeer {
@@ -1338,7 +1339,7 @@ impl LinkManager {
             may_share: false,
             on_live: Arc::new(move |live| {
                 if let Some(app) = app.upgrade() {
-                    voice_presence::set_streaming(&app, live);
+                    voice_presence::set_streaming(&app, join_id, live);
                 }
             }),
         }
@@ -1368,6 +1369,9 @@ impl LinkManager {
         let Some((local_speaks, local_streams, channel)) = channel_peers(&app, &local) else {
             return Flow::Continue;
         };
+        if !local_streams && local.video {
+            let _ = app.scoped_rooms().set_voice_video(local.join_id, false);
+        }
         let blocked = blocks::blocked_accounts(&app);
         let forwarders: BTreeSet<PeerKey> = presence
             .call_members(local.room_id, local.channel_id)

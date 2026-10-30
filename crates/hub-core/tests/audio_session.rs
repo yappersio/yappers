@@ -36,7 +36,7 @@ const ACCEPTED_AT_MS: u64 = 10_000;
 fn video_hint_round_trips_in_the_hello_extension() {
     use hub_core::codec::{decode_canonical_body, encode_canonical_body};
     let mut hello = initiator_hello();
-    hello.ext.video = Some(true);
+    hello.ext.video = Some(());
     let bytes = encode_canonical_body(&hello).unwrap();
     assert_eq!(
         decode_canonical_body::<AudioSessionHello>(&bytes).unwrap(),
@@ -55,31 +55,28 @@ fn video_hint_round_trips_in_the_hello_extension() {
     let older: OlderHello = postcard::from_bytes(&bytes).unwrap();
     assert_eq!(
         older.ext.unknown.iter().collect::<Vec<_>>(),
-        vec![(2, [1].as_slice())]
+        vec![(2, [].as_slice())]
     );
-}
-
-#[test]
-fn missing_video_hint_means_voice() {
-    use hub_core::codec::{decode_canonical_body, encode_canonical_body};
-    let bytes = encode_canonical_body(&initiator_hello()).unwrap();
-    let hello = decode_canonical_body::<AudioSessionHello>(&bytes).unwrap();
-    assert!(!hello.ext.video.unwrap_or(false));
 }
 
 #[test]
 fn video_hello_tolerates_unknown_optional_fields() {
     use hub_core::codec::{decode_canonical_body, encode_canonical_body};
     let mut bytes = encode_canonical_body(&initiator_hello()).unwrap();
-    // One region: known video field 2, followed by unknown ignorable field 4.
-    bytes.extend([6, 2, 1, 1, 4, 1, 0xaa]);
+    // One region: the empty video flag 2, followed by unknown ignorable field 4.
+    bytes.extend([5, 2, 0, 4, 1, 0xaa]);
     let hello = decode_canonical_body::<AudioSessionHello>(&bytes).unwrap();
-    assert_eq!(hello.ext.video, Some(true));
+    assert_eq!(hello.ext.video, Some(()));
     assert_eq!(
         hello.ext.unknown.iter().collect::<Vec<_>>(),
         vec![(4, [0xaa].as_slice())]
     );
     assert_eq!(encode_canonical_body(&hello).unwrap(), bytes);
+
+    // The unit flag refuses a value: the bool form `[2, 1, 1]` is not a video hint.
+    let mut bool_form = encode_canonical_body(&initiator_hello()).unwrap();
+    bool_form.extend([3, 2, 1, 1]);
+    assert!(decode_canonical_body::<AudioSessionHello>(&bool_form).is_err());
 }
 
 #[test]

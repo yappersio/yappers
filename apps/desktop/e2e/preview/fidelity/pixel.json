@@ -407,14 +407,6 @@
       ]
     },
     {
-      "label": "foot pill",
-      "mockup": ".vfoot .pill",
-      "app": "[data-scope=\"voice-stage-bar\"][data-part=\"status-mode\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "deck",
       "mockup": ".deck",
       "app": "[data-scope=\"voice-panel\"][data-part=\"root\"]",

@@ -28,6 +28,7 @@ export type ScopedErrorCode =
   | "scoped_not_member"
   | "scoped_not_a_group"
   | "scoped_no_channel_access"
+  | "scoped_no_stream_access"
   | "scoped_not_found"
   | "scoped_rejected"
   | "scoped_space_full"
@@ -78,6 +79,13 @@ export function exactKeys(
     keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))
   ) {
     throw new BridgeValidationError(`${context} shape is invalid`);
+  }
+}
+
+/** A voice participation's join id: 16 bytes, lowercase hex. */
+export function assertVoiceJoinId(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !/^[a-f0-9]{32}$/u.test(value)) {
+    throw new BridgeValidationError("Invalid voice join id");
   }
 }
 

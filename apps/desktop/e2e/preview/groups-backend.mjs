@@ -18,14 +18,14 @@ export function groupHandlers(context, spaces, voice) {
       memberCount:group.members.length, avatarOperationId:group.avatar?.operationId ?? null,
       lastActivityMs:newest?.createdAtMs ?? group.createdAtMs ?? BASE_TIME_MS, previewOperationId:newest?.createOperationId ?? null,
       unreadCount:text.unreadCount, unreadPartial:false, ongoingCall:call.participants.length > 0, revision:group.revision ?? 1,
-      isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true,
+      isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true, canStream:true,
       everyoneInvites:group.everyoneInvites !== false, everyoneEdits:group.everyoneEdits === true, requiresApproval:group.joinPolicy === "approval",
       history:group.historyPolicy === "from_grant" ? "from_join" : "full", syncing:group.syncing === true, archived:group.archived, updateRequired:false };
   }
   function create(name) {
     const made = spaces.scoped_create_space({name}), group = context.space(made.spaceId); groupKeys.add(group.spaceId);
     group.productKind = "group"; group.presence = null; group.createdAtMs = Date.now(); group.everyoneInvites = true; group.everyoneEdits = false;
-    group.defaultPermissions = ["view_channel","send_message","join_voice","speak","add_reactions","attach_files","invite"].sort();
+    group.defaultPermissions = ["view_channel","send_message","join_voice","speak","add_reactions","attach_files","stream","invite"].sort();
     group.channels[0].name = "group-chat"; group.channels[1].name = "group-call"; group.revision = 1;
     return {made,group};
   }
@@ -71,10 +71,10 @@ export function groupHandlers(context, spaces, voice) {
     scoped_create_group_link: args => { if(info(args.groupId).memberCount >= 50) refuse("scoped_space_full"); const result = spaces.scoped_create_join_link({...args,spaceId:args.groupId}); return {...result,pendingApproval:false}; },
     scoped_group_approved_link_text: args => spaces.scoped_join_link_text({spaceId:args.groupId,linkOperationId:args.approved}),
     scoped_group_action: args => { const group = room(args.groupId), local = context.localAccountId(); if(args.action === "leave") group.members = group.members.filter(m => m.accountId !== local); if(args.action === "delete") group.archived = true; if(args.action === "kick" || args.action === "ban") group.members = group.members.filter(m => m.accountId !== args.accountId); if(args.action === "appoint_admin" || args.action === "remove_admin") { const member = group.members.find(m => m.accountId === args.accountId); if(member) member.isAdmin = args.action === "appoint_admin"; } if(args.action === "transfer") group.ownerAccountId = args.accountId; group.revision++; changed(group.spaceId); return {kind:"one",result:{operationId:context.nextId("group-action")}}; },
-    scoped_group_call: args => { const group = room(args.groupId), call = group.channels.find(c => c.channelType === "voice"), episode = episodes.get(group.spaceId); return {groupId:group.spaceId,voiceChannelId:call.channelId,participants:[...new Set(call.participants.map(p => p.accountId))],localJoined:call.participants.some(p => p.accountId === context.localAccountId()),ringing:call.participants.length > 0 && !!episode && !episode.declined && !episode.quiet && Date.now() < episode.until,ringUntilMs:episode?.until ?? null}; },
+    scoped_group_call: args => { const group = room(args.groupId), call = group.channels.find(c => c.channelType === "voice"), episode = episodes.get(group.spaceId); return {video:call.participants.some(p=>p.video===true),groupId:group.spaceId,voiceChannelId:call.channelId,participants:[...new Set(call.participants.map(p => p.accountId))],localJoined:call.participants.some(p => p.accountId === context.localAccountId()),ringing:call.participants.length > 0 && !!episode && !episode.declined && !episode.quiet && Date.now() < episode.until,ringUntilMs:episode?.until ?? null}; },
     scoped_group_call_attention: args => { room(args.groupId); const episode = episodes.get(args.groupId); if(episode) episode.quiet = args.muted || args.dnd; return null; },
     scoped_decline_group_call: args => { const episode = episodes.get(args.groupId); if(episode) episode.declined = true; changed(args.groupId); return null; },
-    scoped_join_group_call: args => { const group = info(args.groupId); voice.scoped_voice_join({spaceId:group.groupId,channelId:group.voiceChannelId}); const episode = episodes.get(group.groupId); if(episode) episode.declined = true; else episodes.set(group.groupId,{until:Date.now()+45_000,declined:false}); changed(group.groupId); return voice.scoped_voice_state(); },
+    scoped_join_group_call: args => { const group = info(args.groupId); voice.scoped_voice_join({spaceId:group.groupId,channelId:group.voiceChannelId,video:args.video}); const episode = episodes.get(group.groupId); if(episode) episode.declined = true; else episodes.set(group.groupId,{until:Date.now()+45_000,declined:false}); changed(group.groupId); return voice.scoped_voice_state(); },
   };
   const list = spaces.scoped_list_spaces, dashboard = spaces.scoped_spaces_dashboard;
   spaces.scoped_list_spaces = args => { const result = list(args); return {...result,spaces:result.spaces.filter(s => !groupKeys.has(s.spaceId)),syncing:result.syncing.filter(s => !groupKeys.has(s.spaceId))}; };

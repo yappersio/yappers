@@ -51,6 +51,7 @@ export interface ScopedVoiceSessionState {
   accountId: string | null;
   /** Increases with every `activateAccount`, even for the same account again. */
   activation: number;
+  cameraJoinId: string | null;
   /** `null` until the first read answers. */
   voice: ScopedVoiceState | null;
   /** The newest generation whose voice state has landed. */
@@ -121,6 +122,7 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
   return createStore<ScopedVoiceSessionState>()((set) => ({
     accountId: null,
     activation: 0,
+    cameraJoinId: null,
     voice: null,
     appliedGeneration: 0,
     speakers: NO_SCOPED_VOICE_SPEAKERS,
@@ -137,6 +139,7 @@ export function createScopedVoiceStore(): ScopedVoiceStore {
       set({
         accountId,
         activation: ++activation,
+        cameraJoinId: null,
         voice: null,
         appliedGeneration: 0,
         speakers: NO_SCOPED_VOICE_SPEAKERS,

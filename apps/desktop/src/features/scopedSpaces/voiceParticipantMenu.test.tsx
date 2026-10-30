@@ -129,3 +129,13 @@ describe("voiceParticipantMenuEntries", () => {
     expect(onToggleMute).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("the link's words", () => {
+  it("head the menu as its first, unpressable line when the person has a link", () => {
+    const entries = voiceParticipantMenuEntries(input({ detail: "Through a relay · 140 ms" }));
+    expect(entries[0]).toMatchObject({ kind: "group", label: "Through a relay · 140 ms" });
+    expect(entries).toHaveLength(1);
+    expect(voiceParticipantMenuEntries(input({ detail: null })).map(entry => entry.id))
+      .toEqual(["volume", "mute"]);
+  });
+});

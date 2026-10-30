@@ -25,7 +25,7 @@ import type { MessageCatalog } from "../../../i18n/types";
 import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { watchAudioDevices } from "../../calls/audioDeviceNotice";
-import { setCallMessages } from "../../calls/callMessages";
+import { setCallMessages } from "../../../i18n/callMessages";
 import { watchVoiceLoss } from "../../calls/voiceLossNotice";
 import {
   fetchScopedSpaceChannels,
@@ -88,7 +88,7 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
         context: "",
         source: {
           type: "call", peer: entry.peerAccountId, callId: entry.callId,
-          endedAt: entry.endedAtMs, video: entry.video === true,
+          endedAt: entry.endedAtMs, video: entry.video,
         },
         ext: {},
       });

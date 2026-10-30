@@ -1,52 +1,34 @@
 import { useVoicePresence, voiceLinkSignature } from "./voicePresenceStore";
-import {
-  Ellipsis,
-  MessageSquareText,
-  TriangleAlert,
-  UserPlus,
-  Volume2,
-} from "lucide-react";
+import { Ellipsis, MessageSquareText, UserPlus, Volume2 } from "lucide-react";
 import {
   memo,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { useNavigate } from "react-router";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
-import type {
-  ScopedVoiceParticipant,
-  ScopedVoiceSpeakers,
-  ScopedVoiceState,
-} from "../../bridge/scopedVoiceBridge";
+import type { ScopedVoiceParticipant, ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { placeOfSpace } from "../../app/shell/spaceTravel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { registerAmbientLoop } from "../../shared/ui/motion/ambientPolicy";
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
-import { StreamStage } from "../screenShare/StreamStage";
+import { CallJoinActions, useFocusAfterJoin } from "../calls/CallJoinActions";
 import { streamers, useLiveKeys } from "../screenShare/streamersStore";
-import { useWatchState } from "../screenShare/useScreenShare";
-import { watchStageShown } from "../screenShare/watchController";
 
 import { ScopedVoiceSettingsPopover } from "./ScopedVoiceSettings";
-import { ScopedVoiceStageBar } from "./ScopedVoiceStageBar";
-import { ScopedVoiceStrip } from "./ScopedVoiceStrip";
 import { ScopedVoiceListRow, ScopedVoiceTile } from "./ScopedVoiceTile";
 import {
   SCOPED_SPACE_LIST_KEY,
@@ -55,10 +37,8 @@ import {
 } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { watchVoiceTile } from "./scopedScreenShareActions";
-import { scopedAuthor } from "./scopedTimelineAdapter";
 import { useScopedNaming } from "./useScopedNaming";
-import { joinScopedVoiceChannel, retryScopedVoiceMedia } from "./scopedVoiceActions";
-import { scopedVoiceBindingLabel } from "./scopedVoiceKeyBinding";
+import { joinScopedVoiceChannel } from "./scopedVoiceActions";
 import { scopedVoiceSpeaksIn } from "./scopedVoiceModel";
 import { fetchScopedVoiceParticipants } from "./scopedVoiceParticipantsQuery";
 import {
@@ -67,6 +47,7 @@ import {
   useScopedVoiceStore,
   type ScopedVoiceCommand,
 } from "./scopedVoiceStore";
+import { callChatChannel } from "./spaceLanding";
 import {
   VOICE_STAGE_ROW,
   formatVoiceClock,
@@ -74,17 +55,13 @@ import {
   monotonicSince,
   voiceChannelLiveSince,
   voiceChannelNumber,
-  voiceFirstName,
-  voiceOthersOnline,
   voiceParticipantName,
-  voiceSlowestRoundTrip,
   voiceStageCounts,
   voiceStageCrowd,
   voiceTiles,
   type VoiceStageCounts,
   type VoiceTileModel,
 } from "./voiceStageModel";
-import { openAppSettings, refusalNeedsSettings } from "../../shared/platform/appSettings";
 
 // ---------------------------------------------------------------------------
 // Who speaks: each tile and row reads its own flag, so a speaker change
@@ -107,17 +84,12 @@ const NO_CHANNELS: readonly ScopedChannelSummary[] = [];
 /** Whether the channel's participants have loaded, are loading, or failed with nothing to show. */
 export type VoiceChannelStatus = "loading" | "ready" | "error";
 
-export interface VoiceOnlineMember {
-  accountId: string;
-  name: string;
-}
-
 export interface VoiceChannelView {
   channel: ScopedChannelSummary | null;
   /** The channel's number among the Space's voice channels ("01"). */
   channelNumber: string | null;
   spaceName: string | null;
-  /** The Space's first text channel, which the stage's Chat action opens. */
+  /** The call's chat (`callChatChannel`), which the stage's Chat action opens. */
   chatChannel: ScopedChannelSummary | null;
   /** This device's voice state, `null` until the first read answers. */
   voice: ScopedVoiceState | null;
@@ -133,13 +105,8 @@ export interface VoiceChannelView {
   refusalCode: string | null;
   tiles: VoiceTileModel[];
   counts: VoiceStageCounts;
-  /** The slowest measured round trip of this device's links in the call. */
-  slowestRttMs: number | null;
   /** The earliest participant's `sinceMs`, in Unix milliseconds. */
   liveSinceMs: number | null;
-  /** Members presence reports online who are not in the call. */
-  othersOnline: VoiceOnlineMember[];
-  selfName: string | null;
 }
 
 export function useVoiceChannelView(
@@ -157,11 +124,6 @@ export function useVoiceChannelView(
   const pending = useScopedVoiceStore((state) => state.pending);
   const joiningChannelId = useScopedVoiceStore((state) => state.joiningChannelId);
   const commandError = useScopedVoiceStore((state) => state.errorCode);
-  const selfName = useCanonicalStore((state) =>
-    state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
-      ? (state.loadState.snapshot.account.profile?.displayName ?? null)
-      : null,
-  );
   const participantsMissing = participantsEntry === null;
   const live = useLiveKeys(spaceId, channelId);
 
@@ -204,14 +166,6 @@ export function useVoiceChannelView(
       ),
     [participants, speakingKnown, naming, presence.links, live],
   );
-  const othersOnline = useMemo(
-    () =>
-      voiceOthersOnline(presence, participants, accountId).map((member) => ({
-        accountId: member,
-        name: scopedAuthor(member, naming).name,
-      })),
-    [presence, participants, accountId, naming],
-  );
 
   const channels = channelsEntry?.kind === "channels" ? channelsEntry.channels : NO_CHANNELS;
   const spaceName =
@@ -229,7 +183,7 @@ export function useVoiceChannelView(
       channel: channels.find((candidate) => candidate.channelId === channelId) ?? null,
       channelNumber: voiceChannelNumber(channels, channelId),
       spaceName,
-      chatChannel: channels.find((candidate) => candidate.channelType === "text") ?? null,
+      chatChannel: callChatChannel(channels),
       voice,
       joined,
       joining,
@@ -242,10 +196,7 @@ export function useVoiceChannelView(
           : null,
       tiles,
       counts,
-      slowestRttMs: voiceSlowestRoundTrip(tiles),
       liveSinceMs,
-      othersOnline,
-      selfName,
     }),
     [
       channels,
@@ -261,8 +212,6 @@ export function useVoiceChannelView(
       tiles,
       counts,
       liveSinceMs,
-      othersOnline,
-      selfName,
     ],
   );
 }
@@ -359,58 +308,6 @@ export const ConnectedVoiceListRow = memo(function ConnectedVoiceListRow({
   );
 });
 
-/** The name the live sign shows: the first speaker who is not this device, else this device. */
-function nowSpeakingName(
-  speakers: ScopedVoiceSpeakers,
-  spaceId: string,
-  channelId: string,
-  tiles: readonly VoiceTileModel[],
-): string | null {
-  if (speakers.spaceId !== spaceId || speakers.channelId !== channelId) return null;
-  let local: string | null = null;
-  for (const tile of tiles) {
-    const speaks = scopedVoiceSpeaksIn(speakers, spaceId, channelId, tile.key);
-    if (!speaks || tile.baseState !== "listening") continue;
-    if (!tile.isLocal) return tile.name;
-    local = tile.name;
-  }
-  return local;
-}
-
-function VoiceNowSpeaking({
-  spaceId,
-  channelId,
-  tiles,
-}: {
-  spaceId: string;
-  channelId: string;
-  tiles: readonly VoiceTileModel[];
-}) {
-  const { messages } = useI18n();
-  const name = useScopedVoiceStore((state) =>
-    nowSpeakingName(state.speakers, spaceId, channelId, tiles),
-  );
-  return (
-    <span data-scope="voice-stage" data-part="now" data-state={name === null ? "idle" : "speaking"}
-      className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-now"
-    >
-      <span data-scope="voice-stage" data-part="now-label"
-        className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-now-label"
-      >
-        {messages.voice.nowSpeaking}
-      </span>
-      <span
-        data-scope="voice-stage"
-        data-part="now-name"
-        data-user-text={name === null ? undefined : ""}
-        className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-now-name"
-      >
-        {name}
-      </span>
-    </span>
-  );
-}
-
 // ---------------------------------------------------------------------------
 
 /**
@@ -418,8 +315,10 @@ function VoiceNowSpeaking({
  * the stage, opened by joining and at the channel's route. Reads the stores
  * and hands `ScopedVoiceStageView` what it shows. `onInvite` opens the
  * Space's invite flow, `null` hides it; `canStream` is whether the reader
- * holds `stream` in this channel (7f), which Go Live waits for. Memoized: it renders
- * again only when its props change, so the route passes a stable `onInvite`.
+ * holds `stream` in this channel (7f), which Join with camera waits for;
+ * `call` is what the stage shows once this device is in the channel.
+ * Memoized: it renders again only when its props change, so the route passes
+ * a stable `onInvite` and no `call` while this device is elsewhere.
  */
 export const ScopedVoiceStage = memo(function ScopedVoiceStage({
   accountId,
@@ -427,26 +326,26 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
   channelId,
   onInvite,
   canStream,
+  call,
 }: {
   accountId: string;
   spaceId: string;
   channelId: string;
   onInvite: (() => void) | null;
   canStream: boolean;
+  call: ReactNode;
 }) {
-  const { messages } = useI18n();
   const navigate = useNavigate();
   const view = useVoiceChannelView(accountId, spaceId, channelId);
-  const binding = useScopedVoiceStore((state) => state.shortcut.binding);
   const chatChannel = view.chatChannel;
   return (
     <ScopedVoiceStageView
       view={view}
       spaceId={spaceId}
       channelId={channelId}
-      pushToTalkKey={scopedVoiceBindingLabel(binding, messages.voice)}
       onInvite={onInvite}
       canStream={canStream}
+      call={call}
       onOpenChat={
         chatChannel === null
           ? null
@@ -455,10 +354,10 @@ export const ScopedVoiceStage = memo(function ScopedVoiceStage({
                 state: productLocationState(accountId),
               })
       }
-      onJoin={() =>
-        void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId)
+      onJoin={(video) =>
+        void joinScopedVoiceChannel(scopedVoiceStore, scopedSpaceQueryStore, spaceId, channelId,
+          undefined, undefined, video)
       }
-      onRetryMedia={() => void retryScopedVoiceMedia(scopedVoiceStore)}
       onRetryParticipants={() =>
         void fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId)
       }
@@ -503,128 +402,74 @@ export function useEarliestSeen(key: string, value: number | null): number | nul
   return next.value;
 }
 
-/** Whether an element is laid out (a dialect may hide a part with display: none). */
-function isShown(element: HTMLElement | null): element is HTMLElement {
-  return element !== null && element.getClientRects().length > 0;
-}
-
 /**
  * The stage itself, presentational apart from each tile's own speaking flag.
  * Its header (the channel, "Voice . N connected" once the participants
  * loaded, the links chip, Invite, Chat, More and a live time some dialects
- * print there) fills the stage header slot. The body shows the pack's
- * `VoiceStageDecor` behind a top band (the live sign), a scrolling tile area
- * (the tiles: the concept's arrangement up to four, rows of at most four up
- * to 25, then a compact list; or the empty, loading and error states) and a
- * foot (the stage bar while joined, "Join voice" otherwise). The members
- * online but not in the call, and the relay sentence, float where the
- * dialects that draw them want them. A media error shows as a plain callout
- * in space no tile uses; the voice panel carries its alert. After a join
- * from the stage, focus moves to the bar's Mute (or the heading where a
- * dialect draws no bar); after leaving from the bar, to "Join voice".
+ * print there) fills the stage header slot in and out of the call. Out of it
+ * the body shows the pack's `VoiceStageDecor` behind a top band (the live
+ * sign), a scrolling tile area (the tiles: the concept's arrangement up to
+ * four, rows of at most four up to 25, then a compact list; or the empty,
+ * loading and error states) and a foot with the joins. In it the body is
+ * `call`, and a join that took the focused button away moves focus to the
+ * heading.
  */
 export function ScopedVoiceStageView({
   view,
   spaceId,
   channelId,
-  pushToTalkKey,
   onInvite,
   canStream,
+  call,
   onOpenChat,
   onJoin,
-  onRetryMedia,
   onRetryParticipants,
 }: {
   view: VoiceChannelView;
   spaceId: string;
   channelId: string;
-  pushToTalkKey: string;
   onInvite: (() => void) | null;
-  /** The reader holds `stream` in this channel: Go Live is offered. */
+  /** The reader holds `stream` in this channel: Join with camera is offered. */
   canStream: boolean;
-  /** Opens the Space's first text channel; `null` without one. */
+  call: ReactNode;
+  /** Opens the call's chat; `null` without one. */
   onOpenChat: (() => void) | null;
-  onJoin(): void;
-  onRetryMedia(): void;
+  onJoin(video: boolean): void;
   onRetryParticipants(): void;
 }) {
-  const { messages, localeTag } = useI18n();
+  const { messages } = useI18n();
   const text = messages.voice;
   const VoiceStageDecor = useDecor("VoiceStageDecor");
   const titleId = useId();
-  const rootRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  // Where focus goes once a join or a leave started from the keyboard lands; "left" keeps Join
-  // voice focused while the participants reload and the stage's join button moves.
-  const focusAfter = useRef<"join" | "leave" | "left" | null>(null);
   const place = useMemo(() => placeOfSpace(spaceId), [spaceId]);
   const channelName = view.channel?.name ?? "";
   const loaded = view.status === "ready";
   const crowd = loaded ? voiceStageCrowd(view.tiles.length) : "empty";
-  const mediaError = view.joined ? (view.voice?.mediaError ?? null) : null;
-  const state = view.joined
-    ? "joined"
-    : view.status === "error"
+  const state =
+    view.status === "error"
       ? "error"
       : view.status === "loading"
         ? "loading"
         : crowd === "empty"
           ? "empty"
           : "not-joined";
-  const firstRelayed = view.tiles.find((tile) => tile.path === "relayed");
-  // A stream this device watches puts the stage in focus on it (T13, SS5); the sharer's tile is
-  // found by device, and a watch that ended shows its reason here while the sharer is in the call.
-  const watch = useWatchState();
-  const watched = watch.sharer ?? watch.ended?.sharer ?? null;
-  const watchedTile =
-    view.joined && watched !== null
-      ? view.tiles.find(
-          (tile) => tile.accountId === watched.accountId && tile.deviceId === watched.deviceId,
-        )
-      : undefined;
-  const watching = watchedTile !== undefined && watchStageShown(watch);
-  const shownOnline = view.othersOnline.slice(0, 2);
   const joinDisabled = view.pending !== null && !view.joining;
-  useAmbientPause(scrollRef, crowd === "few" || crowd === "grid");
+  useAmbientPause(scrollRef, !view.joined && (crowd === "few" || crowd === "grid"));
 
-  function join(fromKeyboardFocus: boolean) {
-    if (fromKeyboardFocus) focusAfter.current = "join";
-    onJoin();
-  }
+  useFocusAfterJoin(view.joined, () => headingRef.current);
 
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (root === null) return;
-    if (view.joined && focusAfter.current === "join") {
-      focusAfter.current = null;
-      const mute = root.querySelector<HTMLElement>('[data-voice-part="bar-mute"]');
-      if (isShown(mute)) mute.focus();
-      else headingRef.current?.focus();
-      return;
-    }
-    if (focusAfter.current === "left" && document.activeElement !== document.body) {
-      focusAfter.current = null;
-    }
-    if (!view.joined && (focusAfter.current === "leave" || focusAfter.current === "left")) {
-      focusAfter.current = "left";
-      const target = root.querySelector<HTMLElement>('[data-voice-part="join"]');
-      if (isShown(target)) target.focus();
-      else headingRef.current?.focus();
-    }
-  }, [view.joined, state, crowd]);
-
-  const joinButton = (size: "md" | "lg") => (
-    <HubButton
-      variant="primary"
+  const joinActions = (size: "md" | "lg") => (
+    <CallJoinActions
+      video={view.tiles.some((tile) => tile.video)}
+      canStream={canStream}
       size={size}
-      data-voice-part="join"
       busy={view.joining}
       disabled={joinDisabled}
-      onClick={(event) => join(event.currentTarget === document.activeElement)}
-    >
-      {text.joinVoice}
-    </HubButton>
+      onJoin={() => onJoin(false)}
+      onCamera={() => onJoin(true)}
+    />
   );
 
   return (
@@ -785,194 +630,115 @@ export function ScopedVoiceStageView({
           </div>
         </div>
       </StageHeaderSlot>
-      <section
-        ref={rootRef}
-        data-scope="voice-stage"
-        data-part="root"
-        data-state={state}
-        data-crowd={crowd}
-        data-watching={watching ? "" : undefined}
-        aria-labelledby={titleId}
-        style={
-          {
-            "--voice-count": view.tiles.length,
-            "--voice-row": Math.max(1, Math.min(view.tiles.length, VOICE_STAGE_ROW)),
-          } as CSSProperties
-        }
-        className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-root"
-      >
-        <div data-scope="voice-stage" data-part="decor" aria-hidden="true"
-          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-decor"
+      {view.joined ? call : (
+        <section
+          data-scope="voice-stage"
+          data-part="root"
+          data-state={state}
+          data-crowd={crowd}
+          aria-labelledby={titleId}
+          style={
+            {
+              "--voice-count": view.tiles.length,
+              "--voice-row": Math.max(1, Math.min(view.tiles.length, VOICE_STAGE_ROW)),
+            } as CSSProperties
+          }
+          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-root"
         >
-          <VoiceStageDecor place={place} participantsCount={view.tiles.length} />
-        </div>
-        <div data-scope="voice-stage" data-part="top"
-          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-top"
-        >
-          {view.liveSinceMs !== null && loaded && crowd !== "empty" && (
-            <p data-scope="voice-stage" data-part="live"
-              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live"
-            >
-              <span data-scope="voice-stage" data-part="live-dot" aria-hidden="true"
-                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live-dot"
-              />
-              <span data-scope="voice-stage" data-part="live-label"
-                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live-label"
+          <div data-scope="voice-stage" data-part="decor" aria-hidden="true"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-decor"
+          >
+            <VoiceStageDecor place={place} participantsCount={view.tiles.length} />
+          </div>
+          <div data-scope="voice-stage" data-part="top"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-top"
+          >
+            {view.liveSinceMs !== null && loaded && crowd !== "empty" && (
+              <p data-scope="voice-stage" data-part="live"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live"
               >
-                {text.live}
-              </span>
-              {view.joined && (
-                <VoiceNowSpeaking spaceId={spaceId} channelId={channelId} tiles={view.tiles} />
-              )}
-              <VoiceClock sinceMs={view.liveSinceMs} label={text.liveFor} />
-            </p>
-          )}
-        </div>
-        {mediaError !== null && (
-          <HubCallout
-            data-voice-part="media-error"
-            tone="danger"
-            icon={<TriangleAlert size={16} />}
-            title={text.connectedNoAudio}
-            actions={
-              <HubButton size="sm" busy={view.pending === "devices"} disabled={isMobileRuntime() && mediaError === "unsupported"}
-                onClick={refusalNeedsSettings(mediaError) ? openAppSettings : onRetryMedia}>
-                {refusalNeedsSettings(mediaError) ? text.openSettings : text.retryMedia}
-              </HubButton>
-            }
-          >
-            {text.mediaError(mediaError)}
-          </HubCallout>
-        )}
-        <div ref={scrollRef} data-scope="voice-stage" data-part="scroll"
-          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-scroll"
-        >
-          {watching && watchedTile !== undefined && (
-            <div data-scope="stream-layout" data-part="root"
-              className="hub-has-scope hub-scope-stream-layout hub-has-part hub-part-root"
-            >
-              <StreamStage name={watchedTile.name} />
-              <ScopedVoiceStrip tiles={view.tiles} spaceId={spaceId} channelId={channelId} />
-            </div>
-          )}
-          {!watching && (crowd === "few" || crowd === "grid") && (
-            <ul
-              data-scope="voice-stage"
-              data-part="tiles"
-              aria-label={text.participantsLabel(channelName)}
-              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-tiles"
-            >
-              {view.tiles.map((tile) => (
-                <ConnectedVoiceTile
-                  key={tile.key}
-                  tile={tile}
-                  spaceId={spaceId}
-                  channelId={channelId}
+                <span data-scope="voice-stage" data-part="live-dot" aria-hidden="true"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live-dot"
                 />
-              ))}
-            </ul>
-          )}
-          {!watching && crowd === "list" && (
-            <ul
-              data-scope="voice-stage"
-              data-part="list"
-              aria-label={text.participantsLabel(channelName)}
-              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-list"
-            >
-              {view.tiles.map((tile) => (
-                <ConnectedVoiceListRow
-                  key={tile.key}
-                  tile={tile}
-                  spaceId={spaceId}
-                  channelId={channelId}
-                />
-              ))}
-            </ul>
-          )}
-          {view.status === "ready" && crowd === "empty" && (
-            <HubEmptyState
-              data-voice-part="empty"
-              kind="voice-empty"
-              size="page"
-              title={text.emptyTitle}
-              description={text.emptyDescription}
-              actions={joinButton("md")}
-            />
-          )}
-          {view.status === "error" && (
-            <HubEmptyState
-              data-voice-part="error"
-              kind="error"
-              size="page"
-              title={text.participantsError}
-              description={messages.scopedSpaces.errorMessage(view.errorCode)}
-              actions={
-                <HubButton size="md" onClick={onRetryParticipants}>
-                  {messages.scopedSpaces.retry}
-                </HubButton>
-              }
-            />
-          )}
-        </div>
-        {firstRelayed !== undefined && (
-          <p data-scope="voice-stage" data-part="relay-note" aria-hidden="true"
-            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-relay-note"
+                <span data-scope="voice-stage" data-part="live-label"
+                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-live-label"
+                >
+                  {text.live}
+                </span>
+                <VoiceClock sinceMs={view.liveSinceMs} label={text.liveFor} />
+              </p>
+            )}
+          </div>
+          <div ref={scrollRef} data-scope="voice-stage" data-part="scroll"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-scroll"
           >
-            <TriangleAlert size={14} />
-            <span>{text.linkRelayed(firstRelayed.name)}</span>
-          </p>
-        )}
-        {view.joined && shownOnline.length > 0 && (
-          <p data-scope="voice-stage" data-part="on-line"
-            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-on-line"
+            {(crowd === "few" || crowd === "grid") && (
+              <ul
+                data-scope="voice-stage"
+                data-part="tiles"
+                aria-label={text.participantsLabel(channelName)}
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-tiles"
+              >
+                {view.tiles.map((tile) => (
+                  <ConnectedVoiceTile
+                    key={tile.key}
+                    tile={tile}
+                    spaceId={spaceId}
+                    channelId={channelId}
+                  />
+                ))}
+              </ul>
+            )}
+            {crowd === "list" && (
+              <ul
+                data-scope="voice-stage"
+                data-part="list"
+                aria-label={text.participantsLabel(channelName)}
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-list"
+              >
+                {view.tiles.map((tile) => (
+                  <ConnectedVoiceListRow
+                    key={tile.key}
+                    tile={tile}
+                    spaceId={spaceId}
+                    channelId={channelId}
+                  />
+                ))}
+              </ul>
+            )}
+            {view.status === "ready" && crowd === "empty" && (
+              <HubEmptyState
+                data-voice-part="empty"
+                kind="voice-empty"
+                size="page"
+                title={text.emptyTitle}
+                description={text.emptyDescription}
+                actions={joinActions("md")}
+              />
+            )}
+            {view.status === "error" && (
+              <HubEmptyState
+                data-voice-part="error"
+                kind="error"
+                size="page"
+                title={text.participantsError}
+                description={messages.scopedSpaces.errorMessage(view.errorCode)}
+                actions={
+                  <HubButton size="md" onClick={onRetryParticipants}>
+                    {messages.scopedSpaces.retry}
+                  </HubButton>
+                }
+              />
+            )}
+          </div>
+          <div data-scope="voice-stage" data-part="foot"
+            className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-foot"
           >
-            <span data-scope="voice-stage" data-part="on-line-avatars" aria-hidden="true"
-              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-on-line-avatars"
-            >
-              {shownOnline.map((member) => (
-                <HubAvatar
-                  key={member.accountId}
-                  seed={member.accountId}
-                  name={member.name}
-                  size="md"
-                  standalone={false}
-                />
-              ))}
-            </span>
-            <span data-scope="voice-stage" data-part="on-line-text"
-              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-on-line-text"
-            >
-              {text.onThisLine(
-                shownOnline.map((member) => voiceFirstName(member.name)),
-                view.othersOnline.length - shownOnline.length,
-                localeTag,
-              )}
-            </span>
-          </p>
-        )}
-        <div data-scope="voice-stage" data-part="foot"
-          className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-foot"
-        >
-          {view.joined && view.voice !== null && view.voice.channel !== null ? (
-            <ScopedVoiceStageBar
-              voice={view.voice}
-              channel={view.voice.channel}
-              channelName={view.channel?.name ?? null}
-              pending={view.pending}
-              counts={view.counts}
-              pushToTalkKey={pushToTalkKey}
-              canStream={canStream}
-              onLeaving={(fromFocus) => {
-                if (fromFocus) focusAfter.current = "leave";
-              }}
-            />
-          ) : (
-            loaded &&
-            crowd !== "empty" && (
+            {loaded && crowd !== "empty" && (
               <div data-scope="voice-stage" data-part="join"
                 className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-join"
               >
-                {joinButton("lg")}
+                {joinActions("lg")}
                 {view.refusalCode !== null && (
                   <p data-scope="voice-stage" data-part="refusal" role="alert"
                     className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-refusal"
@@ -981,10 +747,10 @@ export function ScopedVoiceStageView({
                   </p>
                 )}
               </div>
-            )
-          )}
-        </div>
-      </section>
+            )}
+          </div>
+        </section>
+      )}
     </>
   );
 }

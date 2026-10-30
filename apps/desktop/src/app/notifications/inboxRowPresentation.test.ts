@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { inboxTitleParts, type InboxKind } from "./inboxRegistry";
 import {
-  inboxMetaLine, inboxRelativeTime, inboxRemovalNeighbour, inboxRowActions,
+  callBackVideo, inboxMetaLine, inboxRelativeTime, inboxRemovalNeighbour, inboxRowActions,
 } from "./inboxRowPresentation";
 
 it("returns title parts without finding a name inside static text or action words", () => {
@@ -36,6 +36,15 @@ it.each([
   expect(result.secondary?.label).toBe(secondary);
   if (secondary) expect(result.secondary?.icon).toBe("close");
   expect(inboxRowActions(kind, "handled", "en").primary).toBeUndefined();
+});
+
+it("calls back a missed video call as a video call and says so", () => {
+  expect(inboxRowActions("missedCall", null, "en", true).primary)
+    .toEqual({ icon: "video", label: "Video call back" });
+  expect(inboxRowActions("missedCall", null, "tr", true).primary?.label)
+    .toBe("Görüntülü geri ara");
+  expect(callBackVideo(true, true)).toBe(true);
+  expect(callBackVideo(true, false)).toBe(false);
 });
 
 it("localizes actions and leaves informational rows without controls", () => {

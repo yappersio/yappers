@@ -23,8 +23,8 @@ export function probeReference({ state, look }) {
     ['channel', selector('space-channel'), state === 'chat'],
     ['composer', selector('composer'), state === 'chat'],
     ['composer-bar', selector('composer', 'bar'), state === 'chat'],
-    ['voice', selector('voice-stage'), state === 'voice'],
-    ['tiles', selector('voice-stage', 'tiles'), state === 'voice'],
+    ['voice', '.call-surface', state === 'voice'],
+    ['tiles', '[data-call-roster]', state === 'voice'],
     ['voice-title', selector('voice-stage', 'title'), false],
   ];
   const geometry = ['x', 'y', 'width', 'height'];

@@ -8,7 +8,12 @@ import {
 } from "./scopedValidation";
 import { BridgeValidationError } from "./commandErrors";
 
-const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount", "avatarOperationId", "lastActivityMs", "previewOperationId", "unreadCount", "unreadPartial", "ongoingCall", "revision", "isOwner", "isAdmin", "canInvite", "canEditInfo", "everyoneInvites", "everyoneEdits", "requiresApproval", "history", "syncing", "archived", "updateRequired"];
+const flags = ["unreadPartial", "ongoingCall", "isOwner", "isAdmin", "canInvite", "canEditInfo",
+  "canStream", "everyoneInvites", "everyoneEdits", "requiresApproval", "syncing", "archived",
+  "updateRequired"];
+const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount",
+  "avatarOperationId", "lastActivityMs", "previewOperationId", "unreadCount", "revision", "history",
+  ...flags];
 export function parseGroupInfo(value: unknown): GroupInfo {
   const row=record(value,"Group"); exactKeys(row,fields,"Group");
   for(const key of ["groupId","textChannelId","voiceChannelId"])assertScopedId(row[key],`Group ${key}`);
@@ -18,7 +23,7 @@ export function parseGroupInfo(value: unknown): GroupInfo {
   assertOptionalScopedId(row.avatarOperationId,"Group avatar"); assertOptionalScopedId(row.previewOperationId,"Group preview");
   assertSafeCount(row.memberCount,"Group members",U32_MAX); assertSafeCount(row.lastActivityMs,"Group activity"); assertSafeCount(row.revision,"Group revision");
   if(row.unreadCount!==null)assertSafeCount(row.unreadCount,"Group unread",U32_MAX);
-  for(const key of ["unreadPartial","ongoingCall","isOwner","isAdmin","canInvite","canEditInfo","everyoneInvites","everyoneEdits","requiresApproval","syncing","archived","updateRequired"])assertBoolean(row[key],`Group ${key}`);
+  for (const key of flags) assertBoolean(row[key], `Group ${key}`);
   assertClosedValue(row.history,["full","from_join"],"Group history");
   return row as unknown as GroupInfo;
 }
@@ -28,10 +33,13 @@ export function parseGroups(value: unknown): GroupInfo[] {
   return groups;
 }
 export function parseGroupCall(value: unknown): GroupCall {
-  const row=record(value,"Group call");exactKeys(row,["groupId","voiceChannelId","participants","ringing","ringUntilMs","localJoined"],"Group call");
+  const row = record(value, "Group call");
+  exactKeys(row, ["groupId", "voiceChannelId", "participants", "ringing", "ringUntilMs",
+    "localJoined", "video"], "Group call");
   assertScopedId(row.groupId,"Group call id");assertScopedId(row.voiceChannelId,"Group call channel");
   const people=array(row.participants,"Group call participants");for(const id of people)assertScopedId(id,"Group call participant");
   if(new Set(people).size!==people.length)throw new BridgeValidationError("Duplicate call participant");
+  assertBoolean(row.video,"Group video");
   assertBoolean(row.ringing,"Group ringing");assertBoolean(row.localJoined,"Group joined");if(row.ringUntilMs!==null)assertSafeCount(row.ringUntilMs,"Group ring deadline");
   return row as unknown as GroupCall;
 }

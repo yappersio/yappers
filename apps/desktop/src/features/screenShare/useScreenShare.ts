@@ -9,7 +9,7 @@ import type { StreamPeer } from "../../bridge/screenShareBridge";
 import { screenShareCapabilities, type ScreenShareCapabilities } from "./capabilityProbe";
 import { liveBadgeMode, type LiveBadgeMode } from "./liveBadgeModel";
 import { shareController, type ShareControllerState } from "./shareController";
-import { watchController, type WatchState } from "./watchController";
+import { watchController, type WatchController, type WatchState } from "./watchController";
 
 // The controllers live in the page, so what a server render (the markup tests) sees is the same
 // state the client reads: each hook passes its snapshot as its server snapshot too.
@@ -30,11 +30,11 @@ export function useShareSelector<Selected extends string | number | boolean | nu
   return useSyncExternalStore(shareController.subscribe, snapshot, snapshot);
 }
 
-export function useWatchState(): WatchState {
+export function useWatchState(controller: WatchController = watchController): WatchState {
   return useSyncExternalStore(
-    watchController.subscribe,
-    watchController.getState,
-    watchController.getState,
+    controller.subscribe,
+    controller.getState,
+    controller.getState,
   );
 }
 

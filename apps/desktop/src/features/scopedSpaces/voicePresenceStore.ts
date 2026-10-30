@@ -110,6 +110,14 @@ export function voiceLinkSignature(participants: readonly ScopedVoiceParticipant
     .join(",");
 }
 
+/**
+ * `spaceId`'s presence while another surface holds it (the voice panel does in every call): it
+ * adds no holder and asks nothing, so it reads one lease's facts.
+ */
+export function useHeldVoicePresence(spaceId: string): VoicePresence {
+  return useStore(voicePresenceStore, (state) => state.bySpace[spaceId] ?? NO_VOICE_PRESENCE);
+}
+
 /** `spaceId`'s presence facts while `held` (this device is in its voice channel), else none. */
 export function useVoicePresence(spaceId: string, held: boolean, signature: string): VoicePresence {
   const activation = useScopedVoiceStore((state) => state.activation);

@@ -401,14 +401,6 @@
       ]
     },
     {
-      "label": "voice card link",
-      "mockup": ".vcard .vcard__link",
-      "app": "[data-scope=\"voice-tile\"][data-part=\"path\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "voice card relay chip",
       "mockup": ".vcard .relaychip",
       "app": "[data-scope=\"voice-tile\"][data-part=\"relay-chip\"]",
@@ -420,30 +412,6 @@
       "label": "voice card badge",
       "mockup": ".vcard .vcard__badge",
       "app": "[data-scope=\"voice-tile\"][data-part=\"badge\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
-      "label": "dock",
-      "mockup": ".dock",
-      "app": "[data-scope=\"voice-stage-bar\"] [data-scope=\"toolbar\"][data-part=\"root\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
-      "label": "dock mute",
-      "mockup": ".dock__btn",
-      "app": "[data-voice-part=\"bar-mute\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
-      "label": "dock leave",
-      "mockup": ".dock__btn--leave",
-      "app": "[data-voice-part=\"bar-leave\"]",
       "states": [
         "voice"
       ]

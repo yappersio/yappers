@@ -235,7 +235,7 @@ describe("a blocked author's search result or pin", () => {
 
 describe("the voice Blocked notice", () => {
   function participant(overrides: Partial<ScopedVoiceParticipant> = {}): ScopedVoiceParticipant {
-    return {
+    return { video: false,
       accountId: BLOCKED,
       displayName: "Yuki",
       deviceId: "f-device",

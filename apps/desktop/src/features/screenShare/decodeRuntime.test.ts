@@ -141,6 +141,7 @@ function harness() {
     frame(sequence: number, keyframe: boolean, bytes: number[] = [sequence & 0xff]) {
       runtime.handle({
         type: "frame",
+        id: sequence,
         keyframe,
         sequence,
         timestampUs: sequence * 33_333,
@@ -527,4 +528,16 @@ describe("closing", () => {
     await settle();
     expect(FakeDecoder.instances).toHaveLength(0);
   });
+});
+
+it("acknowledges consumed buffers even when the codec rejects or skips their frames", async () => {
+  const h = harness();
+  h.frame(0, false);
+  await h.configure();
+  h.frame(1, true);
+  h.decoder().throwOnDecode = true;
+  h.frame(2, false);
+  expect(h.posted.filter(r => r.type === "consumed")).toEqual([
+    { type: "consumed", id: 0 }, { type: "consumed", id: 1 }, { type: "consumed", id: 2 },
+  ]);
 });

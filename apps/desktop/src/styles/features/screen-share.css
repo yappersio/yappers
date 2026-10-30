@@ -554,17 +554,6 @@
 /* ------------------------------------------------------------------------
  * The stream stage: the picture in focus, the sharer on top, the controls at the bottom.
  */
-.hub-scope-stream-layout.hub-part-root {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
-  gap: var(--hub-space-3);
-  flex: 1 1 auto;
-  min-block-size: 0;
-  inline-size: 100%;
-  max-inline-size: 78rem;
-  margin-inline: auto;
-}
-
 /* The frame gives the stage its room; the stage takes the largest size of the picture's shape. */
 .hub-scope-stream-frame.hub-part-root {
   container-type: size;
@@ -572,10 +561,6 @@
   place-items: center;
   min-block-size: 0;
   min-inline-size: 0;
-}
-
-.hub-scope-stream-layout > .hub-scope-stream-frame {
-  block-size: 100%;
 }
 
 .hub-scope-stream-stage.hub-part-root {
@@ -774,107 +759,6 @@
 .hub-scope-stream-stage[data-fullscreen] {
   border-radius: 0;
   box-shadow: none;
-}
-
-/* The participants beside the stream. */
-.hub-scope-voice-strip.hub-part-root {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: stretch;
-  gap: var(--hub-space-2);
-  margin: 0;
-  padding: 0;
-  overflow-x: auto;
-  list-style: none;
-}
-
-/* Centered while it fits; auto margins, unlike centering, never push an item out of reach. */
-.hub-scope-voice-strip.hub-part-root > :first-child {
-  margin-inline-start: auto;
-}
-
-.hub-scope-voice-strip.hub-part-root > :last-child {
-  margin-inline-end: auto;
-}
-
-.hub-scope-voice-strip.hub-part-item {
-  position: relative;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: var(--hub-space-2);
-  flex: 0 1 11rem;
-  min-inline-size: 8.5rem;
-  padding: var(--hub-space-1-5) var(--hub-space-2-5) var(--hub-space-1-5) var(--hub-space-1-5);
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-raised);
-  box-shadow: var(--hub-shadow-features-screen-share-7);
-}
-
-/* The badge takes its room from the name, not the other way round. */
-.hub-scope-voice-strip.hub-part-item:has(.hub-scope-live-badge) {
-  min-inline-size: 10.5rem;
-}
-
-.hub-scope-voice-strip.hub-part-item[data-speaking] {
-  box-shadow: var(--hub-shadow-features-screen-share-8);
-}
-
-.hub-scope-voice-strip.hub-part-name {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-1);
-  min-width: 0;
-  color: var(--hub-text-primary);
-  font: var(--hub-type-author);
-}
-
-/* In the strip the watched sharer's badge is its dot and the eye: the stage above says the rest. */
-.hub-scope-voice-strip .hub-scope-live-badge[data-mode="watching"] .hub-part-label {
-  display: none;
-}
-
-.hub-scope-voice-strip.hub-part-flag {
-  display: grid;
-  place-items: center;
-  color: var(--hub-danger);
-}
-
-
-/* A friend's stream in a DM call. */
-.hub-scope-dm-call.hub-part-stream {
-  display: grid;
-  grid-column: 1 / -1;
-  min-width: 0;
-  inline-size: 100%;
-}
-
-/* No row gives the DM view's stream a height: the frame takes the picture's shape at full width,
- * capped so the conversation under the call (about 32rem of chrome, call controls, a few lines and
- * the composer) always keeps its room, whatever the window's or the picture's size. */
-.hub-scope-dm-call.hub-part-stream .hub-scope-stream-frame.hub-part-root {
-  inline-size: 100%;
-  aspect-ratio: var(--stream-ratio, 1.7778);
-  max-block-size: clamp(6rem, calc(100dvh - 32rem), min(50vh, 28rem));
-}
-
-.hub-scope-peer-stream.hub-part-root {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-2-5) var(--hub-space-3);
-  border-radius: var(--hub-radius-lg);
-  background: var(--hub-surface-raised);
-  box-shadow: var(--hub-shadow-features-screen-share-7);
-}
-
-.hub-scope-peer-stream.hub-part-text {
-  margin: 0;
-  min-width: 0;
-  color: var(--hub-text-primary);
-  font: var(--hub-type-author);
 }
 
 /* Settings > Voice. */

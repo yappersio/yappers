@@ -269,3 +269,12 @@ describe("push to talk from the phone's button", () => {
     expect(transmit.mock.calls).toEqual([[true], [false]]);
   });
 });
+
+it("releases touch transmission on cancel/background and disposal without a stuck hold", () => {
+  const { host, transmit, controller } = setup();
+  controller.configure({ active: true, binding: CTRL_V, global: false });
+  controller.screen(true); controller.screen(false); controller.screen(false);
+  controller.screen(true); host.fire("blur"); controller.screen(false);
+  controller.screen(true); controller.dispose();
+  expect(transmit.mock.calls).toEqual([[true], [false], [true], [false], [true], [false]]);
+});

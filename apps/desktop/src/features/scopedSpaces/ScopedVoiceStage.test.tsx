@@ -8,8 +8,6 @@ import {
   byRole,
   countRole,
   hasPart,
-  isChecked,
-  isPressed,
   parseMarkup,
   textContent,
 } from "../../test/markup";
@@ -24,7 +22,6 @@ import { ScopedVoiceListRow, ScopedVoiceTile } from "./ScopedVoiceTile";
 import { scopedVoiceDeviceKey } from "./scopedVoiceModel";
 import {
   voiceChannelLiveSince,
-  voiceSlowestRoundTrip,
   voiceStageCounts,
   voiceTiles,
 } from "./voiceStageModel";
@@ -56,7 +53,7 @@ function participant(
   sinceMs: number,
   overrides: Partial<ScopedVoiceParticipant> = {},
 ): ScopedVoiceParticipant {
-  return {
+  return { video: false,
     accountId,
     displayName: null,
     deviceId: `${accountId.slice(0, 1)}-device`,
@@ -72,7 +69,8 @@ function participant(
 
 function voiceState(overrides: Partial<ScopedVoiceState> = {}): ScopedVoiceState {
   return {
-    channel: { spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: false, deafened: false },
+    channel: { joinId: "1".repeat(32), video: false, canShare: true,
+      spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: false, deafened: false },
     mediaActive: true,
     mediaError: null,
     deviceState: "ready",
@@ -114,10 +112,7 @@ function channelView(
     refusalCode: null,
     tiles,
     counts: voiceStageCounts(tiles),
-    slowestRttMs: voiceSlowestRoundTrip(tiles),
     liveSinceMs: voiceChannelLiveSince(participants),
-    othersOnline: [],
-    selfName: "Deniz Aydin",
     ...overrides,
   };
 }
@@ -132,12 +127,11 @@ function render(
         view={view}
         spaceId={SPACE_ID}
         channelId={LOUNGE_ID}
-        pushToTalkKey="V"
         onInvite={invite ? () => {} : null}
         canStream
+        call={<p>the call</p>}
         onOpenChat={() => {}}
         onJoin={() => {}}
-        onRetryMedia={() => {}}
         onRetryParticipants={() => {}}
       />
     </I18nProvider>,
@@ -160,37 +154,33 @@ function crowd(count: number): ScopedVoiceParticipant[] {
 }
 
 describe("ScopedVoiceStageView", () => {
-  it("heads the stage with the channel, its count, Invite and Chat", () => {
+  it("keeps its header in the call, with Invite and Chat, and shows the call below it", () => {
     const html = render(channelView(roster(), voiceState()));
     expect(byRole(html, "heading", "Rooftop")).not.toBeNull();
     expect(html).toContain("Voice \u00b7 3 connected");
     expect(byRole(html, "button", "Invite")).not.toBeNull();
     expect(byRole(html, "button", "Chat: open #general")).not.toBeNull();
-    expect(byRole(html, "region", "Rooftop")?.attrs["data-state"]).toBe("joined");
+    expect(html).toContain("the call");
+    expect(byRole(html, "region", "Rooftop")).toBeNull();
     expect(
       byRole(render(channelView(roster(), voiceState()), { invite: false }), "button", "Invite"),
     ).toBeNull();
   });
 
-  it("draws the tiles in join order with state chips and path lines", () => {
-    const html = render(channelView(roster(), voiceState()));
+  it("draws the tiles in join order while this device is not in the call", () => {
+    const html = render(channelView(roster(), null));
     expect(countRole(html, "listitem")).toBe(3);
     const names = [...html.matchAll(/data-part="name-full"[^>]*>([^<]+)</g)].map((match) => match[1]);
     expect(names).toEqual(["Mert Kaya", "Lena Vogel", "Deniz Aydin"]);
     const text = textContent(parseMarkup(html));
-    expect(text).toContain("(you)");
-    expect(text).toContain("This device");
     expect(text).toContain("Muted");
     expect(text).toContain("Deafened");
-    expect(text).toContain("Listening");
-    expect(text).toContain("Through a relay");
-    expect(text).toContain("Via relay; audio may lag.");
-    // No latency without a measurement.
-    expect(text).not.toMatch(/\d+ ms/);
+    expect(text).not.toContain("Listening");
+    expect(html).not.toContain("the call");
   });
 
   it("keeps the concept's arrangement up to four, rows to 25, then the compact list", () => {
-    const at = (count: number) => render(channelView(crowd(count), voiceState()));
+    const at = (count: number) => render(channelView(crowd(count), null));
     expect(byRole(at(4), "region", "Rooftop")?.attrs["data-crowd"]).toBe("few");
     expect(byRole(at(8), "region", "Rooftop")?.attrs["data-crowd"]).toBe("grid");
     expect(countRole(at(25), "listitem")).toBe(25);
@@ -201,50 +191,7 @@ describe("ScopedVoiceStageView", () => {
     expect(countRole(list, "listitem")).toBe(26);
   });
 
-  it("offers the call controls as one toolbar, and says noise suppression while media runs", () => {
-    const html = render(
-      channelView(
-        roster(),
-        voiceState({
-          channel: { spaceId: SPACE_ID, channelId: LOUNGE_ID, muted: true, deafened: false },
-        }),
-      ),
-    );
-    expect(byRole(html, "toolbar", "Call controls")).not.toBeNull();
-    expect(isPressed(html, "Mute")).toBe(true);
-    expect(isPressed(html, "Deafen")).toBe(false);
-    expect(isChecked(html, "Push to talk V")).toBe(false);
-    expect(byRole(html, "button", "Leave")).not.toBeNull();
-    expect(byRole(html, "button", "Mute")?.attrs["aria-keyshortcuts"]).toBe("Control+Shift+M");
-    expect(html).toContain("You&#x27;re muted");
-    expect(html).toContain("1 direct \u00b7 1 relay");
-    expect(html).toContain("Noise suppression");
-    const noMedia = render(channelView(roster(), voiceState({ mediaActive: false })));
-    expect(noMedia).not.toContain("Noise suppression");
-  });
-
-  it("shows the codec and real link counts without decorative encryption notes", () => {
-    const html = render(channelView(roster(), voiceState()));
-    expect(hasPart(html, "voice-stage", "e2ee-chip")).toBe(false);
-    expect(hasPart(html, "voice-stage-bar", "status-e2ee")).toBe(false);
-    expect(hasPart(html, "voice-stage", "links-e2ee")).toBe(false);
-    expect(html).toContain("1 direct");
-    expect(html).toContain("1 direct, 1 relay");
-    // Opus at 48 kHz is a protocol constant; the adaptive bitrate is never claimed.
-    expect(html).toContain("Opus 48 kHz");
-    expect(html).not.toMatch(/kbps|bitrate/i);
-  });
-
-  it("keeps the controls focusable while a command runs", () => {
-    const html = render(channelView(roster(), voiceState(), { pending: "flags" }));
-    const mute = byRole(html, "button", "Mute");
-    expect(mute?.attrs["aria-disabled"]).toBe("true");
-    expect(mute !== null && "disabled" in mute.attrs).toBe(false);
-  });
-
-  it("calls nobody listening without media, and shows participants read-only while not joined", () => {
-    const noMedia = render(channelView(roster(), voiceState({ mediaActive: false })));
-    expect(textContent(parseMarkup(noMedia))).not.toContain("Listening");
+  it("offers Join voice while not joined", () => {
     const html = render(
       channelView(
         roster().map((item) => ({ ...item, isLocal: false, link: null })),
@@ -253,8 +200,6 @@ describe("ScopedVoiceStageView", () => {
     );
     expect(byRole(html, "region", "Rooftop")?.attrs["data-state"]).toBe("not-joined");
     expect(byRole(html, "button", "Join voice")).not.toBeNull();
-    expect(byRole(html, "toolbar", "Call controls")).toBeNull();
-    expect(textContent(parseMarkup(html))).not.toContain("Listening");
   });
 
   it("shows the empty state only for a loaded empty channel", () => {
@@ -277,33 +222,10 @@ describe("ScopedVoiceStageView", () => {
     expect(html).not.toContain("0 connected");
   });
 
-  it("shows a media error as a plain callout: the voice panel carries the one alert", () => {
-    const html = render(
-      channelView(roster(), voiceState({ mediaActive: false, mediaError: "device_busy" })),
-    );
-    expect(html).toContain("Another app is using your audio device.");
-    expect(byRole(html, "button", "Try again")).not.toBeNull();
-    expect(byRole(html, "alert")).toBeNull();
-  });
-
-  it("names the members online but not in the call", () => {
-    const html = render(
-      channelView(roster(), voiceState(), {
-        othersOnline: [
-          { accountId: "k".repeat(64), name: "Kenji Mori" },
-          { accountId: "s".repeat(64), name: "Selin Arslan" },
-          { accountId: "y".repeat(64), name: "Yuki Tanaka" },
-        ],
-      }),
-    );
-    expect(html).toContain("Kenji, Selin, and 1 more are on this line");
-  });
-
   it("localizes the stage", () => {
-    const html = render(channelView(roster(), voiceState()), { locale: "tr" });
-    expect(html).toContain("Ses \u00b7 3 ba\u011fl\u0131");
-    expect(byRole(html, "toolbar", "Ses kontrolleri")).not.toBeNull();
-    expect(byRole(html, "button", "Çık")).not.toBeNull();
+    const html = render(channelView(roster(), null), { locale: "tr" });
+    expect(html).toContain("Ses \u00b7 3 ki\u015fi burada");
+    expect(byRole(html, "button", "Sese kat\u0131l")).not.toBeNull();
   });
 });
 

@@ -897,7 +897,6 @@
       "features/scopedSpaces/ScopedVoiceSettings.tsx",
       "features/scopedSpaces/ScopedVoiceStage.test.tsx",
       "features/scopedSpaces/ScopedVoiceStage.tsx",
-      "features/scopedSpaces/ScopedVoiceStageBar.tsx",
       "features/scopedSpaces/ScopedVoiceTile.tsx",
       "features/scopedSpaces/voiceStageModel.test.ts",
       "features/scopedSpaces/voiceStageModel.ts",

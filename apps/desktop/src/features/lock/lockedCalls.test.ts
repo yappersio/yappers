@@ -32,7 +32,8 @@ function dm(overrides: Partial<DmCallState> = {}): DmCallState {
 
 function voice(muted = false): ScopedVoiceState {
   return {
-    channel: { spaceId: "space-1", channelId: "channel-1", muted, deafened: false },
+    channel: { joinId: "1".repeat(32), video: false, canShare: true,
+      spaceId: "space-1", channelId: "channel-1", muted, deafened: false },
     mediaActive: true,
     mediaError: null,
     deviceState: "ready",
@@ -147,16 +148,16 @@ describe("answering a ring from the lock screen", () => {
     answer.request("call-2", false);
     expect(listener).toHaveBeenCalledTimes(2);
   });
-});
 
-it("keeps the video disclosure across unlock and never carries it into a later request", () => {
-  const answer = createAnswerAfterUnlock();
-  const accept = vi.fn();
-  answer.request("video", true);
-  runAnswerAfterUnlock(answer, accept);
-  expect(accept).toHaveBeenCalledWith("video", true);
-  expect(answer.video()).toBe(false);
-  answer.request("voice", false);
-  runAnswerAfterUnlock(answer, accept);
-  expect(accept).toHaveBeenLastCalledWith("voice", false);
+  it("keeps the video disclosure across unlock, never into a later request", () => {
+    const answer = createAnswerAfterUnlock();
+    const accept = vi.fn();
+    answer.request("video", true);
+    runAnswerAfterUnlock(answer, accept);
+    expect(accept).toHaveBeenCalledWith("video", true);
+    expect(answer.video()).toBe(false);
+    answer.request("voice", false);
+    runAnswerAfterUnlock(answer, accept);
+    expect(accept).toHaveBeenLastCalledWith("voice", false);
+  });
 });

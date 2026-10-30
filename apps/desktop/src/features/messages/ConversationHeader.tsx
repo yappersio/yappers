@@ -12,7 +12,7 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useUtilityStore } from "../../state/utility/utilityStore";
-import { useScreenShareCapabilities } from "../screenShare/useScreenShare";
+import { useCamera } from "../calls/cameraHooks";
 import { DmCallButton } from "./calls/DmCallButton";
 import { markConversationClearOpener } from "./ClearConversationModal";
 
@@ -36,7 +36,7 @@ export function ConversationHeader({
   onToggleAppearance(trigger: HTMLElement): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
-  const cameraAvailable = useScreenShareCapabilities()?.cameraPreset != null;
+  const cameraAvailable = useCamera().available;
   const { messages } = useI18n();
   const text = messages.messages;
   const openModal = useUtilityStore((state) => state.openModal);
@@ -122,7 +122,7 @@ export function ConversationHeader({
             run: () => onToggleShared() },
           { id: "appearance", label: text.appearanceTitle, icon: <Paintbrush size={20} />,
             run: onToggleAppearance },
-          { id: "clear", label: text.clearOnThisDeviceEllipsis, icon: <Eraser size={20} />,
+          { id: "clear", label: text.clearThisDeviceEllipsis, icon: <Eraser size={20} />,
             danger: true, run: clearConversation },
         ]} />
       ) : (

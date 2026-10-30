@@ -121,6 +121,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_not_member", "You're not a member of this Space. Refresh it.", "Bu Space'in üyesi değilsin. Space'i yenile."],
   ["scoped_not_a_group", "This Space is not a group conversation.", "Bu Space bir grup sohbeti değil."],
   ["scoped_no_channel_access", "You cannot access this channel. Ask a Space admin for access.", "Bu kanala erişimin yok. Bir Space yöneticisinden iste."],
+  ["scoped_no_stream_access", "You can't turn on a camera or share here. Ask a Space admin.", "Burada kamera açamaz ya da paylaşım yapamazsın. Bir Space yöneticisine sor."],
   ["scoped_not_found", "That Space item is unavailable. Refresh the Space and choose again.", "Bu Space'te bu öğe artık yok. Space'i yenileyip tekrar seç."],
   ["scoped_space_full", "This Space is full. Ask an admin to make room before joining.", "Bu Space dolu. Bir yöneticiden yer açmasını iste."],
   ["scoped_space_limit_reached", "The Space limit is 200. Leave a Space to join another.", "En fazla 200 Space'te olabilirsin. Yenisine katılmak için birinden ayrıl."],
