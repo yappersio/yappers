@@ -193,22 +193,26 @@ export async function collectHeaderIntegrity() {
       (docked ? Math.max(0, rect(dock).width / scale - compact) : 0);
     const total = items => items.reduce((sum, item) => sum + item.width, 0) +
       Math.max(0, items.length - 1) * gap;
-    // A names-first pack reserves the named dock before nav labels, while keeping every
+    // A names-first pack reserves all names, then all icons, before nav labels, keeping every
     // nav icon. Measure that content in place, independently of the product's floor probe.
     if (docked && dock.querySelector('[data-scroller]') && getThemePack(appliedAppearanceStore.getState().effective.experience)
       .headerDockPriority === 'names') {
       const density = dock.dataset.density;
-      dock.dataset.density = 'names';
       const scroller = dock.querySelector('[data-scroller]');
       const entries = [...scroller.children];
       const actions = dock.querySelector('[data-part="actions"]');
-      const preferred = chrome(dock) + chrome(scroller) +
-        entries.reduce((sum, node) => sum + rect(node).width / scale, 0) +
-        Math.max(0, entries.length - 1) * num(getComputedStyle(scroller).columnGap) +
-        (actions ? rect(actions).width / scale + num(getComputedStyle(dock).columnGap) : 0);
+      const extent = mode => {
+        dock.dataset.density = mode;
+        return chrome(dock) + chrome(scroller) +
+          entries.reduce((sum, node) => sum + rect(node).width / scale, 0) +
+          Math.max(0, entries.length - 1) * num(getComputedStyle(scroller).columnGap) +
+          (actions ? rect(actions).width / scale + num(getComputedStyle(dock).columnGap) : 0);
+      };
+      const named = extent('names'), icons = extent('icons');
       if (density === undefined) delete dock.dataset.density; else dock.dataset.density = density;
-      if (preferred - compact <= budget - total(probe.icons) + .01)
-        budget -= Math.max(0, preferred - compact);
+      const room = budget - total(probe.icons) + .01;
+      const reserved = named - compact <= room ? named : icons - compact <= room ? icons : compact;
+      budget -= Math.max(0, reserved - compact);
     }
     const hiddenIds = [...nav.querySelectorAll('[data-fit-hidden]')]
       .map(n => n.dataset.destination).filter(id => id !== 'overflow');

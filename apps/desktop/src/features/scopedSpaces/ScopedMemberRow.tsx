@@ -1,4 +1,3 @@
-import { useRoleColor } from "./useRoleColor";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { memberMenuItems, relationItem, type MemberRowContext } from "./memberRowActions";
 export { memberMenuItems, relationItem } from "./memberRowActions";
@@ -40,6 +39,7 @@ import {
 
 import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
+import { useRoleColor } from "./useRoleColor";
 import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
 import { MEMBER_ROLE_CHIP_HEIGHT, type MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";

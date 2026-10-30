@@ -74,6 +74,8 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];
   const image = item.kind === "space" ? item.avatar : null;
+  // Avatar metadata is immutable per operation; only availability can change independently.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const avatar = useMemo(() => image, [image?.operationId, image?.available]);
 
   switch (item.kind) {
@@ -152,7 +154,6 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const Marks = useDecor("SpaceMarks");
   const ids = useMemo(() => switcherSpaceOrder(props.items).map(item => item.spaceId),
     [props.items]);
-  const entry = (index: number) => <SwitcherEntry props={props} index={index} />;
   const list = useRef<HTMLUListElement>(null);
   const { items, currentId, orientation, status } = props;
   const { places, actions } = switcherSections(items);
@@ -197,7 +198,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         )}
         {places.map((index) => (
           <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-            {entry(index)}
+            <SwitcherEntry props={props} index={index} />
           </li>
         ))}
       </ul>
@@ -205,7 +206,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         <ul data-scope="switcher" data-part="actions" data-orientation={orientation} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions">
           {actions.map((index) => (
             <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-              {entry(index)}
+              <SwitcherEntry props={props} index={index} />
             </li>
           ))}
         </ul>

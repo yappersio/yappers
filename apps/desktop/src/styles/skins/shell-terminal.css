@@ -45,6 +45,7 @@
     gap: var(--hub-space-0-5);
     block-size: calc(var(--hub-layout-chrome-h) - var(--hub-space-2));
     padding: var(--hub-space-1);
+    background: none;
   }
   .hub-scope-switcher.hub-part-item[aria-current="page"] {
     padding-inline: var(--hub-space-1);
@@ -63,10 +64,13 @@
     outline: var(--hub-line-width) solid currentColor;
     outline-offset: var(--hub-space-1);
   }
-  .hub-scope-switcher.hub-part-root:not([data-density="icons"]) .hub-scope-switcher.hub-part-label {
+  .hub-scope-switcher.hub-part-root[data-density="names"] .hub-scope-switcher.hub-part-label {
     display: block;
     font: var(--terminal-dock-label);
   }
+  /* The shared short tier is icon-only in Threshold. */
+  .hub-scope-switcher.hub-part-root:not([data-density="names"])
+    .hub-scope-switcher.hub-part-label { display: none; }
   .hub-scope-switcher.hub-part-entry[data-partial] { opacity: 0; pointer-events: none; }
   .hub-scope-switcher:is(.hub-part-badge, .hub-part-voice) { inset-inline-end: 0; }
   .hub-scope-switcher.hub-part-badge { inset-block-start: 0; }
@@ -350,6 +354,9 @@
   }
   .hub-scope-avatar[data-source="generated"] .hub-part-image { image-rendering: pixelated; }
   .terminal-home-picture { inline-size: 100%; block-size: 100%; object-fit: cover; }
+  .terminal-home-picture[data-arrival] {
+    animation: hub-primitive-fade-in var(--hub-motion-enter) var(--hub-ease-standard);
+  }
   .hub-scope-home-hero.hub-part-content { background: var(--hub-surface-reading-solid); }
   .hub-scope-empty-art svg { inline-size: 100%; block-size: 100%; }
 }

@@ -68,21 +68,21 @@ export function readNavWidths(nav: HTMLElement, scale: number) {
   return { labels, icons, trigger };
 }
 
-/** The dock's narrowest whole resting state: its actions and one Space, at icon density, or
- * its own content when it is a single menu button. */
-function readDockFloor(dock: HTMLElement, scale: number, names = false): number {
+/** The compact floor, or the full strip at a requested density. */
+function readDockWidth(dock: HTMLElement, scale: number,
+  mode: "floor" | "names" | "icons" = "floor"): number {
   const copy = probe(dock);
-  copy.dataset.density = names ? "names" : "icons";
+  copy.dataset.density = mode === "names" ? "names" : "icons";
   copy.removeAttribute("data-actions-open");
   const scroller = copy.querySelector("[data-scroller]");
   const [entry = null, ...rest] = scroller?.querySelectorAll(':scope > [data-part="entry"]') ?? [];
-  if (!names) rest.forEach(node => node.remove());
+  if (mode === "floor") rest.forEach(node => node.remove());
   const actions = copy.querySelector('[data-part="actions"]');
   const css = getComputedStyle(copy);
   // A positioned street of places has no gap between its rows; a flex row does.
   const gap = entry && actions && /flex|grid/.test(css.display) ? px(css.columnGap) : 0;
   const content = entry && scroller
-    ? chrome(scroller) + outer(names ? scroller : entry, scale) : 0;
+    ? chrome(scroller) + outer(mode === "floor" ? entry : scroller, scale) : 0;
   const parts = chrome(copy) + content +
     outer(actions, scale) + gap;
   // A positioned street has no content width of its own; a flex row's equals its parts.
@@ -146,7 +146,7 @@ export function useHorizontalNavFit(
     const dock = header.querySelector<HTMLElement>('[data-region="switcher"]');
     let widths: ReturnType<typeof readNavWidths> | null = null;
     let widthsKey = "";
-    let floor = 0, preferred = 0;
+    let floor = 0, preferred = 0, allIcons = 0;
     let floorKey = "";
     let observed: Element | null = null;
     const measure = () => {
@@ -172,8 +172,9 @@ export function useHorizontalNavFit(
           first?.getBoundingClientRect().width,
           dock.querySelector('[data-part="actions"]')?.childElementCount].join();
         if (key !== floorKey) {
-          [floor, floorKey] = [readDockFloor(dock, scale), key];
-          preferred = namesFirst ? readDockFloor(dock, scale, true) : floor;
+          [floor, floorKey] = [readDockWidth(dock, scale), key];
+          preferred = namesFirst ? readDockWidth(dock, scale, "names") : floor;
+          allIcons = namesFirst ? readDockWidth(dock, scale, "icons") : floor;
         }
       }
       if (dock) dock.style.minInlineSize = docked ? `${floor}px` : "";
@@ -181,8 +182,10 @@ export function useHorizontalNavFit(
       const gap = px(getComputedStyle(nav.querySelector('[data-part="list"]')!).columnGap);
       if (namesFirst && docked) {
         const iconWidth = widths.icons.reduce((sum, item) => sum + item.width + gap, -gap);
-        if (preferred - floor <= budget - iconWidth + FIT_TOLERANCE)
-          budget -= Math.max(0, preferred - floor);
+        const room = budget - iconWidth + FIT_TOLERANCE;
+        const reserved = preferred - floor <= room ? preferred
+          : allIcons - floor <= room ? allIcons : floor;
+        budget -= Math.max(0, reserved - floor);
       }
       const named = widths.labels.reduce((sum, item) => sum + item.width + gap, -gap);
       const icons = !labels || named > budget + FIT_TOLERANCE;

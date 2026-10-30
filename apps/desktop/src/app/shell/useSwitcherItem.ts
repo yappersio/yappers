@@ -4,8 +4,21 @@
 // from the item's own rectangle. A skin renders `SwitcherProps.items` and spreads
 // `useSwitcherItem(props, index)` on each item's one focusable element; it
 // never handles keys or pointer gestures itself.
-import { useEffect, useMemo, useRef, type DragEvent, type KeyboardEvent,
-  type MouseEvent, type PointerEvent } from "react";
+//
+// Overflow: a skin shows only whole items. It measures what fits (the
+// current Space always does), reports the rest with `onOverflow`, marks them
+// hidden, and renders one "More" item with `moreProps()`, which opens the
+// menu of the hidden items and joins the roving tab stop.
+
+import {
+  useEffect,
+  type DragEvent,
+  useMemo,
+  useRef,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 
 import type { SwitcherItem } from "./switcherModel";
 import { createPrepareIntent } from "./usePortalPrepare";
@@ -75,19 +88,39 @@ export function useSwitcherItem(props: SwitcherProps, index: number): SwitcherIt
   const element = useRef<HTMLElement | null>(null);
   const latest = useRef({ props, item });
   latest.current = { props, item };
-  const intent = useMemo(() => createPrepareIntent(() => {
-    const { props, item } = latest.current;
-    if (item?.kind === "space") props.onPrepare(item, element.current?.getBoundingClientRect());
-  }), []);
+  // The prepared portal starts from the item's own rectangle, the one the
+  // travel will name, so the preparation is reused (not rebuilt) on click.
+  const intent = useMemo(
+    () =>
+      createPrepareIntent(() => {
+        const current = latest.current;
+        if (current.item?.kind === "space") {
+          current.props.onPrepare(current.item, element.current?.getBoundingClientRect());
+        }
+      }),
+    [],
+  );
   useEffect(() => () => intent.dispose(), [intent]);
 
   if (item === undefined) return base;
   const isSpace = item.kind === "space";
   return {
     ...base,
-    ref(node) { element.current = node; base.ref(node); },
-    onFocus() { base.onFocus(); if (isSpace) intent.focus(); },
-    onPointerEnter() { base.onPointerEnter(); if (isSpace) intent.pointerEnter(); },
-    onPointerLeave() { base.onPointerLeave(); intent.pointerLeave(); },
+    ref(node) {
+      element.current = node;
+      base.ref(node);
+    },
+    onFocus() {
+      base.onFocus();
+      if (isSpace) intent.focus();
+    },
+    onPointerEnter() {
+      base.onPointerEnter();
+      if (isSpace) intent.pointerEnter();
+    },
+    onPointerLeave() {
+      base.onPointerLeave();
+      intent.pointerLeave();
+    },
   };
 }

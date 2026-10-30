@@ -192,7 +192,7 @@ export interface ThemePack<L extends LookId = LookId> {
    * column (`"none"`). Read through `useVoiceContextMode`.
    */
   voiceContext?: VoiceContextMode;
-  /** Keep dock names before navigation labels; shared fitting still reserves the icon floor. */
+  /** Keep all dock names, then all icons, before nav labels when they fit beside an icon nav. */
   headerDockPriority?: "names";
   /** Compact footers keep screen share among the existing call keys. */
   voiceSharePlacement?: "section" | "controls";

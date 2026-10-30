@@ -11,7 +11,8 @@ import "./mobileDock.css";
 
 /** The host retains folder expansion, layout mutations and menus; touch keeps native scrolling. */
 function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
-  const item = props.items[index], bindings = props.itemProps(index);
+  const item = props.items[index];
+  const bindings = props.itemProps(index);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const start = useRef<{ x: number; y: number } | null>(null);
   const suppress = useRef(false);

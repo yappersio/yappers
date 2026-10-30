@@ -1,4 +1,3 @@
-import { terminalPaints, type TerminalColors } from "../../state/appearance/terminalColors";
 // Role colours (test round 1, T10): the palette the role form offers, how a hex
 // text becomes a colour, and how a colour is made readable in a look. Pure: no
 // React, store or bridge calls.
@@ -14,6 +13,7 @@ import { normalizeHex } from "../../shared/format/color";
 import { SCOPED_ROLE_COLOR_MAX } from "../../bridge/scopedRolesBridge";
 import { contrastRatio, parseColor, type Rgba } from "../../shared/theme/contrastPairs";
 import type { LookId } from "../../shared/theme/experiences";
+import { terminalPaints, type TerminalColors } from "../../state/appearance/terminalColors";
 
 /** One colour of the role form's palette. `id` names it in the catalog (`roleLooks.colorName`). */
 export interface RoleColorSwatch {
@@ -104,7 +104,7 @@ export const ROLE_TEXT_SURFACES: Readonly<Record<LookId, readonly string[]>> = {
   "pixel-light": ["#fffdf8", "#edf4fa", "#ffffff"],
   "pixel-dark": ["#0e1d2b", "#0f2233", "#15293b"],
   "relay-dark": ["#0c0d0b", "#111310", "#181b16"],
-  "terminal-dark": ["#000"],
+  "terminal-dark": ["#000"] /* Default pair only; live colours come from roleSurfaces. */,
 };
 
 interface Rgb {
@@ -232,13 +232,13 @@ export function readableRoleColor(
   return css;
 }
 
-let pair: TerminalColors | undefined, backgrounds: readonly string[];
+let pair: TerminalColors | undefined, cachedSurfaces: readonly string[];
 /** One paint calculation per pair, shared by names on every Space surface. */
 export function roleSurfaces(look: LookId, colors: TerminalColors): readonly string[] | undefined {
   if (look !== "terminal-dark") return undefined;
   if (pair?.ink !== colors.ink || pair?.paper !== colors.paper) {
     const { ink, line } = terminalPaints(colors);
-    pair = colors; backgrounds = [ink, line];
+    pair = colors; cachedSurfaces = [ink, line];
   }
-  return backgrounds;
+  return cachedSurfaces;
 }

@@ -1,13 +1,12 @@
-import { TERMINAL_PRESETS } from "../../state/appearance/terminalColors";
-import { roleSurfaces } from "./roleColor";
-import { parseColor, contrastRatio } from "../../shared/theme/contrastPairs";
 import { describe, expect, it } from "vitest";
 
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { LOOK_IDS } from "../../shared/theme/experiences";
+import { parseColor, contrastRatio } from "../../shared/theme/contrastPairs";
+import { TERMINAL_PRESETS } from "../../state/appearance/terminalColors";
 
-import { readableRoleColor } from "./roleColor";
+import { readableRoleColor, roleSurfaces } from "./roleColor";
 import { PLAIN_MEMBER_LOOK, memberLookIndex, nameLookFor, resolveMemberLook } from "./roleLookModel";
 
 const ADMINS = "a".repeat(64);

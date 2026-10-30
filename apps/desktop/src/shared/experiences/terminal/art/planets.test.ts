@@ -43,6 +43,15 @@ describe("Threshold planets", () => {
     expect(cache.read("a", ids[0])).toBeUndefined();
     expect(cache.read("b", ids[0])).not.toBe(first);
   });
+  it("prepares single header marks without replacing the dock snapshot", () => {
+    const cache = new PlanetAtlas(), dock = cache.prepare("a", ids);
+    expect(cache.single("a", ids[0])).toBe(dock.get(ids[0]));
+    const extra = cache.single("a", "outside-the-dock");
+    expect(cache.prepare("a", [...ids])).toBe(dock);
+    expect(cache.single("a", "outside-the-dock")).toBe(extra);
+    cache.single("b", ids[0]);
+    expect(cache.read("a", ids[0])).toBeUndefined();
+  });
   it("rejects new neighbours introduced by a reordered dock", () => {
     const atlas = new PlanetAtlas();
     atlas.dock(ids);

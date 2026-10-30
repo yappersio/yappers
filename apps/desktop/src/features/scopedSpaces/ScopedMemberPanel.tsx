@@ -1,4 +1,3 @@
-import { useRoleColor } from "./useRoleColor";
 import { createMemberPersonPresenceProjection } from "./memberPersonPresence";
 import { MobileMembers } from "../../mobile/MobileMembers";
 import { memberMenuItems } from "./memberRowActions";
@@ -39,6 +38,7 @@ import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
 import { ScopedRoleBadge } from "./ScopedRoleName";
+import { useRoleColor } from "./useRoleColor";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,

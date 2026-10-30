@@ -1,15 +1,15 @@
 // Headless Threshold geometry, static fidelity evidence and deterministic art sheet.
-// Run against the mocked preview: node e2e/preview/threshold-look.mjs [port=1421].
+// Run against the mocked preview: node e2e/preview/threshold-look.mjs [port=1421] [out].
 import { chromium } from "playwright-core";
 import { mkdir, writeFile } from "node:fs/promises";
 import { thresholdGeometry as geometry, injectGeometryFaults } from "./threshold-geometry.mjs";
 import { collectHeaderBadges } from "./header-badge-audit.mjs";
-import { BASE_TIME_MS } from "./index.mjs";
+import { BASE_TIME_MS, previewIds } from "./index.mjs";
 import { installFidelityClock } from "./fidelity-page.mjs";
 
 const port = Number(process.argv[2] ?? 1421);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid preview port");
-const root = "e2e/preview/out/threshold/slice2-fixes2";
+const root = process.argv[3] ?? "e2e/preview/out/threshold/latest";
 const desktop = [[900, 640], [1024, 768], [1060, 720], [1280, 800],
   [1325, 900], [1366, 768], [1440, 900], [1920, 1080]];
 const phones = [[320, 760], [360, 800], [375, 812], [390, 844], [430, 932]];
@@ -111,7 +111,58 @@ async function capture(locale, width, height, state, phone) {
   await context.close();
 }
 
+async function captureSwitcher() {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2, reducedMotion: "reduce" });
+  await context.addInitScript(installFidelityClock,
+    { manual: false, epochMs: BASE_TIME_MS, seed: 12345, holdIntervals: true });
+  const page = await context.newPage();
+  const space = previewIds.space("dock-180");
+  const route = `/spaces/${space}/channels/${previewIds.channel("dock-180", "late-night")}`;
+  await page.goto(`http://127.0.0.1:${port}/?` + new URLSearchParams({
+    look: "night-dark", scenario: "dock-200", route, locale: "en", run: "none",
+  }));
+  await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
+  await page.evaluate(() => window.__HUB_PREVIEW__.ready);
+  await page.waitForFunction(() => document.querySelectorAll('[data-switcher-item]').length >= 200);
+  await page.evaluate(() => window.__HUB_PREVIEW__.setLook("terminal-dark"));
+  await settle(page);
+  const selector = '[data-region="switcher"] [data-scroller]';
+  const list = page.locator(selector);
+  const current = await list.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const item = node.querySelector('[aria-current="page"]')?.getBoundingClientRect();
+    return item && item.left >= box.left - 1 && item.right <= box.right + 1;
+  });
+  if (!current) errors.push("look switch did not reveal current Space");
+  const before = await list.evaluate(node => node.scrollLeft), box = await list.boundingBox();
+  const header = await page.locator('header[data-region="banner"]').boundingBox();
+  await page.mouse.move(box.x + 8, header.y + 2);
+  await page.mouse.wheel(0, -137);
+  await page.waitForFunction(({ selector, before }) =>
+    document.querySelector(selector).scrollLeft !== before, { selector, before });
+  const state = await list.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    const cut = [...node.children].filter(child => {
+      const b = child.getBoundingClientRect();
+      return b.right > bounds.left && b.left < bounds.right &&
+        (b.left < bounds.left - .5 || b.right > bounds.right + .5);
+    });
+    return { before: node.hasAttribute("data-scroll-before"),
+      after: node.hasAttribute("data-scroll-after"), mask: getComputedStyle(node).maskImage,
+      cutCount: cut.length, cutHidden: cut.length > 0 && cut.every(child =>
+        child.hasAttribute("data-partial") &&
+        getComputedStyle(child).opacity === "0"), scroll: node.scrollLeft };
+  });
+  if (!state.before || !state.after || state.mask === "none" || !state.cutHidden)
+    errors.push("look switch lost dock edges or whole-item clipping");
+  results.push({ name: "look-switch-200@2x.png", current, ...state, ...await page.evaluate(geometry) });
+  await page.screenshot({ path: `${root}/look-switch-200@2x.png`, caret: "hide" });
+  await context.close();
+}
+
 try {
+  await captureSwitcher();
   for (const locale of ["en", "tr"]) {
     for (const [width, height] of desktop) for (const state of ["chat", "voice"])
       await capture(locale, width, height, state, false);

@@ -9,23 +9,24 @@ import type { DecorSlotProps } from "../../../theme/decorSlots";
 import { PlanetAtlas, type PlanetMark } from "../art/planets";
 
 const cache = new PlanetAtlas();
-const DockMarks = createContext<ReadonlyMap<string, PlanetMark> | null>(null);
+const DockMarks = createContext<ReadonlyMap<string, PlanetMark> | null | undefined>(undefined);
 
 export function SpaceMarks({ accountId, ids, children }: DecorSlotProps["SpaceMarks"]) {
   const [marks, setMarks] = useState<ReadonlyMap<string, PlanetMark> | null>(null);
   useLayoutEffect(() => setMarks(cache.prepare(accountId, ids)), [accountId, ids]);
-  return <DockMarks.Provider value={marks}>{marks && children}</DockMarks.Provider>;
+  return <DockMarks.Provider value={marks}>{children}</DockMarks.Provider>;
 }
 
 // Fallback children are replaced by generated art, so unread badges cannot invalidate the mark.
 export const SpaceMark = memo(function SpaceMark({ spaceId }: DecorSlotProps["SpaceMark"]) {
   const batch = useContext(DockMarks);
   const account = useStore(scopedSpaceQueryStore, state => state.accountId);
-  const [single, setSingle] = useState(() => cache.read(account, spaceId));
+  const [single, setSingle] = useState(() =>
+    batch === undefined ? cache.read(account, spaceId) : undefined);
   useLayoutEffect(() => {
-    if (!batch) setSingle(cache.prepare(account, [spaceId]).get(spaceId));
+    if (batch === undefined) setSingle(cache.single(account, spaceId));
   }, [account, batch, spaceId]);
-  const mark = batch?.get(spaceId) ?? single;
+  const mark = batch === undefined ? single : batch?.get(spaceId);
   const chosen = useStore(spaceArtStore, state => state.entries[spaceId]);
   const picture = useSpaceIconUrl(spaceId) ?? (chosen &&
     chosen.id !== LOOK_DEFAULT_IMAGE["terminal-dark"] ? catalogThumbnail(chosen.id) : null);

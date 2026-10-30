@@ -60,8 +60,8 @@
   --hub-glass-brightness: 1;
   --hub-glass-blur-stage: 0px;
   --hub-glass-saturate-stage: 1;
-  --terminal-dock-label: 400 10px/14px var(--hub-font-ui);
   --hub-font-ui: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
+  --terminal-dock-label: 400 10px/14px var(--hub-font-ui);
   /* Untyped UI headings stay sans; only the four short display roles use the grid. */
   --hub-font-display: var(--hub-font-ui);
   --hub-font-label: var(--hub-font-ui);

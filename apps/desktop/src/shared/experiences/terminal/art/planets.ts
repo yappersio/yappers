@@ -121,6 +121,10 @@ export class PlanetAtlas {
     if (order !== this.order) { this.layout = this.dock(ids); this.order = order; }
     return this.layout;
   }
+  single(account: string | null, id: string): PlanetMark {
+    if (account !== this.account) { this.clear(); this.account = account; }
+    return this.peek(id) ?? this.dock([id]).get(id)!;
+  }
   read(account: string | null, id: string): PlanetMark | undefined {
     return account === this.account ? this.peek(id) : undefined;
   }
