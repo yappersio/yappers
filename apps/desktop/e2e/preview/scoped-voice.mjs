@@ -189,6 +189,7 @@ export function voiceBackend(context) {
     // participant to freeze its link mid-retry, since a real drop-and-retry
     // is not otherwise modelled here.
     if (participant.retrying !== undefined) return { state: "retrying", reason: participant.retrying };
+    if (participant.unlinked === true) return null;
     if (state.voice.linking === true) return { state: "dialing" };
     return {
       state: "connected",

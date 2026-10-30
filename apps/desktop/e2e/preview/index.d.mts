@@ -21,6 +21,7 @@ export type PreviewScenarioName =
   | "restore-local-paused"
   | "voice-connected"
   | "voice-reconnecting"
+  | "voice-paths"
   | "voice-ptt-transmitting"
   | "empty"
   | "new-space"

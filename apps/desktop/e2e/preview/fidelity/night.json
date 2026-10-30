@@ -466,14 +466,6 @@
       ]
     },
     {
-      "label": "station path",
-      "mockup": ".vlabel__path",
-      "app": "[data-scope=\"voice-tile\"][data-part=\"path\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "station you",
       "mockup": ".vp__you",
       "app": "[data-scope=\"voice-tile\"][data-part=\"you-tag\"]",

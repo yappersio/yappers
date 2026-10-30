@@ -56,6 +56,7 @@ export const PREVIEW_SCENARIOS = {
   "content-people": "Twenty people for Lens avatar scene variety",
   "content-landmarks": "Twenty Spaces for skyline art variety at desktop and phone sizes",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
+  "voice-paths": "Like voice-connected, with no link to Elif yet: a tile of every path",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
   "space-update-required":
@@ -360,6 +361,7 @@ export function buildPreviewWorld(scenario, options = {}) {
     scenario === "voice-connected" ||
     scenario === "dock-many" ||
     scenario === "voice-reconnecting" ||
+    scenario === "voice-paths" ||
     scenario === "voice-ptt-transmitting" ||
     scenario === "voice-storm" ||
     scenario === "voice-forwarded" ||
@@ -409,6 +411,10 @@ export function buildPreviewWorld(scenario, options = {}) {
       // reads normally connected.
       const aiko = lounge.participants.find((participant) => participant.accountId === accountId("aiko"));
       if (aiko !== undefined) aiko.retrying = "failed";
+    } else if (scenario === "voice-paths") {
+      // `linkFor` (scoped-voice.mjs) gives Elif no link: her tile has no path.
+      const elif = lounge.participants.find((participant) => participant.accountId === accountId("elif"));
+      if (elif !== undefined) elif.unlinked = true;
     } else if (scenario === "voice-ptt-transmitting") {
       voice.pushToTalk = true;
       voice.transmitHeld = true;
@@ -494,6 +500,7 @@ export function buildPreviewWorld(scenario, options = {}) {
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),
     "voice-reconnecting": spacesRoute("tokyo", "general"),
+    "voice-paths": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
     "voice-forwarded": spacesRoute("tokyo", "general"),

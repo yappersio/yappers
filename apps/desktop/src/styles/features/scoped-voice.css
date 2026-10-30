@@ -1025,48 +1025,34 @@
   animation: hub-voice-eq calc(var(--hub-motion-breathe) * 0.6) ease-in-out infinite alternate;
 }
 
-.hub-scope-voice-tile.hub-part-path {
-  display: flex;
-  min-width: 0;
+/* The path is one mark in the name line, so no tile grows for it; its words are its tooltip.
+   Positioned, it stays above a look's frame decoration, so its tooltip opens on hover. */
+.hub-scope-voice-tile.hub-part-path-icon,
+.hub-scope-voice-list-row.hub-part-path-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-self: center;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  align-self: stretch;
-  margin-block-start: 12px;
-  padding-block-start: 10px;
-  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+  inline-size: 14px;
+  block-size: 14px;
   color: var(--hub-text-tertiary);
-  font: 500 11px/1 var(--hub-font-mono);
 }
 
-.hub-scope-voice-tile.hub-part-path > [data-numeric] {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-voice-tile.hub-part-path-dot {
+.hub-scope-voice-tile.hub-part-path-dot,
+.hub-scope-voice-list-row.hub-part-path-dot {
   inline-size: 6px;
   block-size: 6px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-link-direct);
 }
 
-.hub-scope-voice-tile.hub-part-path[data-path="self"] .hub-part-path-dot {
-  background: var(--hub-accent);
-}
-
-.hub-scope-voice-tile.hub-part-path[data-path="relayed"] {
-  color: var(--hub-warning-ink);
-}
-
-.hub-scope-voice-tile.hub-part-path[data-path="relayed"] .hub-part-path-dot {
+.hub-part-path-icon[data-path="relayed"] > .hub-part-path-dot {
   background: var(--hub-link-relay);
 }
 
-.hub-scope-voice-tile.hub-part-path[data-path="connecting"] .hub-part-path-dot,
-.hub-scope-voice-tile.hub-part-path[data-path="reconnecting"] .hub-part-path-dot {
+.hub-part-path-icon:is([data-path="connecting"], [data-path="reconnecting"]) > .hub-part-path-dot {
   background: var(--hub-link-unknown);
 }
 
@@ -1116,7 +1102,6 @@
 .hub-scope-voice-list-row.hub-part-root {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
   column-gap: 10px;
   align-items: center;
   min-block-size: 52px;
@@ -1125,10 +1110,6 @@
   background: var(--hub-surface-raised);
   box-shadow: var(--hub-shadow-raised);
   contain: layout;
-}
-
-.hub-scope-voice-list-row.hub-part-root > .hub-scope-avatar {
-  grid-row: 1 / 3;
 }
 
 .hub-scope-voice-list-row.hub-part-name {
@@ -1149,7 +1130,6 @@
 
 .hub-scope-voice-list-row.hub-part-state {
   display: flex;
-  grid-row: 1 / 3;
   grid-column: 3;
   align-items: center;
   gap: 4px;
@@ -1163,20 +1143,6 @@
 
 .hub-scope-voice-list-row.hub-part-state:is([data-state="muted"], [data-state="deafened"]) {
   color: var(--hub-danger);
-}
-
-.hub-scope-voice-list-row.hub-part-path {
-  grid-column: 2;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--hub-text-tertiary);
-  font: 500 11px/1.2 var(--hub-font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-voice-list-row.hub-part-path[data-path="relayed"] {
-  color: var(--hub-warning-ink);
 }
 
 /* ------------------------------------------------------------------ */

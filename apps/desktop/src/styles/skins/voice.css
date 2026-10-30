@@ -260,14 +260,6 @@
   display: block;
 }
 
-.hub-exp-sky .hub-scope-voice-tile.hub-part-path {
-  text-transform: lowercase;
-}
-
-.hub-exp-sky .hub-scope-voice-tile.hub-part-path[data-path="self"] .hub-part-path-dot {
-  background: var(--hub-link-mailbox);
-}
-
 /* The panel: a paper card, controls in a sunken row (`.vpanel`). */
 .hub-exp-sky .hub-scope-voice-panel.hub-part-root {
   margin: 0;
@@ -1015,24 +1007,6 @@
   visibility: hidden;
 }
 
-.hub-exp-night .hub-scope-voice-tile.hub-part-path {
-  order: 4;
-  align-self: center;
-  justify-content: center;
-  inline-size: min(190px, calc(100% - 18px));
-  margin-block-start: 8px;
-  padding: 0;
-  border: 0;
-  color: var(--night-text-lo);
-  font: 400 10.5px/1 var(--hub-font-mono);
-  text-transform: lowercase;
-}
-
-.hub-exp-night .hub-scope-voice-tile.hub-part-path[data-path="relayed"] {
-  color: var(--night-text-lo);
-}
-
-.hub-exp-night .hub-scope-voice-tile.hub-part-path-dot,
 .hub-exp-night .hub-scope-voice-tile.hub-part-level {
   display: none;
 }
@@ -1405,8 +1379,8 @@
   display: none;
 }
 
-/* The path line stays in words for assistive technology; this dialect draws no line. */
-.hub-exp-lens .hub-scope-voice-tile.hub-part-path {
+/* A link's mark stays in words for assistive technology; this dialect draws only this device's. */
+.hub-exp-lens .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -1782,12 +1756,8 @@
   display: none;
 }
 
-/* A relayed listener says how it is reached in the state line instead. */
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-state:is([data-state="listening"], [data-state="present"]) {
-  display: none;
-}
-
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-path {
+/* A link's mark stays in words for assistive technology; the relay chip shows a relayed link. */
+.hub-exp-horizon .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -1799,21 +1769,6 @@
   white-space: nowrap;
 }
 
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-root[data-path="relayed"]:is([data-state="listening"], [data-state="present"]) .hub-part-path {
-  position: static;
-  display: flex;
-  inline-size: auto;
-  block-size: auto;
-  overflow: visible;
-  clip-path: none;
-  margin-block-start: 5px;
-  padding: 0;
-  border: 0;
-  color: var(--hub-warning-ink);
-  font: 400 12px/16px var(--hub-font-ui);
-}
-
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-path-dot,
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-level {
   display: none;
 }
@@ -2154,7 +2109,8 @@
   display: none;
 }
 
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-path {
+/* The corner line names a link's path; the mark stays in words for assistive technology. */
+.hub-exp-pixel .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -2220,8 +2176,9 @@
   background: var(--hub-warning);
 }
 
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-root[data-path="self"] .hub-part-topline-path::before {
-  background: var(--hub-accent);
+/* A tile with no path words (this device, no link) draws no corner bar either. */
+.hub-exp-pixel .hub-scope-voice-tile.hub-part-topline-path:empty {
+  display: none;
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-relay-tag {
@@ -2763,7 +2720,8 @@
   letter-spacing: 0.035em;
 }
 
-.hub-exp-relay .hub-scope-voice-tile.hub-part-path {
+/* The corner line names a link's path; the mark stays in words for assistive technology. */
+.hub-exp-relay .hub-scope-voice-tile.hub-part-path-icon:not([data-path="self"]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;

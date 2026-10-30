@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { AudioLines, HeadphoneOff, MicOff, TriangleAlert, Video } from "lucide-react";
+import { AudioLines, HeadphoneOff, Laptop, MicOff, TriangleAlert, Video } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -17,6 +17,7 @@ import {
   voiceDeviceCode,
   voiceTileState,
   type VoiceTileModel,
+  type VoiceTilePath,
   type VoiceTileState,
 } from "./voiceStageModel";
 
@@ -60,7 +61,7 @@ function stateIcon(state: VoiceTileState): ReactNode {
   }
 }
 
-/** The path line's words: this device, the link's standing, and the measured round trip when presence has one. */
+/** The path's words: this device, the link's standing, and the measured round trip when presence has one. */
 export function voicePathLabel(tile: VoiceTileModel, text: VoiceText): string | null {
   switch (tile.path) {
     case "self":
@@ -78,11 +79,14 @@ export function voicePathLabel(tile: VoiceTileModel, text: VoiceText): string | 
   }
 }
 
-/** The short path of a tile's corner line (Relay's and Pixel City's dialects): the same facts, fewer words. */
+/**
+ * The short path of a tile's corner line (Relay's and Pixel City's dialects): the same facts, fewer
+ * words. This device's corner says "You" already; its path is the inline mark.
+ */
 function pathShort(tile: VoiceTileModel, text: VoiceText): string | null {
   switch (tile.path) {
     case "self":
-      return text.pathSelf;
+      return null;
     case "direct":
       return tile.rttMs === null ? text.pathDirect : text.pathDirectRtt(tile.rttMs);
     case "relayed":
@@ -94,6 +98,26 @@ function pathShort(tile: VoiceTileModel, text: VoiceText): string | null {
     case "none":
       return null;
   }
+}
+
+/**
+ * The path as one inline mark beside the name, so it never adds a line: this device's laptop, or
+ * the link's dot. Its words (with the round trip) are its name and its tooltip.
+ */
+function VoicePathMark({ scope, path, label }: {
+  scope: "voice-tile" | "voice-list-row"; path: VoiceTilePath; label: string;
+}) {
+  return (
+    <HubTooltip content={label}>
+      <span data-scope={scope} data-part="path-icon" data-path={path} role="img" aria-label={label}
+        className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-icon`}>
+        {path === "self" ? <Laptop size={14} aria-hidden="true" /> : (
+          <span data-scope={scope} data-part="path-dot" aria-hidden="true"
+            className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-dot`} />
+        )}
+      </span>
+    </HubTooltip>
+  );
 }
 
 /** A level meter of `bars` bars (the concepts' speaking chips); motion is the skin's, stopped under reduced motion. */
@@ -111,9 +135,9 @@ function Meter({ bars }: { bars: number }) {
  * One participant on the voice stage (design-system 10.3): the stage avatar
  * with the pack's stage speaking ring and a mute or deafen badge, the name
  * (in full, and the first word some dialects print; "(you)" for this
- * device), the state chip (Speaking, Muted, Deafened, Listening) and the
- * path line (This device, Direct, Through a relay, Connecting...,
- * Reconnecting...), with the relay note on a relayed tile, and the Blocked
+ * device), the path mark beside it (This device, Direct, Through a relay, Connecting...,
+ * Reconnecting..., in its tooltip), the state chip (Speaking, Muted, Deafened, Listening), with
+ * the relay note on a relayed tile, and the Blocked
  * notice by the name of someone the reader blocked. Everything shown
  * comes from voice events and presence; the parts only a few dialects draw
  * (the corner line, the device code, the "You" tag, the ripples and the
@@ -315,6 +339,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
             {text.youTag}
           </span>
         )}
+        {path !== null && <VoicePathMark scope="voice-tile" path={tile.path} label={path} />}
         {tile.blocked && <ScopedVoiceBlockedTag />}
         <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-tile" />
       </span>
@@ -323,12 +348,6 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         {shownSpeaking && <Meter bars={5} />}
         {label}
       </span>
-      {path !== null && (
-        <span data-scope="voice-tile" data-part="path" data-path={tile.path} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-path">
-          <span data-scope="voice-tile" data-part="path-dot" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-path-dot" />
-          <span data-numeric="">{path}</span>
-        </span>
-      )}
       {tile.path === "relayed" && (
         <span data-scope="voice-tile" data-part="relay-note" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-note">
           <TriangleAlert size={14} aria-hidden="true" />
@@ -405,6 +424,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
             {text.youSuffix}
           </small>
         )}
+        {path !== null && <VoicePathMark scope="voice-list-row" path={tile.path} label={path} />}
         {tile.blocked && <ScopedVoiceBlockedTag />}
         <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-list-row" />
         {tile.live && (
@@ -422,9 +442,6 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
       <span data-scope="voice-list-row" data-part="state" data-state={state} className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-state">
         {stateIcon(state)}
         {label}
-      </span>
-      <span data-scope="voice-list-row" data-part="path" data-path={tile.path} data-numeric="" className="hub-has-scope hub-scope-voice-list-row hub-has-part hub-part-path">
-        {path}
       </span>
       {menu.layer}
     </li>

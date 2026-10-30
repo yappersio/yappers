@@ -401,14 +401,6 @@
       ]
     },
     {
-      "label": "voice card link",
-      "mockup": ".vcard .vcard__link",
-      "app": "[data-scope=\"voice-tile\"][data-part=\"path\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "voice card relay chip",
       "mockup": ".vcard .relaychip",
       "app": "[data-scope=\"voice-tile\"][data-part=\"relay-chip\"]",
