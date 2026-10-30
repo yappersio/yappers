@@ -152,14 +152,26 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
     store
         .maintain_private_reports(Some(room), 1001, &[reporter], None)
         .unwrap();
+    // A ban closes the reporter's open reports and keeps its decided one, bodies dropped.
+    let book = store
+        .private_report_metadata_page(room, None, 1001, MAX_ROOM_ENTRIES)
+        .unwrap();
+    assert_eq!(book.len(), 17);
+    for (row, m) in book {
+        assert!(store.private_report(room, row).unwrap().is_none());
+        let closed = if row == id {
+            ReportState::Resolved
+        } else {
+            ReportState::Dismissed
+        };
+        assert_eq!(m.state, closed);
+    }
     assert!(
-        store
-            .private_report_metadata_page(room, None, 1001, MAX_ROOM_ENTRIES)
-            .unwrap()
-            .is_empty(),
-        "a banned reporter's open and decided rows go"
+        !store
+            .admit_private_report(&signed(17, reporter, 1000), 1001, Ingress::Relayed)
+            .unwrap(),
+        "a closed marker outlives an unban"
     );
-    assert!(store.private_report(room, id).unwrap().is_none());
 }
 
 #[test]

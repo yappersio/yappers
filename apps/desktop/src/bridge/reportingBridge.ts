@@ -53,7 +53,8 @@ function parsePage<T extends { reportId: string }>(
     if (!REPORT_STATES.includes(r.state as ReportState)) fail();
     row(r);
   }
-  if (page.nextCursor !== null && !cursor.test(String(page.nextCursor))) fail();
+  const next = page.nextCursor;
+  if (next !== null && (typeof next !== "string" || !cursor.test(next))) fail();
   if (new Set(rows.map((r) => (r as T).reportId)).size !== rows.length) fail();
   return page as unknown as ReturnType<typeof parsePage<T>>;
 }

@@ -20,6 +20,7 @@ const STATUSES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_private_report_statuses");
 const RATES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("space_private_report_rates");
 const META: TableDefinition<&[u8], &[u8]> = TableDefinition::new("space_private_report_meta");
+type Rows = &'static [u8];
 pub const MAX_OPEN_REPORTS_PER_REPORTER: usize = 16;
 pub const MAX_REPORTS_PER_ROOM: usize = 256;
 pub const MAX_REPORTS: usize = 2048;
@@ -173,32 +174,23 @@ impl Store {
         now: u64,
     ) -> Result<bool, ReportStoreError> {
         let s = status.statement.decode()?;
-        let held = self
-            .private_report_status(s.room_id, s.report_id)?
-            .map(|b| b.decode())
-            .transpose()?;
-        // Settled on a read first: a losing or repeated decision takes no writer.
-        let meta = self.private_report_meta(s.room_id, s.report_id)?;
-        if merged(meta, held, status, &s, now)?.is_none() {
+        let id = key(s.room_id, s.report_id.as_bytes());
+        // Settled on one read first: a losing or repeated decision takes no writer.
+        let read = self.database().begin_read()?;
+        let (meta, held) = (read.open_table(META)?, read.open_table(STATUSES)?);
+        if merged(row(&meta, &id)?, row(&held, &id)?, status, &s, now)?.is_none() {
             return Ok(false);
         }
-        let id = key(s.room_id, s.report_id.as_bytes());
+        drop((meta, held, read));
         let write = self.begin_durable_write()?;
-        let held = write
-            .open_table(STATUSES)?
-            .get(id.as_slice())?
-            .map(|v| v.value().to_vec());
-        let held = held.map(|v| decode_canonical_body(&v)).transpose()?;
-        let Some(m) = merged(read_meta(&write, &id)?, held, status, &s, now)? else {
+        let (mut meta, mut held) = (write.open_table(META)?, write.open_table(STATUSES)?);
+        let Some(m) = merged(row(&meta, &id)?, row(&held, &id)?, status, &s, now)? else {
             return Ok(false);
         };
-        write
-            .open_table(STATUSES)?
-            .insert(id.as_slice(), encode_canonical_body(status)?.as_slice())?;
-        write
-            .open_table(META)?
-            .insert(id.as_slice(), encode_canonical_body(&m)?.as_slice())?;
+        held.insert(id.as_slice(), encode_canonical_body(status)?.as_slice())?;
+        meta.insert(id.as_slice(), encode_canonical_body(&m)?.as_slice())?;
         write.open_table(REPORTS)?.remove(id.as_slice())?;
+        drop((meta, held));
         self.commit_durable(write)?;
         Ok(true)
     }
@@ -218,7 +210,7 @@ impl Store {
         }
         let key = key(room, id.as_bytes());
         let write = self.begin_durable_write()?;
-        let Some(m) = receipt(read_meta(&write, &key)?) else {
+        let Some(m) = receipt(row(&write.open_table(META)?, &key)?) else {
             return Ok(false);
         };
         if m.state == ReportState::Delivered {
@@ -277,12 +269,11 @@ fn receipted(
     }
     Some(m)
 }
-fn read_meta(
-    write: &redb::WriteTransaction,
+fn row<T: hub_core::codec::CanonicalBody>(
+    table: &impl ReadableTable<Rows, Rows>,
     key: &[u8],
-) -> Result<Option<ReportMeta>, ReportStoreError> {
-    write
-        .open_table(META)?
+) -> Result<Option<T>, ReportStoreError> {
+    table
         .get(key)?
         .map(|v| decode_canonical_body(v.value()).map_err(ReportStoreError::from))
         .transpose()

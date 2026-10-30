@@ -1,7 +1,6 @@
 //! One session's private report policy, bounded peer view, rates and worker.
 use super::*;
 use budget::{BoundedSet, REPORTER_BYTES, REPORTER_FRAMES, SESSION_BYTES, SESSION_FRAMES};
-use hub_store::reporting::MAX_ROOM_ENTRIES;
 use std::{collections::BTreeSet, sync::OnceLock};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;

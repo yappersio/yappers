@@ -46,51 +46,58 @@ fn reporting_moderator_demotion_denies_reads_and_purges_other_reporters() {
 }
 
 #[test]
-fn reporting_ban_invalidates_after_removing_the_reporters_rows() {
+fn reporting_ban_closes_open_reports_keeps_them_and_an_unban_reopens_none() {
     let owner = Account::new();
     let member = Account::new();
     let room = joined(&owner, &member);
     let at = now().unwrap();
     let owner_rooms = owner.app.scoped_rooms();
     let owner_store = owner.app.store();
-    let report = signed_report(&member, room, 1, at);
+    let receive = |report: &SignedReport| {
+        let report = ReportBytes::from_value(report).unwrap();
+        owner_rooms.receive_report(room, member.id, topic(room).unwrap(), report, at)
+    };
+    let reports = [1, 2].map(|nonce| signed_report(&member, room, nonce, at));
+    for report in &reports {
+        receive(report).unwrap();
+    }
     owner_rooms
-        .receive_report(
+        .resolve_report(
+            owner.device(),
             room,
-            member.id,
-            topic(room).unwrap(),
-            ReportBytes::from_value(&report).unwrap(),
+            reports[1].report_id,
+            ReportDecision::RESOLVED,
             at,
         )
         .unwrap();
-    assert_eq!(
-        owner_rooms.report_facts(room, None, at).unwrap()[0].1.state,
-        ReportState::Open
-    );
     let mut events = owner.app.subscribe_state_invalidations();
     owner_rooms
         .ban_member(owner.device(), room, member.id, None, at + 1)
         .unwrap();
     await_report_invalidation(&mut events, room);
-    assert!(
-        owner_rooms
-            .reports(room, None, at + 2)
-            .unwrap()
-            .rows
-            .is_empty()
-    );
-    assert!(
-        owner_rooms
-            .report_facts(room, None, at + 2)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        owner_store
-            .private_report_meta(room, report.report_id)
-            .unwrap()
-            .is_none()
-    );
+    let states = || {
+        reports.each_ref().map(|r| {
+            let m = owner_store.private_report_meta(room, r.report_id).unwrap();
+            m.unwrap().state
+        })
+    };
+    // The open report closes; both stay in the queue as markers.
+    assert_eq!(states(), [ReportState::Dismissed, ReportState::Resolved]);
+    let page = owner_rooms.reports(room, None, at + 2).unwrap();
+    assert_eq!(page.rows.len(), 2);
+    assert!(page.rows.iter().all(|row| row.statement.is_none()));
+    assert!(matches!(
+        receive(&signed_report(&member, room, 3, at)),
+        Err(ReportError::Denied)
+    ));
+    owner_rooms
+        .unban_member(owner.device(), room, member.id, at + 3)
+        .unwrap();
+    join(&owner, &member, room, at + 4);
+    for report in &reports {
+        receive(report).unwrap();
+    }
+    assert_eq!(states(), [ReportState::Dismissed, ReportState::Resolved]);
 }
 
 #[test]

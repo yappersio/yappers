@@ -262,11 +262,18 @@ fn reporting_receipts_count_distinct_accounts_and_empty_purge_is_read_only() {
     store
         .maintain_private_reports(Some(room), 1001, &[], Some(b))
         .unwrap();
-    let before = store.persisted_rows_fingerprint().unwrap();
-    store
-        .maintain_private_reports(Some(room), 1001, &[], Some(b))
-        .unwrap();
-    assert_eq!(before, store.persisted_rows_fingerprint().unwrap());
+    // An empty purge finishes while another writer is open, so it takes none.
+    let held = store.begin_durable_write().unwrap();
+    let store = &store;
+    std::thread::scope(|scope| {
+        let (done, settled) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _ = done.send(store.maintain_private_reports(Some(room), 1001, &[], Some(b)));
+        });
+        let settled = settled.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        assert_eq!(settled.unwrap().unwrap(), ReportMaintenance::Unchanged);
+    });
 }
 
 #[test]

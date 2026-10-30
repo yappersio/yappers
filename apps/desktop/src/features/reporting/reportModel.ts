@@ -96,6 +96,16 @@ export function reportErrorMessage(
     : text.error;
 }
 
+/** One row per report: a later page's copy is newer, so it replaces and moves the earlier one. */
+export function latestReports<T extends { reportId: string }>(rows: readonly T[]): T[] {
+  const latest = new Map<string, T>();
+  for (const row of rows) {
+    latest.delete(row.reportId);
+    latest.set(row.reportId, row);
+  }
+  return [...latest.values()];
+}
+
 export type QueuedReportRefresh = Readonly<{ refresh: boolean; more: boolean }>;
 export const NO_REPORT_REFRESH: QueuedReportRefresh = { refresh: false, more: false };
 export function queuedReportRefresh(pending: QueuedReportRefresh, cursor: string | null) {

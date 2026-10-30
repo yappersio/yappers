@@ -309,3 +309,28 @@ fn reporting_moderator_reporters_pay_the_receiver_rate_limit() {
     }
     unreachable!("the eleventh report in an hour is refused");
 }
+
+#[test]
+fn reporting_sibling_copies_of_own_reports_take_no_rate_slot() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    let at = now().unwrap();
+    for nonce in 0..10 {
+        submit(&owner, room, nonce, at);
+    }
+    let store = owner.app.store();
+    assert!(
+        !store
+            .private_report_rate_available(room, owner.id, at)
+            .unwrap()
+    );
+    // The device that filed it paid the slot; its sibling's copy arrives from the same account.
+    let copy = ReportBytes::from_value(&signed_report(&owner, room, 10, at)).unwrap();
+    let id = owner
+        .app
+        .scoped_rooms()
+        .receive_report(room, owner.id, topic(room).unwrap(), copy, at)
+        .unwrap();
+    assert!(store.private_report_meta(room, id).unwrap().is_some());
+}

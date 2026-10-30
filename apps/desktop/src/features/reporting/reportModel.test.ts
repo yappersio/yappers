@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  latestReports,
   queuedReportRefresh,
   nextReportRefresh,
   NO_REPORT_REFRESH,
@@ -146,4 +147,10 @@ it("keeps invalidations and Load more, using the refreshed cursor in order", () 
   expect(empty).toEqual(NO_REPORT_REFRESH);
   expect(nextReportRefresh(remaining, null)[0]).toBe(false);
   expect(nextReportRefresh(NO_REPORT_REFRESH, "next")[0]).toBe(false);
+});
+
+it("keeps one row per report, the later page's copy in its new place", () => {
+  const row = (reportId: string, state: string) => ({ reportId, state });
+  expect(latestReports([row("a", "open"), row("b", "open"), row("a", "dismissed")]))
+    .toEqual([row("b", "open"), row("a", "dismissed")]);
 });

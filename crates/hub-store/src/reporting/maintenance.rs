@@ -7,12 +7,11 @@ pub enum ReportMaintenance {
     ReportsChanged,
 }
 
-/// The report rows and the rate rows reclamation removes.
-type Plan = (Vec<Vec<u8>>, Vec<Vec<u8>>);
-type Rows = &'static [u8];
+/// The report rows reclamation removes (`None`) or closes, and the rate rows it removes.
+type Plan = (Vec<(Vec<u8>, Option<ReportMeta>)>, Vec<Vec<u8>>);
 
-/// What startup/maintenance reclamation would change. Only a purge of other reporters' rows or
-/// of a banned reporter's rows evicts an unexpired marker; `banned` is ascending.
+/// What startup/maintenance reclamation would change. Only a purge of other reporters' rows
+/// evicts an unexpired marker; `banned` is ascending.
 fn plan(
     meta: &impl ReadableTable<Rows, Rows>,
     rate_rows: &impl ReadableTable<Rows, Rows>,
@@ -34,12 +33,15 @@ fn plan(
             .as_ref()
             .is_some_and(|m| keep_reporter.is_some_and(|local| m.reporter != local));
         purged |= remove_reporter;
-        // A banned reporter's rows go whole, so its decided reports cannot hold the book.
-        if remove_reporter
-            || m.as_ref()
-                .is_none_or(|m| m.expires_at_ms < now || banned.binary_search(&m.reporter).is_ok())
+        if remove_reporter || m.as_ref().is_none_or(|m| m.expires_at_ms < now) {
+            changes.push((k.value().to_vec(), None));
+        } else if let Some(mut m) = m
+            && m.state == ReportState::Open
+            && banned.binary_search(&m.reporter).is_ok()
         {
-            changes.push(k.value().to_vec());
+            // A banned reporter's open report closes and stays, so an unban cannot reopen it.
+            m.state = ReportState::Dismissed;
+            changes.push((k.value().to_vec(), Some(m)));
         }
     }
     let mut rates = Vec::new();
@@ -80,9 +82,15 @@ pub(super) fn cleanup(
     for k in rates {
         write.open_table(RATES)?.remove(k.as_slice())?;
     }
-    for k in changes {
-        for table in [REPORTS, META, STATUSES] {
-            write.open_table(table)?.remove(k.as_slice())?;
+    for (k, closed) in changes {
+        write.open_table(REPORTS)?.remove(k.as_slice())?;
+        if let Some(m) = closed {
+            let m = encode_canonical_body(&m)
+                .map_err(|_| StoreError::Corrupt("private report metadata"))?;
+            write.open_table(META)?.insert(k.as_slice(), m.as_slice())?;
+        } else {
+            write.open_table(META)?.remove(k.as_slice())?;
+            write.open_table(STATUSES)?.remove(k.as_slice())?;
         }
     }
     Ok(result)

@@ -64,12 +64,9 @@ pub(super) fn offer_changes(
         vec![]
     } else {
         match ids {
-            None => app.store().private_report_metadata_page(
-                room,
-                None,
-                at,
-                hub_store::reporting::MAX_ROOM_ENTRIES,
-            )?,
+            None => app
+                .store()
+                .private_report_metadata_page(room, None, at, MAX_ROOM_ENTRIES)?,
             Some(ids) => ids
                 .into_iter()
                 .map(|id| {

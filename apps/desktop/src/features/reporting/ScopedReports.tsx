@@ -1,5 +1,6 @@
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import {
+  latestReports,
   NO_REPORT_REFRESH,
   nextReportRefresh,
   queuedReportRefresh,
@@ -123,9 +124,7 @@ export function ScopedReports({ spaceId, permissions }: {
         if (cursor) pages.current++;
         setPage((old) => ({
           binding: `${account}:${spaceId}`, next: after, failed: false,
-          rows: cursor ? [...old.rows, ...collected.filter(
-            (r) => !old.rows.some((previous) => previous.reportId === r.reportId),
-          )] : collected,
+          rows: latestReports(cursor ? [...old.rows, ...collected] : collected),
         }));
       } catch {
         // Keep what was read; the callout offers another read.

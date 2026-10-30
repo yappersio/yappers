@@ -54,14 +54,16 @@ impl Store {
         let room = statement.room_id;
         let scope = {
             let read = self.database().begin_read()?;
-            let global = read.open_table(REPORTS)?.len()? as usize >= MAX_REPORTS
-                || read.open_table(META)?.len()? as usize >= MAX_ENTRIES
-                || (ingress.charged()
-                    && read.open_table(RATES)?.len()? as usize >= MAX_RATES
-                    && read
-                        .open_table(RATES)?
-                        .get(key(room, statement.reporter.as_bytes()).as_slice())?
-                        .is_none());
+            // The store-wide caps never refuse the local account's own reports.
+            let global = !ingress.own()
+                && (read.open_table(REPORTS)?.len()? as usize >= MAX_REPORTS
+                    || read.open_table(META)?.len()? as usize >= MAX_ENTRIES
+                    || (ingress.charged()
+                        && read.open_table(RATES)?.len()? as usize >= MAX_RATES
+                        && read
+                            .open_table(RATES)?
+                            .get(key(room, statement.reporter.as_bytes()).as_slice())?
+                            .is_none()));
             (!global).then_some(room)
         };
         if self.maintain_private_reports(scope, now, &[], None)? != ReportMaintenance::Unchanged {
