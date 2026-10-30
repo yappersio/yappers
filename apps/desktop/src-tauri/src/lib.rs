@@ -1,10 +1,6 @@
 // With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
 // methods name crate-private types; only the harness sees them, through `Serialize`.
 #![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
-#[cfg(feature = "runtime-e2e")]
-mod runtime_e2e;
-mod webview_environment;
-pub use webview_environment::clear_webview_runtime_overrides;
 mod account_backup_commands;
 #[cfg(target_os = "android")]
 mod android_audio;
@@ -63,6 +59,8 @@ mod projection;
 pub mod push_commands;
 mod received_file_safety;
 mod relay_commands;
+#[cfg(feature = "runtime-e2e")]
+mod runtime_e2e;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -94,6 +92,7 @@ mod update_commands;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
+mod webview_environment;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -106,6 +105,7 @@ mod windows_startup;
 mod windows_update;
 
 use tauri::{AppHandle, Manager};
+pub use webview_environment::clear_webview_runtime_overrides;
 
 #[cfg(target_os = "ios")]
 struct IosNativeHooks {
@@ -228,6 +228,19 @@ pub fn run() {
         if window.label == "main" {
             window.visible = true;
         }
+    }
+    // Before any window exists, including the installer-splash path's deferred main window.
+    #[cfg(all(
+        feature = "runtime-e2e",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    if runtime_e2e::background() {
+        context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .for_each(runtime_e2e::place_in_background);
     }
     // A data folder that cannot be prepared (no permission, a full disk) still opens the window:
     // the store open below meets the same failure and the startup error screen names it.

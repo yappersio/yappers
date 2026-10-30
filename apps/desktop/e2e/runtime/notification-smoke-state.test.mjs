@@ -32,11 +32,18 @@ const gating = Array.from({ length: 7 }, (_, i) => ({ number: i + 1, status: "pa
 assert.deepEqual(smokeStepOutcome(8, "failed"), { status: "expected-pending", observed: "fail" });
 assert.deepEqual(smokeStepOutcome(8, "passed"), { status: "expected-pending", observed: "pass" });
 assert.deepEqual(smokeStepOutcome(1, "failed"), { status: "failed" });
-assert.equal(parseNotificationSmokeArgs([]).pairedDeviceRead, false);
+assert.deepEqual(parseNotificationSmokeArgs([]), {
+  run: undefined,
+  pairedDeviceRead: false,
+  foreground: false,
+});
 assert.deepEqual(parseNotificationSmokeArgs(["--run", "test", "--paired-device-read"]), {
   run: "test",
   pairedDeviceRead: true,
+  foreground: false,
 });
+assert.equal(parseNotificationSmokeArgs(["--foreground"]).foreground, true);
+assert.throws(() => parseNotificationSmokeArgs(["--foreground", "--foreground"]), /usage/);
 assert.throws(() => parseNotificationSmokeArgs(["--run"]), /usage/);
 assert.equal(gatingStepsPassed([...gating, { number: 8, status: "expected-pending" }]), true);
 assert.equal(gatingStepsPassed(gating.slice(0, 6)), false);

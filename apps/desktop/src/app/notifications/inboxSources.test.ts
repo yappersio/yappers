@@ -209,7 +209,7 @@ it.each([
     expect(io.pages).not.toHaveBeenCalled();
   },
 );
-it("drains only unresolved native markers in bounded passes even without loaded channel lists", async () => {
+it("drains only unresolved markers in bounded passes without loaded channel lists", async () => {
   for (let i = 0; i < 15; i++) await pendingMention(i.toString(16).padStart(64, "0"));
   stop = startInboxSources(ME);
   await vi.advanceTimersByTimeAsync(300);
@@ -252,7 +252,7 @@ it("does not lose an invalidation while an older marker read is still in flight"
   );
   expect(io.pages).not.toHaveBeenCalled();
 });
-it("ordinary channel invalidations add no marker or page reads even with a pending mention", async () => {
+it("channel-only invalidations add no marker or page reads despite a pending mention", async () => {
   notificationLevelsStore.setState({ levels: { [SPACE]: "mentions" } });
   scopedSpaceQueryStore.getState().replace(scopedChannelsKey(SPACE), {
     kind: "channels",
@@ -277,7 +277,7 @@ it("ordinary channel invalidations add no marker or page reads even with a pendi
     inboxStore.getState().document.items.find((row) => row.id === event.id)?.outcome,
   ).toBeNull();
 });
-it("ignores unrelated command-wide invalidations but honors an explicit Space-list scope", async () => {
+it("ignores unrelated command-wide invalidations but honors a Space-list scope", async () => {
   const event = await pendingMention();
   stop = startInboxSources(ME);
   await vi.advanceTimersByTimeAsync(300);
@@ -575,11 +575,12 @@ it("message-only query changes do not rebuild relationship names", async () => {
 it.each(["evicted", "hidden", "account", "stopped"])(
   "a late marker does not restore a %s channel baseline",
   async (change) => {
-    await pendingMention();
+    const event = await pendingMention();
     let finish!: (cursor: string | null) => void;
     io.marker.mockReturnValueOnce(new Promise<string | null>((resolve) => { finish = resolve; }));
+    let alive = true;
     const source = createInboxSpaceSources({
-      accountId: ME, startedAt: Date.now(), active: () => true,
+      accountId: ME, startedAt: Date.now(), active: () => alive,
       changed: new WeakSet(), schedule: vi.fn(), emit: vi.fn(),
       allowed: () => false, spaceName: () => "Tokyo",
     }, () => ({ names: new Map(), friends: new Set() }), {}, vi.fn());
@@ -593,10 +594,13 @@ it.each(["evicted", "hidden", "account", "stopped"])(
     if (change === "evicted") scopedSpaceQueryStore.getState().remove(key);
     if (change === "hidden") channels(0, 0);
     if (change === "account") scopedSpaceQueryStore.getState().activateAccount(BOB);
-    if (change === "stopped") source.stop();
+    if (change === "stopped") alive = false;
     finish("advanced");
     await vi.advanceTimersByTimeAsync(0);
     expect(cursors).toEqual({});
+    // The same account's answer still resolves the row; a switched or stopped reader's does not.
+    const row = inboxStore.getState().document.items.find((item) => item.id === event.id);
+    expect(row?.outcome).toBe(change === "evicted" || change === "hidden" ? "read" : null);
     source.stop();
   },
 );

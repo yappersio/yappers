@@ -19,7 +19,13 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { assertRuntimeE2eExecutable, assertNoticeSinkSupported } from "./runtime-feature.mjs";
+import {
+  assertBackgroundSupported,
+  assertNoticeSinkSupported,
+  assertRuntimeE2eExecutable,
+  BACKGROUND_BROWSER_ARGUMENTS,
+  RUNTIME_BACKGROUND_ENV,
+} from "./runtime-feature.mjs";
 
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
@@ -171,6 +177,10 @@ export async function prepareRuntimeClients(owner, clientIds) {
   return clients;
 }
 
+/**
+ * Clients run off-screen and never take the owner's focus unless a caller passes
+ * `background: false`, which only an explicit foreground opt-in of a smoke may do.
+ */
 export async function launchDesktopClient({
   client,
   executable,
@@ -178,6 +188,7 @@ export async function launchDesktopClient({
   chromium,
   startupTimeoutMs = 60_000,
   extraEnv = {},
+  background = true,
 }) {
   assert.ok(client !== null && typeof client === "object", "client spec is required");
   const expectedExe = path.resolve(executable);
@@ -185,6 +196,11 @@ export async function launchDesktopClient({
     mailboxConfig !== null && mailboxConfig !== undefined ? path.resolve(mailboxConfig) : null;
   const env = { ...process.env, ...extraEnv };
   if (env.HUB_E2E_NOTIFICATION_LOG === undefined) await assertRuntimeE2eExecutable(expectedExe);
+  delete env[RUNTIME_BACKGROUND_ENV];
+  if (background) {
+    await assertBackgroundSupported(expectedExe);
+    env[RUNTIME_BACKGROUND_ENV] = "1";
+  }
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
@@ -212,7 +228,11 @@ export async function launchDesktopClient({
         env.__NV_DISABLE_EXPLICIT_SYNC = "1";
       }
     } else {
-      const browserArguments = [`--remote-debugging-port=${port}`, "--lang=en-US"];
+      const browserArguments = [
+        `--remote-debugging-port=${port}`,
+        "--lang=en-US",
+        ...(background ? BACKGROUND_BROWSER_ARGUMENTS : []),
+      ];
       Object.assign(env, {
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: browserArguments.join(" "),
         WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,

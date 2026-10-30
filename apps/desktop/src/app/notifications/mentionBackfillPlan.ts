@@ -1,3 +1,6 @@
+import type { ScopedQueryEntry } from "../../features/scopedSpaces/scopedSpaceQueryStore";
+import { channelListKnown } from "./inboxSpaceBaselines";
+
 /** One bounded catch-up per run/full invalidation; live looks own ordinary arrivals. */
 export interface BackfillChannel {
   key: string;
@@ -5,6 +8,33 @@ export interface BackfillChannel {
   liveVersion: number;
   pending?: boolean;
   unresolved?: boolean;
+}
+/**
+ * The text channels of every list with rows. A list being refetched (as after each incoming
+ * message) keeps its rows and counts, so the plan neither forgets nor re-reads its channels.
+ */
+export function backfillChannels(
+  entries: readonly ScopedQueryEntry[],
+  unresolved: ReadonlySet<string>,
+  look: (key: string) => { version: number; pending: number },
+): BackfillChannel[] {
+  const channels: BackfillChannel[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "channels" || !channelListKnown(entry)) continue;
+    for (const channel of entry.channels) {
+      if (channel.channelType !== "text") continue;
+      const key = `${entry.spaceId}/${channel.channelId}`;
+      const activity = look(key);
+      channels.push({
+        key,
+        unread: channel.unreadCount,
+        liveVersion: activity.version,
+        pending: activity.pending > 0,
+        unresolved: unresolved.has(key),
+      });
+    }
+  }
+  return channels;
 }
 export class MentionBackfillPlan {
   private observed = new Map<string, { unread: number; liveVersion: number }>();

@@ -307,6 +307,12 @@ fn should_prevent_exit(phase: QuitPhase) -> bool {
 }
 
 pub(crate) fn show_main_window(app: &AppHandle) {
+    // Every summon, tray, second-launch and notification path ends here: an off-screen
+    // harness client never comes onto a screen or takes the owner's focus.
+    #[cfg(feature = "runtime-e2e")]
+    if crate::runtime_e2e::background() {
+        return;
+    }
     if app.state::<QuitCoordinator>().phase() != QuitPhase::Running {
         return;
     }

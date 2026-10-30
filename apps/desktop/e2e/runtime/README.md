@@ -14,17 +14,28 @@ endpoints. Windows builds use `runtime-e2e`; Linux also enables `webdriver`. Sig
 variables are refused, even when empty. Product builds clear `WEBVIEW2_*` overrides.
 Every native CDP entrypoint uses the runtime default and checks its feature marker.
 
-The smoke opens ordinary app windows, needs foreground access for read checks,
-uses isolated accounts and captures would-be notices without OS toasts. It waits
-for committed IndexedDB state before restart and closes all owned clients.
-Steps 1-7 gate. Step 8 is OFF by default; add `--paired-device-read` to open its
-third window. It records `expected-pending` plus `observed: pass/fail`. Cleanup
-and external-request failures always fail.
+Harness clients run off-screen, unfocused and outside the taskbar
+(`HUB_E2E_BACKGROUND=1`, runtime-e2e builds only); the job supervisor also asks
+Windows to show them without activation. A default notification run never
+summons a window; it samples the native foreground after every launch and step
+and stops when a client owns it. Reads use the timeline's own mark-read command.
 
-Deep-links builds an unsigned runtime-e2e NSIS fixture before installation.
-Both Windows install/staging wrappers require `-InstallerPath` from
-`npm --prefix apps/desktop run build:runtime-e2e -- --nsis`; installed payloads
-must match that isolated runtime binary before CDP can start.
-The signed Windows updater verifier has no CDP driving: manually install/start
-its signed fixture and trigger the update, then it checks installed version/hash.
+`--foreground` restores on-screen windows that the smoke summons. It adds the
+viewed-channel read and the in-view mention and DM silence checks. It takes the
+owner's keyboard and mouse focus for minutes: run it only when asked.
+
+The smoke uses isolated accounts and captures would-be notices without OS
+toasts, including one with show-content off. It waits for committed IndexedDB
+state before restart and closes all owned clients. Steps 1-7 gate. Step 8 is OFF
+by default; add `--paired-device-read` to open its third window. It records
+`expected-pending` plus `observed: pass/fail`. Cleanup and external-request
+failures always fail.
+
+Deep-links takes the owner's focus by design (a link must bring the window to
+the front), so it refuses to run without `--foreground`: run it only when asked.
+It installs `npm --prefix apps/desktop run build:runtime-e2e -- --nsis` output,
+or `HUB_DEEP_LINK_INSTALLER`; add `--build` to run that build first.
+Both Windows install/staging wrappers require `-InstallerPath` from the same
+build; installed payloads must match that isolated runtime binary before CDP can
+start. The Windows updater proof is described in `scripts/prove-windows-updater.mjs`.
 Traces and captures stay under ignored `target/desktop-notifications-runtime-smoke/`.

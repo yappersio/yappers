@@ -6,6 +6,8 @@ import {
   assertRuntimeE2eExecutable,
   assertRuntimeE2ePayload,
   assertNoticeSinkSupported,
+  assertBackgroundSupported,
+  RUNTIME_BACKGROUND_ENV,
   RUNTIME_E2E_MARKER,
   runtimeBuildArgs,
   runtimeTargetDirectory,
@@ -50,6 +52,9 @@ try {
   await assertRuntimeE2ePayload(installed, binary, "win32");
   await assertRuntimeE2eExecutable(binary, "win32");
   await assertNoticeSinkSupported(binary, { HUB_E2E_NOTIFICATION_LOG: "capture" });
+  await assert.rejects(assertBackgroundSupported(binary), /requires an unsigned/);
+  await writeFile(binary, `${RUNTIME_E2E_MARKER}${RUNTIME_BACKGROUND_ENV}`);
+  await assertBackgroundSupported(binary);
 } finally {
   await rm(installed, { force: true });
   await rm(binary, { force: true });

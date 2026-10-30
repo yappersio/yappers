@@ -182,6 +182,11 @@ struct WindowBounds {
 /// then on.
 pub(crate) fn install(app: &App) {
     app.manage(WindowBounds::default());
+    // An off-screen harness client is never fitted onto a screen.
+    #[cfg(feature = "runtime-e2e")]
+    if crate::runtime_e2e::background() {
+        return;
+    }
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };

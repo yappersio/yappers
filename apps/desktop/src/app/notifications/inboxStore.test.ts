@@ -31,7 +31,7 @@ const menuEvent = (id: string): InboxEvent => ({
   ext: {},
 });
 
-it.each([null, "other-account"])("owner teardown or account switch to %s releases the trigger", async (next) => {
+it.each([null, "other-account"])("teardown or a switch to %s frees the trigger", async (next) => {
   await activateInbox("owner");
   const trigger = {} as HTMLElement;
   inboxStore.setState({ open: true, opener: trigger });
