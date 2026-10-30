@@ -102,7 +102,7 @@ pub(crate) fn require_latest(
 crate::codec::extensions! {
     /// Request provenance anchor; absent anchors remain decodable but establish no node.
     pub struct RequestPlainExtensions {
-        /// Sender's accepted current manifest identity at signing (critical field 1).
+        /// Certified device's canonical activation anchor; it grants no current authority (field 1).
         1 => author_manifest_id: [u8;32],
     }
 }

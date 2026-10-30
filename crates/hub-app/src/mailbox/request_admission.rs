@@ -58,24 +58,31 @@ pub async fn admit_verified_request(
         let _slot = app
             .reserve_friend_action(event.account, event.peer)
             .map_err(Box::new)?;
-        let (view, receipt) = app
-            .friend_view(event.account, SettleWait::Skip)
-            .map_err(Box::new)?;
-        let catalog = app.mailbox_catalog().map_err(Box::new)?;
-        let now =
-            now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
-        let prepared = app
-            .store()
-            .mailbox()
-            .prepare_incoming_request(&event, &receipt, &view, now, |store| {
-                catalog.pin(store).map(|pin| pin.service_key())
-            })
-            .map_err(Box::new)?;
-        let result = app
-            .store()
-            .mailbox()
-            .commit_incoming_request(prepared)
-            .map_err(Box::new)?;
+        // Trusting a new historical anchor may invalidate this account-view proof once.
+        let mut refresh = true;
+        let result = loop {
+            let (view, receipt) = app
+                .friend_view(event.account, SettleWait::Skip)
+                .map_err(Box::new)?;
+            let catalog = app.mailbox_catalog().map_err(Box::new)?;
+            let now =
+                now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
+            let result = app
+                .store()
+                .mailbox()
+                .prepare_incoming_request(&event, &receipt, &view, now, |store| {
+                    catalog.pin(store).map(|pin| pin.service_key())
+                })
+                .and_then(|prepared| app.store().mailbox().commit_incoming_request(prepared));
+            if refresh
+                && matches!(&result, Err(MailboxError::Relationship(error))
+                    if matches!(error.as_ref(), hub_store::RelationshipStoreError::RetirementCasConflict))
+            {
+                refresh = false;
+                continue;
+            }
+            break result.map_err(Box::new)?;
+        };
         match result {
             IncomingRequestCommit::Blocked => Ok(RequestAdmission::Blocked),
             IncomingRequestCommit::Published(_) => {

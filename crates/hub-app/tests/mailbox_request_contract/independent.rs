@@ -112,12 +112,49 @@ async fn independent_paired_requests_and_reverse_delivery_converge_without_reque
         assert_ne!(first.request_id, second.request_id);
         assert_ne!(first.node, second.node);
         alice_node.shutdown().await;
+        // Both exact requests wait while pairing makes the second author's anchor historical.
+        let (_advance_dir, _, _) = paired::join(&alice.app, &password).await;
+        let anchor = hub_core::ids::ManifestId::from_bytes(
+            second
+                .request
+                .request
+                .decode()
+                .unwrap()
+                .ext
+                .author_manifest_id
+                .unwrap(),
+        );
+        for app in [&bob.app, &bob_sibling] {
+            assert!(
+                app.store()
+                    .manifests()
+                    .get_trusted(alice.id, anchor)
+                    .unwrap()
+                    .is_none()
+            );
+        }
         let operations = alice
             .app
             .current_manifest_authority(alice.id)
             .unwrap()
             .operations()
             .to_vec();
+        let complete =
+            hub_viewbase::ValidatedGovernanceClosure::validate(alice.id, operations.clone())
+                .unwrap();
+        let authority =
+            hub_viewbase::ValidatedMailboxAuthority::validate(alice.id, operations.clone())
+                .unwrap();
+        let prepared = alice_sibling
+            .store()
+            .mailbox()
+            .prepare_control_authority(alice.id, authority)
+            .unwrap();
+        alice_sibling
+            .store()
+            .merge_pairing_governance(complete.validated_manifest(), prepared)
+            .unwrap();
+        alice_sibling.rebuild_account(alice.id, &[]).unwrap();
         for (app, device, requests) in [
             (&bob.app, &bob.device, [&first, &second]),
             (&bob_sibling, &bob_device, [&second, &first]),
