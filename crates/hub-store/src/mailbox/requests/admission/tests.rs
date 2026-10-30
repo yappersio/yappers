@@ -302,3 +302,5 @@ fn a_peer_governance_race_rolls_back_the_document_and_handled_marker() {
             .handled
     );
 }
+
+mod anchor;

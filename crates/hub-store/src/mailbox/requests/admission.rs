@@ -93,12 +93,23 @@ impl MailboxRepository<'_> {
         let closure =
             ValidatedGovernanceClosure::validate(event.peer, current.operations().to_vec())
                 .map_err(|_| MailboxError::PendingAuthority)?;
-        let governance = self
+        let initial = self
             .store
             .peer_governance()
             .prepare_relationship_merge_validated(event.account, event.peer, &closure)
             .map_err(|_| crate::RelationshipStoreError::PeerGovernanceUnavailable)?;
-        authority::validate_node(self, &request, governance.proposed_governance())?;
+        authority::validate_node(self, &request, initial.proposed_governance())?;
+        // Trusting a newly reconstructed anchor changes the manifest-store CAS guards.
+        let governance = self
+            .store
+            .peer_governance()
+            .prepare_relationship_merge_validated(
+                event.account,
+                event.peer,
+                initial.proposed_governance(),
+            )
+            .map_err(|_| crate::RelationshipStoreError::PeerGovernanceUnavailable)?;
+        drop(initial);
         if generation != self.store.database_generation() {
             return Err(MailboxError::StateChanged);
         }

@@ -62,6 +62,18 @@ fn direction(
     let reduced = requests
         .iter()
         .map(|request| {
+            assert!(matches!(
+                f.store
+                    .mailbox()
+                    .resolve_request_anchor(
+                        request,
+                        f.local.authority.operations(),
+                        &governance,
+                        &mut manifests
+                    )
+                    .unwrap(),
+                hub_store::mailbox::requests::RequestAnchorResolution::Ready
+            ));
             reduce_relationship_request(RelationshipRequestInput {
                 freeze_openings: std::sync::Arc::from([]),
                 owner,

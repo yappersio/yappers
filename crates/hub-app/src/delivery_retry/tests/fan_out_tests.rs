@@ -145,8 +145,8 @@ struct FanOutFixture {
 }
 
 impl FanOutFixture {
-    fn new() -> Self {
-        let local = RelationshipAccountFixture::new(LOCAL_MNEMONIC, 101);
+    fn new(local_marker: u8) -> Self {
+        let local = RelationshipAccountFixture::new(LOCAL_MNEMONIC, local_marker);
         let mut peer = RelationshipAccountFixture::new(PEER_MNEMONIC, 81);
         let siblings = add_devices(&mut peer, &SIBLING_MARKERS);
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
@@ -391,7 +391,7 @@ impl FanOutFixture {
 
 #[tokio::test(start_paused = true)]
 async fn fan_out_reaches_every_online_device() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let dialed = Arc::new(Mutex::new(Vec::new()));
     // Each device answers only once all three are dialed: an attempt that dialed one
     // device at a time would time out on the first one instead.
@@ -449,7 +449,7 @@ async fn fan_out_reaches_every_online_device() {
 
 #[tokio::test(start_paused = true)]
 async fn offline_device_gets_mailbox_copy_after_direct_delivery() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let offline = *fixture.peer_endpoints.last().unwrap();
     let (parked_tx, parked_rx) = oneshot::channel::<()>();
     let parked = Arc::new(Mutex::new(Some(parked_tx)));
@@ -511,7 +511,7 @@ async fn offline_device_gets_mailbox_copy_after_direct_delivery() {
 /// peer dials nothing and leaves the copies the mailbox holds alone.
 #[tokio::test(start_paused = true)]
 async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_round() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let more = fixture.enqueue_more(4);
     let dials = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&dials);
@@ -578,7 +578,7 @@ async fn an_unreachable_peer_gets_the_whole_batch_in_its_mailbox_with_one_dial_r
 /// retries instead of being pushed at it.
 #[tokio::test(start_paused = true)]
 async fn a_refused_mailbox_copy_ends_the_batch_for_an_unreachable_peer() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     fixture.enqueue_more(4);
     let refusals = Arc::new(AtomicUsize::new(0));
     let refused = Arc::clone(&refusals);
@@ -693,7 +693,7 @@ fn assert_due(at: Duration, due: Duration) {
 /// timeout; before the hedge the copy waited for that timeout.
 #[tokio::test(start_paused = true)]
 async fn a_silent_peer_with_a_live_link_gets_its_mailbox_copy_at_the_hedge_delay() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let endpoint = fixture.endpoint().await;
     let submits = Arc::new(Mutex::new(Vec::new()));
     let started = Instant::now();
@@ -733,7 +733,7 @@ async fn a_silent_peer_with_a_live_link_gets_its_mailbox_copy_at_the_hedge_delay
 /// starts with the dials.
 #[tokio::test(start_paused = true)]
 async fn a_peer_without_a_live_link_gets_its_mailbox_copy_with_the_dials() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let endpoint = fixture.endpoint().await;
     let submits = Arc::new(Mutex::new(Vec::new()));
     let started = Instant::now();
@@ -767,7 +767,7 @@ async fn a_peer_without_a_live_link_gets_its_mailbox_copy_with_the_dials() {
 /// An online peer that answers within the hedge delay gets no mailbox copy.
 #[tokio::test(start_paused = true)]
 async fn a_receipt_within_the_hedge_delay_leaves_no_mailbox_copy() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let endpoint = fixture.endpoint().await;
     let submits = Arc::new(Mutex::new(Vec::new()));
     let answer_after = MAILBOX_HEDGE_DELAY / 2;
@@ -799,7 +799,7 @@ async fn a_receipt_within_the_hedge_delay_leaves_no_mailbox_copy() {
 /// one, and neither does a later flush.
 #[tokio::test(start_paused = true)]
 async fn a_receipt_during_the_hedged_copy_delivers_once_with_one_mailbox_copy() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let endpoint = fixture.endpoint().await;
     let submits = Arc::new(Mutex::new(Vec::new()));
     let first = fixture.peer_endpoints[0];
@@ -855,7 +855,7 @@ async fn a_receipt_during_the_hedged_copy_delivers_once_with_one_mailbox_copy() 
 /// the outbox recorded while the packet was pending stays the only one.
 #[tokio::test(start_paused = true)]
 async fn receipts_after_a_settled_hedged_copy_deliver_once_with_one_mailbox_copy() {
-    let fixture = FanOutFixture::new();
+    let fixture = FanOutFixture::new(101);
     let endpoint = fixture.endpoint().await;
     let submits = Arc::new(Mutex::new(Vec::new()));
     let answer_after = MAILBOX_HEDGE_DELAY + Duration::from_secs(1);
@@ -913,7 +913,8 @@ fn connection_queued(listener: &std::net::TcpListener) -> bool {
 /// would have shown a connection.
 #[tokio::test(start_paused = true)]
 async fn a_privacy_peer_on_an_untrusted_relay_alone_gets_the_message_in_its_mailbox() {
-    let fixture = FanOutFixture::new();
+    // A separate authorized identity isolates this endpoint's process-wide relay policy.
+    let fixture = FanOutFixture::new(225);
     // The peer's relay: a port that takes connections and answers none.
     let untrusted = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     untrusted.set_nonblocking(true).unwrap();
