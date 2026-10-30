@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { StreamStage } from "./StreamStage";
 import { useCamera } from "./cameraHooks";
@@ -9,6 +9,7 @@ import { useCallStrip, type CallStripModel } from "./useCallStrip";
 import { callRoster } from "./callPeopleModel";
 import { CallCameraPicture, CallCameraPager } from "./CallMediaViews";
 import { CallParticipant } from "./CallParticipant";
+import { CallStageHandle } from "./CallStageHandle";
 import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
 
 /**
@@ -51,7 +52,8 @@ function CallStage({ model }: { model: CallStripModel }) {
   const watchedName = model.people.find(person =>
     person.accountId === watch.sharer?.accountId)?.name;
   const list = mobile || compact || state.mode === "screen";
-  return <div className="call-surface" data-mobile={mobile || undefined}>
+  const surface = useRef<HTMLDivElement>(null);
+  return <><div ref={surface} className="call-surface" data-mobile={mobile || undefined}>
     {state.mode === "screen" ? <StreamStage name={watchedName ?? model.name} /> : <>
       <ul data-call-camera-grid="">
         {pictures.map(person => <CallParticipant key={person.key}
@@ -66,5 +68,8 @@ function CallStage({ model }: { model: CallStripModel }) {
       {roster.map(person => <CallParticipant key={person.key} person={person}
         scope={model.scope} dm={dm} compact={list} />)}
     </ul>
-  </div>;
+  </div>
+  {!mobile && <CallStageHandle surface={surface} kind={model.scope.kind === "dm" ? "dm" : "space"}
+    content={`${state.mode}:${list}:${[...pictures, ...roster].map(person => person.key)}`} />}
+  </>;
 }

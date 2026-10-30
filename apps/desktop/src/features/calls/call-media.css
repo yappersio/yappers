@@ -141,17 +141,45 @@
     --voice-pitch:200px;
     --voice-gap:var(--hub-space-3);
     --call-picture-h:min(26dvh,208px);
-    max-block-size:min(38dvh,320px);
     overflow:auto;
     padding:var(--hub-space-2);
-    border-block-end:1px solid var(--hub-line-default);
   }
+  /* A desktop stage takes the height its handle sets (`CallStageHandle`), and is the frame its
+     rows are measured in. */
   .call-surface:not([data-mobile]) {
-    resize:vertical;
-    min-block-size:120px;
+    position:relative;
+    block-size:var(--call-stage-h,auto);
   }
   .call-surface[data-mobile] {
     --voice-pitch:100%;
+    max-block-size:min(38dvh,320px);
+    border-block-end:1px solid var(--hub-line-default);
+  }
+  /* The stage's bottom edge: a full-width bar with a grip, never the native corner. */
+  .call-stage-handle {
+    position:relative;
+    block-size:var(--hub-space-2);
+    border-block-start:1px solid var(--hub-line-default);
+    cursor:row-resize;
+    touch-action:none;
+  }
+  .call-stage-handle::after {
+    content:"";
+    position:absolute;
+    inset-block-start:50%;
+    inset-inline-start:50%;
+    inline-size:var(--hub-space-8);
+    block-size:3px;
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-line-strong);
+    transform:translate(-50%,-50%);
+  }
+  .call-stage-handle:is(:hover,:focus-visible,[data-dragging])::after {
+    background:var(--hub-accent);
+  }
+  .call-stage-handle:focus-visible {
+    outline:none;
+    box-shadow:var(--hub-focus-ring);
   }
   .call-surface[data-mobile]:has([data-call-camera-grid] > :nth-child(3)) {
     --call-picture-h:min(12dvh,100px);

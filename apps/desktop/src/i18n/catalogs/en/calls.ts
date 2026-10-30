@@ -43,6 +43,7 @@ export const callsMessages = {
 
   // The calling and in-call view in the conversation.
   stageLabel: (name: string) => `Voice call with ${name}`,
+  resizeStage: "Resize the call",
   calling: "Calling…",
   ringing: "Ringing…",
   connecting: "Connecting…",
