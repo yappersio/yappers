@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { ScopedQueryEntry } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { channelSummary, spaceSummary } from "./notificationFixtures";
-import { pruneInboxSpaceBaselines } from "./inboxSpaceBaselines";
+import { pruneInboxSpaceBaselines, readableInboxSpaceSources } from "./inboxSpaceBaselines";
 
 const ready = { status: "ready", requestGeneration: 1, errorCode: null } as const;
 function fixture() {
@@ -26,50 +26,84 @@ function fixture() {
   } };
   const sizes = () => [baselines.ownNames.size, baselines.rolesSeen.size,
     baselines.voiceSeen.size, Object.keys(baselines.cursors).length];
-  return { baselines, query, sizes };
+  const changed = new WeakSet<object>();
+  const prune = () => {
+    const readable = readableInboxSpaceSources(query, "me");
+    pruneInboxSpaceBaselines(readable, baselines, changed);
+    return readable;
+  };
+  return { baselines, query, sizes, changed, prune };
 }
+const list = (spaces: ReturnType<typeof spaceSummary>[]): ScopedQueryEntry => ({
+  ...ready, kind: "spaceList", syncing: [], spaces,
+});
 
-it("releases each baseline with its cached source while retaining other live sources", () => {
-  const { baselines, query, sizes } = fixture();
-  pruneInboxSpaceBaselines(query, "me", baselines);
+it("releases voice and cursor baselines with their sources; own name and role outlive them", () => {
+  const { query, sizes, prune } = fixture();
+  prune();
   expect(sizes()).toEqual([1, 1, 1, 1]);
   delete query.entries.members;
-  pruneInboxSpaceBaselines(query, "me", baselines);
-  expect(sizes()).toEqual([0, 0, 1, 1]);
+  prune();
+  expect(sizes()).toEqual([1, 1, 1, 1]);
   delete query.entries.voice;
   delete query.entries.messages;
   delete query.entries.channels;
-  pruneInboxSpaceBaselines(query, "me", baselines);
-  expect(sizes()).toEqual([0, 0, 0, 0]);
+  prune();
+  expect(sizes()).toEqual([1, 1, 0, 0]);
 });
 
-it.each(["left", "archived", "absent"])("releases a %s Space despite stale cached entries", (state) => {
-  const { baselines, query, sizes } = fixture();
-  query.entries[SCOPED_SPACE_LIST_KEY] = { ...ready, kind: "spaceList", syncing: [],
-    spaces: state === "absent" ? [] : [spaceSummary({
-      spaceId: "s", isMember: state !== "left", archived: state === "archived",
-    })],
-  };
-  const { entries } = pruneInboxSpaceBaselines(query, "me", baselines);
-  expect(entries.map((entry) => entry.kind)).toEqual(["spaceList"]);
+it.each(["left", "archived", "absent"])("releases a %s Space despite cached entries", (state) => {
+  const { query, sizes, prune } = fixture();
+  query.entries[SCOPED_SPACE_LIST_KEY] = list(state === "absent" ? [] : [spaceSummary({
+    spaceId: "s", isMember: state !== "left", archived: state === "archived",
+  })]);
+  expect(prune().entries.map((entry) => entry.kind)).toEqual(["spaceList"]);
   expect(sizes()).toEqual([0, 0, 0, 0]);
 });
 
 it("releases deleted or hidden channels even while their old pages remain cached", () => {
-  const { baselines, query, sizes } = fixture();
-  query.entries.channels = { ...ready, kind: "channels", spaceId: "s", categories: [], channels: [] };
-  const { entries, channels } = pruneInboxSpaceBaselines(query, "me", baselines);
+  const { query, sizes, prune } = fixture();
+  query.entries.channels = {
+    ...ready, kind: "channels", spaceId: "s", categories: [], channels: [],
+  };
+  const { entries, channels } = prune();
   expect(entries.map((entry) => entry.kind)).toEqual(["members", "channels"]);
   expect(channels.size).toBe(0);
   expect(sizes()).toEqual([1, 1, 0, 0]);
 });
 
-it("releases every baseline on query eviction and account switch", () => {
+it("a channel list whose first load failed hides none of the Space's entries", () => {
+  const { query, sizes, prune } = fixture();
+  query.entries.channels = {
+    ...ready, status: "error", errorCode: "x", kind: "channels", spaceId: "s", categories: [],
+    channels: [],
+  };
+  expect(prune().entries.map((entry) => entry.kind)).toEqual([
+    "members", "voiceParticipants", "channels", "messages",
+  ]);
+  expect(sizes()).toEqual([1, 1, 1, 1]);
+});
+
+it("an archived Space's members and voice entries are read again when it returns", () => {
+  const { query, changed, prune } = fixture();
+  const { members, voice } = query.entries;
+  if (members.kind !== "members" || voice.kind !== "voiceParticipants") throw new Error("fixture");
+  for (const source of [members, members.members, voice, voice.participants]) changed.add(source);
+  query.entries[SCOPED_SPACE_LIST_KEY] = list([spaceSummary({ spaceId: "s", archived: true })]);
+  prune();
+  query.entries[SCOPED_SPACE_LIST_KEY] = list([spaceSummary({ spaceId: "s" })]);
+  prune();
+  for (const source of [members, members.members, voice, voice.participants]) {
+    expect(changed.has(source)).toBe(false);
+  }
+});
+
+it("releases every baseline on an account switch; eviction keeps own name and role", () => {
   for (const change of ["eviction", "account"] as const) {
-    const { baselines, query, sizes } = fixture();
+    const { query, sizes, prune } = fixture();
     if (change === "eviction") query.entries = {};
     else query.accountId = "other";
-    expect(pruneInboxSpaceBaselines(query, "me", baselines).entries).toEqual([]);
-    expect(sizes()).toEqual([0, 0, 0, 0]);
+    expect(prune().entries).toEqual([]);
+    expect(sizes()).toEqual(change === "eviction" ? [1, 1, 0, 0] : [0, 0, 0, 0]);
   }
 });

@@ -56,6 +56,7 @@ describe("DmCallIncomingCard", () => {
     return markup(
       <DmCallIncomingCard
         peerAccountId={PEER}
+        video={false}
         name="Aiko Tanaka"
         leaves={null}
         pending={null}
@@ -309,7 +310,8 @@ describe("DmCallLine", () => {
     return {
       callId: CALL_ID,
       peerAccountId: PEER,
-      direction: "incoming",
+      video: false,
+    direction: "incoming",
       outcome,
       startedAtMs: 1_000,
       connectedAtMs: null,
@@ -358,7 +360,7 @@ describe("DmCallLine", () => {
 
 describe("DmCallButtonView", () => {
   const button = (state: DmCallButtonState) =>
-    markup(<DmCallButtonView state={state} name="Aiko Tanaka" onStart={() => {}} />);
+    markup(<DmCallButtonView video={false} state={state} name="Aiko Tanaka" onStart={() => {}} />);
 
   it("starts a call when nothing is in the way", () => {
     expect(isDisabled(button("ready"), "Start a voice call with Aiko Tanaka")).toBe(false);
@@ -383,7 +385,7 @@ describe("DmCallButtonView", () => {
 
   it("speaks Turkish", () => {
     const html = markup(
-      <DmCallButtonView state="ready" name="Aiko Tanaka" onStart={() => {}} />,
+      <DmCallButtonView video={false} state="ready" name="Aiko Tanaka" onStart={() => {}} />,
       "tr",
     );
     expect(byRole(html, "button", "Aiko Tanaka kişisini sesli ara")).not.toBeNull();

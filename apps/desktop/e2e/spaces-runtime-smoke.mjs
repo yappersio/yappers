@@ -27,7 +27,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,7 +83,6 @@ let bob = null;
 let failure = null;
 
 assert.notEqual(path.resolve(aliceDataDir), path.resolve(bobDataDir));
-await access(desktopExecutable);
 await assertRuntimeE2eExecutable(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });

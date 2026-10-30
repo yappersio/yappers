@@ -174,7 +174,7 @@ function bandOf(list: HTMLElement, vertical: boolean): Band {
  * its items: the shell's titlebar keeps presses on its gaps for the window drag, so the items'
  * list sees none of them there (owner 2026-10-03). `over` says whether the wheel was over the
  * list's own items or elsewhere in the band. A control of another region over the band (the
- * search pill, the window controls) keeps its wheel.
+ * search button, the window controls) keeps its wheel.
  */
 export function listenBandWheel(
   list: HTMLElement,

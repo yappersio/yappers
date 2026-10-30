@@ -47,7 +47,8 @@ export function InboxRow({
 }) {
   const { locale } = useI18n();
   const text = inboxCopy(locale);
-  const parts = inboxTitleParts(item.kind, locale, actor.name, item.count);
+  const parts = inboxTitleParts(item.kind, locale, actor.name, item.count,
+    item.source.type === "call" && item.source.video === true);
   const unread = inboxUnread(item);
   const [negativeBusy, setNegativeBusy] = useState(false);
   const rowRef = useRef<HTMLElement>(null);
@@ -62,7 +63,8 @@ export function InboxRow({
   function fallbackFocus() {
     return rowRef.current
       ?? document.querySelector<HTMLElement>("[data-inbox-item]")
-      ?? document.querySelector<HTMLElement>("[data-inbox-bell]");
+      // The last row gone, focus stays in the open dialog rather than behind it.
+      ?? document.querySelector<HTMLElement>("[data-inbox-centre] button");
   }
   function remove() {
     const row = rowRef.current;

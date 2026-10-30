@@ -10,7 +10,12 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import { DEFAULT_APPEARANCE, type AppearanceDocument, type PickerChoice } from "./appearanceSchema";
+import {
+  APPEARANCE_VERSION,
+  DEFAULT_APPEARANCE,
+  type AppearanceDocument,
+  type PickerChoice,
+} from "./appearanceSchema";
 import { readAppearanceWithState, writeAppearance } from "./appearanceStorage";
 import { parseTerminalColors } from "./terminalColors";
 
@@ -50,8 +55,11 @@ export interface AppearanceStoreOptions {
  * user's own choice.
  */
 function clearTunedFlags(base: AppearanceDocument, patch: AppearancePatch): AppearanceDocument {
-  const next: AppearanceDocument = { ...base, ...patch, version: 1,
-    terminalColors: parseTerminalColors(patch.terminalColors ?? base.terminalColors) ?? base.terminalColors };
+  const next: AppearanceDocument = {
+    ...base, ...patch, version: APPEARANCE_VERSION,
+    terminalColors:
+      parseTerminalColors(patch.terminalColors ?? base.terminalColors) ?? base.terminalColors,
+  };
   if (patch.autoTuned !== undefined) return next;
   return {
     ...next,
@@ -102,7 +110,9 @@ export function createAppearanceStore(options: AppearanceStoreOptions): StoreApi
         const { committed, preview } = get();
         const next = { ...committed, ...choice, pickedAt: options.now() };
         const pending = preview === null ? null : { ...preview, ...choice, pickedAt: next.pickedAt };
-        const rendering = ["material", "motion", "portals", "ambient", "density"] as const;
+        const rendering = [
+          "material", "motion", "portals", "ambient", "density", "relayLabels",
+        ] as const;
         const hasPreview = pending !== null && (
           rendering.some((key) => pending[key] !== next[key]) ||
           pending.terminalColors.ink !== next.terminalColors.ink ||

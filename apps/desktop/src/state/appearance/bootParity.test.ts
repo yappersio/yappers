@@ -26,6 +26,10 @@ const BOOT_SOURCE = readFileSync(
   "utf8",
 );
 
+const COLOR_SOURCE = readFileSync(
+  new URL("../../../public/boot-terminal-colors.js", import.meta.url), "utf8",
+);
+
 /** A Storage whose stored items are its own enumerable properties, like the real one. */
 class FakeStorage implements Storage {
   [name: string]: unknown;
@@ -107,7 +111,7 @@ function runBoot(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
     matchMedia: (query: string) => ({ matches: active.has(query) }),
     devicePixelRatio: env.dpr,
   };
-  new Function("window", "document", BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
+  new Function("window", "document", COLOR_SOURCE + BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
   return root;
 }
 
@@ -146,6 +150,8 @@ const STORED: Array<[string, string | null]> = [
   ["invalid pair syntax", doc({ terminalColors: { ink: "red", paper: "#ffffff" } })],
   ["threshold at night", doc({ selection: { kind: "auto", day: "sky-light", night: "terminal-dark" } })],
   ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
+  ["relay without labels",
+    doc({ selection: { kind: "fixed", look: "relay-dark" }, relayLabels: "off" })],
   ["match windows sky", doc({ selection: { kind: "auto", day: "sky-light", night: "sky-dark" } })],
   ["day and night lens and pixel", doc({ selection: { kind: "auto", day: "lens-light", night: "pixel-dark" } })],
   [
@@ -158,6 +164,7 @@ const STORED: Array<[string, string | null]> = [
       portals: "quick",
       ambient: "low",
       density: "compact",
+      relayLabels: "off",
       autoTuned: { material: true, ambient: false },
       pickedAt: 1_758_800_000_000,
     }),
@@ -171,7 +178,8 @@ const STORED: Array<[string, string | null]> = [
   ["selection with an extra key", doc({ selection: { kind: "fixed", look: "sky-dark", day: "sky-light" } as never })],
   ["auto tuned with an extra key", doc({ autoTuned: { material: true, ambient: true, motion: true } as never })],
   ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
-  ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
+  ["version 1", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 1 })],
+  ["unknown relay labels", doc({ relayLabels: "icons" as "on" })],
   ["array", "[]"],
   ["null", "null"],
   ["not JSON", "{\"version\":1,"],
@@ -194,8 +202,10 @@ for (let mask = 0; mask < 16; mask += 1) {
 }
 
 describe("boot-appearance.js parity with the app", () => {
-  it("keeps the shared colour guard and pre-paint bootstrap under 6 KiB", () => {
-    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(6_144);
+  it("keeps the pre-paint bootstrap under 2 KiB", () => {
+    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_048);
+    expect(new TextEncoder().encode(COLOR_SOURCE + BOOT_SOURCE).byteLength)
+      .toBeLessThanOrEqual(6_144);
   });
 
   for (const [name, stored] of STORED) {
@@ -229,6 +239,14 @@ describe("boot-appearance.js parity with the app", () => {
     }
   });
 
+  it("does not read a version 1 document under its old key", () => {
+    const v1 = { ...DEFAULT_APPEARANCE, version: 1, relayLabels: undefined,
+      selection: { kind: "fixed", look: "relay-dark" } };
+    const storage = new FakeStorage({ "hub.appearance.v1": JSON.stringify(v1) });
+    const defaults = snapshot(runApp(new FakeStorage({}), ENVS[0]));
+    expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaults);
+  });
+
   it("never writes the document itself", () => {
     const storage = new FakeStorage({});
     runBoot(storage, ENVS[0]);
@@ -239,7 +257,7 @@ describe("boot-appearance.js parity with the app", () => {
 describe("boot-appearance.js against a hostile platform", () => {
   function bootWith(fakeWindow: object): FakeRoot {
     const root = fakeRoot();
-    new Function("window", "document", BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
+    new Function("window", "document", COLOR_SOURCE + BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
     return root;
   }
   const defaults = () => snapshot(runApp(new FakeStorage({}), ENVS[0]));

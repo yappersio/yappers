@@ -374,36 +374,14 @@
 /* ============================================================================================ */
 /* Night Transit: the call drawn as a line, people are stations (mockup `.vstage`, `.vp`).       */
 
+/* The category owns the track; the row's upper curve feeds one roster branch. */
 .hub-exp-night .hub-scope-voice-channel.hub-part-row {
-  block-size: 30px;
+  margin-block: 0;
   gap: 0;
-  padding: 0 8px 0 36px;
+  padding: 0 8px 0 var(--night-branch-x);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
   font: 400 14.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-night .hub-scope-voice-channel.hub-part-row::before {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: 12px;
-  inline-size: 8px;
-  border-inline: 2px solid var(--night-line, var(--hub-accent));
-  opacity: 0.5;
-}
-
-.hub-exp-night .hub-scope-voice-channel.hub-part-row::after {
-  content: "";
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-start: 9px;
-  inline-size: 14px;
-  block-size: 10px;
-  margin-block-start: -5px;
-  border: 2.5px solid var(--night-line, var(--hub-accent));
-  border-radius: var(--hub-radius-xs);
-  background: var(--hub-surface-raised);
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-row:hover {
@@ -415,23 +393,10 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-night .hub-scope-voice-channel.hub-part-row[data-connected="true"]::after {
-  background: var(--night-line, var(--hub-accent));
-}
-
 .hub-exp-night .hub-scope-voice-channel.hub-part-row[data-active] {
   background: var(--hub-surface-selected);
   box-shadow: none;
   font-weight: 600;
-}
-
-.hub-exp-night .hub-scope-voice-channel.hub-part-row[data-active]::after {
-  inset-inline-start: 8px;
-  inline-size: 16px;
-  block-size: 12px;
-  margin-block-start: -6px;
-  border: 3px solid var(--night-line, var(--hub-accent));
-  background: var(--hub-text-primary);
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-icon {
@@ -454,7 +419,24 @@
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-participants {
+  position: relative;
   margin: 0;
+  padding-block-end: 10px;
+}
+
+.hub-exp-night .hub-scope-voice-channel.hub-part-participants::before {
+  content: "";
+  position: absolute;
+  inset-block-start: calc(-1 * var(--night-voice-half));
+  inset-block-end: 0;
+  inset-inline-start: calc(var(--night-rail-x) + 1.5 * var(--night-rail-w));
+  inline-size: calc(var(--night-branch-x) - var(--night-rail-x) - 1.5 * var(--night-rail-w));
+  border-block: var(--night-rail-w) solid var(--night-line, var(--hub-accent));
+  border-inline-end: var(--night-rail-w) solid var(--night-line, var(--hub-accent));
+  border-start-end-radius: 10px;
+  border-end-end-radius: 10px;
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 /* Riders hang off the channel's own branch (`.rider`): first names, "you" in small grey. */
@@ -462,40 +444,37 @@
   position: relative;
   gap: 8px;
   block-size: 28px;
-  padding: 0 8px 0 56px;
+  padding: 0 8px 0 calc(var(--night-branch-x) + 36px);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
   font: 400 13.5px/1 var(--hub-font-ui);
 }
 
-.hub-exp-night .hub-scope-voice-participant.hub-part-root::before {
-  content: "";
+.hub-exp-night .hub-scope-voice-participant.hub-part-root > .hub-scope-avatar {
   position: absolute;
-  inset-block: 0;
-  inset-inline-start: 12px;
-  inline-size: 8px;
-  border-inline: 2px solid var(--night-line, var(--hub-accent));
-  opacity: 0.5;
+  inset-block-start: 4px;
+  inset-inline-start: calc(var(--night-branch-x) + 8px);
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-branch {
   position: absolute;
-  inset-block: 0;
-  inset-inline-start: 35px;
+  inset-inline-start: calc(var(--night-branch-x) - var(--night-rail-w) / 2);
+  inset-block-start: calc(14px - var(--night-rail-w) / 2);
   display: block;
-  inline-size: 2px;
+  inline-size: 6px;
+  block-size: var(--night-rail-w);
   background: var(--night-line, var(--hub-accent));
-  opacity: 0.55;
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--hub-motion-micro), opacity var(--hub-motion-micro);
+  :root[data-hub-motion="reduced"] & { transition: none; }
 }
 
-.hub-exp-night .hub-scope-voice-participant.hub-part-root[data-last] .hub-part-branch {
-  inset-block-end: 50%;
-}
-
-.hub-exp-night .hub-scope-voice-participant.hub-part-root > .hub-scope-avatar {
-  position: absolute;
-  inset-block-start: 4px;
-  inset-inline-start: 26px;
+.hub-exp-night .hub-scope-voice-participant.hub-part-root[data-speaking="true"] > .hub-part-branch {
+  transform: none;
+  opacity: 1;
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-root:hover {

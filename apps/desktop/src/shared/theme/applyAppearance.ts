@@ -17,6 +17,7 @@ import type {
   AppearanceDocument,
   AppearanceMaterial,
   AppearancePortals,
+  AppearanceRelayLabels,
 } from "../../state/appearance/appearanceSchema";
 import { appearanceStore, currentDocument } from "../../state/appearance/appearanceStore";
 import { resolveLook } from "../../state/appearance/resolveLook";
@@ -42,6 +43,7 @@ export interface EffectiveAppearance {
   portals: AppearancePortals;
   ambient: AppearanceAmbient;
   density: AppearanceDensity;
+  relayLabels: AppearanceRelayLabels;
   dpr: number;
 }
 
@@ -98,6 +100,7 @@ export function resolveEffective(document: AppearanceDocument, env: AppearanceEn
     portals: motion === "reduced" ? "off" : document.portals,
     ambient,
     density: document.density,
+    relayLabels: document.relayLabels,
     dpr: env.dpr,
   };
 }
@@ -111,6 +114,7 @@ export function effectiveEqual(a: EffectiveAppearance, b: EffectiveAppearance): 
     a.ambient === b.ambient &&
     a.density === b.density &&
     a.dpr === b.dpr &&
+    a.relayLabels === b.relayLabels &&
     a.terminalColors.ink === b.terminalColors.ink &&
     a.terminalColors.paper === b.terminalColors.paper
   );

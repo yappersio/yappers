@@ -1,8 +1,13 @@
-import { relayCutContract } from "./relay-cut-contract.mjs";
 // Run from apps/desktop against an already running local mocked preview.
 // node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port]
 import { chromium } from "playwright-core";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { collectHeaderIntegrity } from "./header-integrity-audit.mjs";
+import { collectHeaderContent } from "./header-content-audit.mjs";
+import { relayCutContract } from "./relay-cut-contract.mjs";
+import { collectHeaderGaps } from "./header-gap-audit.mjs";
+import { collectHeaderBadges } from "./header-badge-audit.mjs";
+import { collectHeaderLogo } from "./header-logo-audit.mjs";
 
 if (process.argv.includes("--help")) {
   console.log("Usage: node e2e/preview/desktop-shell-audit.mjs [output-name] [all|look-list] [port=1430] [scenario-list] [width-list]");
@@ -18,7 +23,8 @@ for (const look of looks) if (!supportedLooks.includes(look)) throw new Error(`U
 const configuration = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
 const { minWidth: minimumWidth, minHeight: minimumHeight } = configuration.app.windows.find(window => window.label === "main");
 const maximumWidth = 1920;
-const scenarios = (process.argv[5] ?? "workspaces-three").split(",");
+// The busy world at every width step, and the empty world (no Spaces: the dock's actions).
+const scenarios = (process.argv[5] ?? "workspaces-three,empty").split(",");
 const widthStep = 50;
 const widths = process.argv[6] ? process.argv[6].split(",").map(Number) : [...new Set([
   ...Array.from({ length: Math.floor((maximumWidth - minimumWidth) / widthStep) + 1 }, (_, i) => minimumWidth + i * widthStep),
@@ -34,6 +40,22 @@ await writeFile(`${root}/configuration.json`, JSON.stringify({ minimumWidth, min
 
 /** Ambient artwork can continue; moving control boxes must settle after resize. */
 async function waitForHeaderLayout(page) {
+  // Logo centring is measured at rest, after its intentional notification hop.
+  await page.waitForFunction(
+    () => !document.querySelector('header [data-scope="brand-bird"][data-notifying]'),
+    undefined, { timeout: 10_000 });
+  // Running finite header transitions (the arc re-standing after a resize) end before anything
+  // is read; one still running after 2 s is reported rather than waited on forever.
+  const stuck = await page.evaluate(() => {
+    const running = (document.querySelector('header[data-region="banner"]')
+      ?.getAnimations({ subtree: true }) ?? []).filter(animation =>
+      animation.playState === "running" &&
+      Number.isFinite(animation.effect?.getComputedTiming().endTime));
+    return Promise.race([
+      Promise.all(running.map(animation => animation.finished.catch(() => {}))).then(() => false),
+      new Promise(resolve => setTimeout(() => resolve(true), 2000)),
+    ]);
+  });
   await page.evaluate(() => new Promise(resolve => {
     let previous = "", stable = 0, frames = 0;
     const tick = () => {
@@ -50,6 +72,7 @@ async function waitForHeaderLayout(page) {
     };
     requestAnimationFrame(tick);
   }));
+  return stuck;
 }
 
 /** This function runs in the page; its helpers deliberately have no Node closure. */
@@ -160,16 +183,27 @@ function collectHeaderLayout() {
     }
   }
   const stage = document.querySelector('[data-scope="shell"][data-part="stage"]');
-  if (document.documentElement.classList.contains("hub-exp-horizon") && logicalWidth >= 900) {
+  if (document.documentElement.classList.contains("hub-exp-horizon")) {
     const scale = shell.getBoundingClientRect().width / logicalWidth;
-    const labels = [...switcher.querySelectorAll('[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
-      .filter(e => e.checkVisibility({ opacityProperty: true }) && parseFloat(getComputedStyle(e).opacity) > .05);
-    const bottom = Math.max(...labels.map(e => e.getBoundingClientRect().bottom));
+    // What reaches below the bar: the orbit's labels, or the empty dock's actions (their framed
+    // boxes, not the names inside) in their lane below 900 px. With none, the empty dock sits
+    // in the bar's row and the panels keep the gutter from the bar itself.
+    const barBottom = header.getBoundingClientRect().bottom;
+    const labels = [...switcher.querySelectorAll(
+      '[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
+      .map(e => e.closest("[data-switcher-item]") ?? e)
+      .filter(e => e.checkVisibility({ opacityProperty: true }) &&
+        parseFloat(getComputedStyle(e).opacity) > .05 &&
+        e.getBoundingClientRect().bottom > barBottom);
+    const bottom = labels.length ? Math.max(...labels.map(e => e.getBoundingClientRect().bottom))
+      : barBottom;
     const gap = stage.getBoundingClientRect().top - bottom;
     const wanted = parseFloat(getComputedStyle(stage).getPropertyValue("--hub-shell-gutter")) * scale;
     if (Number.isFinite(bottom) && Math.abs(gap-wanted)>2)
       issues.push({ kind: "orbit-panel-gap", gap, wanted });
-    for (const planet of switcher.querySelectorAll('[data-arc]:not([data-far]) [data-switcher-item]')) {
+    // The curve has no 56 px lane: below 900 px the beacons stand in their own row.
+    const planets = '[data-part="list"] > [data-arc]:not([data-far]) [data-switcher-item]';
+    if (logicalWidth >= 900) for (const planet of switcher.querySelectorAll(planets)) {
       const r = planet.getBoundingClientRect(), x=(r.left+r.right)/2/scale;
       const curve=3250-Math.sqrt(3200**2-(x-logicalWidth/2)**2);
       if (Math.abs((r.top+r.bottom)/2/scale-curve)>2)
@@ -187,19 +221,24 @@ function collectHeaderLayout() {
 }
 
 const results = [], jobs = [...looks];
+// Relay also runs with its tab labels off (Settings > Appearance), the icon-only row.
+const variants = look => look === "relay-dark" ? [{}, { relayLabels: "off" }] : [{}];
 async function worker() {
   const browser = await chromium.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true });
   try {
     for (;;) {
       const look = jobs.shift();
       if (!look) break;
-      for (const scenario of scenarios) for (const locale of ["en", "tr"]) for (const zoom of [1, 1.5]) {
+      for (const scenario of scenarios) for (const variant of variants(look))
+      for (const locale of ["en", "tr"]) for (const zoom of [1, 1.5]) {
         const context = await browser.newContext({ viewport: { width: minimumWidth, height: 900 } });
         // The audit never contacts a remote source or starts a preview service.
         await context.route("**/*", route => route.request().url().startsWith(previewUrl) ? route.continue() : route.abort());
         try {
           const page = await context.newPage();
-          await page.goto(previewUrl + "?" + new URLSearchParams({ scenario, route: "/workspaces", look, locale, chatMode: "spaces" }));
+          const params = { scenario, route: "/workspaces", look, locale, chatMode: "spaces",
+            ...variant };
+          await page.goto(previewUrl + "?" + new URLSearchParams(params));
           await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
           await page.evaluate(() => window.__HUB_PREVIEW__.ready);
           await page.evaluate(value => { document.documentElement.style.zoom = String(value); }, zoom);
@@ -210,12 +249,22 @@ async function worker() {
           for (const height of [900, minimumHeight]) for (const width of scenarioWidths) {
             await page.setViewportSize({ width, height });
             await page.waitForTimeout(180);
-            await waitForHeaderLayout(page);
+            const stuck = await waitForHeaderLayout(page);
             if (scenario === "desktop-dock-hover") {
               const create=page.locator('[data-switcher-item="create"]');
               if (await create.count()) { await create.hover(); await page.waitForTimeout(200); }
             }
-            results.push({ look, locale, scenario, zoom, width, height, ...await page.evaluate(collectHeaderLayout) });
+            const layout = await page.evaluate(collectHeaderLayout);
+            const gaps = await page.evaluate(collectHeaderGaps);
+            const badges = await page.evaluate(collectHeaderBadges);
+            const logo = await page.evaluate(collectHeaderLogo);
+            const content = await page.evaluate(collectHeaderContent);
+            const integrity = await page.evaluate(collectHeaderIntegrity);
+            results.push({ look, ...variant, locale, scenario, zoom, width, height, ...layout,
+              gaps: gaps.gaps, badges: badges.badges, logo: logo.marks,
+              issues: [...stuck ? [{ kind: "header-animation-stuck" }] : [], ...layout.issues,
+                ...gaps.issues, ...badges.issues, ...logo.issues,
+                ...content.issues, ...integrity.issues] });
           }
         } finally { await context.close(); }
       }
@@ -230,9 +279,14 @@ const summary = looks.map(look => {
   const cases = results.filter(result => result.look === look);
   return {
     look, cases: cases.length,
+    issueCases: cases.filter(result => result.issues.length).length,
     overlapCases: cases.filter(result => result.issues.some(issue => issue.kind === "overlap")).length,
     outsideCases: cases.filter(result => result.issues.some(issue => issue.kind === "outside")).length,
     cutLabelCases: cases.filter(result => result.issues.some(issue => issue.kind === "cut-label")).length,
+    gapCases: cases.filter(result => result.issues.some(issue => issue.kind === "header-gap")).length,
+    badgeCases: cases.filter(result => result.issues.some(issue => issue.kind.startsWith("badge-"))).length,
+    logoCases: cases.filter(result => result.issues.some(issue => issue.kind.startsWith("logo-"))).length,
+    maximumGap: Math.max(0, ...cases.flatMap(result => result.gaps.map(gap => gap.gap))),
     voicePillCases: cases.filter(result => result.voicePill).length,
   };
 });
@@ -240,5 +294,6 @@ await writeFile(`${root}/summary.json`, JSON.stringify(summary, null, 2));
 console.log(JSON.stringify(summary));
 const failures = workers.filter(result => result.status === "rejected");
 for (const failure of failures) console.error(failure.reason);
-if (failures.length || results.some(result => result.issues.length) || results.length !== looks.length * scenarios.reduce((total, scenario) =>
+const runs = looks.reduce((total, look) => total + variants(look).length, 0);
+if (failures.length || results.some(result => result.issues.length) || results.length !== runs * scenarios.reduce((total, scenario) =>
   total + (process.argv[6] || scenario === "workspaces-three" ? widths.length : 7),0) * 8) process.exitCode = 1;

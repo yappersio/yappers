@@ -46,12 +46,10 @@
    SHELL GRID (4.6 "Shell", 9.9): 40 title bar; 96 doors, 264 nav, stage, 272 context.
    ====================================================================== */
 .hub-exp-relay .hub-scope-shell.hub-part-root {
-  --hub-sysnav-labels: always;
   /* The doors stack: menus, the folder popover and the peek open beside them. */
   --hub-switcher-orientation: vertical;
   /* The status line states the node id, the jump and the call's paths. */
   --hub-status-detail: full;
-  --hub-search-copy: jump;
   /* The Peers button (the channel tools) toggles the docked column; the shell's toggle is for the overlay. */
   --hub-context-toggle: overlay;
   --hub-chrome-bg: var(--hub-surface-chrome-solid);
@@ -79,6 +77,8 @@
     ". doors . nav . stage . context ."
     ". . . . . . . . .";
   background: var(--hub-surface-reading-solid);
+  /* The doors hang from the full bar height (their height reads it): no short-window bar. */
+  --_chrome-h: var(--hub-layout-chrome-h);
 }
 
 .hub-exp-relay .hub-scope-shell.hub-part-root[data-context="docked"] > [data-layout="relay"] { --_context-gap: var(--hub-shell-gutter); }
@@ -89,20 +89,19 @@
 .hub-exp-relay [data-layout="relay"] > .hub-scope-shell.hub-part-titlebar {
   position: relative;
   align-items: stretch;
-  gap: 0;
-  padding-inline-start: 0;
   color: var(--hub-text-primary);
   border-bottom: 1px solid var(--hub-line-subtle);
   background: var(--hub-surface-chrome-solid);
   user-select: none;
+  padding-inline-start: var(--hub-space-3);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
   width: max-content;
-  min-inline-size: var(--_doors-w);
   gap: 6px;
-  padding: 0 var(--hub-space-3);
-  border-right: 1px solid var(--hub-line-subtle);
+  min-inline-size: 0;
+  padding: 0;
+  border-right: 0;
 }
 
 .hub-exp-relay .hub-scope-wordmark.hub-part-root {
@@ -135,13 +134,12 @@
   }
 }
 
-/* Tabs (owner 2026-09-28): an icon and the label in condensed caps at every width, never bare
- * numbers; the mockup's "01" prefix joins them once the window is wide enough. The settings gear
- * sits after the search. */
+/* Tabs (owner 2026-09-28): an icon and the label in condensed caps, never bare numbers; a
+ * named row numbers its tabs "01", "02" (the mockup's prefix), an icon row does not. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-root {
   display: flex;
   align-items: stretch;
-  padding-inline-start: 6px;
+  padding-inline-start: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-list {
@@ -150,18 +148,31 @@
   gap: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry,
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry {
   display: flex;
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry:not([data-destination="settings"]) {
+.hub-exp-relay [data-layout="relay"]
+  .hub-scope-sysnav.hub-part-entry:not([data-destination="settings"]) {
   counter-increment: relay-tab;
+}
+
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
+  .hub-part-item[data-kind="destination"]::before {
+  content: counter(relay-tab, decimal-leading-zero) / "";
+  color: var(--hub-text-tertiary);
+  font: 500 9px/1 var(--hub-font-mono);
+  font-stretch: 100%;
+  letter-spacing: 0;
+}
+
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
+  .hub-part-item[data-kind="destination"][aria-current="page"]::before {
+  color: var(--hub-accent);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
   gap: 7px;
-  height: auto;
   padding: 0 10px;
   border-radius: 0;
   color: var(--hub-text-secondary);
@@ -170,31 +181,6 @@
   letter-spacing: 0.1em;
   text-transform: uppercase;
   background: none;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]::before {
-  content: none;
-  color: var(--hub-text-tertiary);
-  font: 500 9px/1 var(--hub-font-mono);
-  font-stretch: 100%;
-  letter-spacing: 0;
-}
-
-@media (width >= 1440px) {
-  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]::before {
-    content: counter(relay-tab, decimal-leading-zero) / "";
-  }
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] .hub-part-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] .hub-part-icon svg {
-  width: 14px;
-  height: 14px;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"][aria-current="page"] .hub-part-icon {
@@ -217,10 +203,6 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"][aria-current="page"]::before {
-  color: var(--hub-accent);
-}
-
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-indicator {
   inset: auto 11px -1px;
   height: 2px;
@@ -229,47 +211,26 @@
   box-shadow: none;
 }
 
-/* The count rides in the tab as a square Fira box (the mockup's .tb-count). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge {
-  position: static;
-  display: flex;
+/* "More" keeps the chamfered icon-button frame; the wider inset keeps its count off the cut. */
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav
+  [data-destination="overflow"] > .hub-scope-icon-button {
+  padding-inline: var(--hub-space-3);
 }
 
+/* The count rides in the tab as a square Fira box (the mockup's .tb-count). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   display: grid;
   place-items: center;
-  min-inline-size: 16px;
-  inline-size: auto;
-  block-size: 15px;
-  padding: 0 4px;
   border-radius: 0;
   color: var(--hub-text-on-accent);
   background: var(--hub-attention);
   box-shadow: none;
-  font: 700 9.5px/1 var(--hub-font-mono);
   letter-spacing: 0;
+  font-family: var(--hub-font-mono);
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: block;
-}
-
-/*
- * The settings gear: 38 wide, after the search (the mockup's .tb-ico), clear of the window
- * controls when the host draws them (three 46 px buttons, shell.css, after a 6 px gap and a rule).
- */
-.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar {
-  --_controls-w: 0px;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar:has(.hub-scope-window-controls.hub-part-root) {
-  --_controls-w: calc(3 * 46px + 6px + 1px);
-}
-
+/* The settings gear: 38 wide (the mockup's .tb-ico). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: var(--_controls-w);
   width: 38px;
 }
 
@@ -289,8 +250,8 @@
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] .hub-part-icon svg {
-  width: 16px;
-  height: 16px;
+  width: var(--hub-nav-icon-size);
+  height: var(--hub-nav-icon-size);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] .hub-part-indicator {
@@ -299,11 +260,11 @@
 
 /* Status line: before the search (the mockup's .tb-status). Only what the app knows. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status {
-  order: 1;
   align-self: stretch;
   gap: 8px;
-  margin-inline-start: auto;
-  padding: 0 14px;
+  flex: none;
+  margin-inline-start: 0;
+  padding: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -347,80 +308,7 @@
   box-shadow: var(--relay-pip-glow);
 }
 
-/* Search: 196 wide on the nav ink (the mockup's .tb-search). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root {
-  order: 2;
-  flex: none;
-  gap: 8px;
-  width: 196px;
-  min-width: 0;
-  height: auto;
-  margin: 7px calc(4px + 38px) 7px 6px;
-  padding: 0 6px 0 10px;
-  border-radius: 0;
-  color: var(--hub-text-tertiary);
-  border: var(--hub-line-width) solid var(--hub-line-subtle);
-  background: var(--hub-surface-nav-solid);
-  box-shadow: none;
-  font: 400 12.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root:hover {
-  border-color: var(--hub-line-default);
-  background: var(--hub-surface-nav-solid);
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-placeholder {
-  font: inherit;
-  letter-spacing: 0;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-kbd {
-  margin-inline-start: auto;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-  display: flex;
-  gap: 0.68em; /* the concept's "CTRL K": one Fira space */
-  height: auto;
-  padding: 3px 5px;
-  border-radius: 0;
-  color: var(--hub-text-secondary);
-  border: var(--hub-line-width) solid var(--hub-line-default);
-  background: none;
-  box-shadow: none;
-  font: 500 9px/1 var(--hub-font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
-  min-width: 0;
-  height: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  font: inherit;
-  letter-spacing: inherit;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
-  display: none;
-}
-
 /* Window controls: 46 wide on black, after a rule (the mockup's .tb-win). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-root {
-  order: 3;
-  margin-inline-start: 6px;
-  border-left: 1px solid var(--hub-line-subtle);
-}
-
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
   color: var(--hub-text-secondary);
 }
@@ -430,7 +318,22 @@
   background: var(--hub-surface-hover);
 }
 
+/* The search hovers as the window controls beside it do: a square tint, a brighter glyph. */
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]::before {
+  border-radius: 0;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled) {
+  color: var(--hub-text-primary);
+}
+
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled)::before {
+  background: var(--hub-surface-hover);
+}
+
 @container hub-shell (width < 1180px) {
+  .hub-exp-relay [data-layout="relay"]
+    .hub-scope-shell.hub-part-status:not(:has(.hub-scope-voice-chip)),
   .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status > .hub-scope-status-pill {
     display: none;
   }
@@ -1943,5 +1846,16 @@
   }
 }
 
-/* Settings joins the navigation menu: release its former reserved titlebar cell. */
-.hub-exp-relay [data-layout="relay"]:has(.hub-scope-sysnav[data-overflow]) .hub-scope-search-pill.hub-part-root { margin-inline-end: var(--hub-space-2); }
+/* Relay's empty actions are terminal rows within the existing rail. */
+.hub-exp-relay [data-layout="relay"]
+  .hub-scope-switcher[data-presentation="empty"] .hub-part-actions > .hub-part-entry {
+  min-block-size: 0;
+  block-size: var(--hub-control-md);
+  margin-block-start: 0;
+}
+
+.hub-exp-relay .hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
+  inline-size: 100%;
+  gap: var(--hub-space-1);
+  padding-inline: var(--hub-space-1);
+}

@@ -205,8 +205,9 @@ function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: 
 export function SwitcherHost({ accountId, data, render }: { accountId: string; data: SwitcherData; render?(props: SwitcherProps): ReactNode }) {
   const { switcherOrientation: orientation, width } = useShellMetrics();
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
+  const hasSpaces = data.items.some(item => item.kind === "space" || item.kind === "group");
   const horizontalMenu = experience !== "horizon" && orientation === "horizontal";
-  const compactSwitcher = horizontalMenu && width === "compact";
+  const compactSwitcher = horizontalMenu && width === "compact" && hasSpaces;
   const { messages, locale } = useI18n();
   const text = messages.shell.switcher;
   const Switcher = useDecor("SpaceSwitcher");
@@ -232,7 +233,11 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   buildingLive.current = { accountId, pixel, items: data.items,
     failed: messages.experiencePixel.building.loadFailed };
   const root = useRef<HTMLElement>(null);
-  const fitContent = `${locale}:${experience}:${data.items.map(item => `${item.id}:${itemName(item)}`).join("|")}:${[...openFolders].join("|")}`;
+  const fitContent = [locale, experience, data.status,
+    data.items.map(item => `${item.id}:${itemName(item)}`).join("|"), [...openFolders].join("|"),
+  ].join(":");
+  const emptyDock = !hasSpaces && data.status === "ready";
+  // Horizon's arc places its own beacons and actions; only a row of places measures its fit.
   const density = useSwitcherFit(root, horizontalMenu && !compactSwitcher, fitContent);
   const drag = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
@@ -247,7 +252,6 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const joinCounts = useScopedJoins((state) => state.read?.counts);
   const joinRequestCounts = useMemo(() => new Map((joinCounts ?? []).map((entry) => [entry.spaceId, entry.count])), [joinCounts]);
-  const hasSpaces = data.items.some(item => item.kind === "space" || item.kind === "group");
   const dockActions = useDockActions(root, hasSpaces, `${fitContent}:${currentId}`);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
@@ -737,7 +741,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
         "data-scope": "switcher",
         "data-part": "root",
         "data-region": "switcher",
-        "data-presentation": compactSwitcher ? "menu" : "dock",
+        "data-presentation": compactSwitcher ? "menu" : emptyDock ? "empty" : "dock",
         "data-density": density,
         "data-has-spaces": hasSpaces ? "" : undefined,
         "data-actions-open": dockActions.expanded ? "" : undefined,

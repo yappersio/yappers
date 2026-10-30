@@ -86,7 +86,6 @@ import {
   type ShellDrawer,
   type ShellMetrics,
   type ShellOptIns,
-  type SystemDestination,
 } from "./RegionSlots";
 import { useRouteTransition } from "./routeTransition";
 import { shellRouteLabel, shellRouteOf, type WorldRoute } from "./shellRoute";
@@ -101,7 +100,7 @@ import type { SwitcherSpaceItem } from "./switcherModel";
 import { adjacentSpace, switcherSpaceOrder } from "./switcherModel";
 import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
-import { Brand, SearchPill } from "./TitleStrip";
+import { Brand, HeaderSearch } from "./TitleStrip";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
 import { WindowControls } from "./WindowControls";
@@ -583,35 +582,26 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   const measured = useMeasuredMetrics(root, stage, context);
   // Readers see a new object only when a field they read changes (the
   // context column's docking is the frame's own).
-  const trailing = measured.trailingDestinations.join(" ");
   const metrics = useMemo<ShellMetrics>(
     () => ({
       width: measured.width,
       short: measured.short,
       compactNav: measured.compactNav,
       drawer: measured.drawer,
-      labelsAlways: measured.labelsAlways,
       labelsFrom: measured.labelsFrom,
-      labelsNever: measured.labelsNever,
       switcherOrientation: measured.switcherOrientation,
       statusDetail: measured.statusDetail,
-      searchCopy: measured.searchCopy,
       contextToggle: measured.contextToggle,
-      trailingDestinations: trailing === "" ? [] : (trailing.split(" ") as SystemDestination[]),
     }),
     [
       measured.compactNav,
       measured.contextToggle,
       measured.drawer,
-      measured.labelsAlways,
       measured.labelsFrom,
-      measured.labelsNever,
-      measured.searchCopy,
       measured.short,
       measured.statusDetail,
       measured.switcherOrientation,
       measured.width,
-      trailing,
     ],
   );
 
@@ -827,7 +817,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 home={<Brand homeFor={accountId} />}
                 sysnav={<SystemNav accountId={accountId} />}
                 switcher={<SwitcherHost accountId={accountId} data={switcher} />}
-                search={<SearchPill />}
+                search={<HeaderSearch />}
                 status={
                   <div {...anatomyProps("div", {
         "data-scope": "shell",
@@ -841,7 +831,6 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                     />
                     {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
                     {metrics.drawer && <DmCallChip />}
-                    <SystemNav accountId={accountId} placement="trailing" />
                   </div>
                 }
                 windowControls={<WindowControls />}

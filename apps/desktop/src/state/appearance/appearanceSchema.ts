@@ -1,13 +1,14 @@
-// The device-scoped appearance document (design-system 2.3).
-// Pre-v1 documents reset on schema changes; there is no migration path.
-// `public/boot-appearance.js` carries an inline copy of this parser;
+// The device-scoped appearance document (design-system 2.3). Version 2 added
+// `relayLabels` with a clean reset: a version 1 document is not read, the
+// device starts from the defaults. A later field needs version 3 the same
+// way. `public/boot-appearance.js` carries an inline copy of this parser;
 // `bootParity.test.ts` keeps the two identical.
 
 import { isLookId, type LookId } from "../../shared/theme/experiences";
 import { DEFAULT_TERMINAL_COLORS, parseTerminalColors, type TerminalColors } from "./terminalColors";
 
-export const APPEARANCE_VERSION = 1;
-export const APPEARANCE_STORAGE_KEY = "hub.appearance.v1";
+export const APPEARANCE_VERSION = 2;
+export const APPEARANCE_STORAGE_KEY = "hub.appearance.v2";
 export const APPEARANCE_MAX_BYTES = 2_048;
 
 export type LookSelection =
@@ -19,9 +20,10 @@ export type AppearanceMotion = "system" | "full" | "reduced";
 export type AppearancePortals = "full" | "quick" | "off";
 export type AppearanceAmbient = "on" | "low" | "off";
 export type AppearanceDensity = "comfortable" | "compact";
+export type AppearanceRelayLabels = "on" | "off";
 
 export interface AppearanceDocument {
-  version: 1;
+  version: 2;
   selection: LookSelection;
   /** The last Light / Dark / Match Windows choice (design-system 10.12.3.1). */
   schemePreference: SchemePreference;
@@ -31,6 +33,8 @@ export interface AppearanceDocument {
   ambient: AppearanceAmbient;
   density: AppearanceDensity;
   terminalColors: TerminalColors;
+  /** Relay's header row: names while they fit, or icons at every width. */
+  relayLabels: AppearanceRelayLabels;
   /** True while the value was set by the graphics safety check, not by the user. */
   autoTuned: { material: boolean; ambient: boolean };
   /** Epoch ms of the last explicit pick; null until one is committed. */
@@ -44,7 +48,7 @@ export interface PickerChoice {
 }
 
 export const DEFAULT_APPEARANCE: AppearanceDocument = {
-  version: 1,
+  version: 2,
   selection: { kind: "auto", day: "sky-light", night: "sky-dark" },
   schemePreference: "system",
   material: "glass",
@@ -53,6 +57,7 @@ export const DEFAULT_APPEARANCE: AppearanceDocument = {
   ambient: "on",
   density: "comfortable",
   terminalColors: DEFAULT_TERMINAL_COLORS,
+  relayLabels: "on",
   autoTuned: { material: false, ambient: false },
   pickedAt: null,
 };
@@ -67,6 +72,7 @@ const DOCUMENT_KEYS = [
   "ambient",
   "density",
   "terminalColors",
+  "relayLabels",
   "autoTuned",
   "pickedAt",
 ] as const;
@@ -90,6 +96,7 @@ export function parseAppearance(input: unknown): AppearanceDocument | null {
     !isOneOf(input.portals, ["full", "quick", "off"]) ||
     !isOneOf(input.ambient, ["on", "low", "off"]) ||
     !isOneOf(input.density, ["comfortable", "compact"]) ||
+    !isOneOf(input.relayLabels, ["on", "off"]) ||
     !isRecord(autoTuned) ||
     !hasExactKeys(autoTuned, ["material", "ambient"]) ||
     typeof autoTuned.material !== "boolean" ||
@@ -108,6 +115,7 @@ export function parseAppearance(input: unknown): AppearanceDocument | null {
     ambient: input.ambient,
     density: input.density,
     terminalColors,
+    relayLabels: input.relayLabels,
     autoTuned: { material: autoTuned.material, ambient: autoTuned.ambient },
     pickedAt: input.pickedAt,
   };

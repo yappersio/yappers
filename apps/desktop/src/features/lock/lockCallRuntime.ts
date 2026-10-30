@@ -42,6 +42,6 @@ export function hangUpHeldCall(): void {
 }
 
 /** Answers the ring once the app is unlocked; a ring that ended meanwhile is told, not answered. */
-export function answerRingNow(callId: string): void {
-  void acceptDmCall(dmCallStore, callId);
+export function answerRingNow(callId: string, video: boolean): void {
+  void acceptDmCall(dmCallStore, callId, video);
 }

@@ -18,6 +18,7 @@ function entry(id: string, endedAtMs: number, peer = PEER): DmCallLogEntry {
   return {
     callId: id.repeat(32).slice(0, 32),
     peerAccountId: peer,
+    video: false,
     direction: "incoming",
     outcome: "missed",
     startedAtMs: endedAtMs - 1_000,

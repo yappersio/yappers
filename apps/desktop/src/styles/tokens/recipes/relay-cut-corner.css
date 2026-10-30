@@ -62,7 +62,7 @@
     .hub-scope-text-area
   ).hub-part-control:hover::before,
 .hub-exp-relay .hub-scope-button.hub-part-root::before,
-.hub-exp-relay .hub-scope-icon-button.hub-part-root::before,
+.hub-exp-relay .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"])::before,
 .hub-exp-relay .hub-scope-choice-cards.hub-part-item,
 .hub-exp-relay .hub-scope-callout.hub-part-root,
 .hub-exp-relay .hub-scope-surface.hub-part-root[data-material="raised"],
@@ -70,7 +70,7 @@
 .hub-exp-relay .hub-scope-segmented.hub-part-indicator,
 .hub-exp-relay
   :is(
-    :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root,
+    :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]),
     :is(
         .hub-scope-text-field,
         .hub-scope-secret-field,

@@ -26,7 +26,7 @@ import {
 import { writeLocalePreference } from "../i18n/localePreference";
 import { galleryViewForScenario, mountTokenGallery } from "../shared/theme/TokenGallery";
 import { installPreviewControls } from "./previewControls";
-import { seedPreviewFullQuality, seedPreviewLook } from "./previewLook";
+import { seedPreviewFullQuality, seedPreviewLook, seedPreviewRelayLabelsOff } from "./previewLook";
 import { chooseOnboardingMode } from "../features/groups/chatPreferences";
 import { seedMockupLocalState } from "./previewMockupSeed";
 import { seedWorkspacePreview } from "./previewWorkspaceSeed";
@@ -133,6 +133,7 @@ export function installPreview(root: HTMLElement): boolean {
   // profile every run) pass this so the graphics safety check never tunes
   // ambient/material down before either tool ever gets a frame.
   seedPreviewFullQuality(params.fullQuality);
+  seedPreviewRelayLabelsOff(params.relayLabelsOff);
   if (params.chatMode !== null) chooseOnboardingMode(params.chatMode);
 
   if (params.scenario !== null && params.scenario.startsWith("gallery-")) {

@@ -56,9 +56,12 @@ export function incomingCallNotice(
   text: MessageCatalog["calls"],
   name: string,
   showContent: boolean,
+  video = false,
 ): Notice {
   return {
-    title: showContent ? text.notificationTitle(name) : text.notificationTitleHidden,
+    title: video
+      ? showContent ? text.notificationVideoTitle(name) : text.incomingVideoCall
+      : showContent ? text.notificationTitle(name) : text.notificationTitleHidden,
     body: text.notificationBody,
   };
 }
@@ -68,12 +71,13 @@ export function dmCallNoticeText(
   text: MessageCatalog["calls"],
   kind: DmCallNoticeKind,
   name: string,
+  video = false,
 ): string {
   switch (kind) {
     case "busy_incoming":
       return text.noticeBusyIncoming(name);
     case "missed":
-      return text.noticeMissed(name);
+      return video ? text.noticeMissedVideo(name) : text.noticeMissed(name);
     case "no_answer":
       return text.noticeNoAnswer(name);
     case "declined":

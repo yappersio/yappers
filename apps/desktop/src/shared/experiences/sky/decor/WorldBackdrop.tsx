@@ -59,7 +59,6 @@ import {
 const GLASS_PILLS = [
   '[data-scope="shell"][data-part="wordmark"]',
   '[data-shell-part="drawer-toggle"]',
-  '[data-scope="search-pill"][data-part="root"]',
   '[data-scope="status-pill"][data-part="root"]:not([data-quiet])',
   '[data-scope="sysnav"][data-part="root"]',
   '[data-scope="window-controls"][data-part="root"]',

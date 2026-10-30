@@ -5,6 +5,11 @@ import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { getThemePack } from "../../theme/packRegistry";
 import { useLogoMotion } from "./useLogoMotion";
 
+// Rest-pose painted bounds: vector (8,22)-(124,118), pixel (0,2)-(16,16).
+// Equal viewBox margins centre both silhouettes without look-specific translations.
+const VECTOR_VIEWBOX = "6 20 120 100";
+const PIXEL_VIEWBOX = "0 1 16 16";
+
 /** One approved silhouette; look tokens paint it. It adds no accessible words. */
 export function BrandBird(props: { size?: number; mode?: "brand" | "typing"; typing?: boolean }) {
   const experience = useStore(appliedAppearanceStore, (s) => s.effective.experience);
@@ -34,7 +39,7 @@ function DefaultBrandBird({ size = 26, mode = "brand", typing = false }: {
       data-notifying={motion.state.notifying && !motion.reduced ? "" : undefined}
       data-reduced={motion.reduced ? "" : undefined} data-hidden={motion.hidden ? "" : undefined}
       className="hub-has-scope hub-scope-brand-bird hub-has-part hub-part-root"
-      width={size} height={size} viewBox={experience === "pixel" ? "0 0 16 16" : "6 20 120 100"}
+      width={size} height={size} viewBox={experience === "pixel" ? PIXEL_VIEWBOX : VECTOR_VIEWBOX}
       shapeRendering={experience === "pixel" ? "crispEdges" : undefined}
       aria-hidden="true" focusable="false" style={style}
       onAnimationIteration={(event) => motion.iteration(event.animationName)}

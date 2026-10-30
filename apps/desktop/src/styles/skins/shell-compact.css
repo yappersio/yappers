@@ -14,51 +14,24 @@
   }
   & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-brand {
     flex-shrink: 0;
-    margin-inline-end: var(--hub-space-2);
     gap: var(--hub-space-2);
   }
-  & .hub-scope-search-pill.hub-part-root {
-    flex: 0 0 var(--_chrome-target);
-    width: var(--_chrome-target);
-    min-width: var(--_chrome-target);
-    max-width: var(--_chrome-target);
-    height: var(--_chrome-target);
-    padding: 0;
-    gap: 0;
-    align-self: center;
-    justify-content: center;
-  }
-  & .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) { display: none; }
-  & .hub-scope-search-pill.hub-part-icon { margin: 0; }
-  &[data-sysnav="icons"] .hub-scope-sysnav.hub-part-list { gap: var(--hub-space-1); }
-  &[data-sysnav="icons"] .hub-scope-sysnav.hub-part-item {
-    width: var(--_chrome-target);
-    min-width: var(--_chrome-target);
-    justify-content: center;
-    padding-inline: 0;
-  }
-  & .hub-scope-lens-band.hub-part-centre { gap: var(--hub-space-2); flex: 1 1 0; min-width: 0; }
   & header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status:has(.hub-scope-voice-chip, .hub-scope-dm-call-chip) {
     container-type: normal;
     flex: 0 1 280px;
     min-width: 150px;
     max-width: 280px;
-    margin-inline: var(--hub-space-2);
   }
 }
 
 /* Only sub-900 compact shells replace the dock with a menu. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher[data-presentation="menu"] {
-  right: auto;
   width: max-content;
 }
 
 .hub-scope-shell.hub-part-titlebar .hub-scope-brand-bird {
   flex: none;
   overflow: visible;
-}
-.hub-scope-sysnav [data-destination="overflow"] > .hub-scope-icon-button {
-  color: var(--hub-text-on-chrome);
 }
 .hub-scope-voice-chip.hub-part-root > .hub-scope-icon-button { flex: none; }
 
@@ -74,15 +47,13 @@
   border: var(--hub-line-width) solid var(--pixel-plate-ink);
 }
 
-.hub-scope-shell.hub-part-root[data-width="compact"] .hub-scope-sysnav.hub-part-label { display: none; }
-
 /* The compact menu uses the same house geometry in each look. */
 .hub-scope-shell.hub-part-root .hub-scope-switcher.hub-part-root[data-presentation="menu"] {
   display: flex;
   align-items: center;
   flex: 1 0 auto;
   min-width: max-content;
-  padding-inline: var(--hub-space-2);
+  padding-inline: var(--hub-space-1);
   pointer-events: auto;
 }
 .hub-scope-switcher[data-presentation="menu"] > .shell-spaces-menu {
@@ -122,9 +93,5 @@
     flex: 0 0 100px; min-width: 100px; max-width: 100px;
   }
   & .hub-scope-voice-chip.hub-part-root > .hub-scope-icon-button { display: none; }
-  & .hub-scope-lens-band.hub-part-centre { flex: 1 0 auto; min-width: max-content; }
   & .shell-spaces-menu { gap: var(--hub-space-1); padding-inline: var(--hub-space-2); }
-}
-.hub-exp-pixel .hub-scope-shell.hub-part-root[data-width="compact"] [data-layout="pixel"] .hub-scope-switcher[data-presentation="menu"] {
-  left: calc(var(--pixel-dock-start) + 2 * var(--pixel-dock-target) + var(--hub-px) + var(--hub-space-4));
 }

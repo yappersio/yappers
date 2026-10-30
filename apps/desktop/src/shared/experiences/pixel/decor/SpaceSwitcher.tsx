@@ -1,26 +1,6 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Pixel City's skyline (design-system 4.5 "Skyline", 9.5; the mockup's
-// `.lm`): every Space is its landmark's sprite standing on the fisheye
-// horizon, 96 px apart from x 316, with its name on a sign below (the
-// current Space's sign is a cream plate). A Space with unread messages
-// shows a square dot on its sign, one with mentions a vermilion count over
-// its landmark, one this device is in voice with a stepped equaliser; one
-// still syncing stands as a scaffold. A dithered column of light rises
-// behind the current landmark in steps and sinks when a portal leaves it.
-// A crane creates a Space and a door joins one. Lit windows and beacons
-// blink in steps (ambient). Folders stand as a sign with their count. At
-// idle it makes every Space's portal picture, so a travel's Prepare finds
-// them.
-//
-// Behaviour is the host's: every item spreads `useSwitcherItem` on its one
-// focusable element (roving focus, keys, activation, prepare on hover, the
-// context menu). More landmarks than the bar holds scroll (owner 2026-09-29,
-// useSwitcherScroller): the landmarks run along the static ground between
-// the skyline's start and the crane, each re-standing on the fisheye horizon
-// where it now is as it moves (a base per x, written straight to its entry),
-// the ends fade in two pixel steps where the street goes on, the wheel
-// scrolls it, and the current landmark scrolls into view. The crane and the
-// door stay pinned after the street.
+// Natural sign widths keep names readable without changing the skyline art.
+// Per-entry horizon positions follow scroll; create and join remain pinned.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
@@ -59,6 +39,7 @@ import {
 import { BarBuildingsContext, useBarBuildings, useSpaceBuildingSprite } from "./barBuildings";
 import { PixelSprite } from "./PixelSprite";
 import { LANDMARK_FIRST_X, LANDMARK_PITCH, horizonY } from "./skyline";
+import { useSignWidths } from "./useSignWidths";
 
 const SKELETON_ITEMS = 4;
 /** A Space's (and a folder's) box, and an action's (the mockup's `.lm` widths). */
@@ -67,16 +48,13 @@ const ACTION_W = SPACE_W;
 /** The gaps before the crane and before the door (the mockup's `x + 2` after `x += 96` and `x += 70`). */
 const CREATE_LEAD = 4;
 const JOIN_LEAD = 4;
+/** The gap between the street's landmarks: the mockup's pitch less a landmark. */
+const STREET_GAP = LANDMARK_PITCH - SPACE_W;
 /** The room kept between the skyline and the search plate. */
 const TRAIL_ROOM = 16;
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
-}
-
-/** The landmarks' centres along the street, from its start (x 0): 96 px apart. */
-function streetCentres(count: number): number[] {
-  return Array.from({ length: count }, (_, position) => SPACE_W / 2 + position * LANDMARK_PITCH);
 }
 
 /** The pinned actions' centres from the street's end: the crane after a lead, the door right after it. */
@@ -253,11 +231,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         >
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
             <SpaceLandmark item={item} />
-            {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                {formatCount(mentions)}
-              </span>
-            )}
             {item.voiceLive === true && <LiveBars />}
           </span>
           <span data-scope="switcher" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
@@ -267,6 +240,13 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               {item.name}
             </span>
           </span>
+          {!current && mentions !== null && (
+            <span data-scope="switcher" data-part="badge"
+              aria-hidden="true" data-kind="count" data-type="badge"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+              {formatCount(mentions)}
+            </span>
+          )}
         </button>
       );
       return (
@@ -295,7 +275,8 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
                 {item.label}
               </span>
               {item.unread !== null && item.unread > 0 && (
-                <b data-scope="switcher" data-part="count" data-numeric="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-count">
+                <b data-scope="switcher" data-part="count" data-numeric=""
+                  className="hub-has-scope hub-scope-switcher hub-has-part hub-part-count">
                   {formatCount(item.unread)}
                 </b>
               )}
@@ -330,9 +311,11 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
 /** The room from the skyline's start to the search plate, less the kept gap. */
 function availableWidth(list: HTMLElement): number {
   const bar = list.closest<HTMLElement>('[data-scope="shell"][data-part="titlebar"]');
-  const search = bar?.querySelector<HTMLElement>('[data-scope="search-pill"][data-part="root"]') ?? null;
+  const search = bar?.querySelector<HTMLElement>('[data-shell-part="search"]') ?? null;
   const start = list.getBoundingClientRect().left;
-  const end = search?.getBoundingClientRect().left ?? bar?.getBoundingClientRect().right ?? start;
+  const dock = list.closest<HTMLElement>('[data-region="switcher"]');
+  const end = Math.min(search?.getBoundingClientRect().left ?? Infinity,
+    dock?.getBoundingClientRect().right ?? bar?.getBoundingClientRect().right ?? start);
   const scale = bar ? bar.getBoundingClientRect().width / bar.clientWidth : 1;
   return (end - start) / scale - TRAIL_ROOM;
 }
@@ -355,9 +338,16 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   }, []);
 
   const { places: street, actions } = switcherSections(items);
-  const xs = streetCentres(street.length);
+  const signWidths = useSignWidths(list);
+  const widths = street.map(index => Math.max(SPACE_W, signWidths[items[index].id] ?? 0));
+  let edge = 0;
+  const xs = widths.map(width => {
+    const centre = edge + width / 2;
+    edge += width + STREET_GAP;
+    return centre;
+  });
   const pinned = actionCentres(actions.map((index) => items[index]));
-  const content = street.length === 0 ? 0 : (street.length - 1) * LANDMARK_PITCH + SPACE_W;
+  const content = Math.max(0, edge - STREET_GAP);
 
   // The street's room: from its start to the search plate, less the kept gap and the pinned
   // crane and door (observed, never in a commit).
@@ -369,13 +359,18 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     const measure = () => setRoom(availableWidth(element));
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    const dock = element.closest('[data-region="switcher"]');
+    if (dock) observer.observe(dock);
     if (bar !== null) observer.observe(bar);
     return () => observer.disconnect();
   }, []);
   // A street a few pixels too long takes them from the gap kept before the search plate rather
   // than scrolling by a hair.
   const fits = content <= room - pinned.width + TRAIL_ROOM;
-  const width = fits ? content : Math.max(Math.min(content, room - pinned.width), Math.min(content, SPACE_W));
+  // Never less than the first whole landmark (the header's dock floor keeps exactly that room),
+  // and never past the room itself, so a long first sign cannot run under the search plate.
+  const first = Math.min(content, widths[0] ?? SPACE_W, room - pinned.width + TRAIL_ROOM);
+  const width = fits ? content : Math.max(Math.min(content, room - pinned.width), first);
 
   // The street starts where the skyline's first landmark stood; a landmark's base is the
   // horizon under its centre on screen, so it keeps standing on the ground as the street moves.
@@ -428,7 +423,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         {street.map((index, position) => {
           const item = items[index];
           const x = xs[position];
-          const style = { "--_x": `${x}px`, "--_horizon": `${baseOf(start + x)}px` } as CSSProperties;
+          const style = { "--_w": `${widths[position]}px`, "--_x": `${x}px`,
+            "--_horizon": `${baseOf(start + x)}px` } as CSSProperties;
           return (
             <li
               key={item.id}
@@ -436,6 +432,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
               data-part="entry"
               data-kind={item.kind}
               data-index={index}
+              data-item-id={item.id}
               data-centre={x}
               data-current={item.id === currentId ? "" : undefined}
               style={style} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
