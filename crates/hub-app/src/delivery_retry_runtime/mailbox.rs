@@ -38,6 +38,7 @@ pub(super) struct MailboxRetryOwner {
 pub(super) struct MailboxRetryCursor {
     account: Option<AccountId>,
     after: Option<RequestOutboxCursor>,
+    more_requests: bool,
     phase: Phase,
     root_setup_after: Option<Instant>,
 }
@@ -126,8 +127,11 @@ impl MailboxRetryCursor {
                             }
                         }
                     }
+                    if !self.more_requests {
+                        self.after = None;
+                    }
                     Ok(MailboxResumeReport {
-                        more: false,
+                        more: self.more_requests,
                         retry_in: delay,
                         issue: None,
                     })
@@ -159,6 +163,7 @@ impl MailboxRetryCursor {
         if self.account != Some(account) {
             self.account = Some(account);
             self.after = None;
+            self.more_requests = false;
         }
         let resources = app.mailbox_resources.get(account)?;
         let opportunity = resources.fetch.begin()?;
@@ -187,6 +192,8 @@ impl MailboxRetryCursor {
         .map_err(|_| FetchError::Deadline)?
         .map_err(|_| RequestNetworkError::Worker)??;
         self.after = selected.after;
+        // An exhausted scan waits for the next external opportunity instead of wrapping forever.
+        self.more_requests = selected.more && selected.after.is_some();
         let mut next = selected.retry_at_ms;
         if let Some(request) = selected.request {
             let now_ms = app

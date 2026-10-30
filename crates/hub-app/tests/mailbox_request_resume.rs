@@ -216,10 +216,11 @@ async fn actual_retry_owner_resumes_persisted_requests_after_application_restart
     } = Case::at(now);
     let account = alice.id;
     let saved = [first.intent, second.intent];
-    let catalog = alice.app.mailbox_catalog().unwrap().as_ref().clone();
     let directory = alice.into_directory();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    app.configure_mailbox_catalog(catalog).unwrap();
+    // Missing configured transport fails locally; this test observes startup selection without I/O.
+    app.configure_mailbox_catalog(hub_net::mailbox_catalog::MailboxCatalog::default())
+        .unwrap();
     let node = app
         .unlock_local_device_password(
             &hub_crypto::VaultPassword::new("current-first-contact-fixture"),
