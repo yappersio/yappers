@@ -52,17 +52,17 @@ pub(super) async fn confirm_current(
         authority::current::AuthorityPublishError,
         fetch::{FetchError, MAX_FETCH_TIME},
     };
-    let card = app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
     tokio::time::timeout(MAX_FETCH_TIME, async {
         loop {
+            let card =
+                app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
             match app
                 .publish_prepared_authority(identity, endpoint, device, &card, now_ms)
                 .await
             {
                 Ok(report) if report.authority_changed => {
-                    return Err(LocalHubCardError::Publication(Box::new(
-                        AuthorityPublishError::AuthorityChanged,
-                    )));
+                    app.signal_mailbox_work(identity.account_id());
+                    tokio::time::sleep(Duration::from_millis(25)).await;
                 }
                 // Discovery needs a confirmed authority source; recovery continues independently.
                 Ok(report) if report.published > 0 => return Ok(()),

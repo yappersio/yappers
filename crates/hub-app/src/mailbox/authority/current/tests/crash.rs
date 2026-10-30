@@ -2,7 +2,7 @@
 use super::scripted::{Fault, Host};
 use super::*;
 
-async fn reopen(
+pub(super) async fn reopen(
     app: Arc<HubApp>,
     node: LocalDeviceNode,
     path: &std::path::Path,

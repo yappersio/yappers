@@ -202,3 +202,5 @@ pub(crate) fn meta_key(account: AccountId, peer: AccountId) -> Vec<u8> {
 fn revocation_key(account: AccountId, peer: AccountId, device: DeviceId) -> Vec<u8> {
     [prefix(2, account, peer).as_slice(), device.as_bytes()].concat()
 }
+
+mod removal;

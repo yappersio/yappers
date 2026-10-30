@@ -78,6 +78,7 @@ pub(super) fn replace(
     persistence::save_usage(tx, &usage)?;
     tx.open_table(schema::MAILBOX_SEND_ARTIFACT)?
         .remove(key.as_slice())?;
+    crate::mailbox::restore::publication::retention::pin_inner(tx, row.account, inner, true)?;
     tx.open_table(schema::MAILBOX_SEND_INNER)?
         .insert(key.as_slice(), encoded)?;
     Ok(())
@@ -112,11 +113,17 @@ fn charge(
 }
 
 pub(super) fn release(tx: &WriteTransaction, key: SendKey) -> MailboxResult<bool> {
+    let account = key.account;
     let key = key.encode();
-    let inner = tx
+    let inner_bytes = tx
         .open_table(schema::MAILBOX_SEND_INNER)?
         .get(key.as_slice())?
-        .map(|value| value.value().len());
+        .map(|value| value.value().to_vec());
+    if let Some(inner) = &inner_bytes {
+        let inner: Inner = decode_canonical_body(inner)?;
+        crate::mailbox::restore::publication::retention::pin_inner(tx, account, &inner, false)?;
+    }
+    let inner = inner_bytes.as_ref().map(Vec::len);
     let artifact = tx
         .open_table(schema::MAILBOX_SEND_ARTIFACT)?
         .get(key.as_slice())?

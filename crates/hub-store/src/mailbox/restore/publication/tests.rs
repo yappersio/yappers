@@ -4,7 +4,9 @@ use super::*;
 use crate::mailbox::test_support::{Fixture, owner_image, owner_publication_image, owner_service};
 mod audit;
 mod families;
+mod publisher_download;
 mod resolution;
+mod retention;
 mod selection;
 use hub_core::{mailbox::ids::SlotId, wire::Ed25519Signature};
 fn slot() -> SlotId {

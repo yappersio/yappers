@@ -30,6 +30,7 @@ pub(super) enum Fault {
     BeforePut,
     AfterPut,
     Current(Option<RecordGetReply>),
+    Pinned(RecordGetReply),
 }
 pub(super) struct Script {
     pub fault: Fault,
@@ -77,9 +78,13 @@ impl MailboxService for Wrapped {
                 }
             } else if frame.kind == FrameKind::RECORD_GET {
                 let get: RecordGet = decode_canonical_body(frame.payload.as_slice()).unwrap();
+                let substitute = match &script.fault {
+                    Fault::Current(reply) if get.record_id.is_none() => Some(reply.as_ref()),
+                    Fault::Pinned(reply) if get.record_id.is_some() => Some(Some(reply)),
+                    _ => None,
+                };
                 if get.kind == RecordKind::ACCOUNT_AUTHORITY
-                    && get.record_id.is_none()
-                    && let Fault::Current(reply) = &script.fault
+                    && let Some(reply) = substitute
                 {
                     replacement = Some(if let Some(reply) = reply {
                         MailboxFrame {
@@ -127,9 +132,12 @@ fn error(id: [u8; 16], code: ErrorCode) -> MailboxFrame {
 pub(super) struct Host {
     pub script: Arc<Mutex<Script>>,
     pub service: Arc<Service>,
+    pub store: Arc<hub_mailbox_store::Store>,
+    pub offset: Arc<std::sync::atomic::AtomicU64>,
+    pub clock: hub_mailbox::mailbox::ClockSource,
     router: HubRouter,
     catalog: MailboxCatalog,
-    secondary: Option<(hub_mailbox::hosting::HostedService, tempfile::TempDir)>,
+    pub extra: Vec<(hub_mailbox::hosting::HostedService, tempfile::TempDir)>,
     _identity: Arc<HostIdentity>,
     _directory: tempfile::TempDir,
     _guard: tokio::sync::MutexGuard<'static, ()>,
@@ -140,9 +148,18 @@ impl Host {
         let directory = tempfile::tempdir().unwrap();
         let identity =
             Arc::new(HostIdentity::open(directory.path(), StoreId::from_bytes([73; 16])).unwrap());
-        let clock = hub_mailbox::mailbox::system_clock();
+        let system = hub_mailbox::mailbox::system_clock();
+        let offset = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let moved = Arc::clone(&offset);
+        let clock: hub_mailbox::mailbox::ClockSource = Arc::new(move || {
+            let mut sample = system()?;
+            let offset = moved.load(std::sync::atomic::Ordering::Relaxed);
+            sample.wall_ms += offset;
+            sample.monotonic_ms += offset;
+            Some(sample)
+        });
         let sample = clock().unwrap();
-        let config = identity.service_config(clock).unwrap();
+        let config = identity.service_config(Arc::clone(&clock)).unwrap();
         let mut store_config = config.store_config(identity.store_id());
         store_config.cache_bytes = 8 * 1024 * 1024;
         let store = hub_mailbox_store::Store::open(
@@ -153,7 +170,8 @@ impl Host {
             [21; 16],
         )
         .unwrap();
-        let service = Service::new(Arc::new(store), config).unwrap();
+        let store = Arc::new(store);
+        let service = Service::new(Arc::clone(&store), config).unwrap();
         let script = Arc::new(Mutex::new(Script {
             fault: Fault::Pass,
             puts: Vec::new(),
@@ -185,9 +203,12 @@ impl Host {
         Self {
             script,
             service,
+            store,
+            offset,
+            clock,
             router,
             catalog,
-            secondary: None,
+            extra: Vec::new(),
             _identity: identity,
             _directory: directory,
             _guard: guard,
@@ -195,10 +216,19 @@ impl Host {
     }
     pub async fn pair() -> Self {
         let mut host = Self::new().await;
+        host.add_store(74).await;
+        host
+    }
+    pub async fn triple() -> Self {
+        let mut host = Self::pair().await;
+        host.add_store(75).await;
+        host
+    }
+    async fn add_store(&mut self, id: u8) {
         let directory = tempfile::tempdir().unwrap();
         let identity =
-            Arc::new(HostIdentity::open(directory.path(), StoreId::from_bytes([74; 16])).unwrap());
-        let secondary = hub_mailbox::hosting::HostedService::start(
+            Arc::new(HostIdentity::open(directory.path(), StoreId::from_bytes([id; 16])).unwrap());
+        let service = hub_mailbox::hosting::HostedService::start(
             identity,
             hub_mailbox::hosting::ServeOptions {
                 mode: EndpointMode::LocalOnly,
@@ -208,8 +238,9 @@ impl Host {
         )
         .await
         .unwrap();
-        let entries = [&host.service, secondary.service()]
-            .into_iter()
+        self.extra.push((service, directory));
+        let entries = std::iter::once(&self.service)
+            .chain(self.extra.iter().map(|(service, _)| service.service()))
             .map(|service| {
                 let entry = service.catalog_entry().unwrap();
                 (
@@ -218,23 +249,23 @@ impl Host {
                 )
             })
             .collect();
-        host.catalog = MailboxCatalog::from_configuration(entries).unwrap().catalog;
-        host.secondary = Some((secondary, directory));
-        host
+        self.catalog = MailboxCatalog::from_configuration(entries).unwrap().catalog;
     }
     pub fn configure(&self, app: &HubApp) {
         app.configure_mailbox_catalog(self.catalog.clone()).unwrap();
         let mut addresses = vec![self.router.endpoint().addr()];
-        if let Some((secondary, _)) = &self.secondary {
-            addresses.push(secondary.endpoint_addr());
-        }
+        addresses.extend(
+            self.extra
+                .iter()
+                .map(|(service, _)| service.endpoint_addr()),
+        );
         hub_net::swarm_hooks::set_endpoint_hints(addresses).unwrap();
     }
     pub fn lookup(&self, endpoint: &hub_net::IrohEndpoint) {
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
         lookup.add_endpoint_info(self.router.endpoint().addr());
-        if let Some((secondary, _)) = &self.secondary {
-            lookup.add_endpoint_info(secondary.endpoint_addr());
+        for (service, _) in &self.extra {
+            lookup.add_endpoint_info(service.endpoint_addr());
         }
         endpoint.address_lookup().unwrap().add(lookup);
     }
@@ -281,9 +312,9 @@ impl Host {
             .await
             .unwrap()
     }
-    pub async fn shutdown(mut self) {
-        if let Some((secondary, _directory)) = self.secondary.take() {
-            secondary.shutdown().await.unwrap();
+    pub async fn shutdown(self) {
+        for (service, _directory) in self.extra {
+            service.shutdown().await.unwrap();
         }
         self.service.shutdown().await.unwrap();
         self.router.shutdown().await.unwrap();

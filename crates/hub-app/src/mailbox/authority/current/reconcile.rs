@@ -141,22 +141,26 @@ pub(super) async fn publish_route(
             .ok_or(AuthorityPublishError::Pending)?
     } else {
         let adopt = route.current.as_ref().is_some_and(|remote| {
-            remote
-                .snapshot
-                .as_ref()
-                .is_some_and(|current| equal(&snapshot, current))
+            remote.head_verified
+                && remote.seal_key == route.target.seal_key
+                && remote
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|current| equal(&snapshot, current))
                 && remote.head.decode().is_ok_and(|head| {
                     snapshot
                         .plaintext_hash()
                         .is_ok_and(|hash| hash == head.plaintext_hash)
                 })
         });
-        if adopt
-            && route
-                .current
-                .as_ref()
-                .is_some_and(|remote| remote.seal_key != route.target.seal_key)
-        {
+        if route.current.as_ref().is_some_and(|remote| {
+            !remote.head_verified
+                && !remote.removed_publisher
+                && remote
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|current| equal(&snapshot, current))
+        }) {
             return Err(AuthorityPublishError::Pending);
         }
         let (db, key) = (Arc::clone(store), Arc::clone(device));
@@ -214,6 +218,16 @@ pub(super) async fn publish_route(
         })
         .await?;
         let is_current = result.0 && current.is_some_and(|reply| reply.head == *publication.head());
+        if is_current {
+            let db = Arc::clone(store);
+            let service = publication.store();
+            blocking(resources, opportunity, move || {
+                db.mailbox()
+                    .complete_removed_publication(account, service)?;
+                Ok(())
+            })
+            .await?;
+        }
         return Ok((is_current.then_some(publication), result.1));
     };
     Ok((published.then_some(publication), pages))

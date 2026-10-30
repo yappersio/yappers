@@ -67,6 +67,11 @@ impl MailboxRepository<'_> {
         job: [u8; 16],
         index: u32,
     ) -> MailboxResult<Vec<u8>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::mailbox::test_support::staged_page_failure(account, job, index) {
+            return Err(MailboxError::Integrity("injected staged page read failure"));
+        }
+
         let database = self.store.database();
         let read = database.begin_read()?;
         let job_row = read

@@ -14,7 +14,9 @@ use hub_crypto::mailbox::{SlotProposalContext, enrollment_readiness, verify_slot
 use redb::{ReadableDatabase, ReadableTable};
 
 mod complete;
+mod limit;
 pub(in crate::mailbox) use complete::complete_in_write;
+use limit::check_pair;
 
 const MAX_TARGETS: usize = 3;
 impl MailboxRepository<'_> {
@@ -41,6 +43,7 @@ impl MailboxRepository<'_> {
         mut pending: ClientPendingEnrollment,
         own: SlotProposalBatch,
     ) -> MailboxResult<()> {
+        self.check_store_enrollment_limit(pending.account, pending.store)?;
         let authority = self
             .load_control_authority(pending.account, pending.account)?
             .ok_or(MailboxError::PendingAuthority)?;
@@ -65,6 +68,18 @@ impl MailboxRepository<'_> {
             .map_err(|_| MailboxError::PendingAuthority)?;
         let db = self.store.database();
         let tx = crate::durable_write(&db)?;
+        let owner = tx
+            .open_table(schema::MAILBOX_CONTROL)?
+            .get(control::owner_key(pending.account).as_slice())?
+            .map(|value| {
+                decode_canonical_body::<
+                    hub_core::mailbox::storage_types::client_control::ClientControlRow,
+                >(value.value())
+            })
+            .transpose()?;
+        if let Some(owner) = owner {
+            check_pair(&owner.own_authority.decode()?, pending.store)?;
+        }
         if !frontier.matches_in_write(&tx, pending.account)? {
             return Err(MailboxError::StateChanged);
         }

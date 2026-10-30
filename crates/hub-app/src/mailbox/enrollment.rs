@@ -44,6 +44,9 @@ pub async fn begin_store_enrollment(
     {
         return Err(InitialSetupError::Binding);
     }
+    app.store()
+        .mailbox()
+        .check_store_enrollment_limit(account, store)?;
     let catalog = app.mailbox_catalog()?;
     let configured = catalog
         .stores()

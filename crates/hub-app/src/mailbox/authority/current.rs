@@ -22,7 +22,9 @@ mod reconcile;
 mod recovery;
 mod routes;
 mod source;
+mod support;
 mod types;
+mod union;
 mod upload;
 pub(crate) use materialize::pages::build as governance_pages;
 pub use types::AuthorityPublishError;
@@ -44,7 +46,7 @@ pub(crate) fn prepare_for_test(
 /// Publishes a current manifest snapshot, preserving exact prefix/page bytes on retries.
 /// Call only from foreground/setup or the existing bounded publication worker.
 pub(crate) async fn publish(
-    store: Arc<Store>,
+    app: &crate::HubApp,
     catalog: Arc<MailboxCatalog>,
     resources: Arc<AccountResources>,
     endpoint: &IrohEndpoint,
@@ -52,12 +54,34 @@ pub(crate) async fn publish(
     card: HubCard,
     now_ms: u64,
 ) -> Result<AuthorityPublishReport, AuthorityPublishError> {
+    let store = app.shared_store();
     let account = card.unsigned.account_id;
     let began = tokio::time::Instant::now();
     let mut opportunity = resources.fetch.begin()?;
+    let authority = app
+        .current_manifest_authority(account)
+        .map_err(|_| AuthorityPublishError::Pending)?;
     let (db, key, current_card) = (Arc::clone(&store), Arc::clone(&device), card.clone());
     let (targets, local, retained) = blocking(&resources, &opportunity, move || {
+        union::synchronize(&db, &authority)?;
         let targets = materialize::targets(&db, &key, &current_card, now_ms)?;
+        for target in &targets {
+            db.mailbox()
+                .release_publisher_download(account, target.service)?;
+            for kind in [
+                hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
+                hub_core::mailbox::records::RecordKind::REQUEST_POLICY,
+                hub_core::mailbox::records::RecordKind::RECOVERY,
+            ] {
+                db.mailbox().release_publications(
+                    account,
+                    key.device_id(),
+                    key.generation(),
+                    target.service,
+                    kind,
+                )?;
+            }
+        }
         let local = Arc::new(materialize::fresh(&db, &key, &current_card)?);
         let mut retained = None;
         for target in &targets {
@@ -81,8 +105,9 @@ pub(crate) async fn publish(
         authority_pages: 0,
         control_progress: false,
         authority_changed: false,
+        owner_sync_needed: false,
     };
-    let (connections, routes, progressed) = routes::gather(
+    let (connections, routes, progressed, owner_sync) = routes::gather(
         &store,
         &catalog,
         &resources,
@@ -94,22 +119,43 @@ pub(crate) async fn publish(
     )
     .await?;
     report.control_progress = progressed;
+    report.owner_sync_needed = owner_sync;
+    if owner_sync {
+        app.wake_account_sync_for_unverified_copy(account);
+    }
+    let services = routes
+        .iter()
+        .map(|route| route.target.service)
+        .collect::<Vec<_>>();
     for route in &routes {
-        if let Some(remote) = route
+        let Some(remote) = route
             .current
             .as_ref()
             .and_then(|current| current.snapshot.as_ref())
-            && !reconcile::contains(&local, remote)?
+        else {
+            continue;
+        };
+        let (db, own, incoming) = (Arc::clone(&store), Arc::clone(&local), Arc::clone(remote));
+        match blocking(&resources, &opportunity, move || {
+            union::merge_remote(&db, &own, &incoming)
+        })
+        .await
         {
-            report.authority_changed = true;
+            Ok(false) => continue,
+            Ok(true) => report.authority_changed = true,
+            Err(error) => {
+                tracing::debug!(?error, "authority union remains pending");
+                app.wake_account_sync_for_unverified_copy(account);
+            }
         }
-    }
-    if report.authority_changed {
+        cleanup_downloads(&store, &resources, &opportunity, account, services).await;
+        app.notify_account_state_changed(account);
         return Ok(report);
     }
     let snapshot = routes
         .iter()
         .filter_map(|route| route.current.as_ref())
+        .filter(|current| current.head_verified)
         .filter_map(|current| {
             current
                 .snapshot
@@ -167,19 +213,23 @@ pub(crate) async fn publish(
     }
     if confirmed.len() == report.stores {
         let db = Arc::clone(&store);
-        blocking(&resources, &opportunity, move || {
+        let selected = blocking(&resources, &opportunity, move || {
             db.mailbox()
                 .select_authority_publications(account, &confirmed.iter().collect::<Vec<_>>())?;
             Ok(())
         })
-        .await?;
+        .await;
+        if let Err(error) = selected {
+            tracing::debug!(?error, "authority selection remains pending");
+            report.published = 0;
+        }
     }
     let remaining = supporting.len();
     for (index, (service, now)) in supporting.into_iter().enumerate() {
         let until = store_turn_deadline(opportunity.deadline(), remaining.saturating_sub(index))?;
         if let Err(error) = timeout_at(
             until,
-            publish_support(
+            support::publish(
                 &store,
                 &resources,
                 &mut opportunity,
@@ -198,56 +248,28 @@ pub(crate) async fn publish(
             tracing::debug!(?error, "supporting account records remain pending");
         }
     }
+    cleanup_downloads(&store, &resources, &opportunity, account, services).await;
     Ok(report)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Shares the original account opportunity and current transport with policy/recovery publication."
-)]
-async fn publish_support(
+async fn cleanup_downloads(
     store: &Arc<Store>,
     resources: &Arc<AccountResources>,
-    opportunity: &mut FetchOpportunity,
-    connections: &AccountMailboxConnections,
-    endpoint: &IrohEndpoint,
-    device: &Arc<DeviceKeyBundle>,
-    catalog: &MailboxCatalog,
-    service: hub_core::mailbox::ids::StoreId,
-    now: u64,
-    report: &mut AuthorityPublishReport,
-) -> Result<(), AuthorityPublishError> {
-    let connection = connections
-        .connect_configured_slot(opportunity, endpoint, service, None, now, &mut OsEntropy)
-        .await?;
-    let (enabled, pages) = policy::turn(
-        store,
-        resources,
-        opportunity,
-        &connection,
-        device,
-        service,
-        now,
-    )
-    .await?;
-    report.pages += pages;
-    if enabled {
-        let pin = catalog.pin(service).ok_or(FetchError::Identity)?;
-        let (complete, pages) = recovery::turn(
-            store,
-            resources,
-            opportunity,
-            &connection,
-            device,
-            service,
-            pin.service_key(),
-            now,
-        )
-        .await?;
-        report.recovered += usize::from(complete);
-        report.pages += pages;
+    opportunity: &FetchOpportunity,
+    account: hub_core::ids::AccountId,
+    services: Vec<hub_core::mailbox::ids::StoreId>,
+) {
+    let db = Arc::clone(store);
+    if let Err(error) = blocking(resources, opportunity, move || {
+        for service in services {
+            db.mailbox().release_publisher_download(account, service)?;
+        }
+        Ok(())
+    })
+    .await
+    {
+        tracing::debug!(?error, "authority staging cleanup remains pending");
     }
-    Ok(())
 }
 
 /// Keeps one original account lease and bounded worker permit through cancellation.

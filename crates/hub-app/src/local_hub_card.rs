@@ -85,8 +85,14 @@ impl HubApp {
             .publish_prepared_authority(identity, endpoint, device, prepared, now_ms)
             .await?;
         if report.authority_changed {
+            self.signal_mailbox_work(identity.account_id());
             return Err(LocalHubCardError::Publication(Box::new(
                 AuthorityPublishError::AuthorityChanged,
+            )));
+        }
+        if report.owner_sync_needed {
+            return Err(LocalHubCardError::Publication(Box::new(
+                AuthorityPublishError::Unreadable,
             )));
         }
         if !report.complete() {
@@ -126,7 +132,7 @@ impl HubApp {
             .map_err(AuthorityPublishError::from)
             .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
         publish(
-            self.shared_store(),
+            self,
             catalog,
             resources,
             endpoint,
@@ -194,10 +200,11 @@ pub enum LocalHubCardError {
 }
 
 impl LocalHubCardError {
-    /// Only an authenticated changed current head requests account-authority acquisition.
+    /// Words restore refreshes its recovery data after changed authority or unreadable access.
     pub(crate) fn authority_refresh_required(&self) -> bool {
         matches!(self, Self::Publication(error)
-            if matches!(error.as_ref(), crate::mailbox::authority::current::AuthorityPublishError::AuthorityChanged))
+            if matches!(error.as_ref(), crate::mailbox::authority::current::AuthorityPublishError::AuthorityChanged
+                | crate::mailbox::authority::current::AuthorityPublishError::Unreadable))
     }
 }
 

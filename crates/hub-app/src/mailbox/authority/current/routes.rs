@@ -13,7 +13,7 @@ pub(super) async fn gather(
     targets: Vec<materialize::Target>,
     opportunity: &mut FetchOpportunity,
     now_ms: u64,
-) -> Result<(AccountMailboxConnections, Vec<reconcile::Route>, bool), AuthorityPublishError> {
+) -> Result<(AccountMailboxConnections, Vec<reconcile::Route>, bool, bool), AuthorityPublishError> {
     let account = opportunity.account();
     let began = tokio::time::Instant::now();
     let connections = AccountMailboxConnections::with_account_resources(
@@ -27,6 +27,7 @@ pub(super) async fn gather(
     let stores = targets.len();
     let mut control_progress = false;
     let mut routes = Vec::new();
+    let mut owner_sync = false;
     for (index, target) in targets.into_iter().enumerate() {
         let until = store_turn_deadline(opportunity.deadline(), stores.saturating_sub(index))?;
         let now =
@@ -55,6 +56,8 @@ pub(super) async fn gather(
                 .reconcile_foreground(opportunity, grants, resources, &mut OsEntropy)
                 .await?;
             control_progress |= progressed;
+            owner_sync |=
+                reconciled == hub_store::mailbox::control::OwnerReconciliation::RefreshControl;
             if reconciled != hub_store::mailbox::control::OwnerReconciliation::Ready {
                 return Err(AuthorityPublishError::Pending);
             }
@@ -63,9 +66,10 @@ pub(super) async fn gather(
         .await;
         match result {
             Ok(Ok(route)) => routes.push(route),
+            Ok(Err(AuthorityPublishError::Unreadable)) => owner_sync = true,
             Ok(Err(error)) => tracing::debug!(?error, "authority source remains pending"),
             Err(_) => {}
         }
     }
-    Ok((connections, routes, control_progress))
+    Ok((connections, routes, control_progress, owner_sync))
 }

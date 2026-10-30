@@ -15,9 +15,12 @@ pub enum AuthorityPublishError {
     /// Current setup or remaining publication work needs a later opportunity.
     #[error("account authority publication is pending")]
     Pending,
-    /// A completely validated current record contains governance operations absent locally.
-    #[error("current account authority requires acquisition and union")]
+    /// A committed own-authority union requires a newly prepared publication turn.
+    #[error("own authority changed; publication remains pending")]
     AuthorityChanged,
+    /// No permitted local key opened page zero; owner sync must supply current access.
+    #[error("authority record is unreadable under the retained local keys")]
+    Unreadable,
     /// The original supersession retention horizon could not be represented.
     #[error(transparent)]
     Retirement(#[from] hub_core::mailbox::storage_types::retirement::RetirementError),
@@ -64,6 +67,8 @@ pub(crate) struct AuthorityPublishReport {
     pub(crate) control_progress: bool,
     /// At least one authenticated current head requires current-authority acquisition.
     pub(crate) authority_changed: bool,
+    /// An unreadable current source needs the existing owner credential sync/recovery path.
+    pub(crate) owner_sync_needed: bool,
 }
 impl AuthorityPublishReport {
     /// Whether every named source supplied an actual current confirmation.

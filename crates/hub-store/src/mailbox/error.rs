@@ -72,6 +72,9 @@ pub enum MailboxError {
     /// New work would exceed a bounded local pool; existing history is retained.
     #[error("mailbox local capacity exhausted: {0:?}")]
     Capacity(MailboxPool),
+    /// Attended enrollment cannot add a source outside an already full root-bound pair.
+    #[error("the account mailbox store pair is full")]
+    StoreLimit,
     /// A caller supplied an inconsistent local object; the reason contains no secrets.
     #[error("invalid mailbox input: {0}")]
     InvalidInput(&'static str),

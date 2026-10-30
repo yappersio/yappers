@@ -24,6 +24,7 @@ pub(super) struct Target {
     pub job: [u8; 16],
     pub existing: Option<DurablePublication>,
     pub seal_key: [u8; 32],
+    pub read_keys: Vec<[u8; 32]>,
     pub retire_previous_day: u32,
 }
 
@@ -75,13 +76,47 @@ pub(super) fn targets(
             roster.plan.decode()?.retention_days,
             upper,
         )?;
+        let existing = store.mailbox().current_publication(account, job)?;
+        let mut read_keys = vec![locator.seal_key];
+        if let Some(key) = existing.as_ref().and_then(DurablePublication::seal_key)
+            && !read_keys.contains(&key)
+        {
+            read_keys.push(key);
+        }
+        if let Some(previous) = owner
+            .row()
+            .authority_epoch
+            .checked_sub(1)
+            .filter(|epoch| *epoch > 0)
+        {
+            let current = hub_crypto::mailbox::MailboxSecret::from_bytes(owner.row().mrs.into());
+            let key = *current.authority_seal_key(previous)?;
+            if !read_keys.contains(&key) {
+                read_keys.push(key);
+            }
+            if let Some(state) = store.mailbox().current_sync_state(account)? {
+                for retained in state.retained.as_slice().iter().rev() {
+                    if read_keys.len() == 4 {
+                        break;
+                    }
+                    let retained = retained.decode()?;
+                    let secret =
+                        hub_crypto::mailbox::MailboxSecret::from_bytes(retained.mrs.into());
+                    let key = *secret.authority_seal_key(previous)?;
+                    if !read_keys.contains(&key) {
+                        read_keys.push(key);
+                    }
+                }
+            }
+        }
         targets.push(Target {
             service,
             allocation: roster.allocation,
             slot,
             ownership,
             job,
-            existing: store.mailbox().current_publication(account, job)?,
+            existing,
+            read_keys,
             seal_key: locator.seal_key,
             retire_previous_day,
         });

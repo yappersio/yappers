@@ -24,6 +24,9 @@ pub fn complete_store_enrollment(
     now_ms: u64,
 ) -> Result<bool, InitialSetupError> {
     let account = root.root().account_id();
+    app.store()
+        .mailbox()
+        .check_store_enrollment_limit(account, store)?;
     let pending = app
         .store()
         .mailbox()

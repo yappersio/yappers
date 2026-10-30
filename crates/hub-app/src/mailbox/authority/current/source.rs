@@ -12,12 +12,15 @@ use hub_core::{
 };
 use hub_net::protocols::mailbox::ClientError;
 use hub_store::mailbox::acquisition::AcquisitionMode;
+mod open;
 
 pub(super) struct Remote {
     pub head: CanonicalBytes<RecordHead, 296>,
     pub snapshot: Option<Arc<frozen::FrozenAuthoritySnapshot>>,
     pub pages: Vec<Vec<u8>>,
     pub seal_key: [u8; 32],
+    pub head_verified: bool,
+    pub removed_publisher: bool,
 }
 
 pub(super) fn not_found(error: &FetchError) -> bool {
@@ -86,6 +89,13 @@ pub(super) async fn current(
     now: u64,
 ) -> Result<Option<Remote>, AuthorityPublishError> {
     let Some(first) = get(store, resources, opportunity, connection, None, 0, now).await? else {
+        let (db, account, service) = (Arc::clone(store), opportunity.account(), target.service);
+        blocking(resources, opportunity, move || {
+            db.mailbox()
+                .retire_publisher_download(account, service, None)?;
+            Ok(())
+        })
+        .await?;
         return Ok(None);
     };
     let account = opportunity.account();
@@ -96,6 +106,55 @@ pub(super) async fn current(
     {
         return Err(FetchError::Identity.into());
     }
+    let job = download_job(account, target.service, &head.record_id);
+    let (db, service) = (Arc::clone(store), target.service);
+    let staging_ready = blocking(resources, opportunity, move || {
+        Ok(db
+            .mailbox()
+            .retire_publisher_download(account, service, Some(job))?)
+    })
+    .await?;
+    let (db, service, exact) = (Arc::clone(store), target.service, first.head.clone());
+    let head_verified = blocking(resources, opportunity, move || {
+        verify_head(&db, account, service, &exact.decode()?)
+    })
+    .await?;
+    let (db, service, slot) = (Arc::clone(store), target.service, head.publisher_slot);
+    let removed_publisher = blocking(resources, opportunity, move || {
+        Ok(db.mailbox().removed_publisher(account, service, slot)?)
+    })
+    .await?;
+    let selected_key = target
+        .read_keys
+        .iter()
+        .find(|key| {
+            hub_crypto::mailbox::open_authority_page(
+                key,
+                &hub_crypto::mailbox::RecordPageContext {
+                    store: target.service,
+                    record_id: &head.record_id,
+                    index: 0,
+                    count: head.page_count,
+                    plaintext_hash: &head.plaintext_hash,
+                },
+                first.page.as_slice(),
+            )
+            .is_ok()
+        })
+        .copied();
+    let Some(selected_key) = selected_key else {
+        if removed_publisher {
+            return Ok(Some(Remote {
+                head: first.head,
+                snapshot: None,
+                pages: Vec::new(),
+                seal_key: target.seal_key,
+                head_verified,
+                removed_publisher,
+            }));
+        }
+        return Err(AuthorityPublishError::Unreadable);
+    };
     let (db, anchor, exact, first_page) = (
         Arc::clone(store),
         target.job,
@@ -124,6 +183,8 @@ pub(super) async fn current(
             head: exact,
             snapshot: Some(Arc::new(snapshot)),
             seal_key: publication.seal_key().ok_or(AuthorityError::Binding)?,
+            head_verified,
+            removed_publisher,
             pages,
         }))
     })
@@ -132,48 +193,30 @@ pub(super) async fn current(
         return Ok(cached);
     }
     let (db, service, exact) = (Arc::clone(store), target.service, first.head.clone());
-    let job = download_job(account, service, &head.record_id);
-    let (mut next, head_verified) = blocking(resources, opportunity, move || {
-        let roster = db
+    if !staging_ready {
+        return Err(AuthorityPublishError::Pending);
+    }
+    let mut next = blocking(resources, opportunity, move || {
+        if !db
             .mailbox()
-            .store_control(account, service)?
-            .ok_or(MailboxError::PendingAuthority)?
-            .roster
-            .decode()?;
-        let mut verified = false;
-        for slot in roster.slots.as_slice() {
-            let slot = slot.decode()?;
-            if slot.slot == exact.decode()?.publisher_slot {
-                verified = hub_crypto::mailbox::verify_record_head(
-                    hub_core::wire::Ed25519PublicKey::from_bytes(slot.slot_key),
-                    service,
-                    roster.allocation,
-                    &exact.decode()?,
-                )
-                .is_ok();
-                break;
-            }
+            .prepare_publisher_download(account, service, job)?
+        {
+            return Err(AuthorityPublishError::Pending);
         }
-        db.mailbox().admit_authority_snapshot(
-            account,
-            account,
-            exact.decode()?.plaintext_hash,
-            now,
-            AcquisitionMode::Automatic,
-        )?;
         let progress = db
             .mailbox()
             .begin_record_download(account, account, service, job, exact, true, now)?;
         if progress.row().state
             == hub_core::mailbox::storage_types::client_restore::RecordDownloadState::UNSUPPORTED
             && progress.row().format_level >= hub_core::FORMAT_LEVEL
+            && !removed_publisher
         {
             return Err(AuthorityPublishError::Pending);
         }
         let progress =
             db.mailbox()
                 .stage_record_page(account, job, 0, first.page.as_slice(), now)?;
-        Ok((progress.row().next_page, verified))
+        Ok(progress.row().next_page)
     })
     .await?;
     // Four pages including page zero; partial staging resumes on a later bounded turn.
@@ -208,49 +251,49 @@ pub(super) async fn current(
     if next != head.page_count {
         return Err(AuthorityPublishError::Pending);
     }
-    let (db, seal_key) = (Arc::clone(store), target.seal_key);
-    let previous_key = target
-        .existing
-        .as_ref()
-        .and_then(DurablePublication::seal_key)
-        .filter(|previous| previous != &seal_key);
+    let (db, service) = (Arc::clone(store), target.service);
     blocking(resources, opportunity, move || {
-        // Completion authenticates every ciphertext byte before invalid content may be superseded.
-        db.mailbox().complete_record_download(account, job)?;
-        let mut selected_key = seal_key;
-        let mut result = frozen::open_source(account, service, &head, &selected_key, |index| {
-            Ok(db.mailbox().staged_record_page(account, job, index)?)
-        });
-        if result.as_ref().is_err_and(|error| !error.is_unknown())
-            && let Some(previous) = previous_key
-        {
-            selected_key = previous;
-            result = frozen::open_source(account, service, &head, &selected_key, |index| {
-                Ok(db.mailbox().staged_record_page(account, job, index)?)
-            });
-        }
-        let snapshot = match result {
-            Ok(snapshot) => Some(Arc::new(snapshot)),
-            Err(error) if error.is_unknown() => {
-                db.mailbox().retain_record_unknown(account, job)?;
-                return Err(AuthorityPublishError::Pending);
-            }
-            Err(_) if head_verified => None,
-            Err(_) => return Err(FetchError::Identity.into()),
-        };
-        let pages = (0..head.page_count)
-            .map(|index| db.mailbox().staged_record_page(account, job, index))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(Remote {
-            head: CanonicalBytes::from_value(&head)?,
-            snapshot,
-            seal_key: selected_key,
-            pages,
-        }))
+        open::completed(
+            &db,
+            account,
+            service,
+            job,
+            &head,
+            selected_key,
+            head_verified,
+            removed_publisher,
+        )
     })
     .await
 }
-fn download_job(
+fn verify_head(
+    store: &Store,
+    account: hub_core::ids::AccountId,
+    service: hub_core::mailbox::ids::StoreId,
+    head: &RecordHead,
+) -> Result<bool, AuthorityPublishError> {
+    let roster = store
+        .mailbox()
+        .store_control(account, service)?
+        .ok_or(MailboxError::PendingAuthority)?
+        .roster
+        .decode()?;
+    for slot in roster.slots.as_slice() {
+        let slot = slot.decode()?;
+        if slot.slot == head.publisher_slot {
+            return Ok(hub_crypto::mailbox::verify_record_head(
+                hub_core::wire::Ed25519PublicKey::from_bytes(slot.slot_key),
+                service,
+                roster.allocation,
+                head,
+            )
+            .is_ok());
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn download_job(
     account: hub_core::ids::AccountId,
     service: hub_core::mailbox::ids::StoreId,
     record: &[u8; 32],

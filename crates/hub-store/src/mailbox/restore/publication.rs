@@ -7,6 +7,7 @@ use hub_core::mailbox::{
 mod owner;
 mod progress;
 mod resolution;
+pub(crate) mod retention;
 mod selection;
 #[cfg(test)]
 mod tests;

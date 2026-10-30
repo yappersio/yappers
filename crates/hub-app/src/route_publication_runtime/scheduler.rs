@@ -218,6 +218,7 @@ async fn run(
                         }));
                     }
                     Ok(report) if report.progressed => {
+                        published = None;
                         failed = None;
                         publish_retry_deadline = Some(Instant::now()
                             + std::time::Duration::from_millis(retry_delay_ms(1)));
@@ -346,10 +347,12 @@ async fn publish_authority(
         )
         .await?;
     if report.authority_changed {
-        return Err(crate::LocalHubCardError::Publication(Box::new(
-            crate::mailbox::authority::current::AuthorityPublishError::AuthorityChanged,
-        ))
-        .into());
+        return Ok(RoutePublicationReport {
+            route_generation: prepared.route.unsigned.route_generation,
+            progressed: true,
+            attempts: attempt,
+            ..Default::default()
+        });
     }
     require_current_digest(app, identity, prepared.source)?;
     Ok(RoutePublicationReport {

@@ -125,9 +125,15 @@ async fn sibling_adopts_both_routes_and_pins_the_original_records_without_the_si
 async fn split_signed_prefixes_canonicalise_once_and_keep_the_selected_start_bytes() {
     let service = CurrentService::pair().await;
     let (_directory, app, node) = service.account().await;
+    split(&app, &node).await;
+    app.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    service.shutdown().await;
+}
+async fn split(app: &HubApp, node: &LocalDeviceNode) {
     let now = hub_core::time::unix_now_ms_saturating();
     let device = node.shared_signing_device();
-    let prepared = node.prepare_local_hub_card(&app, now).unwrap();
+    let prepared = node.prepare_local_hub_card(app, now).unwrap();
     let first = materialize::fresh(app.store(), &device, prepared.card()).unwrap();
     let mut card = prepared.card().unsigned.clone();
     card.rotation_epoch += 1;
@@ -194,11 +200,11 @@ async fn split_signed_prefixes_canonicalise_once_and_keep_the_selected_start_byt
         );
     }
     drop(opportunity);
-    let report = turn(&app, &node).await;
+    let report = turn(app, node).await;
     assert_eq!(report.published, 2);
     assert_eq!(report.authority_pages, 1);
     assert!(!report.authority_changed);
-    let selected = locator(&app).decode().unwrap();
+    let selected = locator(app).decode().unwrap();
     assert_eq!(selected.plaintext_hash, expected_hash);
     for route in selected.routes.as_slice() {
         let route = route.decode().unwrap();
@@ -223,16 +229,38 @@ async fn split_signed_prefixes_canonicalise_once_and_keep_the_selected_start_byt
         );
     }
     for _ in 0..10 {
-        let report = turn(&app, &node).await;
+        let report = turn(app, node).await;
         assert_eq!(report.published, 2);
         assert_eq!(report.authority_pages, 0);
     }
-    app.mailbox_resources.close_from(node.endpoint().id());
-    node.shutdown().await;
-    service.shutdown().await;
 }
 
 mod concurrent;
 
 mod crash;
 mod scripted;
+
+mod classification;
+
+mod union;
+
+mod access;
+
+mod removal;
+
+mod relay;
+
+mod abandonment;
+
+mod replay;
+
+mod interrupted;
+
+mod packets;
+
+mod retention;
+
+mod enrollment;
+
+mod enrollment_sibling;
+mod enrollment_slots;

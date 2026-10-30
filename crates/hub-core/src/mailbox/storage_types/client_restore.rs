@@ -83,9 +83,16 @@ mailbox_body! {
         owner:CanonicalBytes<ClientPublicationOwner,335>,
     };validate=validate_publication_row
 }
+crate::codec::extensions! {
+    /// Local release accounting; never authority or publication freshness evidence.
+    pub struct PublicationReferenceExtensions {
+        /// Frozen outbox Inners naming this exact record.
+        2 => pins: u32,
+    }
+}
 mailbox_body! {
     /// Local index into immutable publication rows; never sent to a store or peer.
-    ClientPublicationReference,max=80,ext=64,{
+    ClientPublicationReference,max=80,ext=64,ext_type=PublicationReferenceExtensions,{
         /// Exact retained publication staging identity.
         job:[u8;16],
     }

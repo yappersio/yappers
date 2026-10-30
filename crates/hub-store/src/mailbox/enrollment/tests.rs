@@ -194,3 +194,45 @@ fn another_certificate_or_governance_race_cannot_replace_the_pending_context() {
         1
     );
 }
+
+#[test]
+fn a_full_pair_refuses_an_outside_target_before_creating_pending_work() {
+    let f = Fixture::new();
+    install_governance(&f);
+    let image = f
+        .store
+        .mailbox()
+        .prepare_control_image(f.local.account(), owner_image(&f, 1, 1, 1), |_| {
+            Some(crate::mailbox::test_support::owner_service().public_key())
+        })
+        .unwrap();
+    f.store.mailbox().install_control_image(image).unwrap();
+    let mut target = pending(&f);
+    let own = f
+        .local
+        .device
+        .mailbox_enrollment_signer()
+        .propose(f.local.account(), &target.certificate.decode().unwrap())
+        .unwrap();
+    target.store = StoreId::from_bytes([93; 16]);
+    let before = f.store.persisted_rows_fingerprint().unwrap();
+    assert!(matches!(
+        f.store.mailbox().begin_store_enrollment(target, own),
+        Err(MailboxError::StoreLimit)
+    ));
+    assert_eq!(f.store.persisted_rows_fingerprint().unwrap(), before);
+    assert!(
+        f.store
+            .mailbox()
+            .pending_store_enrollments(f.local.account())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        f.store
+            .mailbox()
+            .enrollment_proposals(f.local.account())
+            .unwrap()
+            .is_empty()
+    );
+}

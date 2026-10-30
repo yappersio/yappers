@@ -14,12 +14,13 @@ use hub_core::{
 use redb::{ReadableDatabase, ReadableTable};
 mod evidence;
 mod install;
-mod publication;
+pub(crate) mod publication;
 pub use install::PreparedRecoveryInstall;
 pub use publication::{
     DurablePublication, PublicationAuthority, PublicationInput, publication_job,
 };
 mod progress;
+mod publisher_download;
 mod storage;
 pub(in crate::mailbox) use evidence::retain_received;
 pub use evidence::{RecoveredEvidence, RecoveredEvidencePage};

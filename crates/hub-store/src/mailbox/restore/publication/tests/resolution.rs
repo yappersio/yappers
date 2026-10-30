@@ -1,6 +1,6 @@
 //! Resolution keeps every attempted head immutable and indexes retained confirmations directly.
 use super::*;
-fn candidate<'a>(
+pub(super) fn candidate<'a>(
     ownership: &'a PublicationAuthority,
     pages: &'a [Vec<u8>],
     job: u8,

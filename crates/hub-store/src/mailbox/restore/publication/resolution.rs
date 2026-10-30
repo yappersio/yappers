@@ -262,6 +262,9 @@ pub(super) fn index(
     {
         put_reference(tx, &key, existing, row.job)?;
     }
+    if let Some(previous) = predecessor {
+        retention::queue(tx, row.account, anchor, previous.job())?;
+    }
     put_reference(tx, &record_key, record, row.job)
 }
 fn put_reference(

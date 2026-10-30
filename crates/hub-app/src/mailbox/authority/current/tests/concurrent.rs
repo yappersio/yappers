@@ -57,7 +57,7 @@ async fn simultaneous_publishers_converge_and_ten_further_turns_make_no_authorit
         .unwrap();
     service.lookup(node.endpoint());
     let before = heads(&root, &root_node).await;
-    let mut now = hub_core::time::unix_now_ms_saturating();
+    let now = hub_core::time::unix_now_ms_saturating();
     let mut puts = 0;
     let mut converged = false;
     for _ in 0..6 {
@@ -71,8 +71,7 @@ async fn simultaneous_publishers_converge_and_ten_further_turns_make_no_authorit
             converged = true;
             break;
         }
-        // Distinct unverified snapshot hashes retain the automatic minute throttle.
-        now += 61_000;
+        tokio::task::yield_now().await;
     }
     assert!(converged);
     assert!(puts <= 3);
