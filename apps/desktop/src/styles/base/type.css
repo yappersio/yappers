@@ -174,7 +174,6 @@ body {
 [data-truncate][data-type="badge"],
 [data-truncate][data-type="kicker"],
 [data-truncate][data-type="brand"],
-.hub-scope-search-pill.hub-part-placeholder[data-truncate],
 .hub-scope-button:is(.hub-part-label, .hub-part-busy-label, .hub-part-done-label),
 .hub-scope-channel-list.hub-part-category-name,
 .hub-scope-channel-row.hub-part-name,

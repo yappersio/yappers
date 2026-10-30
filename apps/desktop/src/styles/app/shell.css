@@ -227,10 +227,9 @@
   text-decoration: none;
 }
 
-/* System navigation: icons with label tooltips by default; labels from
- * 1600 px, or always where the experience opts in (--hub-sysnav-labels). */
+/* Horizontal rows measure their fit; vertical navigation reads the look's label opt-in. */
 
-.hub-scope-sysnav:is(.hub-part-root, .hub-part-trailing) {
+.hub-scope-sysnav.hub-part-root {
   flex: none;
 }
 
@@ -238,11 +237,6 @@
   display: flex;
   align-items: center;
   gap: var(--hub-space-0-5);
-}
-
-/* The default layout reaches Spaces through the switcher (9.4). */
-.hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
-  display: none;
 }
 
 .hub-scope-sysnav.hub-part-item {
@@ -270,11 +264,6 @@
   color: var(--hub-chrome-selected-fg);
 }
 
-.hub-scope-sysnav.hub-part-icon {
-  display: grid;
-  place-items: center;
-}
-
 .hub-scope-sysnav.hub-part-indicator {
   position: absolute;
   inset: 0;
@@ -282,43 +271,6 @@
   border-radius: inherit;
   background: var(--hub-chrome-selected);
   box-shadow: var(--hub-chrome-selected-edge);
-}
-
-/* The count hangs on the icon's top-end corner: a 14 px micro pill beside a
- * label, a dot on an icon alone. It never takes room in the row. */
-.hub-scope-sysnav.hub-part-badge {
-  position: absolute;
-  inset-block-start: calc(var(--hub-space-1) * -1);
-  inset-inline-start: calc(var(--hub-space-2) + 18px - var(--hub-space-1-5));
-  z-index: var(--hub-layer-local-raised);
-  display: flex;
-}
-
-.hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-  min-inline-size: 14px;
-  block-size: 14px;
-  padding-inline: var(--hub-space-1);
-  box-shadow: var(--hub-shadow-app-shell-1);
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-label {
-  display: none;
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge {
-  inset-block-start: var(--hub-space-0-5);
-  inset-inline-start: calc(var(--hub-space-2) + 18px - var(--hub-space-1));
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-  min-inline-size: var(--hub-space-2);
-  inline-size: var(--hub-space-2);
-  block-size: var(--hub-space-2);
-  padding: 0;
-}
-
-.hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: none;
 }
 
 /* Switcher (default: a row of place tiles in the strip, 9.5). Only whole
@@ -501,18 +453,19 @@
   background: var(--hub-text-on-chrome);
 }
 
-/* "More" marks hidden unread with a dot on its corner. */
-.hub-scope-switcher.hub-part-badge[data-kind="dot"] {
-  inset-block-start: 0;
-  inset-inline-end: 0;
+/* A count and the unread dot sit just inside the item's top-end corner. */
+.hub-scope-switcher.hub-part-badge[data-kind="count"] {
+  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+  min-inline-size: var(--hub-header-badge-h);
+  block-size: var(--hub-header-badge-h);
+  padding-inline: var(--hub-space-0-5);
+  font: var(--hub-type-badge);
 }
 
-.hub-scope-switcher.hub-part-badge[data-kind="dot"] .hub-scope-badge.hub-part-root {
-  min-inline-size: var(--hub-space-2);
-  inline-size: var(--hub-space-2);
-  block-size: var(--hub-space-2);
-  padding: 0;
-  background: var(--hub-badge-attention-bg);
+.hub-scope-switcher.hub-part-badge[data-kind="dot"] {
+  inset: var(--hub-space-2) var(--hub-space-2) auto auto;
+  inline-size: var(--hub-space-1-5);
+  block-size: var(--hub-space-1-5);
 }
 
 /* Live voice: a dot on the tile's bottom-end corner, ringed like the count. */
@@ -626,42 +579,6 @@
   display: grid;
   gap: var(--hub-space-0-5);
   color: var(--hub-text-secondary);
-}
-
-/* Search pill. */
-
-.hub-scope-search-pill.hub-part-root {
-  display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  flex: 0 1 280px;
-  min-width: 160px;
-  height: var(--hub-control-sm);
-  padding-inline: var(--hub-space-2-5) var(--hub-space-1-5);
-  border-radius: var(--hub-radius-pill);
-  color: var(--hub-text-secondary);
-  background: var(--hub-field-bg);
-  box-shadow: var(--hub-shadow-app-shell-4);
-  cursor: pointer;
-}
-
-.hub-scope-search-pill.hub-part-root:hover {
-  background: var(--hub-field-bg-hover);
-}
-
-.hub-scope-search-pill.hub-part-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-
-.hub-scope-search-pill.hub-part-placeholder {
-  flex: 1 1 auto;
-  text-align: start;
-}
-
-.hub-scope-search-pill.hub-part-kbd {
-  flex: none;
 }
 
 /* Status slot: the status pill, then the compact voice chip. The slot keeps
@@ -896,6 +813,7 @@
 .hub-scope-window-controls.hub-part-root {
   display: flex;
   align-self: stretch;
+  align-items: center;
   flex: none;
 }
 
@@ -1524,16 +1442,6 @@
 @container hub-shell (width < 1024px) {
   .hub-scope-shell.hub-part-layout {
     --_nav-w: 232px;
-  }
-  .hub-scope-search-pill.hub-part-root {
-    flex: none;
-    justify-content: center;
-    width: var(--hub-control-sm);
-    min-width: 0;
-    padding: 0;
-  }
-  .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) {
-    display: none;
   }
   .hub-scope-status-pill.hub-part-label {
     display: none;

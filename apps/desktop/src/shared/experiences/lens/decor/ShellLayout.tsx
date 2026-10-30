@@ -1,20 +1,13 @@
-// Aperture's shell layout (design-system 4.3 "Shell", 9.9; the mockup's
-// `.band`, `.side` and `.sheet` at 1440 x 900): the title band across
-// the top on the frame colour (the aperture mark, the system destinations,
-// the centred Dock beside a compact search, the status and the caption buttons); under it, the
-// sidebar, stage and inspector on the shared shell gutter. Each panel owns its
-// reading plate; the transparent sheet groups stage and inspector for portal travel. The band's
-// three groups (`.band__left`, `.band__center`, `.band__right`) are
-// the layout's own wrappers. The DOM order of 9.2 stays: the switcher is
-// rendered in the title band's centre before search, so Tab follows the band first. The sheet is
-// a portal frame around the stage and the context column: a portal animates it
-// for both regions, so the sheet and what it holds rack out and develop
-// together, as the mockup's `.ui` does. While the shell is on screen, the
-// portal's lens parts bake at idle.
+// Aperture's frame-coloured title band holds the aperture mark, flexible dock/navigation,
+// status and caption controls (design-system 4.3, 9.9). Below it, sidebar, stage and inspector
+// share the shell gutter. Each panel owns its reading plate; the transparent sheet groups
+// stage and inspector for portal travel, so both rack out and develop together. The portal's
+// barrel, blades and glass bake at idle while the shell is visible.
 
 import { useCallback, useEffect } from "react";
 import { useStore } from "zustand";
 
+import { HeaderContent } from "../../../../app/shell/HeaderContent";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { ShellLayoutProps } from "../../../theme/decorSlots";
 import { textures } from "../../../ui/portal/textureCache";
@@ -56,24 +49,8 @@ export function ShellLayout({
         <div data-scope="shell" data-part="titlebar-drag" data-tauri-drag-region="" aria-hidden="true"
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-titlebar-drag"
         />
-        <div data-scope="lens-band" data-part="start"
-          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-start"
-        >
-          {brand}
-          {sysnav}
-        </div>
-        <div data-scope="lens-band" data-part="centre"
-          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-centre"
-        >
-          {switcher}
-          {search}
-        </div>
-        <div data-scope="lens-band" data-part="end"
-          className="hub-has-scope hub-scope-lens-band hub-has-part hub-part-end"
-        >
-          {status}
-          {windowControls}
-        </div>
+        <HeaderContent brand={brand} switcher={switcher} sysnav={sysnav} status={status}
+          search={search} windowControls={windowControls} />
       </header>
       {nav}
       <div ref={sheet} data-scope="lens-sheet" data-part="root"

@@ -1,24 +1,6 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Aperture's lens row (design-system 4.3 "Lens row", 9.5; the mockup's
-// `.lensrow`, `.lens`): every Space is a camera lens onto its own place, in
-// a row across the title band's centre. A lens is a 2 px brushed metal ring
-// around graphite glass; its picture is the place at the mockup's lens
-// framing, softened and desaturated until the lens is hovered or current,
-// when the sharp picture fades in (opacity) and, on hover, scales 1.12. The
-// current lens is 50 px (the others 42) with the red index dot under it;
-// a change of Space grows the new lens from its old size and lets the
-// lenses it moves glide to their places on the spring (FLIP, from indices,
-// no layout read). Mentions carry a red count, unread messages an ink dot,
-// live voice a green dot; a refreshing Space's lens has a dashed ring
-// turning around it (static under reduced motion). Groups are lenses with a
-// folder glyph; `+` creates and the link joins.
-//
-// Behaviour is the host's: every item spreads `useSwitcherItem` on its one
-// focusable element (roving focus, keys, activation, prepare on hover, the
-// context menu). More lenses than the row holds scroll (owner 2026-09-29,
-// useSwitcherScroller): the wheel scrolls the row sideways, its edges fade
-// where there is more, the current lens scrolls into view, and `+` and the
-// link stay pinned after the row.
+// Each lens keeps its physical 42/50 px frame while the picture sharpens
+// on hover/current. Host bindings keep focus and activation consistent.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -113,14 +95,22 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
             <LensGlass item={item} size={current ? CURRENT_LENS_PX : LENS_PX} />
             {item.refreshing && <SyncRing turning={shown} />}
-            {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                {formatCount(mentions)}
-              </span>
-            )}
-            {!current && unread && <span data-scope="switcher" data-part="badge" data-kind="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
-            {!current && item.voiceLive === true && <span data-scope="switcher" data-part="voice" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
           </span>
+          {!current && mentions !== null && (
+            <span data-scope="switcher" data-part="badge"
+              aria-hidden="true" data-kind="count" data-type="badge"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+              {formatCount(mentions)}
+            </span>
+          )}
+          {!current && unread && (
+            <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="dot"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />
+          )}
+          {!current && item.voiceLive === true && (
+            <span data-scope="switcher" data-part="voice"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />
+          )}
         </button>
       );
       return (
@@ -143,11 +133,13 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               <span data-scope="switcher" data-part="glass" data-glyph="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-glass">
                 <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={15} spaces={item.children} />
               </span>
-              {item.unread !== null && item.unread > 0 && (
-                <span data-scope="switcher" data-part="badge" data-kind="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />
-              )}
               {item.refreshing && <SyncRing turning={shown} />}
             </span>
+            {item.unread !== null && item.unread > 0 && (
+              <span data-scope="switcher" data-part="badge"
+                aria-hidden="true" data-kind="dot"
+                className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />
+            )}
           </button>
         </HubTooltip>
       );

@@ -156,13 +156,6 @@
  * and on the regions' box-less wrappers, neon until it does. */
 .hub-exp-night .hub-scope-shell.hub-part-root {
   --night-line: var(--hub-accent);
-  /* Devices is the route bar's right-hand button: rendered after the status (DOM order = focus order). */
-  --hub-sysnav-trailing: devices;
-  --hub-search-copy: search;
-  /* 32 px icon buttons only, at every width: without this, the shell's default responsive
-   * switch to labels from 1600 px breaks a route name across lines inside that fixed
-   * circle instead. */
-  --hub-sysnav-labels: icons;
 }
 
 .hub-exp-night .hub-scope-night-line.hub-part-region {
@@ -228,7 +221,6 @@
  * Route bar (the mockup's `.routebar`)
  * ====================================================================================== */
 .hub-exp-night .hub-scope-shell.hub-part-titlebar {
-  gap: 0;
   padding-inline-start: 14px;
   background: none;
 }
@@ -246,7 +238,7 @@
 .hub-exp-night .hub-scope-shell.hub-part-titlebar > .hub-scope-shell.hub-part-brand {
   gap: var(--hub-space-2);
   padding-inline-end: 0;
-  margin-inline-end: var(--hub-space-4);
+  margin-inline-end: 0;
   color: var(--hub-text-primary);
 }
 
@@ -284,16 +276,12 @@
   height: 36px;
 }
 
-/* System destinations (`.nav`, `.navbtn`): 32 px icon buttons. */
+/* System destinations (`.nav`, `.navbtn`): ghost buttons on the route bar. */
 .hub-exp-night .hub-scope-sysnav.hub-part-list {
   gap: var(--hub-space-0-5);
 }
 
 .hub-exp-night .hub-scope-sysnav.hub-part-item {
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
   border-radius: var(--night-radius-nav);
   color: var(--hub-text-secondary);
 }
@@ -312,46 +300,27 @@
   box-shadow: none;
 }
 
-.hub-exp-night .hub-scope-sysnav.hub-part-icon > * {
-  width: 18px;
-  height: 18px;
-}
-
-/* The gear lives in the identity strip; Devices is the route bar's right-hand button (`.rbtn`),
- * which the shell renders after the status (`--hub-sysnav-trailing` above). */
+/* The gear lives in the identity strip; Devices participates in the measured route bar. */
 .hub-exp-night .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
   display: none;
 }
 
-/* The count (`.navbtn__badge`): a sodium micro pill on the icon's top-end corner. */
-.hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge {
-  inset-block-start: 1px;
-  inset-inline-start: auto;
-  inset-inline-end: 0;
-}
+/* The count (`.navbtn__badge`): a sodium micro pill. */
 
 .hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
-  min-inline-size: 15px;
-  inline-size: auto;
-  block-size: 15px;
-  padding: 0 var(--hub-space-1);
   border-radius: var(--hub-radius-md);
   background: var(--hub-attention);
   color: var(--hub-badge-attention-fg);
-  font: 700 10.5px/15px var(--night-font-sign);
   text-align: center;
   box-shadow: var(--hub-shadow-skins-shell-night-1);
-}
-
-.hub-exp-night .hub-scope-shell .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: inline;
+  font-family: var(--night-font-sign);
 }
 
 .hub-exp-night .hub-scope-night-route.hub-part-separator {
   flex: none;
   width: 1px;
   height: 22px;
-  margin: 0 10px 0 12px;
+  margin: 0;
   background: var(--hub-line-default);
 }
 
@@ -365,10 +334,9 @@
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-list {
-  flex: 1;
   height: 100%;
   gap: 0;
-  padding: 0;
+  padding-block: 0;
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-entry {
@@ -542,7 +510,7 @@
 .hub-exp-night .hub-scope-switcher.hub-part-item[data-action] .hub-part-thumb {
   display: grid;
   place-items: center;
-  border: 1.5px dashed var(--hub-line-strong);
+  border: var(--hub-line-width) dashed var(--hub-line-strong);
   background: transparent;
   box-shadow: none;
   color: var(--hub-text-secondary);
@@ -594,44 +562,11 @@
 /* ======================================================================================
  * Search, status and window controls (`.search`, `.rbtn`, `.winctl`)
  * ====================================================================================== */
-.hub-exp-night .hub-scope-search-pill.hub-part-root {
-  flex: none;
-  gap: var(--hub-space-2);
-  width: 184px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 5px 0 10px;
-  border: 0;
-  border-radius: var(--hub-radius-lg);
-  background: var(--hub-field-bg);
-  box-shadow: var(--hub-shadow-skins-shell-night-6);
-  color: var(--night-text-lo);
-  font: 400 13.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-night .hub-scope-search-pill.hub-part-root:hover {
-  box-shadow: var(--hub-shadow-skins-shell-night-7);
-  color: var(--hub-text-secondary);
-}
-
-.hub-exp-night .hub-scope-search-pill.hub-part-icon > * {
-  width: 15px;
-  height: 15px;
-}
-
-.hub-exp-night .hub-scope-search-pill.hub-part-placeholder {
-  flex: 1;
-  text-align: start;
-  font: inherit;
-  line-height: 1;
-  color: inherit;
-}
 
 /* The status: a 32 px signal lamp beside the mockup's right-hand button (the label is its name);
  * its state reads by shape as well as colour: a dot, a ring, a triangle, a square. */
 .hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-status {
   flex: none;
-  margin-inline: 6px 10px;
 }
 
 .hub-exp-night .hub-scope-status-pill.hub-part-sizer,
@@ -677,10 +612,6 @@
 
 .hub-exp-night .hub-scope-shell.hub-part-titlebar .hub-scope-status-pill.hub-part-root[data-tone="danger"] .hub-part-dot {
   border-radius: var(--night-radius-line);
-}
-
-.hub-exp-night .hub-scope-window-controls.hub-part-root {
-  height: 100%;
 }
 
 .hub-exp-night .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
@@ -1634,4 +1565,24 @@
   .hub-exp-night .hub-scope-night-service.hub-part-root {
     border: 1px solid CanvasText;
   }
+}
+.hub-exp-night .hub-scope-switcher.hub-part-actions {
+  gap: var(--hub-space-2);
+  padding-inline: 0;
+}
+
+/* At icon density a Space's count leaves the flow for the item's top-end corner. */
+.hub-exp-night .hub-scope-switcher[data-density="icons"] [data-switcher-item] .hub-part-badge {
+  transform: none;
+}
+
+.hub-exp-night .hub-scope-switcher[data-density="icons"]
+  .hub-part-item[data-kind="space"] .hub-part-badge {
+  position: absolute;
+  inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+}
+
+.hub-exp-night .hub-scope-switcher[data-presentation="empty"] [data-action] {
+  inline-size: max-content;
+  padding-inline: var(--hub-space-2);
 }

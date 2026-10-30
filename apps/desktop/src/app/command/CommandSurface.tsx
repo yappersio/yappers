@@ -10,7 +10,7 @@
 // the palette's exit, because the switch never runs under an open modal.
 // Ctrl+K toggles it from anywhere
 // (the shell's shortcut registry); Escape closes it through the layer
-// stack. Opened from the title strip's search pill, it grows out of the
+// stack. Opened from the title strip's search button, it grows out of the
 // pill (M2). It lives in the product shell only (7.9): before an account is
 // ready there is nothing to search.
 //
@@ -92,7 +92,7 @@ let opener: WeakRef<HTMLElement> | null = null;
 
 /**
  * Opens the palette, or closes it when it is open. `from` is the control it
- * grows out of (the search pill), else it opens in place. Returns false when
+ * grows out of (the search button), else it opens in place. Returns false when
  * another dialog holds the screen (the palette never stacks on a dialog).
  */
 export function toggleCommandPalette(from: HTMLElement | null): boolean {

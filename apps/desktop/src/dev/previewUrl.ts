@@ -30,6 +30,8 @@ export interface PreviewUrlParams {
   readonly fullQuality: boolean;
   /** `chatMode=lite|spaces` answers the phone shell's first-run mode question, as onboarding would. */
   readonly chatMode: "lite" | "spaces" | null;
+  /** `relayLabels=off` commits Relay's icon-only header row (Settings > Appearance). */
+  readonly relayLabelsOff: boolean;
 }
 
 function parseDelay(value: string | null): number | null {
@@ -67,5 +69,6 @@ export function parsePreviewUrl(search: string): PreviewUrlParams {
     p: parseFraction(params.get("p")),
     fullQuality: params.get("quality") === "full",
     chatMode: params.get("chatMode") === "lite" ? "lite" : params.get("chatMode") === "spaces" ? "spaces" : null,
+    relayLabelsOff: params.get("relayLabels") === "off",
   };
 }

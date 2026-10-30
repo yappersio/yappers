@@ -8,5 +8,6 @@
  * screens' rules and stays in hub.legacy until their owners rebuild them.
  */
 @import url("../app/shell.css") layer(hub.features);
+@import url("../app/header-fit.css") layer(hub.features);
 @import url("../app/command.css") layer(hub.features);
 @import url("../skins/shell-compact.css") layer(hub.skins);

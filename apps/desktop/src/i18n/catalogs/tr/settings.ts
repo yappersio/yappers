@@ -158,6 +158,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   density: "Yoğunluk",
   densityComfortable: "Rahat",
   densityCompact: "Sıkı",
+  relayLabels: "Sekme yazıları",
 
   homePlace: "Ana sayfa arka planı",
 
