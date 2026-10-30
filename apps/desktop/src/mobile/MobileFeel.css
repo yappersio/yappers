@@ -10,8 +10,8 @@
     --mobile-gap: 8px;
     --mobile-hit: 48px;
     /* The --m-* contract: what a look's mobile kit may set (mobileTokens.test.ts). */
-    --m-header-h: 64px;
-    --m-card-radius: var(--hub-radius-control);
+    --m-header-h: 60px;
+
     --m-card-surface: var(--hub-surface-reading-solid);
     --m-card-ink: var(--hub-text-primary);
     --m-card-body: var(--hub-text-body);

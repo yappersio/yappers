@@ -6,6 +6,9 @@ use std::{
 
 use hub_core::codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body};
 
+const UNKNOWN_OPTIONAL_FIELD: usize = 60_000;
+const UNKNOWN_CRITICAL_FIELD: usize = 60_001;
+
 fn varint(mut value: usize, out: &mut Vec<u8>) {
     while value >= 128 {
         out.push((value as u8 & 127) | 128);
@@ -53,15 +56,12 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
             .unwrap()
             .is_empty()
     );
-    // Live request field 2 is the known 16-byte work nonce; future-data coverage
-    // must use an unassigned even field rather than malformed known-field bytes.
-    let future_field = if name == "FriendRequestBody" { 4 } else { 2 };
     for size in [1, T::MAX_EXTENSION_BYTES] {
         let tail = if size == 1 {
-            region(future_field, 1)
+            region(UNKNOWN_OPTIONAL_FIELD, 1)
         } else {
             (0..=size)
-                .map(|n| region(future_field, n))
+                .map(|n| region(UNKNOWN_OPTIONAL_FIELD, n))
                 .find(|tail| tail.len() == size)
                 .unwrap()
         };
@@ -73,14 +73,20 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
         );
         assert!(extended.len() <= T::MAX_BODY_BYTES);
     }
-    let critical = [bytes.as_slice(), region(3, 1).as_slice()].concat();
+    let critical = [
+        bytes.as_slice(),
+        region(UNKNOWN_CRITICAL_FIELD, 1).as_slice(),
+    ]
+    .concat();
     assert!(matches!(
         decode_canonical_body::<T>(&critical),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(
+            60_001
+        )))
     ));
     let too_large = [
         bytes.as_slice(),
-        region(future_field, T::MAX_EXTENSION_BYTES).as_slice(),
+        region(UNKNOWN_OPTIONAL_FIELD, T::MAX_EXTENSION_BYTES).as_slice(),
     ]
     .concat();
     assert!(matches!(
@@ -116,13 +122,16 @@ fn inspect_envelope(name: &str, raw: &[u8]) {
                 encode_canonical_body(&envelope.unsigned).unwrap();
                 if !envelope.unsigned.extensions().unwrap().is_empty() { return; }
                 let cap = capacity(&envelope.unsigned);
-                let full = (0..cap).map(|n| region(2, n)).find(|bytes| bytes.len() == cap).unwrap();
+                let full = (0..cap)
+                    .map(|n| region(UNKNOWN_OPTIONAL_FIELD, n))
+                    .find(|bytes| bytes.len() == cap)
+                    .unwrap();
                 envelope.unsigned.ext = postcard::from_bytes(&full).unwrap();
                 envelope.validate_nested_regions().unwrap();
                 assert!(postcard::to_allocvec(&envelope).unwrap().len() <= <$ty>::MAX_BODY_BYTES);
-                envelope.unsigned.ext = postcard::from_bytes(&region(3, 1)).unwrap();
+                envelope.unsigned.ext = postcard::from_bytes(&region(UNKNOWN_CRITICAL_FIELD, 1)).unwrap();
                 assert!(matches!(envelope.validate_nested_regions(),
-                    Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))));
+                    Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(60_001)))));
             }
         )+};
     }

@@ -164,7 +164,8 @@ impl AiNoiseSuppressor {
 /// time and allocate nothing themselves. The AI noise suppression can be
 /// switched on and off while the call runs ([`set_config`](Self::set_config)).
 pub struct VoiceProcessor {
-    apm: AudioProcessing,
+    /// Boxed: tens of kilobytes, which every constructor of a voice session would copy.
+    apm: Box<AudioProcessing>,
     config: VoiceProcessingConfig,
     sample_rate_hz: u32,
     block_len: usize,
@@ -199,11 +200,13 @@ impl VoiceProcessor {
         }
 
         let stream = StreamConfig::new(sample_rate_hz, 1);
-        let apm = AudioProcessing::builder()
-            .config(build_apm_config(config))
-            .capture_config(stream)
-            .render_config(stream)
-            .build();
+        let apm = Box::new(
+            AudioProcessing::builder()
+                .config(build_apm_config(config))
+                .capture_config(stream)
+                .render_config(stream)
+                .build(),
+        );
         let block_len = (sample_rate_hz / 100) as usize;
 
         Ok(Self {

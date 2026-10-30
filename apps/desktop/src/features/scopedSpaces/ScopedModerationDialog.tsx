@@ -164,14 +164,16 @@ export function scopedModerationErrorMessage(
  * may purge offers to delete the member's messages too, none by default; a
  * purge asks which (P-MODERATION-SCALE), each with how many this device holds.
  */
-export function useScopedModeration(spaceId: string): (target: ScopedModerationTarget, name: string) => void {
+export function useScopedModeration(spaceId: string): (
+  target: ScopedModerationTarget, name: string, onSuccess?: () => void,
+) => void {
   const { messages } = useI18n();
   const confirm = useConfirm();
   const text = messages.scopedSpaces;
   const admin = messages.spaceAdmin;
   const calls = messages.calls;
   return useCallback(
-    (target: ScopedModerationTarget, name: string) => {
+    (target: ScopedModerationTarget, name: string, onSuccess?: () => void) => {
       const call = target.kind === "leave" ? heldSpaceCall(spaceId) : null;
       const chosen: { current: ScopedBanPurgeChoice } = {
         current: target.kind === "purge" ? "hour" : "none",
@@ -196,7 +198,9 @@ export function useScopedModeration(spaceId: string): (target: ScopedModerationT
             ...(details === undefined ? {} : { details }),
           },
         ),
-      );
+      ).then((result) => {
+        if (result.status === "confirmed") onSuccess?.();
+      });
     },
     [admin, calls, confirm, spaceId, text],
   );

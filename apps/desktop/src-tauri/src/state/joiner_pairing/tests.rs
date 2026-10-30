@@ -81,6 +81,33 @@ async fn pairing_start_reservations_capture_the_saved_custom_relays() {
     }
 }
 
+/// R7-4: a Private connection choice reaches the pairing start as relay-only, also while the
+/// network is not configured (its mailbox did not start, or the network is disabled).
+#[tokio::test]
+async fn pairing_start_reservations_take_the_private_choice_without_a_network() {
+    for recovery in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = if recovery {
+            Some(seed_attempt(directory.path(), 189, true, true, false).await)
+        } else {
+            None
+        };
+        std::fs::write(
+            directory.path().join("connection-privacy.json"),
+            br#"{"connection_privacy":"private"}"#,
+        )
+        .unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        assert!(!state.network.lock().await.is_configured());
+        let (attempt_id, mode, _) = match expected {
+            Some(session) => state.reserve_recovery_pairing_start(session).await.unwrap(),
+            None => state.reserve_fresh_pairing_start().await.unwrap(),
+        };
+        assert_eq!(mode, hub_net::EndpointMode::RelayOnly);
+        state.restore_after_start_failure(attempt_id).await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "creates an owned encrypted fixture for the native pairing UI harness"]
 async fn write_native_orphan_fixture() {

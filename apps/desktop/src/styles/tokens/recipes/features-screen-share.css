@@ -18,15 +18,3 @@
 .hub-scope-stream-stage.hub-part-notice {
     --hub-shadow-features-screen-share-5: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-warning);
 }
-
-.hub-scope-voice-strip.hub-part-item {
-    --hub-shadow-features-screen-share-7: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
-}
-
-.hub-scope-voice-strip.hub-part-item[data-speaking] {
-    --hub-shadow-features-screen-share-8: inset 0 0 0 2px var(--hub-voice-speaking);
-}
-
-.hub-scope-peer-stream.hub-part-root {
-    --hub-shadow-features-screen-share-7: inset 0 0 0 var(--hub-line-width, 1px) var(--hub-line-subtle);
-}

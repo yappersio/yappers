@@ -15,7 +15,13 @@ impl AccountNetworkSupervisor {
         app: Arc<HubApp>,
         mode: EndpointMode,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_inner(app, mode, AccountNetworkRuntimeConfig::default(), None).await
+        Box::pin(Self::start_inner(
+            app,
+            mode,
+            AccountNetworkRuntimeConfig::default(),
+            None,
+        ))
+        .await
     }
 
     /// Starts with the supplied runtime policy and shared mailbox resources.
@@ -24,7 +30,7 @@ impl AccountNetworkSupervisor {
         mode: EndpointMode,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_inner(app, mode, config, None).await
+        Box::pin(Self::start_inner(app, mode, config, None)).await
     }
 
     /// Starts the same account network with existing optional content storage.
@@ -34,7 +40,7 @@ impl AccountNetworkSupervisor {
         config: AccountNetworkRuntimeConfig,
         content: AccountContentRuntimeConfig,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_inner(app, mode, config, Some(content)).await
+        Box::pin(Self::start_inner(app, mode, config, Some(content))).await
     }
 
     /// Starts with optional content storage using explicit local configuration.
@@ -45,7 +51,7 @@ impl AccountNetworkSupervisor {
         config: AccountNetworkRuntimeConfig,
         content: Option<AccountContentRuntimeConfig>,
     ) -> Result<Self, AccountNetworkSupervisorError> {
-        Self::start_inner(app, mode, config, content).await
+        Box::pin(Self::start_inner(app, mode, config, content)).await
     }
 
     async fn start_inner(

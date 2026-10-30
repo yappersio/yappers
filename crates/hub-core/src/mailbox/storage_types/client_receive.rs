@@ -22,8 +22,9 @@ crate::wire::open_u16_registry!(
     ReceiptIntentState { OWED=0, SENDING=1, SETTLED=2, EXPIRED=3 }
 );
 crate::wire::open_u16_registry!(
-    /// Why exact encrypted custody is awaiting a separate bounded recovery turn.
-    QuarantineState { PENDING_KEYS=0, INTEGRITY_BLOCKED=1, UNSUPPORTED_AUTHORITY=2 }
+    /// Why exact encrypted custody is awaiting a separate bounded recovery turn. `NOT_DUE`
+    /// content is dated past this device's clock skew and retries at its due time.
+    QuarantineState { PENDING_KEYS=0, INTEGRITY_BLOCKED=1, UNSUPPORTED_AUTHORITY=2, NOT_DUE=3 }
 );
 macro_rules! registry_width { ($($ty:ty),+) => {$ (
     impl crate::codec::ValidateField for $ty {}

@@ -138,6 +138,7 @@ impl MailboxRepository<'_> {
             }
             if (row.state == QuarantineState::PENDING_KEYS
                 && (due || trigger == QuarantineTrigger::KeysChanged))
+                || (row.state == QuarantineState::NOT_DUE && due)
                 || (row.format_level < hub_core::FORMAT_LEVEL
                     && (due || trigger == QuarantineTrigger::FormatChanged))
             {

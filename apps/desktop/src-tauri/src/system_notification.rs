@@ -50,7 +50,24 @@ pub fn show_system_notification(
     body: String,
     target: Option<String>,
 ) {
-    show(&app, &clip(&title), &clip(&body), bounded_target(target));
+    let title = clip(&title);
+    let body = clip(&body);
+    let target = bounded_target(target);
+    // This entire branch (including its env name and plaintext writer) is
+    // absent from product builds, rather than relying on an unset env var.
+    #[cfg(feature = "runtime-e2e")]
+    if let Some(path) = std::env::var_os("HUB_E2E_NOTIFICATION_LOG").filter(|p| !p.is_empty()) {
+        if let Err(error) = crate::runtime_e2e::capture_notice(
+            std::path::Path::new(&path),
+            &title,
+            &body,
+            target.as_deref(),
+        ) {
+            eprintln!("Runtime notification capture failed: {error}");
+        }
+        return;
+    }
+    show(&app, &title, &body, target);
 }
 
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.

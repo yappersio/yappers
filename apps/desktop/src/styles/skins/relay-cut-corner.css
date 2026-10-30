@@ -1,0 +1,157 @@
+@import url("../tokens/recipes/relay-cut-corner.css");
+
+/* Shared Relay cut-corner geometry. Callers supply corner lengths, line width and colour.
+ * The even-odd hole is inset normally to every edge, including each diagonal.
+ * A ring has no centre fill, so glass and opacity keep their original material. */
+
+/* Previously bare clipped frames use the same ring painter. */
+.hub-exp-relay
+  :where(
+    .hub-scope-drop-overlay.hub-part-card,
+    .hub-scope-callout.hub-part-root,
+    .hub-scope-surface.hub-part-root[data-material="raised"],
+    .hub-scope-space-peek.hub-part-root,
+    .hub-scope-voice-chip.hub-part-root,
+    .hub-scope-voice-tile.hub-part-root
+  ) {
+  --_line-w: var(--hub-line-width);
+  --hub-cut-tr: var(--hub-cut-m);
+  --hub-cut-tl: 0px;
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  --_line: var(--hub-line-default);
+}
+.hub-exp-relay .workspace-material {
+  /* The feature layer owns neutral/focused colours; do not reset them here. */
+  --_line-w: var(--hub-line-width);
+  --hub-cut-tl: var(--hub-cut-m);
+  --hub-cut-br: var(--hub-cut-m);
+  --hub-cut-tr: 0px;
+}
+.hub-exp-relay .hub-scope-voice-tile.hub-part-root {
+  --hub-cut-tr: var(--hub-cut-l);
+  --hub-cut-bl: var(--hub-cut-l);
+}
+.hub-exp-relay .hub-scope-voice-tile.hub-part-root[data-speaking] {
+  --_line: var(--hub-voice-live);
+}
+.hub-exp-relay
+  :is(
+    .workspace-material,
+    .hub-scope-drop-overlay.hub-part-card,
+    .hub-scope-callout.hub-part-root,
+    .hub-scope-surface.hub-part-root[data-material="raised"],
+    .hub-scope-space-peek.hub-part-root,
+    .hub-scope-voice-chip.hub-part-root,
+    .hub-scope-voice-tile.hub-part-root
+  )::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--hub-layer-local-raised);
+  background: var(--_line);
+  clip-path: var(--hub-cut-ring);
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+:where(
+  .hub-exp-relay
+    :is(
+      .hub-scope-drop-overlay.hub-part-card,
+      .hub-scope-callout.hub-part-root,
+      .hub-scope-surface.hub-part-root[data-material="raised"],
+      .hub-scope-space-peek.hub-part-root,
+      .hub-scope-voice-chip.hub-part-root,
+      .hub-scope-voice-tile.hub-part-root
+    )
+) {
+  position: relative;
+}
+
+.hub-exp-relay :is(.hub-scope-messages-conversation, .hub-scope-messages-chooser.hub-part-card) {
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--hub-cut-m);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  --messages-plate-clip: var(--hub-cut-clip);
+}
+.hub-exp-relay
+  .hub-scope-message-row.hub-part-row:not([data-emoji-only])
+  :is(.hub-part-body, .hub-part-attachments) {
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--hub-cut-s);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  --messages-bubble-clip: var(--hub-cut-clip);
+}
+@media (forced-colors: active) {
+  .hub-exp-relay :is(.hub-scope-messages-conversation, .hub-scope-messages-chooser.hub-part-card) {
+    --messages-plate-clip: none;
+  }
+  .hub-exp-relay .hub-scope-message-row :is(.hub-part-body, .hub-part-attachments) {
+    --messages-bubble-clip: none;
+  }
+}
+
+.hub-exp-relay .workspace-material {
+  --hub-cut-frame-inset: var(--hub-line-width);
+}
+.hub-exp-relay .workspace-material::after {
+  inset: calc(-1 * var(--hub-cut-frame-inset));
+}
+.hub-exp-relay .hub-scope-voice-chip.hub-part-root {
+  box-shadow: none;
+  --_line: color-mix(in srgb, var(--hub-voice-panel-live) 30%, transparent);
+}
+@media (forced-colors: active) {
+  .hub-exp-relay .workspace-material {
+    --_line: CanvasText;
+    --_line-w: 1px;
+    --hub-cut-frame-inset: 1px;
+  }
+  .hub-exp-relay .workspace-material.is-focused {
+    --_line: Highlight;
+    --_line-w: var(--hub-focus-width);
+    --hub-cut-frame-inset: 2px;
+  }
+}
+
+/* Door focus uses two rings for contrast over both the lime head and dark body. */
+.hub-exp-relay .hub-scope-switcher.hub-part-item[data-door] {
+  --_line: transparent;
+  --_line-w: 0px;
+  --hub-cut-paint-inset: 0px;
+}
+.hub-exp-relay .hub-scope-switcher.hub-part-item[data-door="action"] {
+  --_line: var(--hub-line-default);
+  --_line-w: var(--hub-line-width);
+  --hub-cut-paint-inset: var(--hub-line-width);
+}
+.hub-exp-relay .hub-scope-switcher.hub-part-item[data-door]:focus-visible {
+  --_line: var(--hub-focus-ring);
+  --_line-w: var(--hub-focus-width);
+}
+.hub-exp-relay .hub-scope-switcher.hub-part-item[data-door]::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--hub-cut-paint-inset));
+  background: var(--_line);
+  clip-path: var(--hub-cut-ring);
+  pointer-events: none;
+  z-index: var(--hub-layer-local-tooltip);
+  forced-color-adjust: none;
+}
+.hub-exp-relay .hub-scope-switcher.hub-part-item[data-door]:focus-visible::before {
+  opacity: 1;
+  content: "";
+  position: absolute;
+  inset: calc(var(--hub-focus-width) - var(--hub-cut-paint-inset));
+  --hub-cut-tr: calc(var(--relay-cut-door) - var(--hub-focus-width) * 0.58578644);
+  --_line-w: var(--hub-focus-width);
+  background: var(--hub-surface-chrome-solid);
+  clip-path: var(--hub-cut-ring);
+  pointer-events: none;
+  z-index: var(--hub-layer-local-tooltip);
+  forced-color-adjust: none;
+}

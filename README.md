@@ -152,5 +152,6 @@ limitations.
 
 ## License
 
-Licensed under either the [Apache License 2.0](LICENSE-APACHE) or the
-[MIT License](LICENSE-MIT), at your option.
+Project code is licensed under [AGPL-3.0-only](LICENSE). The Yappers name, logo, mascot and
+original artwork are reserved under [TRADEMARKS.md](public/TRADEMARKS.md) and
+[ARTWORK-NOTICE.md](public/ARTWORK-NOTICE.md).

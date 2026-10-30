@@ -4,7 +4,7 @@ use crate::mailbox::receive::RepositoryFetchReceiver;
 use hub_store::mailbox::test_support::Fixture;
 use std::sync::Arc;
 mod copies;
-pub(crate) use copies::{copies, install, message_copies};
+pub(crate) use copies::{copies, install, message_copies, message_copies_at};
 
 #[tokio::test]
 async fn real_receiver_decrypts_one_body_commits_visible_history_and_acks_both_stores() {

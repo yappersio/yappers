@@ -39,6 +39,10 @@
 //! then seals it again for each child: it can drop frames, never change
 //! them. A DM call has one viewer and no tree.
 //!
+//! A camera never relays: its sharer feeds at most `CAMERA_VIEWERS` viewers from the root. A
+//! viewer watches up to [`cameras::CAMERA_LIMIT`] cameras at once, each its own watch id, and
+//! the camera page and the one screen watch replace each other.
+//!
 //! ## Who may take part
 //!
 //! Only the call's own links carry a share, so a viewer is always a current
@@ -51,6 +55,7 @@
 //! and every watch ([`ScreenShareUseCases::lock_stop`]).
 
 mod audio;
+mod cameras;
 mod carrier;
 mod frame;
 mod hub;
@@ -115,7 +120,7 @@ pub struct StreamSettings {
     /// The stream carries sound: the share sends what
     /// [`ScreenShareUseCases::push_audio`] is handed.
     pub audio: bool,
-    /// A screen, or (a DM call's) camera: what viewers show it as.
+    /// A screen or a camera: what viewers show it as.
     pub source: StreamSource,
 }
 
@@ -124,7 +129,8 @@ impl StreamSettings {
         let valid = self.codec.is_video()
             && (1..=VIDEO_MAX_DIMENSION).contains(&self.width)
             && (1..=VIDEO_MAX_DIMENSION).contains(&self.height)
-            && (1..=VIDEO_MAX_FPS).contains(&self.fps);
+            && (1..=VIDEO_MAX_FPS).contains(&self.fps)
+            && !(self.source.is_camera() && self.audio);
         if valid {
             Ok(())
         } else {
@@ -267,6 +273,7 @@ pub struct ShareSession {
 /// A stream this device watches.
 #[derive(Debug)]
 pub struct WatchSession {
+    pub id: u64,
     pub sharer: StreamPeer,
     pub events: mpsc::Receiver<ViewerEvent>,
 }
@@ -357,6 +364,7 @@ pub struct AnnouncedStream {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScreenShareState {
     pub live: Option<LiveShare>,
+    /// The singleton watch; cameras use their independent session handles.
     pub watching: Option<StreamPeer>,
     /// The call's peers that are live, as they announced it over their
     /// links, in (account id, device id) order.
@@ -473,7 +481,7 @@ pub(crate) struct ShareScope {
     pub(crate) may_share: bool,
     /// Told whenever this device goes live or stops: a Space shows it in
     /// its presence.
-    pub(crate) on_live: Arc<dyn Fn(bool) + Send + Sync>,
+    pub(crate) on_live: Arc<dyn Fn(Option<StreamSource>) + Send + Sync>,
 }
 
 impl ShareScope {
@@ -722,8 +730,21 @@ impl ScreenShareRuntime {
         sharer: StreamPeer,
         decoders: VideoDecoders,
     ) -> Result<WatchSession, ScreenShareError> {
+        self.open_watch(sharer, decoders, false).await
+    }
+
+    async fn open_watch(
+        &self,
+        sharer: StreamPeer,
+        decoders: VideoDecoders,
+        camera: bool,
+    ) -> Result<WatchSession, ScreenShareError> {
+        static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
         let (events, receiver) = mpsc::channel(VIEWER_EVENT_CAPACITY);
         self.ask(|reply| HubCommand::Watch {
+            id,
+            camera,
             sharer,
             decoders,
             events,
@@ -731,34 +752,37 @@ impl ScreenShareRuntime {
         })
         .await?;
         Ok(WatchSession {
+            id,
             sharer,
             events: receiver,
         })
     }
 
-    async fn set_watch_video(&self, video: bool) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::WatchVideo { video, reply })
+    async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchVideo { id, video, reply })
             .await
     }
 
-    async fn request_keyframe(&self) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::RequestKeyframe { reply })
+    async fn request_keyframe(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::RequestKeyframe { id, reply })
             .await
     }
 
-    fn report_decoder_queue(&self, frames: u16) {
+    fn report_decoder_queue(&self, id: u64, frames: u16) {
         let current = lock(&self.current);
         if let Some(hub) = current.as_ref() {
-            hub.input(HubInput::DecoderQueue(frames));
+            hub.input(HubInput::DecoderQueue(id, frames));
         }
     }
 
-    async fn unwatch(&self, end: WatchEnd) -> Result<(), ScreenShareError> {
-        self.ask(|reply| HubCommand::Unwatch { end, reply }).await
+    async fn unwatch(&self, id: u64, end: WatchEnd) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::Unwatch { id, end, reply })
+            .await
     }
 
-    async fn watch_status(&self) -> Result<WatchStatus, ScreenShareError> {
-        self.ask(|reply| HubCommand::WatchStatus { reply }).await
+    async fn watch_status(&self, id: u64) -> Result<WatchStatus, ScreenShareError> {
+        self.ask(|reply| HubCommand::WatchStatus { id, reply })
+            .await
     }
 
     fn set_relay_settings(&self, settings: RelaySettings) {
@@ -778,7 +802,13 @@ impl ScreenShareRuntime {
     async fn lock_stop(&self) -> LockStopped {
         LockStopped {
             share: self.stop(ShareEnd::AppLocked).await.is_ok(),
-            watch: self.unwatch(WatchEnd::AppLocked).await.is_ok(),
+            watch: self
+                .ask(|reply| HubCommand::StopWatches {
+                    end: WatchEnd::AppLocked,
+                    reply,
+                })
+                .await
+                .is_ok(),
         }
     }
 }
@@ -840,33 +870,67 @@ impl ScreenShareUseCases {
         self.runtime().watch(sharer, decoders).await
     }
 
+    /// Prepare only a selected scoped camera page, including peers not linked for audio.
+    pub async fn prepare_cameras(
+        &self,
+        join_id: hub_core::voice_state::VoiceJoinId,
+        peers: Vec<StreamPeer>,
+    ) -> Result<(), ScreenShareError> {
+        self.runtime()
+            .ask(|reply| HubCommand::PrepareCameras {
+                join_id,
+                peers,
+                reply,
+            })
+            .await
+    }
+
     /// Pauses (`false`) or resumes the video of the stream this device
     /// watches: its stage is hidden or shown again. Resuming starts at a
     /// keyframe.
-    pub async fn set_watch_video(&self, video: bool) -> Result<(), ScreenShareError> {
-        self.runtime().set_watch_video(video).await
+    pub async fn set_watch_video(&self, id: u64, video: bool) -> Result<(), ScreenShareError> {
+        self.runtime().set_watch_video(id, video).await
     }
 
     /// The decoder needs a keyframe.
-    pub async fn request_keyframe(&self) -> Result<(), ScreenShareError> {
-        self.runtime().request_keyframe().await
+    pub async fn request_keyframe(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.runtime().request_keyframe(id).await
     }
 
     /// How many frames wait in the decoder now, for the viewer's reports.
-    pub fn report_decoder_queue(&self, frames: u16) {
-        self.runtime().report_decoder_queue(frames);
+    pub fn report_decoder_queue(&self, id: u64, frames: u16) {
+        self.runtime().report_decoder_queue(id, frames);
     }
 
     /// Stops watching.
-    pub async fn unwatch(&self) -> Result<(), ScreenShareError> {
-        self.runtime().unwatch(WatchEnd::Stopped).await
+    pub async fn unwatch(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.runtime().unwatch(id, WatchEnd::Stopped).await
     }
 
     /// The stream this device watches, as it sees it now: where it comes
     /// from, whom this device relays it to and what it counted. `None`
     /// while this device watches nothing. For diagnostics and load tests.
-    pub async fn watch_status(&self) -> Option<WatchStatus> {
-        self.runtime().watch_status().await.ok()
+    pub async fn watch_status(&self, id: u64) -> Option<WatchStatus> {
+        self.runtime().watch_status(id).await.ok()
+    }
+
+    /// Explicit shutdown for a page reset; individual controls always require an ID.
+    pub async fn stop_watches(&self) -> Result<(), ScreenShareError> {
+        self.runtime()
+            .ask(|reply| HubCommand::StopWatches {
+                end: WatchEnd::Stopped,
+                reply,
+            })
+            .await
+    }
+
+    /// Opens an additional root-only camera watch, up to the device's camera limit.
+    pub async fn watch_camera(
+        &self,
+        sharer: StreamPeer,
+        decoders: VideoDecoders,
+    ) -> Result<WatchSession, ScreenShareError> {
+        self.runtime().open_watch(sharer, decoders, true).await
     }
 
     /// Takes `settings` from now on, in this call and the next.

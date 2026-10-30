@@ -405,15 +405,6 @@
       ]
     },
     {
-      "label": "Space E2EE",
-      "mockup": ".sb-meta .e2e",
-      "app": "[data-scope=\"space-header\"][data-part=\"e2ee\"]",
-      "states": [
-        "chat",
-        "voice"
-      ]
-    },
-    {
       "label": "identity avatar",
       "mockup": "#me > .av",
       "app": "[data-scope=\"identity-strip\"][data-part=\"root\"] > [data-scope=\"avatar\"][data-part=\"root\"]",
@@ -546,14 +537,6 @@
       "label": "pod relay chip",
       "mockup": ".relay-chip",
       "app": "[data-scope=\"voice-tile\"][data-part=\"relay-chip\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
-      "label": "relay note",
-      "mockup": ".vnote .chip",
-      "app": "[data-scope=\"voice-stage\"][data-part=\"relay-note\"]",
       "states": [
         "voice"
       ]

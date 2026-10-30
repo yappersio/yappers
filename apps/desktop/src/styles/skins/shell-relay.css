@@ -46,12 +46,10 @@
    SHELL GRID (4.6 "Shell", 9.9): 40 title bar; 96 doors, 264 nav, stage, 272 context.
    ====================================================================== */
 .hub-exp-relay .hub-scope-shell.hub-part-root {
-  --hub-sysnav-labels: always;
   /* The doors stack: menus, the folder popover and the peek open beside them. */
   --hub-switcher-orientation: vertical;
   /* The status line states the node id, the jump and the call's paths. */
   --hub-status-detail: full;
-  --hub-search-copy: jump;
   /* The Peers button (the channel tools) toggles the docked column; the shell's toggle is for the overlay. */
   --hub-context-toggle: overlay;
   --hub-chrome-bg: var(--hub-surface-chrome-solid);
@@ -70,13 +68,20 @@
 
 .hub-exp-relay .hub-scope-shell.hub-part-layout[data-layout="relay"] {
   --_doors-w: var(--hub-layout-switcher-extent);
-  grid-template-columns: var(--_doors-w) var(--_nav-w) minmax(0, 1fr) auto;
-  grid-template-rows: var(--hub-layout-chrome-h) minmax(0, 1fr);
+  --_context-gap: 0px;
+  grid-template-columns: var(--hub-shell-gutter) var(--_doors-w) var(--hub-shell-gutter) var(--_nav-w) var(--hub-shell-gutter) minmax(0, 1fr) var(--_context-gap) auto var(--hub-shell-gutter);
+  grid-template-rows: var(--_chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-shell-gutter);
   grid-template-areas:
-    "strip strip strip strip"
-    "doors nav   stage context";
+    "strip strip strip strip strip strip strip strip strip"
+    ". . . . . . . . ."
+    ". doors . nav . stage . context ."
+    ". . . . . . . . .";
   background: var(--hub-surface-reading-solid);
+  /* The doors hang from the full bar height (their height reads it): no short-window bar. */
+  --_chrome-h: var(--hub-layout-chrome-h);
 }
+
+.hub-exp-relay .hub-scope-shell.hub-part-root[data-context="docked"] > [data-layout="relay"] { --_context-gap: var(--hub-shell-gutter); }
 
 /* ======================================================================
    TITLE BAR (the mockup's header.tb)
@@ -84,20 +89,19 @@
 .hub-exp-relay [data-layout="relay"] > .hub-scope-shell.hub-part-titlebar {
   position: relative;
   align-items: stretch;
-  gap: 0;
-  padding-inline-start: 0;
   color: var(--hub-text-primary);
   border-bottom: 1px solid var(--hub-line-subtle);
   background: var(--hub-surface-chrome-solid);
   user-select: none;
+  padding-inline-start: var(--hub-space-3);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-brand {
   width: max-content;
-  min-inline-size: var(--_doors-w);
   gap: 6px;
-  padding: 0 var(--hub-space-3);
-  border-right: 1px solid var(--hub-line-subtle);
+  min-inline-size: 0;
+  padding: 0;
+  border-right: 0;
 }
 
 .hub-exp-relay .hub-scope-wordmark.hub-part-root {
@@ -130,13 +134,12 @@
   }
 }
 
-/* Tabs (owner 2026-09-28): an icon and the label in condensed caps at every width, never bare
- * numbers; the mockup's "01" prefix joins them once the window is wide enough. The settings gear
- * sits after the search. */
+/* Tabs (owner 2026-09-28): an icon and the label in condensed caps, never bare numbers; a
+ * named row numbers its tabs "01", "02" (the mockup's prefix), an icon row does not. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-root {
   display: flex;
   align-items: stretch;
-  padding-inline-start: 6px;
+  padding-inline-start: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-list {
@@ -145,18 +148,31 @@
   gap: 0;
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry,
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry {
   display: flex;
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry:not([data-destination="settings"]) {
+.hub-exp-relay [data-layout="relay"]
+  .hub-scope-sysnav.hub-part-entry:not([data-destination="settings"]) {
   counter-increment: relay-tab;
+}
+
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
+  .hub-part-item[data-kind="destination"]::before {
+  content: counter(relay-tab, decimal-leading-zero) / "";
+  color: var(--hub-text-tertiary);
+  font: 500 9px/1 var(--hub-font-mono);
+  font-stretch: 100%;
+  letter-spacing: 0;
+}
+
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav[data-nav-mode="labels"]
+  .hub-part-item[data-kind="destination"][aria-current="page"]::before {
+  color: var(--hub-accent);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
   gap: 7px;
-  height: auto;
   padding: 0 10px;
   border-radius: 0;
   color: var(--hub-text-secondary);
@@ -167,43 +183,8 @@
   background: none;
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]::before {
-  content: none;
-  color: var(--hub-text-tertiary);
-  font: 500 9px/1 var(--hub-font-mono);
-  font-stretch: 100%;
-  letter-spacing: 0;
-}
-
-@media (width >= 1440px) {
-  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]::before {
-    content: counter(relay-tab, decimal-leading-zero) / "";
-  }
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] .hub-part-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] .hub-part-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"][aria-current="page"] .hub-part-icon {
   color: var(--hub-accent);
-}
-
-/* A narrow window keeps every tab's icon and label by tightening the tabs, never by dropping
- * the words. */
-@media (width < 1180px) {
-  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"] {
-    gap: 5px;
-    padding: 0 7px;
-    letter-spacing: 0.05em;
-  }
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-label {
@@ -211,20 +192,6 @@
   font-stretch: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
-}
-
-/* Under 1000 px the tabs, the search, the gear and the window controls no longer fit with every
- * label: the tab in use keeps its words, the others show their icon and keep their name for
- * assistive technology and the tooltip (owner's 760 px pass: "ETKİNLİK" ran under the gear). */
-@media (width < 1000px) {
-  .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:not([aria-current="page"]) .hub-scope-sysnav.hub-part-label {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:hover {
@@ -236,10 +203,6 @@
   color: var(--hub-text-primary);
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"][aria-current="page"]::before {
-  color: var(--hub-accent);
-}
-
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-indicator {
   inset: auto 11px -1px;
   height: 2px;
@@ -248,47 +211,26 @@
   box-shadow: none;
 }
 
-/* The count rides in the tab as a square Fira box (the mockup's .tb-count). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge {
-  position: static;
-  display: flex;
+/* "More" keeps the chamfered icon-button frame; the wider inset keeps its count off the cut. */
+.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav
+  [data-destination="overflow"] > .hub-scope-icon-button {
+  padding-inline: var(--hub-space-3);
 }
 
+/* The count rides in the tab as a square Fira box (the mockup's .tb-count). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-root {
   display: grid;
   place-items: center;
-  min-inline-size: 16px;
-  inline-size: auto;
-  block-size: 15px;
-  padding: 0 4px;
   border-radius: 0;
   color: var(--hub-text-on-accent);
   background: var(--hub-attention);
   box-shadow: none;
-  font: 700 9.5px/1 var(--hub-font-mono);
   letter-spacing: 0;
+  font-family: var(--hub-font-mono);
 }
 
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-badge .hub-scope-badge.hub-part-label {
-  display: block;
-}
-
-/*
- * The settings gear: 38 wide, after the search (the mockup's .tb-ico), clear of the window
- * controls when the host draws them (three 46 px buttons, shell.css, after a 6 px gap and a rule).
- */
-.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar {
-  --_controls-w: 0px;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-titlebar:has(.hub-scope-window-controls.hub-part-root) {
-  --_controls-w: calc(3 * 46px + 6px + 1px);
-}
-
+/* The settings gear: 38 wide (the mockup's .tb-ico). */
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: var(--_controls-w);
   width: 38px;
 }
 
@@ -308,8 +250,8 @@
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] .hub-part-icon svg {
-  width: 16px;
-  height: 16px;
+  width: var(--hub-nav-icon-size);
+  height: var(--hub-nav-icon-size);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] .hub-part-indicator {
@@ -318,11 +260,11 @@
 
 /* Status line: before the search (the mockup's .tb-status). Only what the app knows. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status {
-  order: 1;
   align-self: stretch;
   gap: 8px;
-  margin-inline-start: auto;
-  padding: 0 14px;
+  flex: none;
+  margin-inline-start: 0;
+  padding: 0;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -366,94 +308,7 @@
   box-shadow: var(--relay-pip-glow);
 }
 
-/* Search: 196 wide on the nav ink (the mockup's .tb-search). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root {
-  order: 2;
-  flex: none;
-  gap: 8px;
-  width: 196px;
-  min-width: 0;
-  height: auto;
-  margin: 7px calc(4px + 38px) 7px 6px;
-  padding: 0 6px 0 10px;
-  border-radius: 0;
-  color: var(--hub-text-tertiary);
-  border: 1px solid var(--hub-line-subtle);
-  background: var(--hub-surface-nav-solid);
-  box-shadow: none;
-  font: 400 12.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root:hover {
-  border-color: var(--hub-line-default);
-  background: var(--hub-surface-nav-solid);
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-placeholder {
-  font: inherit;
-  letter-spacing: 0;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-kbd {
-  margin-inline-start: auto;
-}
-
-/* The full wordmark and translated tabs need room before the window controls.
- * Tighten search with the tabs, including the default 1060 px window. */
-@container hub-shell (width < 1180px) {
-  .hub-exp-relay [data-layout="relay"] .hub-scope-search-pill.hub-part-root {
-    justify-content: center;
-    width: 38px;
-    padding: 0;
-  }
-  .hub-exp-relay [data-layout="relay"] .hub-scope-search-pill
-    :is(.hub-part-placeholder, .hub-part-kbd) {
-    display: none;
-  }
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-  display: flex;
-  gap: 0.68em; /* the concept's "CTRL K": one Fira space */
-  height: auto;
-  padding: 3px 5px;
-  border-radius: 0;
-  color: var(--hub-text-secondary);
-  border: 1px solid var(--hub-line-default);
-  background: none;
-  box-shadow: none;
-  font: 500 9px/1 var(--hub-font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
-  min-width: 0;
-  height: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  font: inherit;
-  letter-spacing: inherit;
-}
-
-.hub-exp-relay [data-layout="relay"] .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
-  display: none;
-}
-
 /* Window controls: 46 wide on black, after a rule (the mockup's .tb-win). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-root {
-  order: 3;
-  margin-inline-start: 6px;
-  border-left: 1px solid var(--hub-line-subtle);
-}
-
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
   color: var(--hub-text-secondary);
 }
@@ -463,7 +318,22 @@
   background: var(--hub-surface-hover);
 }
 
+/* The search hovers as the window controls beside it do: a square tint, a brighter glyph. */
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]::before {
+  border-radius: 0;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled) {
+  color: var(--hub-text-primary);
+}
+
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled)::before {
+  background: var(--hub-surface-hover);
+}
+
 @container hub-shell (width < 1180px) {
+  .hub-exp-relay [data-layout="relay"]
+    .hub-scope-shell.hub-part-status:not(:has(.hub-scope-voice-chip)),
   .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-status > .hub-scope-status-pill {
     display: none;
   }
@@ -595,7 +465,11 @@
   color: var(--hub-text-primary);
   background: var(--hub-surface-raised);
   box-shadow: none;
-  clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--_cut);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
   text-align: start;
 }
 
@@ -604,14 +478,6 @@
 }
 
 /* The focus ring sits inside the chamfer: lime, with an ink ring inside it so it reads over the lime head. */
-.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: var(--hub-layer-local-tooltip);
-  box-shadow: var(--hub-shadow-skins-shell-relay-1);
-  pointer-events: none;
-}
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-head {
   position: absolute;
@@ -880,18 +746,9 @@
   font: 500 7.5px/1 var(--hub-font-mono);
 }
 
-/*
- * The create and join buttons under the doors (the mockup's .door-join, split in two at the owner's
- * request, 2026-09-30, so neither reads as the other's label): each an 80 x 30 box of its own with a
- * dashed edge, a 12 px glyph and its word in condensed caps, both at the doors' 8 px text inset, the
- * two boxes 6 px apart (doorLayout.ts models the rows). Hover fades the lime edge in over the grey one
- * (opacity only) and turns the word lime; a press fills the box lime and sets it down 1 px; the focus
- * ring is the doors' (lime inside the box, an ink ring inside that, the dashes stepping aside).
- */
-.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry:is([data-kind="create"], [data-kind="join"]) {
-  height: 30px;
-}
-
+/* Trailing terminal actions share a Space cell (dock-actions.css), with separate
+ * glyphs and words. Their shared cut-corner painter handles neutral and focus
+ * edges; pressing fills the cell in lime. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="join"] {
   margin-block-start: 6px;
 }
@@ -904,12 +761,12 @@
   width: 100%;
   height: 100%;
   padding: 0 4px 0 7px;
-  border: 1px dashed var(--hub-line-default);
+  border: var(--hub-line-width) solid transparent;
   border-radius: 0;
   color: var(--hub-text-secondary);
   background: none;
   box-shadow: none;
-  clip-path: none;
+  clip-path: var(--hub-cut-clip);
   font: 700 10px/1 var(--hub-font-display);
   font-stretch: 87.5%;
   letter-spacing: 0.06em;
@@ -934,7 +791,7 @@
   content: "";
   position: absolute;
   inset: -1px;
-  border: 1px dashed var(--hub-accent);
+  border: var(--hub-line-width) solid transparent;
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--hub-motion-control) linear;
@@ -1075,7 +932,7 @@
   padding: 0;
 }
 
-.hub-exp-relay .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-stage {
+.hub-exp-relay .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
   border-radius: 0;
   background: var(--hub-surface-reading-solid);
   box-shadow: none;
@@ -1091,10 +948,10 @@
 /* The drawer (below 900 px) opens beside the door column. */
 @container hub-shell (width < 900px) {
   .hub-exp-relay .hub-scope-shell.hub-part-layout[data-layout="relay"] {
-    grid-template-columns: var(--_doors-w) 0 minmax(0, 1fr) 0;
+    grid-template-columns: var(--hub-shell-gutter) var(--_doors-w) var(--hub-shell-gutter) 0 0 minmax(0, 1fr) 0 0 var(--hub-shell-gutter);
   }
   .hub-exp-relay [data-layout="relay"] .hub-scope-shell.hub-part-nav {
-    grid-area: 2 / 2 / 3 / -1;
+    grid-area: 3 / 4 / 4 / -1;
     margin-inline-start: 0;
   }
 }
@@ -1274,7 +1131,7 @@
   color: var(--hub-text-secondary);
 }
 
-/* The sync row (the mockup's .syncbar): 30 tall, always there; the refresh state while it is true, E2EE at the end. */
+/* The sync row (the mockup's .syncbar): 30 tall, only while refreshing or after a failure. */
 .hub-exp-relay .hub-scope-space-header.hub-part-sync {
   display: flex;
   flex: none;
@@ -1290,26 +1147,34 @@
   font-variant-ligatures: none;
 }
 
-.hub-exp-relay .hub-scope-space-header:is(.hub-part-sync-state, .hub-part-e2ee) {
+/* Keep the empty status region mounted without reserving a grid row or strip. */
+.hub-exp-relay .hub-scope-space-header.hub-part-sync[data-state="calm"] {
+  position: absolute;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   margin: 0;
   white-space: nowrap;
-}
-
-.hub-exp-relay .hub-scope-space-header.hub-part-sync-state {
   min-width: 0;
   color: var(--hub-text-secondary);
 }
 
-/* Retry reads as the row's text action, so "Yenilenemedi · Tekrar dene" and E2EE share one line. */
+/* Retry reads as the row's text action, so "Yenilenemedi · Tekrar dene" fits on one line. */
 .hub-exp-relay .hub-scope-space-header.hub-part-sync-state > .hub-scope-button.hub-part-root {
   padding-inline: 0;
 }
 
-/* A phone's row has no room for the words, Retry and E2EE together: the warning glyph and Retry
-   say it, and the words stay for assistive technology. */
+/* A phone's compact row shows the warning glyph and Retry; the words stay
+   available to assistive technology. */
 :root[data-mobile-runtime].hub-exp-relay .hub-scope-space-header.hub-part-sync-state:has(> .hub-scope-button.hub-part-root)
   > .hub-scope-space-header.hub-part-sync-label {
   position: absolute;
@@ -1362,7 +1227,11 @@
   width: 256px;
   padding: 0 0 12px;
   background: var(--hub-surface-chrome-solid);
-  clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--hub-cut-m);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
 }
 
 .hub-exp-relay .hub-scope-space-peek.hub-part-art {
@@ -1435,7 +1304,11 @@
   height: 60px;
   color: var(--hub-text-on-accent);
   background: var(--hub-accent);
-  clip-path: polygon(0 0, calc(100% - var(--relay-cut-door)) 0, 100% var(--relay-cut-door), 100% 100%, 0 100%);
+  --hub-cut-tl: 0px;
+  --hub-cut-tr: var(--relay-cut-door);
+  --hub-cut-br: 0px;
+  --hub-cut-bl: 0px;
+  clip-path: var(--hub-cut-clip);
   font: 700 44px/1 var(--hub-font-display);
   font-stretch: 87.5%;
 }
@@ -1953,10 +1826,6 @@
     outline-offset: -2px;
   }
 
-  .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door]:focus-visible::after {
-    content: none;
-  }
-
   /* The current door's head: the code in HighlightText on Highlight. */
   .hub-exp-relay [data-door="space"][aria-current="page"] .hub-scope-relay-door.hub-part-head {
     forced-color-adjust: none;
@@ -1975,4 +1844,18 @@
   .hub-exp-relay .hub-scope-space-peek.hub-part-art {
     display: none;
   }
+}
+
+/* Relay's empty actions are terminal rows within the existing rail. */
+.hub-exp-relay [data-layout="relay"]
+  .hub-scope-switcher[data-presentation="empty"] .hub-part-actions > .hub-part-entry {
+  min-block-size: 0;
+  block-size: var(--hub-control-md);
+  margin-block-start: 0;
+}
+
+.hub-exp-relay .hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
+  inline-size: 100%;
+  gap: var(--hub-space-1);
+  padding-inline: var(--hub-space-1);
 }

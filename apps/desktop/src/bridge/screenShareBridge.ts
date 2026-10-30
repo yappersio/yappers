@@ -48,6 +48,7 @@ import {
   assertClosedValue,
   assertScopedId,
   assertSafeCount,
+  assertVoiceJoinId,
   exactKeys,
   record,
 } from "./scopedValidation";
@@ -644,7 +645,7 @@ export async function stopOrphanedScreenShares(): Promise<void> {
   const gone = ["screen_share_not_live", "screen_share_not_watching", "screen_share_not_in_call"];
   const ignoreGone = ignoreRefusals(gone);
   if (state.live !== null) await invoke<unknown>("screen_share_stop").catch(ignoreGone);
-  if (state.watching !== null) await invoke<unknown>("screen_share_unwatch").catch(ignoreGone);
+  await invoke<unknown>("screen_share_stop_watches").catch(ignoreGone);
 }
 
 /**
@@ -961,8 +962,9 @@ export interface WatchHandle {
 export const ACK_EVERY_FRAMES = 8;
 
 /**
- * Watches `sharer`'s stream, stopping any other this device watches. `decoders` lists the codecs
- * this device decodes; a sharer whose codec is not among them refuses the watch. Refused with
+ * Watches `sharer`'s stream in its own channel: the one screen, or one of a call's cameras.
+ * `decoders` lists the codecs this device decodes; a sharer whose codec is not among them refuses
+ * the watch. Refused with
  * `screen_share_not_in_call`, `screen_share_already_watching`, `screen_share_sharer_unreachable`,
  * `screen_share_blocked`, `screen_share_own_stream` or `app_locked`.
  */
@@ -970,6 +972,7 @@ export async function watchScreenShare(
   sharer: StreamPeer,
   decoders: readonly ScreenShareCodec[],
   handlers: WatchHandlers,
+  camera = false,
 ): Promise<WatchHandle> {
   const peer = parsePeer({ ...sharer }, "sharer");
   for (const codec of decoders) assertClosedValue(codec, SCREEN_SHARE_CODECS, "decoder");
@@ -1019,6 +1022,7 @@ export async function watchScreenShare(
       sharer: peer,
       decoders: [...decoders],
       frames,
+      camera,
     });
   } catch (error) {
     gate.discard();
@@ -1031,20 +1035,31 @@ export async function watchScreenShare(
     sharer: peer,
     async setVideo(video) {
       assertBoolean(video, "video");
-      await invoke<unknown>("screen_share_watch_video", { video }).catch(ifOver);
+      await invoke<unknown>("screen_share_watch_video", { video, channel: frames.id })
+        .catch(ifOver);
     },
     async requestKeyframe() {
-      await invoke<unknown>("screen_share_request_keyframe").catch(ifOver);
+      await invoke<unknown>("screen_share_request_keyframe", { channel: frames.id }).catch(ifOver);
     },
     reportDecoderQueue(queued) {
       const count = Math.min(Math.max(Math.trunc(queued), 0), 65_535);
-      void invoke<unknown>("screen_share_report_decoder", { frames: count }).catch(
-        () => undefined,
-      );
+      void invoke<unknown>("screen_share_report_decoder", { frames: count, channel: frames.id })
+        .catch(() => undefined);
     },
     async stop() {
       over = true;
-      await invoke<unknown>("screen_share_unwatch").catch(ifOver);
+      gate.discard();
+      frames.onmessage = () => undefined;
+      await invoke<unknown>("screen_share_unwatch", { channel: frames.id }).catch(ifOver);
     },
   };
+}
+
+/** Select bounded camera links before their stream info arrives in a forwarded voice call. */
+export async function prepareCameraWatches(
+  joinId: string, peers: readonly StreamPeer[],
+): Promise<void> {
+  assertVoiceJoinId(joinId);
+  const checked = peers.map(peer => parsePeer(peer, "Camera peer"));
+  await invoke("screen_share_prepare_cameras", { joinId, peers: checked });
 }

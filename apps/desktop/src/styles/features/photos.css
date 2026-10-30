@@ -35,7 +35,7 @@
   aspect-ratio: 1;
   overflow: hidden;
   border: var(--hub-line-width) solid var(--hub-line-subtle);
-  border-radius: var(--hub-radius-md, var(--hub-radius-fixed-8));
+  border-radius: var(--hub-radius-md, var(--hub-radius-control));
   background: var(--hub-surface-sunken);
 }
 

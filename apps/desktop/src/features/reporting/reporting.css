@@ -1,0 +1,68 @@
+.report-form,
+.report-queue {
+  display: grid;
+  gap: var(--hub-space-4);
+  min-inline-size: 0;
+}
+.report-form p,
+.report-review p,
+.report-row p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.report-form strong,
+.report-row strong {
+  overflow-wrap: anywhere;
+}
+.report-evidence {
+  max-block-size: 15rem;
+  overflow: auto;
+  min-inline-size: 0;
+}
+.report-evidence blockquote {
+  margin: 0 0 var(--hub-space-3);
+  padding-inline-start: var(--hub-space-3);
+  border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+.report-evidence small,
+.report-row small {
+  color: var(--hub-text-secondary);
+}
+.report-row {
+  display: grid;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-4);
+  border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
+  min-inline-size: 0;
+}
+.report-actions {
+  display: flex;
+  gap: var(--hub-space-2);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.report-review {
+  display: grid;
+  gap: var(--hub-space-3);
+  max-block-size: 45vh;
+  overflow: auto;
+}
+.report-person {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+.report-target-group {
+  min-inline-size: 0;
+}
+.report-action {
+  inline-size: 100%;
+  min-block-size: var(--hub-space-12);
+}
+.report-profile-actions {
+  display: grid;
+  gap: var(--hub-space-2);
+  inline-size: 100%;
+}

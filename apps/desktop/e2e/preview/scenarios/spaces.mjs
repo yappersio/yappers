@@ -6,6 +6,22 @@
 import { channelId, spaceId } from "../ids.mjs";
 
 export const SPACES_SCENARIOS = [
+  { id: "desktop-navigation-menu", world: "voice-connected", route: "/spaces", steps: [
+    { kind: "click-target", selector: '[data-destination="overflow"] button' },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
+  { id: "desktop-spaces-menu", world: "voice-connected", route: "/spaces", steps: [
+    { kind: "click-target", selector: '.shell-spaces-menu' },
+    { kind: "wait-for", selector: '[role="menu"]' },
+  ] },
+  { id: "mobile-space-create-menu", world: "default", route: "/spaces", steps: [
+    { kind: "click-target", selector: '[data-mobile-action="space-actions"]' },
+    { kind: "wait-for", selector: '[data-mobile-menu-row="create"]' },
+  ] },
+  { id: "mobile-space-sort-menu", world: "default", route: "/spaces", steps: [
+    { kind: "click-target", selector: '[data-mobile-action="space-sort"]' },
+    { kind: "wait-for", selector: '[role="menuitemradio"]' },
+  ] },
   { id: "spaces-none", world: "empty", route: "/spaces" },
   { id: "spaces-pick", world: "default", route: "/spaces" },
   {

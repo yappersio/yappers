@@ -395,7 +395,6 @@ export function jumpText(req: PortalRequest): JumpText {
     toIndex: toSpace === null ? null : (indices.get(toSpace) ?? null),
     fromMembers: req.from.facts?.members ?? null,
     toMembers: req.to.facts?.members ?? null,
-    encrypted: toSpace !== null,
   };
 }
 

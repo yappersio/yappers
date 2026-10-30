@@ -1,3 +1,5 @@
+import { openBackupBuddy } from "../backup/backupBuddyStore";
+import { useBackupBuddyCopy } from "../backup/backupBuddyCopy";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -190,6 +192,7 @@ export function ContactSection({
   searchResult?: boolean;
 }) {
   const { messages } = useI18n();
+  const backupText = useBackupBuddyCopy();
   const mobile = isMobileRuntime();
   const presenceOf = usePersonPresenceLookup(messageOwnerAccountId);
   const memberNames = useKnownMemberNames();
@@ -198,7 +201,7 @@ export function ContactSection({
   const rows = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
-  const [metrics, setMetrics] = useState<WindowMetrics>(() => mobile ? { ...FIRST_METRICS, row: 80, gap: 8 } : FIRST_METRICS);
+  const [metrics, setMetrics] = useState<WindowMetrics>(() => mobile ? { ...FIRST_METRICS, row: 72, gap: 0 } : FIRST_METRICS);
 
   // The stage's scrolling area and the list's place in it, measured only in
   // ResizeObserver callbacks, never in a commit.
@@ -357,6 +360,7 @@ export function ContactSection({
           };
       }
     });
+    if (contact.state === "accepted") secondaryItems.unshift({ id: "backup-buddy", label: backupText.action, onSelect: () => openBackupBuddy(contact.accountId, displayName) });
     const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
     const content = mobile ? <MobileContactRow contact={contact} name={displayName}
       status={contact.state === "accepted" ? shown.label : null} presence={contact.state === "accepted" ? shown.dot : null}
@@ -485,6 +489,7 @@ export function ContactSection({
         "data-scope": "person-row",
         "data-part": "root",
         "aria-busy": busy || undefined,
+        className: mobile ? "mobile-list-row" : undefined,
         "aria-current": selectedContactId === contact.accountId ? ("true" as const) : undefined,
         "data-contact-account-id": contact.accountId,
         "data-people-search-result": searchResult ? "" : undefined,

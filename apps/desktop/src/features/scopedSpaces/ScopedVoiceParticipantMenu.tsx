@@ -61,6 +61,8 @@ export interface VoiceParticipantMenuTarget {
   spaceId: string | null;
   /** A click, Enter or Space opens the menu too: the element acts as its button. */
   pressable?: boolean;
+  /** The person's link in words, the menu's first line (`voicePathLabel`). */
+  detail?: string | null;
 }
 
 /** What the participant's element takes to open the menu and be reached by keyboard. */
@@ -239,6 +241,7 @@ function ParticipantMenu({
       volume,
       failureCode,
       relationItems,
+      detail: target.detail,
       onVolumeChange: (gainPercent) =>
         peerVolumeSender.set(accountId, { gainPercent, muted: current().muted }, false),
       onVolumeCommit: (gainPercent) =>
@@ -250,7 +253,7 @@ function ParticipantMenu({
           true,
         ),
     });
-  }, [accountId, failureCode, relationItems, text, volume]);
+  }, [accountId, failureCode, relationItems, text, volume, target.detail]);
 
   return (
     <HubContextMenuLayer

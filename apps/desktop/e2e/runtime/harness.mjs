@@ -19,6 +19,13 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import {
+  assertBackgroundSupported,
+  assertNoticeSinkSupported,
+  assertRuntimeE2eExecutable,
+  BACKGROUND_BROWSER_ARGUMENTS,
+  RUNTIME_BACKGROUND_ENV,
+} from "./runtime-feature.mjs";
 
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
@@ -170,6 +177,10 @@ export async function prepareRuntimeClients(owner, clientIds) {
   return clients;
 }
 
+/**
+ * Clients run off-screen and never take the owner's focus unless a caller passes
+ * `background: false`, which only an explicit foreground opt-in of a smoke may do.
+ */
 export async function launchDesktopClient({
   client,
   executable,
@@ -177,25 +188,29 @@ export async function launchDesktopClient({
   chromium,
   startupTimeoutMs = 60_000,
   extraEnv = {},
+  background = true,
 }) {
   assert.ok(client !== null && typeof client === "object", "client spec is required");
   const expectedExe = path.resolve(executable);
   const mailboxPath =
     mailboxConfig !== null && mailboxConfig !== undefined ? path.resolve(mailboxConfig) : null;
-  await access(expectedExe);
+  const env = { ...process.env, ...extraEnv };
+  if (env.HUB_E2E_NOTIFICATION_LOG === undefined) await assertRuntimeE2eExecutable(expectedExe);
+  delete env[RUNTIME_BACKGROUND_ENV];
+  if (background) {
+    await assertBackgroundSupported(expectedExe);
+    env[RUNTIME_BACKGROUND_ENV] = "1";
+  }
   const ownerState = beginOwnerLaunch(client.owner);
   let reservation;
   let ownedProcess;
   try {
     reservation = await reserveLoopbackPort();
     const port = reservation.port;
-    const env = { ...process.env, ...extraEnv };
     delete env.HUB_NETWORK_DISABLED;
     delete env.HUB_DEFAULT_MAILBOX_CONFIG;
     delete env.HUB_NETWORK_LOCAL_ONLY;
-    Object.assign(env, {
-      HUB_DATA_DIR: client.dataDir,
-    });
+    env.HUB_DATA_DIR = client.dataDir;
     if (NETWORK_MODE === "local") env.HUB_NETWORK_LOCAL_ONLY = "1";
     if (IS_LINUX) {
       Object.assign(env, {
@@ -213,8 +228,13 @@ export async function launchDesktopClient({
         env.__NV_DISABLE_EXPLICIT_SYNC = "1";
       }
     } else {
+      const browserArguments = [
+        `--remote-debugging-port=${port}`,
+        "--lang=en-US",
+        ...(background ? BACKGROUND_BROWSER_ARGUMENTS : []),
+      ];
       Object.assign(env, {
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: browserArguments.join(" "),
         WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,
       });
     }
@@ -222,11 +242,11 @@ export async function launchDesktopClient({
     await reservation.release();
     ownedProcess = await launchOwnedProcess({
       executable: expectedExe,
-      argv: [],
       env,
       startupTimeoutMs,
     });
     ownerState.activeProcesses.add(ownedProcess.child);
+
   } catch (error) {
     const cleanupErrors = [];
     try {
@@ -315,9 +335,8 @@ export async function launchDesktopClient({
       page.on("pageerror", (error) => pageErrors.push(String(error)));
     }
     return {
+      ...ownedProcess,
       browser,
-      appPid,
-      child,
       client,
       endpoint,
       expectedExe,
@@ -327,6 +346,13 @@ export async function launchDesktopClient({
       port,
     };
   } catch (error) {
+    error.runtimeStartup = {
+      client: client.clientId,
+      appPid,
+      port,
+      supervisorExitCode: child.exitCode,
+      supervisorSignalCode: child.signalCode,
+    };
     const cleanupErrors = [];
     try {
       await browser?.close();
@@ -356,6 +382,8 @@ export async function stopDesktopClient(app) {
     failures.push(error);
   }
   try {
+    // Windows waits on the original process/job handles in the supervisor;
+    // Linux waits for the owned process group. No PID-reuse/EPERM probe.
     await terminateOwnedProcess(app.child, app.label);
   } catch (error) {
     failures.push(error);
@@ -395,6 +423,7 @@ export async function launchOwnedProcess({
 }) {
   const expectedExe = path.resolve(executable);
   await access(expectedExe);
+  await assertNoticeSinkSupported(expectedExe, env);
   assert.ok(Array.isArray(argv) && argv.every((value) => typeof value === "string"));
   if (IS_LINUX) {
     const child = spawn(expectedExe, argv, {
@@ -423,8 +452,9 @@ export async function launchOwnedProcess({
       "-JobName",
       jobName,
     ],
-    { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
   );
+  child.stdin.on("error", () => {}); // Exit/timeout below owns broken-pipe reporting.
   try {
     const ready = await readSupervisorReady(child, startupTimeoutMs);
     assert.ok(Number.isInteger(ready.pid) && ready.pid > 0, "job supervisor returned invalid pid");
@@ -454,8 +484,18 @@ export async function terminateOwnedProcess(child, label) {
   }
   if (child.exitCode !== null || child.signalCode !== null) return;
   assert.ok(Number.isInteger(child.pid) && child.pid > 0, `${label} process has no pid`);
-  assert.equal(child.kill(), true, `${label} supervisor handle could not be terminated`);
-  await waitForExit(child, 5_000, `${label} job supervisor did not exit`);
+  try {
+    assert.ok(child.stdin?.writable, `${label} supervisor control pipe is closed`);
+    child.stdin.end("stop\n");
+    await waitForExit(child, 15_000, `${label} job supervisor did not confirm native exit`);
+    assert.equal(child.exitCode, 0, `${label} owned job cleanup failed`);
+  } catch (error) {
+    // Kill-on-job-close is the fail-safe, but never claim handle-confirmed
+    // cleanup after the supervisor failed its explicit shutdown protocol.
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await waitForExit(child, 5_000, `${label} supervisor fail-safe did not exit`);
+    throw error;
+  }
 }
 
 export function assertLoopbackPortOwnedByJob(port, jobName) {

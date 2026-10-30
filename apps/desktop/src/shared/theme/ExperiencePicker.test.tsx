@@ -239,9 +239,7 @@ describe("ExperiencePickerView", () => {
     const toggle = byRole(html, "switch", "Different look in dark mode");
     expect(toggle?.attrs["data-scope"]).toBe("switch");
     expect(isChecked(html, "Different look in dark mode")).toBe(false);
-    expect(describedBy(html, "switch", "Different look in dark mode")).toBe(
-      "Yappers follows Windows light and dark mode.",
-    );
+    expect(describedBy(html, "switch", "Different look in dark mode")).toBeUndefined();
     expect(html).toMatch(/data-part="day-night-body" data-state="closed" inert=""/);
   });
 
@@ -253,7 +251,7 @@ describe("ExperiencePickerView", () => {
     const html = view(pairing, "settings");
     expect(isChecked(html, "Different look in dark mode")).toBe(true);
     expect(html).toMatch(/data-part="day-night-body" data-state="open"/);
-    // The row names which look shows when; the switch's own hint says it follows Windows (#29).
+    // The row names which look shows when without a second explanatory caption.
     expect(html).toContain("Aperture in light mode, Relay in dark mode");
     expect(textContent(byRole(html, "combobox", "In light mode")!)).toBe("Aperture");
     expect(textContent(byRole(html, "combobox", "In dark mode")!)).toBe("Relay");

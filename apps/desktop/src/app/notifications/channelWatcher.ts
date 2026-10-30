@@ -1,3 +1,6 @@
+import { groupNotificationsSilent } from "./groupNotificationPolicy";
+import { beginChannelLook } from "./channelLookActivity";
+import { isChannelMuted, isSpaceMuted } from "./notificationPreferences";
 import { groupDataSnapshot } from "../../features/groups/groupData";
 import { readChatPreferences } from "../../features/groups/chatPreferences";
 // New messages in Space channels (plan slice T5). Each `spaceChannel` invalidation names a channel
@@ -74,9 +77,13 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     return [profileName, local?.displayName ?? null];
   }
 
-  async function evaluate(spaceId: string, channelId: string): Promise<void> {
+  async function evaluate(spaceId: string, channelId: string, observed: () => void): Promise<void> {
     const key = `${spaceId}/${channelId}`;
-    if (channelIsSilent(context.preferences(), { spaceId, channelId })) {
+    if (
+      isSpaceMuted(context.preferences(), spaceId) ||
+      isChannelMuted(context.preferences(), spaceId, channelId) ||
+      (!deps.emit && channelIsSilent(context.preferences(), { spaceId, channelId }))
+    ) {
       seen.delete(key);
       return;
     }
@@ -88,8 +95,13 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       facts = readFacts(spaceId, channelId);
     }
     const { space, channel } = facts;
-    const group = groupDataSnapshot().accountId === context.accountId ? groupDataSnapshot().groups.find(g => g.groupId === spaceId && g.textChannelId === channelId) : null;
-    if (group && (group.archived || group.syncing || readChatPreferences(context.accountId).muted.includes(`group:${spaceId}`))) return;
+    const group =
+      groupDataSnapshot().accountId === context.accountId
+        ? groupDataSnapshot().groups.find(
+            (g) => g.groupId === spaceId && g.textChannelId === channelId,
+          )
+        : null;
+    if (groupNotificationsSilent(group, readChatPreferences(context.accountId).muted)) return;
     if (channel === null || channel.channelType !== "text") return;
     if (space !== null && (!space.isMember || space.archived)) return;
 
@@ -104,6 +116,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       nowMs: deps.environment.now(),
     });
     rememberBounded(seen, key, result.seen, MAX_WATCHED_CHANNELS);
+    // Late-synced history leaves the channel to the mention catch-up rather than counting as live.
+    if (!result.late) observed();
     if (result.fresh.length === 0) return;
 
     const names = ownNames(spaceId, account.displayName);
@@ -111,7 +125,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     // Discord reply pings the author it answers. A newcomer on probation mentions nobody (6e E3).
     const mentions = (message: ScopedMessage) =>
       message.newcomer !== true &&
-      (message.roleMention === true || message.replyTo?.mentionsReader === true ||
+      (message.roleMention === true ||
+        message.replyTo?.mentionsReader === true ||
         (message.content.kind === "available" && mentionsAny(message.content.text ?? "", names)));
     // The notice tells of the message that mentions the reader, else of the newest one.
     const subject = result.fresh.find(mentions) ?? result.fresh[0];
@@ -126,33 +141,86 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       mention,
       spaceNotificationLevel(context.preferences(), notificationLevelsStore.getState(), spaceId),
     );
-    if (delivery === null) return;
+    if (delivery === null && !deps.emit) return;
+    const level = spaceNotificationLevel(
+      context.preferences(),
+      notificationLevelsStore.getState(),
+      spaceId,
+    );
+    if (level === "nothing" || (level === "mentions" && !mention)) return;
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
-    const author = scopedAuthor(subject.authorAccountId, {
-      localAccountId: context.accountId,
-      localName: account.displayName,
-      youLabel: "",
-      contacts: account.contacts,
-      memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
-    });
-    context.deliver(delivery, {
-      ...channelNotice(deps.environment.copy(), {
-        spaceName: group?.name ?? space?.name ?? null,
-        channelName: group ? group.name : channel.name,
-        // Without a name the device knows, the text stands alone rather than behind an id prefix.
-        sender: author.kind === "id" ? null : author.name,
-        text: scopedExcerpt(subject),
-        mention,
-        showContent: context.preferences().showContent,
-      }),
-      target: { kind: "channel", spaceId, channelId },
-    });
+    for (const message of deps.emit ? [...result.fresh].reverse() : [subject]) {
+      const messageMention = mentions(message);
+      if (!messageMention && message !== subject) continue;
+      if (level === "mentions" && !messageMention) continue;
+      const messageDelivery = decideChannelMessage(
+        context.preferences(),
+        context.attention(),
+        { spaceId, channelId },
+        messageMention,
+        level,
+      );
+      const author = scopedAuthor(message.authorAccountId, {
+        localAccountId: context.accountId,
+        localName: account.displayName,
+        youLabel: "",
+        contacts: account.contacts,
+        memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
+      });
+      context.deliver(
+        message === subject ? messageDelivery : { toast: false, sound: null },
+        {
+          ...channelNotice(deps.environment.copy(), {
+            spaceName: group?.name ?? space?.name ?? null,
+            channelName: group ? group.name : channel.name,
+            // Without a known name, show the text without an id prefix.
+            sender: author.kind === "id" ? null : author.name,
+            text: scopedExcerpt(message),
+            mention: messageMention,
+            showContent: context.preferences().showContent,
+          }),
+          target: { kind: "channel", spaceId, channelId },
+        },
+        {
+          id: `channel:${spaceId}:${channelId}:${message.createOperationId}`,
+          kind: message.roleMention
+            ? "roleMention"
+            : message.replyTo?.mentionsReader
+              ? "reply"
+              : messageMention
+                ? "mention"
+                : "channelMessage",
+          at: message.createdAtMs,
+          actor: author.kind === "id" ? "" : author.name,
+          context: channel.name,
+          source: {
+            type: "channel",
+            space: spaceId,
+            channel: channelId,
+            message: message.createOperationId,
+            createdAt: message.createdAtMs,
+          },
+          ext: { actorId: message.authorAccountId },
+        },
+      );
+    }
+    return;
   }
 
   /** One look at a channel, shared with the look an event of its own asks for. */
   function look(spaceId: string, channelId: string): Promise<void> {
     return context
-      .coalesce(`channel:${spaceId}/${channelId}`, () => evaluate(spaceId, channelId))
+      .coalesce(`channel:${spaceId}/${channelId}`, async () => {
+        const finish = beginChannelLook(context.accountId, `${spaceId}/${channelId}`);
+        let observed = false;
+        try {
+          await evaluate(spaceId, channelId, () => {
+            observed = true;
+          });
+        } finally {
+          finish(observed);
+        }
+      })
       .catch(() => undefined);
   }
 

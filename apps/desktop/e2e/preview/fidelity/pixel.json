@@ -407,14 +407,6 @@
       ]
     },
     {
-      "label": "foot pill",
-      "mockup": ".vfoot .pill",
-      "app": "[data-scope=\"voice-stage-bar\"][data-part=\"status-mode\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "deck",
       "mockup": ".deck",
       "app": "[data-scope=\"voice-panel\"][data-part=\"root\"]",
@@ -562,11 +554,6 @@
       "label": "place meta",
       "mockup": ".place-meta",
       "app": "[data-scope=\"space-header\"][data-part=\"meta\"]"
-    },
-    {
-      "label": "place meta E2E",
-      "mockup": ".place-meta .e2e",
-      "app": "[data-scope=\"space-header\"][data-part=\"e2ee\"]"
     },
     {
       "label": "identity avatar",

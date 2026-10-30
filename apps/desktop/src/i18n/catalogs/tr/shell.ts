@@ -20,16 +20,13 @@ export const shellMessages: MessageCatalog["shell"] = {
     switcher: "Space'ler",
   },
   sysnav: {
+    more: "Diğer",
     peopleAttention: (count: number) => `Kişiler, ${count} bekleyen istek`,
-    activityAttention: (count: number) => `Etkinlik, ${count} sorunlu öğe`,
     messagesUnread: (count: number) => `Mesajlar, ${count} okunmamış`,
     settings: "Ayarlar",
   },
   search: {
-    label: "Yappers'ta ara",
-    placeholder: "Ara",
-    placeholderSearch: "Ara",
-    placeholderJump: "Git…",
+    label: "Ara",
   },
   status: {
     online: "Çevrimiçi",
@@ -47,8 +44,6 @@ export const shellMessages: MessageCatalog["shell"] = {
     node: (id: string) => `Düğüm ${id}`,
     jumping: (from: string, to: string) => `Atlanıyor ${from} -> ${to}`,
     jumpingSpoken: (from: string, to: string) => `${from} konumundan ${to} konumuna geçiliyor`,
-    e2ee: "E2EE",
-    e2eeSpoken: "Uçtan uca şifreli",
     paths: (direct: number, relayed: number) => `${direct} doğrudan \u00b7 ${relayed} sunucu`,
   },
   window: {

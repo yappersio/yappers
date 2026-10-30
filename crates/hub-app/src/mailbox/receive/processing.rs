@@ -280,6 +280,13 @@ pub(super) fn quarantine(
                 hub_store::mailbox::MailboxPool::Metadata,
             ));
         }
+        // An edit dated ahead waits for its time, as a message does.
+        MailboxError::Archive(hub_store::MessageArchiveStoreError::EditNotDue { due_at_ms }) => {
+            store
+                .mailbox()
+                .hold_copy_until_due(account, source, copy, *due_at_ms, now)?;
+            return Ok(Action::Done);
+        }
         MailboxError::PendingAuthority
         | MailboxError::Crypto(hub_crypto::CryptoError::RecipientSlotNotFound) => {
             QuarantineState::PENDING_KEYS

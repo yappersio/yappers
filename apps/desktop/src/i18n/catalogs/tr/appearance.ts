@@ -62,8 +62,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   schemeFollowsDevice: "Cihazının açık ve koyu moduyla değişir",
   pairingLine: (day: string, night: string) => `Açık modda ${day}, koyu modda ${night}`,
   dayNightSwitch: "Koyu modda farklı tema",
-  dayNightDescription: "Yappers, Windows'un açık ve koyu modunu izler.",
-  dayNightDeviceDescription: "Yappers, cihazının açık ve koyu modunu izler.",
+
   dayLookLabel: "Açık modda",
   nightLookLabel: "Koyu modda",
   lookPlaceholder: "Bir tema seç",
@@ -81,23 +80,22 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   loadFailed: "Görünüm yüklenemedi.",
   loadFailedDetail: "Tekrar dene. Sorun sürerse Yappers'ı yeniden yükle.",
   reload: "Yeniden yükle",
-  homePlaceDescription: "Ana sayfa ve ana bölümlerin arka planı.",
-  materialDescription: "Panellerin arka planı ne kadar gösterdiği.",
+
   materialGlass: "Cam",
   materialTinted: "Renkli",
   materialSolid: "Düz",
-  motionDeviceDescription: "Ekrandaki hareket miktarı. Sistem, cihazına uyar.",
+
   motionSystem: "Sistem",
   motionFull: "Tam",
   motionReduced: "Azaltılmış",
   portalsFull: "Tam",
   portalsQuick: "Hızlı",
   portalsOff: "Kapalı",
-  ambientDescription: "Arka planda süzülen bulutlar, ışıklar ve benzerleri.",
+
   ambientOn: "Açık",
   ambientLow: "Düşük",
   ambientOff: "Kapalı",
-  densityDescription: "Satırların ve düğmelerin yüksekliği. Yazı boyutu değişmez.",
+
   densityComfortable: "Rahat",
   densityCompact: "Sıkı",
 };

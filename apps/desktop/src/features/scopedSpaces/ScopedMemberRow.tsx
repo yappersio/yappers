@@ -1,3 +1,4 @@
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { memberMenuItems, relationItem, type MemberRowContext } from "./memberRowActions";
 export { memberMenuItems, relationItem } from "./memberRowActions";
 export type { MemberRowContext } from "./memberRowActions";
@@ -100,7 +101,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     anchor: HTMLElement | null;
   } | null>(null);
   const [rolesShown, setRolesShown] = useState(false);
-  const items = memberMenuItems(view, context, text, () => setRolesShown(true));
+  const items = memberMenuItems(view, context, messages, () => setRolesShown(true));
   // An offline member's name is dimmed like the rest of the row, so it wears no role colour.
   const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
   const tag = view.isOwner
@@ -219,10 +220,9 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                 </span>
               )}
               {view.mirror === true && (
-                <span data-scope="space-members" data-part="role-chip" data-role="role"
-                  title={text.mirrorBadgeHelp} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
+                <HubTooltip kind="description" content={text.mirrorBadgeHelp}><span data-scope="space-members" data-part="role-chip" data-role="role" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
                   {text.mirrorBadge}
-                </span>
+                </span></HubTooltip>
               )}
               {(isMobileRuntime() ? view.roles : view.roles.slice(0, 2)).map((role) => (
                 <span
@@ -231,7 +231,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                   data-part="role-chip"
                   data-role="role"
                   data-user-text=""
-                  title={role.name} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
+                  className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
                 >
                   {role.name}
                 </span>
@@ -251,22 +251,28 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             </MobileMemberRoles>
           )}
           {status !== "" && (
-            <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
-              <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
-                {status}
+            <HubTooltip kind="description" content={[
+              status,
+              path === null ? null : path === "direct" ? admin.pathDirect : admin.pathRelayed,
+              path !== null && view.rttMs !== null ? admin.rtt(view.rttMs) : null,
+            ].filter(Boolean).join(" · ")}>
+              <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
+                <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
+                  {status}
+                </span>
+                {path !== null && (
+                  <span data-scope="space-members" data-part="sub-path" data-path={path} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-path">
+                    {path === "relayed" && <TriangleAlert aria-hidden="true" size={12} />}
+                    {path === "direct" ? admin.pathDirect : admin.pathRelayed}
+                  </span>
+                )}
+                {path !== null && view.rttMs !== null && (
+                  <span data-scope="space-members" data-part="sub-rtt" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-rtt">
+                    {admin.rtt(view.rttMs)}
+                  </span>
+                )}
               </span>
-              {path !== null && (
-                <span data-scope="space-members" data-part="sub-path" data-path={path} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-path">
-                  {path === "relayed" && <TriangleAlert aria-hidden="true" size={12} />}
-                  {path === "direct" ? admin.pathDirect : admin.pathRelayed}
-                </span>
-              )}
-              {path !== null && view.rttMs !== null && (
-                <span data-scope="space-members" data-part="sub-rtt" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-rtt">
-                  {admin.rtt(view.rttMs)}
-                </span>
-              )}
-            </span>
+            </HubTooltip>
           )}
         </span>
         <span data-scope="space-members" data-part="link" data-path={path ?? undefined} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link">

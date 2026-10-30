@@ -64,8 +64,7 @@ export const appearanceMessages = {
   schemeFollowsDevice: "Changes with your device's light and dark mode",
   pairingLine: (day: string, night: string) => `${day} in light mode, ${night} in dark mode`,
   dayNightSwitch: "Different look in dark mode",
-  dayNightDescription: "Yappers follows Windows light and dark mode.",
-  dayNightDeviceDescription: "Yappers follows your device's light and dark mode.",
+
   dayLookLabel: "In light mode",
   nightLookLabel: "In dark mode",
   lookPlaceholder: "Choose a look",
@@ -83,23 +82,22 @@ export const appearanceMessages = {
   loadFailed: "Appearance couldn't be loaded.",
   loadFailedDetail: "Try again. If it still fails, reload Yappers.",
   reload: "Reload",
-  homePlaceDescription: "Backdrop behind Home and other main pages.",
-  materialDescription: "How panels show the place behind them.",
+
   materialGlass: "Glass",
   materialTinted: "Tinted",
   materialSolid: "Solid",
-  motionDeviceDescription: "How much Yappers moves. System follows your device.",
+
   motionSystem: "System",
   motionFull: "Full",
   motionReduced: "Reduced",
   portalsFull: "Full",
   portalsQuick: "Quick",
   portalsOff: "Off",
-  ambientDescription: "Drifting clouds, lights and other motion in the background.",
+
   ambientOn: "On",
   ambientLow: "Low",
   ambientOff: "Off",
-  densityDescription: "The height of rows and controls. Text size stays the same.",
+
   densityComfortable: "Comfortable",
   densityCompact: "Compact",
 } as const;

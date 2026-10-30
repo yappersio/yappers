@@ -108,7 +108,7 @@
 //! session (`scoped_room::sync_tests`'s own in-memory permit tests already
 //! cover every refusal reason, including that one).
 
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use hub_core::{
     ALPN_ROOM_SCOPED_SESSION,
@@ -167,11 +167,17 @@ fn test_now_ms() -> u64 {
 
 /// Bounds one `.await` so a regression fails this test promptly instead of
 /// hanging until the coordinator's own kill bound. Copied in spirit from
-/// `real_iroh_tests::with_timeout`.
-async fn with_timeout<F: std::future::Future>(future: F) -> F::Output {
-    tokio::time::timeout(OPERATION_TIMEOUT, future)
-        .await
-        .expect("operation must not hang past the test's timeout bound")
+/// `real_iroh_tests::with_timeout`, but boxed and polled in place: an async fn
+/// holds `future` twice, as its argument and in the timeout, and these tests'
+/// futures outgrew a 2 MiB test thread with every await doing so.
+fn with_timeout<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    let mut bounded = Box::pin(tokio::time::timeout(OPERATION_TIMEOUT, future));
+    std::future::poll_fn(move |context| {
+        bounded
+            .as_mut()
+            .poll(context)
+            .map(|output| output.expect("operation must not hang past the test's timeout bound"))
+    })
 }
 
 /// Polls `condition` every 20 real milliseconds until it becomes true,

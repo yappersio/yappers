@@ -1,19 +1,50 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
+import {
+  runtimeExecutable, assertRuntimeE2eExecutable, assertRuntimeE2ePayload,
+} from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const targetRoot = path.join(repoRoot, "target");
+const executable = process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repoRoot);
+assert.equal(process.platform, "win32", "installed deep-link smoke requires Windows");
+const args = new Set(process.argv.slice(2));
+assert.ok(
+  args.size === process.argv.length - 2 &&
+    [...args].every((arg) => arg === "--foreground" || arg === "--build"),
+  "usage: --foreground [--build]",
+);
+// A deep link must bring the window to the front, so this smoke takes the owner's focus.
+assert.ok(args.has("--foreground"), "deep-links takes the owner's focus: pass --foreground");
+// A release and NSIS build is heavy on a shared machine, so it runs only when asked.
+if (args.has("--build")) {
+  assert.ok(!process.env.HUB_DEEP_LINK_INSTALLER, "--build replaces HUB_DEEP_LINK_INSTALLER");
+  const builder = path.join(here, "runtime/build-runtime-e2e.mjs");
+  const build = spawnSync(process.execPath, [builder, "--nsis"], {
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  assert.equal(build.status, 0, "unsigned runtime-e2e NSIS build failed");
+}
+await assertRuntimeE2eExecutable(executable);
+const config = JSON.parse(
+  await readFile(path.join(desktopDir, "src-tauri/tauri.conf.json"), "utf8"),
+);
 const installer =
   process.env.HUB_DEEP_LINK_INSTALLER ??
-  path.join(targetRoot, "release", "bundle", "nsis", "Yappers_0.1.0_x64-setup.exe");
+  path.join(
+    path.dirname(runtimeExecutable(repoRoot)),
+    "bundle",
+    "nsis",
+    `Yappers_${config.version}_${process.arch}-setup.exe`,
+  );
 const artifacts = path.join(targetRoot, "desktop-deep-links-runtime-smoke");
 const installRoot = path.join(targetRoot, "deep-links-installed");
 const installDir = path.join(installRoot, "app");
@@ -22,7 +53,6 @@ const uninstaller = path.join(installDir, "uninstall.exe");
 const startupTimeoutMs = 30_000;
 const runningPids = new Set();
 
-assert.equal(process.platform, "win32", "installed deep-link smoke requires Windows");
 assertChildPath(targetRoot, installRoot);
 assertChildPath(targetRoot, artifacts);
 await access(installer);
@@ -41,6 +71,7 @@ let failure = null;
 try {
   install();
   await access(installedExe);
+  await assertRuntimeE2ePayload(installedExe, executable);
   await access(uninstaller);
   const registry = assertExactProtocolRegistration();
 

@@ -16,6 +16,7 @@
 //! every 20 ms, and a viewer's mix that takes the stream's sound every 20 ms
 //! as a voice session does.
 
+mod cameras;
 mod upload_capacity;
 
 use std::{
@@ -657,6 +658,7 @@ fn keeping_up(mut watch: WatchSession) -> WatchSession {
         }
     });
     WatchSession {
+        id: watch.id,
         sharer: watch.sharer,
         events,
     }
@@ -1167,7 +1169,7 @@ async fn a_relaying_viewers_status_names_its_parent_and_child_and_its_counters_m
     let child = Node::new(2, relay(WIDE_UPLOAD));
     mesh(&[&sharer, &relayer, &child]);
     assert_eq!(
-        child.runtime.watch_status().await,
+        child.runtime.watch_status(0).await,
         Err(ScreenShareError::NotWatching),
         "a device that watches nothing has no status"
     );
@@ -1182,7 +1184,7 @@ async fn a_relaying_viewers_status_names_its_parent_and_child_and_its_counters_m
 
     let relaying = relayer
         .runtime
-        .watch_status()
+        .watch_status(relayer_watch.id)
         .await
         .expect("the relayer watches");
     assert_eq!(relaying.sharer, sharer.peer);
@@ -1198,7 +1200,7 @@ async fn a_relaying_viewers_status_names_its_parent_and_child_and_its_counters_m
 
     let relayed = child
         .runtime
-        .watch_status()
+        .watch_status(child_watch.id)
         .await
         .expect("the child watches");
     assert_eq!(relayed.parent, Some(WatchParent::Relay(relayer.peer)));
@@ -1209,7 +1211,7 @@ async fn a_relaying_viewers_status_names_its_parent_and_child_and_its_counters_m
     sleep(Duration::from_secs(1)).await;
     let later = child
         .runtime
-        .watch_status()
+        .watch_status(child_watch.id)
         .await
         .expect("the child watches");
     assert!(later.totals.received_frames > relayed.totals.received_frames);
@@ -1217,11 +1219,11 @@ async fn a_relaying_viewers_status_names_its_parent_and_child_and_its_counters_m
 
     child
         .runtime
-        .unwatch(WatchEnd::Stopped)
+        .unwatch(child_watch.id, WatchEnd::Stopped)
         .await
         .expect("it stops");
     assert_eq!(
-        child.runtime.watch_status().await,
+        child.runtime.watch_status(child_watch.id).await,
         Err(ScreenShareError::NotWatching)
     );
 }
@@ -1249,7 +1251,7 @@ async fn a_viewer_placed_anew_counts_the_move_in_its_status() {
         loop {
             let status = child
                 .runtime
-                .watch_status()
+                .watch_status(child_watch.id)
                 .await
                 .expect("the child watches");
             if status.parent == Some(WatchParent::Sharer) {
@@ -1446,7 +1448,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     assert_eq!(
         viewer
             .runtime
-            .watch_status()
+            .watch_status(watch.id)
             .await
             .unwrap()
             .totals
@@ -1488,7 +1490,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
         initial_upload, 3,
         "two video frames and one independent sound frame reach the child"
     );
-    let baseline = viewer.runtime.watch_status().await.unwrap().totals;
+    let baseline = viewer.runtime.watch_status(watch.id).await.unwrap().totals;
     assert_eq!(baseline.received_frames, 2);
     assert_eq!(baseline.relayed_frames, 2);
     let stalled = Instant::now();
@@ -1508,7 +1510,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
             .await;
         sleep(Duration::from_millis(250)).await;
     }
-    let after = viewer.runtime.watch_status().await.unwrap().totals;
+    let after = viewer.runtime.watch_status(watch.id).await.unwrap().totals;
     assert_eq!(after.received_frames, baseline.received_frames);
     assert_eq!(after.received_bytes, baseline.received_bytes);
     assert_eq!(after.relayed_frames, baseline.relayed_frames);
@@ -1559,7 +1561,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     to_replacement.inbox.deliver(StreamControl::KeyGrant(grant));
     sleep(Duration::from_millis(50)).await;
     assert_eq!(
-        viewer.runtime.watch_status().await.unwrap().parent,
+        viewer.runtime.watch_status(watch.id).await.unwrap().parent,
         Some(WatchParent::Relay(replacement.peer))
     );
     let after_handoff = video(3, false);
@@ -1570,7 +1572,7 @@ async fn resealed_origin_replay_cannot_forward_refresh_stall_or_poison_parent_ad
     assert_eq!(
         viewer
             .runtime
-            .watch_status()
+            .watch_status(watch.id)
             .await
             .unwrap()
             .totals
@@ -2089,7 +2091,7 @@ async fn a_hidden_stage_pauses_the_video_until_it_shows_again_from_a_keyframe() 
 
     viewer
         .runtime
-        .set_watch_video(false)
+        .set_watch_video(watch.id, false)
         .await
         .expect("the video pauses");
     sleep(Duration::from_millis(500)).await;
@@ -2103,7 +2105,7 @@ async fn a_hidden_stage_pauses_the_video_until_it_shows_again_from_a_keyframe() 
     }
     viewer
         .runtime
-        .set_watch_video(true)
+        .set_watch_video(watch.id, true)
         .await
         .expect("the video resumes");
     let resumed = next_frame(&mut watch).await;
@@ -2320,7 +2322,7 @@ async fn a_shares_sound_plays_in_the_viewers_mix_while_its_stage_is_hidden() {
     // A hidden stage pauses the video, never the sound.
     viewer
         .runtime
-        .set_watch_video(false)
+        .set_watch_video(watch.id, false)
         .await
         .expect("the video pauses");
     sleep(Duration::from_secs(1)).await;

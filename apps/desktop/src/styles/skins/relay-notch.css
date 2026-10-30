@@ -21,7 +21,7 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The parts: their notch and their line.                                                    */
 
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root {
+  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]) {
     --_cut: var(--hub-cut-s);
     --_line: transparent;
     --_line-w: 0px;
@@ -113,7 +113,8 @@
   /* ---------------------------------------------------------------------------------------- */
   /* Focus: the same ring in the focus colour, inside the notch.                               */
 
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:focus-visible,
+  :is(.hub-scope-button,
+    .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible,
   .hub-scope-messages-chooser.hub-part-card:focus-visible,
   .hub-scope-choice-cards.hub-part-item:has(> .hub-part-item-input:focus-visible),
   .hub-scope-checkbox.hub-part-input:focus-visible + .hub-part-control {
@@ -129,8 +130,9 @@
   /* ---------------------------------------------------------------------------------------- */
   /* The fills keep to the outer notch and drop the old inset edges.                           */
 
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root::before,
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:hover::before {
+  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"])::before,
+  :is(.hub-scope-button,
+    .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):hover::before {
     box-shadow: none;
   }
 
@@ -161,7 +163,7 @@
   /* The ring.                                                                                 */
 
   :is(
-      :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root,
+      :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]),
       :is(
           .hub-scope-text-field,
           .hub-scope-secret-field,
@@ -186,21 +188,11 @@
     background: var(--_line, transparent);
     box-shadow: none;
     opacity: 1;
-    clip-path: polygon(
-      evenodd,
-      0 0,
-      calc(100% - var(--_cut)) 0,
-      100% var(--_cut),
-      100% 100%,
-      0 100%,
-      0 0,
-      var(--_line-w) var(--_line-w),
-      var(--_line-w) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
-      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
-      var(--_line-w) var(--_line-w)
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-ring);
     forced-color-adjust: none;
     pointer-events: none;
   }
@@ -212,23 +204,11 @@
     inset: 0;
     z-index: var(--hub-layer-local-raised);
     background: var(--_line);
-    clip-path: polygon(
-      evenodd,
-      0 0,
-      calc(100% - var(--_cut)) 0,
-      100% var(--_cut),
-      100% 100%,
-      var(--_cut) 100%,
-      0 calc(100% - var(--_cut)),
-      0 0,
-      var(--_line-w) var(--_line-w),
-      var(--_line-w) calc(100% - var(--_cut) - var(--_line-w) * 0.4142),
-      calc(var(--_cut) + var(--_line-w) * 0.4142) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
-      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
-      var(--_line-w) var(--_line-w)
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: var(--_cut);
+    clip-path: var(--hub-cut-ring);
     forced-color-adjust: none;
     pointer-events: none;
   }
@@ -241,7 +221,8 @@
 
   .hub-exp-relay
     :is(
-      :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:focus-visible,
+      :is(.hub-scope-button,
+        .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible,
       .hub-scope-messages-chooser.hub-part-card:focus-visible,
       .hub-scope-choice-cards.hub-part-item:has(> .hub-part-item-input:focus-visible),
       .hub-scope-checkbox.hub-part-input:focus-visible + .hub-part-control

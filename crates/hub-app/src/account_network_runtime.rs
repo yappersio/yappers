@@ -133,7 +133,8 @@ pub struct AccountNetworkRuntimeConfig {
     pub relay_status: Option<RelayStatusPublisher>,
     /// Wave R3: the runtime starts with the relays of last resort already in and keeps the
     /// account endpoint off ours from its bind on, as after the rebind that follows the
-    /// last resort coming in (`hub_net::spawn_last_resort`'s `engaged`).
+    /// last resort coming in (`hub_net::spawn_last_resort`'s `engaged`); ignored in privacy
+    /// mode, which takes no last resort.
     pub start_on_last_resort: bool,
     /// Wave R3: the custom relays' fallback had dropped them when the runtime this one
     /// replaces was rebound, so the account endpoint stays off them from its bind on until
@@ -288,7 +289,8 @@ impl AccountNetworkRuntime {
         mode: EndpointMode,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_inner(app, mode, config, None).await
+        // Boxed: hosts await the start through several layers, each holding it inline.
+        Box::pin(Self::start_inner(app, mode, config, None)).await
     }
 
     pub fn take_incoming_audio_sessions(
@@ -305,7 +307,7 @@ impl AccountNetworkRuntime {
         config: AccountNetworkRuntimeConfig,
         content: AccountContentRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_inner(app, mode, config, Some(content)).await
+        Box::pin(Self::start_inner(app, mode, config, Some(content))).await
     }
 
     /// Starts the account network. R-NET-4: only a core step failing fails
@@ -420,8 +422,9 @@ impl AccountNetworkRuntime {
             },
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
-        // Before anything dials: no datagram of this endpoint waits on a dead relay.
-        if config.start_on_last_resort && mode != EndpointMode::LocalOnly {
+        // Before anything dials: no datagram of this endpoint waits on a dead relay. Privacy
+        // mode takes no last resort, so it keeps its own relays (R7-4).
+        if config.start_on_last_resort && hub_net::last_resort_allowed(mode) {
             hub_net::avoid_dead_relays(
                 server.endpoint().id(),
                 &our_relays(&config),
@@ -1553,7 +1556,7 @@ impl AccountNetworkRuntime {
 
 /// The relay monitors of one runtime: the custom choice's fallback (plan
 /// slice N1), and the last resort (Wave R3), which adds n0's public relays
-/// only while none of ours connects.
+/// only while none of ours connects, and never in privacy mode.
 struct RelayMonitors {
     fallback: Option<RelayFallbackTask>,
     last_resort: LastResortTask,
@@ -1574,9 +1577,10 @@ impl RelayMonitors {
 /// Plan slice N1: reports what the account endpoint's relays do, and runs the
 /// fallback monitor of a custom choice on the runtime's endpoint, owned by the
 /// runtime and stopped with it; a runtime a supervisor rebuilds runs a new one
-/// on its new endpoint. Wave R3: every public network also runs the last
-/// resort, over the custom relays and the defaults. The local-only transport
-/// has no relays.
+/// on its new endpoint. Wave R3: the public transport also runs the last
+/// resort, over the custom relays and the defaults; privacy mode never takes
+/// n0's relays (`hub_net::last_resort_allowed`, R7-4), so its monitor does
+/// nothing. The local-only transport has no relays.
 fn start_relay_monitors(
     endpoint: &IrohEndpoint,
     mode: EndpointMode,
@@ -1588,6 +1592,7 @@ fn start_relay_monitors(
     }
     let last_resort = spawn_last_resort(
         endpoint.clone(),
+        mode,
         our_relays(config),
         last_resort_relay_map(),
         LastResortTimings::default(),

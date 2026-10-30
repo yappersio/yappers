@@ -60,7 +60,7 @@ export function nextDmCallGeneration(): number {
 
 export function createDmCallStore(): DmCallStore {
   let activation = 0;
-  return createStore<DmCallSessionState>()((set) => ({
+  return createStore<DmCallSessionState>()((set, get) => ({
     accountId: null,
     activation: 0,
     current: () => false,
@@ -88,13 +88,18 @@ export function createDmCallStore(): DmCallStore {
       }),
     applyState: (generation, state) =>
       set((current) =>
-        generation > current.appliedGeneration ? { state, appliedGeneration: generation } : current,
+        generation > current.appliedGeneration ? {
+          state,
+          appliedGeneration: generation,
+        } : current,
       ),
     begin: (pending) => set({ pending, pendingOwner: null, initiated: null }),
     setPendingOwner: (pendingOwner) => set({ pendingOwner }),
     noteInitiated: (initiated) => set({ initiated }),
     beginOutgoing: (peerAccountId) => set({ outgoing: { peerAccountId, cancelled: false } }),
-    cancelOutgoing: () => set((current) => current.outgoing === null ? current : { outgoing: { ...current.outgoing, cancelled: true } }),
+    cancelOutgoing: () => set((current) => current.outgoing === null ? current : {
+      outgoing: { ...current.outgoing, cancelled: true },
+    }),
     endOutgoing: () => set({ outgoing: null }),
     finish: () => set({ pending: null, pendingOwner: null }),
     setMutedBeforeDeafen: (mutedBeforeDeafen) => set({ mutedBeforeDeafen }),

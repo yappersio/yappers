@@ -1,3 +1,4 @@
+import { snapshotFixture, packetFixture, friendFixture } from "./boundaryValidation.fixtures";
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -29,7 +30,7 @@ import {
 } from "./backend";
 
 it("targets pairing resume and discard at the captured persistent session", async () => {
-  vi.mocked(invoke).mockResolvedValue({});
+  vi.mocked(invoke).mockResolvedValue(response.snapshot);
   await resumeDevicePairing("session-a");
   expect(invoke).toHaveBeenLastCalledWith("resume_device_pairing", { sessionId: "session-a" });
   await cancelDevicePairing("session-b");
@@ -41,28 +42,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const response: AccountBackupResponse = {
-  snapshot: {
-    revision: 7,
-    backend: {
-      storeOpen: true,
-      schemaVersion: 1,
-      supportedSchemaVersion: 1,
-      contentStorageDegraded: false,
-      network: { state: "waiting_for_account" },
-      },
-    account: {
-      state: "ready",
-      accountId: "account-id",
-      deviceId: "device-id",
-      deviceGeneration: 1,
-      profile: null,
-      friendInvite: null,
-      contacts: [],
-      devices: { manifestId: "manifest-id", items: [] },
-      isAdmin: true,
-      backupPending: true,
-    },
-  },
+  snapshot: snapshotFixture,
   verificationPositions: [0, 4, 8],
   backupWords: "placeholder words stay inside mocked response",
 };
@@ -110,7 +90,7 @@ describe("desktop bridge contact contract", () => {
   });
 
   it("uses the registered relationship commands and exact identifiers", async () => {
-    vi.mocked(invoke).mockResolvedValue(response.snapshot);
+    vi.mocked(invoke).mockResolvedValue(response.snapshot).mockResolvedValueOnce(friendFixture);
 
     await acceptContact("request-id");
     expect(invoke).toHaveBeenLastCalledWith("accept_contact", {
@@ -142,17 +122,18 @@ describe("conversation history bridge contract", () => {
     messages: [
       {
         direction: "incoming",
-        peerAccountId: "peer-id",
-        deliveryId: "delivery-id",
-        packetId: "packet-id",
+        peerAccountId: "a".repeat(64),
+        deliveryId: "b".repeat(32),
+        packetId: "c".repeat(64),
         createdAtMs: 100,
         admittedAtMs: 101,
         archiveSeq: "18446744073709551614",
+        pageCursor: "1", editedAtMs: null, unreadable: false, reactions: [],
         text: "hello",
         replyTo: {
-          deliveryId: "delivery-before",
+          deliveryId: "d".repeat(32),
           state: "available",
-          authorAccountId: "local-id",
+          authorAccountId: "e".repeat(64),
           excerpt: "lunch?",
           mentionsReader: true,
         },
@@ -183,7 +164,7 @@ describe("conversation history bridge contract", () => {
       peerAccountId: "peer-id",
       beforeSeq: "9007199254740993",
     });
-    expect(newest.messages[0]?.replyTo?.deliveryId).toBe("delivery-before");
+    expect(newest.messages[0]?.replyTo?.deliveryId).toBe("d".repeat(32));
   });
 
   it("jumps to the page around a delivery (test round 1, T20)", async () => {
@@ -198,7 +179,7 @@ describe("conversation history bridge contract", () => {
   });
 
   it("sends a direct message with or without a reply target (test round 1, T20)", async () => {
-    vi.mocked(invoke).mockResolvedValue({});
+    vi.mocked(invoke).mockResolvedValue(packetFixture);
 
     await sendDirectMessage("peer-id", "plain");
     expect(invoke).toHaveBeenLastCalledWith("send_direct_message", {

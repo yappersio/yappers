@@ -71,7 +71,7 @@ describe("accountHints", () => {
   it("names a friend by their own card, first of all", () => {
     expect(accountHints(facts({ contact: contact("accepted"), sharedSpaces: [DEV] }))).toEqual([
       { kind: "friend", name: "Hana Mori" },
-      { kind: "sharedSpaces", first: "Yappers Dev", more: 0 },
+      { kind: "sharedSpaces", spaces: [DEV] },
     ]);
     expect(accountHints(facts({ contact: contact("accepted", "  ") }))).toEqual([{ kind: "friend", name: null }]);
   });
@@ -94,7 +94,7 @@ describe("accountHints", () => {
   it("never counts the Space the decision is about as shared", () => {
     expect(accountHints(facts({ spaceId: TOKYO.spaceId, sharedSpaces: [TOKYO] }))).toEqual([]);
     expect(accountHints(facts({ spaceId: TOKYO.spaceId, sharedSpaces: [TOKYO, DEV, FILM] }))).toEqual([
-      { kind: "sharedSpaces", first: "Yappers Dev", more: 1 },
+      { kind: "sharedSpaces", spaces: [DEV, FILM] },
     ]);
   });
 
@@ -123,7 +123,7 @@ describe("accountHints", () => {
     const copied = accountHints(facts({ impersonates: "Hana Mori", sameNameMember: true, sharedSpaces: [DEV] }));
     expect(copied).toEqual([
       { kind: "notFriend", friendName: "Hana Mori" },
-      { kind: "sharedSpaces", first: "Yappers Dev", more: 0 },
+      { kind: "sharedSpaces", spaces: [DEV] },
     ]);
     expect(accountHints(facts({ contact: contact("accepted"), impersonates: "Hana Mori" }))[0]).toEqual({
       kind: "friend",

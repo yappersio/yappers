@@ -488,6 +488,27 @@ fn group_extra_channel_and_custom_role_have_no_effect_in_both_engines() {
 }
 
 #[test]
+fn group_ordinary_member_may_stream_in_the_group_call() {
+    let cast = cast();
+    let mut story = Story::new_group(&cast, 806);
+    join_both(&mut story);
+    let (voice, created) = slot(&mut story, 0, [202; 32], RoomChannelType::VOICE);
+    // The call's grants as group creation writes them: the founder, then everyone.
+    let founder = RoomChannelAccessGrantee::Member {
+        account_id: OWNER,
+        membership_operation_id: story.genesis,
+    };
+    let own = story.grant(0, voice, founder, vec![created]);
+    let everyone = story.grant(0, voice, RoomChannelAccessGrantee::Everyone, vec![own]);
+    let probes = [created, own, everyone].map(|id| (id, Class::Effective));
+    let mut evaluated = assert_group_parity(&story, &probes);
+    let state = evaluated.current_state();
+    let held = state.channel_permissions(MEMBER, voice).unwrap();
+    assert!(held.contains(RoomPermissions::STREAM));
+    assert!(state.stream_standing(MEMBER, voice));
+}
+
+#[test]
 fn group_member_mask_cannot_add_manage_space_in_both_engines() {
     let cast = cast();
     let mut story = Story::new_group(&cast, 802);
@@ -553,13 +574,17 @@ fn group_open_policy_has_no_effect_and_supported_member_switches_do_not_manage()
         .unwrap();
         probes.push((story.space_record(0, &control, vec![]), Class::Effective));
     }
-    for bit in [4, 6, 7, 8, 9, 10, 11, 13, 15, 16, 63] {
+    // Extra bits are refused, and so is a base without STREAM: every member may stream.
+    let stream = RoomPermissions::GROUP_MEMBER_DEFAULT.difference(RoomPermissions::STREAM);
+    let extra = [4, 6, 7, 8, 9, 10, 11, 13, 15, 63].map(|bit| {
+        RoomPermissions::GROUP_MEMBER_DEFAULT.union(RoomPermissions::from_bits(1 << bit))
+    });
+    for permissions in extra.into_iter().chain([stream]) {
         story.tick();
         let control = RoomScopedControlAction::space_everyone_permissions_set(
             &hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
                 version: WireVersion::new(),
-                permissions: RoomPermissions::GROUP_MEMBER_DEFAULT
-                    .union(RoomPermissions::from_bits(1 << bit)),
+                permissions,
                 ext: Default::default(),
             },
         )

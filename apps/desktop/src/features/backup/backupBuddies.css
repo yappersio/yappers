@@ -1,0 +1,18 @@
+@layer hub.features {
+  .backup-buddy-flow { display: grid; gap: var(--hub-space-3); color: var(--hub-text-primary); }
+  .backup-buddy-flow p { margin: 0; }
+  .backup-buddy-profile { padding: var(--hub-space-3); display: grid; gap: var(--hub-space-2); min-width: 0; }
+  .backup-buddy-badge, .backup-protection { display: flex; align-items: center; gap: var(--hub-space-2); color: var(--hub-text-secondary); font: var(--hub-type-caption); }
+  .backup-buddy-badge { border: var(--hub-line-width) solid var(--hub-line-default); border-radius: var(--hub-radius-control); padding: var(--hub-space-1) var(--hub-space-2); width: fit-content; }
+  .backup-buddy-note { margin: 0; font: var(--hub-type-caption); color: var(--hub-text-secondary); overflow-wrap: anywhere; }
+  .backup-buddy-note em { font-style: italic; font-synthesis: style; }
+  .backup-buddy-link { font: inherit; font-style: italic; color: var(--hub-accent); background: transparent; border: 0; padding: var(--hub-space-1) 0; text-decoration: underline; cursor: pointer; }
+  .backup-buddy-link:focus-visible { outline: var(--hub-line-width) solid var(--hub-focus-ring); outline-offset: 2px; }
+  .backup-buddy-note .backup-buddy-link { display: inline-flex; font: inherit; font-style: italic; padding-inline: 0; }
+  .backup-protection svg, .backup-buddy-badge svg { flex: none; }
+}
+@layer hub.mobile {
+  :root[data-mobile-runtime] .mobile-person-card > .backup-buddy-profile { padding: 0; }
+  :root[data-mobile-runtime] .mobile-person-card .backup-buddy-note { font: var(--mobile-caption, 400 14px/20px var(--hub-font-ui)); }
+  :root[data-mobile-runtime] .backup-buddy-note .backup-buddy-link { font-style: italic; font-synthesis: style; }
+}

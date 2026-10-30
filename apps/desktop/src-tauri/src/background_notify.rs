@@ -58,6 +58,8 @@ pub(crate) struct NoticeCopy {
     mention_body: String,
     call_title: String,
     call_title_hidden: String,
+    call_video_title: String,
+    call_video_title_hidden: String,
     call_body: String,
     locked_title: String,
     locked_body: String,
@@ -83,6 +85,8 @@ pub(crate) struct Policy {
     enabled: bool,
     show_content: bool,
     do_not_disturb: bool,
+    /// Decisions from the webview's typed event registry; this is local policy, never wire data.
+    events_enabled: HashMap<String, bool>,
     #[serde(default)]
     muted_spaces: Vec<String>,
     /// `<space>/<channel>`, as `channelMuteKey`.
@@ -117,6 +121,7 @@ impl Policy {
         ]
         .into_iter()
         .all(|count| count <= MAX_POLICY_ENTRIES)
+            && self.events_enabled.len() <= 64
             && self
                 .spaces
                 .values()
@@ -126,6 +131,22 @@ impl Policy {
     /// Whether anything can notify at all.
     fn open(&self) -> bool {
         self.enabled && !self.do_not_disturb
+    }
+
+    fn event_enabled(&self, kind: &str) -> bool {
+        self.events_enabled.get(kind).copied().unwrap_or(false)
+    }
+
+    fn message_wakes_enabled(&self) -> bool {
+        [
+            "directMessage",
+            "channelMessage",
+            "mention",
+            "reply",
+            "roleMention",
+        ]
+        .iter()
+        .any(|kind| self.event_enabled(kind))
     }
 
     fn chat_muted(&self, key: &str) -> bool {
@@ -232,7 +253,7 @@ pub(crate) fn wake_interests(policy: &Policy) -> WakeInterests {
     }
     WakeInterests {
         account_id: policy.account_id.clone(),
-        enabled: policy.open(),
+        enabled: policy.open() && policy.message_wakes_enabled(),
         all_spaces: all_spaces.into_iter().collect(),
         channels: channels
             .into_iter()
@@ -314,6 +335,9 @@ fn first_tell(key: &str, received_ms: u64, background_since_ms: u64) -> bool {
 /// The level a channel message is weighed at, or `None` when nothing of it can notify.
 fn channel_level(policy: &Policy, space_id: &str, channel_id: &str) -> Option<Level> {
     if !policy.open()
+        || !["channelMessage", "mention", "reply", "roleMention"]
+            .iter()
+            .any(|kind| policy.event_enabled(kind))
         || policy.muted_spaces.iter().any(|muted| muted == space_id)
         || policy
             .muted_channels
@@ -347,6 +371,53 @@ fn level_admits(level: Level, mention: bool) -> bool {
 /// webview's snapshot, which misses a friend accepted on a sibling while it was paused (D4-05).
 fn direct_open(policy: &Policy, peer: &str) -> bool {
     policy.open() && !policy.chat_muted(&format!("dm:{peer}"))
+}
+
+/// Classify only existing, locally decoded links. Parsing never dials their endpoint hints.
+fn direct_event_kind(text: &str) -> &'static str {
+    let valid = |candidate: &str| {
+        hub_app::ScopedInviteLink::parse(candidate).is_ok()
+            || hub_app::ScopedJoinLink::parse(candidate).is_ok()
+    };
+    for prefix in [
+        hub_app::SCOPED_INVITE_LINK_PREFIX,
+        hub_app::SCOPED_JOIN_LINK_PREFIX,
+    ] {
+        for (start, _) in text.match_indices(prefix).take(64) {
+            if text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let body = start + prefix.len();
+            let end = text[body..]
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .map_or(text.len(), |end| body + end);
+            if valid(&text[start..end]) {
+                return "spaceInvite";
+            }
+        }
+    }
+    for (start, _) in text.match_indices("yappers://spaces/join?").take(64) {
+        let tail = &text[start..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '`' | '"'))
+            .unwrap_or(tail.len());
+        let candidate = tail[..end].trim_end_matches(['.', ',', ';', '!', '?', ')', ']', '}']);
+        if let Ok(url) = tauri::Url::parse(candidate) {
+            let pairs: Vec<_> = url.query_pairs().collect();
+            if pairs.len() == 1 && pairs[0].0 == "link" && valid(&pairs[0].1) {
+                return "spaceInvite";
+            }
+        }
+    }
+    "directMessage"
+}
+
+fn direct_message_open(policy: &Policy, peer: &str, text: &str) -> bool {
+    direct_open(policy, peer) && policy.event_enabled(direct_event_kind(text))
 }
 
 // -- The words --
@@ -496,13 +567,26 @@ pub(crate) fn channel_notice(
     }
 }
 
-pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool) -> Notice {
+pub(crate) fn call_notice(policy: &Policy, peer: &str, locked: bool, video: bool) -> Notice {
     let copy = &policy.copy;
     let name = shown_caller(Some(policy), peer, locked);
+    let (title, hidden) = if video {
+        (&copy.call_video_title, &copy.call_video_title_hidden)
+    } else {
+        (&copy.call_title, &copy.call_title_hidden)
+    };
     Notice {
         title: name.map_or_else(
-            || copy.call_title_hidden.clone(),
-            |name| render(&copy.call_title, &[("name", name)]),
+            || hidden.clone(),
+            |name| {
+                if video {
+                    // Keep the kind visible within Android's 120 UTF-16-unit title bound.
+                    let short: String = name.chars().take(40).collect();
+                    render(title, &[("name", &short)])
+                } else {
+                    render(title, &[("name", name)])
+                }
+            },
         ),
         body: copy.call_body.clone(),
         target: (!locked).then(|| direct_target(peer)),
@@ -582,7 +666,8 @@ mod watcher {
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
-        direct_notice, direct_open, first_tell, level_admits, news_from, policy, shown_caller,
+        direct_message_open, direct_notice, direct_open, first_tell, level_admits, news_from,
+        policy, shown_caller,
     };
     use crate::{
         android_background,
@@ -648,7 +733,7 @@ mod watcher {
                         }
                         if let (Some(view), Some(call)) = (ring, call) {
                             let peer = encode_id(view.peer_account_id.as_bytes());
-                            if ring_call(&app, &peer, &call) {
+                            if ring_call(&app, &peer, &call, view.video) {
                                 ringing = Some(call);
                             }
                         }
@@ -679,6 +764,9 @@ mod watcher {
         let Some((admitted, text)) = page.newest_unread_incoming() else {
             return;
         };
+        if !direct_message_open(&policy, peer, text) {
+            return;
+        }
         if !first_tell(&format!("dm:{peer}"), admitted, since) {
             return;
         }
@@ -728,7 +816,7 @@ mod watcher {
     }
 
     /// Rings for an incoming DM call while in the background; whether it rang.
-    fn ring_call(app: &AppHandle, peer: &str, call: &str) -> bool {
+    fn ring_call(app: &AppHandle, peer: &str, call: &str, video: bool) -> bool {
         if super::background_since().is_none() {
             return false;
         }
@@ -739,10 +827,17 @@ mod watcher {
             return false;
         }
         let locked = locked(app);
-        let notice = call_notice(&policy, peer, locked);
+        let notice = call_notice(&policy, peer, locked, video);
         // The same rule as the title: a name only while content shows and the app is unlocked.
         let caller = shown_caller(Some(&*policy), peer, locked).map(String::as_str);
-        android_background::ring(&policy.account_id, call, &notice, caller);
+        android_background::ring(
+            &policy.account_id,
+            call,
+            &notice,
+            caller,
+            video,
+            &policy.copy.call_video_title_hidden,
+        );
         true
     }
 }

@@ -1102,10 +1102,11 @@ impl Store {
         receipt: crate::SendReceipt,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         check_work_limit(batch, work_limit)?;
+        let prepared = prepare_admission_batch(batch)?;
         let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
-        let committed =
-            commit_batch_in_transaction(&write, batch, AdmissionFault::None).and_then(|outcome| {
+        let committed = commit_batch_in_transaction(&write, &prepared, AdmissionFault::None)
+            .and_then(|outcome| {
                 crate::pending_sends::complete_pending_send_in_write(&write, request, receipt)?;
                 Ok(outcome)
             });
@@ -1162,6 +1163,7 @@ impl Store {
         {
             return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
         }
+        let prepared = prepare_admission_batch(batch)?;
         let mut write = self.database().begin_write()?;
         configure_durable_write(&mut write)?;
         // The signature token proves its exact original; current authority
@@ -1182,7 +1184,7 @@ impl Store {
             key,
             binding.ciphertext_bytes,
         )?;
-        let outcome = commit_batch_in_transaction(&write, batch, AdmissionFault::None)?;
+        let outcome = commit_batch_in_transaction(&write, &prepared, AdmissionFault::None)?;
         let owner = crate::PhysicalBlobOwner {
             kind: crate::PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id),
         };
@@ -1237,8 +1239,9 @@ impl Store {
         work_limit: u64,
     ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
         check_work_limit(batch, work_limit)?;
+        let prepared = prepare_admission_batch(batch)?;
         let mut write = self.database().begin_write()?;
-        match commit_batch_in_transaction(&write, batch, AdmissionFault::None) {
+        match commit_batch_in_transaction(&write, &prepared, AdmissionFault::None) {
             Ok(outcome) => {
                 configure_deferred_write(&mut write)?;
                 commit_deferred_write(self, write)?;
@@ -1797,6 +1800,70 @@ pub(crate) fn check_work_limit(
     Ok(())
 }
 
+/// A batch whose objects were checked, hashed and encoded before the writer was taken, so that
+/// work never holds it.
+pub(crate) struct PreparedRoomScopedAdmission<'a> {
+    batch: &'a RoomScopedAdmissionBatch,
+    objects: Vec<PreparedChannelObject<'a>>,
+}
+
+struct PreparedChannelObject<'a> {
+    scope: &'a RoomScopeIdBody,
+    scope_id: RoomScopeId,
+    object_id: ChannelObjectCommitmentDigest,
+    encoded: Vec<u8>,
+}
+
+/// Checks `batch`'s room and objects, and hashes and encodes each object row, outside the writer.
+pub(crate) fn prepare_admission_batch(
+    batch: &RoomScopedAdmissionBatch,
+) -> Result<PreparedRoomScopedAdmission<'_>, RoomScopedAdmissionError> {
+    if batch
+        .index
+        .room_context()
+        .is_some_and(|room| room != batch.room_id)
+        || batch
+            .operations
+            .as_slice()
+            .iter()
+            .any(|token| token.operation().unsigned.id_body.scope.room_id != batch.room_id)
+    {
+        return Err(RoomScopedAdmissionError::WrongRoom);
+    }
+    let objects = batch
+        .objects
+        .as_slice()
+        .iter()
+        .map(|object| {
+            let scope = &object.commitment.identity.scope;
+            if scope.room_id != batch.room_id {
+                return Err(RoomScopedAdmissionError::WrongRoom);
+            }
+            object.commitment.validate_shape()?;
+            if object.ciphertext.len() as u64 != object.commitment.binding.ciphertext_bytes {
+                return Err(RoomScopedAdmissionError::ObjectCiphertextLengthMismatch);
+            }
+            if blake3::hash(&object.ciphertext).as_bytes()
+                != object.commitment.binding.ciphertext_blob_hash.as_bytes()
+            {
+                return Err(RoomScopedAdmissionError::ObjectCiphertextHashMismatch);
+            }
+            let object_id = derive_channel_object_commitment_digest(&object.commitment)?;
+            let row = StoredChannelObject {
+                commitment: object.commitment.clone(),
+                ciphertext: BoundedBytes::new(object.ciphertext.clone())?,
+            };
+            Ok(PreparedChannelObject {
+                scope,
+                scope_id: derive_room_scope_id(scope)?,
+                object_id,
+                encoded: encode_object_row(&row)?,
+            })
+        })
+        .collect::<Result<Vec<_>, RoomScopedAdmissionError>>()?;
+    Ok(PreparedRoomScopedAdmission { batch, objects })
+}
+
 /// Shared implementation behind [`Store::commit_room_scoped_admission`].
 /// `fault` is always [`AdmissionFault::None`] in production: the public
 /// method above never constructs any other variant, so this parameter has no
@@ -1809,9 +1876,10 @@ fn commit_room_scoped_admission_inner(
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
     check_work_limit(batch, work_limit)?;
+    let prepared = prepare_admission_batch(batch)?;
     let mut write = store.database().begin_write()?;
     configure_durable_write(&mut write)?;
-    match commit_batch_in_transaction(&write, batch, fault) {
+    match commit_batch_in_transaction(&write, &prepared, fault) {
         Ok(outcome) => {
             commit_durable_write(store, write)?;
             if !batch.index.is_empty()
@@ -1834,23 +1902,17 @@ fn commit_room_scoped_admission_inner(
 /// [`Store::commit_room_scoped_admission`] does.
 pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
     write: &redb::WriteTransaction,
-    batch: &RoomScopedAdmissionBatch,
+    prepared: &PreparedRoomScopedAdmission<'_>,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-    commit_batch_in_transaction(write, batch, AdmissionFault::None)
+    commit_batch_in_transaction(write, prepared, AdmissionFault::None)
 }
 
 fn commit_batch_in_transaction(
     write: &redb::WriteTransaction,
-    batch: &RoomScopedAdmissionBatch,
+    prepared: &PreparedRoomScopedAdmission<'_>,
     fault: AdmissionFault,
 ) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
-    if batch
-        .index
-        .room_context()
-        .is_some_and(|room| room != batch.room_id)
-    {
-        return Err(RoomScopedAdmissionError::WrongRoom);
-    }
+    let batch = prepared.batch;
     let mirror_before =
         crate::mirror_bookkeeping::governance_fence::capture_in_write(write, batch.room_id).ok();
     // Heads, tips, chain index rows and the revision share one physical
@@ -1877,9 +1939,6 @@ fn commit_batch_in_transaction(
     for token in batch.operations.as_slice() {
         let operation = token.operation();
         let body = &operation.unsigned.id_body;
-        if body.scope.room_id != batch.room_id {
-            return Err(RoomScopedAdmissionError::WrongRoom);
-        }
         let (scope_id, operation_id, encoded) =
             room_scoped_durable::stage_operation_row_from_token(token)?;
 
@@ -1984,24 +2043,8 @@ fn commit_batch_in_transaction(
     raise_author_chain_tips(&mut chain_rows, &tips)?;
 
     let mut object_outcomes = Vec::with_capacity(batch.objects.len());
-    for object in batch.objects.as_slice() {
-        if object.commitment.identity.scope.room_id != batch.room_id {
-            return Err(RoomScopedAdmissionError::WrongRoom);
-        }
-        object.commitment.validate_shape()?;
-        if object.ciphertext.len() as u64 != object.commitment.binding.ciphertext_bytes {
-            return Err(RoomScopedAdmissionError::ObjectCiphertextLengthMismatch);
-        }
-        let ciphertext_hash = *blake3::hash(&object.ciphertext).as_bytes();
-        if ciphertext_hash != *object.commitment.binding.ciphertext_blob_hash.as_bytes() {
-            return Err(RoomScopedAdmissionError::ObjectCiphertextHashMismatch);
-        }
-        let object_id = derive_channel_object_commitment_digest(&object.commitment)?;
-        let row = StoredChannelObject {
-            commitment: object.commitment.clone(),
-            ciphertext: BoundedBytes::new(object.ciphertext.clone())?,
-        };
-        let encoded = encode_object_row(&row)?;
+    for object in &prepared.objects {
+        let object_id = object.object_id;
         let existing: Option<Vec<u8>> = {
             let table = write.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
             table
@@ -2009,24 +2052,18 @@ fn commit_batch_in_transaction(
                 .map(|value| value.value().to_vec())
         };
         match existing {
-            Some(bytes) if bytes == encoded => {
+            Some(bytes) if bytes == object.encoded => {
                 object_outcomes.push(RoomScopedAdmissionItem::AlreadyPresent);
             }
             Some(_) => return Err(RoomScopedAdmissionError::ObjectConflict { object_id }),
             None => {
                 let mut table = write.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
-                table.insert(object_id.as_bytes().as_slice(), encoded.as_slice())?;
+                table.insert(object_id.as_bytes().as_slice(), object.encoded.as_slice())?;
                 object_outcomes.push(RoomScopedAdmissionItem::Inserted);
                 changed = true;
             }
         }
-        let object_scope_id = derive_room_scope_id(&object.commitment.identity.scope)?;
-        if register_scope_in_write(
-            write,
-            batch.room_id,
-            object_scope_id,
-            &object.commitment.identity.scope,
-        )? {
+        if register_scope_in_write(write, batch.room_id, object.scope_id, object.scope)? {
             changed = true;
         }
     }
@@ -2356,6 +2393,71 @@ mod tests {
             operations: BoundedVec::new(tokens).unwrap(),
             objects: BoundedVec::new(Vec::new()).unwrap(),
             index: RoomScopedIndexDelta::default(),
+        }
+    }
+
+    #[test]
+    fn malformed_ciphertext_is_rejected_without_waiting_for_the_writer() {
+        use hub_core::channel_object::{ChannelObjectIdentity, ChannelObjectKind};
+        use std::{sync::mpsc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let account = Account::new(FIRST_MNEMONIC, 1, 1);
+        let identity = ChannelObjectIdentity {
+            version: WireVersion::new(),
+            scope: RoomScopeIdBody {
+                kind: RoomScopeKind::CHANNEL_AUTHORITY,
+                channel_id: Some(RoomChannelId::from_bytes([1; 32])),
+                ..scope_log_scope(ROOM)
+            },
+            kind: ChannelObjectKind::CHANNEL_METADATA,
+            author_account_id: account.root.account_id(),
+            author_device_id: account.device.device_id(),
+            author_device_generation: 1,
+            object_nonce: [1; 32],
+            message: None,
+        };
+        let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+            &hub_crypto::ChannelEpochKey::try_from_bytes([1; 32]).unwrap(),
+            &identity,
+            b"metadata",
+            &mut Entropy(2),
+        )
+        .unwrap();
+        let mut batch = batch_of(&account, ROOM, Vec::new());
+        batch.objects = BoundedVec::new(vec![RoomScopedAdmissionObject {
+            commitment: encrypted.commitment,
+            ciphertext: Vec::new(),
+        }])
+        .unwrap();
+        for relayed in [false, true] {
+            std::thread::scope(|scope| {
+                let held_writer = store.database().begin_write().unwrap();
+                let (send, recv) = mpsc::channel();
+                let store = &store;
+                let batch = &batch;
+                scope.spawn(move || {
+                    let result = if relayed {
+                        store.commit_room_scoped_relayed_admission(batch, 64)
+                    } else {
+                        store.commit_room_scoped_admission(batch, 64)
+                    };
+                    send.send(result).unwrap();
+                });
+                let result = recv.recv_timeout(Duration::from_secs(2));
+                drop(held_writer);
+                // Drain even on failure, so the worker always finishes before the scope exits.
+                if result.is_err() {
+                    let _ = recv.recv();
+                }
+                assert!(matches!(
+                    result,
+                    Ok(Err(
+                        RoomScopedAdmissionError::ObjectCiphertextLengthMismatch
+                    ))
+                ));
+            });
         }
     }
 

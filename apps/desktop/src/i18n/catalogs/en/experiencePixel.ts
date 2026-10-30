@@ -2,15 +2,8 @@
 // portals overlay on art. Experience names stay in appearance. Owned by
 // P2-pixel. Sign labels are written in sentence case here and set in caps by
 // their style (the name's own language decides the casing of names).
-// Encryption is stated only where it is true: Space channels are end-to-end
-// encrypted (owner decision D2, flipped 2026-09-26).
 
 export const experiencePixelMessages = {
-  encryption: {
-    /** The concept's abbreviation, drawn; assistive technology gets `full`. */
-    short: "E2E",
-    full: "End-to-end encrypted",
-  },
   skyline: {
     /** The crane's and the door's signs (their full labels come from the host). */
     create: "New",
@@ -64,6 +57,22 @@ export const experiencePixelMessages = {
       skyscraper: "Skyscraper",
       windmill: "Windmill",
       "tv-tower": "TV tower",
+      "harbour-crane": "Harbour crane",
+      "castle-keep": "Castle keep",
+      "library": "Library",
+      "market-hall": "Market hall",
+      "ferry": "Ferry",
+      "stadium": "Stadium",
+      "dam": "Dam",
+      "rocket-pad": "Rocket pad",
+      "radio-telescope": "Radio telescope",
+      "oil-rig": "Oil rig",
+      "train-station": "Train station",
+      "pyramid": "Pyramid",
+      "aqueduct": "Aqueduct",
+      "cable-car": "Cable car",
+      "coastal-beacon": "Coastal beacon",
+      "campsite": "Campsite",
     },
   },
   portal: {

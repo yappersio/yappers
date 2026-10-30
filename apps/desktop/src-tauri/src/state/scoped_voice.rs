@@ -103,6 +103,17 @@ use media_hub::{MediaHub, VolumeError};
 use mic_test::MicTest;
 pub use mic_test::{ScopedVoiceLevel, ScopedVoiceMicTestResponse};
 
+pub(super) fn parse_voice_join_id(
+    value: &str,
+) -> Result<hub_core::voice_state::VoiceJoinId, DesktopStateError> {
+    data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(hub_core::voice_state::VoiceJoinId::from_bytes)
+        .ok_or_else(scoped_invalid_input)
+}
+
 /// Where the voice settings persist, in the data directory.
 const VOICE_SETTINGS_FILE: &str = "voice-settings.json";
 
@@ -563,6 +574,9 @@ impl ScopedVoiceCallDto {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedVoiceChannelDto {
+    join_id: String,
+    video: bool,
+    can_share: bool,
     space_id: String,
     channel_id: String,
     muted: bool,
@@ -620,6 +634,7 @@ pub struct ScopedVoiceParticipantsResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedVoiceParticipantDto {
+    video: bool,
     account_id: String,
     display_name: Option<String>,
     device_id: String,
@@ -700,6 +715,7 @@ fn scoped_voice_participant_dto(
 ) -> ScopedVoiceParticipantDto {
     let key = (participant.account_id, participant.device_id);
     ScopedVoiceParticipantDto {
+        video: participant.video,
         account_id: encode_id(participant.account_id.as_bytes()),
         display_name: participant.display_name,
         device_id: encode_id(participant.device_id.as_bytes()),
@@ -876,6 +892,7 @@ impl DesktopState {
         &self,
         space_id: String,
         channel_id: String,
+        video: bool,
     ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
@@ -897,7 +914,7 @@ impl DesktopState {
                 .join_space_voice(|| {
                     self.app
                         .scoped_rooms()
-                        .join_voice(&device, room_id, channel_id)
+                        .join_voice_with_video(&device, room_id, channel_id, video)
                 })
                 .map_err(map_dm_call_error)?
                 .map_err(map_scoped_room_error)?;
@@ -922,6 +939,25 @@ impl DesktopState {
         DesktopVoice::detach(&mut media).await;
         self.voice.gate.set_held(false);
         left?;
+        self.voice.changed();
+        Ok(self.voice_state_response(identity, &media))
+    }
+
+    pub async fn scoped_voice_set_video(
+        &self,
+        join_id: String,
+        video: bool,
+    ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
+        if video {
+            self.require_app_unlocked()?;
+        }
+        let join_id = parse_voice_join_id(&join_id)?;
+        let identity = self.voice_identity().await?;
+        let media = self.voice.media.lock().await;
+        self.app
+            .scoped_rooms()
+            .set_voice_video(join_id, video)
+            .map_err(map_scoped_room_error)?;
         self.voice.changed();
         Ok(self.voice_state_response(identity, &media))
     }
@@ -1220,23 +1256,30 @@ impl DesktopState {
     ) -> ScopedVoiceStateResponse {
         let rooms = self.app.scoped_rooms();
         let tuning = self.voice.media_hub.tuning();
-        let channel = rooms.local_voice_channel().map(|(room_id, channel_id)| {
-            let own = rooms
-                .voice_participants(room_id, channel_id)
-                .ok()
-                .and_then(|participants| {
-                    participants.into_iter().find(|participant| {
-                        participant.account_id == identity.account_id()
-                            && participant.device_id == identity.device_id()
-                    })
+        let channel =
+            rooms
+                .local_voice_video()
+                .map(|(room_id, channel_id, join_id, video)| {
+                    let own = rooms.voice_participants(room_id, channel_id).ok().and_then(
+                        |participants| {
+                            participants.into_iter().find(|participant| {
+                                participant.account_id == identity.account_id()
+                                    && participant.device_id == identity.device_id()
+                            })
+                        },
+                    );
+                    ScopedVoiceChannelDto {
+                        space_id: encode_id(room_id.as_bytes()),
+                        channel_id: encode_id(channel_id.as_bytes()),
+                        join_id: encode_id(join_id.as_bytes()),
+                        video,
+                        can_share: own
+                            .as_ref()
+                            .is_some_and(|participant| participant.can_stream),
+                        muted: own.as_ref().is_some_and(|participant| participant.muted),
+                        deafened: own.as_ref().is_some_and(|participant| participant.deafened),
+                    }
                 });
-            ScopedVoiceChannelDto {
-                space_id: encode_id(room_id.as_bytes()),
-                channel_id: encode_id(channel_id.as_bytes()),
-                muted: own.as_ref().is_some_and(|participant| participant.muted),
-                deafened: own.as_ref().is_some_and(|participant| participant.deafened),
-            }
-        });
         ScopedVoiceStateResponse {
             channel,
             media_active: media.attached.is_some(),
@@ -1281,6 +1324,8 @@ mod tests {
         let account_id = AccountId::from_bytes([3; 32]);
         let device_id = DeviceId::from_bytes([4; 32]);
         let participant = |display_name: Option<&str>| ScopedVoiceParticipant {
+            video: false,
+            can_stream: true,
             account_id,
             display_name: display_name.map(str::to_owned),
             device_id,
@@ -1318,6 +1363,8 @@ mod tests {
         let account_id = AccountId::from_bytes([3; 32]);
         let device_id = DeviceId::from_bytes([4; 32]);
         let blocked = ScopedVoiceParticipant {
+            video: false,
+            can_stream: true,
             account_id,
             display_name: None,
             device_id,
@@ -1348,6 +1395,7 @@ mod tests {
                 "link",
                 "muted",
                 "sinceMs",
+                "video",
             ]
         );
     }
@@ -1667,7 +1715,7 @@ mod tests {
 
         let joined = json(
             state
-                .scoped_voice_join(space_id.clone(), lounge.clone())
+                .scoped_voice_join(space_id.clone(), lounge.clone(), false)
                 .await
                 .unwrap(),
         );
@@ -1685,7 +1733,7 @@ mod tests {
 
         let moved = json(
             state
-                .scoped_voice_join(space_id.clone(), stage.clone())
+                .scoped_voice_join(space_id.clone(), stage.clone(), false)
                 .await
                 .unwrap(),
         );
@@ -1723,7 +1771,7 @@ mod tests {
 
         let joined = json(
             state
-                .scoped_voice_join(space_id.clone(), lounge.clone())
+                .scoped_voice_join(space_id.clone(), lounge.clone(), false)
                 .await
                 .unwrap(),
         );
@@ -1743,7 +1791,7 @@ mod tests {
         let (space, lounge, _, _) = voice_space(&state).await;
         audio.refuse(Some(VoiceAudioError::PermissionDenied));
         state
-            .scoped_voice_join(space.clone(), lounge.clone())
+            .scoped_voice_join(space.clone(), lounge.clone(), false)
             .await
             .unwrap();
         let failed = {
@@ -1754,7 +1802,7 @@ mod tests {
         assert!(state.android_space_audio_action(failed, 0, 0).await);
         assert!(json(state.scoped_voice_state().await.unwrap())["channel"].is_null());
         assert!(state.voice.media.lock().await.audio_session.is_none());
-        state.scoped_voice_join(space, lounge).await.unwrap();
+        state.scoped_voice_join(space, lounge, false).await.unwrap();
         let old = state.voice.media.lock().await.audio_session.unwrap();
         audio.refuse(None);
         state.scoped_voice_select_devices(None, None).await.unwrap();
@@ -1770,7 +1818,10 @@ mod tests {
     async fn selecting_devices_reopens_them_on_the_same_media_and_persists() {
         let (directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
         let media = audio.media();
 
         let selected = json(
@@ -1842,7 +1893,7 @@ mod tests {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
         state
-            .scoped_voice_join(space_id, lounge.clone())
+            .scoped_voice_join(space_id, lounge.clone(), false)
             .await
             .unwrap();
         let media = audio.media();
@@ -1877,7 +1928,10 @@ mod tests {
     async fn a_changed_default_device_reopens_the_streams_on_the_same_media() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
         let media = audio.media();
         let _share = go_live(&state).await;
 
@@ -1906,7 +1960,10 @@ mod tests {
             .scoped_voice_select_devices(Some("mic-2".to_owned()), None)
             .await
             .unwrap();
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
         let media = audio.media();
         assert_eq!(audio.opened()[0].input_device_id.as_deref(), Some("mic-2"));
 
@@ -1940,7 +1997,10 @@ mod tests {
     async fn a_device_that_does_not_open_on_a_switch_keeps_the_media_and_the_share() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
         let media = audio.media();
         let _share = go_live(&state).await;
 
@@ -1975,7 +2035,10 @@ mod tests {
     async fn a_missing_device_is_retried_with_a_growing_pause() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
 
         audio.refuse(Some(VoiceAudioError::DeviceUnavailable));
         audio.lose_device();
@@ -2051,7 +2114,10 @@ mod tests {
     async fn flags_go_through_presence_and_mute_the_media() {
         let (_directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
 
         let muted = json(state.scoped_voice_set_flags(true, false).await.unwrap());
         assert_eq!(muted["channel"]["muted"], true);
@@ -2069,7 +2135,10 @@ mod tests {
     async fn push_to_talk_gates_capture_without_touching_presence() {
         let (directory, state, audio) = voice_state().await;
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
 
         let enabled = json(state.scoped_voice_set_push_to_talk(true).await.unwrap());
         assert_eq!(enabled["pushToTalk"], true);
@@ -2100,13 +2169,13 @@ mod tests {
 
         assert!(matches!(
             state
-                .scoped_voice_join("short".to_owned(), text.clone())
+                .scoped_voice_join("short".to_owned(), text.clone(), false)
                 .await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
         ));
         // A text channel gives no voice standing (P8 #27 keeps that cause apart from Rejected).
         assert!(matches!(
-            state.scoped_voice_join(space_id.clone(), text).await,
+            state.scoped_voice_join(space_id.clone(), text, false).await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::NoChannelAccess))
         ));
         assert!(matches!(
@@ -2140,10 +2209,15 @@ mod tests {
         }))
         .unwrap();
         let (space_id, lounge, _, _) = voice_space(&state).await;
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
 
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32), owner.clone()).await,
+            state
+                .dm_call_start("0b".repeat(32), owner.clone(), false)
+                .await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::AlreadyInCall
             ))
@@ -2153,7 +2227,7 @@ mod tests {
 
         state.scoped_voice_leave().await.unwrap();
         assert!(matches!(
-            state.dm_call_start("0b".repeat(32), owner).await,
+            state.dm_call_start("0b".repeat(32), owner, false).await,
             Err(DesktopStateError::DmCall(
                 super::super::dm_calls::DmCallErrorKind::NetworkUnavailable
             ))
@@ -2162,10 +2236,11 @@ mod tests {
 
     /// Security review G4-01: a native Answer (the Android lock-screen call screen, CallKit) does
     /// what the app's own Answer does. With the device in a voice channel and sharing its screen,
-    /// a friend's ring is accepted after the share stops and the channel is left.
+    /// a friend's ring is accepted after the share stops and the channel is left. A video answer
+    /// arms the camera only for a ring that was itself a video call.
     #[cfg(windows)]
     #[tokio::test]
-    async fn a_native_answer_leaves_the_voice_channel_and_its_share_then_accepts() {
+    async fn native_answer_arms_the_camera_only_for_a_video_ring() {
         let mailbox = crate::state::mailbox_test_support::Mailbox::new().await;
         use crate::state::AccountSnapshot;
         use hub_net::EndpointMode;
@@ -2219,44 +2294,52 @@ mod tests {
             callee.accept_contact(requested.request_id).await.unwrap();
 
             let (space_id, lounge, _, _) = voice_space(&callee).await;
-            callee.scoped_voice_join(space_id, lounge).await.unwrap();
+            callee.scoped_voice_join(space_id, lounge, false).await.unwrap();
             let _share = go_live(&callee).await;
             assert!(share_is_live(&callee));
 
             let mut rings = callee.subscribe_dm_call();
-            // The caller's call owner exists once its network is attached; the friend's devices
-            // are dialable once their links are known.
-            loop {
-                let owner = json(caller.dm_call_state().await.unwrap())["owner"].clone();
-                if let Ok(owner) = serde_json::from_value::<crate::state::DmCallOwnerDto>(owner)
-                    && caller
-                        .dm_call_start(ready.account_id.clone(), owner)
-                        .await
-                        .is_ok()
-                {
-                    break;
+            let mut previous = None;
+            for video in [false, true] {
+                // The caller's call owner exists once its network is attached; the friend's
+                // devices are dialable once their links are known and the last call has ended.
+                loop {
+                    let owner = json(caller.dm_call_state().await.unwrap())["owner"].clone();
+                    if let Ok(owner) = serde_json::from_value::<crate::state::DmCallOwnerDto>(owner)
+                        && caller
+                            .dm_call_start(ready.account_id.clone(), owner, video)
+                            .await
+                            .is_ok()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                let view = loop {
+                    let view = *rings.borrow_and_update();
+                    if let Some(view) = view.filter(|view| {
+                        view.phase == hub_app::DmCallPhase::Ringing
+                            && Some(view.call_id) != previous
+                    }) {
+                        break view;
+                    }
+                    rings.changed().await.unwrap();
+                };
+                previous = Some(view.call_id);
+                let call_id = super::super::encode_id(view.call_id.as_bytes());
+                callee.dm_call_accept_ringing(&call_id, true).await.unwrap();
+                assert!(!share_is_live(&callee), "the share stopped first");
+                assert!(
+                    callee.app.scoped_rooms().local_voice_channel().is_none(),
+                    "the voice channel was left"
+                );
+                let state = json(callee.dm_call_state().await.unwrap());
+                assert_eq!(state["cameraOnAccept"], video, "only a video ring arms the camera");
+                assert_eq!(state["call"]["video"], video);
+                assert_ne!(state["call"]["phase"], "ringing", "the call was accepted");
+                let owner = serde_json::from_value(state["owner"].clone()).unwrap();
+                callee.dm_call_hang_up(call_id, owner).await.unwrap();
             }
-            let view = loop {
-                let view = *rings.borrow_and_update();
-                if let Some(view) = view.filter(|view| view.phase == hub_app::DmCallPhase::Ringing) {
-                    break view;
-                }
-                rings.changed().await.unwrap();
-            };
-            assert!(callee.app.scoped_rooms().local_voice_channel().is_some());
-
-            let call_id = super::super::encode_id(view.call_id.as_bytes());
-            callee.dm_call_accept_ringing(&call_id).await.unwrap();
-            assert!(!share_is_live(&callee), "the share stopped first");
-            assert!(
-                callee.app.scoped_rooms().local_voice_channel().is_none(),
-                "the voice channel was left"
-            );
-            let call = json(callee.dm_call_state().await.unwrap())["call"].clone();
-            assert_eq!(call["callId"], call_id.as_str());
-            assert_ne!(call["phase"], "ringing", "the call was accepted");
         })
         .await
         .expect("the native answer never got there");
@@ -2346,7 +2429,7 @@ mod tests {
         assert_eq!(idle["inputSensitivity"], 0);
 
         state
-            .scoped_voice_join(space_id.clone(), lounge)
+            .scoped_voice_join(space_id.clone(), lounge, false)
             .await
             .unwrap();
         let settings = audio.media().settings();
@@ -2392,7 +2475,10 @@ mod tests {
 
         // A media that opens after the settings changed is tuned by them.
         state.scoped_voice_leave().await.unwrap();
-        state.scoped_voice_join(space_id, stage).await.unwrap();
+        state
+            .scoped_voice_join(space_id, stage, false)
+            .await
+            .unwrap();
         assert_eq!(
             audio.media().settings().tuning(),
             VoiceTuning {
@@ -2450,7 +2536,7 @@ mod tests {
         assert!(!path.exists(), "a slider being dragged is not written");
 
         state
-            .scoped_voice_join(space_id.clone(), lounge)
+            .scoped_voice_join(space_id.clone(), lounge, false)
             .await
             .unwrap();
         let settings = audio.media().settings();
@@ -2481,7 +2567,10 @@ mod tests {
         assert!(path.exists());
 
         state.scoped_voice_leave().await.unwrap();
-        state.scoped_voice_join(space_id, stage).await.unwrap();
+        state
+            .scoped_voice_join(space_id, stage, false)
+            .await
+            .unwrap();
         assert!(
             audio.media().settings().peer_volume(account).muted,
             "the next media plays the person as before"
@@ -2623,7 +2712,10 @@ mod tests {
         assert_eq!(audio.live_mics(), 1);
         assert!(audio.mic().hearing.load(Ordering::Acquire));
 
-        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        state
+            .scoped_voice_join(space_id, lounge, false)
+            .await
+            .unwrap();
         assert_eq!(
             audio.live_mics(),
             0,

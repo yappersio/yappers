@@ -46,7 +46,7 @@
 // `--no-screenshots` measures without shooting.
 
 import { spawn } from "node:child_process";
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,6 +62,7 @@ import {
   SCENARIO_CATALOGUE,
 } from "./index.mjs";
 import { waitForMotionLockFree } from "./motion.mjs";
+import { auditNightLines } from "./night-lines.mjs";
 import {
   classifyCandidates,
   collectLayoutCandidates,
@@ -77,11 +78,11 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
-const edgePath = "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const DEFAULT_PORT = 1430;
 /** `--mobile`: an Android WebView user agent, so the preview renders the phone shell. */
 const MOBILE_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+const IOS_USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
 /** How long a case waits for `__HUB_PREVIEW__.ready`, which waits for `#root`'s first child: a tree that throws before its first commit never gets one. */
 const READY_TIMEOUT_MS = 15_000;
 /** `--resize-viewports`: how long a resized page settles before it is measured or shot. */
@@ -154,6 +155,9 @@ const ROUTES = {
 
 /** The routes each committed world makes sense on, when `--scenario` names a bare world rather than a catalogue id. */
 const SCENARIO_ROUTES = {
+  "content-landmarks": ["home", "spaces", "tokyo"],
+  "content-people": ["people"],
+  "link-map-crowd": ["home"],
   "push-privacy": ["settings-notifications"],
   default: Object.keys(ROUTES).filter(
     (key) => key !== "entry" && !key.startsWith("sunday-hikes"),
@@ -199,6 +203,8 @@ function parseArgs(argv) {
     forcedColors: false,
     reducedMotion: false,
     mobile: false,
+    ios: false,
+    safeArea: null,
     overflowReport: false,
     wrapReport: false,
     flexWrapReport: false,
@@ -220,6 +226,7 @@ function parseArgs(argv) {
     "--forced-colors": () => (options.forcedColors = true),
     "--reduced-motion": () => (options.reducedMotion = true),
     "--mobile": () => (options.mobile = true),
+    "--ios": () => { options.mobile = true; options.ios = true; },
     "--overflow-report": () => (options.overflowReport = true),
     "--wrap-report": () => (options.wrapReport = true),
     "--flex-wrap-report": () => (options.flexWrapReport = true),
@@ -239,6 +246,10 @@ function parseArgs(argv) {
     }
     const value = argv[index + 1];
     switch (flag) {
+      case "--safe-area":
+        options.safeArea = value.split(",").map(Number);
+        if (options.safeArea.length !== 2 || options.safeArea.some(n => !Number.isFinite(n) || n < 0)) throw new Error("--safe-area needs top,bottom pixels");
+        break;
       case "--port":
         options.port = Number(value);
         break;
@@ -296,6 +307,9 @@ function parseArgs(argv) {
   for (const route of options.routes ?? []) {
     if (!Object.hasOwn(ROUTES, route)) throw new Error(`unknown route key ${route}`);
   }
+  for (const look of options.looks) {
+    if (look !== null && !LOOK_IDS.includes(look)) throw new Error(`unknown look ${look}; use an exact preset ID or all`);
+  }
   return options;
 }
 
@@ -333,6 +347,7 @@ function casesForScenario(scenarioId, options) {
             for (const scheme of options.schemes) {
               const [width, height] = viewport.split("x").map(Number);
               const query = new URLSearchParams({ scenario: scenarioId });
+              if (catalogueEntry?.steps?.length) query.set("run", "none");
               if (route !== null) query.set("route", route);
               if (look !== null) query.set("look", look);
               // Always explicit, never the machine's own system locale
@@ -417,12 +432,9 @@ async function stopServer(server) {
 
 async function launchBrowser(choice) {
   if (choice === "webkit") return webkit.launch({ headless: true });
-  const edgeInstalled = await access(edgePath).then(
-    () => true,
-    () => false,
-  );
-  if (choice === "edge" || (choice === null && edgeInstalled)) {
-    return chromium.launch({ executablePath: edgePath, headless: true });
+  if (choice === "edge" || choice === null) {
+    try { return await chromium.launch({ channel: "msedge", headless: true }); }
+    catch (error) { if (choice === "edge") throw error; }
   }
   return (await launchBundledChromium()).browser;
 }
@@ -652,17 +664,26 @@ async function auditTextOverflow(page) {
         found.push({ kind: "offscreen", element: describe(el), text, by: Math.round(Math.max(box.right - innerWidth, -box.left)) });
       }
     }
-    // Connection privacy uses two stacked cards and a centered recommendation badge. The
-    // text audit alone cannot detect clipped step markers, so measure those boxes as well.
+    // Privacy cards share a title inset, with Recommended inline beside the first title.
+    // Also catch accidentally hidden copy: ordinary overflow checks skip zero-size text.
     for (const group of document.querySelectorAll(".connection-privacy-cards")) {
       const cards = [...group.querySelectorAll('[data-part="item"]')];
       const boxes = cards.map(card => card.getBoundingClientRect());
       if (boxes.length === 2 && (Math.abs(boxes[0].left - boxes[1].left) > 1 || boxes[1].top < boxes[0].bottom - 1)) {
         found.push({ kind: "layout", element: "connection-privacy/cards", text: "Cards must stack", by: 1 });
       }
-      const tag = cards[0]?.querySelector('[data-part="item-tag"]')?.getBoundingClientRect();
-      if (tag && Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2) > 1) {
-        found.push({ kind: "alignment", element: "connection-privacy/badge", text: "Recommendation must be centered", by: Math.round(Math.abs((tag.left + tag.right - boxes[0].left - boxes[0].right) / 2)) });
+      const labels = cards.map(card => card.querySelector('[data-part="item-label"]')?.getBoundingClientRect());
+      for (const card of cards) {
+        for (const part of card.querySelectorAll('[data-part="item-label"], [data-part="item-description"]')) {
+          if (part.getBoundingClientRect().height < 1) found.push({ kind: "visibility", element: "connection-privacy/copy", text: "Card title and consequences must be visible", by: 1 });
+        }
+      }
+      if (labels.length === 2 && labels.every(Boolean) && Math.abs((labels[0].top - boxes[0].top) - (labels[1].top - boxes[1].top)) > 1) {
+        found.push({ kind: "alignment", element: "connection-privacy/titles", text: "Titles must share the same top inset", by: 1 });
+      }
+      const tag = cards[0]?.querySelector('.connection-privacy-choice-title small')?.getBoundingClientRect();
+      if (tag && labels[0] && (tag.height < 1 || tag.right > labels[0].right + 1 || tag.top < labels[0].top - 1 || tag.bottom > labels[0].bottom + 1)) {
+        found.push({ kind: "alignment", element: "connection-privacy/badge", text: "Recommendation must fit beside the title", by: 1 });
       }
     }
     if (document.querySelector(".connection-privacy-cards")) {
@@ -677,6 +698,41 @@ async function auditTextOverflow(page) {
     }
     return found;
   });
+}
+
+/** Inbox assertions run at each captured viewport, including after a resize. */
+async function auditInbox(page, step, mobile) {
+  return page.evaluate(({ names, readElsewhere, mobile }) => {
+    const errors = [];
+    const maxLines = mobile && innerWidth <= 360 ? 3 : 2;
+    for (const row of document.querySelectorAll('[data-inbox-item]')) {
+      const title = row.querySelector('.inbox-title');
+      const style = getComputedStyle(title);
+      const actor = title.querySelector('strong')?.textContent;
+      const expected = names[row.dataset.inboxKind];
+      const label = `${innerWidth}px ${row.dataset.inboxKind}`;
+      if (expected && actor !== expected) errors.push(`${label}: full actor name lost`);
+      if (Number(style.webkitLineClamp) !== maxLines || title.dataset.tooltip !== 'truncation')
+        errors.push(`${label}: wrong title clamp/tooltip`);
+      const lineHeight = parseFloat(style.lineHeight);
+      if (title.clientHeight > Math.ceil(maxLines * lineHeight) + 1)
+        errors.push(`${label}: title exceeds its line limit`);
+      if (mobile && innerWidth <= 360 && title.scrollHeight > Math.ceil(3 * lineHeight) + 1)
+        errors.push(`${label}: action words still clipped`);
+      for (const button of row.querySelectorAll('.inbox-row-actions button')) {
+        const box = button.getBoundingClientRect();
+        const visual = getComputedStyle(button, '::before');
+        if (mobile && (box.width < 48 || box.height < 48 || parseFloat(visual.width) !== 28))
+          errors.push(`${label}: wrong touch target/visual size`);
+      }
+    }
+    if (readElsewhere) {
+      const row = document.querySelector('[data-inbox-item="fixture:read-mention"]');
+      if (!row || row.dataset.inboxOutcome !== 'read' || !row.querySelector('.inbox-meta time')
+          || row.querySelector('.inbox-outcome')) errors.push('Elsewhere-read mention lost its time');
+    }
+    return errors;
+  }, { ...step, mobile });
 }
 
 /** The cases that share one loaded page: with `--resize-viewports`, every viewport of a URL. */
@@ -704,9 +760,16 @@ async function capture(browser, group, options, defects, notes) {
     reducedMotion: options.reducedMotion ? "reduce" : "no-preference",
     forcedColors: options.forcedColors ? "active" : "none",
     // The app picks its phone shell from the user agent alone (shared/platform/mobileRuntime.ts).
-    ...(options.mobile ? { userAgent: MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
+    ...(options.mobile ? { userAgent: options.ios ? IOS_USER_AGENT : MOBILE_USER_AGENT, isMobile: true, hasTouch: true } : {}),
   });
   const page = await context.newPage();
+  if (options.safeArea) await page.addInitScript(([top, bottom]) => {
+    const apply = () => {
+      document.documentElement?.style.setProperty("--hub-mobile-safe-top", `${top}px`);
+      document.documentElement?.style.setProperty("--hub-mobile-safe-bottom", `${bottom}px`);
+    };
+    apply(); document.addEventListener("DOMContentLoaded", apply);
+  }, options.safeArea);
   // `--layout-shift`: every layout shift from the first paint on, the scenario's own steps included.
   if (options.layoutShift) {
     await page.addInitScript(() => {
@@ -722,6 +785,13 @@ async function capture(browser, group, options, defects, notes) {
   }
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  // React's route error boundary catches render exceptions before pageerror.
+  // An error card still has a root and route, but is never a valid UI capture.
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.text().includes("React Router caught")) {
+      errors.push(message.text());
+    }
+  });
   const problems = [];
   try {
     await page.goto(first.url, { waitUntil: "load" });
@@ -736,11 +806,69 @@ async function capture(browser, group, options, defects, notes) {
     }
     await page
       .evaluate(
-        (ms) => Promise.race([window.__HUB_PREVIEW__?.ready, new Promise((resolve) => setTimeout(resolve, ms))]),
+        (ms) => Promise.race([
+          Promise.all([window.__HUB_PREVIEW__?.ready, window.__HUB_PREVIEW__?.scenarioReady]),
+          new Promise((resolve, reject) => setTimeout(() => window.__HUB_PREVIEW__?.scenarioReady
+            ? reject(new Error("Scenario did not finish before capture")) : resolve(), ms)),
+        ]),
         READY_TIMEOUT_MS,
       )
-      .catch(() => undefined);
+      .catch((error) => errors.push(`Scenario readiness: ${error.message}`));
+    const scenarioSteps = SCENARIO_CATALOGUE[first.scenario]?.steps ?? [];
+    for (const step of scenarioSteps) {
+      if (step.kind === "click" || step.kind === "scroll") {
+        const name = await page.evaluate(key => window.__HUB_PREVIEW__.t(key), step.nameKey);
+        const target = page.getByRole(step.role, { name, exact: true }).first();
+        if (step.kind === "scroll") await target.scrollIntoViewIfNeeded(); else await target.click();
+      } else if (step.kind === "click-named") {
+        const scope = step.scope ? page.locator(`[data-scope="${step.scope}"]`) : page;
+        await scope.getByRole(step.role, { name: step.name, exact: true }).first().click();
+      } else if (step.kind === "context-menu") {
+        const target = page.locator(step.selector).first();
+        await target.scrollIntoViewIfNeeded();
+        if (options.mobile) {
+          const touch = { pointerId: 7, pointerType: "touch", isPrimary: true };
+          await target.dispatchEvent("pointerdown", { ...touch, buttons: 1 });
+          await page.waitForTimeout(500);
+          await target.dispatchEvent("pointerup", touch);
+        } else if (step.keyboard) {
+          await target.focus();
+          await page.keyboard.press("Shift+F10");
+        } else await target.click({ button: "right" });
+      } else if (step.kind === "assert-inbox") continue;
+      else if (step.kind === "hover-target") await page.locator(step.selector).first().hover();
+      else if (step.kind === "click-target") {
+        const target = page.locator(step.selector).first();
+        // A control folded into "More" has no box to click; the app's own runner still can.
+        if (await target.isVisible()) await target.click();
+        else await page.evaluate(s => window.__HUB_PREVIEW__.run([s]), step);
+      }
+      else if (step.kind === "scroll-target") await page.locator(step.selector).first().scrollIntoViewIfNeeded();
+      else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
+      else if (step.kind === "wait") await page.waitForTimeout(step.ms);
+      else if (step.kind === "key") await page.keyboard.press([step.ctrl && "Control", step.alt && "Alt", step.shift && "Shift", step.meta && "Meta", step.key].filter(Boolean).join("+"));
+      else await page.evaluate(step => window.__HUB_PREVIEW__.run([step]), step);
+    }
     await page.waitForTimeout(options.settleMs);
+    // Account activation may settle after the first route request. Bare route captures must
+    // prove the requested screen, never silently save Home under a different filename.
+    const expectedRoute = new URL(first.url).searchParams.get("route");
+    const entry = SCENARIO_CATALOGUE[first.scenario];
+    if (expectedRoute && !entry?.steps?.length && first.scenario !== "onboarding") {
+      const actualRoute = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
+      if (actualRoute && actualRoute !== expectedRoute) {
+        await page.evaluate(route => window.__HUB_PREVIEW__.navigate(route), expectedRoute);
+        await page.waitForTimeout(options.settleMs);
+      }
+      const reached = await page.evaluate(() => window.__HUB_PREVIEW__?.currentRoute?.());
+      // Settings and Messages have intentional default-section redirects.
+      if (reached && reached !== expectedRoute &&
+          !(expectedRoute === "/settings" && reached.startsWith("/settings/")) &&
+          !(expectedRoute === "/messages" && reached.startsWith("/messages/")) &&
+          !(/^\/spaces\/[^/]+$/.test(expectedRoute) && reached.startsWith(`${expectedRoute}/channels/`))) {
+        errors.push(`Expected route ${expectedRoute}, reached ${reached}`);
+      }
+    }
     // An unknown lock status keeps private app children unmounted. Its named, visible,
     // opaque loading cover is a real surface in a separate portal; an empty root alone
     // is not enough to call that state a crashed app. An empty/hidden cover still fails.
@@ -762,16 +890,99 @@ async function capture(browser, group, options, defects, notes) {
       if (index > 0) {
         await page.setViewportSize({ width: testCase.width, height: testCase.height });
         await page.waitForTimeout(RESIZE_SETTLE_MS);
+        // A field visible at 812px can fall below the fold after resizing to 640px.
+        // Keep explicitly scrolled specimens on their requested control at every size.
+        for (const step of scenarioSteps) {
+          if (step.kind === "hover-target") {
+            // A resize moves the dock out from under the pointer. Re-establish the
+            // requested hover state at each size, including its compositor morph.
+            await page.locator(step.selector).first().hover();
+            await page.waitForTimeout(250);
+          }
+          else if (step.kind === "scroll") {
+            const name = await page.evaluate(key => window.__HUB_PREVIEW__.t(key), step.nameKey);
+            await page.getByRole(step.role, { name, exact: true }).first().scrollIntoViewIfNeeded();
+          }
+        }
       }
       // Text layout depends on the look's web fonts: measure only once they are in.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      // Presence is read asynchronously after the route mounts (and may be throttled after
+      // StrictMode's first subscription). Compare the rendered dots with the fixture DTO;
+      // a fixed delay can capture the empty reading as Offline in the slower look packs.
+      if (await page.locator('[data-contact-account-id]').count()) {
+        const presence = await page.evaluate(() => window.__HUB_PREVIEW__.backend.invoke("contact_presence", {}));
+        await page.waitForFunction(expected => expected.people.every(person => {
+          const row = document.querySelector(`[data-contact-account-id="${person.accountId}"]`);
+          if (!row) return true;
+          const dot = row.querySelector('[data-scope="avatar"][data-part="presence"]');
+          return person.state === "unknown" ? dot === null : dot?.getAttribute("data-presence") === person.state;
+        }), presence, { timeout: READY_TIMEOUT_MS });
+      }
       if (options.zoom !== null) {
         await page.evaluate((zoom) => {
           document.documentElement.style.zoom = String(zoom);
         }, options.zoom);
-        await page.waitForTimeout(200);
+        await page.waitForTimeout(800);
+      }
+      // Router state can lead the rendered mobile tab during activation or a hot
+      // reload. Prove the actual visible destination at every resized viewport.
+      if (options.mobile && !scenarioSteps.length && ["/spaces", "/people", "/messages", "/settings"].includes(expectedRoute)) {
+        await page.waitForFunction(tab =>
+          document.querySelector(`[data-mobile-tab="${tab}"][aria-current="page"]`) !== null,
+        expectedRoute.slice(1), { timeout: READY_TIMEOUT_MS });
+      }
+      if (options.mobile && !scenarioSteps.length && /^\/spaces\/[^/]+\/channels\//.test(expectedRoute ?? "")) {
+        await page.locator('[data-mobile-shell][data-channel="open"]').waitFor({ state: "visible", timeout: READY_TIMEOUT_MS });
+      }
+      if (!options.mobile) {
+        // Docking can settle after a breakpoint resize. Never accept a frame
+        // with a visible context column still outside the window.
+        await page.waitForFunction(() => [...document.querySelectorAll('[data-scope="shell"][data-part="context"]')].every(node => {
+          const box = node.getBoundingClientRect();
+          return box.width === 0 || getComputedStyle(node).visibility !== "visible" ||
+            (box.left >= -1 && box.right <= innerWidth + 1);
+        }), undefined, { timeout: READY_TIMEOUT_MS });
+      }
+      for (const step of scenarioSteps) {
+        if (step.kind === "assert-inbox") errors.push(...await auditInbox(page, step, options.mobile));
+      }
+      // Late fixture hydration can move a requested row, including at the first viewport.
+      for (const step of scenarioSteps) {
+        if (step.kind === "scroll-target") {
+          await page.locator(step.selector).first().scrollIntoViewIfNeeded();
+        }
+      }
+      const nightList = page.locator('.hub-exp-night .hub-scope-channel-list.hub-part-root')
+        .first();
+      if (await nightList.isVisible()) {
+        await auditNightLines(page).catch((error) => errors.push(`Night lines: ${error.message}`));
       }
       if (options.screenshots) {
+        const regions = await page.evaluate(() => {
+          const root = document.querySelector('[data-region="switcher"]');
+          if (!root) return null;
+          const boxes = [];
+          for (const node of root.querySelectorAll('[data-switcher-item],[data-part="label"],[data-dock-action-name]')) {
+            if (node.closest('[data-far]') || !node.checkVisibility({ opacityProperty:true })) continue;
+            const r = node.getBoundingClientRect();
+            let left=r.left, right=r.right, top=r.top, bottom=r.bottom;
+            const scroller=node.closest('[data-scroller]');
+            if (scroller) { const c=scroller.getBoundingClientRect(); left=Math.max(left,c.left);right=Math.min(right,c.right);top=Math.max(top,c.top);bottom=Math.min(bottom,c.bottom); }
+            if (right>left && bottom>top) boxes.push({left,right,top,bottom});
+          }
+          const dock = boxes.length ? { left:Math.max(0,Math.min(...boxes.map(r=>r.left))-12),
+            top:Math.max(0,Math.min(...boxes.map(r=>r.top))-12),
+            right:Math.min(innerWidth,Math.max(...boxes.map(r=>r.right))+12),
+            bottom:Math.min(innerHeight,Math.max(...boxes.map(r=>r.bottom))+12) } : null;
+          const horizon=document.documentElement.classList.contains('hub-exp-horizon');
+          const relay=document.documentElement.classList.contains('hub-exp-relay');
+          const rail=document.querySelector('[data-region="sysnav"]');const r=rail?.getBoundingClientRect();
+          const banner=document.querySelector('header[data-region="banner"]')?.getBoundingClientRect();
+          return {dock,horizon,relay,rail:r?{left:r.left,top:r.top,right:r.right,bottom:r.bottom}:null,
+            headerBottom:Math.min(innerHeight,Math.max((banner?.bottom??0)+8,horizon?(dock?.bottom??0):0))};
+        });
+        if (regions) await writeFile(path.join(outDir, `${testCase.name}--regions.json`),JSON.stringify(regions));
         await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
       }
       if (options.keyboard) {

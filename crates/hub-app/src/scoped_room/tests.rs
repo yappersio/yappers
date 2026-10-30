@@ -866,7 +866,7 @@ fn a_failure_after_the_commit_still_reports_the_committed_message_as_sent() {
 /// grant to everyone and the initial epoch with its seals) at once, so it
 /// publishes once (ADR 0055 plan slice S34d), and `ensure_writer_lane`
 /// never publishes at all (see that call site's own comment), so this
-/// receiver sees exactly three events.
+/// receiver also sees the creator gaining report access, in its own event.
 #[test]
 fn space_channel_and_message_authoring_publish_chosen_scopes_only() {
     let owner = TestAccount::create("s18-owner-1");
@@ -879,6 +879,10 @@ fn space_channel_and_message_authoring_publish_chosen_scopes_only() {
         .create_space(owner.device(), "Owner Space", 1_000)
         .unwrap();
     let room_id = space.room_id;
+    assert_eq!(
+        invalidations.try_recv().unwrap().scopes.as_ref(),
+        &[StateInvalidationScope::SpaceReports { room_id }]
+    );
     let creation = invalidations
         .try_recv()
         .expect("space creation invalidation");

@@ -313,3 +313,34 @@ fn a_revoked_sibling_cannot_admit_an_old_signed_copy_beyond_its_frozen_prefix() 
         );
     }
 }
+
+#[test]
+fn an_own_edit_six_minutes_ahead_is_applied_as_written() {
+    let f = Fixture::new();
+    apply(&f, 1, sent(81, ActivityDirection::SENT), 181);
+    let ahead = 3000 + 6 * 60 * 1000;
+    let edited = apply(
+        &f,
+        2,
+        Entry::Edit(DmHistoryEdit {
+            target: DeliveryId::from_bytes([81; 16]),
+            edit_delivery_id: DeliveryId::from_bytes([82; 16]),
+            edit_packet_id: PacketId::from_bytes([82; 32]),
+            edited_at_ms: ahead,
+            text: DirectMessageText::new("own edit ahead".to_owned()).unwrap(),
+            ext: DmHistoryEditExt {
+                direction: Some(ActivityDirection::SENT),
+                ..Default::default()
+            },
+        }),
+        182,
+    );
+    assert!(edited.changed);
+    let stored = f
+        .store
+        .message_archive()
+        .edit(f.local.account(), DeliveryId::from_bytes([81; 16]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.edited_at_ms(), ahead);
+}

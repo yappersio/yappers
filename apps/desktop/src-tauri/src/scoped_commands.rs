@@ -171,6 +171,18 @@ pub async fn scoped_delete_message(
 }
 
 #[tauri::command]
+pub async fn scoped_channel_read_marker(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<Option<String>, CommandError> {
+    state
+        .scoped_channel_read_marker(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn scoped_mark_channel_read(
     space_id: String,
     channel_id: String,

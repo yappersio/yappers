@@ -68,7 +68,7 @@
   .hub-scope-button.hub-part-root[data-variant="primary"]:hover:not([aria-disabled="true"])::after {
     opacity: 1;
   }
-  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]):hover:not(:disabled)::before {
     box-shadow: var(--hub-shadow-skins-primitives-2);
   }
   .hub-scope-segmented.hub-part-indicator {
@@ -102,7 +102,7 @@
    f-stop ticks. */
 
 .hub-exp-lens {
-  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]):hover:not(:disabled)::before {
     box-shadow: var(--hub-shadow-skins-primitives-2);
   }
   .hub-scope-stepper.hub-part-marker {
@@ -220,7 +220,8 @@
       var(--hub-px) var(--hub-px)
     );
   }
-  .hub-scope-icon-button.hub-part-root:is(:hover:not(:disabled), [data-pressed])::before {
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]):is(:hover:not(:disabled),
+    [data-pressed])::before {
     box-shadow: var(--hub-shadow-skins-primitives-9);
   }
 
@@ -327,7 +328,7 @@
 
 .hub-exp-relay {
   .hub-scope-button.hub-part-root,
-  .hub-scope-icon-button.hub-part-root {
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]) {
     --_cut: var(--hub-cut-s);
   }
   :is(
@@ -355,14 +356,22 @@
     }
     &::before,
     &:hover::before {
-      clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+      --hub-cut-tl: 0px;
+      --hub-cut-tr: var(--_cut);
+      --hub-cut-br: 0px;
+      --hub-cut-bl: 0px;
+      clip-path: var(--hub-cut-clip);
       background: var(--_fill);
       box-shadow: none;
     }
   }
   .hub-scope-button.hub-part-root::before,
-  .hub-scope-icon-button.hub-part-root::before {
-    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"])::before {
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
   /* Secondary: ink-3 with a 1 px line (the ring), the diagonal included. */
   .hub-scope-button.hub-part-root[data-variant="secondary"] {
@@ -378,16 +387,17 @@
   }
   /* Ghost and icon buttons stay transparent; lime text or icon on hover. */
   .hub-scope-button.hub-part-root[data-variant="ghost"]:hover:not([aria-disabled="true"]),
-  .hub-scope-icon-button.hub-part-root:hover:not(:disabled) {
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]):hover:not(:disabled) {
     color: var(--hub-accent);
   }
   .hub-scope-button.hub-part-root[data-variant="ghost"]:hover:not([aria-disabled="true"])::before,
-  .hub-scope-icon-button.hub-part-root:hover:not(:disabled)::before {
+  .hub-scope-icon-button.hub-part-root:not([data-chrome="plain"]):hover:not(:disabled)::before {
     background: transparent;
   }
   /* The focus ring sits inside the chamfer (6.3): the notched ring in the focus colour
      (styles/skins/relay-notch.css). */
-  :is(.hub-scope-button, .hub-scope-icon-button).hub-part-root:focus-visible {
+  :is(.hub-scope-button,
+    .hub-scope-icon-button).hub-part-root:not([data-chrome="plain"]):focus-visible {
     outline: none;
   }
 
@@ -395,7 +405,11 @@
   .hub-scope-callout.hub-part-root,
   .hub-scope-surface.hub-part-root[data-material="raised"] {
     --_cut: var(--hub-cut-m);
-    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
   .hub-scope-badge.hub-part-root {
     border-radius: 0;
@@ -403,12 +417,20 @@
   .hub-scope-checkbox.hub-part-control {
     --_cut: 3px;
     border-radius: 0;
-    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
   .hub-scope-segmented.hub-part-indicator {
     --_cut: 4px;
     border-radius: 0;
-    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
 
   /* Numbered tabs with the lime underline. */

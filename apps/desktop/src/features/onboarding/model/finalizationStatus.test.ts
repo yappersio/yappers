@@ -33,7 +33,7 @@ function readySnapshot(
             status: "active",
             isLocal: true,
             irohEndpointId: null,
-            name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+            name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false,
           },
         ],
       },

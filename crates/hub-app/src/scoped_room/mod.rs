@@ -64,6 +64,7 @@ pub(crate) use attachment_retries::{
 mod attachment_tests;
 mod audience_keys;
 mod authoring;
+pub mod reporting;
 // ADR 0055 plan slice P3: accepted account authorities, cached while their
 // store inputs are unchanged, held by `registry::ScopedRoomRuntime`.
 mod action_capacity;
@@ -785,6 +786,14 @@ pub enum ScopedRoomError {
     /// lacks `join_voice`.
     #[error("room {room_id:?} account {account_id:?} may not join voice channel {channel_id:?}")]
     NoVoiceStanding {
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+    },
+    /// [`ScopedRoomUseCases::set_voice_video`]'s refusal to turn on a camera
+    /// for an account that may not stream in the voice channel.
+    #[error("room {room_id:?} account {account_id:?} may not stream in channel {channel_id:?}")]
+    NoStreamStanding {
         room_id: RoomId,
         channel_id: RoomChannelId,
         account_id: AccountId,

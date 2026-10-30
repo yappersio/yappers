@@ -57,6 +57,7 @@ export function dmCallBackend(context) {
     return {
       owner: owner(),
       call: state.call === null ? null : { ...state.call },
+      cameraOnAccept: state.call?.direction === "incoming" && state.cameraOnAccept === true,
       mediaActive: state.mediaActive,
       mediaError: state.mediaError,
       deviceState: state.mediaActive ? "ready" : null,
@@ -89,6 +90,9 @@ export function dmCallBackend(context) {
   context.dmCallHoldsSlot = holdsSlot;
   /** The friend this device is in a running call with (a share needs one), else `null`. */
   context.dmCallInCall = () => (state.call?.phase === "in_call" ? state.call.peerAccountId : null);
+  context.dmCallAudio = () => state.call === null ? null : {
+    key: state.call.callId, active: state.mediaActive, muted: state.muted,
+  };
 
   /** Runs `step` after `delayMs`, when call `id` is still the current one. */
   function during(id, delayMs, step) {
@@ -102,6 +106,7 @@ export function dmCallBackend(context) {
     const entry = {
       callId: call.callId,
       peerAccountId: call.peerAccountId,
+      video: call.video === true,
       direction: call.direction,
       outcome,
       startedAtMs: call.startedAtMs,
@@ -151,6 +156,7 @@ export function dmCallBackend(context) {
     state.call = {
       callId: callId(`${script?.script ?? "call"}:${started}`),
       peerAccountId,
+      video: script?.video === true,
       direction,
       phase,
       startedAtMs: Date.now(),
@@ -183,6 +189,7 @@ export function dmCallBackend(context) {
       callId: call.callId,
       peerAccountId,
       ringingSinceMs: call.startedAtMs,
+      video: call.video,
     });
     changed();
     during(call.callId, RING_TIMEOUT_MS + CALLEE_GRACE_MS, () => end("missed"));
@@ -217,6 +224,7 @@ export function dmCallBackend(context) {
         refuse("dm_call_not_a_contact");
       }
       const call = startCall("outgoing", args.peerAccountId, "ringing");
+      call.video = args.video === true;
       state.mediaActive = true;
       friendAnswers(call);
       changed();
@@ -224,6 +232,7 @@ export function dmCallBackend(context) {
     },
     dm_call_accept(args) {
       checkOwner(args, true);
+      state.cameraOnAccept = args.video === true;
       const call = state.call;
       if (call?.callId !== args.callId || call.direction !== "incoming" || call.phase !== "ringing") {
         refuse("dm_call_unknown");

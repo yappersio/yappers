@@ -15,6 +15,7 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
   return {
     callId: "call-1",
     peerAccountId: PEER,
+    video: false,
     direction: "incoming",
     phase: "ringing",
     startedAtMs: 1,
@@ -25,12 +26,14 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
 }
 
 function dm(overrides: Partial<DmCallState> = {}): DmCallState {
-  return { owner: null, call: null, mediaActive: false, mediaError: null, deviceState: null, muted: false, deafened: false, ...overrides };
+  return { cameraOnAccept: false, owner: null, call: null, mediaActive: false, mediaError: null,
+    deviceState: null, muted: false, deafened: false, ...overrides };
 }
 
 function voice(muted = false): ScopedVoiceState {
   return {
-    channel: { spaceId: "space-1", channelId: "channel-1", muted, deafened: false },
+    channel: { joinId: "1".repeat(32), video: false, canShare: true,
+      spaceId: "space-1", channelId: "channel-1", muted, deafened: false },
     mediaActive: true,
     mediaError: null,
     deviceState: "ready",
@@ -51,7 +54,7 @@ describe("what a locked app shows of the calls", () => {
 
   it("shows a ring as its id and nothing else: never who is calling", () => {
     const shown = lockedCalls(null, dm({ call: call() }));
-    expect(shown).toEqual({ ring: { callId: "call-1" }, held: null });
+    expect(shown).toEqual({ ring: { callId: "call-1", video: false }, held: null });
     expect(JSON.stringify(shown)).not.toContain(PEER);
   });
 
@@ -74,7 +77,7 @@ describe("what a locked app shows of the calls", () => {
 
   it("shows a ring beside a call in progress; the voice channel is the held call", () => {
     const shown = lockedCalls(voice(), dm({ call: call() }));
-    expect(shown.ring).toEqual({ callId: "call-1" });
+    expect(shown.ring).toEqual({ callId: "call-1", video: false });
     expect(shown.held).toEqual({ kind: "voice", muted: false });
   });
 
@@ -89,28 +92,28 @@ describe("what a locked app shows of the calls", () => {
 describe("answering a ring from the lock screen", () => {
   it("keeps the request while its ring still rings", () => {
     const answer = createAnswerAfterUnlock();
-    expect(keepAnswerRequest(answer, { callId: "call-1" })).toBe("none");
-    answer.request("call-1");
-    expect(keepAnswerRequest(answer, { callId: "call-1" })).toBe("kept");
+    expect(keepAnswerRequest(answer, { callId: "call-1", video: false })).toBe("none");
+    answer.request("call-1", false);
+    expect(keepAnswerRequest(answer, { callId: "call-1", video: false })).toBe("kept");
     expect(answer.current()).toBe("call-1");
   });
 
   it("drops it when the ring ended, or another call rang in its place", () => {
     const answer = createAnswerAfterUnlock();
-    answer.request("call-1");
+    answer.request("call-1", false);
     expect(keepAnswerRequest(answer, null)).toBe("dropped");
     expect(answer.current()).toBeNull();
-    answer.request("call-1");
-    expect(keepAnswerRequest(answer, { callId: "call-2" })).toBe("dropped");
+    answer.request("call-1", false);
+    expect(keepAnswerRequest(answer, { callId: "call-2", video: false })).toBe("dropped");
     expect(answer.current()).toBeNull();
   });
 
   it("answers the ring once the app is unlocked, and only once", () => {
     const answer = createAnswerAfterUnlock();
     const accept = vi.fn();
-    answer.request("call-1");
+    answer.request("call-1", false);
     expect(runAnswerAfterUnlock(answer, accept)).toBe(true);
-    expect(accept).toHaveBeenCalledExactlyOnceWith("call-1");
+    expect(accept).toHaveBeenCalledExactlyOnceWith("call-1", false);
     // A second unlock event finds nothing to answer.
     expect(runAnswerAfterUnlock(answer, accept)).toBe(false);
     expect(accept).toHaveBeenCalledTimes(1);
@@ -126,7 +129,7 @@ describe("answering a ring from the lock screen", () => {
   it("forgets a request the person withdrew (Decline), so the unlock answers nothing", () => {
     const answer = createAnswerAfterUnlock();
     const accept = vi.fn();
-    answer.request("call-1");
+    answer.request("call-1", false);
     answer.cancel();
     expect(runAnswerAfterUnlock(answer, accept)).toBe(false);
     expect(accept).not.toHaveBeenCalled();
@@ -136,13 +139,25 @@ describe("answering a ring from the lock screen", () => {
     const answer = createAnswerAfterUnlock();
     const listener = vi.fn();
     const stop = answer.subscribe(listener);
-    answer.request("call-1");
-    answer.request("call-1");
+    answer.request("call-1", false);
+    answer.request("call-1", false);
     answer.cancel();
     answer.cancel();
     expect(listener).toHaveBeenCalledTimes(2);
     stop();
-    answer.request("call-2");
+    answer.request("call-2", false);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the video disclosure across unlock, never into a later request", () => {
+    const answer = createAnswerAfterUnlock();
+    const accept = vi.fn();
+    answer.request("video", true);
+    runAnswerAfterUnlock(answer, accept);
+    expect(accept).toHaveBeenCalledWith("video", true);
+    expect(answer.video()).toBe(false);
+    answer.request("voice", false);
+    runAnswerAfterUnlock(answer, accept);
+    expect(accept).toHaveBeenLastCalledWith("voice", false);
   });
 });

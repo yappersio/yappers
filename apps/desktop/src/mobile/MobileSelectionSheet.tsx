@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 
 import { useLayer } from "../shared/ui/overlay/layerStack";
 import { useLayerRoot } from "../shared/ui/overlay/useLayerRoot";
+import { playMorph } from "../shared/ui/overlay/useHubFloating";
 import { useMobileCopy } from "./mobileCopy";
 import "./MobileMenu.css";
 import "./MobileSelectionSheet.css";
@@ -16,11 +17,14 @@ export function MobileSelectionSheet({ id, label, opener, onClose, children }: {
   const copy = useMobileCopy();
   useLayer(true, { kind: "sheet", modal: true, element: () => surface.current, onDismiss: onClose, opener, returnFocus: true });
   useLayoutEffect(() => {
+    const element = surface.current;
+    const morph = element && opener ? playMorph(element, opener.getBoundingClientRect()) : null;
     const target = surface.current?.querySelector<HTMLElement>('[data-selection-search]')
       ?? surface.current?.querySelector<HTMLElement>('[aria-selected="true"]:not([aria-disabled="true"])')
       ?? surface.current?.querySelector<HTMLElement>('[role="option"]:not([aria-disabled="true"])');
     (target ?? surface.current)?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "nearest" });
+    return () => morph?.cancel();
   }, []);
   const content = <div className="mobile-menu-overlay mobile-selection-overlay" data-mobile-layer="sheet">
     <button className="mobile-menu-scrim" type="button" aria-label={copy.close} tabIndex={-1} onClick={onClose} />

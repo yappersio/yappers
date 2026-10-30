@@ -1,5 +1,5 @@
 import { commandErrorMessage } from "../../i18n/commandErrors";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ConnectionPrivacy } from "../../bridge/connectionPrivacyBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -13,6 +13,7 @@ import { SettingsGroup } from "./SettingsPage";
 export function SettingsConnectionPrivacyGroup() {
   const { messages, locale } = useI18n();
   const copy = messages.connectionPrivacy;
+  const labelId = useId();
   const { settings, error } = useConnectionPrivacy();
   const [busy, setBusy] = useState(false);
   const [once] = useState(singleFlight);
@@ -38,8 +39,9 @@ export function SettingsConnectionPrivacyGroup() {
       } finally { if (mounted.current) setBusy(false); }
     });
   }
-  return <SettingsGroup description={copy.device}>
-    <ConnectionPrivacyCards value={settings?.connectionPrivacy ?? "standard"} onChange={choice => void change(choice)} disabled={busy || settings === null} />
+  return <SettingsGroup title={copy.device}>
+    <span id={labelId} className="hub-visually-hidden">{copy.device}</span>
+    <ConnectionPrivacyCards labelledBy={labelId} value={settings?.connectionPrivacy ?? "standard"} onChange={choice => void change(choice)} disabled={busy || settings === null} />
     {error !== null && <HubButton onClick={() => void loadConnectionPrivacy()}>{messages.common.retry}</HubButton>}
   </SettingsGroup>;
 }

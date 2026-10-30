@@ -50,6 +50,8 @@ pub(crate) enum ScopedErrorKind {
     AlreadyInCall,
     ClockUnavailable,
     NoChannelAccess,
+    /// The member may speak in the channel but not turn on a camera or share (no STREAM).
+    NoStreamAccess,
     NotFound,
     Rejected,
     SpaceFull,
@@ -121,6 +123,7 @@ impl ScopedErrorKind {
             Self::AlreadyInCall => "already_in_call",
             Self::ClockUnavailable => "clock_unavailable",
             Self::NoChannelAccess => "scoped_no_channel_access",
+            Self::NoStreamAccess => "scoped_no_stream_access",
             Self::NotFound => "scoped_not_found",
             Self::Rejected => "scoped_rejected",
             Self::SpaceFull => "scoped_space_full",
@@ -932,6 +935,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AlreadyInCall => ScopedErrorKind::AlreadyInCall,
         E::ClockUnavailable => ScopedErrorKind::ClockUnavailable,
         E::NoVoiceStanding { .. } => ScopedErrorKind::NoChannelAccess,
+        E::NoStreamStanding { .. } => ScopedErrorKind::NoStreamAccess,
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         // A rotated channel key this device has not received yet (after a kick or ban) or a
@@ -1495,7 +1499,7 @@ impl DesktopState {
     /// `mentions` -- the accounts the mention picker picked -- are each told
     /// of the message, best effort (P-PRESENCE-SCALE D4,
     /// `ScopedRoomUseCases::notify_mentions`).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     pub async fn scoped_send_text(
         &self,
         space_id: String,
@@ -1508,7 +1512,7 @@ impl DesktopState {
             .await
     }
 
-    /// [`Self::scoped_send_text`] for the send request `request_id` of this
+    /// Sends text for the send request `request_id` of this
     /// device's user, when given (FE-02): the commit drops the request's
     /// unsent row and keeps the message as its receipt in one write, and a
     /// request that committed already answers with its message and commits
@@ -1648,6 +1652,23 @@ impl DesktopState {
         Ok(ScopedDeleteMessageResponse {
             operation_id: encode_id(tombstone_operation_id.as_bytes()),
         })
+    }
+
+    /// Local authority only: includes own-account admitted-message read advances.
+    pub async fn scoped_channel_read_marker(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<Option<String>, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        self.app
+            .scoped_rooms()
+            .channel_read_marker(room_id, channel_id)
+            .map(|cursor| cursor.map(|cursor| encode_id(&cursor.encode())))
+            .map_err(map_scoped_read_marker_error)
     }
 
     /// The local read marker is per-device and unsigned, so this never
@@ -1989,6 +2010,14 @@ mod tests {
                     account_id,
                 },
                 "scoped_no_channel_access",
+            ),
+            (
+                ScopedRoomError::NoStreamStanding {
+                    room_id,
+                    channel_id,
+                    account_id,
+                },
+                "scoped_no_stream_access",
             ),
             (
                 ScopedRoomError::NotSpaceMember {

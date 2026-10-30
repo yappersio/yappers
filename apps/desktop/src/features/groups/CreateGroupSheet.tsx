@@ -1,3 +1,5 @@
+import { HubField } from "../../shared/ui/primitive/HubField";
+import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
@@ -94,9 +96,9 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
           <span className="group-person-check" data-checked={checked || undefined} aria-hidden="true">{checked && <Check size={14} />}</span>
         </button>;
       })}</div></div>
-    : step==="details" ? <div className="group-form"><label>{copy.name}<HubTextField value={name} onChange={e=>setName(e.target.value)} maxLength={128} autoFocus /></label>
-      <label>{copy.description}<textarea className="group-description-input" value={description} onChange={e=>setDescription(e.target.value)} maxLength={1024} rows={3} /></label><HubFileTrigger label={avatar ? copy.photoSelected : copy.photo} accept={PHOTO_ACCEPT} disabled={busy} onFiles={files=>{if(files[0])setFile(files[0]);}}/><p>{selected.length}/49 · {copy.invitedHint}</p></div>
-    : <div className="group-created"><strong>{result?.group.name}</strong><p className="group-caption">{copy.invitedHint}</p>{result?.invitations.map(i=><div key={i.accountId} className="group-invite-result"><HubAvatar seed={i.accountId} name={personName(i.accountId)} size="sm" standalone={false} /><span>{personName(i.accountId)}</span><span>{i.failed ? copy.failedInvite : i.pendingApproval ? copy.pending : copy.invited}</span>
+    : step==="details" ? <div className="group-form"><HubField label={copy.name}><HubTextField value={name} onChange={e=>setName(e.target.value)} maxLength={128} autoFocus /></HubField>
+      <HubField label={copy.description}><HubTextArea value={description} onChange={e=>setDescription(e.target.value)} maxLength={1024} rowsMin={3} /></HubField><HubFileTrigger label={avatar ? copy.photoSelected : copy.photo} accept={PHOTO_ACCEPT} disabled={busy} onFiles={files=>{if(files[0])setFile(files[0]);}}/><p>{selected.length}/49</p></div>
+    : <div className="group-created"><strong>{result?.group.name}</strong>{result?.invitations.map(i=><div key={i.accountId} className="group-invite-result"><HubAvatar seed={i.accountId} name={personName(i.accountId)} size="sm" standalone={false} /><span>{personName(i.accountId)}</span><span>{i.failed ? copy.failedInvite : i.pendingApproval ? copy.pending : copy.invited}</span>
       {i.failed ? <HubButton disabled={busy} onClick={()=>void retry(i.accountId)}>{copy.retry}</HubButton> : i.linkText ? <HubButton onClick={()=>void navigator.clipboard.writeText(i.linkText!).catch(()=>setError(copy.failed))}>{copy.copyInvite}</HubButton> : null}</div>)}</div>}
   </HubDialog><PhotoCropDialog open={file!==null} file={file} title={copy.photo} applyLabel={copy.save} spec={spaceIconSpec} onFileChange={setFile} onClose={()=>setFile(null)} onApply={async photo=>{const result=encodeScopedSpaceAvatar(photo.bytes,photo.mediaType);if(result.kind!=="valid")return{ok:false,message:copy.failed};setAvatar(result.avatarBase64);setFile(null);return{ok:true};}}/></>;
 }

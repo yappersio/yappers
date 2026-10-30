@@ -15,9 +15,6 @@ const mutations = [
   { name: 'horizon-near-hit', look: 'horizon-dark', state: 'voice', route: voice,
     css: '.hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc]:not([data-far]) button {' +
       'pointer-events:none!important}', rule: 'CONTROL-HIT' },
-  { name: 'pixel-status', look: 'pixel-dark', state: 'voice', route: voice,
-    css: '.hub-exp-pixel .hub-scope-voice-stage-bar.hub-part-status > span {' +
-      'background:rgba(255,255,255,.92)!important}', rule: 'TEXT-CONTRAST' },
   { name: 'sky-reading', look: 'sky-light', state: 'home', route: '/home',
     css: '.hub-exp-sky .hub-scope-home-hero.hub-part-content {background:transparent!important}',
     rule: 'READING-BACKING' },

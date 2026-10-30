@@ -8,6 +8,25 @@
  * and structure tokens and the pack tokens below.
  */
 
+/* A beacon's pose glides as one: its position and its physical box sizes both read it. */
+@property --hx {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --hy {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --hs {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* PACK TOKENS (plan 6.6, amended 2026-09-26): the mockup's values that no look token carries,  */
 /* copied literally. Nothing below this block writes a raw colour, shadow or gradient. The      */
@@ -61,8 +80,6 @@
   --horizon-pill-edge: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.07),
     0 8px 20px -10px rgba(2, 9, 26, 0.7);
   --horizon-pill-hover: rgba(11, 21, 42, 0.6);
-  /* .jump kbd */
-  --horizon-kbd: rgba(255, 255, 255, 0.08);
   /* .brand: the wordmark's shadows */
   --horizon-brand-shadow: 0 1px 8px rgba(2, 10, 30, 0.6);
   --horizon-brand-mark-shadow: drop-shadow(0 1px 6px rgba(2, 10, 30, 0.5));
@@ -141,8 +158,8 @@
   /* .search: the channel search's edge (P3) */
   --horizon-search-edge: rgba(255, 255, 255, 0.06);
   /* .ch .cnt and .msg radii (P3) */
-  --horizon-radius-count: 9px;
-  --horizon-radius-message: 16px;
+  --horizon-radius-count: var(--hub-radius-control);
+  --horizon-radius-message: var(--hub-radius-panel);
   /* .role (P3) */
   --horizon-role-bg: rgba(255, 255, 255, 0.08);
   /* .att-file .ft: the file tile and its ink (P3) */
@@ -283,7 +300,6 @@
        tooltips (test round 1). */
     --hub-sysnav-labels-from: 1440;
     --_dock-w: var(--hub-layout-ornament-w);
-    --hub-search-copy: jump;
     --hub-context-toggle: overlay;
     /* C18 owner rest-state rule: reserve Members at1060px when at least320px of chat fits.
        The shared docking policy also needs its explicit Horizon standard-width opt-in. */
@@ -298,10 +314,10 @@
 
   .hub-scope-shell.hub-part-layout[data-layout="horizon"] {
     --_nav-w: var(--hub-layout-nav-w);
-    --_lead: calc(var(--hub-layout-gutter) + 2px + var(--_dock-w) + 10px);
-    --_trail: calc(var(--hub-layout-gutter) + 2px);
+    --_lead: calc(var(--hub-layout-gutter) + var(--_dock-w) + var(--hub-shell-gutter));
+    --_trail: var(--hub-layout-gutter);
     grid-template-columns: var(--_lead) var(--_nav-w) var(--hub-layout-gap) minmax(0, 1fr) 0 0 var(--_trail);
-    grid-template-rows: var(--hub-layout-switcher-extent) minmax(0, 1fr) var(--hub-layout-gutter);
+    grid-template-rows: var(--hub-layout-switcher-extent) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-layout-gutter);
   }
 
   .hub-scope-shell.hub-part-root[data-context="docked"]
@@ -544,17 +560,15 @@
   /* The top bar (.topbar): pills over the world, where the mockup places them.                 */
 
   .hub-scope-shell.hub-part-titlebar {
-    display: block;
     align-self: start;
     height: var(--hub-layout-chrome-h);
-    padding: 0;
     background: none;
+    display: flex;
+    align-items: center;
+    padding: 0 var(--hub-layout-gutter);
   }
 
   .hub-scope-shell.hub-part-brand {
-    position: absolute;
-    left: 18px;
-    top: 13px;
     z-index: var(--hub-layer-local-overlay);
     height: 32px;
     gap: 9px;
@@ -563,6 +577,7 @@
     font: 700 16px/1 var(--hub-font-brand);
     letter-spacing: 0.01em;
     text-shadow: var(--horizon-brand-shadow);
+    position: relative;
   }
 
   .hub-scope-wordmark.hub-part-root {
@@ -595,80 +610,10 @@
     }
   }
 
-  /* Keep the wordmark clear while preserving the action pills' right edge. */
-  .hub-scope-search-pill.hub-part-root {
-    position: absolute;
-    left: 142px;
-    top: 13px;
-    z-index: var(--hub-layer-local-overlay);
-    gap: 8px;
-    width: 174px;
-    min-width: 0;
-    height: 32px;
-    padding: 0 6px 0 12px;
-    border-radius: var(--hub-radius-pill);
-    color: var(--hub-text-secondary);
-    font: 400 13px/1.35 var(--hub-font-ui);
-    background: var(--hub-surface-chrome);
-    box-shadow: var(--horizon-pill-edge);
-  }
-
-  .hub-scope-search-pill.hub-part-root:hover {
-    background: var(--horizon-pill-hover);
-  }
-
-  .hub-scope-search-pill.hub-part-icon svg {
-    width: 15px;
-    height: 15px;
-  }
-
-  .hub-scope-search-pill.hub-part-placeholder {
-    color: var(--hub-text-secondary);
-    font: 400 13px/1.35 var(--hub-font-ui);
-  }
-
-  .hub-scope-search-pill.hub-part-kbd {
-    margin-inline-start: auto;
-  }
-
-  /* "Ctrl K": the keys one Fira space apart */
-  .hub-scope-search-pill .hub-scope-kbd.hub-part-root {
-    display: flex;
-    align-items: center;
-    gap: 0.6em;
-    height: auto;
-    padding: 3px 6px;
-    border: 0;
-    border-radius: var(--hub-radius-fixed-7);
-    color: var(--hub-text-secondary);
-    font: 400 10.5px/1.35 var(--hub-font-mono);
-    background: var(--horizon-kbd);
-    box-shadow: none;
-  }
-
-  .hub-scope-search-pill .hub-scope-kbd:is(.hub-part-key, .hub-part-separator) {
-    min-width: 0;
-    height: auto;
-    padding: 0;
-    border: 0;
-    color: inherit;
-    font: inherit;
-    background: none;
-    box-shadow: none;
-  }
-
-  .hub-scope-search-pill .hub-scope-kbd.hub-part-separator {
-    display: none;
-  }
-
-  /* .netpill: the status pill at the right, 162 px in: 24 px clear of the 138 px caption buttons
-     (the concept's 152 left it against them, T66) */
   .hub-scope-shell.hub-part-status {
-    position: absolute;
-    right: 162px;
-    top: 13px;
     z-index: var(--hub-layer-local-overlay);
     height: 32px;
+    position: relative;
   }
 
   .hub-scope-status-pill:is(.hub-part-root, .hub-part-sizer) {
@@ -703,15 +648,14 @@
 
   /* .caption: 46 x 34 caption buttons in the top-right corner */
   .hub-scope-window-controls.hub-part-root {
-    position: absolute;
-    right: 0;
-    top: 0;
     z-index: var(--hub-layer-local-overlay);
     height: 34px;
+    position: relative;
+    align-self: center;
   }
 
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
-    height: 34px;
+    height: var(--hub-header-control-h);
     color: var(--hub-text-secondary);
   }
 
@@ -755,13 +699,23 @@
     width: 0;
     height: 0;
     opacity: var(--beacon-opacity);
-    transition: opacity var(--_glide);
+    transition:
+      opacity var(--_glide),
+      --hx var(--_glide),
+      --hy var(--_glide),
+      --hs var(--_glide);
   }
 
   /* Invisible arc entries stay reachable by the keys, but never capture an empty-area press. */
   .hub-scope-switcher.hub-part-entry[data-arc][data-far],
   .hub-scope-switcher.hub-part-entry[data-arc][data-far] * {
     pointer-events: none;
+  }
+
+  /* The one style pass a beacon coming back into sight stands at its last pose, before it
+     glides (BeaconEntry sets and clears the attribute itself). */
+  .hub-scope-switcher.hub-part-entry[data-arc][data-still] {
+    transition: none;
   }
 
   /* A beacon beyond reach leaves the keys and presses, not the arc: it fades where it stands. */
@@ -773,27 +727,26 @@
     position: absolute;
     left: 0;
     top: 0;
-    transition:
-      transform var(--_glide),
-      opacity var(--_glide);
+    transition: opacity var(--_glide);
   }
 
-  /* The lens box: 58 px scaled to the pose's size, centred on the arc. */
+  /* Physical box sizes avoid resampling the resting lenses. */
   .hub-scope-switcher.hub-part-entry[data-arc] .hub-scope-switcher.hub-part-item {
-    --_ring: calc(1.5px / var(--hs));
+    --_ring: var(--hub-line-width);
     position: absolute;
     left: 0;
     top: 0;
     display: block;
-    width: 58px;
-    height: 58px;
+    width: round(nearest, calc(var(--hs) * 58px), 2px);
+    height: round(nearest, calc(var(--hs) * 58px), 2px);
     padding: 0;
     border-radius: 50%;
     color: var(--hub-text-primary);
     background: none;
     box-shadow: none;
-    transform: translate(calc(var(--hx) - 29px), calc(var(--hy) - 29px)) scale(var(--hs));
-    transition: transform var(--_glide);
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 29px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 29px), 1px));
     cursor: pointer;
   }
 
@@ -849,8 +802,13 @@
   }
 
   .hub-scope-horizon-beacon.hub-part-code {
-    font: 700 13px/1 var(--hub-font-ui);
+    font: 700 round(nearest, calc(var(--hs) * 13px), 1px)/1 var(--hub-font-ui);
     letter-spacing: 0.02em;
+  }
+
+  .hub-scope-horizon-beacon.hub-part-lens svg {
+    inline-size: round(nearest, calc(var(--hs) * 22px), 1px);
+    block-size: round(nearest, calc(var(--hs) * 22px), 1px);
   }
 
   .hub-scope-horizon-beacon.hub-part-lens[data-glyph] {
@@ -869,22 +827,25 @@
 
   /* .halo: 260 % of the beacon, lit by the focus */
   .hub-scope-horizon-beacon.hub-part-halo {
-    width: 150.8px;
-    height: 150.8px;
+    width: round(nearest, calc(var(--hs) * 150.8px), 2px);
+    height: round(nearest, calc(var(--hs) * 150.8px), 2px);
     border-radius: 50%;
     background: var(--horizon-beacon-halo);
     opacity: calc(var(--act) * 0.9);
-    transform: translate(calc(var(--hx) - 75.4px), calc(var(--hy) - 75.4px)) scale(var(--hs));
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 75.4px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 75.4px), 1px));
     pointer-events: none;
   }
 
   /* .orbit: the focused beacon's dashed ring and satellite, 9 px outside the lens */
   .hub-scope-horizon-beacon.hub-part-orbit {
-    width: 76px;
-    height: 76px;
+    width: round(nearest, calc(var(--hs) * 58px + 18px), 2px);
+    height: round(nearest, calc(var(--hs) * 58px + 18px), 2px);
     opacity: var(--act);
-    transform: translate(calc(var(--hx) - 38px), calc(var(--hy) - 38px))
-      scale(calc((var(--hs) * 58 + 18) / 76));
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 29px - 9px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 29px - 9px), 1px));
     pointer-events: none;
 
     .hub-part-orbit-turn,
@@ -920,8 +881,9 @@
     white-space: nowrap;
     text-shadow: var(--horizon-label-shadow);
     opacity: var(--lab);
-    transform: translate(var(--hx), calc(var(--hy) + var(--hs) * 29px + 6px)) translateX(-50%);
-    /* A portal grows the label by scale from its top, as the mockup's larger font does */
+    transform: translate(round(nearest, var(--hx), 1px),
+      round(nearest, calc(var(--hy) + var(--hs) * 29px + 2px), 1px))
+      translateX(round(nearest, -50%, 1px));
     transform-origin: 50% 0;
     pointer-events: none;
   }
@@ -937,19 +899,21 @@
 
   /* .bbadge: an ember count on the lens's top-right corner */
   .hub-scope-horizon-beacon.hub-part-badge {
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: var(--hub-radius-fixed-9);
+    border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-fg);
-    font: 700 10.5px/18px var(--hub-font-ui);
     text-align: center;
     background: var(--hub-badge-bg);
     box-shadow: var(--horizon-beacon-ring);
-    opacity: var(--badge);
-    transform: translate(calc(var(--hx) + var(--hs) * 29px + 6px), calc(var(--hy) - var(--hs) * 29px - 4px))
-      translateX(-100%);
     pointer-events: none;
+    inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
+    min-inline-size: var(--hub-header-badge-h);
+    block-size: var(--hub-header-badge-h);
+    padding: 0 var(--hub-space-0-5);
+    font: var(--hub-type-badge);
+    position: absolute;
+    display: grid;
+    place-items: center;
+    z-index: var(--hub-layer-local-raised);
   }
 
   .hub-scope-horizon-beacon.hub-part-badge[data-kind="count"] {
@@ -969,18 +933,20 @@
     box-shadow: var(--horizon-beacon-ring);
     opacity: var(--badge);
     transform: translate(
-      calc(var(--hx) + var(--hs) * 29px - 12px),
-      calc(var(--hy) + var(--hs) * 29px - 14px)
+      round(nearest, calc(var(--hx) + var(--hs) * 29px - 12px), 1px),
+      round(nearest, calc(var(--hy) + var(--hs) * 29px - 14px), 1px)
     );
     pointer-events: none;
   }
 
   .hub-scope-horizon-beacon.hub-part-skeleton {
-    width: 58px;
-    height: 58px;
+    width: round(nearest, calc(var(--hs) * 58px), 2px);
+    height: round(nearest, calc(var(--hs) * 58px), 2px);
     border-radius: 50%;
     background: var(--hub-skeleton);
-    transform: translate(calc(var(--hx) - 29px), calc(var(--hy) - 29px)) scale(var(--hs));
+    transform: translate(
+      round(nearest, calc(var(--hx) - var(--hs) * 29px), 1px),
+      round(nearest, calc(var(--hy) - var(--hs) * 29px), 1px));
   }
 
   .hub-scope-switcher.hub-part-entry[data-kind="error"] {
@@ -989,125 +955,18 @@
     top: 64px;
     color: var(--hub-text-primary);
     text-shadow: var(--horizon-label-shadow);
-    transform: translateX(-50%);
+    transform: translateX(round(nearest, -50%, 1px));
   }
 
-  /* Create, join and More: glass pills 8 px after "Jump to" (.newspace, 32 px) */
-  .hub-scope-switcher.hub-part-entry:is(
-      [data-kind="create"],
-      [data-kind="join"],
-      [data-kind="more"]
-    ) {
-    position: absolute;
-    left: 324px;
-    top: 13px;
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-entry[data-arc-action] {
+    position: absolute; width: 40px; height: 40px;
   }
-
-  .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-    left: 364px;
-  }
-
-  .hub-scope-switcher.hub-part-entry[data-kind="more"] {
-    left: 404px;
-  }
-
-  /* Below 1280 px "Jump to" is its magnifier alone and the pills close up behind it. */
-  @container hub-shell (width < 1280px) {
-    .hub-scope-search-pill.hub-part-root {
-      width: 32px;
-      padding: 0;
-      justify-content: center;
-    }
-
-    .hub-scope-search-pill:is(.hub-part-placeholder, .hub-part-kbd) {
-      display: none;
-    }
-
-    .hub-scope-switcher.hub-part-entry:is(
-        [data-kind="create"],
-        [data-kind="join"],
-        [data-kind="more"]
-      ) {
-      left: 182px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-      left: 222px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
-      left: 262px;
-    }
-  }
-
-  /* Narrow windows reserve separate rows for window chrome, actions and the Space dock. */
-  @container hub-shell (width < 1100px) {
-    /* Move the presentation row, keeping the tested arc geometry and beacon sizes intact. */
-    .hub-scope-switcher.hub-part-entry[data-arc] { top: 76px; }
-    .hub-scope-shell.hub-part-layout[data-layout="horizon"] {
-      --hub-layout-switcher-extent: 196px;
-    }
-
-    .hub-scope-search-pill.hub-part-root {
-      left: 18px;
-      top: 52px;
-    }
-
-    .hub-scope-shell.hub-part-status {
-      right: 14px;
-      top: 52px;
-    }
-
-    .hub-scope-switcher.hub-part-entry:is(
-        [data-kind="create"],
-        [data-kind="join"],
-        [data-kind="more"]
-      ) {
-      left: 58px;
-      top: 52px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-      left: 98px;
-    }
-
-    .hub-scope-switcher.hub-part-entry[data-kind="more"] {
-      left: 138px;
-    }
-  }
-
-  .hub-scope-switcher.hub-part-item[data-pill] {
-    position: relative;
-    display: grid;
-    place-items: center;
-    min-width: 32px;
-    height: 32px;
-    padding: 0;
-    border-radius: var(--hub-radius-pill);
-    color: var(--hub-text-primary);
-    background: var(--hub-surface-chrome);
-    box-shadow: var(--horizon-pill-edge);
-  }
-
-  .hub-scope-switcher.hub-part-item[data-pill]:hover {
-    background: var(--horizon-pill-hover);
-  }
-
-  .hub-scope-horizon-beacon.hub-part-more {
-    padding: 0 10px;
-    font: 600 12px/1 var(--hub-font-ui);
-  }
-
-  .hub-scope-switcher.hub-part-item[data-pill]
-    .hub-scope-horizon-beacon.hub-part-dot {
-    position: absolute;
-    top: 0;
-    right: -1px;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--horizon-sun);
-    box-shadow: var(--horizon-beacon-ring), var(--horizon-pip-glow);
+  [data-presentation="dock"]
+    .hub-scope-switcher.hub-part-entry[data-arc-action] .hub-part-item {
+    display: grid; place-items: center; width: 40px; height: 40px;
+    border: var(--hub-line-width) dashed var(--hub-line-default);
+    border-radius: 50%; color: var(--hub-text-secondary); background: transparent;
   }
 
   /* ---------------------------------------------------------------------------------------- */
@@ -1118,12 +977,12 @@
 
   .hub-scope-sysnav.hub-part-root {
     position: absolute;
-    left: calc(var(--hub-layout-gutter) + 2px);
-    top: calc(50cqh - 114px);
+    left: var(--hub-layout-gutter);
+    top: var(--hub-sysnav-top, calc(50cqh - 114px));
     z-index: var(--hub-layer-local-tooltip);
     width: var(--_dock-w);
     padding: 6px;
-    border-radius: var(--hub-radius-fixed-26);
+    border-radius: var(--hub-radius-panel);
   }
 
   .hub-scope-sysnav.hub-part-list {
@@ -1132,18 +991,22 @@
     gap: 4px;
   }
 
-  .hub-scope-sysnav.hub-part-entry[data-destination="spaces"] {
-    display: block;
-  }
-
-  .hub-scope-sysnav.hub-part-item {
+  .hub-scope-sysnav.hub-part-item,
+  .hub-scope-sysnav [data-destination="overflow"] > .hub-scope-icon-button.hub-part-root {
     gap: 12px;
     width: calc(var(--_dock-w) - 12px);
     height: 40px;
     padding: 0 11px;
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-control);
     color: var(--hub-text-secondary);
     white-space: nowrap;
+  }
+
+  /* Named rows start at their icon; "More" lines up with them. */
+  .hub-scope-sysnav[data-nav-mode="labels"]
+    [data-destination="overflow"] > .hub-scope-icon-button.hub-part-root {
+    display: flex;
+    align-items: center;
   }
 
   .hub-scope-sysnav.hub-part-item:hover {
@@ -1156,7 +1019,7 @@
   }
 
   .hub-scope-sysnav.hub-part-indicator {
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-control);
     background: var(--horizon-tab-active);
     box-shadow: var(--horizon-tab-active-edge);
   }
@@ -1166,8 +1029,8 @@
   }
 
   .hub-scope-sysnav.hub-part-icon svg {
-    width: 19px;
-    height: 19px;
+    width: var(--hub-nav-icon-size);
+    height: var(--hub-nav-icon-size);
   }
 
   /* .tl: the labels, shown from 1440 px (the shell hides them below, `data-sysnav="icons"`) */
@@ -1177,29 +1040,13 @@
     font: 500 13px/1.35 var(--hub-font-ui);
   }
 
-  /* .tcount: an ember count on the icon's corner */
-  .hub-scope-shell .hub-scope-sysnav.hub-part-badge {
-    inset-block-start: 4px;
-    inset-inline-start: 23px;
-  }
-
   .hub-scope-shell .hub-scope-sysnav.hub-part-badge
     .hub-scope-badge.hub-part-root {
-    min-inline-size: 16px;
-    inline-size: auto;
-    block-size: 16px;
-    padding: 0 4px;
-    border-radius: var(--hub-radius-fixed-8);
+    border-radius: var(--hub-radius-badge);
     color: var(--hub-badge-fg);
-    font: 700 10px/16px var(--hub-font-ui);
     background: var(--hub-badge-bg);
     box-shadow: var(--hub-shadow-skins-shell-horizon-4);
-  }
-
-  /* The count keeps its number without the labels too, as the concept's collapsed bar does. */
-  .hub-scope-shell[data-sysnav="icons"] .hub-scope-sysnav.hub-part-badge
-    .hub-scope-badge.hub-part-label {
-    display: inline;
+    font-family: var(--hub-font-ui);
   }
 
   /* .tsep: the rule before Settings */
@@ -1235,7 +1082,7 @@
     padding: 0 8px 8px;
   }
 
-  .hub-scope-shell.hub-part-stage {
+  .hub-scope-shell.hub-part-stage:not(.mobile-stage) {
     border-radius: var(--hub-radius-stage);
     background: none;
     box-shadow: none;
@@ -1256,7 +1103,7 @@
     min-height: 60px;
     height: 60px;
     padding: 0 8px 0 10px;
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-card);
     box-shadow: var(--horizon-card-edge), var(--hub-shadow-raised);
   }
@@ -1466,7 +1313,7 @@
     color: var(--hub-warning-ink);
   }
 
-  /* The facts wrap under each other before Retry or "E2EE" would be cut (a refresh error). */
+  /* The facts wrap under each other before Retry would be cut (a refresh error). */
   .hub-scope-space-header.hub-part-meta {
     display: flex;
     flex-wrap: wrap;
@@ -1496,20 +1343,9 @@
     background: var(--hub-presence-online);
   }
 
-  /* .e2e: the shield and "E2EE" at the meta line's end */
+  /* Retry keeps its width in the meta line. */
   .hub-scope-space-header.hub-part-meta > .hub-scope-button.hub-part-root {
     flex: none;
-  }
-
-  .hub-scope-space-header.hub-part-e2ee {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
-    margin-inline: auto 6px;
-    color: var(--hub-text-tertiary);
-    font: 400 11.5px/1.35 var(--hub-font-ui);
   }
 
   /* ---------------------------------------------------------------------------------------- */
@@ -1518,7 +1354,7 @@
   .hub-scope-hover-card.hub-part-content:has(> .hub-scope-space-peek.hub-part-root) {
     padding: 0;
     border: 0;
-    border-radius: var(--hub-radius-fixed-18);
+    border-radius: var(--hub-radius-panel);
     background: none;
     box-shadow: none;
   }
@@ -1527,7 +1363,7 @@
     display: block;
     width: 236px;
     padding: 12px;
-    border-radius: var(--hub-radius-fixed-18);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-peek);
     box-shadow: var(--hub-shadow-float), var(--horizon-peek-edge);
   }
@@ -1614,7 +1450,7 @@
     gap: 12px;
     min-height: 128px;
     padding: 14px 14px 12px;
-    border-radius: var(--hub-radius-fixed-20);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-sync-bg);
     box-shadow: var(--horizon-sync-rim);
   }
@@ -1650,17 +1486,6 @@
   .hub-scope-horizon-network.hub-part-line[data-tone="warn"],
   .hub-scope-horizon-network.hub-part-line[data-tone="warn"] svg {
     color: var(--hub-warning);
-  }
-
-  .hub-scope-horizon-network.hub-part-foot {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    margin: 8px 0 0;
-    color: var(--hub-text-tertiary);
-    font: 500 10.5px/14px var(--hub-font-mono);
-    letter-spacing: 0.02em;
-    white-space: nowrap;
   }
 
   .hub-scope-horizon-mesh {
@@ -2071,7 +1896,7 @@
     display: block;
     min-height: 0;
     overflow: visible;
-    border-radius: var(--hub-radius-fixed-26);
+    border-radius: var(--hub-radius-panel);
   }
 
   .hub-scope-home-hero.hub-part-art {
@@ -2080,7 +1905,7 @@
     z-index: auto;
     height: 220px;
     overflow: hidden;
-    border-radius: var(--hub-radius-fixed-26);
+    border-radius: var(--hub-radius-panel);
     background: var(--horizon-world);
   }
 
@@ -2454,11 +2279,7 @@
   }
 
   .hub-scope-horizon-world.hub-part-pane[data-pane="ornament"],
-  :is(
-      .hub-scope-search-pill.hub-part-root,
-      .hub-scope-status-pill.hub-part-root,
-      .hub-scope-switcher.hub-part-item[data-pill]
-    ) {
+  .hub-scope-status-pill.hub-part-root {
     background: var(--hub-surface-chrome-solid);
   }
 }
@@ -2488,9 +2309,7 @@
         .hub-scope-shell:is(.hub-part-nav, .hub-part-stage),
         .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content,
         .hub-scope-sysnav.hub-part-root,
-        .hub-scope-search-pill.hub-part-root,
         .hub-scope-status-pill.hub-part-root,
-        .hub-scope-switcher.hub-part-item[data-pill],
         .hub-scope-space-peek.hub-part-root,
         .hub-scope-horizon-network.hub-part-root
       ) {
@@ -2519,5 +2338,40 @@
 
   .hub-exp-horizon .hub-scope-home-hero.hub-part-place {
     display: none;
+  }
+}
+
+/* A zoomed compact shell has a separate orbit lane below caption controls.
+ * Desktop widths from 900 px retain the unshifted backdrop horizon. */
+@container hub-shell (width < 900px) {
+  .hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc] { top: 56px; }
+  .hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc-action] { margin-block-start: 56px; }
+}
+
+.hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] > .hub-part-list {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  inset: var(--hub-space-2) auto auto round(nearest, 50%, 1px);
+  inline-size: max-content;
+  block-size: var(--hub-control-md);
+  transform: translateX(round(nearest, -50%, 1px));
+}
+.hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] [data-arc-action] {
+  position: static;
+  inline-size: auto;
+  block-size: auto;
+}
+.hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] [data-action] {
+  border-radius: var(--hub-radius-pill);
+  border: var(--hub-line-width) dashed var(--hub-line-default);
+}
+
+/* Below 900 px the empty dock's row has no room beside the controls: its actions take the
+ * orbit lane's 56 px drop whole (centred in the bar's row they would straddle its edge). */
+@container hub-shell (width < 900px) {
+  .hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] > .hub-part-list {
+    align-items: flex-start;
   }
 }

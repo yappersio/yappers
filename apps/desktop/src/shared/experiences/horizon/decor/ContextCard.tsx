@@ -1,13 +1,12 @@
 // Horizon's Network card (design-system 4.4 "Network card", the mockup's
 // `.sync`): the mesh beside a few lines of fact. While you are in a voice
 // channel it is the call: you and the people you hear, each by the real path
-// of their link (direct, through a relay, connecting), with "End-to-end
-// encrypted" at its foot (voice frames are). Otherwise it is this device's
-// real network state, its mailbox and your other devices. The concept's
+// of their link (direct, through a relay, connecting). Otherwise it is this
+// device's real network state, its mailbox and your other devices. The concept's
 // "Synced with 6 peers" and "last change 09:31" have no source, so they are
 // not drawn (honesty).
 
-import { Laptop, RefreshCw, ShieldCheck, TriangleAlert, Zap } from "lucide-react";
+import { Laptop, RefreshCw, TriangleAlert, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
@@ -32,7 +31,6 @@ function repeat(count: number, path: MeshPeer["path"], live: boolean, prefix: st
 export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) {
   const { messages } = useI18n();
   const text = messages.experienceHorizon.network;
-  const encryption = messages.experienceHorizon.encryption;
   if (voiceLinks !== null) {
     const total = voiceLinks.direct + voiceLinks.relayed + voiceLinks.connecting;
     const peers = [
@@ -66,12 +64,6 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
               {text.connecting(voiceLinks.connecting)}
             </Line>
           )}
-          <p data-scope="horizon-network" data-part="foot"
-            className="hub-has-scope hub-scope-horizon-network hub-has-part hub-part-foot"
-          >
-            <ShieldCheck size={11} aria-hidden="true" />
-            {encryption.full}
-          </p>
         </div>
       </section>
     );

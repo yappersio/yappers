@@ -1,7 +1,7 @@
 //! Read-only current device connections. No network operation/mutex or vault prompt.
 use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms};
 use hub_app::{DeviceAuthorityStatus, ScopedConnectedPeerIdentity};
-use hub_core::ids::IrohEndpointId;
+use hub_core::{ids::IrohEndpointId, limits::MAX_JS_SAFE_INTEGER};
 use hub_net::{
     ConnectedEndpointObservation, EndpointConnectionSnapshot, HubTransportPath,
     endpoint_connection_snapshot,
@@ -198,7 +198,7 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
-        let captured_at_ms = now_ms()?.min(9_007_199_254_740_991);
+        let captured_at_ms = now_ms()?.min(MAX_JS_SAFE_INTEGER);
         let live_siblings: Vec<_> = peers
             .iter()
             .filter(|peer| peer.is_sibling && peer.connection_count > 0)

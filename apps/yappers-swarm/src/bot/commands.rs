@@ -851,7 +851,7 @@ async fn members(bot: &Bot, space: &str) -> CmdResult {
 async fn voice_join(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let joined = to_json(
         &bot.state
-            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?)
+            .scoped_voice_join(a.str("spaceId")?, a.str("channelId")?, false)
             .await?,
     )?;
     if let Some(error) = joined["mediaError"].as_str() {

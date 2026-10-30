@@ -19,8 +19,8 @@ export type AccountHint =
   | { kind: "blocked" }
   /** The join link a request came through, signed by the member who made it. */
   | { kind: "inviteLink"; own: boolean; creatorName: string | null }
-  /** The Spaces the reader shares with them, the first by name. */
-  | { kind: "sharedSpaces"; first: string; more: number }
+  /** The Spaces the reader shares with them, in the reader's list order. */
+  | { kind: "sharedSpaces"; spaces: readonly KnownSpace[] }
   | { kind: "banned" }
   | { kind: "bannedBefore" }
   | { kind: "removedBefore" };
@@ -87,7 +87,7 @@ export function accountHints(facts: AccountFacts): AccountHint[] {
     });
   }
   const shared = (facts.sharedSpaces ?? []).filter((space) => space.spaceId !== facts.spaceId);
-  if (shared.length > 0) hints.push({ kind: "sharedSpaces", first: shared[0]!.name, more: shared.length - 1 });
+  if (shared.length > 0) hints.push({ kind: "sharedSpaces", spaces: shared });
   if (facts.banned) hints.push({ kind: "banned" });
   else if (facts.history.banned) hints.push({ kind: "bannedBefore" });
   if (facts.history.removed) hints.push({ kind: "removedBefore" });

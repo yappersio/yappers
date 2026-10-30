@@ -1275,6 +1275,7 @@ describe("preview scenarios", () => {
   it("starts the voice-connected scenario in the Lounge with the voice panel's state", async () => {
     installScenario("voice-connected");
     expect((await scopedVoiceState()).channel).toEqual({
+      joinId: expect.stringMatching(/^[a-f0-9]{32}$/), video: false, canShare: true,
       spaceId: TOKYO,
       channelId: TOKYO_LOUNGE,
       muted: false,

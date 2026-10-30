@@ -102,9 +102,9 @@
   }
 
   .hub-scope-switcher.hub-part-actions {
-    gap: var(--hub-space-3);
+    gap: var(--hub-space-2);
     height: 100%;
-    padding: 0 var(--hub-space-0-5) 0 var(--hub-space-2);
+    padding: 0;
   }
 }
 
@@ -114,7 +114,6 @@
 .hub-exp-lens {
   [data-layout="lens"] .hub-scope-switcher.hub-part-list[data-scroller] {
     --_fade: 18px;
-    padding-inline: 16px 6px;
     scroll-padding-inline: calc(var(--_fade) + 8px);
   }
 
@@ -135,30 +134,13 @@
   }
 
   .hub-scope-switcher.hub-part-actions {
-    gap: 0;
+    gap: var(--hub-space-2);
     height: 100%;
-    padding: 0;
+    padding: 0 var(--hub-space-2);
   }
 
   .hub-scope-switcher.hub-part-actions > .hub-part-entry {
     height: 100%;
-  }
-
-  /* A station you are not at names itself briefly, so the line shows more than one of them;
-     the one you are at keeps the long name (the hover card has every name in full). */
-  .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
-    max-width: 128px;
-  }
-
-  /* A narrow window leaves the line about 300 px: both names shorten so three stations show. */
-  @media (max-width: 1279.98px) {
-    .hub-scope-switcher.hub-part-item[data-current] .hub-part-label {
-      max-width: 120px;
-    }
-
-    .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
-      max-width: 72px;
-    }
   }
 }
 
@@ -168,51 +150,6 @@
 
 .hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-far] {
   pointer-events: none;
-}
-
-/* ------------------------------------------------------------------------------------------ */
-/* Pixel City: the street of landmarks scrolls over the still ground between the skyline's     */
-/* start and the crane; its ends fade in two pixel steps. Over its own width only, it takes    */
-/* the pointer (the wheel), the bar elsewhere still drags the window.                          */
-
-.hub-exp-pixel [data-layout="pixel"] {
-  .hub-scope-switcher.hub-part-root {
-    display: block;
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller] {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: 0;
-    width: var(--pixel-street-w);
-    height: 100%;
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller]:is([data-scroll-before], [data-scroll-after]) {
-    pointer-events: auto;
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before]:not([data-scroll-after]) {
-    mask-image: var(--hub-paint-skins-switcher-scroll-52);
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-after]:not([data-scroll-before]) {
-    mask-image: var(--hub-paint-skins-switcher-scroll-53);
-  }
-
-  .hub-scope-switcher.hub-part-list[data-scroller][data-scroll-before][data-scroll-after] {
-    mask-image: var(--hub-paint-skins-switcher-scroll-54);
-  }
-
-  .hub-scope-switcher.hub-part-actions {
-    position: absolute;
-    inset-block: 0;
-    inset-inline-start: var(--pixel-street-w);
-    display: block;
-    width: var(--pixel-actions-w);
-    height: 100%;
-    padding: 0;
-  }
 }
 
 /* ------------------------------------------------------------------------------------------ */

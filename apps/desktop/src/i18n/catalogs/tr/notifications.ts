@@ -12,7 +12,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   pushDisabled: "Uyandırma bildirimi kapatıldı.",
   pushFailed: "Uyandırma bildirimi güncellenemedi. Tekrar dene.",
   pushPending: "Uyandırma bildirimi güncelleniyor…",
-  mobileDescription: "Bu cihazdaki bildirimler ve sesler.",
+
   mobileSystemTitle: "Sistem bildirimleri",
   mobileEnable: "Sistem bildirimlerini göster",
   mobileChannelName: "Mesajlar ve arkadaşlık istekleri",
@@ -25,13 +25,13 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   mobilePermissionFailed: "Bildirim ayarları okunamadı. Android ayarlarına bak.",
   mobilePermissionRequest: "Bildirimlere izin ver",
   mobileOpenSystemSettings: "Android ayarlarını aç",
-  mobileDeliveryScope: "Android'e ve uyandırma bildirimine bağlı. Zorla durdurursan Yappers'ı yeniden aç.",
+
   mobileCallChannelName: "Gelen aramalar",
   backgroundConnection: "Arka planda bağlı kal",
   backgroundConnectionDescription: "Yappers kapalıyken de mesajlar ve aramalar gelir. Daha fazla pil kullanır.",
   batteryOptimized: "Android, pil tasarrufu için Yappers'ı arka planda durdurabilir.",
   batteryOptimizedAction: "İzin ver",
-  mobileSoundScope: "Bildirimler Android'in sesini kullanır. Aşağıda sesi sıfırlarsan onlar da susar.",
+
   iosOpenSystemSettings: "iOS ayarlarını aç",
   iosPermissionBlocked: "Bildirimler kapalı. Buradan ya da iOS ayarlarından izin verebilirsin.",
   iosPermissionFailed: "Bildirim ayarları okunamadı. iOS ayarlarına bak.",
@@ -40,37 +40,31 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   iosSoundScope: "Bildirim sesleri iOS ayarlarına uyar.",
   mobileSystemUnavailable: "Telefonda bildirimler henüz yok. Aşağıdaki sesler Yappers açıkken çalar.",
   mobileDoNotDisturbDescription: "Bu cihazda bildirimleri susturur. Arayüz sesleri ve titreşim açık kalır.",
-  hapticsGroup: "Titreşim",
   haptics: "Titreşim",
-  hapticsDescription: "Basınca, gönderince ve seçince hafif titreşim. Cihaz ayarına uyar.",
+
   description:
     "Bu cihazdaki bildirimler, sesler ve Rahatsız etme.",
   desktop: "Masaüstü bildirimleri",
-  desktopDescription:
-    "Başka yerdeyken yeni mesaj, bahsetme ve istekleri bildirir.",
+
   showContent: "Mesaj içeriğini göster",
   showContentDescription:
     "Kapalıysa bildirim yalnızca yeni mesaj olduğunu söyler.",
   soundsGroup: "Sesler",
   sounds: "Bildirim seslerini çal",
-  soundsDescription:
-    "Mesaj, bahsetme, istek ve sese giriş çıkışlarda kısa bir ses.",
+
   volume: "Ses düzeyi",
   volumePercent: (percent: number): string => `%${percent}`,
   testSound: "Sesi dene",
   uiSoundsGroup: "Arayüz sesleri",
   uiSounds: "Arayüz seslerini çal",
-  uiSoundsDescription:
-    "Arama, mikrofon, tepki gibi işlemler için kısa sesler. Rahatsız etme kapatmaz.",
+
   uiVolume: "Arayüz ses düzeyi",
   clickSounds: "Düğmelerde tıklama sesi çal",
-  clickSoundsDescription:
-    "Düğmeye basınca yumuşak bir tık. Arayüz sesleri açık olmalı.",
+
   doNotDisturb: "Rahatsız etme",
   doNotDisturbDescription:
     "Bu cihazda tüm bildirimleri susturur. Arayüz sesleri ve sayılar sürer.",
-  mutesNote:
-    "Space bildirimlerini menüsünden ayarla; kanalı zil düğmesiyle sessize al.",
+
   spaceNotifications: "Bildirimler",
   notificationLevel: (level: NotificationLevel): string => {
     switch (level) {
@@ -92,6 +86,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,
     channelBody: (sender: string, text: string): string => `${sender}: ${text}`,
     mentionBody: (sender: string, text: string): string => `${sender} senden bahsetti: ${text}`,
+    unknownActor: "Bilinmeyen kişi",
     friendRequestTitle: "Yeni arkadaşlık isteği",
     friendRequestBody: (name: string): string => `${name} seninle arkadaş olmak istiyor.`,
     friendAcceptedTitle: "Arkadaşlık isteği kabul edildi",

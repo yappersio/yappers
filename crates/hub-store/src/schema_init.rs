@@ -53,6 +53,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 }
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
+    crate::reporting::initialize(write)?;
     crate::mailbox::schema::open_tables(write)?;
     write.open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?;
     write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;

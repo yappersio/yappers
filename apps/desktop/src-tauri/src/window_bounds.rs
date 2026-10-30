@@ -8,8 +8,7 @@
 //!
 //! Windows, macOS and X11 report and take window positions; a Wayland client neither learns nor
 //! sets its own position, so there only the sizes apply. `tauri.conf.json` keeps the floor as the
-//! window's static minimum, which stands wherever no monitor is known. The link video window
-//! (`link_video_window.rs`) keeps its own minimum.
+//! window's static minimum, which stands wherever no monitor is known.
 
 use std::sync::{
     Mutex,
@@ -183,6 +182,11 @@ struct WindowBounds {
 /// then on.
 pub(crate) fn install(app: &App) {
     app.manage(WindowBounds::default());
+    // An off-screen harness client is never fitted onto a screen.
+    #[cfg(feature = "runtime-e2e")]
+    if crate::runtime_e2e::background() {
+        return;
+    }
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };

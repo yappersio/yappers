@@ -490,7 +490,8 @@
 
 .hub-scope-voice-panel.hub-part-controls {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
   gap: 6px;
   margin-block-start: 8px;
 }
@@ -514,8 +515,7 @@
 }
 
 /* The voice controls draw their own fills; the primitives' hover layer stays off. */
-[data-voice-part^="panel-"]::before,
-[data-voice-part^="bar-"]::before {
+[data-voice-part^="panel-"]::before {
   display: none;
 }
 
@@ -616,7 +616,8 @@
 
 .hub-scope-voice-stage.hub-part-title:focus-visible {
   border-radius: var(--hub-radius-xs);
-  box-shadow: var(--hub-focus-ring);
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
 }
 
 .hub-scope-voice-stage.hub-part-meta {
@@ -665,22 +666,6 @@
 .hub-scope-voice-stage.hub-part-more {
   display: none;
   align-items: center;
-}
-
-/*
- * The encryption statements (voice media is end-to-end encrypted; relays forward sealed packets),
- * each where a concept draws it: the title chip (Open Sky), the topic's clause (Aperture), the
- * kicker's clause (Relay), the stage's chip (Aperture), the footer's part (Night Transit, Relay).
- */
-.hub-scope-voice-stage:is(
-    .hub-part-e2ee-chip,
-    .hub-part-meta-e2ee-sep,
-    .hub-part-meta-e2ee,
-    .hub-part-top-e2ee
-  ) {
-  display: none;
-  align-items: center;
-  gap: 5px;
 }
 
 /* ------------------------------------------------------------------ */
@@ -761,46 +746,9 @@
   background: var(--hub-voice-speaking);
 }
 
-/* Who speaks now: the dialects that sign it show it, its room reserved. */
-.hub-scope-voice-stage.hub-part-now {
-  display: none;
-  align-items: center;
-  gap: 8px;
-}
-
 .hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
   font-family: var(--hub-font-mono);
   font-weight: 500;
-}
-
-/*
- * A media error: one line over the top band, in room no tile uses, never
- * reserving a band or moving anything; the voice panel carries the alert and
- * the full sentence.
- */
-[data-voice-part="media-error"] {
-  z-index: var(--hub-layer-local-tooltip);
-  grid-area: top;
-  align-self: start;
-  justify-self: center;
-  grid-template-columns: auto auto minmax(0, 1fr) auto;
-  align-items: center;
-  max-inline-size: min(640px, calc(100% - 48px));
-  margin-block-start: 12px;
-  padding: 6px 6px 6px 14px;
-  background: linear-gradient(var(--hub-danger-soft), var(--hub-danger-soft)), var(--hub-surface-overlay-solid);
-  box-shadow: var(--hub-shadow-float);
-}
-
-[data-voice-part="media-error"] > .hub-scope-callout {
-  grid-row: 1;
-  grid-column: auto;
-  white-space: nowrap;
-}
-
-[data-voice-part="media-error"] > .hub-part-body {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /*
@@ -850,17 +798,6 @@
 [data-voice-part="empty"],
 [data-voice-part="error"] {
   margin: auto;
-}
-
-/* The stage-level relay sentence repeats each relayed tile's own note; only dialects that draw it show it. */
-.hub-scope-voice-stage.hub-part-relay-note {
-  display: none;
-}
-
-/* The members online but not in the call; only dialects that draw them show them. */
-.hub-scope-voice-stage.hub-part-on-line {
-  display: none;
-  grid-area: line;
 }
 
 .hub-scope-voice-stage.hub-part-foot {
@@ -1089,49 +1026,40 @@
   animation: hub-voice-eq calc(var(--hub-motion-breathe) * 0.6) ease-in-out infinite alternate;
 }
 
-.hub-scope-voice-tile.hub-part-path {
-  display: flex;
-  min-width: 0;
+/* The path is one mark in the name line, so no tile grows for it; its words are its tooltip.
+   Positioned, it stays above a look's frame decoration, so its tooltip opens on hover. Its
+   negative margins keep it to a 12 px line (Workspace cards), whatever its icon. */
+.hub-scope-voice-tile.hub-part-path-icon,
+.hub-scope-voice-list-row.hub-part-path-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-self: center;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  align-self: stretch;
-  margin-block-start: 12px;
-  padding-block-start: 10px;
-  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+  inline-size: 14px;
+  block-size: 14px;
+  margin-block: -1px;
+  border-radius: var(--hub-radius-xs);
   color: var(--hub-text-tertiary);
-  font: 500 11px/1 var(--hub-font-mono);
 }
 
-.hub-scope-voice-tile.hub-part-path > [data-numeric] {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-voice-tile.hub-part-path-dot {
+.hub-scope-voice-tile.hub-part-path-dot,
+.hub-scope-voice-list-row.hub-part-path-dot {
   inline-size: 6px;
   block-size: 6px;
   border-radius: var(--hub-radius-pill);
   background: var(--hub-link-direct);
 }
 
-.hub-scope-voice-tile.hub-part-path[data-path="self"] .hub-part-path-dot {
-  background: var(--hub-accent);
+.hub-part-path-icon[data-path="relayed"] {
+  color: var(--hub-link-relay);
 }
 
-.hub-scope-voice-tile.hub-part-path[data-path="relayed"] {
-  color: var(--hub-warning-ink);
-}
-
-.hub-scope-voice-tile.hub-part-path[data-path="relayed"] .hub-part-path-dot {
-  background: var(--hub-link-relay);
-}
-
-.hub-scope-voice-tile.hub-part-path[data-path="connecting"] .hub-part-path-dot,
-.hub-scope-voice-tile.hub-part-path[data-path="reconnecting"] .hub-part-path-dot {
-  background: var(--hub-link-unknown);
+/* Not colour alone: a link still being reached is a ring, a relayed one a warning sign. */
+.hub-part-path-icon:is([data-path="connecting"], [data-path="reconnecting"]) > .hub-part-path-dot {
+  border: 1.5px solid var(--hub-link-unknown);
+  background: transparent;
 }
 
 /* The relay sentence stays readable to assistive technology in every dialect; only some draw it. */
@@ -1180,7 +1108,6 @@
 .hub-scope-voice-list-row.hub-part-root {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
   column-gap: 10px;
   align-items: center;
   min-block-size: 52px;
@@ -1189,10 +1116,6 @@
   background: var(--hub-surface-raised);
   box-shadow: var(--hub-shadow-raised);
   contain: layout;
-}
-
-.hub-scope-voice-list-row.hub-part-root > .hub-scope-avatar {
-  grid-row: 1 / 3;
 }
 
 .hub-scope-voice-list-row.hub-part-name {
@@ -1213,7 +1136,6 @@
 
 .hub-scope-voice-list-row.hub-part-state {
   display: flex;
-  grid-row: 1 / 3;
   grid-column: 3;
   align-items: center;
   gap: 4px;
@@ -1229,155 +1151,7 @@
   color: var(--hub-danger);
 }
 
-.hub-scope-voice-list-row.hub-part-path {
-  grid-column: 2;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--hub-text-tertiary);
-  font: 500 11px/1.2 var(--hub-font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-voice-list-row.hub-part-path[data-path="relayed"] {
-  color: var(--hub-warning-ink);
-}
-
 /* ------------------------------------------------------------------ */
-/* Stage bar.                                                          */
-
-.hub-scope-voice-stage-bar.hub-part-root {
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-  inline-size: 100%;
-}
-
-.hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  block-size: 60px;
-  padding: 0 8px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-chrome);
-  box-shadow: var(--hub-shadow-float);
-}
-
-.hub-scope-voice-stage-bar [data-voice-part^="bar-"],
-.hub-scope-voice-stage-bar.hub-part-ptt {
-  min-inline-size: 44px;
-  block-size: 44px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-voice-button-bg);
-  color: var(--hub-voice-button-fg);
-}
-
-.hub-scope-voice-stage-bar [data-voice-part^="bar-"][data-pressed] {
-  background: var(--hub-voice-toggle-on-bg);
-  color: var(--hub-voice-toggle-on-fg);
-}
-
-.hub-scope-voice-stage-bar [data-voice-part="bar-leave"] {
-  padding: 0 18px;
-  background: var(--hub-danger-fill);
-  color: var(--hub-danger-fill-fg);
-}
-
-/* The 20 px glyph gets a slot of its own size (the primitive's 16 px slot squeezed it and pushed it
-   down), so the glyph and the word centre as one group. */
-.hub-scope-voice-stage-bar [data-voice-part="bar-leave"] > .hub-scope-button.hub-part-icon {
-  inline-size: auto;
-  block-size: auto;
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  border: 0;
-  font: var(--hub-type-button);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt[aria-disabled="true"] {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt-track {
-  position: relative;
-  flex: none;
-  inline-size: 30px;
-  block-size: 18px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-switch-track);
-  box-shadow: var(--hub-switch-edge);
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt-thumb {
-  position: absolute;
-  inset-block-start: 2px;
-  inset-inline-start: 2px;
-  inline-size: 14px;
-  block-size: 14px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-switch-thumb);
-  transition: transform var(--hub-motion-control) var(--hub-ease-standard);
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-track {
-  background: var(--hub-switch-track-on);
-}
-
-.hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
-  background: var(--hub-switch-thumb-on);
-  transform: translateX(12px);
-}
-
-[dir="rtl"] .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
-  transform: translateX(-12px);
-}
-
-.hub-scope-voice-stage-bar.hub-part-status {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--hub-text-secondary);
-  font: var(--hub-type-meta);
-  white-space: nowrap;
-}
-
-/* The status line's parts: each dialect shows the ones its concept prints. */
-.hub-scope-voice-stage-bar.hub-part-status > span,
-.hub-scope-voice-stage-bar.hub-part-mode-sentence,
-.hub-scope-voice-stage-bar.hub-part-mode-ptt,
-.hub-scope-voice-stage-bar.hub-part-mode-kv,
-.hub-scope-voice-stage-bar.hub-part-muted-hint {
-  display: none;
-  align-items: center;
-  gap: 6px;
-}
-
-.hub-scope-voice-stage-bar.hub-part-e2ee-short,
-.hub-scope-voice-stage-bar.hub-part-codec-code {
-  display: none;
-}
-
-.hub-scope-voice-stage-bar.hub-part-muted-chip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.hub-scope-voice-stage-bar.hub-part-muted-chip > svg {
-  color: var(--hub-danger);
-}
 
 /* ------------------------------------------------------------------ */
 /* Voice session (context column).                                     */
@@ -1395,7 +1169,6 @@
   gap: 8px;
 }
 
-.hub-scope-voice-session.hub-part-footer-sealed,
 .hub-scope-voice-session.hub-part-kicker,
 .hub-scope-voice-session.hub-part-title-links,
 .hub-scope-voice-session.hub-part-count-connected,
@@ -1584,10 +1357,20 @@
 
 /* Forced colours: state stays in words and system colours. */
 @media (forced-colors: active) {
+  .hub-part-path-icon > .hub-part-path-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .hub-part-path-icon:is([data-path="connecting"], [data-path="reconnecting"])
+    > .hub-part-path-dot {
+    border-color: CanvasText;
+    background: transparent;
+  }
+
   .hub-scope-voice-tile.hub-part-root,
   .hub-scope-voice-list-row.hub-part-root,
-  .hub-scope-voice-panel.hub-part-root,
-  .hub-scope-voice-stage-bar.hub-part-root > .hub-scope-toolbar {
+  .hub-scope-voice-panel.hub-part-root {
     border: 1px solid CanvasText;
   }
 
@@ -1615,28 +1398,7 @@
     forced-color-adjust: none;
   }
 
-  .hub-scope-voice-stage-bar.hub-part-ptt-track {
-    border: 1px solid ButtonText;
-    background: ButtonFace;
-    box-shadow: none;
-    forced-color-adjust: none;
-  }
-
-  .hub-scope-voice-stage-bar.hub-part-ptt-thumb {
-    background: ButtonText;
-  }
-
-  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-track {
-    border-color: Highlight;
-    background: Highlight;
-  }
-
-  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] .hub-part-ptt-thumb {
-    background: HighlightText;
-  }
-
-  :is([data-voice-part^="panel-"], [data-voice-part^="bar-"])[data-pressed],
-  .hub-scope-voice-stage-bar.hub-part-ptt[data-state="on"] {
+  [data-voice-part^="panel-"][data-pressed] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

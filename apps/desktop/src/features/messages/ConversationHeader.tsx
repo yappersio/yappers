@@ -1,9 +1,8 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
 import { useRef, type Ref } from "react";
-import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
-import { MobileHeaderPrimary } from "../../mobile/MobileHeaderPrimary";
-import "../../mobile/MobileMessages.css";
+import { MobileChatHeader } from "../../mobile/MobileChatHeader";
+import { MobileConversationActions } from "../../mobile/MobileConversationActions";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -13,20 +12,11 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { useCamera } from "../calls/cameraHooks";
 import { DmCallButton } from "./calls/DmCallButton";
 import { markConversationClearOpener } from "./ClearConversationModal";
 
-/**
- * A direct conversation's stage header (design-system 10.9): the person --
- * avatar, name and the status text of their profile (never presence) -- as
- * the button that shows their profile in the context column, then the
- * shared-content button (their media, files and links in the context column,
- * test round 1, T23), the call button (a voice call with the person),
- * Appearance, and More (clear this device's copy), sized and dressed as the
- * channel header's tools
- * (`channel-header` / `tool`). The visually hidden heading names the stage
- * and takes focus when the conversation is opened from the keyboard.
- */
+/** Conversation identity and actions; the hidden heading receives keyboard navigation focus. */
 export function ConversationHeader({
   accountId,
   contact,
@@ -46,6 +36,7 @@ export function ConversationHeader({
   onToggleAppearance(trigger: HTMLElement): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
+  const cameraAvailable = useCamera().available;
   const { messages } = useI18n();
   const text = messages.messages;
   const openModal = useUtilityStore((state) => state.openModal);
@@ -55,18 +46,27 @@ export function ConversationHeader({
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
   const status = shown.label;
 
+  const callButtons = [false, ...(cameraAvailable ? [true] : [])].map((video) => (
+    <span key={String(video)} data-scope="channel-header" data-part="tool"
+      className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
+    >
+      <DmCallButton peerAccountId={contact.accountId} name={name} video={video} />
+    </span>
+  ));
+  const clearConversation = (trigger: HTMLElement | null) => {
+    markConversationClearOpener(trigger, contact.accountId);
+    openModal({
+      kind: "clear-conversation",
+      target: { accountId, peerAccountId: contact.accountId },
+      origin: "conversation-clear-trigger",
+    });
+  };
+
   return (
     <>
-    <MobileHeaderPrimary>
-      <button type="button" className="mobile-message-person" aria-label={text.openProfile(name)}
-        data-focus-origin="conversation-profile-trigger" onClick={(event) => onShowProfile(event.currentTarget)}>
-        <HubAvatar seed={contact.accountId} name={name} presence={shown.dot} size="md" standalone={false} />
-        <span className="mobile-message-person-copy">
-          <span className="mobile-message-person-name" data-user-text="" dir="auto">{name}</span>
-          {status !== null && status.length > 0 && <span className="mobile-message-person-status" dir="auto">{status}</span>}
-        </span>
-      </button>
-    </MobileHeaderPrimary>
+    <MobileChatHeader name={name} subtitle={status} label={text.openProfile(name)}
+      avatar={<HubAvatar seed={contact.accountId} name={name} presence={shown.dot}
+        size="md" standalone={false} />} onOpen={onShowProfile} calls={callButtons} />
     <div data-scope="messages-header" data-part="root" data-view="classic"
       className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-root"
     >
@@ -116,7 +116,17 @@ export function ConversationHeader({
           )}
         </span>
       </button>
-      <MobileHeaderActions data-scope="messages-header" data-part="actions"
+      {isMobileRuntime() ? (
+        <MobileConversationActions actions={[
+          { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
+            run: () => onToggleShared() },
+          { id: "appearance", label: text.appearanceTitle, icon: <Paintbrush size={20} />,
+            run: onToggleAppearance },
+          { id: "clear", label: text.clearThisDeviceEllipsis, icon: <Eraser size={20} />,
+            danger: true, run: clearConversation },
+        ]} />
+      ) : (
+      <div data-scope="messages-header" data-part="actions"
         className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-actions"
       >
         <span data-scope="channel-header" data-part="tool" data-tool="shared"
@@ -131,11 +141,7 @@ export function ConversationHeader({
             onClick={onToggleShared}
           />
         </span>
-        <span data-scope="channel-header" data-part="tool"
-          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
-        >
-          <DmCallButton peerAccountId={contact.accountId} name={name} />
-        </span>
+        {callButtons}
         <span data-scope="channel-header" data-part="tool"
           className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
         >
@@ -148,7 +154,7 @@ export function ConversationHeader({
             onClick={(event) => onToggleAppearance(event.currentTarget)}
           />
         </span>
-        {!isMobileRuntime() && <span ref={moreTool} data-scope="channel-header" data-part="tool"
+        <span ref={moreTool} data-scope="channel-header" data-part="tool"
           className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
         >
           <HubMenu
@@ -159,17 +165,9 @@ export function ConversationHeader({
                 label: text.clearThisDeviceEllipsis,
                 tone: "danger",
                 icon: <Eraser aria-hidden="true" />,
-                onSelect: () => {
-                  markConversationClearOpener(
-                    moreTool.current?.querySelector("button") ?? null,
-                    contact.accountId,
-                  );
-                  openModal({
-                    kind: "clear-conversation",
-                    target: { accountId, peerAccountId: contact.accountId },
-                    origin: "conversation-clear-trigger",
-                  });
-                },
+                onSelect: () => clearConversation(
+                  moreTool.current?.querySelector("button") ?? null,
+                ),
               },
             ]}
             trigger={{
@@ -178,8 +176,9 @@ export function ConversationHeader({
               icon: <MoreHorizontal aria-hidden="true" />,
             }}
           />
-        </span>}
-      </MobileHeaderActions>
+        </span>
+      </div>
+      )}
     </div>
     </>
   );

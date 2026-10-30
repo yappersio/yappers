@@ -1,3 +1,4 @@
+import { BackupBuddyProfile } from "../../shared/backup/BackupBuddyProfile";
 import type { ReactNode } from "react";
 
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -65,6 +66,7 @@ export function ProfileSummary({
           {fields}
         </dl>
       )}
+      <BackupBuddyProfile peer={accountId} name={name} />
     </>
   );
 }

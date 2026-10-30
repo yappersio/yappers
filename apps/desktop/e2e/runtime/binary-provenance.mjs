@@ -157,7 +157,7 @@ async function assertRegularFile(file, location) {
   assert.equal(metadata.isFile(), true, `${location} must be a regular file`);
 }
 
-async function hashFileSha256(file) {
+export async function hashFileSha256(file) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");

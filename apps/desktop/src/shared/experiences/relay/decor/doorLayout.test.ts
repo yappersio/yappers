@@ -11,6 +11,12 @@ function shownHeight(entries: readonly DoorColumnEntry[], hidden: readonly numbe
 }
 
 describe("Relay door column overflow", () => {
+  it("reserves the measured full-size ghost cells before deciding whether footer decoration fits", () => {
+    const entries: DoorColumnEntry[] = ["door", "door", "door", "door"];
+    expect(doorColumnOverflow(entries, 0, 660, true)).toEqual([]);
+    const metrics = { ...DOOR_COLUMN, actions: 2 * DOOR_COLUMN.door + 6 };
+    expect(doorColumnOverflow(entries, 0, 660, true, metrics).length).toBeGreaterThan(0);
+  });
   it("settles people docked between doors at 576 px, and the result fits", () => {
     const hidden = doorColumnOverflow(DOCKED, 0, 576, true);
     expect(hidden.length).toBeGreaterThan(0);

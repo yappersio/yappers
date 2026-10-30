@@ -38,6 +38,7 @@ function call(overrides: Partial<DmCall> = {}): DmCall {
   return {
     callId: "1".repeat(32),
     peerAccountId: PEER,
+    video: false,
     direction: "outgoing",
     phase: "ringing",
     startedAtMs: 1_000,
@@ -59,6 +60,7 @@ function entry(
   return {
     callId: "2".repeat(32),
     peerAccountId: PEER,
+    video: false,
     direction,
     outcome,
     startedAtMs: 1_000,

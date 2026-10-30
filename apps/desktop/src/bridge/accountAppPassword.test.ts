@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAccount, importAccount } from "./backend";
+import { snapshotFixture } from "./boundaryValidation.fixtures";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -13,7 +14,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
-  vi.mocked(invoke).mockResolvedValue({ account: { state: "uninitialized", pairing: null } });
+  vi.mocked(invoke).mockImplementation(async (command) => command === "create_account"
+      ? { snapshot: snapshotFixture, verificationPositions: [0, 1, 2], backupWords: "test words" }
+      : snapshotFixture);
 });
 
 describe("creating an account", () => {

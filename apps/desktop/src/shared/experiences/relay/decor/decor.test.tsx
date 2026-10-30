@@ -225,7 +225,7 @@ describe("Relay door column", () => {
 describe("Relay place card", () => {
   const props = { space: { id: "tokyo", name: "Tokyo Crew", code: "TCR" }, place: defaultSpacePlace("tokyo") };
 
-  it("keeps the meta line and the sync row, states the refresh only while it is true, and says E2EE in full to assistive technology", () => {
+  it("keeps the meta line and a mounted status region, stating refresh only while it is true", () => {
     const ready = render(<SpaceHeader {...props} status="ready" />);
     expect(hasPart(ready, "space-header", "meta")).toBe(true);
     expect(textContent(byRole(ready, "status") as MarkupNode)).toBe("");
@@ -234,9 +234,7 @@ describe("Relay place card", () => {
     const failed = render(<SpaceHeader {...props} status="error" />, "tr");
     expect(textContent(byRole(failed, "status") as MarkupNode)).toBe("Yenilenemedi");
     expect(byRole(ready, "heading", "Tokyo Crew")).not.toBeNull();
-    const e2ee = findAll(parseMarkup(ready), { "data-scope": "space-header", "data-part": "e2ee" })[0];
-    expect(textContent(e2ee)).toBe("E2EEEnd-to-end encrypted");
-    expect(e2ee.children.find((child) => child.attrs["aria-hidden"] === "true" && textContent(child) === "E2EE")).toBeDefined();
+    expect(hasPart(ready, "space-header", "e2ee")).toBe(false);
   });
 
   it("states only the facts the app reports, in the meta line under the name", () => {
@@ -285,7 +283,7 @@ describe("Relay Space peek", () => {
 describe("Relay channel origin", () => {
   const props = { channel: { id: "c1", name: "genel" }, space: { id: "tokyo", name: "Tokyo Crew" }, place: defaultSpacePlace("tokyo") };
 
-  // THEME2: the origin is the small lime "#" tile only; the welcome and the encryption note are
+  // THEME2: the origin is the small lime "#" tile only; the welcome and start line are
   // the channel view's own lines in every look (features/scopedSpaces/ScopedChannelStart).
   it("draws the channel origin as a decorative mark, with no words of its own", () => {
     const root = parseMarkup(render(<ChannelStart {...props} />));

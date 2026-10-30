@@ -15,7 +15,7 @@
     box-sizing: content-box;
     margin: calc(-1 * var(--_frame-pad));
     padding: var(--_frame-pad);
-    border-radius: calc(var(--_tile-radius, var(--hub-radius-fixed-12)) + var(--_frame-pad));
+    border-radius: calc(var(--_tile-radius, var(--hub-radius-control)) + var(--_frame-pad));
     background: var(--hub-paint-features-dock-folder-art-1);
     pointer-events: none;
     transition: opacity var(--hub-motion-control) var(--hub-ease-standard);

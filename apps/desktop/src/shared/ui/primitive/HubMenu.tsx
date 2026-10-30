@@ -107,6 +107,7 @@ export type HubMenuTrigger =
       kind: "icon";
       icon: ReactNode;
       size?: "compact" | "default";
+      badge?: ReactNode;
     }
   | {
       kind: "custom";
@@ -887,7 +888,7 @@ function MenuButton({
         {label}
       </HubButton>
     ) : triggerKind.kind === "icon" ? (
-      <HubIconButton {...triggerProps} label={label} size={triggerKind.size}>
+      <HubIconButton {...triggerProps} label={label} size={triggerKind.size} badge={triggerKind.badge}>
         {triggerKind.icon}
       </HubIconButton>
     ) : (

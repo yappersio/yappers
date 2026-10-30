@@ -192,8 +192,15 @@ impl Fixture {
             config,
         )
         .await;
-        tokio::task::yield_now().await;
+        self.sessions_returned().await;
         report
+    }
+    /// Waits until neither device runs a session: a dialer can return while the session it
+    /// dialed still records and holds its reservation of the dialer.
+    async fn sessions_returned(&self) {
+        for app in &self.apps {
+            app.dm_history_sessions.wait_idle().await;
+        }
     }
 }
 
@@ -436,11 +443,12 @@ async fn edit_delete_and_read_reach_registered_sibling() {
     let edited = fixture.message(1, 104, LocalMessageDirection::Outgoing);
     let deleted = fixture.message(1, 105, LocalMessageDirection::Outgoing);
     let read = fixture.message(1, 106, LocalMessageDirection::Incoming);
+    let ahead = hub_core::time::unix_now_ms_saturating() + 6 * 60 * 1000;
     let edit = DmHistoryEdit {
         target: edited,
         edit_delivery_id: DeliveryId::from_bytes([107; 16]),
         edit_packet_id: PacketId::from_bytes([107; 32]),
-        edited_at_ms: 3_000,
+        edited_at_ms: ahead,
         text: DirectMessageText::new("edited history".to_owned()).unwrap(),
         ext: DmHistoryEditExt {
             direction: Some(hub_core::wire::ActivityDirection::SENT),
@@ -455,7 +463,7 @@ async fn edit_delete_and_read_reach_registered_sibling() {
             fixture.account,
             fixture.peer,
             &edit,
-            3_000,
+            ahead,
             &mut Entropy(111),
         )
         .unwrap();
@@ -492,7 +500,9 @@ async fn edit_delete_and_read_reach_registered_sibling() {
     assert!(
         page.messages
             .iter()
-            .any(|message| message.delivery_id == edited && message.text == "edited history")
+            .any(|message| message.delivery_id == edited
+                && message.text == "edited history"
+                && message.edited_at_ms == Some(ahead))
     );
     assert!(
         !page
@@ -698,6 +708,65 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
             .unwrap()
             .is_some()
     );
+    fixture.router.shutdown().await.unwrap();
+}
+
+/// F3: a peer's edit that reaches this device only on a sibling's history page, dated past this
+/// device's clock skew, is parked below this build's format, so the startup replay admits it
+/// once it is due.
+#[tokio::test]
+async fn a_peers_edit_not_due_yet_is_parked_until_the_startup_replay_admits_it() {
+    let fixture = Fixture::new().await;
+    let received = fixture.message(1, 120, LocalMessageDirection::Incoming);
+    let edited_at_ms =
+        hub_core::time::unix_now_ms().unwrap() + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 3_000;
+    let edit = DmHistoryEdit {
+        target: received,
+        edit_delivery_id: DeliveryId::from_bytes([121; 16]),
+        edit_packet_id: PacketId::from_bytes([121; 32]),
+        edited_at_ms,
+        text: DirectMessageText::new("edited ahead".to_owned()).unwrap(),
+        ext: DmHistoryEditExt {
+            direction: Some(hub_core::wire::ActivityDirection::RECEIVED),
+            ..Default::default()
+        },
+    };
+    // The sibling admitted it by its own clock, three seconds ahead of this device's.
+    fixture.apps[1]
+        .store()
+        .message_archive()
+        .admit_copied_edit(
+            &fixture.devices[1],
+            fixture.account,
+            fixture.peer,
+            &edit,
+            edited_at_ms,
+            &mut Entropy(122),
+        )
+        .unwrap();
+    assert!(fixture.sync().await.converged);
+    let edited = || {
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .edit(fixture.account, received)
+            .unwrap()
+    };
+    assert!(edited().is_none());
+    let replayable = fixture.apps[0]
+        .store()
+        .parked_history_page(hub_core::FORMAT_LEVEL, None)
+        .unwrap();
+    assert_eq!(replayable.rows.len(), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    super::parked::replay_parked_history(
+        &fixture.apps[0],
+        fixture.identities[0],
+        &fixture.devices[0],
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited().unwrap().edited_at_ms(), edited_at_ms);
     fixture.router.shutdown().await.unwrap();
 }
 
@@ -1020,6 +1089,7 @@ async fn simultaneous_cross_dials_converge_and_higher_device_can_nudge_again() {
         ),
     );
     assert!(a.is_ok() || b.is_ok(), "cross-dials: {a:?}, {b:?}");
+    fixture.sessions_returned().await;
     for app in &fixture.apps {
         assert!(
             app.store()
@@ -1036,7 +1106,6 @@ async fn simultaneous_cross_dials_converge_and_higher_device_can_nudge_again() {
                 .is_some()
         );
     }
-    tokio::task::yield_now().await;
     let higher = usize::from(fixture.devices[1].device_id() > fixture.devices[0].device_id());
     let lower = 1 - higher;
     let later = fixture.message(higher, 124, LocalMessageDirection::Outgoing);

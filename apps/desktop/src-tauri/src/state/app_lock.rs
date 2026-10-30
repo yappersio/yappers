@@ -193,6 +193,8 @@ pub(crate) enum AppLockErrorKind {
     /// An account restore is still finishing; the device keys stay as they
     /// are until it does.
     RestorePending,
+    /// Authenticated activity could not be saved; the timer must not forget this unlock.
+    ActivityNotSaved,
     /// A deadhand command's own refusal (`state/deadhand.rs`).
     Deadhand(DeadhandErrorKind),
     Failed,
@@ -214,6 +216,7 @@ impl AppLockErrorKind {
             Self::Conflict => "app_password_conflict",
             Self::SameAsDuress => "app_password_same_as_duress",
             Self::RestorePending => "app_password_restore_pending",
+            Self::ActivityNotSaved => "app_password_activity_not_saved",
             Self::Deadhand(kind) => kind.code(),
             Self::Failed => "app_password_failed",
         }
@@ -304,7 +307,7 @@ impl DesktopState {
             return Ok(AppUnlock::Duress);
         }
         self.app_lock.set_locked(false);
-        self.deadhand_wake();
+        self.deadhand_moved();
         Ok(AppUnlock::Unlocked {
             status: self.app_lock_status()?,
             keys_opened: keys_sealed,
@@ -519,8 +522,7 @@ impl DesktopState {
             .await
             .map_err(map_app_password_error)?;
         self.app_lock.set_locked(false);
-        self.deadhand_wake();
-
+        self.deadhand_moved();
         Ok(AppUnlock::Unlocked {
             status: self.app_lock_status()?,
             keys_opened: keys_sealed,
@@ -540,6 +542,7 @@ pub(super) fn map_app_password_error(error: AppPasswordError) -> DesktopStateErr
         AppPasswordError::Conflict => AppLockErrorKind::Conflict,
         AppPasswordError::SameAsDuress => AppLockErrorKind::SameAsDuress,
         AppPasswordError::RestorePending => AppLockErrorKind::RestorePending,
+        AppPasswordError::ActivityNotSaved => AppLockErrorKind::ActivityNotSaved,
         AppPasswordError::WorkerStopped
         | AppPasswordError::TriggersOff(_)
         | AppPasswordError::Unlock(_)

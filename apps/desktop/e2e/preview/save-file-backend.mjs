@@ -192,6 +192,10 @@ export function saveFileHandlers(context) {
       backupImportPending = true;
       return "3";
     },
+    preview_seed_backup(args) {
+      backupBuddies.splice(0, backupBuddies.length, ...structuredClone(args.buddies ?? []));
+      backupFriendsEnabled = args.enabled === true; ownBackupAtMs = Date.now(); return null;
+    },
     account_backup_status() {
       return backupStatus();
     },

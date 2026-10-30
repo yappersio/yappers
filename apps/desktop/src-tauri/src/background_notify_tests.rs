@@ -10,6 +10,8 @@ fn copy() -> NoticeCopy {
         mention_body: "{sender} mentioned you: {text}".into(),
         call_title: "{name} is calling".into(),
         call_title_hidden: "Incoming call".into(),
+        call_video_title: "{name} is video calling".into(),
+        call_video_title_hidden: "Incoming video call".into(),
         call_body: "Tap to answer".into(),
         locked_title: "Yappers".into(),
         locked_body: "You have new activity.".into(),
@@ -43,6 +45,17 @@ fn policy() -> Policy {
         enabled: true,
         show_content: true,
         do_not_disturb: false,
+        events_enabled: [
+            "directMessage",
+            "channelMessage",
+            "mention",
+            "reply",
+            "roleMention",
+            "spaceInvite",
+        ]
+        .into_iter()
+        .map(|kind| (kind.to_owned(), true))
+        .collect(),
         muted_spaces: vec![],
         muted_channels: vec![],
         muted_chats: vec![],
@@ -115,7 +128,10 @@ fn a_dm_notifies_only_from_an_unmuted_chat_with_notifications_on() {
         (unnamed.title.as_str(), unnamed.body.as_str()),
         ("Yappers", "hello")
     );
-    assert_eq!(call_notice(&rules, "p2", false).title, "Incoming call");
+    assert_eq!(
+        call_notice(&rules, "p2", false, false).title,
+        "Incoming call"
+    );
     rules.muted_chats = vec!["dm:p1".into()];
     assert!(!direct_open(&rules, "p1"));
     rules.muted_chats.clear();
@@ -158,9 +174,15 @@ fn notices_say_what_the_webview_would_and_nothing_while_locked() {
         channel_notice(&hidden, "s1", "c1", &message, false).body,
         "New mention"
     );
-    assert_eq!(call_notice(&hidden, "p1", false).title, "Incoming call");
-    assert_eq!(call_notice(&rules, "p1", false).title, "Ayşe is calling");
-    assert_eq!(call_notice(&rules, "p1", true).target, None);
+    assert_eq!(
+        call_notice(&hidden, "p1", false, false).title,
+        "Incoming call"
+    );
+    assert_eq!(
+        call_notice(&rules, "p1", false, false).title,
+        "Ayşe is calling"
+    );
+    assert_eq!(call_notice(&rules, "p1", true, false).target, None);
 }
 
 #[test]
@@ -315,4 +337,110 @@ fn a_call_screen_names_the_caller_only_with_content_shown_and_the_app_unlocked()
         None,
         "content hidden"
     );
+}
+
+fn invitation_text() -> String {
+    let endpoint = hub_net::IrohSecretKey::from_bytes(&[0x22; 32]).public();
+    let address = hub_net::IrohEndpointAddr::new(endpoint)
+        .with_ip_addr("127.0.0.1:49152".parse().expect("a local address"));
+    hub_app::ScopedJoinLink::new(
+        hub_core::ids::RoomId::from_bytes([0x11; 32]),
+        hub_core::ids::RoomOperationId::from_bytes([0x33; 32]),
+        hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x44; 32])),
+        hub_app::ScopedEndpointHint::from_endpoint_addr(&address).expect("a local hint"),
+    )
+    .into_text()
+    .expect("a canonical link")
+}
+
+#[test]
+fn registry_gates_keep_messages_and_space_invitations_independent() {
+    let mut rules = policy();
+    let invitation = invitation_text();
+    assert_eq!(direct_event_kind(&invitation), "spaceInvite");
+    assert_eq!(
+        direct_event_kind(&format!("A trip: **{invitation}**")),
+        "spaceInvite"
+    );
+    assert_eq!(
+        direct_event_kind(&format!("yappers://spaces/join?link={invitation}")),
+        "spaceInvite"
+    );
+    assert_eq!(direct_event_kind("yapjoin1:not-a-ticket"), "directMessage");
+
+    rules.events_enabled.insert("directMessage".into(), false);
+    assert!(!direct_message_open(&rules, "p1", "hello"));
+    assert!(direct_message_open(&rules, "p1", &invitation));
+    rules.events_enabled.insert("spaceInvite".into(), false);
+    assert!(!direct_message_open(&rules, "p1", &invitation));
+    rules.events_enabled.insert("directMessage".into(), true);
+    assert!(direct_message_open(&rules, "p1", "hello"));
+}
+
+#[test]
+fn disabled_message_events_do_not_notify_channels_or_publish_message_wakes() {
+    let mut rules = policy();
+    rules
+        .events_enabled
+        .values_mut()
+        .for_each(|enabled| *enabled = false);
+    assert_eq!(channel_level(&rules, "s1", "c1"), None);
+    assert!(!direct_message_open(&rules, "p1", "hello"));
+    assert!(!wake_interests(&rules).enabled);
+    rules.events_enabled.insert("spaceInvite".into(), true);
+    assert!(
+        !wake_interests(&rules).enabled,
+        "transport-only message wakes cannot identify an invitation before fetching its DM"
+    );
+    assert!(
+        direct_open(&rules, "p1"),
+        "incoming call admission remains independent of message news"
+    );
+    rules.events_enabled.insert("mention".into(), true);
+    assert!(wake_interests(&rules).enabled);
+    assert_eq!(channel_level(&rules, "s1", "c1"), Some(Level::All));
+}
+
+#[test]
+fn unknown_registry_kinds_fail_closed_and_the_registry_is_bounded() {
+    let mut rules = policy();
+    assert!(!rules.event_enabled("futureKind"));
+    rules.events_enabled = (0..65)
+        .map(|index| (format!("kind{index}"), true))
+        .collect();
+    assert!(!rules.bounded());
+}
+
+#[test]
+fn video_ring_copy_preserves_kind_when_names_are_hidden_or_locked() {
+    let rules = policy();
+    assert_eq!(
+        call_notice(&rules, "p1", false, true).title,
+        "Ay\u{015f}e is video calling"
+    );
+    assert_eq!(
+        call_notice(&rules, "p1", true, true).title,
+        "Incoming video call"
+    );
+    let mut hidden = rules;
+    hidden.show_content = false;
+    assert_eq!(
+        call_notice(&hidden, "p1", false, true).title,
+        "Incoming video call"
+    );
+}
+
+#[test]
+fn video_ring_keeps_its_kind_with_long_names_in_both_languages() {
+    let mut rules = policy();
+    rules.contacts.insert("p1".into(), "🦉".repeat(80));
+    for (template, kind) in [
+        ("{name} is video calling", "video"),
+        ("{name} görüntülü arıyor", "görüntülü"),
+    ] {
+        rules.copy.call_video_title = template.into();
+        let notice = call_notice(&rules, "p1", false, true);
+        assert!(notice.title.contains(kind));
+        assert!(notice.title.encode_utf16().count() <= 120);
+    }
 }

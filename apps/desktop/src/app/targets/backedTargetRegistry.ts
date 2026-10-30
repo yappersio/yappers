@@ -5,7 +5,7 @@ export const backedRouteTargets = [
   { kind: "workspaces", path: "/workspaces", placement: "anchored" },
   { kind: "spaces", path: "/spaces", placement: "entity" },
   { kind: "devices", path: "/devices", placement: "entity" },
-  { kind: "activity", path: "/activity", placement: "anchored" },
+  { kind: "activity", path: "/settings/diagnostics/delivery", placement: "anchored" },
   { kind: "settings", path: "/settings", placement: "anchored" },
 ] as const;
 

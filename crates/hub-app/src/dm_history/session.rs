@@ -298,6 +298,7 @@ pub(super) async fn run(
                                     remote.log_id,
                                     entry,
                                     admitted_at_ms,
+                                    hub_core::FORMAT_LEVEL,
                                 )?);
                                 continue;
                             }
@@ -346,6 +347,7 @@ pub(super) async fn run(
                                 remote.log_id,
                                 entry,
                                 admitted_at_ms,
+                                parked_level(&error),
                             )?);
                         }
                         Err(error) => return Err(error),
@@ -519,7 +521,19 @@ fn serve_page(
     Ok(page)
 }
 
-/// `entry` sealed for the parked-history table under its sibling source.
+/// The format level a refused entry is parked under: one below this build's for a peer's edit
+/// not due yet, so the startup replay (`super::parked`) admits it once it is due, and keeps it
+/// while it is still refused; this build's for an entry no retry admits.
+fn parked_level(error: &DmHistoryError) -> u32 {
+    match error {
+        DmHistoryError::Store(hub_store::MessageArchiveStoreError::EditNotDue { .. }) => {
+            hub_core::FORMAT_LEVEL - 1
+        }
+        _ => hub_core::FORMAT_LEVEL,
+    }
+}
+
+/// `entry` sealed for the parked-history table under its sibling source, at `format_level`.
 fn park_entry(
     device: &Arc<DeviceKeyBundle>,
     identity: LocalIdentity,
@@ -527,6 +541,7 @@ fn park_entry(
     log_id: hub_core::dm_history::DmHistoryLogId,
     entry: &hub_core::dm_history::DmHistoryEntry,
     admitted_at_ms: u64,
+    format_level: u32,
 ) -> Result<hub_store::PreparedParkedHistory, DmHistoryError> {
     Ok(hub_store::PreparedParkedHistory::new(
         device,
@@ -543,7 +558,7 @@ fn park_entry(
         },
         entry,
         admitted_at_ms,
-        hub_core::FORMAT_LEVEL,
+        format_level,
         &mut hub_crypto::OsEntropy,
     )?)
 }

@@ -1,3 +1,4 @@
+import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 // What this session knows of the files of direct messages it fetches (test round 1, T29h). The
 // conversation page names a file's state, but a fetch runs for minutes and ends without an event,
 // and the page is read again only for its newest messages. So every download goes through here:
@@ -175,6 +176,10 @@ export function createDmTransfers(dependencies: DmTransferDependencies): DmTrans
           outcome = { kind: "failed", code };
         }
       }
+      if (metadata.plaintextBytes >= 10 * 1024 * 1024 && (outcome.kind === "done" || outcome.kind === "failed")) publishInboxEvent(request.accountId, {
+        id: `download:${request.contentId}:${outcome.kind}`, kind: outcome.kind === "done" ? "downloadComplete" : "downloadFailed", at: Date.now(), actor: "", context: metadata.fileName,
+        source: { type: "status", key: `download:${request.contentId}`, route: `/messages/classic/${request.peerAccountId}` }, ext: {},
+      });
       dependencies.settled(request.accountId, request.peerAccountId);
       return outcome;
     },

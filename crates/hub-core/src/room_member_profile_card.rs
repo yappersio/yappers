@@ -38,8 +38,9 @@ use crate::{
     domain::ProfileDisplayName,
     ids::{AccountId, CiphertextBlobHash, ContentId, DeviceId, ManifestId, RoomId, RoomScopeId},
     limits::{
-        MAX_EXTENSION_ENTRIES, PROFILE_SMALL_AVATAR_BYTES, ROOM_MEMBER_PROFILE_CARD_BYTES,
-        ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES, ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
+        MAX_EXTENSION_ENTRIES, MAX_JS_SAFE_INTEGER, PROFILE_SMALL_AVATAR_BYTES,
+        ROOM_MEMBER_PROFILE_CARD_BYTES, ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES,
+        ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
     },
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -136,8 +137,8 @@ impl RoomMemberProfileCardUnsigned {
         if self.manifest_generation == 0 || self.signer_device_generation == 0 {
             return Err(RoomMemberProfileCardShapeError::ZeroGeneration);
         }
-        if self.profile_revision == 0 {
-            return Err(RoomMemberProfileCardShapeError::ZeroProfileRevision);
+        if self.profile_revision == 0 || self.profile_revision > MAX_JS_SAFE_INTEGER {
+            return Err(RoomMemberProfileCardShapeError::InvalidProfileRevision);
         }
         let name = self.display_name.as_str();
         if name.is_empty() || name.chars().any(char::is_control) {
@@ -235,8 +236,8 @@ pub enum RoomMemberProfileCardShapeError {
     ZeroSelector,
     #[error("room member profile card generations must be nonzero")]
     ZeroGeneration,
-    #[error("room member profile card profile revision must be nonzero")]
-    ZeroProfileRevision,
+    #[error("room member profile card profile revision must be 1 to 2^53 - 1")]
+    InvalidProfileRevision,
     #[error("room member profile card display name must be nonempty without control characters")]
     InvalidDisplayName,
     #[error("room member profile card issue time must be nonzero")]

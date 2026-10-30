@@ -33,6 +33,9 @@ pub enum StateInvalidationScope {
     Space {
         room_id: RoomId,
     },
+    SpaceReports {
+        room_id: RoomId,
+    },
     SpaceChannel {
         room_id: RoomId,
         channel_id: RoomChannelId,

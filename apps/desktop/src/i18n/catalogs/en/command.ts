@@ -53,6 +53,7 @@ export const commandMessages = {
     contribution: ["File sharing", "How much of others' files you keep", "storage"] as const,
     network: ["Relays", "The relays that carry your connections", "network", "relay"] as const,
     devices: ["Devices", "This account's devices", "admin"] as const,
+    diagnostics: ["Diagnostics", "Delivery log and device diagnostics", "delivery", "logs"] as const,
     about: ["About", "Versions and diagnostics", "schema", "diagnostics"] as const,
   },
   actions: {

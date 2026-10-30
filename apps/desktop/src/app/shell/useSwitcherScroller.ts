@@ -95,6 +95,11 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
     const observer = new ResizeObserver(() => {
       update();
       keepFocus();
+      const focused = document.activeElement;
+      if (currentId && !(focused instanceof HTMLElement && scroller.contains(focused))) {
+        const current = scroller.querySelector<HTMLElement>(`[data-switcher-item="${CSS.escape(currentId)}"]`);
+        if (current) reveal(scroller, current.closest<HTMLElement>('[data-part="entry"]') ?? current, vertical, true);
+      }
     });
     observer.observe(scroller);
     for (const child of scroller.children) observer.observe(child);
@@ -105,7 +110,7 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
       stopWheel();
       observer.disconnect();
     };
-  }, [ref, vertical, contentKey]);
+  }, [ref, vertical, contentKey, currentId]);
 
   useEffect(() => {
     const scroller = ref.current;
@@ -169,7 +174,7 @@ function bandOf(list: HTMLElement, vertical: boolean): Band {
  * its items: the shell's titlebar keeps presses on its gaps for the window drag, so the items'
  * list sees none of them there (owner 2026-10-03). `over` says whether the wheel was over the
  * list's own items or elsewhere in the band. A control of another region over the band (the
- * search pill, the window controls) keeps its wheel.
+ * search button, the window controls) keeps its wheel.
  */
 export function listenBandWheel(
   list: HTMLElement,

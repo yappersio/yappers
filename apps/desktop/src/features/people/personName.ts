@@ -8,36 +8,68 @@
 
 import { useMemo } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import { shortId } from "../../shared/format/shortId";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 
-/** Every Space member and voice participant display name the query store holds, by account id (pure). */
-export function knownMemberNames(entries: Readonly<Record<string, ScopedQueryEntry>>): ReadonlyMap<string, string> {
+export type MemberNameEntry = Extract<ScopedQueryEntry, {
+  kind: "members" | "voiceParticipants";
+}>;
+
+/** O(query entries): selection never walks a member or participant array. */
+export function selectMemberEntries(
+  entries: Readonly<Record<string, ScopedQueryEntry>>,
+): readonly MemberNameEntry[] {
+  return Object.values(entries).filter((entry): entry is MemberNameEntry =>
+    entry.kind === "members" || entry.kind === "voiceParticipants",
+  );
+}
+
+export function memberNamesFromEntries(
+  entries: readonly MemberNameEntry[],
+): ReadonlyMap<string, string> {
   const names = new Map<string, string>();
-  const add = (accountId: string, displayName: string | null) => {
-    const name = displayName?.trim() ?? "";
-    if (name.length > 0 && !names.has(accountId)) names.set(accountId, name);
-  };
-  for (const entry of Object.values(entries)) {
-    if (entry.kind === "members") for (const member of entry.members) add(member.accountId, member.displayName);
-    if (entry.kind === "voiceParticipants") {
-      for (const participant of entry.participants) add(participant.accountId, participant.displayName);
+  for (const entry of entries) {
+    const people = entry.kind === "members" ? entry.members : entry.participants;
+    for (const person of people) {
+      const name = person.displayName?.trim() ?? "";
+      if (name && !names.has(person.accountId)) names.set(person.accountId, name);
     }
   }
   return names;
 }
 
-/** The name People shows for `contact` (pure; the fallback order above). */
-export function contactDisplayName(contact: ContactSnapshot, memberNames: ReadonlyMap<string, string>): string {
+/** Every known member/voice name; callers that subscribe should select entry identities first. */
+export function knownMemberNames(
+  entries: Readonly<Record<string, ScopedQueryEntry>>,
+): ReadonlyMap<string, string> {
+  return memberNamesFromEntries(selectMemberEntries(entries));
+}
+
+/** Known contact/member name, without the directory's short-id fallback. */
+export function contactKnownName(
+  contact: ContactSnapshot,
+  memberNames: ReadonlyMap<string, string>,
+): string {
   const own = contact.profile?.displayName.trim() ?? "";
-  if (contact.state === "accepted" && own.length > 0) return own;
-  return memberNames.get(contact.accountId) ?? (own.length > 0 ? own : shortId(contact.accountId));
+  const member = memberNames.get(contact.accountId)?.trim() ?? "";
+  return contact.state === "accepted" ? own || member : member || own;
+}
+
+/** The name People shows, including its directory-only id fallback. */
+export function contactDisplayName(
+  contact: ContactSnapshot,
+  memberNames: ReadonlyMap<string, string>,
+): string {
+  return contactKnownName(contact, memberNames) || shortId(contact.accountId);
 }
 
 /** `knownMemberNames` of the query store, kept current. */
 export function useKnownMemberNames(): ReadonlyMap<string, string> {
-  const entries = useStore(scopedSpaceQueryStore, (state) => state.entries);
-  return useMemo(() => knownMemberNames(entries), [entries]);
+  const entries = useStore(scopedSpaceQueryStore, useShallow((state) =>
+    selectMemberEntries(state.entries),
+  ));
+  return useMemo(() => memberNamesFromEntries(entries), [entries]);
 }

@@ -1,3 +1,4 @@
+import { publishInboxEvent } from "../../../app/notifications/inboxPublisher";
 // Mounts the DM call owner (`dmCallOwner.ts`) for the calling component's lifetime, restarted per
 // account, on the real app: the bridge's listeners, the notification preferences, the applied
 // look's sound palette, the system notifier and the toast deck. It also watches for a voice call
@@ -24,7 +25,7 @@ import type { MessageCatalog } from "../../../i18n/types";
 import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { watchAudioDevices } from "../../calls/audioDeviceNotice";
-import { setCallMessages } from "../../calls/callMessages";
+import { setCallMessages } from "../../../i18n/callMessages";
 import { watchVoiceLoss } from "../../calls/voiceLossNotice";
 import {
   fetchScopedSpaceChannels,
@@ -32,6 +33,8 @@ import {
 } from "../../scopedSpaces/scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
+
+import { useDmVideoIntent } from "./useDmVideoIntent";
 
 import { createDmCallRinger } from "./dmCallAlerts";
 import { refreshDmCallState } from "./dmCallActions";
@@ -75,12 +78,28 @@ function createProductionOwner(messages: () => MessageCatalog): DmCallOwner {
     attended: () => windowAttention.attended(),
     messages,
     peerName: peerNameOf,
+    missed: entry => {
+      const accountId = dmCallStore.getState().accountId;
+      if (accountId) publishInboxEvent(accountId, {
+        id: `missed:${entry.callId}`,
+        kind: "missedCall",
+        at: entry.endedAtMs,
+        actor: peerNameOf(entry.peerAccountId),
+        context: "",
+        source: {
+          type: "call", peer: entry.peerAccountId, callId: entry.callId,
+          endedAt: entry.endedAtMs, video: entry.video,
+        },
+        ext: {},
+      });
+    },
     notify: (notice) => void toast.show(notice),
     onShown: onWindowShown,
   });
 }
 
 export function useDmCallOwner(accountId: string): void {
+  useDmVideoIntent();
   const { messages } = useI18n();
   const latest = useRef(messages);
   latest.current = messages;

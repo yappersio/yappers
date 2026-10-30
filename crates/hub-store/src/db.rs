@@ -27,6 +27,12 @@ pub struct Store {
     handled_generation: AtomicU64,
     reopen_handling: Mutex<u64>,
     pub(crate) vault_guard: Mutex<()>,
+    pub(crate) report_maintenance:
+        Mutex<std::collections::BTreeMap<Option<hub_core::ids::RoomId>, u64>>,
+    #[cfg(test)]
+    pub(crate) report_room_scans: AtomicU64,
+    #[cfg(test)]
+    pub(crate) report_global_scans: AtomicU64,
     pub(crate) account_backup_guard: Mutex<()>,
     /// Local restore capabilities cannot cross a store open/restart.
     pub(crate) restore_activation_owner: std::sync::Arc<()>,
@@ -145,6 +151,11 @@ impl Store {
             handled_generation: AtomicU64::new(0),
             reopen_handling: Mutex::new(0),
             vault_guard: Mutex::new(()),
+            report_maintenance: Mutex::new(Default::default()),
+            #[cfg(test)]
+            report_room_scans: AtomicU64::new(0),
+            #[cfg(test)]
+            report_global_scans: AtomicU64::new(0),
             account_backup_guard: Mutex::new(()),
             restore_activation_owner: std::sync::Arc::new(()),
             restored_history_audit: Mutex::new(None),

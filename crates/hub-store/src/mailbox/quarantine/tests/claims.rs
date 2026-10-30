@@ -252,3 +252,43 @@ fn cancelled_format_claim_retries_later_until_real_interpretation_advances_marke
             .is_empty()
     );
 }
+
+#[test]
+fn held_copies_wait_for_their_due_time_and_keep_the_claim_backoff_once_due() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let account = AccountId::from_bytes([1; 32]);
+    let server = StoreId::from_bytes([2; 16]);
+    let mailbox = store.mailbox();
+    // Held again on a later fetch, a copy keeps one row.
+    for now in [1, 2] {
+        mailbox
+            .hold_copy_until_due(account, server, &copy(1), 50_000, now)
+            .unwrap();
+    }
+    let claim = |now, trigger| {
+        mailbox
+            .claim_quarantine_page(account, now, None, trigger, 64, 1024 * 1024)
+            .unwrap()
+    };
+    assert!(
+        claim(49_999, QuarantineTrigger::KeysChanged)
+            .rows
+            .is_empty()
+    );
+    assert!(claim(49_999, QuarantineTrigger::Due).rows.is_empty());
+    let due = claim(50_000, QuarantineTrigger::Due);
+    assert_eq!((due.scanned, due.rows.len()), (1, 1));
+    assert_eq!(due.rows[0].state, QuarantineState::NOT_DUE);
+    // Refused again once due, it keeps the claim's backoff, not its due time now past.
+    mailbox
+        .hold_copy_until_due(account, server, &copy(1), 50_000, 50_000)
+        .unwrap();
+    assert!(claim(50_001, QuarantineTrigger::Due).rows.is_empty());
+    let expired = 10_000_000 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1;
+    assert!(claim(expired, QuarantineTrigger::Due).rows.is_empty());
+    let cleaned = mailbox
+        .cleanup_receive_evidence(account, EvidencePool::Contact, expired, None)
+        .unwrap();
+    assert_eq!(cleaned.removed, 1);
+}

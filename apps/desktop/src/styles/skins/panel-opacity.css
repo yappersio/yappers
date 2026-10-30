@@ -3,8 +3,15 @@
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
   .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
   .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
-  .hub-scope-shell.hub-part-root :is(.hub-scope-shell.hub-part-nav, .hub-scope-shell.hub-part-stage,
+  .hub-scope-shell.hub-part-root :is(.hub-scope-shell.hub-part-nav,
     .hub-scope-shell.hub-part-stage-content) {
+  background: transparent;
+}
+
+/* Aperture's separate stage is now a panel owner, alongside its aside. */
+:root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
+  .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-scope-shell.hub-part-root .hub-scope-shell.hub-part-stage {
   background: transparent;
 }
 
@@ -26,7 +33,7 @@
 }
 
 /* Activity, Devices, Settings and Space edge states need one reading plate in Sky and Night.
- * Lens's sheet, Pixel's/Relay's layout and Horizon's stage pane already provide theirs. A Space's
+ * Lens's stage, Pixel's/Relay's layout and Horizon's stage pane already provide theirs. A Space's
  * edge state (no channels, an error) sits in the live scene's host, never over bare art. */
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark)
   .hub-scope-shell.hub-part-root
@@ -87,14 +94,14 @@
   background: color-mix(in srgb, var(--hub-surface-raised) var(--hub-panel-opacity), transparent);
 }
 
-/* Aperture's stage and dock share one physical sheet. Its own paint already supplies the
- * reading/aside tint, so channel and header fills must not compound it to 99% opacity. */
+/* Aperture's stage owns one reading plate; its aside owns a separate plate.
+ * Nested chat/header fills must not compound that reading alpha. */
 :root:is(.hub-look-lens-light, .hub-look-lens-dark) {
   .hub-scope-shell.hub-part-root .hub-scope-lens-sheet.hub-part-root
     :is(.hub-scope-space-channel.hub-part-root,
-    .hub-scope-shell.hub-part-stage-header),
-  .hub-scope-shell.hub-part-root .hub-scope-lens-sheet.hub-part-root .hub-scope-shell.hub-part-context
-    > .hub-scope-sheet.hub-part-content[role="complementary"] {
+    .hub-scope-messages-conversation.hub-part-root,
+    .hub-scope-shell.hub-part-stage-header,
+    .hub-scope-shell.hub-part-stage-content:has(> .hub-scope-people-stage.hub-part-body)) {
     background: transparent;
   }
 }

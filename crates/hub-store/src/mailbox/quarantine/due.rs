@@ -101,6 +101,7 @@ impl MailboxRepository<'_> {
             if now_ms < header.not_after
                 && row.next_retry_ms <= now_ms
                 && (row.state == QuarantineState::PENDING_KEYS
+                    || row.state == QuarantineState::NOT_DUE
                     || row.format_level < hub_core::FORMAT_LEVEL)
             {
                 page.rows.push(row);

@@ -359,6 +359,9 @@ pub(crate) use priority_runtime::SessionBudgetSnapshot;
 use reconcile_book::{RetryBook, RetryStore, RoomWork, ServingSessions};
 const CANDIDATE_EXAMINED_BUDGET: usize = 128;
 
+use hub_core::room_scoped_session::{
+    RoomScopedJoinLinkDisplayName, RoomScopedJoinLinkNote, typed_join_link_text,
+};
 use hub_room::GovernanceState;
 use hub_store::{LocalIdentity, RoomAccountAuthorityStamp};
 use hub_viewbase::SpaceDirectoryReduction;
@@ -1158,8 +1161,8 @@ enum RuntimeCommand {
         join_link: ScopedJoinLink,
         reservation: crate::action_limits::ActionReservation,
         cancel: CancellationToken,
-        display_name: Option<String>,
-        note: Option<String>,
+        display_name: Option<RoomScopedJoinLinkDisplayName>,
+        note: Option<RoomScopedJoinLinkNote>,
         /// #35: when this device first asked, when it asks again.
         pending_since_ms: Option<u64>,
         reply: oneshot::Sender<Result<ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError>>,
@@ -1547,6 +1550,8 @@ impl ScopedRoomSessionClient {
         {
             return Ok(ScopedJoinLinkRedemption::Joined(room_id));
         }
+        let (display_name, note) = typed_join_link_text(display_name.as_deref(), note.as_deref())
+            .map_err(ScopedJoinError::from)?;
         let reservation =
             app.reserve_space_action(join_link.room_id())
                 .map_err(|error| match error {
@@ -6938,8 +6943,8 @@ async fn join_link_redemption_attempt_outcome(
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
-    display_name: Option<String>,
-    note: Option<String>,
+    display_name: Option<RoomScopedJoinLinkDisplayName>,
+    note: Option<RoomScopedJoinLinkNote>,
     pending_since_ms: Option<u64>,
 ) -> OutboundAttemptOutcome {
     OutboundAttemptOutcome::JoinLinkRedemption(
@@ -6979,8 +6984,8 @@ async fn run_join_link_redemption_attempt(
     dialer: Arc<dyn ScopedDialer>,
     device: Arc<DeviceKeyBundle>,
     join_link: ScopedJoinLink,
-    display_name: Option<String>,
-    note: Option<String>,
+    display_name: Option<RoomScopedJoinLinkDisplayName>,
+    note: Option<RoomScopedJoinLinkNote>,
     pending_since_ms: Option<u64>,
 ) -> Result<JoinLinkRedemptionOutcome, ScopedJoinLinkRedemptionError> {
     let remote = join_link.issuer_endpoint_hint().endpoint_addr()?;

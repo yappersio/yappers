@@ -157,6 +157,7 @@ pub struct DmCallView {
     pub owner: DmCallOwner,
     pub call_id: DmCallId,
     pub peer_account_id: AccountId,
+    pub video: bool,
     pub direction: DmCallDirection,
     pub phase: DmCallPhase,
     /// When the call started ringing here, in Unix milliseconds.
@@ -200,6 +201,7 @@ pub struct DmCallRecord {
     pub end_reason: Option<DmCallEndReason>,
     pub call_id: DmCallId,
     pub peer_account_id: AccountId,
+    pub video: bool,
     pub direction: DmCallDirection,
     pub outcome: DmCallOutcome,
     /// When the call started ringing here, in Unix milliseconds.
@@ -317,14 +319,15 @@ impl DmCallTransport {
         call_id: DmCallId,
         peer_account_id: AccountId,
         target: RingTarget,
+        video: bool,
     ) -> Result<RingSession, RingDialFailure> {
         match (&*self, target) {
             (Self::Live(live), RingTarget::Live(entry)) => {
-                live.dial(app, call_id, peer_account_id, entry).await
+                live.dial(app, call_id, peer_account_id, entry, video).await
             }
             #[cfg(test)]
             (Self::Memory(memory), RingTarget::Memory(device_id)) => {
-                memory.dial(call_id, device_id).await
+                memory.dial(call_id, device_id, video).await
             }
             #[cfg(test)]
             _ => Err(RingDialFailure::Unreachable),
@@ -339,6 +342,7 @@ impl LiveTransport {
         call_id: DmCallId,
         peer_account_id: AccountId,
         entry: ActiveDeviceEntry,
+        video: bool,
     ) -> Result<RingSession, RingDialFailure> {
         let prepared = match prepare_ring(
             app,
@@ -348,6 +352,7 @@ impl LiveTransport {
             call_id,
             peer_account_id,
             &entry,
+            video,
         )
         .await
         {
@@ -620,7 +625,7 @@ impl DmCallUseCases {
         media: LiveAudioMediaIo,
     ) -> Result<DmCallView, DmCallError> {
         let owner = self.owner().ok_or(DmCallError::NetworkUnavailable)?;
-        self.start_for_owner(owner, peer_account_id, media)
+        self.start_for_owner(owner, peer_account_id, media, false)
     }
 
     pub fn start_for_owner(
@@ -628,6 +633,7 @@ impl DmCallUseCases {
         expected: DmCallOwner,
         peer_account_id: AccountId,
         media: LiveAudioMediaIo,
+        video: bool,
     ) -> Result<DmCallView, DmCallError> {
         // Listen before the first authority read: a decision racing it remains queued.
         let invalidations = self.app.subscribe_state_invalidations();
@@ -668,6 +674,7 @@ impl DmCallUseCases {
             owner,
             call_id,
             peer_account_id,
+            video,
             direction: DmCallDirection::Outgoing,
             phase: DmCallPhase::Ringing,
             started_at_ms: wall_ms(),
@@ -828,14 +835,16 @@ const fn is_ringing_here(view: DmCallView) -> bool {
 /// answers busy.
 pub(crate) fn ring_arrived(app: &Arc<HubApp>, session: LiveAudioSession<HubAudioAuthority>) {
     let peer_account_id = session.authorization().peer_account_id();
-    let call_id = session
-        .transcript()
-        .hello_transcript
-        .initiator_hello
-        .parameters
-        .context
-        .session_id;
-    incoming_ring(app, RingSession::Live(session), peer_account_id, call_id);
+    let hello = &session.transcript().hello_transcript.initiator_hello;
+    let call_id = hello.parameters.context.session_id;
+    let video = hello.ext.video.is_some();
+    incoming_ring(
+        app,
+        RingSession::Live(session),
+        peer_account_id,
+        call_id,
+        video,
+    );
 }
 
 fn incoming_ring(
@@ -843,6 +852,7 @@ fn incoming_ring(
     session: RingSession,
     peer_account_id: AccountId,
     call_id: DmCallId,
+    video: bool,
 ) {
     let invalidations = app.subscribe_state_invalidations();
     let peer_authority = app.subscribe_peer_authority_changes();
@@ -880,6 +890,7 @@ fn incoming_ring(
         owner,
         call_id,
         peer_account_id,
+        video,
         direction: DmCallDirection::Incoming,
         phase: DmCallPhase::Ringing,
         started_at_ms: now_ms,
@@ -932,6 +943,7 @@ fn incoming_ring(
             end_reason: None,
             call_id,
             peer_account_id,
+            video,
             direction: DmCallDirection::Incoming,
             outcome: DmCallOutcome::Busy,
             started_at_ms: now_ms,
@@ -1208,6 +1220,7 @@ impl Call {
                 self.view.call_id,
                 self.view.peer_account_id,
                 target.clone(),
+                self.view.video,
             );
             let dialed = dialed.clone();
             self.dials.push(tokio::spawn(async move {
@@ -1494,6 +1507,7 @@ impl Call {
             end_reason: self.end_reason,
             call_id: self.view.call_id,
             peer_account_id: self.view.peer_account_id,
+            video: self.view.video,
             direction: self.view.direction,
             outcome,
             started_at_ms: self.view.started_at_ms,

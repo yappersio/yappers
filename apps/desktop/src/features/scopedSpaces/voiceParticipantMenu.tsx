@@ -22,6 +22,8 @@ export interface VoiceParticipantMenuInput {
   failureCode: string | null;
   /** The person actions below the volume: Message, Add friend, Block, ...; none outside a Space. */
   relationItems: readonly HubMenuEntry[];
+  /** The person's link in words ("Direct · 37 ms"), the menu's first line; none without a link. */
+  detail?: string | null;
   onVolumeChange(gainPercent: number): void;
   onVolumeCommit(gainPercent: number): void;
   onToggleMute(): void;
@@ -33,8 +35,8 @@ export function volumeFailureText(code: string, text: VoiceText): string {
 }
 
 export function voiceParticipantMenuEntries(input: VoiceParticipantMenuInput): HubMenuEntry[] {
-  const { text, volume, failureCode, relationItems } = input;
-  const entries: HubMenuEntry[] = [
+  const { text, volume, failureCode, relationItems, detail } = input;
+  const own: HubMenuEntry[] = [
     {
       kind: "slider",
       id: "volume",
@@ -59,6 +61,9 @@ export function voiceParticipantMenuEntries(input: VoiceParticipantMenuInput): H
       onSelect: input.onToggleMute,
     },
   ];
+  // The link's words head the menu: the tile's mark shows them only to a pointer.
+  const entries: HubMenuEntry[] = detail
+    ? [{ kind: "group", id: "link", label: detail, items: own }] : own;
   if (relationItems.length > 0) {
     entries.push({ kind: "separator", id: "person" }, ...relationItems);
   }

@@ -31,7 +31,7 @@ mod last_resort;
 pub(crate) mod trusted;
 pub(crate) mod unreachable;
 
-use std::{net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, net::IpAddr, sync::OnceLock, time::Duration};
 
 use hub_core::limits::RELAY_URL_BYTES;
 use iroh::{
@@ -380,18 +380,64 @@ pub fn bundled_pkarr_relays() -> Vec<Url> {
         .collect()
 }
 
-/// The relays of last resort (Wave R3): n0's public relays, which iroh
-/// names. n0 offers them for development, so they come in only while none
-/// of our relays, nor any custom one, connects (`last_resort`), and leave as
-/// soon as one of ours answers again. A build with the test-only
-/// `swarm-hooks` feature can name others (`crate::swarm_hooks`).
+/// The relays of last resort (Wave R3): n0's public relays ([`n0_relay_map`]).
+/// n0 offers them for development, so they come in only while none of our
+/// relays, nor any custom one, connects (`last_resort`), and leave as soon as
+/// one of ours answers again; never in privacy mode ([`last_resort_allowed`]).
+/// A build with the test-only `swarm-hooks` feature can name others
+/// (`crate::swarm_hooks`).
 #[must_use]
 pub fn last_resort_relay_map() -> RelayMap {
     #[cfg(feature = "swarm-hooks")]
     if let Some(urls) = crate::swarm_hooks::last_resort_relays() {
         return urls.into_iter().collect();
     }
+    n0_relay_map()
+}
+
+/// n0's public relays, which iroh names: the last resort outside privacy mode.
+pub(crate) fn n0_relay_map() -> RelayMap {
     iroh::defaults::prod::default_relay_map()
+}
+
+/// Whether `relay` is one of n0's: its host is one that iroh's n0 relay maps name
+/// (production and staging), whatever its case, trailing dot, port or path. An IP literal
+/// never is: only DNS could tell which addresses are n0's.
+pub(crate) fn is_n0_relay(relay: &RelayUrl) -> bool {
+    static HOSTS: OnceLock<BTreeSet<String>> = OnceLock::new();
+    let hosts = HOSTS.get_or_init(|| {
+        n0_relay_map()
+            .urls::<Vec<RelayUrl>>()
+            .into_iter()
+            .chain(iroh::defaults::staging::default_relay_map().urls::<Vec<_>>())
+            .filter_map(|url| relay_domain(&url))
+            .collect()
+    });
+    relay_domain(relay).is_some_and(|domain| hosts.contains(&domain))
+}
+
+/// `relay`'s domain, lowercase and without a trailing dot; none for an IP literal.
+fn relay_domain(relay: &RelayUrl) -> Option<String> {
+    match relay.host()? {
+        url::Host::Domain(domain) => Some(domain.trim_end_matches('.').to_ascii_lowercase()),
+        url::Host::Ipv4(_) | url::Host::Ipv6(_) => None,
+    }
+}
+
+/// Whether an endpoint bound in `mode` may take the relays of last resort: the public mode
+/// only. Privacy mode never uses n0's relays, not even as the last resort (R7-4, owner
+/// decision 2026-10-30): with none of its own relays reachable it stays unreachable, and
+/// the local mode uses no relay. A `swarm-hooks` build whose run names its own stand-in
+/// (`crate::swarm_hooks`) takes it in privacy mode as well: its relay-only bots stand in for
+/// devices on separate networks, and the stand-in is the run's own loopback relay.
+#[must_use]
+pub fn last_resort_allowed(mode: crate::EndpointMode) -> bool {
+    #[cfg(feature = "swarm-hooks")]
+    if mode == crate::EndpointMode::RelayOnly && crate::swarm_hooks::last_resort_relays().is_some()
+    {
+        return true;
+    }
+    mode == crate::EndpointMode::Public
 }
 
 /// The build's default relays: the bundled operator relays

@@ -20,7 +20,7 @@
 // From the console: `__HUB_PREVIEW__.backend.screenShare` has `endStream(personKey)`,
 // `startStream(personKey)`, `sharerNotice(kind)`, `viewerNotice(kind)` and `endWatch(reason)`.
 
-import { accountId, channelId, deviceId, spaceId } from "./ids.mjs";
+import { accountId, channelId, deviceId, spaceId, hexId } from "./ids.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
 
 export const SCREEN_SHARE_CHANGED_EVENT = "screen-share-changed";
@@ -117,7 +117,7 @@ function samePlace(left, right) {
  * can stand in for both.
  */
 export function screenShareBackend(context, options = {}) {
-  const script = context.world.screenShare ?? null;
+  const script = context.world.screenShare ?? {};
   const setTimer = options.setInterval ?? ((callback, ms) => globalThis.setInterval(callback, ms));
   const clearTimer = options.clearInterval ?? ((timer) => globalThis.clearInterval(timer));
   const feedSource = () => options.feed ?? globalThis.__HUB_SCREEN_SHARE_FEED__ ?? null;
@@ -131,6 +131,7 @@ export function screenShareBackend(context, options = {}) {
     streamVolume: { gainPercent: 100, muted: false },
     live: null,
     watch: null,
+    watches: new Map(),
     stopped: new Set(),
     started: 0,
   };
@@ -156,6 +157,7 @@ export function screenShareBackend(context, options = {}) {
 
   /** The voice device of a scripted streamer in its channel, `null` while it is not there. */
   function streamerPeer(streamer) {
+    if (streamer.peer) return streamer.peer;
     const space = context.state.spaces.find((each) => each.spaceId === spaceId(streamer.space));
     const channel = space?.channels.find(
       (each) => each.channelId === channelId(streamer.space, streamer.channel),
@@ -173,8 +175,8 @@ export function screenShareBackend(context, options = {}) {
     return (script?.streamers ?? [])
       .filter(
         (streamer) =>
-          spaceId(streamer.space) === space &&
-          channelId(streamer.space, streamer.channel) === channel &&
+          (streamer.spaceId ?? spaceId(streamer.space)) === space &&
+          (streamer.channelId ?? channelId(streamer.space, streamer.channel)) === channel &&
           !state.stopped.has(streamer.person),
       )
       .map(streamerPeer)
@@ -198,27 +200,31 @@ export function screenShareBackend(context, options = {}) {
     return { accountId: peerAccountId, deviceId: deviceId(script.dmPeer) };
   }
 
+  const specOf = peer => script.dmSource && accountId(script.dmPeer) === peer.accountId
+    ? { source: script.dmSource, portrait: false } : (script.streamers ?? []).find(spec => {
+    const source = streamerPeer(spec); return source && samePeer(source, peer);
+  });
   /** The streams the call's peers announced, with what each carries. */
   function announcedStreams() {
     const place = callPlace();
     if (place === null) return [];
     // A scripted streamer's stream has sound: the stage shows its volume.
-    const info = (generation) => ({
+    const info = (generation, peer) => ({
       generation,
       codec: "vp8",
       width: 1_280,
       height: 720,
       fps: 15,
-      audio: true,
-      source: "screen",
+      audio: specOf(peer)?.source !== "camera",
+      source: specOf(peer)?.source ?? "screen",
     });
     if (place.kind === "voice") {
       return streamersIn(place.spaceId, place.channelId)
         .filter((peer) => !samePeer(peer, localPeer()))
-        .map((sharer) => ({ sharer, info: info(generationOf(sharer)) }));
+        .map((sharer) => ({ sharer, info: info(generationOf(sharer), sharer) }));
     }
     const peer = dmPeerDevice(place.peerAccountId);
-    return peer === null ? [] : [{ sharer: peer, info: info(generationOf(peer)) }];
+    return peer === null ? [] : [{ sharer: peer, info: info(generationOf(peer), peer) }];
   }
 
   function liveView() {
@@ -260,7 +266,7 @@ export function screenShareBackend(context, options = {}) {
       streamAudio: state.streamAudio,
       streamVolume: { ...state.streamVolume },
       presets: screenSharePresets({ privacyMode: state.privacyMode }),
-      camera: false,
+      camera: true,
     };
   }
 
@@ -348,21 +354,24 @@ export function screenShareBackend(context, options = {}) {
 
   // -- Watching -----------------------------------------------------------------------------------
 
-  function stopWatch() {
-    const watch = state.watch;
+  const channelOf = value => value.id;
+  const currentWatch = watch => state.watches.get(watch.channel) === watch;
+  const namedWatch = args => state.watches.get(args?.channel) ?? null;
+  function stopWatch(watch = state.watch) {
     if (watch === null) return;
     if (watch.timer !== null) clearTimer(watch.timer);
-    state.watch = null;
+    state.watches.delete(watch.channel);
+    if (state.watch === watch) state.watch = null;
   }
-
-  function endWatch(reason) {
-    const watch = state.watch;
+  function unwatch(args) {
+    const watch = namedWatch(args);
+    if (!watch) refuse("screen_share_not_watching");
+    stopWatch(watch); changed(); return null;
+  }
+  function endWatch(reason, watch = state.watch) {
     if (watch === null) return;
-    stopWatch();
-    send(watch.frames, { type: "ended", reason });
-    changed();
+    stopWatch(watch); send(watch.frames, { type: "ended", reason }); changed();
   }
-
   function isLive(sharer, place) {
     if (place.kind === "voice") {
       return streamersIn(place.spaceId, place.channelId).some((peer) => samePeer(peer, sharer));
@@ -373,23 +382,23 @@ export function screenShareBackend(context, options = {}) {
 
   async function startFeed(watch) {
     const feed = feedSource();
-    const clip = feed === null ? null : await feed.clip();
-    if (clip === null || state.watch !== watch) return;
+    const clip = feed === null ? null : await feed.clip(watch.camera ? watch.portrait ? "portrait" : "camera" : "screen");
+    if (clip === null || !currentWatch(watch)) return;
     send(watch.frames, {
       type: "info",
       info: {
         generation: watch.generation,
         codec: "vp8",
-        width: 1_280,
-        height: 720,
+        width: clip.width ?? 1_280,
+        height: clip.height ?? 720,
         fps: feed.fps ?? 15,
-        audio: true,
-        source: "screen",
+        audio: !watch.camera,
+        source: watch.camera ? "camera" : "screen",
       },
     });
     const period = 1_000 / (feed.fps ?? 15);
     watch.timer = setTimer(() => {
-      if (state.watch !== watch || !watch.video) return;
+      if (!currentWatch(watch) || !watch.video) return;
       const chunk = clip[watch.index % clip.length];
       watch.sequence += 1;
       send(
@@ -409,6 +418,55 @@ export function screenShareBackend(context, options = {}) {
   }
 
   const commands = {
+    preview_call_media(args) {
+      context.state.voice.pushToTalk = args.ptt === true;
+      context.state.voice.mobileError = args.audioError ?? null;
+      context.state.voice.mobileMuted = args.nativeMuted ?? null;
+      if (args.dm) {
+        script.dmSharing = args.cameras > 0; script.dmPeer = context.world.dmCall?.peerKey ?? "aiko";
+        script.dmSource = args.screen ? "screen" : "camera"; changed();
+        return { route: `/messages/classic/${accountId(script.dmPeer)}` };
+      }
+
+      const id = args.groupId ?? context.state.voice.channel?.spaceId ?? spaceId("tokyo");
+      const space = context.memberSpace(id), channel = space.channels.find(c => c.channelType === "voice");
+      const count = args.roster ?? args.cameras;
+      const donor = context.state.spaces.find(s => s.members.filter(m => m.accountId !== context.localAccountId()).length >= count);
+      const members = structuredClone((donor ?? space).members.filter(m => m.accountId !== context.localAccountId()).slice(0, count));
+      while (members.length < count) members.push({ ...members[0],
+        accountId: hexId(`camera-member:${members.length}`), roleIds: [] });
+      for (const member of members) {
+        if (!space.members.some(existing => existing.accountId === member.accountId)) space.members.push(member);
+      }
+      channel.participants = members.map((m, i) => ({ accountId: m.accountId,
+        deviceId: hexId(`camera:${m.accountId}`), displayName: ["Aiko Tanaka", "Kenji Sato", "Elif Demir", "Mert Kaya", "\u015eule \u0130rem Y\u0131lmaz \u00d6zt\u00fcrk"][i % 5], muted: i === 2, deafened: false, video: i < args.cameras,
+        sinceMs: Date.now() - 120_000 + i * 100, via: i % 2 ? "relayed" : "direct" }));
+      if (args.joined !== false) {
+        const previous = context.state.voice.channel;
+        context.state.voice.channel = { spaceId: id, channelId: channel.channelId,
+          joinId: previous?.spaceId === id ? previous.joinId : context.nextId("voice-join").slice(0, 32),
+          video: false, canShare: true, muted: false, deafened: false };
+        channel.participants.push({ ...localPeer(), muted: false, deafened: false, video: false,
+          sinceMs: Date.now() - 90_000, via: null });
+      } else context.state.voice.channel = null;
+      script.streamers = channel.participants.filter(p => p.video).map((p, i) => ({
+        peer: { accountId: p.accountId, deviceId: p.deviceId }, spaceId: id, channelId: channel.channelId,
+        person: `camera-${i}`, source: "camera", portrait: i === 1,
+      }));
+      if (args.screen) {
+        const source = channel.participants.find(person => !person.video && person.accountId !== context.localAccountId());
+        script.streamers.push({ peer: { accountId: source.accountId, deviceId: source.deviceId }, spaceId: id, channelId: channel.channelId,
+          person: "screen", source: "screen", portrait: false });
+      }
+      context.invalidate(scope.channel(id, channel.channelId), scope.space(id));
+      context.emit("scoped-voice-changed", { kind: "state" }); changed();
+      return { route: args.groupId ? `/messages/groups/${id}` : `/spaces/${id}/channels/${channel.channelId}` };
+    },
+    screen_share_prepare_cameras(args) {
+      if (context.state.voice.channel?.joinId !== args.joinId) refuse("screen_share_not_in_call");
+      if (args.peers.length > 4) refuse("screen_share_already_watching");
+      return null;
+    },
     screen_share_settings() {
       return settingsView();
     },
@@ -430,7 +488,8 @@ export function screenShareBackend(context, options = {}) {
     screen_share_streamers(args) {
       const space = context.memberSpace(args.spaceId);
       context.channel(space, args.channelId);
-      return { streamers: streamersIn(args.spaceId, args.channelId) };
+      return { streamers: streamersIn(args.spaceId, args.channelId)
+        .filter(peer => samePeer(peer, localPeer()) ? state.live?.stream.source !== "camera" : specOf(peer)?.source !== "camera") };
     },
     screen_share_arm_capture() {
       return null;
@@ -500,11 +559,15 @@ export function screenShareBackend(context, options = {}) {
       if (place.kind === "voice" && context.state.voice.linking === true) {
         refuse("screen_share_sharer_unreachable");
       }
-      if (state.watch !== null && samePeer(state.watch.sharer, args.sharer)) {
+      if ([...state.watches.values()].some(watch => samePeer(watch.sharer, args.sharer))) {
         refuse("screen_share_already_watching");
       }
-      stopWatch();
+      if (args.camera && state.watches.size >= 4) refuse("screen_share_already_watching");
+      if (!args.camera) for (const watch of [...state.watches.values()]) stopWatch(watch);
+      else stopWatch();
       const watch = {
+        channel: channelOf(args.frames), camera: args.camera === true,
+        portrait: specOf(args.sharer)?.portrait === true,
         generation: generationOf(args.sharer),
         sharer: { accountId: args.sharer.accountId, deviceId: args.sharer.deviceId },
         frames: args.frames,
@@ -514,34 +577,35 @@ export function screenShareBackend(context, options = {}) {
         sequence: 0,
         timer: null,
       };
-      state.watch = watch;
+      state.watches.set(watch.channel, watch);
+      if (!watch.camera) state.watch = watch;
       changed();
       if (!args.decoders.includes("vp8")) {
-        context.later(() => state.watch === watch && endWatch("unsupported_codec"), 200);
+        context.later(() => currentWatch(watch) && endWatch("unsupported_codec", watch), 200);
       } else if (!isLive(watch.sharer, place)) {
-        context.later(() => state.watch === watch && endWatch("not_live"), 200);
+        context.later(() => currentWatch(watch) && endWatch("not_live", watch), 200);
       } else {
         void startFeed(watch);
       }
       return null;
     },
-    screen_share_unwatch() {
-      if (state.watch === null) refuse("screen_share_not_watching");
-      stopWatch();
-      changed();
-      return null;
+    screen_share_unwatch: unwatch,
+    screen_share_stop_watches() {
+      for (const watch of [...state.watches.values()]) stopWatch(watch);
+      changed(); return null;
     },
     screen_share_watch_video(args) {
-      const watch = state.watch;
+      const watch = namedWatch(args);
       if (watch === null) refuse("screen_share_not_watching");
       // Coming back starts at a keyframe: the loop begins with one.
       if (args.video === true && !watch.video) watch.index = 0;
       watch.video = args.video === true;
       return null;
     },
-    screen_share_request_keyframe() {
-      if (state.watch === null) refuse("screen_share_not_watching");
-      state.watch.index = 0;
+    screen_share_request_keyframe(args) {
+      const watch = namedWatch(args);
+      if (!watch) refuse("screen_share_not_watching");
+      watch.index = 0;
       return null;
     },
     screen_share_report_decoder() {
@@ -553,12 +617,14 @@ export function screenShareBackend(context, options = {}) {
   };
 
   const controls = {
+    watchCount: () => state.watches.size,
     /** A scripted streamer stops sharing. */
     endStream(personKey) {
       state.stopped.add(personKey);
-      const watch = state.watch;
-      if (watch !== null && !isLive(watch.sharer, watch.place)) endWatch("stream_ended");
-      else changed();
+      for (const watch of [...state.watches.values()]) {
+        if (!isLive(watch.sharer, watch.place)) endWatch("stream_ended", watch);
+      }
+      changed();
       invalidateStreamer(personKey);
     },
     /** A scripted streamer goes live again. */
@@ -591,7 +657,9 @@ export function screenShareBackend(context, options = {}) {
     tick() {
       const place = callPlace();
       if (state.live !== null && !samePlace(state.live.place, place)) endLive("call_left");
-      if (state.watch !== null && !samePlace(state.watch.place, place)) endWatch("call_left");
+      for (const watch of [...state.watches.values()]) {
+        if (!samePlace(watch.place, place)) endWatch("call_left", watch);
+      }
     },
   };
 }

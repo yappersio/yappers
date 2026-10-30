@@ -67,7 +67,7 @@ describe("pairing progress", () => {
     const html = render({
       session_id: "s",
       state: "waiting",
-      pairing_code: "7F3K-9QRT-XM2P",
+      replaced_previous_session: false, pairing_code: "7F3K-9QRT-XM2P",
       expires_at_ms: Date.now() + 4 * 60_000 + 32_000,
     });
     expect(html).toContain('role="img" aria-label="Device pairing QR code"');
@@ -79,7 +79,7 @@ describe("pairing progress", () => {
     const html = render({
       session_id: "s",
       state: "waiting",
-      pairing_code: "7F3K-9QRT-XM2P",
+      replaced_previous_session: false, pairing_code: "7F3K-9QRT-XM2P",
       expires_at_ms: Date.now() - 1_000,
     });
     expect(html).toContain("This code expired");

@@ -1130,6 +1130,11 @@ impl Book {
             (!incarnation_ids.is_empty()).then_some(incarnation_ids),
         );
         state.bans.set(account, (!bans.is_empty()).then_some(bans));
+        let before = state.members.get(&account);
+        let after = standing.as_ref();
+        state.report_moderators -=
+            usize::from(before.is_some_and(Member::grants_report_moderation));
+        state.report_moderators += usize::from(after.is_some_and(Member::grants_report_moderation));
         state.members.set(account, standing);
         state
             .open_invites

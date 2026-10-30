@@ -91,9 +91,9 @@ fn unsigned_server_time_cannot_make_an_expired_or_future_route_current() {
 fn verified_carried_hints_do_not_install_local_relay_trust() {
     let (pin, reply) = fixture();
     let local = iroh::SecretKey::from_bytes(&[76; 32]).public();
-    let generation = crate::relays::trusted::install(
+    let _policy = crate::relays::trusted::install(
         local,
-        iroh::RelayMap::empty(),
+        Some(iroh::RelayMap::empty()),
         &crate::relays::RelayChoice::Default,
     );
     let route = verify_description(pin, &reply, 2000)
@@ -107,7 +107,6 @@ fn verified_carried_hints_do_not_install_local_relay_trust() {
             .count(),
         0
     );
-    crate::relays::trusted::forget_bind(local, generation);
 }
 
 #[test]

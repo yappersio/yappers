@@ -34,7 +34,7 @@ function participant(
   sinceMs: number,
   overrides: Partial<ScopedVoiceParticipant> = {},
 ): ScopedVoiceParticipant {
-  return {
+  return { video: false,
     accountId,
     displayName: null,
     deviceId: `${accountId.slice(0, 1)}-device`,

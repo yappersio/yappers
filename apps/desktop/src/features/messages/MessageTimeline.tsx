@@ -1,3 +1,41 @@
+import { packPalette } from "../../shared/theme/packRegistry";
+import { useAppearance } from "../../shared/theme/useAppearance";
+import { fnv1a32 } from "../../shared/ui/art/seed";
+import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
+import { localDayKey } from "../../shared/ui/composite/messageGrouping";
+import { toast } from "../../shared/ui/overlay/toast";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
+import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
+import { DmCallLine } from "./calls/DmCallLine";
+import { conversationQueryAdapter } from "./ConversationQueryAdapter";
+import { DmMessageEditor } from "./DmMessageEditor";
+import { isPlaceholderLineGroup, mergePlaceholderLines } from "./placeholderTimeline";
+import { askDiscardSend } from "../composer/discardSend";
+import { directReplyOf, isReplyKey } from "../composer/replyModel";
+import { composerReplies, useCanReply } from "../composer/replyStore";
+import { dmSendRetryable } from "./dmAttachmentModel";
+import { DmAttachmentView } from "./DmAttachmentView";
+import { openPersonProfile } from "../profile/PersonProfileModal";
+import { DmPendingFiles } from "./DmPendingFiles";
+import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
+import { DmReplyQuote } from "../messageBody/ReplyQuote";
+import { useMessageBody } from "../messageBody/useMessageBody";
+import { isEmojiOnlyMessage } from "./messagePresentation";
+import { pendingDirectTick } from "./directDeliveryState";
+import { directSendKey, directSendQueue, useDirectPendingStatus } from "./directSendQueue";
+import { highestIncomingArchiveSequence } from "./messagesModel";
+import { MessageInfoDialog } from "./MessageInfoDialog";
+import {
+  mobileMenuRowOrigin,
+  MobileEmojiSheet,
+  type MobileSheetOrigin,
+} from "../../mobile/MobileEmojiSheet";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { useReadingObscured } from "../../shared/ui/overlay/useReadingObscured";
 import { useNavigate } from "react-router";
 import { LayoutGrid } from "lucide-react";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
@@ -34,73 +72,31 @@ import type { ScopedReaction } from "../../bridge/scopedMessageDto";
 import { ScopedReactionBar } from "../scopedSpaces/ScopedReactionBar";
 import { ScopedReactionPicker } from "../scopedSpaces/ScopedReactionPicker";
 import {
-  DM_REACTION_DEBOUNCE_MS, applyPendingReactions, changedReactions, sendReactionToggles, type PendingReaction,
+  DM_REACTION_DEBOUNCE_MS,
+  applyPendingReactions,
+  changedReactions,
+  sendReactionToggles,
+  type PendingReaction,
 } from "./dmReactionDebounce";
 import type { ScopedAuthorNaming } from "../scopedSpaces/scopedTimelineAdapter";
 import type { DmCallLogEntry } from "../../bridge/dmCallsBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import { packPalette } from "../../shared/theme/packRegistry";
-import { useAppearance } from "../../shared/theme/useAppearance";
-import { fnv1a32 } from "../../shared/ui/art/seed";
 import {
   HubTimeline,
   type OlderStatus,
   type TimelineGroupInfo,
 } from "../../shared/ui/composite/HubTimeline";
-import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
-import {
-  HubMessageRow,
-  type MessageRowContent,
-} from "../../shared/ui/composite/HubMessageRow";
-import { localDayKey } from "../../shared/ui/composite/messageGrouping";
-import { toast } from "../../shared/ui/overlay/toast";
-import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import {
-  HubContextMenuLayer,
-  type ContextMenuPosition,
-} from "../../shared/ui/primitive/HubMenu";
-import {
-  HubToolbar,
-  type HubToolbarItem,
-} from "../../shared/ui/primitive/HubToolbar";
-import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
-import type { HubMenuEntry } from "../../shared/ui/primitive/menuModel";
-import {
-  scopedDayDetail,
-  scopedDayDetailFormat,
-} from "../scopedSpaces/scopedTimelineAdapter";
+import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite/HubMessageRow";
+import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/primitive/HubMenu";
+import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
+import { scopedDayDetail, scopedDayDetailFormat } from "../scopedSpaces/scopedTimelineAdapter";
 import {
   isCallLineGroup,
   isLineGroup,
   mergeCallLines,
   type DirectTimelineGroup,
 } from "./calls/callTimeline";
-import { DmCallLine } from "./calls/DmCallLine";
-import { conversationQueryAdapter } from "./ConversationQueryAdapter";
-import { DmMessageEditor } from "./DmMessageEditor";
-import { isPlaceholderLineGroup, mergePlaceholderLines } from "./placeholderTimeline";
-import {
-  DeliveryIndicator,
-  useDeliveryActions,
-  type DeliveryActions,
-} from "./DeliveryIndicator";
-import { askDiscardSend } from "../composer/discardSend";
-import { directReplyOf, isReplyKey } from "../composer/replyModel";
-import { composerReplies, useCanReply } from "../composer/replyStore";
-import { dmSendRetryable } from "./dmAttachmentModel";
-import { DmAttachmentView } from "./DmAttachmentView";
-import { openPersonProfile } from "../profile/PersonProfileModal";
-import { DmPendingFiles } from "./DmPendingFiles";
-import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
-import { DmReplyQuote } from "../messageBody/ReplyQuote";
-import { useMessageBody } from "../messageBody/useMessageBody";
-import { isEmojiOnlyMessage } from "./messagePresentation";
-import { pendingDirectTick } from "./directDeliveryState";
-import { directSendKey, directSendQueue, useDirectPendingStatus } from "./directSendQueue";
-import { highestIncomingArchiveSequence } from "./messagesModel";
+import { DeliveryIndicator, useDeliveryActions, type DeliveryActions } from "./DeliveryIndicator";
 import {
   dayDividerFormat,
   dayDividerLabel,
@@ -115,9 +111,6 @@ import {
   type DirectDeliveryView,
   type DirectMessageGroup,
 } from "./messagesTimelineAdapter";
-import { MessageInfoDialog } from "./MessageInfoDialog";
-import { mobileMenuRowOrigin, MobileEmojiSheet, type MobileSheetOrigin } from "../../mobile/MobileEmojiSheet";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 const NO_REACTIONS: readonly ScopedReaction[] = [];
 const NO_PENDING: ReadonlyMap<string, PendingReaction> = new Map();
@@ -331,7 +324,9 @@ export function MessageTimeline({
             {group.messages.map((message) => (
               <DirectMessageRow
                 key={rows.current.rowKeys.get(message.deliveryId) ?? message.deliveryId}
-                pendingId={rows.current.pendingIds.has(message.deliveryId) ? message.deliveryId : null}
+                pendingId={
+                  rows.current.pendingIds.has(message.deliveryId) ? message.deliveryId : null
+                }
                 accountId={accountId}
                 message={message}
                 selfName={selfName}
@@ -398,25 +393,31 @@ export function MessageTimeline({
   // Reading marks only while the reader looks at the window (focused and
   // visible); reaching the newest while minimised, in the background or
   // hidden marks as soon as the reader comes back.
-  const latest = useRef({ history, onVisibleIncoming });
-  latest.current = { history, onVisibleIncoming };
+  const readingObscured = useReadingObscured();
+  const latest = useRef({ history, onVisibleIncoming, readingObscured });
+  latest.current = { history, onVisibleIncoming, readingObscured };
   const reachedWhileAway = useRef(false);
   const markNewest = useCallback(() => {
     const archiveSeq = highestIncomingArchiveSequence(latest.current.history);
     if (archiveSeq !== null) latest.current.onVisibleIncoming(archiveSeq);
   }, []);
   const reachNewest = useCallback(() => {
-    if (!windowAttention.attended()) {
+    if (latest.current.readingObscured || !windowAttention.attended()) {
       reachedWhileAway.current = true;
       return;
     }
     reachedWhileAway.current = false;
     markNewest();
   }, [markNewest]);
+  useEffect(() => {
+    if (readingObscured || !windowAttention.attended() || !reachedWhileAway.current) return;
+    reachedWhileAway.current = false;
+    markNewest();
+  }, [readingObscured, markNewest]);
   useEffect(
     () =>
       windowAttention.onAttended(() => {
-        if (!reachedWhileAway.current) return;
+        if (latest.current.readingObscured || !reachedWhileAway.current) return;
         reachedWhileAway.current = false;
         markNewest();
       }),
@@ -545,16 +546,24 @@ function ConversationStart({
   const { messages } = useI18n();
   const text = messages.messages;
   return (
-    <div data-scope="messages-start" data-part="root"
+    <div
+      data-scope="messages-start"
+      data-part="root"
       className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-root"
     >
       <HubAvatar seed={peer.accountId} name={peer.name} size="2xl" standalone={false} />
-      <p data-scope="messages-start" data-part="title" data-type="channel-title"
+      <p
+        data-scope="messages-start"
+        data-part="title"
+        data-type="channel-title"
         className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-title"
       >
         <span data-user-text="">{peer.name}</span>
       </p>
-      <p data-scope="messages-start" data-part="detail" data-type="caption"
+      <p
+        data-scope="messages-start"
+        data-part="detail"
+        data-type="caption"
         className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-detail"
       >
         {empty ? text.conversationStartEmpty : text.conversationStart}
@@ -632,7 +641,10 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const startReply = useCallback(() => {
     composerReplies.begin(replyKey, directReplyOf(message, accountId, peerName));
   }, [accountId, message, peerName, replyKey]);
-  const body = useMessageBody(message.unreadable === true ? text.unreadableMessage : message.text, accountId);
+  const body = useMessageBody(
+    message.unreadable === true ? text.unreadableMessage : message.text,
+    accountId,
+  );
   const emojiOnly = useMemo(() => isEmojiOnlyMessage(message.text), [message.text]);
   const time = useMemo(
     () => ({ label: timeLabel, dateTime: new Date(message.createdAtMs).toISOString() }),
@@ -647,7 +659,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
   const [infoOpen, setInfoOpen] = useState(false);
   const [reactionBusy, setReactionBusy] = useState(false);
   // #51: toggles wait DM_REACTION_DEBOUNCE_MS; only those that end where they did not begin are sent.
-  const [pendingReactions, setPendingReactions] = useState<ReadonlyMap<string, PendingReaction>>(NO_PENDING);
+  const [pendingReactions, setPendingReactions] =
+    useState<ReadonlyMap<string, PendingReaction>>(NO_PENDING);
   const pendingRef = useRef<Map<string, PendingReaction>>(new Map());
   const flushTimer = useRef<number | null>(null);
   const rowRef = useRef<HTMLElement | null>(null);
@@ -657,14 +670,23 @@ const DirectMessageRow = memo(function DirectMessageRow({
     () => applyPendingReactions(actualReactions, pendingReactions),
     [actualReactions, pendingReactions],
   );
-  const reactionNaming = useMemo<ScopedAuthorNaming>(() => ({
-    localAccountId: accountId, localName: selfName, youLabel: messages.voice.you,
-    contacts: [], memberNames: new Map([[message.peerAccountId, peerName]]),
-  }), [accountId, selfName, messages.voice.you, message.peerAccountId, peerName]);
-  const localReactorsSummary = useCallback((reaction: ScopedReaction): readonly string[] => [
-    ...(reaction.reactedByMe ? [accountId] : []),
-    ...(reaction.count > (reaction.reactedByMe ? 1 : 0) ? [message.peerAccountId] : []),
-  ], [accountId, message.peerAccountId]);
+  const reactionNaming = useMemo<ScopedAuthorNaming>(
+    () => ({
+      localAccountId: accountId,
+      localName: selfName,
+      youLabel: messages.voice.you,
+      contacts: [],
+      memberNames: new Map([[message.peerAccountId, peerName]]),
+    }),
+    [accountId, selfName, messages.voice.you, message.peerAccountId, peerName],
+  );
+  const localReactorsSummary = useCallback(
+    (reaction: ScopedReaction): readonly string[] => [
+      ...(reaction.reactedByMe ? [accountId] : []),
+      ...(reaction.count > (reaction.reactedByMe ? 1 : 0) ? [message.peerAccountId] : []),
+    ],
+    [accountId, message.peerAccountId],
+  );
   const flushReactions = useCallback(async () => {
     flushTimer.current = null;
     const toggles = changedReactions(pendingRef.current);
@@ -676,19 +698,32 @@ const DirectMessageRow = memo(function DirectMessageRow({
     const scope = reactionScope.current;
     setReactionBusy(true);
     // Every toggle is sent even after the row went away; the scope only gates what it shows.
-    const sent = await sendReactionToggles(toggles,
-      (emoji, present) => setDirectMessageReaction(message.peerAccountId, message.deliveryId, emoji, present));
+    const sent = await sendReactionToggles(toggles, (emoji, present) =>
+      setDirectMessageReaction(message.peerAccountId, message.deliveryId, emoji, present),
+    );
     if (scope !== reactionScope.current) return;
     if (sent.failed) {
-      toast.show({ tone: "danger", title: text.reactionFailed,
-        description: text.reactionError(commandErrorCode(sent.error)), dedupeKey: `dm-reaction:${message.deliveryId}` });
+      toast.show({
+        tone: "danger",
+        title: text.reactionFailed,
+        description: text.reactionError(commandErrorCode(sent.error)),
+        dedupeKey: `dm-reaction:${message.deliveryId}`,
+      });
     } else if (sent.queued) {
-      toast.show({ tone: "info", title: text.reactionQueued, dedupeKey: `dm-reaction-queued:${message.deliveryId}` });
+      toast.show({
+        tone: "info",
+        title: text.reactionQueued,
+        dedupeKey: `dm-reaction-queued:${message.deliveryId}`,
+      });
     }
     // Actual send/pending outcome ends the optimistic count; archived projection is authoritative.
     setPendingReactions(new Map(pendingRef.current));
     setReactionBusy(false);
-    await conversationQueryAdapter.refreshReactionTarget(accountId, message.peerAccountId, message.deliveryId);
+    await conversationQueryAdapter.refreshReactionTarget(
+      accountId,
+      message.peerAccountId,
+      message.deliveryId,
+    );
   }, [accountId, message.deliveryId, message.peerAccountId, text]);
   const flushRef = useRef(flushReactions);
   flushRef.current = flushReactions;
@@ -707,26 +742,46 @@ const DirectMessageRow = memo(function DirectMessageRow({
       reactionScope.current += 1;
     };
   }, [accountId, message.deliveryId, message.peerAccountId]);
-  const toggleReaction = useCallback((emoji: string, present: boolean) => {
-    if (!reactable) return;
-    const initial = pendingRef.current.get(emoji)?.initial
-      ?? actualReactions.find((chip) => chip.emoji === emoji)?.reactedByMe ?? false;
-    pendingRef.current.set(emoji, { initial, latest: present });
-    setPendingReactions(new Map(pendingRef.current));
-    if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
-    flushTimer.current = window.setTimeout(() => void flushRef.current(), DM_REACTION_DEBOUNCE_MS);
-  }, [actualReactions, reactable]);
-  const reactionItems: HubToolbarItem[] = reactable ? [{
-    id: "react", disabled: reactionBusy,
-    content: <ScopedReactionPicker place="toolbar" onPick={(emoji) => toggleReaction(emoji, true)}
-      onOpenChange={setPickerOpen} />,
-  }] : [];
+  const toggleReaction = useCallback(
+    (emoji: string, present: boolean) => {
+      if (!reactable) return;
+      const initial =
+        pendingRef.current.get(emoji)?.initial ??
+        actualReactions.find((chip) => chip.emoji === emoji)?.reactedByMe ??
+        false;
+      pendingRef.current.set(emoji, { initial, latest: present });
+      setPendingReactions(new Map(pendingRef.current));
+      if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
+      flushTimer.current = window.setTimeout(
+        () => void flushRef.current(),
+        DM_REACTION_DEBOUNCE_MS,
+      );
+    },
+    [actualReactions, reactable],
+  );
+  const reactionItems: HubToolbarItem[] = reactable
+    ? [
+        {
+          id: "react",
+          disabled: reactionBusy,
+          content: (
+            <ScopedReactionPicker
+              place="toolbar"
+              onPick={(emoji) => toggleReaction(emoji, true)}
+              onOpenChange={setPickerOpen}
+            />
+          ),
+        },
+      ]
+    : [];
   const openReactionPicker = useCallback(() => {
     if (isMobileRuntime()) {
       setPhonePicker(mobileMenuRowOrigin(rowRef.current, "react"));
       return;
     }
-    window.requestAnimationFrame(() => rowRef.current?.querySelector<HTMLButtonElement>('[data-action="react"]')?.click());
+    window.requestAnimationFrame(() =>
+      rowRef.current?.querySelector<HTMLButtonElement>('[data-action="react"]')?.click(),
+    );
   }, []);
 
   const copyText = useCallback(() => {
@@ -761,20 +816,26 @@ const DirectMessageRow = memo(function DirectMessageRow({
             key: `dm-delete:${accountId}:${message.deliveryId}`,
             isCurrent: () => {
               const state = conversationStore.getState();
-              return state.accountId === accountId &&
-                state.entries[conversationKey(accountId, message.peerAccountId)]?.messages
-                  .some((row) => row.deliveryId === message.deliveryId) === true;
+              return (
+                state.accountId === accountId &&
+                state.entries[conversationKey(accountId, message.peerAccountId)]?.messages.some(
+                  (row) => row.deliveryId === message.deliveryId,
+                ) === true
+              );
             },
           },
           action: async () => {
             try {
               const response = await deleteDirectMessage(message.peerAccountId, message.deliveryId);
-              if (response.accountId !== accountId || response.peerAccountId !== message.peerAccountId) {
+              if (
+                response.accountId !== accountId ||
+                response.peerAccountId !== message.peerAccountId
+              ) {
                 return { ok: false, message: messages.common.confirm.invalidated };
               }
-              conversationStore.getState().applyDeletedMessage(
-                accountId, message.peerAccountId, message.deliveryId,
-              );
+              conversationStore
+                .getState()
+                .applyDeletedMessage(accountId, message.peerAccountId, message.deliveryId);
               refreshConversation();
               return { ok: true };
             } catch (error) {
@@ -785,8 +846,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
         from,
       );
     },
-    [accountId, confirm, message.deliveryId, message.peerAccountId, messages.common.confirm.invalidated,
-      refreshConversation, text],
+    [
+      accountId,
+      confirm,
+      message.deliveryId,
+      message.peerAccountId,
+      messages.common.confirm.invalidated,
+      refreshConversation,
+      text,
+    ],
   );
   const changeItems: HubToolbarItem[] = changeable
     ? [
@@ -819,25 +887,60 @@ const DirectMessageRow = memo(function DirectMessageRow({
   function menuItems(): HubMenuEntry[] {
     const items: HubMenuEntry[] = [];
     if (reactable) {
-      items.push({ id: "react", label: messages.scopedSpaces.addReaction, icon: <SmilePlus aria-hidden="true" />,
-        disabled: reactionBusy, onSelect: openReactionPicker });
+      items.push({
+        id: "react",
+        label: messages.scopedSpaces.addReaction,
+        icon: <SmilePlus aria-hidden="true" />,
+        disabled: reactionBusy,
+        onSelect: openReactionPicker,
+      });
     }
     if (replyable) {
-      items.push({ id: "reply", label: composerText.reply, icon: <Reply aria-hidden="true" />, onSelect: startReply });
+      items.push({
+        id: "reply",
+        label: composerText.reply,
+        icon: <Reply aria-hidden="true" />,
+        onSelect: startReply,
+      });
     }
     if (message.text.trim().length > 0) {
-      items.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
+      items.push({
+        id: "copy",
+        label: text.copyText,
+        icon: <Copy aria-hidden="true" />,
+        onSelect: copyText,
+      });
     }
-    items.push({ id: "info", label: text.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
-    if (!isMobileRuntime() && pendingId === null) items.push({
-      id: "open-workspace", label: openWorkspaceLabel(localeTag.startsWith("tr") ? "tr" : "en"), icon: <LayoutGrid aria-hidden="true" />,
-      onSelect: () => {
-        const opened = openWorkspaceSource({ accountId, source: { kind: "dm", peerId: message.peerAccountId }, title: peerName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
-        if (opened.status === "opened") void showDmMessage(accountId, message.peerAccountId, message.deliveryId);
-      },
+    items.push({
+      id: "info",
+      label: text.messageInfo,
+      icon: <Info aria-hidden="true" />,
+      onSelect: () => setInfoOpen(true),
     });
+    if (!isMobileRuntime() && pendingId === null)
+      items.push({
+        id: "open-workspace",
+        label: openWorkspaceLabel(localeTag.startsWith("tr") ? "tr" : "en"),
+        icon: <LayoutGrid aria-hidden="true" />,
+        onSelect: () => {
+          const opened = openWorkspaceSource({
+            accountId,
+            source: { kind: "dm", peerId: message.peerAccountId },
+            title: peerName,
+            locale: localeTag.startsWith("tr") ? "tr" : "en",
+            navigate,
+          });
+          if (opened.status === "opened")
+            void showDmMessage(accountId, message.peerAccountId, message.deliveryId);
+        },
+      });
     if (changeable) {
-      items.push({ id: "edit", label: text.editMessage, icon: <Pencil aria-hidden="true" />, onSelect: startEdit });
+      items.push({
+        id: "edit",
+        label: text.editMessage,
+        icon: <Pencil aria-hidden="true" />,
+        onSelect: startEdit,
+      });
     }
     const current = actions.current;
     if (actionable && current !== null) {
@@ -870,7 +973,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
     }
     return items;
   }
-  const hasMenu = message.text.trim().length > 0 || actionable || replyable || changeable || reactable;
+  const hasMenu =
+    message.text.trim().length > 0 || actionable || replyable || changeable || reactable;
 
   // The files a message carries (test round 1, T29h) under its text and the cards that come with it.
   const files = message.attachments;
@@ -931,7 +1035,9 @@ const DirectMessageRow = memo(function DirectMessageRow({
             body: body.body,
             embeds: body.embeds,
             attachments:
-              files.length === 0 ? undefined : <DmPendingFiles files={files} failed={pending.state === "failed"} />,
+              files.length === 0 ? undefined : (
+                <DmPendingFiles files={files} failed={pending.state === "failed"} />
+              ),
           }}
           reply={reply}
           own
@@ -939,18 +1045,31 @@ const DirectMessageRow = memo(function DirectMessageRow({
           metaPlacement={metaPlacement}
           data-pending={pending.state}
           actionsOpen={menu !== null}
-          onContextMenu={pending.state === "failed" ? (event) => {
-            event.preventDefault();
-            event.currentTarget.focus({ preventScroll: true });
-            setMenu({ position: { x: event.clientX, y: event.clientY }, anchor: event.currentTarget });
-          } : undefined}
+          onContextMenu={
+            pending.state === "failed"
+              ? (event) => {
+                  event.preventDefault();
+                  event.currentTarget.focus({ preventScroll: true });
+                  setMenu({
+                    position: { x: event.clientX, y: event.clientY },
+                    anchor: event.currentTarget,
+                  });
+                }
+              : undefined
+          }
           tick={<DeliveryIndicator tick={tick} />}
           reactions={
             pending.state === "failed" ? (
-              <p data-scope="space-message" data-part="failed" data-type="caption" role="status"
+              <p
+                data-scope="space-message"
+                data-part="failed"
+                data-type="caption"
+                role="status"
                 className="hub-has-scope hub-scope-space-message hub-has-part hub-part-failed"
               >
-                <span data-scope="space-message" data-part="failed-text"
+                <span
+                  data-scope="space-message"
+                  data-part="failed-text"
                   className={
                     "hub-has-scope " +
                     "hub-scope-space-message " +
@@ -958,10 +1077,16 @@ const DirectMessageRow = memo(function DirectMessageRow({
                     "hub-part-failed-text"
                   }
                 >
-                  {files.length > 0 ? messages.dmFiles.sendFailed(failedCode) : text.sendFailed(failedCode)}
+                  {files.length > 0
+                    ? messages.dmFiles.sendFailed(failedCode)
+                    : text.sendFailed(failedCode)}
                 </span>
                 {(files.length === 0 || dmSendRetryable(failedCode)) && (
-                  <HubButton variant="link" size="xs" onClick={() => directSendQueue.retry(pendingId)}>
+                  <HubButton
+                    variant="link"
+                    size="xs"
+                    onClick={() => directSendQueue.retry(pendingId)}
+                  >
                     {text.retrySend}
                   </HubButton>
                 )}
@@ -978,15 +1103,36 @@ const DirectMessageRow = memo(function DirectMessageRow({
             ) : undefined
           }
         />
-        {pending.state === "failed" && menu !== null && <HubContextMenuLayer
-          label={text.messageActions} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)}
-          items={[
-            ...(files.length === 0 || dmSendRetryable(failedCode) ? [{ id: "retry-send", label: text.retrySend,
-              icon: <RotateCcw aria-hidden="true" />, onSelect: () => directSendQueue.retry(pendingId) }] : []),
-            { id: "discard-send", label: text.discardMessage, tone: "danger", icon: <Trash2 aria-hidden="true" />,
-              onSelect: () => askDiscardSend(confirm, directSendQueue, pendingId, composerText).then(() => undefined) },
-          ]}
-        />}
+        {pending.state === "failed" && menu !== null && (
+          <HubContextMenuLayer
+            label={text.messageActions}
+            position={menu.position}
+            anchor={menu.anchor}
+            onClose={() => setMenu(null)}
+            items={[
+              ...(files.length === 0 || dmSendRetryable(failedCode)
+                ? [
+                    {
+                      id: "retry-send",
+                      label: text.retrySend,
+                      icon: <RotateCcw aria-hidden="true" />,
+                      onSelect: () => directSendQueue.retry(pendingId),
+                    },
+                  ]
+                : []),
+              {
+                id: "discard-send",
+                label: text.discardMessage,
+                tone: "danger",
+                icon: <Trash2 aria-hidden="true" />,
+                onSelect: () =>
+                  askDiscardSend(confirm, directSendQueue, pendingId, composerText).then(
+                    () => undefined,
+                  ),
+              },
+            ]}
+          />
+        )}
       </>
     );
   }
@@ -1020,13 +1166,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
       <HubMessageRow
         messageKey={directMessageKey(message)}
         content={content}
-        edited={message.editedAtMs != null && !editing ? (
-          <HubTooltip kind="description" content={editTimeFormat.format(message.editedAtMs)}>
-            <time dateTime={new Date(message.editedAtMs).toISOString()} tabIndex={0}>
-              {text.editedMarker}
-            </time>
-          </HubTooltip>
-        ) : undefined}
+        edited={
+          message.editedAtMs != null && !editing ? (
+            <HubTooltip kind="description" content={editTimeFormat.format(message.editedAtMs)}>
+              <time dateTime={new Date(message.editedAtMs).toISOString()} tabIndex={0}>
+                {text.editedMarker}
+              </time>
+            </HubTooltip>
+          ) : undefined
+        }
         editing={editing}
         actionsOpen={menu !== null || pickerOpen || phonePicker !== null}
         reply={reply}
@@ -1041,10 +1189,17 @@ const DirectMessageRow = memo(function DirectMessageRow({
           )
         }
         aria-busy={reactionBusy || undefined}
-        reactions={<ScopedReactionBar reactions={visibleReactions} naming={reactionNaming}
-          localReactorsSummary={localReactorsSummary}
-          onToggle={reactable && !reactionBusy ? (emoji, present) => toggleReaction(emoji, present) : null}
-          onPickerOpenChange={setPickerOpen} />}
+        reactions={
+          <ScopedReactionBar
+            reactions={visibleReactions}
+            naming={reactionNaming}
+            localReactorsSummary={localReactorsSummary}
+            onToggle={
+              reactable && !reactionBusy ? (emoji, present) => toggleReaction(emoji, present) : null
+            }
+            onPickerOpenChange={setPickerOpen}
+          />
+        }
         toolbar={
           editing ? undefined : own && actionable ? (
             <DeliveryToolbar
@@ -1082,8 +1237,14 @@ const DirectMessageRow = memo(function DirectMessageRow({
           onClose={() => setMenu(null)}
         />
       )}
-      {infoOpen && <MessageInfoDialog open onClose={() => setInfoOpen(false)} sentAtMs={message.createdAtMs}
-        receivedAtMs={own ? null : message.admittedAtMs} />}
+      {infoOpen && (
+        <MessageInfoDialog
+          open
+          onClose={() => setInfoOpen(false)}
+          sentAtMs={message.createdAtMs}
+          receivedAtMs={own ? null : message.admittedAtMs}
+        />
+      )}
       {phonePicker !== null && reactable && (
         <MobileEmojiSheet
           opener={phonePicker.opener}
@@ -1185,9 +1346,5 @@ function DeliveryToolbar({
 
 function hasTextSelection(): boolean {
   const selection = window.getSelection();
-  return (
-    selection !== null &&
-    !selection.isCollapsed &&
-    selection.toString().trim().length > 0
-  );
+  return selection !== null && !selection.isCollapsed && selection.toString().trim().length > 0;
 }

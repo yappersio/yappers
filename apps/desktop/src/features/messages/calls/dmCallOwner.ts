@@ -15,6 +15,7 @@ import type {
   DmCallEnded,
   DmCallOwner as DmCallSourceOwner,
   DmCallState,
+  DmCallLogEntry,
 } from "../../../bridge/dmCallsBridge";
 import { dmCallOwnerKey } from "../../../bridge/dmCallsBridge";
 import type { NotificationPreferences } from "../../../app/notifications/notificationPreferences";
@@ -46,6 +47,7 @@ export interface DmCallOwnerDependencies {
   attended(): boolean;
   messages(): MessageCatalog;
   peerName(accountId: string): string;
+  missed?(entry: DmCallLogEntry): void;
   /** A quiet notice (a toast). */
   notify(notice: { tone: "info" | "warning"; title: string; dedupeKey: string }): void;
   /** Calls `handler` each time the window is shown or focused; returns the removal. */
@@ -78,6 +80,7 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
         deps.messages().calls,
         deps.peerName(ring.peerAccountId),
         preferences.showContent && !locked,
+        ring.video,
       ),
     );
   }
@@ -94,9 +97,11 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     }
     const kind = dmCallEndNotice(entry);
     if (kind === null) return;
+    if (kind === "missed" && deps.missed) return;
     deps.notify({
       tone: kind === "failed" ? "warning" : "info",
-      title: dmCallNoticeText(deps.messages().calls, kind, deps.peerName(entry.peerAccountId)),
+      title: dmCallNoticeText(deps.messages().calls, kind, deps.peerName(entry.peerAccountId),
+        entry.video),
       dedupeKey: `dm-call:${entry.callId}`,
     });
   }
@@ -115,7 +120,9 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
     // The call goes on across the lock, so the mute it had before deafening comes along with it.
     if (preserved !== null) {
       store.getState().applyState(nextDmCallGeneration(), preserved);
-      if (preserved.call !== null) store.getState().setMutedBeforeDeafen(previous.mutedBeforeDeafen);
+      if (preserved.call !== null) {
+        store.getState().setMutedBeforeDeafen(previous.mutedBeforeDeafen);
+      }
     }
     deps.logStore.getState().activateAccount(accountId);
     const tracked = new Set<string>(), ended = new Set<string>();
@@ -135,6 +142,7 @@ export function createDmCallOwner(deps: DmCallOwnerDependencies): DmCallOwner {
       const id = key(event.owner, event.entry.callId);
       if (!tracked.has(id) || ended.has(id)) return;
       ended.add(id); if (ended.size > 64) ended.delete(ended.values().next().value!);
+      if (dmCallEndNotice(event.entry) === "missed") deps.missed?.(event.entry);
       if (ownership.locked) recordDmCallEnded(deps.logStore, event.entry);
       else handleEnded(event);
     }

@@ -30,7 +30,7 @@ export interface NotificationEngine {
   stop(): void;
 }
 
-/** At most this many system notifications per `TOAST_WINDOW_MS`: a flood does not bury the desktop. */
+/** Bound OS toasts per window so a flood cannot bury the desktop. */
 export const TOAST_LIMIT = 5;
 export const TOAST_WINDOW_MS = 5_000;
 
@@ -62,8 +62,13 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
       active,
       preferences: () => deps.preferences.getState().preferences,
       attention,
-      deliver(delivery: Delivery | null, notice: Notice | null) {
-        if (delivery === null || !active()) return;
+      deliver(delivery: Delivery | null, notice: Notice | null, event) {
+        if (!active()) return;
+        if (event && deps.emit) {
+          deps.emit(event, delivery, notice);
+          return;
+        }
+        if (delivery === null) return;
         deps.visualNotice?.(accountId);
         if (delivery.sound !== null) deps.sounds.play(delivery.sound);
         if (!delivery.toast || notice === null) return;
@@ -75,7 +80,11 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
         const shown = shownNotice(attention(), notice, deps.environment.copy());
         // Mobile keeps only typed IDs in its private receipt while the visible
         // notification remains masked. Desktop's locked notice remains targetless.
-        deps.notifier.show((isAndroidRuntime() || isIosRuntime()) && notice.target !== undefined ? { ...shown, target: notice.target } : shown);
+        deps.notifier.show(
+          (isAndroidRuntime() || isIosRuntime()) && notice.target !== undefined
+            ? { ...shown, target: notice.target }
+            : shown,
+        );
       },
       coalesce: (key, load) => coalesceLoad(deps.queryStore, `notification:${key}`, load),
     };

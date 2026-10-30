@@ -19,13 +19,15 @@ import {
   type DmCallOwner,
 } from "../../../bridge/dmCallsBridge";
 import { commandErrorCode } from "../../../bridge/scopedValidation";
+import { callMediaRuntime } from "../../calls/callMediaRuntime";
+import { callRequestKey } from "../../calls/activeCallOwner";
 import { uiSound } from "../../../app/sounds/uiSounds";
 import type { MessageCatalog } from "../../../i18n/types";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { callArbiter } from "../../calls/callArbiterRuntime";
 import type { CallArbiter, VoiceSide } from "../../calls/callArbiter";
 import { callErrorMessage } from "../../calls/callErrors";
-import { callMessages } from "../../calls/callMessages";
+import { callMessages } from "../../../i18n/callMessages";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { voiceSideOf } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceToggledFlags } from "../../scopedSpaces/scopedVoiceModel";
@@ -94,6 +96,7 @@ async function runDmCallCommand(
 export async function startDmCall(
   store: DmCallStore,
   peerAccountId: string,
+  video: boolean,
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
   let initiated: string | null = null;
@@ -107,7 +110,7 @@ export async function startDmCall(
         // The arbiter has said yes (a voice channel or another call is out of the way): from here
         // the conversation shows "Calling…" with Cancel until the answer lands (#8).
         store.getState().beginOutgoing(peerAccountId);
-        const response = await dmCallStart(peerAccountId, owner);
+        const response = await dmCallStart(peerAccountId, owner, video);
         if (!current()) return null;
         initiated = response.initiation.callId;
         store.getState().noteInitiated(response.initiation);
@@ -136,16 +139,22 @@ export function cancelStartingDmCall(store: DmCallStore): void {
 export async function acceptDmCall(
   store: DmCallStore,
   callId: string,
+  video: boolean,
   deps: DmCallActionDeps = productionDeps,
 ): Promise<void> {
   const accepted = await runDmCallCommand(store, deps, "accept", async (current, owner) => {
     const result = await deps.arbiter.run({ kind: "acceptDm", callId }, deps.voice, () =>
-      current() ? dmCallAccept(callId, owner) : Promise.resolve(null),
+      current() ? dmCallAccept(callId, owner, video) : Promise.resolve(null),
       current,
     );
     return result.status === "done" ? result.value : null;
   });
-  if (accepted && store.getState().state.call?.callId === callId) uiSound("callJoin");
+  if (accepted && store.getState().state.call?.callId === callId) {
+    uiSound("callJoin");
+    if (video && store.getState().state.cameraOnAccept) {
+      callMediaRuntime.requestCamera(callRequestKey(store.getState().accountId, { callId }));
+    }
+  }
 }
 
 export async function declineDmCall(

@@ -28,15 +28,15 @@
 
 .hub-exp-sky {
   /* .mention: 4 px, 600, sky-700 on sky-100; .is-me in terracotta */
-  --msg-mention-radius: 4px;
-  --msg-code-radius: 5px;
+  --msg-mention-radius: var(--hub-radius-control);
+  --msg-code-radius: var(--hub-radius-control);
   --msg-block-radius: var(--hub-radius-lg);
   --msg-quote-bar: var(--hub-line-accent);
-  --msg-spoiler-radius: 4px;
+  --msg-spoiler-radius: var(--hub-radius-control);
   --msg-spoiler-cover: color-mix(in srgb, var(--hub-text-secondary) 64%, var(--hub-surface-sunken));
   --msg-card-radius: var(--hub-radius-lg);
   --msg-embed-radius: var(--hub-radius-lg);
-  --msg-reply-radius: 9px;
+  --msg-reply-radius: var(--hub-radius-panel);
   /* .mrow.is-mentioned: a wash of terracotta fading out, and a 3 px bar */
   --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 88%);
   --msg-row-mention-bar: var(--hub-attention);
@@ -52,19 +52,19 @@
 
 .hub-exp-night {
   /* .mention: 5 px, 4 px padding, neon on 12 % neon; .msg__line code: 5 px on 9 % of the ink */
-  --msg-mention-radius: 5px;
-  --msg-code-radius: 5px;
+  --msg-mention-radius: var(--hub-radius-control);
+  --msg-code-radius: var(--hub-radius-control);
   --msg-code-bg: var(--hub-paint-skins-message-body-28);
   --msg-code-edge: none;
   --msg-block-radius: var(--hub-radius-lg);
   --msg-block-bg: var(--hub-surface-sunken);
   --msg-quote-bar: var(--hub-accent);
-  --msg-spoiler-radius: 3px;
+  --msg-spoiler-radius: var(--hub-radius-control);
   --msg-spoiler-cover: var(--hub-paint-skins-message-body-29);
   --msg-spoiler-edge: var(--hub-paint-skins-message-body-30);
   --msg-card-radius: var(--hub-radius-lg);
   --msg-embed-radius: var(--hub-radius-lg);
-  --msg-reply-radius: 8px;
+  --msg-reply-radius: var(--hub-radius-panel);
   --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 78%);
   --msg-row-mention-bar: var(--hub-attention);
 
@@ -88,15 +88,15 @@
 /* Aperture: white sheets, precise radii; red is what asks for the reader.                       */
 
 .hub-exp-lens {
-  --msg-mention-radius: 6px;
-  --msg-code-radius: 5px;
+  --msg-mention-radius: var(--hub-radius-control);
+  --msg-code-radius: var(--hub-radius-control);
   --msg-block-radius: var(--hub-radius-lg);
   --msg-quote-bar: var(--hub-line-strong);
-  --msg-spoiler-radius: 4px;
+  --msg-spoiler-radius: var(--hub-radius-control);
   --msg-spoiler-cover: color-mix(in srgb, var(--hub-text-secondary) 58%, var(--hub-surface-raised));
   --msg-card-radius: var(--hub-radius-lg);
   --msg-embed-radius: var(--hub-radius-lg);
-  --msg-reply-radius: 8px;
+  --msg-reply-radius: var(--hub-radius-panel);
   --msg-row-mention-bg: var(--hub-attention-soft);
   --msg-row-mention-bar: var(--hub-attention);
 
@@ -111,17 +111,17 @@
 
 .hub-exp-horizon {
   --msg-mention-radius: var(--hub-radius-pill);
-  --msg-code-radius: 7px;
+  --msg-code-radius: var(--hub-radius-control);
   --msg-block-radius: var(--hub-radius-xl);
   --msg-block-edge: var(--hub-rim);
   --msg-quote-bar: var(--hub-line-accent);
-  --msg-quote-radius: 2px;
+  --msg-quote-radius: var(--hub-radius-control);
   --msg-spoiler-radius: var(--hub-radius-pill);
   --msg-spoiler-cover: var(--hub-paint-skins-message-body-31);
   --msg-spoiler-edge: var(--hub-paint-skins-message-body-32);
   --msg-card-radius: var(--hub-radius-xl);
   --msg-embed-radius: var(--hub-radius-xl);
-  --msg-reply-radius: 10px;
+  --msg-reply-radius: var(--hub-radius-panel);
   --msg-row-mention-bg: linear-gradient(90deg, var(--hub-attention-soft), transparent 82%);
   --msg-row-mention-bar: var(--hub-attention);
 
@@ -239,7 +239,11 @@
     position: relative;
     outline: none;
     box-shadow: none;
-    clip-path: polygon(0 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
 
   .hub-scope-messages-invite.hub-part-root::after,
@@ -250,21 +254,11 @@
     inset: 0;
     z-index: var(--hub-layer-local-raised);
     background: var(--_line);
-    clip-path: polygon(
-      evenodd,
-      0 0,
-      calc(100% - var(--_cut)) 0,
-      100% var(--_cut),
-      100% 100%,
-      0 100%,
-      0 0,
-      var(--_line-w) var(--_line-w),
-      var(--_line-w) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(100% - var(--_line-w)),
-      calc(100% - var(--_line-w)) calc(var(--_cut) + var(--_line-w) * 0.4142),
-      calc(100% - var(--_cut) - var(--_line-w) * 0.4142) var(--_line-w),
-      var(--_line-w) var(--_line-w)
-    );
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--_cut);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-ring);
     forced-color-adjust: none;
     pointer-events: none;
   }
@@ -280,7 +274,11 @@
 
   .hub-scope-link-embed.hub-part-image-button,
   .hub-scope-link-embed.hub-part-placeholder {
-    clip-path: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--hub-cut-s);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
   }
 }
 

@@ -66,7 +66,9 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   dashboardChannelInSpace: (channel: string, space: string) => `${space} içindeki ${channel}`,
   dashboardVoicePeople:(_count:number,formatted:string)=>`${formatted} kişi`,
   dashboardVoiceEmpty:"Kimse yok",
-  dashboardPeopleMore: (count: string) => `ve ${count} kişi daha`,
+  dashboardPeopleMore: (count: string) => `+${count} kişi daha`,
+  dashboardChannelsMore: (count: string) => `+${count} kanal daha`,
+  dashboardVoiceMore: (count: string) => `+${count} ses odası daha`,
 
   createSpace: "Space oluştur",
   createSpaceDialogTitle: "Bir Space oluştur",
@@ -634,7 +636,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   readOnlyLabel: "Yalnızca okuma",
   timelineDegradedTitle: "Bu kanal yenilenemedi",
   channelStartLine: "Bu kanalın başlangıcı.",
-  channelE2eeNote: "Uçtan uca şifreli.",
   authorYou: "Sen",
   today: "Bugün",
   yesterday: "Dün",
@@ -711,14 +712,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   emptyChannelText: "Kanalın başı burası.",
   emptyChannelCaption: "Henüz mesaj yok. Merhaba de.",
   attachmentSavedOffline: "Çevrimdışı kayıtlı",
-
-  // Encryption statements, where the concepts draw them (owner decision D2, flipped 2026-09-26).
-  e2eeStatement: "Uçtan uca şifreli",
-  e2eeAbbreviation: "E2EE",
-  e2eeShort: "Şifreli",
-  channelE2eeTooltip: "Bu kanaldaki mesajlar uçtan uca şifreli",
-  composerE2eeTooltip: "Uçtan uca şifreli, önce senin cihazlarında saklanır",
-  composerE2eeBandDetail: "doğrudan cihazlar arasında gider",
 
   errorMessage: (code: string | null): string => commandErrorMessage("tr", code, "scopedSpaces.errorMessage"),
 };

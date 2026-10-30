@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { windowAttention } from "../../app/notifications/windowAttention";
+import { useReadingObscured } from "../../shared/ui/overlay/useReadingObscured";
 import { useStageComposer } from "../../app/shell/StageFrame";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -29,7 +30,6 @@ import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrac
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import { visiblePendingRows } from "../../state/sendQueue";
 
-import type { ChatSecurityWording } from "./ChatSecurityNote";
 import { ScopedChannelStart } from "./ScopedChannelStart";
 import { ScopedChannelTimeline } from "./ScopedChannelTimeline";
 import { ScopedComposer } from "./ScopedComposer";
@@ -167,6 +167,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   placement = "stage",
 }: ScopedChannelViewProps) {
   const { messages } = useI18n();
+  const readingObscured = useReadingObscured();
   const text = messages.scopedSpaces;
   const { effective } = useAppearance();
   const channelId = channel.channelId;
@@ -234,7 +235,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   // visible): a message that arrives while it is minimised, in the
   // background or hidden stays unread until the reader comes back.
   const markRead = useCallback(() => {
-    if (!readEnabled || !windowAttention.attended()) return;
+    if (!readEnabled || readingObscured || !windowAttention.attended()) return;
     void markScopedChannelReadIfNewest(
       scopedSpaceQueryStore,
       spaceId,
@@ -249,7 +250,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           : { ...current, read: true },
       );
     });
-  }, [channelId, newestOperationId, spaceId, readEnabled]);
+  }, [channelId, newestOperationId, spaceId, readEnabled, readingObscured]);
 
   const entryStatus = entry?.status ?? null;
   const settled = entryStatus !== null && entryStatus !== "loading" && entryStatus !== "error";
@@ -369,16 +370,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
 
   const degraded =
     entry?.status === "error" && pages.length > 0 && olderStatus !== "error" && newerStatus !== "error";
-  // Space channel messages are end-to-end encrypted with the channel's keys and sync between members' devices.
-  const securityNote = useMemo<ChatSecurityWording>(
-    () => ({
-      statement: text.e2eeStatement,
-      abbreviation: text.e2eeAbbreviation,
-      tooltip: text.composerE2eeTooltip,
-      bandDetail: text.composerE2eeBandDetail,
-    }),
-    [text],
-  );
   const variant = EMPTY_VARIANT[effective.experience] ?? "start";
 
   return (
@@ -474,7 +465,6 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           onEditLast={editLast}
           onEditEnd={endEdit}
           inputRef={composerRef}
-          securityNote={securityNote}
         />
       ))}
     </div>

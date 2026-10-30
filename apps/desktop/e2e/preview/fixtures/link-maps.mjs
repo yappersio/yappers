@@ -84,7 +84,8 @@ export const FIFTY_CONTACTS = [...CROWD_PEOPLE.map((person) => person.displayNam
     canAccept: false,
     canIgnore: false,
     canBlock: true,
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false,
+      photoHash: null, banner: null, revision: 1 },
   }),
 );
 
@@ -97,6 +98,8 @@ export function linkMapSpaces(scenario, base) {
     base.map((spec) => (spec.key === "tokyo" ? { ...spec, presence } : spec));
   switch (scenario) {
     case "link-map-mixed":
+    // The call's tiles read their round trips from the same presence.
+    case "voice-paths":
       return scripted(MIXED_PRESENCE);
     case "link-map-alone":
       return scripted(ALONE_PRESENCE);

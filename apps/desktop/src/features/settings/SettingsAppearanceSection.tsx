@@ -2,13 +2,16 @@ import { Check, Play, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
+import { LOOKS } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
+import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import {
   appearanceStore,
   currentDocument,
@@ -23,7 +26,6 @@ import type {
 } from "../../state/appearance/appearanceSchema";
 import { setHomePlace, useHomePlace } from "../../state/appearance/spaceArtStore";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 
 /**
@@ -86,6 +88,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const saveFailed = useAppearanceStore((state) => state.saveFailed);
   const homePlace = useHomePlace();
   const {effective:{look}}=useAppearance();
+  // Relay's header row, a desktop setting shown while Relay is the look on screen.
+  const relayLabelsShown = !isMobileRuntime() && LOOKS[look].experience === "relay";
   const [homeIntent,setHomeIntent]=useState<{accountId:string;look:string;key:string}|null>(null);
   const homeIntentRef=useRef<{accountId:string;look:string;key:string}|null>(null);
   const scope=`${accountId}:${look}`;const homeScope=useRef(scope);homeScope.current=scope;
@@ -133,8 +137,8 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
 
-      {/* The picker spans the group: its legend names it, the group's description says what it is. */}
-      <SettingsGroup description={text.homePlaceDescription}>
+      {/* The picker legend names this group. */}
+      <SettingsGroup>
         <BackdropPicker key={`${accountId}:${look}`} look={look} legend={text.homePlace} value={displayedHome}
           onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
           onValueChange={(key)=>{if(homeScope.current===scope&&homeIntentRef.current?.accountId===accountId&&homeIntentRef.current.look===look&&homeIntentRef.current.key===key)persistHomeIntent();}}/>
@@ -143,11 +147,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
       <SettingsGroup title={text.renderingTitle}>
         <SettingsRow
           label={text.material}
-          description={
-            document.autoTuned.material
-              ? `${text.materialDescription} · ${text.autoTunedNote}`
-              : text.materialDescription
-          }
         >
           <HubSegmented
             phone="select"
@@ -163,7 +162,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.motion} description={isMobileRuntime() ? messages.appearance.motionDeviceDescription : undefined}>
+        <SettingsRow label={text.motion}>
           <HubSegmented
             phone="select"
             label={text.motion}
@@ -198,11 +197,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         </SettingsRow>
         <SettingsRow
           label={text.ambientEffects}
-          description={
-            document.autoTuned.ambient
-              ? `${text.ambientDescription} · ${text.autoTunedNote}`
-              : text.ambientDescription
-          }
         >
           <HubSegmented
             phone="select"
@@ -218,7 +212,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
-        <SettingsRow label={text.density} description={text.densityDescription}>
+        <SettingsRow label={text.density}>
           <HubSegmented
             phone="select"
             label={text.density}
@@ -232,6 +226,15 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
             ]}
           />
         </SettingsRow>
+        {relayLabelsShown && (
+          <HubSwitch
+            checked={document.relayLabels === "on"}
+            label={text.relayLabels}
+            onCheckedChange={(on) =>
+              appearanceStore.getState().previewPatch({ relayLabels: on ? "on" : "off" })
+            }
+          />
+        )}
       </SettingsGroup>
 
       {saveFailed && <SettingsResult tone="error">{text.appearanceSaveError}</SettingsResult>}

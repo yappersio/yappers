@@ -35,6 +35,7 @@ import { SHELL_SCENARIOS } from "./scenarios/shell.mjs";
 import { PORTALS_SCENARIOS } from "./scenarios/portals.mjs";
 import { SPACES_SCENARIOS } from "./scenarios/spaces.mjs";
 import { SPACES_ADMIN_SCENARIOS } from "./scenarios/spaces-admin.mjs";
+import { REPORTING_SCENARIOS } from "./scenarios/reporting.mjs";
 import { VOICE_SCENARIOS } from "./scenarios/voice.mjs";
 import { MESSAGES_SCENARIOS } from "./scenarios/messages.mjs";
 import { PEOPLE_HOME_SCENARIOS } from "./scenarios/people-home.mjs";
@@ -52,7 +53,11 @@ export const PREVIEW_SCENARIOS = {
   "startup-optimizing": "Startup storage optimization phase",
   "push-privacy": "Wake-up push follows the mobile privacy-mode default",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
+  "dock-many": "Fifteen Spaces with the Workspace and connected voice fixtures",
+  "content-people": "Twenty people for Lens avatar scene variety",
+  "content-landmarks": "Twenty Spaces for skyline art variety at desktop and phone sizes",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
+  "voice-paths": "Like voice-connected, with no link to Elif yet: self, direct, relayed and no-path tiles",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
   "space-update-required":
@@ -81,6 +86,9 @@ export const PREVIEW_SCENARIOS = {
   "link-map-alone": "Like default, with nobody but this device reachable in Tokyo Crew",
   "link-map-crowd": "Like default, plus Fifty Friends: 50 members, 16 with a live session, 18 more online, long and international names",
   "link-map-voice": "Like voice-connected, with this account's laptop in the Lounge too, through a relay",
+  "dm-video-header": "Direct conversation with voice and video call actions",
+  "dm-video-incoming": "Incoming video call",
+  "dm-video-missed": "Missed video call in the notification panel",
   "dm-call-incoming": "Like default, with Aiko ringing this device (the incoming call card)",
   "dm-call-incoming-in-voice": "Like voice-connected, with Aiko ringing this device (accepting leaves the Lounge)",
   "dm-call-ringing-out": "Like default, with this device calling Aiko (calling, then ringing)",
@@ -302,7 +310,10 @@ export function buildPreviewWorld(scenario, options = {}) {
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
   const spaceSpecs =
     linkMapSpaces(scenario, baseSpecs) ?? withMessageLab(scenario, baseSpecs) ?? baseSpecs;
-  const crowdSpecs = options.crowd === true ? CROWD_SPACES : [];
+  const crowdSpecs = scenario === "dock-many" || scenario === "content-landmarks"
+    ? Array.from({ length: scenario === "content-landmarks" ? 15 : 10 }, (_, index) => ({
+    ...DEFAULT_SPACES[3], key: `dock-${index}`, name: CROWD_SPACES[index].name,
+  })) : options.crowd === true ? CROWD_SPACES : [];
   const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
   const voice = {
     channel: null,
@@ -313,7 +324,9 @@ export function buildPreviewWorld(scenario, options = {}) {
   };
   if (
     scenario === "voice-connected" ||
+    scenario === "dock-many" ||
     scenario === "voice-reconnecting" ||
+    scenario === "voice-paths" ||
     scenario === "voice-ptt-transmitting" ||
     scenario === "voice-storm" ||
     scenario === "voice-forwarded" ||
@@ -363,6 +376,10 @@ export function buildPreviewWorld(scenario, options = {}) {
       // reads normally connected.
       const aiko = lounge.participants.find((participant) => participant.accountId === accountId("aiko"));
       if (aiko !== undefined) aiko.retrying = "failed";
+    } else if (scenario === "voice-paths") {
+      // `linkFor` (scoped-voice.mjs) gives Elif no link: her tile has no path.
+      const elif = lounge.participants.find((participant) => participant.accountId === accountId("elif"));
+      if (elif !== undefined) elif.unlinked = true;
     } else if (scenario === "voice-ptt-transmitting") {
       voice.pushToTalk = true;
       voice.transmitHeld = true;
@@ -448,6 +465,7 @@ export function buildPreviewWorld(scenario, options = {}) {
   const defaultRoutes = {
     "voice-connected": spacesRoute("tokyo", "general"),
     "voice-reconnecting": spacesRoute("tokyo", "general"),
+    "voice-paths": spacesRoute("tokyo", "general"),
     "voice-ptt-transmitting": spacesRoute("tokyo", "general"),
     "voice-storm": spacesRoute("tokyo", "general"),
     "voice-forwarded": spacesRoute("tokyo", "general"),
@@ -497,7 +515,8 @@ export function buildPreviewWorld(scenario, options = {}) {
           networkStarting,
           networkColdStart,
           contactsOverride:
-            mockup?.contacts ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
+            mockup?.contacts ?? (scenario === "content-people" ? FIFTY_CONTACTS.slice(0, 20) : null)
+              ?? (scenario === "link-map-crowd" ? [...previewContacts(), ...FIFTY_CONTACTS] : null),
           devicesOverride: mockup !== null ? [] : null,
           displayNameOverride: mockup?.localDisplayName ?? null,
           mailboxRecoveryFields: mailboxRecoveryFieldsFor(scenario),
@@ -550,9 +569,11 @@ export const SCENARIO_MODULE_OWNERS = {
   "devices-activity": "P8",
   settings: "P9",
   onboarding: "P10",
+  reporting: "P4",
 };
 
 const SCENARIO_MODULES = {
+  reporting: REPORTING_SCENARIOS,
   gallery: GALLERY_SCENARIOS,
   mockups: MOCKUPS_SCENARIOS,
   shell: SHELL_SCENARIOS,

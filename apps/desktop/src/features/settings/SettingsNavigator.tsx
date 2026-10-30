@@ -1,3 +1,9 @@
+import { groupLabel, sectionLabel } from "./settingsLabels";
+import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import { useActivityStore } from "../activity/activityStore";
+import { activityNeedsAttention } from "../activity/activityFilters";
+import { useRecentActivityLease } from "../activity/useRecentActivityLease";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
 
@@ -14,15 +20,14 @@ import {
   type SettingsSectionId,
 } from "./settingsSections";
 
-/** The Navigator switches to a Select in the stage header below this width (design-system 10.12.1). */
-const WIDE_WIDTHS = new Set(["standard", "wide", "full", "ultra"]);
+/** Keep the navigator in every docked sidebar; only the drawer layout needs the header picker. */
+const WIDE_WIDTHS = new Set(["narrow", "standard", "wide", "full", "ultra"]);
 
-import { groupLabel, sectionLabel } from "./settingsLabels";
 export { groupLabel, sectionLabel } from "./settingsLabels";
 
 /**
  * Every section the route supports, distinct icons, in four groups
- * (design-system 10.12.1). Wide (the `standard` width class, 1024px, or
+ * (design-system 10.12.1). Wide (the `narrow` width class, 900px, or
  * above): a grouped list in the shell's nav column. Compact: a Select in the
  * stage header, so nothing about the current section is lost, only its
  * presentation.
@@ -35,16 +40,29 @@ export function SettingsNavigator({
   activeSection: SettingsSectionId;
 }) {
   const { messages } = useI18n();
+  const revision = useCanonicalStore((state) => state.revision);
+  useRecentActivityLease(revision);
+  const attention = useActivityStore(
+    (state) => state.recent.items?.filter(activityNeedsAttention).length ?? 0,
+  );
   const { width } = useShellMetrics();
   const wide = WIDE_WIDTHS.has(width);
   const label = (id: SettingsSectionId) =>
     sectionLabel(id, messages.settings, messages.mailbox.section, messages.notifications.section);
 
-  if (isMobileRuntime()) return <StageHeaderSlot><span className="mobile-page-title">{label(activeSection)}</span></StageHeaderSlot>;
+  if (isMobileRuntime())
+    return (
+      <StageHeaderSlot>
+        <span className="mobile-page-title">{label(activeSection)}</span>
+      </StageHeaderSlot>
+    );
 
   return wide ? (
     <NavSlot label={messages.settings.routeTitle}>
-      <div data-scope="settings-navigator" data-part="root" onKeyDown={moveNavigatorFocus}
+      <div
+        data-scope="settings-navigator"
+        data-part="root"
+        onKeyDown={moveNavigatorFocus}
         className="hub-has-scope hub-scope-settings-navigator hub-has-part hub-part-root"
       >
         {settingsGroupIds.map((group) => {
@@ -71,11 +89,16 @@ export function SettingsNavigator({
               >
                 {groupLabel(group, messages.settings)}
               </h3>
-              <ul data-scope="settings-navigator" data-part="items"
+              <ul
+                data-scope="settings-navigator"
+                data-part="items"
                 className="hub-has-scope hub-scope-settings-navigator hub-has-part hub-part-items"
               >
                 {settingsSectionsOf(group).map(({ id, icon: Icon }) => (
-                  <li key={id} data-scope="settings-navigator" data-part="item"
+                  <li
+                    key={id}
+                    data-scope="settings-navigator"
+                    data-part="item"
                     className={
                       "hub-has-scope " +
                       "hub-scope-settings-navigator " +
@@ -88,6 +111,11 @@ export function SettingsNavigator({
                       state={settingsLocationState(accountId)}
                       icon={<Icon aria-hidden="true" size={17} />}
                       label={label(id)}
+                      end={
+                        id === "diagnostics" && attention > 0 ? (
+                          <HubBadge kind="attention" tone="danger" value={attention} />
+                        ) : undefined
+                      }
                       layoutId="settings-nav-selection"
                     />
                   </li>
@@ -142,9 +170,7 @@ function CompactNavigator({
 
 function moveNavigatorFocus(event: KeyboardEvent<HTMLDivElement>) {
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const links = [
-    ...event.currentTarget.querySelectorAll<HTMLAnchorElement>("a[href]"),
-  ];
+  const links = [...event.currentTarget.querySelectorAll<HTMLAnchorElement>("a[href]")];
   if (links.length === 0) return;
   const current = document.activeElement;
   const currentIndex = links.findIndex((link) => link === current);

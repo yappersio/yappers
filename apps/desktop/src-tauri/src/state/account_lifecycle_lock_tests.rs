@@ -82,7 +82,12 @@ async fn assert_pre_account_queries_progress(state: &DesktopState) {
 /// A fresh, uninitialized, network-configured `DesktopState` (needed for
 /// `prepare_joiner_pairing`, which reads the endpoint mode from a configured
 /// network).
-async fn networked_fresh_state() -> (tempfile::TempDir, Arc<DesktopState>) {
+async fn networked_fresh_state() -> (
+    super::mailbox_test_support::Mailbox,
+    tempfile::TempDir,
+    Arc<DesktopState>,
+) {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     let directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
@@ -91,7 +96,8 @@ async fn networked_fresh_state() -> (tempfile::TempDir, Arc<DesktopState>) {
         )
         .unwrap(),
     );
-    (directory, state)
+    mailbox.configure(&state).await;
+    (mailbox, directory, state)
 }
 
 /// Spawns the completion task for a successfully started fresh pairing so
@@ -194,7 +200,7 @@ async fn second_create_account_during_parked_create_reports_account_exists() {
 #[tokio::test]
 async fn joiner_pairing_start_during_parked_create_reports_account_exists() {
     timeout(Duration::from_secs(30), async {
-        let (_directory, state) = networked_fresh_state().await;
+        let (_mailbox, _directory, state) = networked_fresh_state().await;
         let gate = park_at_account_lifecycle_gate(&state).await;
 
         let create_state = Arc::clone(&state);
@@ -229,7 +235,7 @@ async fn joiner_pairing_start_during_parked_create_reports_account_exists() {
 #[tokio::test]
 async fn create_account_during_parked_joiner_pairing_start_reports_pairing_in_progress() {
     timeout(Duration::from_secs(30), async {
-        let (_directory, state) = networked_fresh_state().await;
+        let (_mailbox, _directory, state) = networked_fresh_state().await;
         let gate = NetworkOperationTestGate::default();
         *state.joiner_pairing_start_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(gate.clone()),

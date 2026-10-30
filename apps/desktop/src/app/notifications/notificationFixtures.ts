@@ -135,7 +135,7 @@ export function spaceSummary(overrides: Partial<ScopedSpaceSummary> = {}): Scope
 }
 
 export function voiceParticipant(overrides: Partial<ScopedVoiceParticipant> = {}): ScopedVoiceParticipant {
-  return {
+  return { video: false,
     accountId: ALICE,
     displayName: "Alice",
     deviceId: "device-alice",

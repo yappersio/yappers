@@ -89,7 +89,9 @@ export const scopedSpacesMessages = {
   dashboardChannelInSpace: (channel: string, space: string) => `${channel} in ${space}`,
   dashboardVoicePeople:(count:number,formatted:string)=>`${formatted} ${count===1?"person":"people"}`,
   dashboardVoiceEmpty:"No one here",
-  dashboardPeopleMore: (count: string) => `and ${count} more`,
+  dashboardPeopleMore: (count: string) => `+${count} more`,
+  dashboardChannelsMore: (count: string) => `+${count} more ${count === "1" ? "channel" : "channels"}`,
+  dashboardVoiceMore: (count: string) => `+${count} more voice ${count === "1" ? "room" : "rooms"}`,
 
   createSpace: "Create Space",
   createSpaceDialogTitle: "Create a Space",
@@ -659,7 +661,6 @@ export const scopedSpacesMessages = {
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh channel",
   channelStartLine: "This is the start of the channel.",
-  channelE2eeNote: "End-to-end encrypted.",
   authorYou: "You",
   today: "Today",
   yesterday: "Yesterday",
@@ -740,14 +741,6 @@ export const scopedSpacesMessages = {
   emptyChannelText: "This is the start of the channel.",
   emptyChannelCaption: "No messages yet. Say hello.",
   attachmentSavedOffline: "Saved offline",
-
-  // Encryption statements, where the concepts draw them (owner decision D2, flipped 2026-09-26).
-  e2eeStatement: "End-to-end encrypted",
-  e2eeAbbreviation: "E2EE",
-  e2eeShort: "Encrypted",
-  channelE2eeTooltip: "Messages in this channel are end-to-end encrypted",
-  composerE2eeTooltip: "End-to-end encrypted, stored on your devices first",
-  composerE2eeBandDetail: "sent straight between devices",
 
   errorMessage: (code: string | null): string => commandErrorMessage("en", code, "scopedSpaces.errorMessage"),
 } as const;

@@ -27,19 +27,19 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
+import { runtimeExecutable, assertRuntimeE2eExecutable } from "./runtime/runtime-feature.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const desktopExecutable =
-  process.env.HUB_DESKTOP_EXE ??
-  path.join(repoRoot, "target", "release", "yappers.exe");
+  process.env.HUB_DESKTOP_EXE ?? runtimeExecutable(repoRoot);
 const artifacts = path.join(repoRoot, "target", "desktop-spaces-runtime-smoke");
 
 const startupTimeoutMs = 60_000;
@@ -83,7 +83,7 @@ let bob = null;
 let failure = null;
 
 assert.notEqual(path.resolve(aliceDataDir), path.resolve(bobDataDir));
-await access(desktopExecutable);
+await assertRuntimeE2eExecutable(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
 
@@ -398,44 +398,38 @@ async function scopedKickMember(page, spaceId, accountId) {
 // `invoke`/`snapshot` plumbing, process lifecycle and polling.
 
 async function createReadyAccount(page, displayName) {
-  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
-  await page
-    .getByRole("button", { name: "Create new account", exact: true })
-    .click();
-  await page
-    .getByRole("heading", { name: "Back up your seed words", exact: true })
-    .waitFor();
-  const seedWords = await page.locator(".seed-grid li strong").allTextContents();
-  assert.ok(seedWords.length >= 12, "backend omitted account mnemonic");
-  await page.getByRole("button", { name: "I backed them up" }).click();
-  const verificationFields = page.locator(".verify-grid label");
-  for (let index = 0; index < (await verificationFields.count()); index += 1) {
-    const field = verificationFields.nth(index);
-    const label = await field.locator("span").innerText();
-    const position = Number.parseInt(label.match(/\d+/u)?.[0] ?? "", 10);
-    assert.ok(Number.isInteger(position) && position > 0);
-    await field.locator("input").fill(seedWords[position - 1]);
+  // Current onboarding has experience/privacy and optional-password steps.
+  // Use the existing anatomy rather than obsolete headings and .seed-grid.
+  const card = (step) =>
+    page.locator(`[data-scope="onboarding-card"][data-step="${step}"]:not([inert])`);
+  const primary = (step) =>
+    card(step).locator('[data-part="actions"] button[data-variant="primary"]');
+  for (const step of ["experience", "connection-privacy"]) {
+    await card(step).waitFor();
+    await primary(step).click();
   }
-  await page
-    .getByRole("button", { name: "Verify and continue", exact: true })
-    .click();
-  seedWords.fill("");
-  await page
-    .getByRole("heading", { name: "Set up your profile", exact: true })
-    .waitFor();
-  // The display name is required: onboarding never ends without one.
-  await page.getByLabel("Display name", { exact: true }).fill(displayName);
-  await page.getByRole("button", { name: "Save profile", exact: true }).click();
-  await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
-  await page.getByRole("link", { name: "People", exact: true }).waitFor();
-  await invoke(page, "update_profile", {
-    displayName,
-    about: "",
-    status: "",
-  });
+  await card("account").locator('[data-scope="onboarding"][data-kind="create"] button').click();
+  await card("password").locator('[data-part="actions"] button:not([type="submit"])').click();
+  const wordNodes = card("backup").locator('[data-scope="onboarding"][data-part="word"]');
+  await wordNodes.first().waitFor();
+  const words = await wordNodes.allTextContents();
+  assert.ok(words.length >= 12, "backend omitted account mnemonic");
+  const backup = await invoke(page, "resume_account_backup");
+  backup.backupWords = "";
+  await primary("backup").click();
+  const inputs = card("backup").locator('[data-part="verify-grid"] input');
+  await inputs.first().waitFor();
+  assert.equal(await inputs.count(), 3);
+  for (let index = 0; index < 3; index++)
+    await inputs.nth(index).fill(words[backup.verificationPositions[index]]);
+  await primary("backup").click();
+  words.fill("");
+  await card("profile").locator('input[autocomplete="name"]').fill(displayName);
+  await primary("profile").click();
+  await primary("ready").click({ timeout: workflowTimeoutMs });
+  await page.locator("[data-inbox-bell]").first().waitFor();
   await waitFor(
-    async () =>
-      readyAccount(await snapshot(page)).profile?.displayName === displayName,
+    async () => readyAccount(await snapshot(page)).profile?.displayName === displayName,
     workflowTimeoutMs,
     `${displayName} profile did not commit`,
   );

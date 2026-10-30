@@ -20,6 +20,7 @@ import {
   scopedVoiceSetPeerVolume,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
+  scopedVoiceSetVideo,
   scopedVoiceSpeakers,
   scopedVoiceState,
   SCOPED_VOICE_CHANGED_EVENT,
@@ -44,7 +45,8 @@ const PEER_ACCOUNT_ID = "5".repeat(64);
 const PEER_DEVICE_ID = "6".repeat(64);
 
 const joinedState = {
-  channel: { spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
+  channel: { joinId: "1".repeat(32), video: false, canShare: true,
+    spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
   mediaActive: true,
   mediaError: null,
   deviceState: "ready",
@@ -134,6 +136,7 @@ describe("scopedVoiceJoin", () => {
     expect(invoke).toHaveBeenCalledWith("scoped_voice_join", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
+      video: false,
     });
   });
 
@@ -200,6 +203,7 @@ describe("state commands", () => {
 
 describe("scopedVoiceParticipants", () => {
   const local = {
+    video: false,
     accountId: ACCOUNT_ID,
     displayName: null,
     deviceId: DEVICE_ID,
@@ -211,6 +215,7 @@ describe("scopedVoiceParticipants", () => {
     blocked: false,
   };
   const peer = {
+    video: false,
     accountId: PEER_ACCOUNT_ID,
     displayName: null,
     deviceId: PEER_DEVICE_ID,
@@ -551,4 +556,22 @@ describe("microphone test events", () => {
     handler({ payload: { ...listening, extra: true } });
     expect(onStatus.mock.calls).toEqual([[listening]]);
   });
+});
+
+describe("the camera hint", () => {
+  it("sets the camera of one join and refuses a bad join id before invoking", async () => {
+    vi.mocked(invoke).mockResolvedValue(joinedState);
+    await scopedVoiceSetVideo("1".repeat(32), true);
+    expect(invoke).toHaveBeenLastCalledWith("scoped_voice_set_video",
+      { joinId: "1".repeat(32), video: true });
+    await expect(scopedVoiceSetVideo("XYZ", true)).rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([{ joinId: "1".repeat(31) }, { video: "yes" }, { canShare: 1 }])(
+    "refuses a channel with %o", async field => {
+      vi.mocked(invoke).mockResolvedValue({ ...joinedState,
+        channel: { ...joinedState.channel, ...field } });
+      await expect(scopedVoiceState()).rejects.toThrow();
+    });
 });

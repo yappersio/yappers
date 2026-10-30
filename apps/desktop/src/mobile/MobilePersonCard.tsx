@@ -1,3 +1,4 @@
+import { BackupBuddyProfile } from "../shared/backup/BackupBuddyProfile";
 import type { ContactSnapshot } from "../bridge/backend";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
@@ -22,6 +23,7 @@ export function MobilePersonCard({ contact, name, status, presence, busy, onMess
     </div>
     <AccountIdentity accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
     {contact.profile?.about && <p className="mobile-person-about" dir="auto">{contact.profile.about}</p>}
+    <BackupBuddyProfile peer={contact.accountId} name={name} />
     <div className="mobile-person-actions">
       {contact.state === "accepted" && <><HubButton variant="primary" onClick={onMessage}>{text.message}</HubButton>
         <HubButton variant="secondary" disabled={busy} onClick={onRemove}>{text.removeFriend}</HubButton></>}
@@ -48,5 +50,6 @@ export function MobilePublicProfile({ accountId, name, status, about, banner, pr
     </div>
     <AccountIdentity accountId={accountId} claimedName={name} />
     {about && <p className="mobile-person-about" dir="auto">{about}</p>}
+    <BackupBuddyProfile peer={accountId} name={name} />
   </section>;
 }

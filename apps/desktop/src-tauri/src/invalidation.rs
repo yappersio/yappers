@@ -44,6 +44,9 @@ pub(crate) enum InvalidationScope {
     Space {
         space_id: String,
     },
+    SpaceReports {
+        space_id: String,
+    },
     SpaceChannel {
         space_id: String,
         channel_id: String,
@@ -450,6 +453,7 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
             | InvalidationScope::SpaceMemberProfiles { .. }
+            | InvalidationScope::SpaceReports { .. }
             | InvalidationScope::MessageClock
             | InvalidationScope::Mirror
     )
@@ -480,6 +484,9 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         },
         StateInvalidationScope::SpaceList => InvalidationScope::SpaceList,
         StateInvalidationScope::Space { room_id } => InvalidationScope::Space {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceReports { room_id } => InvalidationScope::SpaceReports {
             space_id: encode_id(room_id.as_bytes()),
         },
         StateInvalidationScope::SpaceChannel {
@@ -729,7 +736,14 @@ mod tests {
             &mut last_sequence,
         );
         batch.push(
-            event(2, account_id, [StateInvalidationScope::Space { room_id }]),
+            event(
+                2,
+                account_id,
+                [
+                    StateInvalidationScope::Space { room_id },
+                    StateInvalidationScope::SpaceReports { room_id },
+                ],
+            ),
             &mut last_sequence,
         );
         assert_eq!(batch.sequence_range(), (1, 2));
@@ -738,7 +752,7 @@ mod tests {
         assert_eq!(prepared.full_cause, None);
         assert!(!prepared.refresh_network);
         assert!(!prepared.serialize);
-        assert_eq!(prepared.scopes.len(), 3);
+        assert_eq!(prepared.scopes.len(), 4);
     }
 
     /// MC3 F1-b: a direct conversation's page reads its data before its
@@ -1090,5 +1104,16 @@ mod tests {
             &mut sequence,
         );
         assert_eq!(within.prepare_for(local).unwrap().full_cause, None);
+    }
+
+    #[test]
+    fn reporting_scope_serializes_without_broadening_to_space() {
+        let scope = map_scope(StateInvalidationScope::SpaceReports {
+            room_id: RoomId::from_bytes([1; 32]),
+        })
+        .unwrap();
+        let value = serde_json::to_value(scope).unwrap();
+        assert_eq!(value["kind"], "spaceReports");
+        assert_eq!(value["spaceId"], "01".repeat(32));
     }
 }

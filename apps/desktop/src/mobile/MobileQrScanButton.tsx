@@ -10,8 +10,8 @@ import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
 let sequence = 0;
 interface ScanReply { text: string | null; cancelled: boolean; error: string | null; }
 
-export function MobileQrScanButton({ kind, targetKey, disabled = false, onValue }: {
-  kind: QrScanKind; targetKey: string; disabled?: boolean; onValue(value: string): void;
+export function MobileQrScanButton({ kind, targetKey, disabled = false, onValue, autoStart = false, primary = false }: {
+  kind: QrScanKind; targetKey: string; disabled?: boolean; onValue(value: string): void; autoStart?: boolean; primary?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.shortCodes;
@@ -28,6 +28,11 @@ export function MobileQrScanButton({ kind, targetKey, disabled = false, onValue 
       if (operationId !== null) void requestAndroidNative("qr.cancel", { operationId }).catch(() => undefined);
     };
   }, [targetKey, kind]);
+  useEffect(() => {
+    if (!autoStart || !isAndroidRuntime() || !window.HubNative) return;
+    const frame = requestAnimationFrame(() => void scan());
+    return () => cancelAnimationFrame(frame);
+  }, [targetKey, kind, autoStart]);
   if (!isAndroidRuntime()) return null;
 
   async function scan() {
@@ -56,7 +61,7 @@ export function MobileQrScanButton({ kind, targetKey, disabled = false, onValue 
     }
   }
   return <div>
-    <HubButton type="button" variant="secondary" icon={<QrCode size={18} aria-hidden="true" />} busy={busy} disabled={disabled} onClick={() => void scan()}>{text.scanQr}</HubButton>
+    <HubButton type="button" variant={primary ? "primary" : "secondary"} data-qr-primary={primary ? "" : undefined} icon={<QrCode size={18} aria-hidden="true" />} busy={busy} disabled={disabled} onClick={() => void scan()}>{text.scanQr}</HubButton>
     {error !== null && <p role="alert" data-type="caption">{error}</p>}
   </div>;
 }

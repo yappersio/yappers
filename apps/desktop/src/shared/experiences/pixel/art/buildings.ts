@@ -1,14 +1,9 @@
-// Pixel City's buildings on the Space bar (owner 2026-10-03): every Space stands as one
-// building on the skyline. The library is the landmark sprites plus four more city buildings in
-// the same art (secular, like the landmark library). A Space's building is the person's choice
-// on this device (`buildingChoices.ts`), else an automatic one: the landmark of an artwork
-// place (Tokyo's lattice tower, Istanbul's Galata), else one spread over the whole library by
-// the Space's id, stepped on so neighbours on the bar rarely repeat.
-
-import type { PlaceRef } from "../../../../state/appearance/spaceArtStore";
 import { BLINK, LANDMARK_SPRITES, LIT, type LandmarkSprite } from "./sprites";
-import { PIXEL_BUILDING_IDS, type PixelBuildingId } from "../buildingCatalog";
+import type { PixelBuildingId } from "../buildingCatalog";
+import type { BarBuilding } from "../buildingAssignment";
+import { CITY_LANDMARKS } from "./cityLandmarks";
 
+export { assignBuildings, type BarBuilding } from "../buildingAssignment";
 export { PIXEL_BUILDING_IDS, isPixelBuildingId, type PixelBuildingId } from "../buildingCatalog";
 
 const WATER_TOWER: LandmarkSprite = {
@@ -47,61 +42,15 @@ const TV_TOWER: LandmarkSprite = {
   ],
 };
 
-/** Every building of the bar, by id: the landmark library, then the city's own four. */
+/** The full skyline library (secular, like the landmark library), used by pickers and peeks. */
 export const PIXEL_BUILDINGS = {
   ...LANDMARK_SPRITES,
   "water-tower": WATER_TOWER,
   skyscraper: SKYSCRAPER,
   windmill: WINDMILL,
   "tv-tower": TV_TOWER,
+  ...CITY_LANDMARKS,
 } as const satisfies Readonly<Record<PixelBuildingId, LandmarkSprite>>;
-
-/** A stable hash of a Space id (FNV-1a), for spreading the automatic buildings. */
-function hashOf(text: string): number {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash;
-}
-
-export interface BarSpace {
-  spaceId: string;
-  place: PlaceRef;
-}
-
-/** What one Space stands as: a library building, or its artwork place's own landmark. */
-export type BarBuilding = { kind: "building"; id: PixelBuildingId };
-
-/**
- * The buildings of the bar's Spaces, in bar order: the person's choice, else the automatic
- * one. Automatic buildings avoid the two buildings before them, so neighbours rarely repeat.
- */
-export function assignBuildings(
-  spaces: readonly BarSpace[],
-  chosen: Readonly<Record<string, PixelBuildingId>>,
-): Map<string, BarBuilding> {
-  const result = new Map<string, BarBuilding>();
-  const recent: (PixelBuildingId | null)[] = [];
-  for (const space of spaces) {
-    const own = chosen[space.spaceId];
-    if (own !== undefined) {
-      result.set(space.spaceId, { kind: "building", id: own });
-      recent.push(own);
-      continue;
-    }
-    const avoid = new Set(recent.slice(-2));
-    let index = hashOf(space.spaceId) % PIXEL_BUILDING_IDS.length;
-    for (let step = 0; step < PIXEL_BUILDING_IDS.length && avoid.has(PIXEL_BUILDING_IDS[index]); step += 1) {
-      index = (index + 1) % PIXEL_BUILDING_IDS.length;
-    }
-    const id = PIXEL_BUILDING_IDS[index];
-    result.set(space.spaceId, { kind: "building", id });
-    recent.push(id);
-  }
-  return result;
-}
 
 export function buildingSprite(building: BarBuilding): LandmarkSprite {
   return PIXEL_BUILDINGS[building.id];

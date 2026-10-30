@@ -40,6 +40,7 @@ mod accepted_contact_route;
 mod account_backup;
 mod account_backup_adoption;
 mod canonical_value;
+pub mod reporting;
 pub use account_backup_adoption::{
     AccountBackupAdoptionError, AccountBackupAdoptionRepository, AccountBackupOffer,
     PendingAccountBackupAdoption,

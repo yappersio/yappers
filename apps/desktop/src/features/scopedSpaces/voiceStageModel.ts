@@ -1,6 +1,6 @@
 // Pure view model of the voice stage (design-system 10.3, plan 7.11): the
 // tiles of a voice channel's participants in join order, their state chip
-// and path line, how crowded the stage is, the counts, the voice session's
+// and path mark, how crowded the stage is, the counts, the voice session's
 // link map, the channel's "live since", the members presence says are online
 // but not in the call, and the per-member facts `scoped_space_presence`
 // answers. No React, store or bridge calls: plain functions over what the
@@ -34,7 +34,7 @@ export type VoiceTileBaseState = "deafened" | "muted" | "listening" | "present";
 export type VoiceTileState = VoiceTileBaseState | "speaking";
 
 /**
- * A tile's path line: `self` for this device, the link's standing for a
+ * A tile's path mark: `self` for this device, the link's standing for a
  * participant this device has media with, `none` where it has no link to
  * show (not joined, or a path the backend could not classify).
  */
@@ -58,6 +58,7 @@ export const NO_VOICE_PRESENCE: VoicePresence = { links: new Map(), online: new 
 const NOBODY_LIVE: ReadonlySet<string> = new Set();
 
 export interface VoiceTileModel {
+  video: boolean;
   /** `scopedVoiceDeviceKey`: one tile per participant device. */
   key: string;
   accountId: string;
@@ -169,6 +170,7 @@ export function voiceTiles(
     const key = scopedVoiceDeviceKey(participant.accountId, participant.deviceId);
     return {
       key,
+      video: participant.video,
       accountId: participant.accountId,
       deviceId: participant.deviceId,
       name,
@@ -215,15 +217,6 @@ export function voiceStageCounts(tiles: readonly VoiceTileModel[]): VoiceStageCo
   return { connected: tiles.length, direct, relayed };
 }
 
-/** The slowest measured round trip among the call's links: what the call's latency is bound by. */
-export function voiceSlowestRoundTrip(tiles: readonly VoiceTileModel[]): number | null {
-  let slowest: number | null = null;
-  for (const tile of tiles) {
-    if (tile.rttMs !== null && (slowest === null || tile.rttMs > slowest)) slowest = tile.rttMs;
-  }
-  return slowest;
-}
-
 /** The earliest `sinceMs` among the participants: how long the channel has been live as far as this device knows. */
 export function voiceChannelLiveSince(
   participants: readonly ScopedVoiceParticipant[],
@@ -244,21 +237,6 @@ export function voiceChannelNumber(
     .filter((channel) => channel.channelType === "voice")
     .findIndex((channel) => channel.channelId === channelId);
   return index === -1 ? null : String(index + 1).padStart(2, "0");
-}
-
-/**
- * The members presence reports online who are not in the call and are not
- * this account, in the order presence listed them.
- */
-export function voiceOthersOnline(
-  presence: VoicePresence,
-  participants: readonly ScopedVoiceParticipant[],
-  localAccountId: string,
-): string[] {
-  const inCall = new Set(participants.map((participant) => participant.accountId));
-  return [...presence.online].filter(
-    (accountId) => accountId !== localAccountId && !inCall.has(accountId),
-  );
 }
 
 /** A Unix timestamp as a `performance.now()`-relative start for the voice clocks. */

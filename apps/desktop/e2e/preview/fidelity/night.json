@@ -332,11 +332,6 @@
       "app": "[data-scope=\"space-header\"][data-part=\"shade\"]"
     },
     {
-      "label": "station sign encryption chip",
-      "mockup": ".spacecard__top .chip-glass",
-      "app": "[data-scope=\"space-header\"][data-part=\"e2ee\"]"
-    },
-    {
       "label": "station sign line badge",
       "mockup": ".spacecard .linebadge",
       "app": "[data-scope=\"space-header\"][data-part=\"code\"]"
@@ -471,14 +466,6 @@
       ]
     },
     {
-      "label": "station path",
-      "mockup": ".vlabel__path",
-      "app": "[data-scope=\"voice-tile\"][data-part=\"path\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "station you",
       "mockup": ".vp__you",
       "app": "[data-scope=\"voice-tile\"][data-part=\"you-tag\"]",
@@ -490,14 +477,6 @@
       "label": "station badge",
       "mockup": ".vp__badge",
       "app": "[data-scope=\"voice-tile\"][data-part=\"badge\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
-      "label": "footer",
-      "mockup": ".vfoot",
-      "app": "[data-scope=\"voice-stage-bar\"][data-part=\"status\"]",
       "states": [
         "voice"
       ]

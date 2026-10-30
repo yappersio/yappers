@@ -4,7 +4,9 @@ import { flushSync } from "react-dom";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../shared/ui/primitive/HubSearchField";
 import { MobileHeaderSearch } from "./MobileHeaderSearch";
+import { mobileReducedMotion } from "./mobileSpring";
 import { MobileHeaderTool } from "./MobileHeaderTool";
+import { tokenTime } from "../shared/ui/overlay/useHubFloating";
 
 export type MobileTab = "people" | "messages" | "spaces" | "settings";
 
@@ -51,7 +53,13 @@ function MobileTabSearch({ value, onValueChange, label, clearLabel, resultCountL
   }, [open]);
   // Focused inside the tap itself (the bar shows the field in the same flush): iOS raises its keyboard only then.
   function expand() {
+    const origin = trigger.current?.getBoundingClientRect();
     flushSync(() => setOpen(true));
+    if (origin && field.current && !mobileReducedMotion()) {
+      const inset = Math.max(0, field.current.getBoundingClientRect().width - origin.width);
+      field.current.animate([{ clipPath: `inset(0 0 0 ${inset}px)`, opacity: 0 }, { clipPath: "inset(0)", opacity: 1 }],
+        { duration: tokenTime(field.current, "--hub-motion-morph"), easing: getComputedStyle(field.current).getPropertyValue("--hub-ease-settle").trim() });
+    }
     field.current?.querySelector("input")?.focus();
   }
   function close() {

@@ -343,10 +343,12 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       const current = layout.current;
       const head = root.querySelector<HTMLElement>(':scope > [data-part="head"]');
       const hazard = root.querySelector<HTMLElement>('[data-part="foot"] > [data-part="hazard"]');
+      const actions = root.querySelector<HTMLElement>(':scope > [data-part="actions"]');
       // The list starts one gap above its first row (every row carries its gap).
       const room = root.clientHeight - (head?.offsetHeight ?? 0) - (hazard?.offsetHeight ?? 0) + DOOR_COLUMN.gap;
       const currentEntry = current.entities.findIndex(({ item }) => item.id === current.currentId);
-      const full = doorColumnOverflow(current.kinds, currentEntry, room - (extra?.offsetHeight ?? 0), current.actions);
+      const full = doorColumnOverflow(current.kinds, currentEntry, room - (extra?.offsetHeight ?? 0), current.actions,
+        { ...DOOR_COLUMN, actions: actions?.offsetHeight ?? 0 });
       if (full.length > 0) root.dataset.compact = "";
       else delete root.dataset.compact;
     };

@@ -8,9 +8,22 @@ use std::{
 };
 
 const FRONTEND_DIST_HASH_DOMAIN: &[u8] = b"hub.desktop-frontend-dist.v1\0";
+const RUNTIME_SIGNING_ENV: &[&str] = &[
+    "TAURI_SIGNING_PRIVATE_KEY",
+    "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+    "APPLE_SIGNING_IDENTITY",
+    "APPLE_CERTIFICATE",
+    "APPLE_CERTIFICATE_PASSWORD",
+    "WINDOWS_CERTIFICATE",
+    "WINDOWS_CERTIFICATE_THUMBPRINT",
+    "WINDOWS_CERTIFICATE_PASSWORD",
+    "CSC_LINK",
+    "CSC_KEY_PASSWORD",
+];
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    guard_runtime_e2e();
     let repo_root = manifest_dir
         .join("../../..")
         .canonicalize()
@@ -93,6 +106,21 @@ fn main() {
     {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
+}
+
+fn guard_runtime_e2e() {
+    let keys = RUNTIME_SIGNING_ENV;
+    let flags = ["CARGO_FEATURE_RUNTIME_E2E", "HUB_RUNTIME_E2E_BUILD"];
+    for key in flags.iter().chain(keys) {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    if env::var_os("CARGO_FEATURE_RUNTIME_E2E").is_none() {
+        return;
+    }
+    let test_build = env::var("HUB_RUNTIME_E2E_BUILD").as_deref() == Ok("1");
+    assert!(test_build, "runtime-e2e requires HUB_RUNTIME_E2E_BUILD=1");
+    let signing = keys.iter().any(|key| env::var_os(key).is_some());
+    assert!(!signing, "runtime-e2e refuses signing environment keys");
 }
 
 fn frontend_dist_sha256(root: &Path) -> String {

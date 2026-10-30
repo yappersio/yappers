@@ -13,12 +13,15 @@ import type { ScreenShareControls } from "./screen-share-backend.mjs";
 
 export type PreviewScenarioName =
   | "default"
+  | "content-landmarks"
+  | "content-people"
   | "downloads"
   | "startup-optimizing"
   | "restore-local-retrying"
   | "restore-local-paused"
   | "voice-connected"
   | "voice-reconnecting"
+  | "voice-paths"
   | "voice-ptt-transmitting"
   | "empty"
   | "new-space"
@@ -109,6 +112,7 @@ export interface PreviewCommandBackend {
 }
 
 export interface ScopedPreviewBackend extends PreviewCommandBackend {
+  groups: { ring(groupId: string): void };
   /** Moves the voice speaking set, and the Night mockup's scripted typist, on one frame. */
   tick(): void;
   /** From the console: a scripted streamer stops or starts, a notice arrives, a watch ends. */

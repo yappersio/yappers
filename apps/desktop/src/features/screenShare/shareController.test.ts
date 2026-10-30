@@ -1157,6 +1157,25 @@ describe("the camera", () => {
     return { h, track, result: await started };
   }
 
+  it.each(["hang-up", "replacement voice call", "activation change"])(
+    "drops a delayed camera after %s", async (change) => {
+      const h = harness({ caps: cameraCaps() });
+      let callId: string | null = "video-A", activation = 1;
+      const started = h.controller.start({ surface: "camera", quality: Q720_15,
+        capabilities: h.caps, current: () => callId === "video-A" && activation === 1 });
+      await tick();
+      if (change === "activation change") activation++;
+      else callId = change === "hang-up" ? null : "voice-B";
+      if (change === "hang-up") await h.controller.stop();
+      const track = new FakeTrack({ width: 360, height: 640 });
+      h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+      expect(await started).toEqual({ ok: false, reason: "cancelled" });
+      expect(track.stopped).toBe(true);
+      expect(h.backendStart).not.toHaveBeenCalled();
+      expect(h.controller.getState().phase).toBe("idle");
+    },
+  );
+
   it("asks for the front camera without arming the screen capture, and says it is a camera", async () => {
     const { h, track, result } = await cameraLive();
     expect(result).toEqual({ ok: true });

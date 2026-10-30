@@ -18,6 +18,11 @@ export const callsMessages = {
   peerNeedsUpdate: (name: string) => `${name} needs to update Yappers for this.`,
   // The call button in the conversation header.
   startCall: (name: string) => `Start a voice call with ${name}`,
+  startVideoCall: (name: string) => `Video call ${name}`,
+  incomingVideoCall: "Incoming video call",
+  noticeMissedVideo: (name: string) => `Missed video call from ${name}`,
+  missedVideoCall: "Missed video call",
+  notificationVideoTitle: (name: string) => `Incoming video call from ${name}`,
   callingThem: (name: string) => `Calling ${name}…`,
   theyAreCalling: (name: string) => `${name} is calling you`,
   inCallWith: (name: string) => `In a call with ${name}`,
@@ -27,7 +32,6 @@ export const callsMessages = {
   incomingLabel: "Incoming call",
   incomingCaption: "Incoming voice call",
   accept: "Accept",
-  accepting: "Accepting…",
   decline: "Decline",
   acceptCall: (name: string) => `Accept the call from ${name}`,
   declineCall: (name: string) => `Decline the call from ${name}`,
@@ -39,6 +43,7 @@ export const callsMessages = {
 
   // The calling and in-call view in the conversation.
   stageLabel: (name: string) => `Voice call with ${name}`,
+  resizeStage: "Resize the call",
   calling: "Calling…",
   ringing: "Ringing…",
   connecting: "Connecting…",
@@ -47,7 +52,6 @@ export const callsMessages = {
   cancelCallLabel: (name: string) => `Cancel the call to ${name}`,
   hangUp: "Hang up",
   hangUpLabel: (name: string) => `Hang up on ${name}`,
-  peerVolumeLabel: (name: string) => `Volume for ${name}`,
 
   // The call panel in the nav footer.
   panelLabel: "Voice call",

@@ -487,6 +487,7 @@ const KEYS_WANTED: usize = 1_024;
 
 #[derive(Default)]
 pub(crate) struct ScopedRoomRuntime {
+    pub(super) report_maintenance: OnceLock<super::reporting::Maintenance>,
     #[cfg(test)]
     pub(super) first_control: Mutex<Option<hub_core::room_scoped_session::RoomScopedFrame>>,
     #[cfg(test)]
@@ -590,7 +591,7 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0055 plan slice S46m: each room's subject-model governance, its
     /// evaluator loaded on first use from the store; see
     /// [`Self::governances`].
-    governances: super::governance::RoomGovernances,
+    governances: Arc<super::governance::RoomGovernances>,
     /// ADR 0055 plan slice M11c: each room's gossip driver, started by the
     /// room's first session; see [`Self::gossip_room`].
     gossip_rooms: Mutex<BTreeMap<RoomId, gossip::ScopedGossipRoom>>,
@@ -2054,7 +2055,7 @@ impl ScopedRoomRuntime {
 
     /// ADR 0055 plan slice S46m: every room's governance
     /// (`super::governance`).
-    pub(super) const fn governances(&self) -> &super::governance::RoomGovernances {
+    pub(super) fn governances(&self) -> &Arc<super::governance::RoomGovernances> {
         &self.governances
     }
 

@@ -1,6 +1,7 @@
 //! Component integration through actual ShareHub authoring/assignment/control paths.
 //! No transport delivery/capacity proof is inferred from these control-only carriers.
 use super::super::carrier::{CarrierError, CarrierFuture, FrameLane};
+use super::super::frame::ShareFrame;
 use super::*;
 use hub_core::{
     ids::{AudioSessionId, RoomChannelId, RoomId},
@@ -14,6 +15,7 @@ use hub_net::{
 use std::sync::atomic::AtomicU64;
 
 struct ControlsOnly {
+    device: Arc<DeviceKeyBundle>,
     peer: CarrierPeer,
     session: AudioSessionId,
     received: Mutex<Vec<StreamControl>>,
@@ -31,6 +33,7 @@ impl ControlsOnly {
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
             },
+            device: Arc::new(device),
             session: AudioSessionId::from_bytes([index; 16]),
             received: Mutex::new(Vec::new()),
         })
@@ -136,22 +139,22 @@ async fn settle() {
         tokio::task::yield_now().await;
     }
 }
+fn stream_info() -> StreamInfo {
+    StreamInfo {
+        generation: 7,
+        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        audio: false,
+        ext: Default::default(),
+    }
+}
 fn watch(hub: &mut ShareHub, root: &Arc<ControlsOnly>) -> mpsc::Receiver<ViewerEvent> {
     let (events, receiver) = mpsc::channel(32);
     hub.start_watch(root.peer.peer, VideoDecoders::H264_ANNEXB, events)
         .expect("watch");
-    hub.viewer_info(
-        root.peer.peer,
-        StreamInfo {
-            generation: 7,
-            codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            audio: false,
-            ext: Default::default(),
-        },
-    );
+    hub.viewer_info(root.peer.peer, stream_info());
     receiver
 }
 
@@ -307,6 +310,7 @@ async fn replacing_same_device_link_rejects_old_serial_and_binds_new_session_and
     );
     let (old, _, _) = hub.upload_link(3, true).expect("first sender");
     let replacement = Arc::new(ControlsOnly {
+        device: Arc::clone(&child.device),
         peer: child.peer,
         session: AudioSessionId::from_bytes([99; 16]),
         received: Mutex::new(Vec::new()),
@@ -488,15 +492,7 @@ async fn stream_permission_refuses_modified_sharer_and_revocation_ends_viewer_an
     let child = ControlsOnly::new(3);
     hub.link_up(2, root.clone(), false);
     hub.link_up(3, child.clone(), false);
-    let info = StreamInfo {
-        generation: 7,
-        codec: hub_core::wire::AudioCodecProfile::H264_ANNEXB,
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        audio: false,
-        ext: Default::default(),
-    };
+    let info = stream_info();
     // A modified sender announces without current STREAM: no stream or watch.
     hub.handle_control(2, StreamControl::Info(info.clone()));
     assert!(hub.announced.is_empty());
@@ -583,4 +579,244 @@ async fn a_sharer_adding_children_past_the_fan_out_is_refused() {
         usize::from(hub_core::limits::STREAM_MAX_CHILDREN),
         "{wants:?}"
     );
+}
+
+#[tokio::test]
+async fn steady_frames_do_not_rebuild_the_call_metadata() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let mut info = stream_info();
+    info.set_source(hub_core::video_media::StreamSource::CAMERA);
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    let (sender, mut events) = mpsc::channel(32);
+    hub.open_watch(0, true, root.peer.peer, VideoDecoders::H264_ANNEXB, sender)
+        .unwrap();
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    hub.handle_control(
+        2,
+        StreamControl::Parent(StreamParent {
+            generation: 7,
+            parent: None,
+            depth: 1,
+        }),
+    );
+    assert!(hub.publish());
+    assert_eq!(hub.publisher.state.borrow().streams.len(), 1);
+    let frame: Arc<_> = ShareFrame::sign(
+        &root.device,
+        (hub.scope.room_id, hub.scope.channel_id),
+        7,
+        0,
+        EncodedVideoFrame {
+            keyframe: true,
+            capture_timestamp_us: 0,
+            codec: info.codec,
+            payload: vec![42],
+        },
+    )
+    .unwrap()
+    .into();
+    for serial in [999, 2] {
+        hub.receive_frame(InboundFrame {
+            serial,
+            frame: Arc::clone(&frame),
+        });
+        let totals = hub.with_watch(0, |hub| hub.watch_status()).unwrap().totals;
+        assert_eq!(totals.received_frames, u64::from(serial == 2));
+        assert!(
+            !hub.publish(),
+            "neither rejected nor delivered frames rebuild metadata"
+        );
+    }
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, ViewerEvent::Frame(frame) if frame.sequence == 0))
+    );
+    hub.handle_input(HubInput::DecoderQueue(0, 3));
+    let (reply, _status) = oneshot::channel();
+    hub.handle_input(HubInput::Command(HubCommand::WatchStatus { id: 0, reply }));
+    assert!(
+        !hub.publish(),
+        "queue reports and status reads change no metadata"
+    );
+    info.generation = 8;
+    hub.handle_control(2, StreamControl::Info(info));
+    assert!(
+        hub.publish(),
+        "a metadata change still publishes immediately"
+    );
+}
+
+#[tokio::test]
+async fn camera_preparation_is_bounded_authorized_and_incarnation_guarded_before_info() {
+    use hub_core::voice_state::VoiceJoinId;
+    let mut hub = hub();
+    let join_id = VoiceJoinId::from_bytes([3; 16]);
+    hub.scope.key = ShareScopeKey::Space {
+        room_id: hub.scope.room_id,
+        channel_id: hub.scope.channel_id,
+        join_id,
+    };
+    let peers: Vec<_> = (10..15).map(|id| ControlsOnly::new(id).peer.peer).collect();
+    hub.handle_input(HubInput::StreamPermissions(peers.iter().copied().collect()));
+    assert!(hub.announced.is_empty());
+    hub.prepare_cameras(
+        join_id,
+        peers[..super::super::cameras::CAMERA_LIMIT].to_vec(),
+    )
+    .unwrap();
+    assert_eq!(
+        hub.viewer_link_wants().len(),
+        super::super::cameras::CAMERA_LIMIT
+    );
+    assert!(hub.prepare_cameras(join_id, peers.clone()).is_err());
+    assert!(
+        hub.prepare_cameras(VoiceJoinId::from_bytes([4; 16]), vec![])
+            .is_err()
+    );
+    assert!(!hub.viewer_link_wants().is_empty());
+    hub.handle_input(HubInput::StreamPermissions(BTreeSet::new()));
+    assert!(hub.viewer_link_wants().is_empty());
+    hub.handle_input(HubInput::StreamPermissions(peers.iter().copied().collect()));
+    hub.stop_watches(WatchEnd::Stopped).unwrap();
+    assert!(hub.viewer_link_wants().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
+    for assign_parent in [false, true] {
+        let mut hub = hub();
+        let root = ControlsOnly::new(2);
+        let relay = ControlsOnly::new(3);
+        hub.link_up(2, root.clone(), false);
+        hub.link_up(3, relay.clone(), false);
+        let mut info = stream_info();
+        info.set_source(hub_core::video_media::StreamSource::CAMERA);
+        hub.handle_control(2, StreamControl::Info(info));
+        let (events, mut received) = mpsc::channel(8);
+        hub.open_watch(1, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+            .unwrap();
+        let status = hub.with_watch(1, |hub| hub.watch_status()).unwrap();
+        assert!(status.generation.is_none());
+        if assign_parent {
+            hub.handle_control(
+                2,
+                StreamControl::Parent(StreamParent {
+                    generation: 7,
+                    parent: Some(relay.peer.peer),
+                    depth: 2,
+                }),
+            );
+            assert!(!hub.cameras.contains_key(&root.peer.peer));
+            assert!(matches!(
+                received.try_recv(),
+                Ok(ViewerEvent::Ended(WatchEnd::Unavailable))
+            ));
+        } else {
+            // The REMOVE names another generation, so the answer shows which one was answered.
+            for (generation, action) in [(7, ChildAction::ADD), (9, ChildAction::REMOVE)] {
+                hub.handle_control(
+                    2,
+                    StreamControl::Child(StreamChild {
+                        generation,
+                        child: relay.peer.peer,
+                        action,
+                    }),
+                );
+            }
+            settle().await;
+            // Only the ADD is answered: a REMOVE coming back is never reflected again.
+            let received = root.received.lock().unwrap();
+            let children: Vec<_> = received
+                .iter()
+                .filter_map(|control| match control {
+                    StreamControl::Child(child) => Some(*child),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].child, relay.peer.peer);
+            assert_eq!(children[0].action, ChildAction::REMOVE);
+            assert_eq!(children[0].generation, 7);
+            drop(received);
+            assert!(!hub.viewer_link_wants().contains(&relay.peer.peer));
+        }
+        assert!(hub.link_of(relay.peer.peer).unwrap().relay_sender.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_camera_watch_tells_the_sharer_it_stopped() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let mut info = stream_info();
+    info.set_source(hub_core::video_media::StreamSource::CAMERA);
+    hub.handle_control(2, StreamControl::Info(info));
+    let (events, mut received) = mpsc::channel(8);
+    hub.open_watch(1, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+        .unwrap();
+    hub.handle_control(
+        2,
+        StreamControl::Refused(hub_core::video_media::StreamRefusal::FULL),
+    );
+    assert!(hub.cameras.is_empty());
+    assert!(matches!(
+        received.try_recv(),
+        Ok(ViewerEvent::Ended(WatchEnd::Full))
+    ));
+    settle().await;
+    // The Stop takes this device out of a sharer that still queued it.
+    assert!(
+        root.received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|control| matches!(control, StreamControl::Stop))
+    );
+}
+
+#[tokio::test]
+async fn a_camera_watch_drops_frames_past_the_camera_cap() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let mut info = stream_info();
+    info.set_source(hub_core::video_media::StreamSource::CAMERA);
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    let (events, _events) = mpsc::channel(32);
+    hub.open_watch(0, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+        .unwrap();
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    hub.handle_control(
+        2,
+        StreamControl::Parent(StreamParent {
+            generation: 7,
+            parent: None,
+            depth: 1,
+        }),
+    );
+    let cap = super::super::viewer::CAMERA_FRAME_MAX_BYTES;
+    for (payload, received) in [(cap, 0), (cap / 2, 1)] {
+        let frame = ShareFrame::sign(
+            &root.device,
+            (hub.scope.room_id, hub.scope.channel_id),
+            7,
+            0,
+            EncodedVideoFrame {
+                keyframe: true,
+                capture_timestamp_us: 0,
+                codec: info.codec,
+                payload: vec![0; payload],
+            },
+        )
+        .unwrap();
+        hub.receive_frame(InboundFrame {
+            serial: 2,
+            frame: frame.into(),
+        });
+        let totals = hub.with_watch(0, |hub| hub.watch_status()).unwrap().totals;
+        assert_eq!(totals.received_frames, received);
+    }
 }

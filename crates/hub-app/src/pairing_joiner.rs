@@ -143,7 +143,8 @@ impl PendingDevicePairing {
     }
 
     /// [`Self::start`] on exactly `relays`, with `last_resort` added when none of them
-    /// connects (Wave R3).
+    /// connects (Wave R3), except in privacy mode (`hub_net::last_resort_allowed`), where
+    /// the start fails as [`DevicePairingError::NetworkNotReady`] instead.
     async fn start_on(
         app: Arc<HubApp>,
         mode: EndpointMode,
@@ -318,7 +319,9 @@ impl PendingDevicePairing {
             .map_err(|_| DevicePairingError::Timeout)??
             {
                 PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
-                PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+                PairingWait::AuthorizationStaged => {
+                    Box::pin(self.wait_for_authorized_bootstrap()).await?
+                }
                 PairingWait::DeviceLimitReached => {
                     return Err(DevicePairingError::DeviceLimitReached);
                 }
@@ -326,7 +329,9 @@ impl PendingDevicePairing {
                     unreachable!("validation wait excludes validation events")
                 }
             },
-            PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+            PairingWait::AuthorizationStaged => {
+                Box::pin(self.wait_for_authorized_bootstrap()).await?
+            }
             PairingWait::DeviceLimitReached => return Err(DevicePairingError::DeviceLimitReached),
         };
         let installed = match authorized {
@@ -906,6 +911,35 @@ mod start_route_tests {
         )
         .await;
         assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
+        endpoint.close().await;
+    }
+
+    /// R7-4 (owner decision 2026-10-30): a privacy-mode pairing endpoint whose relays do not
+    /// answer never takes n0's relays of last resort: it is not ready for a code, and none
+    /// of them joined its map.
+    #[tokio::test]
+    async fn a_privacy_pairing_endpoint_never_takes_n0s_relays() {
+        let endpoint = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[0x6a; 32]),
+            EndpointMode::RelayOnly,
+        )
+        .relays(unserved_relays())
+        .test_pkarr_relays(Vec::new())
+        .bind()
+        .await
+        .unwrap();
+        let last_resort = hub_net::last_resort_relay_map();
+        let address = pairing_address(
+            &endpoint,
+            EndpointMode::RelayOnly,
+            Duration::from_millis(200),
+            &last_resort,
+        )
+        .await;
+        assert!(matches!(address, Err(DevicePairingError::NetworkNotReady)));
+        for url in last_resort.urls::<Vec<_>>() {
+            assert!(endpoint.remove_relay(&url).await.is_none(), "{url}");
+        }
         endpoint.close().await;
     }
 

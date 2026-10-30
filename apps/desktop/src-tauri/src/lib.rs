@@ -59,6 +59,9 @@ mod projection;
 pub mod push_commands;
 mod received_file_safety;
 mod relay_commands;
+mod reporting_commands;
+#[cfg(feature = "runtime-e2e")]
+mod runtime_e2e;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -90,6 +93,7 @@ mod update_commands;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
+mod webview_environment;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -102,6 +106,7 @@ mod windows_startup;
 mod windows_update;
 
 use tauri::{AppHandle, Manager};
+pub use webview_environment::clear_webview_runtime_overrides;
 
 #[cfg(target_os = "ios")]
 struct IosNativeHooks {
@@ -161,9 +166,11 @@ pub(crate) fn shutdown_on_worker(
     let app = app.clone();
     block_on_worker(async move {
         let state = app.try_state::<state::DesktopState>()?;
-        tokio::time::timeout(timeout, state.shutdown_network())
+        let outcome = tokio::time::timeout(timeout, state.shutdown_network())
             .await
-            .ok()
+            .ok();
+        state.flush_deadhand_activity();
+        outcome
     })
     .flatten()
 }
@@ -222,6 +229,19 @@ pub fn run() {
         if window.label == "main" {
             window.visible = true;
         }
+    }
+    // Before any window exists, including the installer-splash path's deferred main window.
+    #[cfg(all(
+        feature = "runtime-e2e",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    if runtime_e2e::background() {
+        context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .for_each(runtime_e2e::place_in_background);
     }
     // A data folder that cannot be prepared (no permission, a full disk) still opens the window:
     // the store open below meets the same failure and the startup error screen names it.
@@ -290,7 +310,7 @@ pub fn run() {
             .open_js_links_on_click(false)
             .build(),
     );
-    #[cfg(all(feature = "webdriver", target_os = "linux"))]
+    #[cfg(all(feature = "runtime-e2e", feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
             .expect("webdriver builds require TAURI_WEBDRIVER_PORT")
@@ -515,6 +535,7 @@ pub fn run() {
             scoped_commands::scoped_edit_message,
             scoped_commands::scoped_delete_message,
             scoped_commands::scoped_mark_channel_read,
+            scoped_commands::scoped_channel_read_marker,
             scoped_commands::scoped_space_members_page,
             scoped_commands::scoped_space_members_by_id,
             scoped_commands::scoped_shared_spaces,
@@ -596,6 +617,11 @@ pub fn run() {
             scoped_moderation_commands::scoped_leave_space,
             scoped_moderation_commands::scoped_space_moderation,
             scoped_moderation_commands::scoped_moderation_log,
+            reporting_commands::submit_private_report,
+            reporting_commands::private_reports,
+            reporting_commands::report_delivery_status,
+            reporting_commands::private_report_facts,
+            reporting_commands::resolve_private_report,
             scoped_word_filter_commands::scoped_word_filter,
             scoped_word_filter_commands::scoped_set_word_filter,
             scoped_word_filter_commands::scoped_held_messages,
@@ -620,6 +646,7 @@ pub fn run() {
             scoped_voice_commands::voice_devices_changed,
             scoped_voice_commands::scoped_voice_select_devices,
             scoped_voice_commands::scoped_voice_join,
+            scoped_voice_commands::scoped_voice_set_video,
             scoped_voice_commands::scoped_voice_leave,
             scoped_voice_commands::scoped_voice_set_flags,
             scoped_voice_commands::scoped_voice_set_push_to_talk,
@@ -650,17 +677,19 @@ pub fn run() {
             screen_share_commands::screen_share_arm_capture,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_disarm_capture,
-            // Phones send a DM call's camera through the same share.
+            // Phones send their camera through the same share.
             screen_share_commands::screen_share_start,
             screen_share_commands::screen_share_push_frame,
             screen_share_commands::screen_share_update,
             screen_share_commands::screen_share_stop,
             screen_share_commands::screen_share_watch,
             screen_share_commands::screen_share_watch_video,
+            screen_share_commands::screen_share_prepare_cameras,
             screen_share_commands::screen_share_request_keyframe,
             screen_share_commands::screen_share_report_decoder,
             screen_share_commands::screen_share_ack_frames,
             screen_share_commands::screen_share_unwatch,
+            screen_share_commands::screen_share_stop_watches,
             #[cfg(target_os = "macos")]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(target_os = "macos")]
@@ -715,11 +744,7 @@ pub fn run() {
             link_preview_commands::cancel_link_image,
             link_preview_commands::fetch_link_metadata,
             link_preview_commands::fetch_link_media,
-            link_video_window::link_video_window_supported,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_open,
-            #[cfg(target_os = "macos")]
-            link_video_window::macos::link_video_close
+            link_video_window::link_video_browser_required
         ]);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder

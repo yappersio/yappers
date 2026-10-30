@@ -628,7 +628,6 @@ impl DesktopState {
             .map_err(map_dm_selection_error)?;
         let result = self
             .author_dm_attachments(
-                peer_account_id,
                 peer_account,
                 &text,
                 reply_to,
@@ -648,15 +647,10 @@ impl DesktopState {
 
     /// The staging and sending half of [`Self::dm_send_attachments`]. Stages
     /// with no lock held -- a large file makes it slow -- and frames the DM
-    /// under `operations`, then queues it through `send_packet`, which takes
-    /// what it needs itself.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "DM authoring keeps the exact peer target, reply, selected file lease and photo policy under one operation."
-    )]
+    /// under `operations`, then queues the typed draft through `send_packet_for_request`,
+    /// which takes what it needs itself.
     async fn author_dm_attachments(
         &self,
-        peer_account_id: String,
         peer_account: AccountId,
         text: &str,
         reply_to: Option<DeliveryId>,
@@ -739,12 +733,8 @@ impl DesktopState {
         };
         let sent = match draft {
             Ok(draft) => {
-                self.send_packet(
-                    peer_account_id,
-                    draft.content_type.as_str().to_owned(),
-                    draft.payload,
-                )
-                .await
+                self.send_packet_for_request(peer_account, draft, None)
+                    .await
             }
             Err(error) => Err(error),
         };

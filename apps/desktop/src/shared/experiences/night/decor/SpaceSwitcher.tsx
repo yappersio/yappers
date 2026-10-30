@@ -162,6 +162,7 @@ function Station({ props, index }: { props: SpaceSwitcherProps; index: number })
                 {item.kind === "create" ? <Plus size={15} /> : <Link2 size={15} />}
               </span>
             </span>
+            {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
           </button>
         </HubTooltip>
       );
@@ -273,7 +274,6 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     };
   }, [dpr, placesKey, windowSize]);
 
-  const lastLine = places.length === 0 ? null : lineOf(items[places[places.length - 1]]);
   return (
     <>
       <ul
@@ -313,10 +313,8 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       </ul>
       {actions.length > 0 && (
         <ul data-scope="switcher" data-part="actions" data-orientation={orientation} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions">
-          {actions.map((index, position) => (
+          {actions.map((index) => (
             <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-              {/* The line runs on from its last station into the dashed ones at its end. */}
-              {(position > 0 || places.length > 0) && <Segment from={position === 0 ? lastLine : null} to={null} />}
               <Station props={props} index={index} />
             </li>
           ))}

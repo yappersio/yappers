@@ -1,5 +1,6 @@
+import { SettingsDiagnosticsSection } from "./SettingsDiagnosticsSection";
 import { SettingsWorkspaceSection } from "./SettingsWorkspaceSection";
-import { Navigate, useParams } from "react-router";
+import { Navigate, useNavigate, useParams } from "react-router";
 
 import type { AppSnapshot } from "../../bridge/backend";
 import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
@@ -32,6 +33,7 @@ export function SettingsRoute({
   onRefresh(): Promise<void>;
 }) {
   const { section } = useParams();
+  const navigate = useNavigate();
 
   if (section === undefined && isMobileRuntime()) return <MobileSettingsIndex accountId={account.accountId} />;
 
@@ -64,13 +66,15 @@ export function SettingsRoute({
         )}
         {section === "appearance" && <SettingsAppearanceSection accountId={account.accountId} />}
         {section === "language" && <SettingsLanguageSection />}
-        {section === "privacy" && <SettingsPrivacySection accountId={account.accountId} />}
+        {section === "privacy" && <SettingsPrivacySection accountId={account.accountId}
+          onOpenBlocked={() => void navigate(`${productRoutePaths.people}/blocked`, { state: productLocationState(account.accountId) })} />}
         {section === "contribution" && <ContentContributionSection />}
         {section === "voice" && <SettingsVoiceSection />}
         {section === "workspaces" && <SettingsWorkspaceSection accountId={account.accountId} />}
         {section === "notifications" && <SettingsNotificationsSection />}
         {section === "mailbox" && <SettingsMailboxSection />}
         {section === "network" && <SettingsNetworkSection />}
+        {section === "diagnostics" && <SettingsDiagnosticsSection accountId={account.accountId} revision={snapshot.revision} />}
         {section === "about" && <SettingsAboutSection backend={snapshot.backend} />}
       </div>
     </>

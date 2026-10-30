@@ -121,7 +121,11 @@
 
   .hub-scope-drop-overlay.hub-part-card {
     border-color: var(--hub-line-accent);
-    clip-path: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
+    --hub-cut-tl: 0px;
+    --hub-cut-tr: var(--hub-cut-m);
+    --hub-cut-br: 0px;
+    --hub-cut-bl: 0px;
+    clip-path: var(--hub-cut-clip);
     box-shadow: none;
   }
 

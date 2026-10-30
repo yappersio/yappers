@@ -7,17 +7,17 @@
 .hub-exp-pixel {
   /* shape (3.5) */
   --hub-corner: pixel;
-  --hub-radius-xs: 0;
-  --hub-radius-sm: 0;
-  --hub-radius-md: 0;
-  --hub-radius-lg: 0;
-  --hub-radius-xl: 0;
-  --hub-radius-panel: 0;
-  --hub-radius-stage: 0;
-  --hub-radius-pill: 0;
+  --hub-radius-xs: var(--hub-radius-control);
+  --hub-radius-sm: var(--hub-radius-control);
+  --hub-radius-md: var(--hub-radius-control);
+  --hub-radius-lg: var(--hub-radius-panel);
+  --hub-radius-xl: var(--hub-radius-panel);
+  --hub-radius-panel: 0px;
+  --hub-radius-stage: var(--hub-radius-panel);
+  --hub-radius-pill: var(--hub-radius-control);
   --hub-radius-badge: 0;
-  --hub-radius-control: 0;
-  --hub-radius-row: 0;
+  --hub-radius-control: 0px;
+  --hub-radius-row: var(--hub-radius-control);
   --hub-radius-avatar: 0;
   --hub-cut-s: 0;
   --hub-cut-m: 0;
@@ -32,13 +32,17 @@
   --hub-voice-speaking-gap: 2px;
   --hub-voice-speaking-width-stage: 4px;
   --hub-voice-speaking-gap-stage: 4px;
+  --hub-radius-technical: var(--hub-radius-control);
+  --hub-radius-floating: var(--hub-radius-panel);
+  --hub-radius-capsule: var(--hub-radius-control);
   /* layout (3.5) */
   --hub-layout-chrome-h: 84px;
   --hub-layout-switcher-extent: 84px;
   --hub-layout-nav-w: 288px;
   --hub-layout-aside-w: 272px;
-  --hub-layout-gutter: 0;
-  --hub-layout-gap: 2px;
+  --hub-shell-gutter: 4px;
+  --hub-layout-gutter: var(--hub-shell-gutter);
+  --hub-layout-gap: var(--hub-shell-gutter);
   --hub-layout-header-h: 56px;
   --hub-layout-row-h: 32px;
   --hub-layout-person-h: 44px;

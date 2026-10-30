@@ -17,7 +17,7 @@ export function ConnectionPrivacyCards({ value, onChange, disabled, labelledBy }
   return <HubChoiceCards className="connection-privacy-cards" legend={copy.title} labelledBy={labelledBy}
     value={value} disabled={disabled} debounceMs={0} onValueChange={next => onChange(next as ConnectionPrivacy)}
     options={[
-      { value: "standard", label: copy.standard, tag: copy.recommended,
+      { value: "standard", label: <span className="connection-privacy-choice-title">{copy.standard}<small>{copy.recommended}</small></span>,
         description: points([copy.standardSpeed, copy.standardDirect, copy.standardIp]) },
       { value: "private", label: copy.private,
         description: points([copy.privateIp, copy.privateRelay, copy.privateSpeed, copy.privateDefaults]) },

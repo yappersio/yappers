@@ -1,25 +1,34 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useMemo,
-  type PropsWithChildren,
-} from "react";
+import { createInboxLifetimeGuard } from "../notifications/inboxLifetime";
+import { discardInbox } from "../notifications/inboxStore";
+import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { createContext, useContext, useEffect, useMemo, type PropsWithChildren } from "react";
 
-import {
-  createDesktopSnapshotCoordinator,
-  type SnapshotCoordinator,
-} from "./snapshotCoordinator";
+import { createDesktopSnapshotCoordinator, type SnapshotCoordinator } from "./snapshotCoordinator";
 import { createDesktopInvalidationCoordinator } from "./invalidationCoordinator";
 
-const SnapshotCoordinatorContext = createContext<SnapshotCoordinator | null>(
-  null,
-);
+const SnapshotCoordinatorContext = createContext<SnapshotCoordinator | null>(null);
 
 export function SnapshotOwner({ children }: PropsWithChildren) {
   const coordinator = useMemo(() => {
     const snapshot = createDesktopSnapshotCoordinator();
     return createDesktopInvalidationCoordinator(snapshot);
+  }, []);
+
+  useEffect(() => {
+    const observe = createInboxLifetimeGuard((account) => {
+      void discardInbox(account).catch(() => {});
+    });
+    const check = () => {
+      const load = canonicalStore.getState().loadState;
+      if (load.kind !== "ready") return;
+      const account = load.snapshot.account;
+      observe(
+        account.state === "ready" && !account.backupPending ? account : null,
+        "accountId" in account ? (account.accountId ?? undefined) : undefined,
+      );
+    };
+    check();
+    return canonicalStore.subscribe(check);
   }, []);
 
   useEffect(() => {

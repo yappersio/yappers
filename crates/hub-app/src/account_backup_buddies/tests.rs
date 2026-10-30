@@ -508,10 +508,18 @@ async fn a_strangers_offer_is_refused_before_its_file_is_read() {
     hub_net::write_wire_body(stream.send_mut(), &request, Duration::from_secs(5))
         .await
         .unwrap();
-    let refused = tokio::time::timeout(Duration::from_secs(3), stream.recv_mut().read_to_end(1))
-        .await
-        .expect("the offer is refused without waiting for its file");
-    assert!(refused.is_err(), "a refusal, not an answer: {refused:?}");
+    let mut response = [0; 1];
+    let refused = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::io::AsyncReadExt::read(stream.recv_mut(), &mut response),
+    )
+    .await
+    .expect("the offer is refused without waiting for its file");
+    // A refusal may close with EOF or reset, but must never send response data.
+    assert!(
+        !matches!(refused, Ok(count) if count > 0),
+        "a refusal, not an answer: {refused:?}"
+    );
     assert_eq!(
         holder
             .store()

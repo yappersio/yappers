@@ -1,5 +1,6 @@
 import { Plus, UsersRound, Clock3, EyeOff, Ban } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { StageHeaderSlot, StageNoticeSlot } from "../../app/shell/RegionSlots";
 import { registerShortcut } from "../../app/shell/shortcuts";
@@ -94,7 +95,7 @@ export function PeopleList({
     accepted: text.accepted,
     pending: text.pending,
     ignored: text.ignored,
-    blocked: text.blocked,
+    blocked: messages.settings.blockedPeople,
   };
   const title = library.queryActive ? text.searchResults : collectionTitle[collection];
 
@@ -144,6 +145,9 @@ export function PeopleList({
       </StageNoticeSlot>
       <div
         ref={bodyRef}
+        id={isMobileRuntime() && collection !== "blocked" ? "mobile-people-collection" : undefined}
+        role={isMobileRuntime() && collection !== "blocked" ? "tabpanel" : undefined}
+        aria-labelledby={isMobileRuntime() && collection !== "blocked" ? `mobile-people-${collection}` : undefined}
         data-scope="people-stage" data-part="body"
         onKeyDown={(event) => {
           if (!library.queryActive || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;

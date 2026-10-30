@@ -1,3 +1,4 @@
+import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 // #32/#34: what a restore from the recovery words shows once the account is ready.
 //
 // 1. The backup step: while the backend's search holds the person (`restoreStepHolds`), a full page
@@ -70,6 +71,10 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
       }
       if (!alive) return;
       setStatus(next);
+      if (next.kind === "found" || next.kind === "confirm_install" || next.kind === "installed") publishInboxEvent(accountId, {
+        id: `backup-found:${next.version}`, kind: "backupFound", at: Date.now(), actor: "", context: next.kind === "confirm_install" ? next.holderName ?? "" : "",
+        source: { type: "status", key: `backup-found:${next.version}`, route: "/settings/privacy" }, ext: {},
+      });
       if (phaseRef.current === "idle" && restoreStepHolds(next)) setPhase("backup");
       if (next.kind === "installed" && !completed.current) {
         completed.current = true;

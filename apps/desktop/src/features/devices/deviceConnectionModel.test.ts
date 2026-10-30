@@ -3,7 +3,7 @@ import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 import { deviceConnectionView } from "./deviceConnectionModel";
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
-const device: DeviceSnapshot = { deviceId: "c".repeat(64), deviceGeneration: 1, status: "active", isLocal: false,
+const device: DeviceSnapshot = { unused: false, inactive: false, deviceId: "c".repeat(64), deviceGeneration: 1, status: "active", isLocal: false,
   irohEndpointId: "d".repeat(64), name: null, platform: null, addedAtMs: 999, lastActiveAtMs: 999 };
 const value = (): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: 1000, available: true, partial: false, peers: [],
   deviceConnections: [{ deviceId: device.deviceId, deviceGeneration: 1, online: false, lastSeenMs: null }] });

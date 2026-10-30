@@ -81,7 +81,7 @@ function approvedResponse(): ApprovedPairingResponse {
               status: "active",
               isLocal: false,
               irohEndpointId: null,
-              name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+              name: null, platform: null, addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false,
             },
           ],
         },

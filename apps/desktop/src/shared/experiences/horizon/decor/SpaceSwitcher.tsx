@@ -1,27 +1,10 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Horizon's arc (design-system 4.4 "Horizon arc", the signature; the mockup's
-// `.ring` and `.beacon`): every Space stands on the globe's limb as a beacon,
-// the one in focus at the apex, the rest spaced by the fisheye of
-// `beaconPose` (58 / 40 / 32 / 24 / 18 / 14 px, one 58 px box scaled by
-// transform). The focused beacon has a halo, a dashed orbit with a sun
-// satellite turning in 26 s (ambient) and a larger label; labels fade beyond
-// |k| 2.15, beacons beyond 2.35. Counts are ember badges, live voice a green
-// disc with audio lines, and a new message sends one sonar ring from its
-// Space's beacon. Groups stand on the arc too, with a folder lens.
-//
-// Many Spaces scroll along the arc (owner 2026-09-29): the focus is the
-// current Space; keyboard focus inside the arc re-centres it on the focused
-// beacon, and the mouse wheel over the arc steps it along, so every Space can
-// be reached. Beacons beyond reach (|k| > 2.9) fade out at the arc's ends
-// (`data-far`): the pointer passes through them, the arrow keys still reach
-// them and bring each to the apex. When the focus moves, every beacon glides
-// to its new place on the arc (transform and opacity transitions on the
-// look's `--spring-ring`). Create and join are the glass pills beside "Jump
-// to" (the mockup's new-Space pill), pinned off the arc. Behaviour is the
-// host's: every item spreads `useSwitcherItem` on its one button.
+// Beacon poses are shared with the portal so a Space switch follows the
+// same arc. Keyboard focus and wheel scrolling bring distant beacons to its apex.
 
 import { AudioLines, Link2, Plus, RotateCcw } from "lucide-react";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -41,7 +24,7 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { beaconPose, poseProperties, type BeaconPose } from "../geometry";
+import { arcY, beaconPose, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
 import { useLens } from "./useLens";
 
@@ -140,17 +123,20 @@ function SpaceLens({ item }: { item: SwitcherSpaceItem }) {
   );
 }
 
-function BeaconEntry({
-  props,
-  index,
-  pose,
-  onFocusBeacon,
-}: {
+interface BeaconProps {
   props: SpaceSwitcherProps;
   index: number;
-  pose: BeaconPose;
-  onFocusBeacon(): void;
-}) {
+  /** The beacon's place on the arc, which a step does not change. */
+  position: number;
+  onFocusBeacon(position: number): void;
+}
+
+/**
+ * The beacon itself: its button, peek and voice mark. It reads no pose, so a step of the arc
+ * (a new pose for every beacon) re-renders only the entries' boxes, not 200 beacons' parts.
+ */
+const BeaconBody = memo(function BeaconBody({ props, index, position, onFocusBeacon }:
+  BeaconProps) {
   const base = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];
@@ -161,11 +147,10 @@ function BeaconEntry({
     ...base,
     onFocus() {
       base.onFocus();
-      if (document.activeElement?.matches(":focus-visible") === true) onFocusBeacon();
+      if (document.activeElement?.matches(":focus-visible") === true) onFocusBeacon(position);
     },
   };
   if (item.kind !== "space" && item.kind !== "group") return null;
-  const name = item.kind === "space" ? item.name : item.label;
   const beacon = (
     <button type="button" {...anatomyProps("button", {
 "data-scope": "switcher",
@@ -181,20 +166,17 @@ function BeaconEntry({
         </span>
       )}
       <span ref={sonar} data-scope="horizon-beacon" data-part="sonar" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-sonar" />
+      {unread !== null && unread > 0 && (
+        <span data-scope="horizon-beacon" data-part="badge"
+          aria-hidden="true"
+          className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-badge">
+          {formatCount(unread)}
+        </span>
+      )}
     </button>
   );
   return (
-    <li
-      data-scope="switcher"
-      data-part="entry"
-      data-kind={item.kind}
-      data-index={index}
-      data-far={pose.reachable ? undefined : ""}
-      data-arc=""
-      style={item.kind === "group" ? { ...poseStyle(pose), ...folderTintStyle(item.folderId) } : poseStyle(pose)} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
-    >
-      <span data-scope="horizon-beacon" data-part="halo" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-halo" />
-      {pose.act > 0 && <Orbit />}
+    <>
       {item.kind === "space" ? (
         <HubHoverCard
           label={item.name}
@@ -207,16 +189,73 @@ function BeaconEntry({
       ) : (
         <HubTooltip content={item.label}>{beacon}</HubTooltip>
       )}
-      {unread !== null && unread > 0 && (
-        <span data-scope="horizon-beacon" data-part="badge" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-badge">
-          {formatCount(unread)}
-        </span>
-      )}
       {item.kind === "space" && item.voiceLive === true && (
         <span data-scope="horizon-beacon" data-part="voice" aria-hidden="true" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-voice">
           <AudioLines size={10} />
         </span>
       )}
+    </>
+  );
+});
+
+function samePose(a: BeaconPose, b: BeaconPose): boolean {
+  return a.x === b.x && a.y === b.y && a.scale === b.scale;
+}
+
+/**
+ * One arc entry at its pose. A beacon unseen where it stands and where it goes is still: it
+ * keeps the pose it has, since rewriting 200 unseen poses would restyle every beacon's parts
+ * on each step. One coming back into sight glides from the pose it was given last.
+ */
+function BeaconEntry({ pose, ...beacon }: BeaconProps & { pose: BeaconPose }) {
+  const entry = useRef<HTMLLIElement>(null);
+  // The committed pose in the DOM, written only in the layout effect and read while rendering,
+  // so a still beacon writes nothing new.
+  const written = useRef<BeaconPose | null>(null);
+  // The pose this beacon was given at the last commit, shown or kept.
+  const given = useRef<BeaconPose | null>(null);
+  const kept = written.current;
+  const still = kept !== null && kept.opacity === 0 && pose.opacity === 0;
+  const shown = still ? kept : pose;
+  useLayoutEffect(() => {
+    const element = entry.current, last = given.current;
+    written.current = shown;
+    given.current = pose;
+    // A pose it was given while seen is the one it shows; only a kept, unseen one is stale.
+    if (element === null || kept === null || last === null || still || kept.opacity > 0 ||
+      samePose(kept, last)) return;
+    // Still fading out from a quick step: snapping now would cut that fade.
+    if (parseFloat(getComputedStyle(element).opacity) > 0) return;
+    // Stand at the pose it was given last for one style pass, then take the pose React wrote.
+    const style = element.getAttribute("style") ?? "";
+    for (const [name, value] of Object.entries(poseProperties(last))) {
+      element.style.setProperty(name, value);
+    }
+    element.dataset.still = "";
+    void getComputedStyle(element).opacity;
+    element.setAttribute("style", style);
+    delete element.dataset.still;
+  });
+  const item = beacon.props.items[beacon.index];
+  if (item.kind !== "space" && item.kind !== "group") return null;
+  const name = item.kind === "space" ? item.name : item.label;
+  return (
+    <li
+      ref={entry}
+      data-scope="switcher"
+      data-part="entry"
+      data-kind={item.kind}
+      data-index={beacon.index}
+      data-far={shown.reachable ? undefined : ""}
+      data-arc=""
+      style={item.kind === "group"
+        ? { ...poseStyle(shown), ...folderTintStyle(item.folderId) } : poseStyle(shown)}
+      className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry"
+    >
+      <span data-scope="horizon-beacon" data-part="halo" aria-hidden="true"
+        className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-halo" />
+      {shown.act > 0 && <Orbit />}
+      <BeaconBody {...beacon} />
       <span data-scope="horizon-beacon" data-part="label" aria-hidden="true" data-user-text="" className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-label">
         {/* The text is its own box, so a long name ends in an ellipsis while the label's pool
             (its ::before) keeps its soft edge (THEME2: no label runs into its neighbour's). */}
@@ -228,25 +267,21 @@ function BeaconEntry({
   );
 }
 
-/** Create and join: the glass pills beside "Jump to". */
-function ActionPill({ props, index }: { props: SpaceSwitcherProps; index: number }) {
+/** Trailing outlined planets continue the dock; both remain keyboard reachable. */
+function ActionPlanet({ props, index, x, y }: { props: SpaceSwitcherProps; index: number; x: number; y: number }) {
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
-  return (
-    <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-      <HubTooltip content={bindings["aria-label"]}>
-        <button type="button" {...anatomyProps("button", {
-"data-scope": "switcher",
-"data-part": "item",
-"data-pill": "",
-"data-action": "",
-...(bindings)
-})}>
-          {create ? <Plus size={17} aria-hidden="true" /> : <Link2 size={16} aria-hidden="true" />}
-        </button>
-      </HubTooltip>
-    </li>
-  );
+  return <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind}
+    data-index={index} data-arc-action="" style={{ left: x - 20, top: y - 20 }}
+    className="hub-scope-switcher hub-part-entry">
+    <HubTooltip content={bindings["aria-label"]}>
+      <button type="button" {...anatomyProps("button", { "data-scope": "switcher", "data-part": "item",
+        "data-action": "", ...bindings })}>
+        {create ? <Plus size={20} aria-hidden="true" /> : <Link2 size={20} aria-hidden="true" />}
+        {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
+      </button>
+    </HubTooltip>
+  </li>;
 }
 
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
@@ -293,6 +328,53 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const rest = currentPosition >= 0 ? currentPosition : (resting.current ?? Math.floor(last / 2));
   const center = Math.min(last, moved ?? rest);
   useEffect(() => setMoved(null), [currentId]);
+
+  // The backdrop's exact horizon geometry remains unchanged. Only its empty spacer goes.
+  useLayoutEffect(() => {
+    const element = list.current;
+    const layout = element?.closest<HTMLElement>('[data-layout="horizon"]');
+    if (!element || !layout) return;
+    const measure = () => {
+      let bottom = 0;
+      // Exact label heights: rounded ones plus the ceil below could miss a zoomed gutter.
+      const scale = layout.getBoundingClientRect().width / layout.offsetWidth || 1;
+      const tall = (label: HTMLElement) => label.getBoundingClientRect().height / scale;
+      for (const entry of element.querySelectorAll<HTMLElement>('[data-arc]:not([data-far])')) {
+        const label = entry.querySelector<HTMLElement>('[data-scope="horizon-beacon"][data-part="label"]');
+        // The destination pose is the entry's own style (the computed one glides there).
+        const css = entry.style;
+        // Reserve the destination pose, even while a formerly hidden label fades in.
+        // Its animated opacity can still be zero during this resize measurement.
+        if (!label || parseFloat(css.getPropertyValue("--lab")) < 0.05) continue;
+        bottom = Math.max(bottom, entry.offsetTop + parseFloat(css.getPropertyValue("--hy"))
+          + parseFloat(css.getPropertyValue("--hs")) * 29 + 2 + tall(label));
+      }
+      // The empty dock's actions sit in the bar's row, or below 900 px in the orbit lane: the
+      // panels start below the bar or below them.
+      if (arc.length === 0) {
+        const top = layout.getBoundingClientRect().top;
+        const below = (node: Element) => (node.getBoundingClientRect().bottom - top) / scale;
+        const bar = layout.querySelector('[data-scope="shell"][data-part="titlebar"]');
+        for (const node of [bar, ...element.querySelectorAll('[data-arc-action]')]) {
+          if (node) bottom = Math.max(bottom, below(node));
+        }
+      }
+      layout.style.setProperty("--hub-layout-switcher-extent", `${Math.ceil(bottom)}px`);
+    };
+    const observer = new ResizeObserver(measure);
+    // Only the labels the measure reads: a far beacon's never reaches the extent.
+    const labels = '[data-arc]:not([data-far]) [data-scope="horizon-beacon"][data-part="label"], ' +
+      "[data-dock-action-name]";
+    for (const label of element.querySelectorAll(labels)) observer.observe(label);
+    // A resize across 900 px moves the empty dock between the bar and the lane.
+    observer.observe(layout);
+    let live = true;
+    if (document.fonts.status !== "loaded") {
+      void document.fonts.ready.then(() => { if (live) measure(); });
+    }
+    measure();
+    return () => { live = false; observer.disconnect(); };
+  }, [items, center, width]);
 
   // The wheel (or a touchpad's sideways swipe) anywhere over the arc's band steps the focus:
   // over a beacon, between beacons, over the labels. At either end it lets the page have it.
@@ -369,13 +451,18 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           key={items[itemIndex].id}
           props={props}
           index={itemIndex}
+          position={position}
           pose={beaconPose(position - center, width)}
-          onFocusBeacon={() => setMoved(position)}
+          onFocusBeacon={setMoved}
         />
       ))}
-      {actions.map((itemIndex) => (
-        <ActionPill key={items[itemIndex].id} props={props} index={itemIndex} />
-      ))}
+      {actions.map((itemIndex, position) => {
+        const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
+        const tail = arc.length ? beaconPose(lastVisible, width).x : width / 2 - 84;
+        const x = tail + (arc.length ? 48 * (position + 1) : 168 * position);
+        return <ActionPlanet key={items[itemIndex].id} props={props} index={itemIndex}
+          x={x} y={arcY(x, width)} />;
+      })}
     </ul>
   );
 }

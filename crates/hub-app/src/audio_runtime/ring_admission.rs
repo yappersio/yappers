@@ -584,6 +584,10 @@ pub(crate) struct PreparedRing {
 /// module doc). A stale side of its authority is refreshed first (see the
 /// module doc's "Stale authority"), so the parameters are fixed only once
 /// they derive from what this device holds current.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Ring preparation binds the current account, peer selector and requested media before dialing."
+)]
 pub(crate) async fn prepare_ring(
     app: Arc<HubApp>,
     endpoint: &IrohEndpoint,
@@ -592,6 +596,7 @@ pub(crate) async fn prepare_ring(
     call_id: AudioSessionId,
     peer_account_id: AccountId,
     peer_device: &ActiveDeviceEntry,
+    video: bool,
 ) -> Result<PreparedRing, AudioRuntimeError> {
     let peer = RingPeer {
         account_id: peer_account_id,
@@ -634,7 +639,10 @@ pub(crate) async fn prepare_ring(
     let parameters = ring_parameters(snapshot.local(), snapshot.peer(), terms)
         .ok_or(AudioRuntimeError::ClockUnavailable)?;
     let hello = AudioSessionHello {
-        ext: Default::default(),
+        ext: hub_core::audio_session::AudioSessionHelloExtensions {
+            video: video.then_some(()),
+            ..Default::default()
+        },
         version: WireVersion::new(),
         role: HandshakeRole::INITIATOR,
         parameters,

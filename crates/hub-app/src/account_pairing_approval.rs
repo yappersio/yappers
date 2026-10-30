@@ -332,7 +332,8 @@ impl AccountNetworkSupervisor {
     async fn refresh_pairing_routes(
         &mut self,
     ) -> Result<AccountNetworkRefresh, AccountNetworkSupervisorError> {
-        match self.refresh_after_mutation().await? {
+        // Boxed: the approval awaits this from many places, each holding the refresh inline.
+        match Box::pin(self.refresh_after_mutation()).await? {
             AccountNetworkRefresh::Deferred { failure } => {
                 Err(AccountNetworkSupervisorError::RefreshDeferred { failure })
             }
@@ -478,8 +479,11 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
+        // A fresh key: the relay policy is process-wide per endpoint id and any bind of that id
+        // resets it, so no other test may bind this one's.
+        let key = IrohEndpointSecret::generate(&mut OsEntropy).unwrap();
         let endpoint = hub_net::EndpointConfig::new(
-            iroh::SecretKey::from_bytes(&[0x9d; 32]),
+            iroh::SecretKey::from_bytes(&key.to_bytes()),
             hub_net::EndpointMode::RelayOnly,
         )
         .relays(hub_net::RelayChoice::Custom(

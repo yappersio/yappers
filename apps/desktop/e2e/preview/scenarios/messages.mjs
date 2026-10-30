@@ -4,7 +4,88 @@ import { accountId } from "../ids.mjs";
 
 const aiko = `/messages/classic/${accountId("aiko")}`;
 
+const inboxNames = {
+  friendRequest: "Aiko Tanaka", buddyPicked: "Aiko Tanaka",
+  spaceInvite: "\u015eule \u0130rem Y\u0131lmaz \u00d6zt\u00fcrk ve Tasar\u0131m Toplulu\u011fu",
+};
+const inboxOpen = [
+  { kind: "seed-inbox", variant: "layout" },
+  { kind: "click-target", selector: "[data-inbox-bell]" },
+];
+const inboxMenu = [
+  { kind: "context-menu", selector: '[data-inbox-kind="buddyPicked"]' },
+  { kind: "wait-for", selector: '[role="menu"]' },
+  { kind: "click", role: "menuitem", nameKey: "inbox.read" },
+  { kind: "wait", ms: 250 },
+  { kind: "context-menu", selector: '[data-inbox-kind="buddyPicked"]', keyboard: true },
+  { kind: "wait-for", selector: '[role="menu"]' },
+  { kind: "click", role: "menuitem", nameKey: "inbox.markUnread" },
+  { kind: "wait", ms: 250 },
+];
+
 export const MESSAGES_SCENARIOS = [
+  { id: "notifications-layout", world: "default", route: "/spaces", steps: [
+    ...inboxOpen, ...inboxMenu,
+    { kind: "hover-target", selector: "[data-inbox-item]" },
+    { kind: "assert-inbox", names: inboxNames },
+  ] },
+  { id: "notifications-layout-lower", world: "default", route: "/spaces", steps: [
+    ...inboxOpen,
+    { kind: "scroll-inbox", fraction: 1 },
+    { kind: "hover-target", selector: '[data-inbox-kind="spaceInvite"]' },
+    { kind: "assert-inbox", names: inboxNames },
+  ] },
+  { id: "notifications-layout-read", world: "default", route: "/spaces", steps: [
+    ...inboxOpen,
+    { kind: "scroll-inbox", fraction: 1 },
+    { kind: "hover-target", selector: '[data-inbox-item="fixture:read-mention"]' },
+    { kind: "assert-inbox", names: inboxNames, readElsewhere: true },
+  ] },
+  { id: "notifications-ios-invites", world: "default", route: "/settings/notifications", steps: [{ kind: "seed-inbox", variant: "ios-invites" }] },
+  { id: "backup-buddy-trusted", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-trusted" }] },
+  { id: "backup-buddy-mutual", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-mutual" }] },
+  { id: "notifications-resolved", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "resolved" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "scroll-inbox", fraction: 1 }] },
+  { id: "backup-first-friend", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "nudge" }, { kind: "wait", ms: 500 }] },
+  { id: "backup-buddy-confirm", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-off" }, { kind: "click-target", selector: '[data-scope="dialog"][data-part="footer"] button[data-variant="primary"]' }, { kind: "wait-for", selector: '[role="alertdialog"]' }] },
+  { id: "backup-buddy-password", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-password" }, { kind: "click-target", selector: '[data-scope="dialog"][data-part="footer"] button[data-variant="primary"]' }, { kind: "click-target", selector: '[role="alertdialog"] button[data-variant="primary"]' }, { kind: "wait-for", selector: 'input[autocomplete="current-password"]' }] },
+  { id: "notifications-centre", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "busy" }, { kind: "click-target", selector: "[data-inbox-bell]" }] },
+  { id: "notifications-empty", world: "empty", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "empty" }, { kind: "click-target", selector: "[data-inbox-bell]" }] },
+  { id: "notifications-recent", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "busy" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "click-target", selector: ".inbox-filter button" }, { kind: "click-target", selector: "[role=option][data-value=recent], [role=listbox] [data-selection-index='1']" }] },
+  { id: "notifications-history", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "busy" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "scroll-inbox", fraction: 1 }] },
+  { id: "notifications-long", world: "default", route: "/spaces", steps: [{ kind: "seed-inbox", variant: "long" }, { kind: "click-target", selector: "[data-inbox-bell]" }, { kind: "scroll-inbox", fraction: 0.5 }] },
+  { id: "backup-buddy-off", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-off" }] },
+  { id: "backup-buddy-verified", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "buddy-verified" }] },
+  { id: "backup-profile-note", world: "default", route: "/people", steps: [{ kind: "seed-inbox", variant: "profile-note" }, { kind: "scroll-target", selector: ".backup-buddy-link" }] },
+  { id: "notifications-settings", world: "default", route: "/settings/notifications" },
+  { id: "notifications-diagnostics", world: "default", route: "/settings/diagnostics" },
+  { id: "notifications-delivery", world: "default", route: "/settings/diagnostics/delivery" },
+  { id: "mobile-group-invite-controls", world: "default", route: "/messages", steps: [
+    { kind: "seed-group-controls" },
+    { kind: "click-target", selector: '[data-chat-identity]' },
+    { kind: "click-target", selector: '[data-conversation-action=invite]' },
+    { kind: "wait-for", selector: '[role="spinbutton"]' },
+    { kind: "scroll-target", selector: '[role="spinbutton"]' },
+  ] },
+  { id: "workspaces-custom-search", world: "voice-connected", route: "/workspaces", steps: [
+    { kind: "click-target", selector: '[data-workspace-tool="search"]' },
+    { kind: "wait-for", selector: '.workspace-window-search input' },
+  ] },
+  { id: "mobile-group-form", world: "default", route: "/messages", steps: [
+    { kind: "click-target", selector: '.mobile-header-tools button[aria-haspopup="menu"]' },
+    { kind: "click-target", selector: '[data-mobile-menu-row="group"]' },
+    { kind: "wait-for", selector: '.group-create-people' },
+    { kind: "click-target", selector: '[data-scope="dialog"][data-part="footer"] button[data-variant="primary"]' },
+    { kind: "wait-for", selector: '[data-scope="dialog"] textarea' },
+  ] },
+  { id: "mobile-emoji", world: "default", route: aiko, steps: [
+    { kind: "click", role: "button", nameKey: "composer.emojiButton" },
+    { kind: "wait-for", selector: '.mobile-emoji-sheet [data-scope="emoji-picker"][data-state="ready"]' },
+  ] },
+  { id: "mobile-emoji-empty-recents", world: "default", route: aiko, steps: [
+    { kind: "click", role: "button", nameKey: "composer.emojiButton" },
+    { kind: "wait-for", selector: '.mobile-emoji-sheet [data-scope="emoji-picker"][data-state="ready"]' },
+    { kind: "click", role: "button", nameKey: "composer.emojiRecent" },
+  ] },
   { id: "messages-chooser", world: "default", route: "/messages" },
   { id: "messages-no-friends", world: "empty", route: "/messages" },
   { id: "messages-classic", world: "default", route: aiko },
@@ -59,7 +140,14 @@ export const MESSAGES_SCENARIOS = [
     ],
   },
   { id: "workspaces-empty", world: "default", route: "/workspaces" },
+  { id: "workspaces-one", world: "voice-connected", route: "/workspaces" },
+  { id: "workspaces-two", world: "voice-connected", route: "/workspaces" },
   { id: "workspaces-three", world: "voice-connected", route: "/workspaces" },
+  { id: "workspaces-dock-many", world: "dock-many", route: "/workspaces" },
+  { id: "desktop-dock-empty", world: "empty", route: "/spaces" },
+  { id: "desktop-dock-hover", world: "voice-connected", route: "/workspaces", steps: [
+    { kind: "hover-target", selector: '[data-switcher-item="create"]' },
+  ] },
   { id: "workspaces-six-channels", world: "default", route: "/workspaces" },
   { id: "settings-workspaces", world: "default", route: "/settings/workspaces" },
 ];

@@ -112,6 +112,12 @@ pub struct GovernanceDeviceLoss {
     pub cutoffs: ScopedChainCutoffs,
 }
 
+impl Member {
+    fn grants_report_moderation(&self) -> bool {
+        self.admin || self.permissions.grants_report_moderation()
+    }
+}
+
 /// One channel's effective records of one loss for one subject: their ids
 /// and their cutoffs, intersected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,6 +233,9 @@ fn intersected<'a>(stated: impl Iterator<Item = &'a ScopedChainCutoffs>) -> Scop
         .unwrap_or_default()
 }
 
+#[cfg(any(test, feature = "fold-oracle"))]
+thread_local! { static MEMBER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// The governance every read goes through (see the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceState {
@@ -328,6 +337,7 @@ pub struct GovernanceState {
     /// Every account with an effective incarnation, to its incarnations.
     incarnations: Sharded<AccountId, BTreeSet<RoomOperationId>>,
     members: Sharded<AccountId, Member>,
+    report_moderators: usize,
     bans: Sharded<AccountId, BTreeSet<RoomOperationId>>,
     /// Each account to the effective invites to it, neither accepted nor
     /// cancelled, a join through which stands against its denials.
@@ -388,6 +398,7 @@ impl GovernanceState {
             placements: Sharded::default(),
             incarnations: Sharded::default(),
             members: Sharded::default(),
+            report_moderators: 0,
             bans: Sharded::default(),
             open_invites: Sharded::default(),
             takes: Sharded::default(),
@@ -464,6 +475,7 @@ impl GovernanceState {
             placements,
             incarnations,
             members,
+            report_moderators,
             bans,
             open_invites,
             takes,
@@ -1030,6 +1042,8 @@ impl GovernanceState {
         let mut state = self.clone();
         for account in accounts {
             if !state.members.contains_key(&account) {
+                state.report_moderators +=
+                    usize::from(state.view.default_mask.grants_report_moderation());
                 state.members.insert(
                     account,
                     Member {
@@ -1048,9 +1062,15 @@ impl GovernanceState {
     /// Every current member and its current incarnation, ascending by
     /// account.
     pub fn members(&self) -> impl Iterator<Item = (AccountId, RoomOperationId)> + '_ {
-        self.members
-            .iter()
-            .map(|(account_id, member)| (*account_id, member.membership))
+        self.members.iter().map(|(account_id, member)| {
+            #[cfg(any(test, feature = "fold-oracle"))]
+            MEMBER_VISITS.with(|visits| visits.set(visits.get() + 1));
+            (*account_id, member.membership)
+        })
+    }
+    #[cfg(any(test, feature = "fold-oracle"))]
+    pub fn take_member_visits_for_test() -> usize {
+        MEMBER_VISITS.with(|visits| visits.replace(0))
     }
 
     /// Exact ascending continuation used by bounded source discovery.
@@ -1085,6 +1105,19 @@ impl GovernanceState {
             .map(|(account, member)| (*account, member.membership))
     }
 
+    /// Maintained role/Admin grants, with owner/default-mask membership handled separately.
+    #[must_use]
+    pub fn report_moderator_count(&self) -> usize {
+        if self.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP) {
+            return 0;
+        }
+        if self.view.default_mask.grants_report_moderation() {
+            return self.member_count();
+        }
+        let owner = self.owner.and_then(|owner| self.members.get(&owner));
+        self.report_moderators + usize::from(owner.is_some_and(|m| !m.grants_report_moderation()))
+    }
+
     /// Current live accounts, from fixed-size shard metadata rather than a member walk.
     #[must_use]
     pub fn member_count(&self) -> usize {
@@ -1095,6 +1128,18 @@ impl GovernanceState {
     #[must_use]
     pub fn is_banned(&self, account_id: AccountId) -> bool {
         self.bans.contains_key(&account_id)
+    }
+
+    /// Whether both states ban the same accounts.
+    #[must_use]
+    pub fn same_banned_accounts(&self, other: &Self) -> bool {
+        self.bans.same_values_by(&other.bans, |_, _| true)
+    }
+
+    /// How many accounts an effective ban holds.
+    #[must_use]
+    pub fn banned_account_count(&self) -> usize {
+        self.bans.len()
     }
 
     /// Every account an effective ban no effective unban lifted holds,

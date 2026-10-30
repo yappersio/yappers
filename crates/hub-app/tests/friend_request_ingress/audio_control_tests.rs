@@ -1073,9 +1073,15 @@ async fn dm_call_rings_over_live_audio_carries_audio_both_ways_and_hangs_up_on_b
     let started = caller
         .app
         .dm_calls()
-        .start(pair.callee_account, caller_io)
+        .start_for_owner(
+            caller.app.dm_calls().owner().unwrap(),
+            pair.callee_account,
+            caller_io,
+            true,
+        )
         .unwrap();
     let ring = dm_call_until(callee, |view| view.is_some()).await.unwrap();
+    assert!(ring.video);
     assert_eq!(ring.call_id, started.call_id);
     assert_eq!(ring.direction, DmCallDirection::Incoming);
     assert_eq!(ring.phase, DmCallPhase::Ringing);

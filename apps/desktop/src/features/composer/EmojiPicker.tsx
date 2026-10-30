@@ -1,3 +1,4 @@
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { Apple, Flag, Hand, Hash, History, LayoutGrid, Leaf, Lightbulb, Plane, Smile, Trophy } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -85,7 +86,9 @@ export function EmojiPicker({ onPick, disabled = false, onOpenChange, portal = t
 }
 
 /** Shared by the composer and the reaction picker, within their existing popovers. */
-export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
+export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): void; onClose?(): void }) {
+  const mobile = isMobileRuntime();
+  const [tonesOpen, setTonesOpen] = useState(false);
   const { locale, messages } = useI18n();
   const text = messages.composer;
   const state = useEmojiCatalog(true);
@@ -106,7 +109,7 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
   const searching = query.trim() !== "";
   const hasRecents = useMemo(() => catalog !== null &&
     recentEmojiEntries(recents, catalog).some((entry) => entry.group !== 2), [catalog, recents]);
-  const category = shownEmojiCategory(chosen ?? (hasRecents ? "recent" : "all"), searching);
+  const category = shownEmojiCategory(chosen === "recent" && !hasRecents ? "all" : chosen ?? (hasRecents ? "recent" : "all"), searching);
   const ready = catalog !== null && graphics.phase === "ready";
   const busy = state.phase === "idle" || state.phase === "loading" || graphics.phase === "idle" || graphics.phase === "loading";
   const entries = useMemo(() => {
@@ -173,6 +176,8 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
         setQuery(next); setVariantOf(null); setInspected(null);
       }} clearLabel={text.emojiClearSearch} label={text.emojiSearchLabel} placeholder={text.emojiSearchPlaceholder}
         busy={busy} aria-describedby={resultsId} />
+      {mobile && <HubIconButton label={text.emojiTone} pressed={tonesOpen} icon={<EmojiGlyph char={toneGlyph(tone)} />} onClick={() => setTonesOpen(!tonesOpen)} />}
+      {mobile && onClose && <HubIconButton label={messages.common.close} icon={<CloseIcon aria-hidden="true" />} onClick={onClose} />}
     </div>
     <div data-scope="emoji-picker" data-part="categories" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-categories">
       {catalog === null ? <HubSkeleton shape="line" width="long" /> :
@@ -181,19 +186,19 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
             pressed={category === value && variantOf === null} onClick={() => chooseCategory(value)} />,
         }))} />}
     </div>
-    <div data-scope="emoji-picker" data-part="tones" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-tones">
+    {(!mobile || tonesOpen) && <div data-scope="emoji-picker" data-part="tones" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-tones">
       <HubSegmented label={text.emojiTone} value={String(tone)} disabled={!ready}
         onValueChange={(value) => {
           const next = TONES.find((candidate) => String(candidate) === value);
           if (next !== undefined) {
             pendingFocus.current = null; setFocusRequest(null);
-            emojiToneStore.getState().setTone(next); setInspected(null);
+            emojiToneStore.getState().setTone(next); setInspected(null); setTonesOpen(false);
           }
         }} options={TONES.map((value) => ({ value: String(value), label: <>
           <span aria-hidden="true"><EmojiGlyph char={toneGlyph(value)} /></span>
           <span className="hub-visually-hidden">{text.emojiToneLabels[value]}</span>
         </> }))} />
-    </div>
+    </div>}
     <div data-scope="emoji-picker" data-part="heading" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-heading">
       {variantOf !== null && <HubButton type="button" variant="link" size="xs" onClick={() => {
         pendingFocus.current = { preferred: variantOf.char, baseChar: variantOf.baseChar ?? variantOf.char,
@@ -221,7 +226,7 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
         onInspect={(item) => setInspected(item.key)} onVariants={(item) => {
           const entry = byKey.get(item.key); if (entry !== undefined) inspectVariants(entry);
         }} onPick={(item) => { const entry = byKey.get(item.key); if (entry !== undefined) pick(entry); }} />}
-    <div data-scope="emoji-picker" data-part="preview" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-preview">
+    {!mobile && <div data-scope="emoji-picker" data-part="preview" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-preview">
       <span data-scope="emoji-picker" data-part="preview-glyph" aria-hidden="true" className="hub-has-scope hub-scope-emoji-picker hub-has-part hub-part-preview-glyph">
         {preview !== null && <EmojiGlyph char={preview.char} />}
       </span>
@@ -231,6 +236,6 @@ export function EmojiPickerBody({ onPick }: { onPick(emoji: string): void }) {
       </span>
       <HubButton type="button" variant="quiet" size="xs" disabled={preview === null || variants.length < 2 || variantOf !== null}
         onClick={() => { if (preview !== null) inspectVariants(preview); }}>{text.emojiVariants}</HubButton>
-    </div>
+    </div>}
   </div>;
 }

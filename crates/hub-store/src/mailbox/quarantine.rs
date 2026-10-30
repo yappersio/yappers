@@ -46,6 +46,34 @@ impl MailboxRepository<'_> {
         state: QuarantineState,
         now_ms: u64,
     ) -> MailboxResult<()> {
+        self.put_quarantine(account, store, copy, state, now_ms, None)
+    }
+    /// Holds exact encrypted bytes whose content is dated past this device's clock skew until
+    /// `due_at_ms`, when a due retry admits it, under the custody quotas every quarantined copy
+    /// counts against. A copy that cannot come due before its deadline is rejected at once.
+    pub fn hold_copy_until_due(
+        &self,
+        account: AccountId,
+        store: StoreId,
+        copy: &CanonicalBytes<Copy, 278762>,
+        due_at_ms: u64,
+        now_ms: u64,
+    ) -> MailboxResult<()> {
+        if due_at_ms >= copy.decode()?.header.decode()?.not_after {
+            return self.reject_received_copy(account, store, copy);
+        }
+        let state = QuarantineState::NOT_DUE;
+        self.put_quarantine(account, store, copy, state, now_ms, Some(due_at_ms))
+    }
+    fn put_quarantine(
+        &self,
+        account: AccountId,
+        store: StoreId,
+        copy: &CanonicalBytes<Copy, 278762>,
+        state: QuarantineState,
+        now_ms: u64,
+        due_at_ms: Option<u64>,
+    ) -> MailboxResult<()> {
         let header = copy.decode()?.header.decode()?;
         let id = header.copy_id;
         let peer = match self.receive_key_candidates(account, store, header.grant_id, header.epoch)
@@ -87,6 +115,10 @@ impl MailboxRepository<'_> {
         if let Some(previous) = &previous {
             row.next_retry_ms = previous.next_retry_ms;
         }
+        // A copy refused again once due keeps the claim's backoff.
+        if let Some(due_at_ms) = due_at_ms.filter(|due| *due > now_ms) {
+            row.next_retry_ms = due_at_ms;
+        }
         let encoded = encode_canonical_body(&row)?;
         let charged = bounds::charge_row(
             &write,
@@ -109,7 +141,7 @@ impl MailboxRepository<'_> {
         write.commit()?;
         Ok(())
     }
-    /// Returns at most 64 due PendingKeys rows or one-time newer-format retry rows.
+    /// Returns at most 64 due PendingKeys or NotDue rows, or one-time newer-format retry rows.
     /// Integrity-blocked rows remain visible evidence and need explicit recovery.
     pub fn quarantine_due(
         &self,

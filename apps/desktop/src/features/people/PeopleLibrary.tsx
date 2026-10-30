@@ -57,19 +57,21 @@ export function PeopleLibrary({
   friendInvite,
   contacts,
   onSnapshot,
+  initialCollection = "accepted",
 }: {
   accountId: string;
   profile: ProfileSnapshot | null;
   friendInvite: string | null;
   contacts: ContactSnapshot[];
   onSnapshot(snapshot: AppSnapshot): void;
+  initialCollection?: PeopleCollection;
 }) {
   const { messages } = useI18n();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [preparingInvite, setPreparingInvite] = useState(false);
-  const [collection, setCollection] = useState<PeopleCollection>("accepted");
+  const [collection, setCollection] = useState<PeopleCollection>(initialCollection);
   const [highlightedContactId, setHighlightedContactId] = useState<string | null>(null);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
   const context = useContextColumn();
@@ -241,7 +243,7 @@ export function PeopleLibrary({
         onPrepareInvite={() => void prepareInvite()}
         preparingInvite={preparingInvite || (friendInvite === null && !inviteAttempted)}
       />
-      {isMobileRuntime() && <MobileFriendsToolbar key={accountId} active={collection} count={countIncomingFriendRequests(contacts)}
+      {isMobileRuntime() && initialCollection !== "blocked" && <MobileFriendsToolbar key={accountId} active={collection} count={countIncomingFriendRequests(contacts)}
         query={query} onQueryChange={setQuery} onSelect={setCollection} onAdd={openAddFriend} />}
       <PeopleList
         accountId={accountId}

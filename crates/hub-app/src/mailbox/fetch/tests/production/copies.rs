@@ -83,6 +83,17 @@ pub(crate) fn message_copies(
     content: &str,
     plaintext: &[u8],
 ) -> Vec<CanonicalBytes<Copy, 278762>> {
+    message_copies_at(f, epoch, id, content, plaintext, 1000)
+}
+/// [`message_copies`] of a packet its author dated `created_at_ms`.
+pub(crate) fn message_copies_at(
+    f: &Fixture,
+    epoch: u32,
+    id: u8,
+    content: &str,
+    plaintext: &[u8],
+    created_at_ms: u64,
+) -> Vec<CanonicalBytes<Copy, 278762>> {
     let packet = hub_crypto::encrypt_mailbox_packet(
         &f.peer.device,
         f.peer.manifest(),
@@ -91,8 +102,8 @@ pub(crate) fn message_copies(
             delivery_id: DeliveryId::from_bytes([id; 16]),
             delivery_revision: 1,
             packet_seq: u64::from(id),
-            created_at_ms: 1000,
-            expires_at_ms: Some(500_000),
+            created_at_ms,
+            expires_at_ms: Some(created_at_ms.max(500_000)),
             kind: PacketKind::GENERIC,
             content_type: ContentType::new(content.to_owned()).unwrap(),
             schema_version: 1,

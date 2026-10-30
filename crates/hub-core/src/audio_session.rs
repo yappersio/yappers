@@ -1,6 +1,6 @@
 //! Canonical authenticated live-audio session handshake bodies.
 
-use crate::codec::canonical_body;
+use crate::codec::{canonical_body, extensions};
 use crate::wire::closed_u16_registry;
 use serde::{Deserialize, Serialize};
 
@@ -62,13 +62,21 @@ pub struct AudioSessionParameters {
     pub absolute_deadline_ms: u64,
 }
 
+extensions! {
+    /// Optional call hints. Even fields are ignored by older callers (P-FORWARD-COMPAT).
+    pub struct AudioSessionHelloExtensions {
+        /// The caller asks for a video call; a presence flag, as voice presence carries it.
+        2 => video: (),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioSessionHello {
     pub version: WireVersion,
     pub role: AudioSessionRole,
     pub parameters: AudioSessionParameters,
     pub connection_nonce: AudioSessionNonce,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: AudioSessionHelloExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

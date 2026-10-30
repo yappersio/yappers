@@ -1,0 +1,156 @@
+/* The action pair reserves its final footprint. The inverse transform folds Join
+ * onto Create; only transform and opacity animate, so no neighbour ever shifts. */
+.hub-scope-switcher.hub-part-root {
+  --hub-dock-action-dx: -48px;
+  --hub-dock-action-dy: 0px;
+}
+.hub-scope-switcher.hub-part-root
+  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
+  [data-switcher-item] {
+  background: transparent;
+  box-shadow: none;
+  transition:
+    transform 180ms var(--hub-ease-standard),
+    opacity 180ms var(--hub-ease-standard);
+}
+.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
+  [data-kind="create"]
+  [data-switcher-item] {
+  opacity: 0.55;
+}
+.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
+  [data-kind="join"]
+  [data-switcher-item] {
+  opacity: 0;
+  transform: translate(round(nearest, var(--hub-dock-action-dx), 1px),
+    round(nearest, var(--hub-dock-action-dy), 1px));
+  pointer-events: none;
+}
+.hub-scope-switcher [data-dock-action-name] {
+  display: none;
+  white-space: nowrap;
+  font: var(--hub-type-caption);
+}
+/* No Spaces yet: create and join sit inline, icon then name, on the header's one row. */
+.hub-scope-switcher[data-presentation="empty"] > [data-scroller]:empty { display: none; }
+.hub-scope-switcher[data-presentation="empty"] .hub-part-actions { gap: var(--hub-space-2); }
+.hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  inline-size: max-content;
+  block-size: var(--hub-header-control-h);
+  padding-inline: var(--hub-space-2);
+  white-space: nowrap;
+}
+/* The glyph's frame joins the row; a look sizes it to its own action art. */
+.hub-scope-switcher[data-presentation="empty"] .hub-scope-switcher.hub-part-thumb-frame {
+  position: static;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.hub-scope-switcher[data-presentation="empty"]:not([data-density="icons"]) [data-dock-action-name] {
+  display: block;
+}
+.hub-exp-lens .hub-scope-switcher [data-action] {
+  border: var(--hub-line-width) solid var(--hub-line-default);
+}
+.hub-exp-night .hub-scope-switcher [data-action] {
+  inline-size: 44px;
+  border: var(--hub-line-width) dashed var(--hub-line-default);
+  border-radius: var(--hub-radius-control);
+}
+.hub-exp-night .hub-scope-switcher [data-action]:hover {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--hub-accent) 18%, transparent);
+}
+.hub-exp-sky .hub-scope-switcher [data-action] {
+  border: var(--hub-line-width) dashed var(--hub-line-default);
+  border-radius: var(--hub-radius-pill);
+}
+.hub-exp-sky .hub-scope-switcher [data-action] .hub-part-thumb {
+  background: none;
+  box-shadow: none;
+}
+.hub-exp-pixel .hub-scope-switcher [data-dock-plus] {
+  position: absolute;
+  inset-inline-start: calc(50% - 7px);
+  inset-block-end: 21px;
+  color: var(--hub-text-on-chrome);
+  font: 700 22px/1 var(--hub-font-display);
+}
+.hub-exp-pixel
+  .hub-scope-switcher[data-has-spaces]:not([data-actions-open])
+  [data-kind="create"]
+  .hub-part-thumb-frame {
+  opacity: 0;
+}
+.hub-exp-pixel .hub-scope-switcher [data-kind="create"] [data-dock-plus] {
+  transition: opacity 180ms;
+}
+.hub-exp-pixel
+  .hub-scope-switcher[data-has-spaces]:not([data-actions-open])
+  [data-part="actions"]
+  .hub-part-label {
+  opacity: 0;
+}
+.hub-exp-relay
+  .hub-scope-switcher[data-has-spaces]:not([data-actions-open])
+  [data-kind="create"]
+  .hub-part-action-label {
+  opacity: 0;
+}
+:root[data-hub-motion="reduced"] .hub-scope-switcher [data-switcher-item] {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-switcher [data-switcher-item] {
+    transition: none;
+  }
+}
+
+/* An emerging Join must not steal the pointer-up from a finger resting on +. */
+.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-ready])
+  [data-kind="join"]
+  [data-switcher-item] {
+  pointer-events: none;
+}
+
+/* Ghosts share the native Space cell rather than the old tiny header controls. */
+.hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-item[data-action] {
+  --_lens: 42px;
+}
+.hub-exp-night .hub-scope-switcher.hub-part-root[data-has-spaces] .hub-part-item[data-action] {
+  inline-size: 44px;
+}
+
+:root[data-hub-motion="reduced"]
+  .hub-scope-switcher.hub-part-root
+  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
+  [data-switcher-item] {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-switcher.hub-part-root
+    [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
+    [data-switcher-item] {
+    transition: none;
+  }
+}
+
+/* Relay reserves complete door cells; short/zoomed shells use terminal rows. */
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-actions > .hub-part-entry {
+  block-size: 124px;
+  min-block-size: 124px;
+}
+.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"] {
+  min-block-size: 0;
+  block-size: 100%;
+}
+@container hub-shell (height < 600px) {
+  .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-actions > .hub-part-entry {
+    block-size: 72px;
+    min-block-size: 72px;
+  }
+}

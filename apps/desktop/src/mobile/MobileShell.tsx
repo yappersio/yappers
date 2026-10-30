@@ -1,3 +1,4 @@
+import { MobileInboxBell } from "../app/notifications/InboxCentre";
 
 import { useChatPreferences, setChatMode } from "../features/groups/chatPreferences";
 import { ArrowLeft, Building2, Menu, MessageCircle, MoreHorizontal, Settings, Users } from "lucide-react";
@@ -16,15 +17,19 @@ import { useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
 import { useI18n } from "../i18n/I18nProvider";
 import { SwitcherHost, useSwitcherItems } from "../app/shell/SwitcherHost";
 import { MobileDock } from "./MobileDock";
+import { BarBuildingsContext, useBarBuildings }
+  from "../shared/experiences/pixel/decor/barBuildings";
 import { HubIconButton } from "../shared/ui/primitive/HubButton";
 import { useMobileCopy } from "./mobileCopy";
 import { setMobileDrawerGestureEligible } from "./nativeMetrics";
 import { useMobileDrawer } from "./useMobileDrawer";
 import { useMobileRouteHistory } from "./useMobileLayer";
 import "./mobileShell.css";
+import "./MobileGeometry.css";
+import "./MobileList.css";
 import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
-import { MobileVoiceBar, MobileVoiceContext } from "./MobileVoiceBar";
+import { MobileVoiceBar } from "./MobileVoiceBar";
 import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";
 import { MobileNavigation } from "./MobileNavigation";
 import type { MobileDestination } from "../shared/theme/mobileKit";
@@ -36,6 +41,7 @@ import { homePlace, placeOfSpace, spaceIdOfPath } from "../app/shell/spaceTravel
 import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
 import { UnusedDevicesStrip } from "../app/shell/UnusedDevicesStrip";
 import { withUserText } from "../shared/ui/primitive/withUserText";
+import { trackMorphPresses } from "../shared/ui/motion/morphOrigin";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
@@ -51,6 +57,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   spaces: readonly ScopedSpaceSummary[]; listStatus: "ready" | "loading" | "error";
 }) {
   const { messages } = useI18n();
+  useEffect(() => trackMorphPresses(document), []);
   const lite = useChatPreferences(accountId).mode === "lite";
   const copy = useMobileCopy();
   const location = useLocation();
@@ -88,7 +95,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
-  const voiceOwner = useMemo(() => ({ accountId, spaces }), [accountId, spaces]);
+  const buildings = useBarBuildings(accountId, spaces);
   const messagesList = path === "/messages" || path === "/messages/classic";
   const homeOpen = path === productRoutePaths.home;
   const spacesList = path === productRoutePaths.spaces;
@@ -208,9 +215,10 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileHeaderSearchContext.Provider value={searchControl}>
     <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
-    <MobileVoiceContext.Provider value={voiceOwner}>
+    <BarBuildingsContext.Provider value={buildings}>
     <MobileTabContext.Provider value={tab}>
-      <div data-platform="mobile" data-mobile-shell="" data-channel={channelOpen ? "open" : "none"} data-group={path.startsWith("/messages/groups/") ? "" : undefined}
+      <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
+        data-channel={channelOpen ? "open" : "none"}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}
         data-drawer={drawer.side ?? "closed"} data-backdrop={backdrop ? "" : undefined} data-scope="shell" data-part="root"
@@ -231,13 +239,17 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
             </div>}
             <div ref={mountHost(hosts.mobileSearch ?? null)} className="mobile-header-search" hidden={headerSearch === null} />
             {!headerSearch?.open && <div ref={mountHost(hosts.mobileTools ?? null)} className="mobile-header-tools" />}
+            {!dmOpen && !headerSearch?.open && <MobileInboxBell />}
             {/* A tab root has no details drawer of its own (People: a tap on a person opens their sheet). */}
-            {!headerSearch?.open && !tabRoot && (!page && contextLabel !== null && !suspended ? <HubIconButton label={path.startsWith(`${productRoutePaths.spaces}/`) ? copy.members : dmOpen ? copy.more : contextLabel}
+            {!dmOpen && !headerSearch?.open && !tabRoot && (
+              !page && contextLabel !== null && !suspended ? <HubIconButton
+                label={path.startsWith(`${productRoutePaths.spaces}/`)
+                  ? copy.members : contextLabel}
               icon={path.startsWith(`${productRoutePaths.spaces}/`) ? <Users size={24} /> : <MoreHorizontal size={24} />}
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}
           </header>
-          {headerBack === null && <div className="mobile-global-call-strip"><MobileVoiceBar /></div>}
+          <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           {/* #34: above every page, the chat list included (the stage notice host follows the route deck). */}
           <UnusedDevicesStrip accountId={accountId} inline />
@@ -280,7 +292,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         </div>
       </div>
     </MobileTabContext.Provider>
-    </MobileVoiceContext.Provider>
+    </BarBuildingsContext.Provider>
     </ScenePlacementContext.Provider>
     </MobileHeaderBackContext.Provider>
     </MobileHeaderSearchContext.Provider>

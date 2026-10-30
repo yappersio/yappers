@@ -5,7 +5,7 @@
 // with the friend's name; a request the reader accepts itself, here or on another device, is not.
 
 import type { ContactSnapshot } from "../../bridge/backend";
-import { contactDisplayName, knownMemberNames } from "../../features/people/personName";
+import { contactKnownName, knownMemberNames } from "../../features/people/personName";
 import { friendChanges } from "./friendChanges";
 import { decideFriend } from "./notificationDecision";
 import { friendAcceptedNotice, friendRequestNotice } from "./notificationText";
@@ -29,16 +29,48 @@ export function createFriendWatcher(context: WatcherContext): Watcher {
         const names = knownMemberNames(deps.queryStore.getState().entries);
         const copy = deps.environment.copy();
         for (const contact of changes.requests) {
-          context.deliver(decideFriend(context.preferences()), {
-            ...friendRequestNotice(copy, contactDisplayName(contact, names)),
-            target: { kind: "person", accountId: contact.accountId },
-          });
+          context.deliver(
+            decideFriend(context.preferences()),
+            {
+              ...friendRequestNotice(copy, contactKnownName(contact, names) || copy.unknownActor),
+              target: { kind: "person", accountId: contact.accountId },
+            },
+            {
+              id: `friend:${contact.accountId}:${contact.requestId}`,
+              kind: "friendRequest",
+              at: deps.environment.now(),
+              actor: contactKnownName(contact, names),
+              context: "",
+              source: {
+                type: "friend",
+                peer: contact.accountId,
+                requestId: contact.requestId ?? "",
+              },
+              ext: { actorId: contact.accountId },
+            },
+          );
         }
         for (const contact of changes.accepted) {
-          context.deliver(decideFriend(context.preferences()), {
-            ...friendAcceptedNotice(copy, contactDisplayName(contact, names)),
-            target: { kind: "person", accountId: contact.accountId },
-          });
+          context.deliver(
+            decideFriend(context.preferences()),
+            {
+              ...friendAcceptedNotice(copy, contactKnownName(contact, names) || copy.unknownActor),
+              target: { kind: "person", accountId: contact.accountId },
+            },
+            {
+              id: `friend-accepted:${contact.accountId}:${contact.requestId}`,
+              kind: "friendAccepted",
+              at: deps.environment.now(),
+              actor: contactKnownName(contact, names),
+              context: "",
+              source: {
+                type: "status",
+                key: `friend-accepted:${contact.accountId}`,
+                route: "/people",
+              },
+              ext: { actorId: contact.accountId },
+            },
+          );
         }
       };
       look();

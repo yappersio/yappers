@@ -1,7 +1,15 @@
 //! Real encrypted quarantine retries use current keys, shared receive commits and account leases.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
-use crate::mailbox::fetch::tests::production::{copies, install};
+use crate::mailbox::fetch::tests::production::{copies, install, message_copies_at};
+use hub_core::{
+    codec::{CanonicalBytes, encode_canonical_body},
+    direct_message::{DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DirectMessageEdit, DirectMessageText},
+    ids::DeliveryId,
+    limits::ALLOWED_CLOCK_SKEW_MS,
+    mailbox::copy::Copy,
+    wire::WireVersion,
+};
 use hub_store::mailbox::test_support::{Fixture, owner_image, owner_service};
 use std::sync::{
     Barrier,
@@ -215,4 +223,149 @@ async fn cancelled_retry_keeps_account_fetch_lease_until_its_blocking_claim_fini
     })
     .await
     .unwrap();
+}
+
+/// The fixture peer's edit of its DM 66 (`copies`), dated `edited_at_ms`, as both stores hold it.
+fn edit_copies(f: &Fixture, edited_at_ms: u64) -> Vec<CanonicalBytes<Copy, 278762>> {
+    let edit = DirectMessageEdit {
+        version: WireVersion::new(),
+        target: DeliveryId::from_bytes([66; 16]),
+        text: DirectMessageText::new("edited".to_owned()).unwrap(),
+        ext: Default::default(),
+    };
+    let body = encode_canonical_body(&edit).unwrap();
+    message_copies_at(
+        f,
+        1,
+        67,
+        DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+        &body,
+        edited_at_ms,
+    )
+}
+
+/// A receiver whose clock the test moves, with the fixture's DM 66 received at 2,000 ms, and the
+/// fixture's directory, which must outlive both.
+async fn receiver_with_dm(
+    f: Fixture,
+    clock: &Arc<AtomicU64>,
+    coordinator: &FetchCoordinator,
+) -> (
+    tempfile::TempDir,
+    Arc<crate::HubApp>,
+    RepositoryFetchReceiver,
+) {
+    let base = copies(&f, 1);
+    let account = f.local.account();
+    let device = Arc::new(f.local.device);
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let receive_clock = Arc::clone(clock);
+    let mut receiver = RepositoryFetchReceiver::new(
+        Arc::clone(&app),
+        account,
+        device,
+        Vec::new(),
+        Arc::new(move || Some(receive_clock.load(Ordering::SeqCst))),
+    )
+    .unwrap();
+    let opportunity = coordinator.begin().unwrap();
+    receiver
+        .receive(Fixture::stores()[0], base[0].clone(), opportunity.lease())
+        .await
+        .unwrap();
+    (f.directory, app, receiver)
+}
+
+/// LOW-1: an honest peer's edit dated six minutes past this device's clock waits in quarantine,
+/// as a message dated ahead does, and applies once it is due.
+#[tokio::test]
+async fn a_mailbox_edit_dated_ahead_waits_until_due_then_applies() {
+    let f = Fixture::new();
+    install(&f);
+    let edit = edit_copies(&f, 2000 + 360_000);
+    let account = f.local.account();
+    let coordinator = FetchCoordinator::new(account);
+    let clock = Arc::new(AtomicU64::new(2000));
+    let (_directory, app, mut receiver) = receiver_with_dm(f, &clock, &coordinator).await;
+    let opportunity = coordinator.begin().unwrap();
+    receiver
+        .receive(Fixture::stores()[0], edit[0].clone(), opportunity.lease())
+        .await
+        .unwrap();
+    drop(opportunity);
+    let edited = || {
+        app.store()
+            .message_archive()
+            .edit(account, DeliveryId::from_bytes([66; 16]))
+            .unwrap()
+    };
+    assert!(edited().is_none());
+    let due_at = 2000 + 360_000 - ALLOWED_CLOCK_SKEW_MS;
+    clock.store(due_at - 1, Ordering::SeqCst);
+    let early = receiver
+        .retry_quarantine(&coordinator, QuarantineTrigger::Due)
+        .await
+        .unwrap();
+    assert_eq!(early.reevaluated, 0);
+    assert!(edited().is_none());
+    clock.store(due_at, Ordering::SeqCst);
+    let due = receiver
+        .retry_quarantine(&coordinator, QuarantineTrigger::Due)
+        .await
+        .unwrap();
+    assert_eq!(due.reevaluated, 1);
+    assert_eq!(edited().unwrap().edited_at_ms(), 2000 + 360_000);
+}
+
+/// LOW-1: an edit dated at the end of time can never come due before its copies' deadline: each
+/// copy is rejected at once, however often it is fetched, so it never applies or holds a row.
+#[tokio::test]
+async fn a_mailbox_edit_from_the_far_future_is_rejected_at_once() {
+    let f = Fixture::new();
+    install(&f);
+    let edit = edit_copies(&f, u64::MAX);
+    let account = f.local.account();
+    let coordinator = FetchCoordinator::new(account);
+    let clock = Arc::new(AtomicU64::new(2000));
+    let (_directory, app, mut receiver) = receiver_with_dm(f, &clock, &coordinator).await;
+    let acks = || {
+        Fixture::stores().map(|store| {
+            app.store()
+                .mailbox()
+                .pending_acks(account, store, 64)
+                .unwrap()
+                .len()
+        })
+    };
+    let before = acks();
+    for _ in 0..3 {
+        let opportunity = coordinator.begin().unwrap();
+        for (store, copy) in Fixture::stores().into_iter().zip(&edit) {
+            receiver
+                .receive(store, copy.clone(), opportunity.lease())
+                .await
+                .unwrap();
+        }
+    }
+    // One rejection to acknowledge per store copy, and nothing held.
+    assert_eq!(acks(), before.map(|count| count + 1));
+    let held = app
+        .store()
+        .mailbox()
+        .quarantine_due_page(account, 2000, None, 64)
+        .unwrap();
+    assert_eq!(held.scanned, 0);
+    clock.store(499_999, Ordering::SeqCst);
+    let retried = receiver
+        .retry_quarantine(&coordinator, QuarantineTrigger::Due)
+        .await
+        .unwrap();
+    assert_eq!(retried.reevaluated, 0);
+    assert!(
+        app.store()
+            .message_archive()
+            .edit(account, DeliveryId::from_bytes([66; 16]))
+            .unwrap()
+            .is_none()
+    );
 }

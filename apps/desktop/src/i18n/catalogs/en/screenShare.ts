@@ -116,7 +116,6 @@ export const screenShareMessages = {
   youAreLive: "You're live",
   watch: "Watch",
   watchLabel: (name: string) => `Watch ${name}'s screen`,
-  isSharing: (name: string) => `${name} is sharing their screen`,
   watchingNow: (name: string) => `Watching ${name}`,
   stopWatching: "Stop watching",
   stopWatchingLabel: (name: string) => `Stop watching ${name}'s screen`,
@@ -135,7 +134,6 @@ export const screenShareMessages = {
   muteStream: "Mute the stream",
   unmuteStream: "Unmute the stream",
   streamVolumeFailed: "The stream volume couldn't be saved.",
-  stripLabel: "In this call",
   dismissEnded: "Close",
   viewerNotice: (notice: ViewerNotice): string => {
     switch (notice) {
@@ -156,8 +154,11 @@ export const screenShareMessages = {
   flipCamera: "Flip camera",
   selfCameraLabel: "Your camera",
   peerCameraLabel: (name: string) => `${name}'s camera`,
+  cameraFull: "Camera full",
+  cameraUnavailable: "Camera unavailable",
   cameraDenied: "Camera access denied",
   cameraFailed: "The camera couldn't start",
+  cameraNotAllowed: "You can't turn on a camera here",
   cameraBackground: "Camera turned off in the background",
   screenStoppedForCamera: "Screen share stopped: it can't run with the camera",
   cameraStoppedForScreen: "Camera turned off: it can't run with screen share",

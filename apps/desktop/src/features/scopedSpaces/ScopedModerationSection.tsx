@@ -3,6 +3,7 @@
 // manage_channels with delete_others_messages the old-message prune
 // (P-MODERATION-SCALE).
 
+import { mayReadReports } from "../reporting/reportPermissions";
 import { useMemo } from "react";
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
@@ -15,8 +16,10 @@ import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { ScopedModerationLog } from "./ScopedModerationLog";
 import { ScopedPruneControl } from "./ScopedPruneControl";
+import { ScopedReports } from "../reporting/ScopedReports";
 
 export function ScopedModerationSection({
+  permissions,
   spaceId,
   spaceName,
   channels,
@@ -26,6 +29,7 @@ export function ScopedModerationSection({
   canPrune,
   rolesEntry,
 }: {
+  permissions: readonly string[];
   spaceId: string;
   /** What the prune's confirmation asks typed. */
   spaceName: string;
@@ -80,6 +84,14 @@ export function ScopedModerationSection({
     >
       {canPrune && <ScopedPruneControl spaceId={spaceId} spaceName={spaceName} />}
       <ScopedModerationLog spaceId={spaceId} names={logNames} />
+      {mayReadReports(permissions) && <>
+        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
+        >
+          {messages.reporting.reports}
+        </h5>
+        <ScopedReports spaceId={spaceId} permissions={permissions} />
+      </>}
       {canModerateMessages && <>
         <ScopedReviewQueue
           spaceId={spaceId}

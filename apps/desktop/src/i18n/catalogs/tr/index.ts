@@ -1,3 +1,5 @@
+import { inboxMessages, backupBuddyMessages } from "./inbox";
+import { reportingMessages } from "./reporting";
 import { connectionPrivacyMessages } from "./connectionPrivacy";
 import { backdropMessages } from "./backdrops";
 import { activityMessages } from "./activity";
@@ -51,7 +53,9 @@ import { wordFilterMessages } from "./wordFilter";
 import type { MessageCatalog } from "../../types";
 
 export const trCatalog: MessageCatalog = {
-  backdrops:backdropMessages,
+  inbox: inboxMessages,
+  backupBuddy: backupBuddyMessages,
+  backdrops: backdropMessages,
   common: commonMessages,
   connectionPrivacy: connectionPrivacyMessages,
   command: commandMessages,
@@ -95,6 +99,7 @@ export const trCatalog: MessageCatalog = {
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
   wordFilter: wordFilterMessages,
+  reporting: reportingMessages,
   experienceSky: experienceSkyMessages,
   experienceNight: experienceNightMessages,
   experienceLens: experienceLensMessages,

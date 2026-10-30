@@ -28,9 +28,6 @@
   /* As the channel's root: the composer floats over the history's fade, the history keeps room under its last line. */
   .hub-scope-messages-conversation.hub-part-root {
     --space-history-end: calc(var(--space-composer-block, 72px) + 32px);
-    /* The lock beside Send, placed as in the channel (.composer__e2e) */
-    --chat-security-bar-end: 57px;
-    --chat-security-bar-bottom: calc(16px + (56px - 13px) / 2);
     grid-template-rows: minmax(0, 1fr);
   }
 
@@ -56,10 +53,8 @@
 
 /* Horizon: glass over the globe, pill-shaped controls. */
 .hub-exp-horizon {
-  /* As the channel's root: the composer floats over the history, "E2EE" sits before Send (.enc). */
+  /* As the channel's root: the composer floats over the history. */
   .hub-scope-messages-conversation.hub-part-root {
-    --chat-security-bar-end: 57px;
-    --chat-security-bar-bottom: calc(16px + (54px - 12px) / 2);
     grid-template-rows: minmax(0, 1fr);
   }
 
@@ -134,8 +129,6 @@
 .hub-exp-relay {
   --messages-plate-radius: 0px;
   --messages-bubble-shape-radius: 0px;
-  --messages-plate-clip: polygon(0 0, calc(100% - var(--hub-cut-m)) 0, 100% var(--hub-cut-m), 100% 100%, 0 100%);
-  --messages-bubble-clip: polygon(0 0, calc(100% - var(--hub-cut-s)) 0, 100% var(--hub-cut-s), 100% 100%, 0 100%);
   /* The accent tint the reading surface can carry: lime at 16 %, not a muddy rim. */
   --messages-accent-fill: color-mix(in srgb, var(--hub-accent) 16%, var(--hub-surface-reading-solid));
 

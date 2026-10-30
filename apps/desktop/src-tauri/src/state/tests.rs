@@ -1305,6 +1305,25 @@ async fn packet_command_bounds_inputs_before_network_work() {
 }
 
 #[tokio::test]
+async fn typed_packet_draft_rejects_oversize_before_network_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let draft = hub_app::DirectMessageDraft {
+        content_type: hub_core::wire::ContentType::new("application/octet-stream".to_owned())
+            .unwrap(),
+        payload: vec![0; hub_core::limits::INLINE_PLAINTEXT_PAYLOAD_BYTES + 1],
+    };
+    let error = state
+        .send_packet_for_request(hub_core::ids::AccountId::from_bytes([0; 32]), draft, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, DesktopStateError::PacketPayloadTooLarge),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
 async fn delivery_actions_reject_malformed_ids_before_network_work() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
