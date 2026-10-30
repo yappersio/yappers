@@ -146,8 +146,11 @@ impl Incoming<'_> {
         }
         let (mut receipts, mut refused) = (Vec::new(), Vec::new());
         for entry in entries {
-            let status = entry.decode()?;
-            let st = status.statement.decode()?;
+            // A decision this build cannot read stays out without costing its page.
+            let Ok(status) = entry.decode() else { continue };
+            let Ok(st) = status.statement.decode() else {
+                continue;
+            };
             if self
                 .uc
                 .app

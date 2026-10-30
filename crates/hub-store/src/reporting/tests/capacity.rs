@@ -4,21 +4,32 @@ use super::*;
 fn reporting_expiry_at_cap_retries_and_reclaims_corrupt_rows() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path())).unwrap();
-    for n in 0..MAX_REPORTS_PER_ROOM {
+    for n in 0..MAX_RELAYED_OPEN_PER_ROOM {
         let mut account = [1; 32];
         account[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
         store
-            .admit_private_report_from(&signed(1, AccountId::from_bytes(account), 1000), 1000, true)
+            .admit_private_report(
+                &signed(1, AccountId::from_bytes(account), 1000),
+                1000,
+                Ingress::Direct,
+            )
             .unwrap();
     }
     assert!(matches!(
-        store.admit_private_report_from(
+        store.admit_private_report(
             &signed(2, AccountId::from_bytes([255; 32]), 1000),
             1000,
-            true
+            Ingress::Direct
         ),
         Err(ReportStoreError::Full)
     ));
+    // Other accounts' reports leave room for the local account's own.
+    let own = signed(4, AccountId::from_bytes([254; 32]), 1000);
+    assert!(
+        store
+            .admit_private_report(&own, 1000, Ingress::Own)
+            .unwrap()
+    );
     let write = store.begin_durable_write().unwrap();
     write
         .open_table(META)
@@ -37,14 +48,14 @@ fn reporting_expiry_at_cap_retries_and_reclaims_corrupt_rows() {
     );
     // A Full admission performs one maintenance pass and retries without restart.
     store
-        .admit_private_report_from(
+        .admit_private_report(
             &signed(
                 3,
                 AccountId::from_bytes([255; 32]),
                 1000 + REPORT_TTL_MS + 600_000,
             ),
             1000 + REPORT_TTL_MS + 600_000,
-            true,
+            Ingress::Direct,
         )
         .unwrap();
     assert!(
@@ -87,7 +98,7 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
     for nonce in 1..=16 {
         // A privileged relay catches up without charging the direct ingress rate.
         store
-            .admit_private_report_from(&signed(nonce, reporter, 1000), 1000, false)
+            .admit_private_report(&signed(nonce, reporter, 1000), 1000, Ingress::Relayed)
             .unwrap();
     }
     let first = store
@@ -100,7 +111,7 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
     assert_eq!(second.len(), 5);
     assert!(first.iter().all(|(a, _)| second.iter().all(|(b, _)| a < b)));
     assert!(matches!(
-        store.admit_private_report_from(&signed(17, reporter, 1000), 1000, false),
+        store.admit_private_report(&signed(17, reporter, 1000), 1000, Ingress::Relayed),
         Err(ReportStoreError::Full)
     ));
     let id = signed(1, reporter, 1000).report_id;
@@ -131,29 +142,24 @@ fn reporting_reporter_cap_compaction_bans_and_relay_catchup() {
     );
     assert!(
         !store
-            .admit_private_report_from(&signed(1, reporter, 1000), 1001, false)
+            .admit_private_report(&signed(1, reporter, 1000), 1001, Ingress::Relayed)
             .unwrap(),
         "marker prevents resurrection"
     );
     store
-        .admit_private_report_from(&signed(17, reporter, 1000), 1001, false)
+        .admit_private_report(&signed(17, reporter, 1000), 1001, Ingress::Relayed)
         .unwrap();
     store
         .maintain_private_reports(Some(room), 1001, &[reporter], None)
         .unwrap();
-    for (id, _) in store
-        .private_report_metadata_page(room, None, 1001, MAX_ROOM_ENTRIES)
-        .unwrap()
-    {
-        assert!(store.private_report(room, id).unwrap().is_none());
-    }
     assert!(
         store
             .private_report_metadata_page(room, None, 1001, MAX_ROOM_ENTRIES)
             .unwrap()
-            .iter()
-            .all(|(_, m)| m.state != ReportState::Open)
+            .is_empty(),
+        "a banned reporter's open and decided rows go"
     );
+    assert!(store.private_report(room, id).unwrap().is_none());
 }
 
 #[test]
@@ -172,27 +178,27 @@ fn reporting_expired_other_rooms_do_not_block_the_global_cap() {
     };
     for n in 0..MAX_REPORTS {
         store
-            .admit_private_report_from(
-                &record(n, (n / MAX_REPORTS_PER_ROOM + 1) as u8, 1000),
+            .admit_private_report(
+                &record(n, (n / MAX_RELAYED_OPEN_PER_ROOM + 1) as u8, 1000),
                 1000,
-                false,
+                Ingress::Relayed,
             )
             .unwrap();
     }
     assert!(matches!(
-        store.admit_private_report_from(&record(MAX_REPORTS, 9, 1000), 1000, false),
+        store.admit_private_report(&record(MAX_REPORTS, 9, 1000), 1000, Ingress::Relayed),
         Err(ReportStoreError::Full)
     ));
     for n in MAX_REPORTS + 1..MAX_REPORTS + 10 {
         assert!(matches!(
-            store.admit_private_report_from(&record(n, 9, 1000), 1000, false),
+            store.admit_private_report(&record(n, 9, 1000), 1000, Ingress::Relayed),
             Err(ReportStoreError::Full)
         ));
     }
     // Spaces that filled the store cannot stop the local account's own report elsewhere.
     assert!(
         store
-            .admit_own_private_report(&record(MAX_REPORTS + 20, 9, 1000), 1000)
+            .admit_private_report(&record(MAX_REPORTS + 20, 9, 1000), 1000, Ingress::Submitted)
             .unwrap()
     );
     assert_eq!(
@@ -204,7 +210,11 @@ fn reporting_expired_other_rooms_do_not_block_the_global_cap() {
     let after_expiry = 1001 + REPORT_TTL_MS + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
     assert!(
         store
-            .admit_private_report_from(&record(MAX_REPORTS, 9, after_expiry), after_expiry, false)
+            .admit_private_report(
+                &record(MAX_REPORTS, 9, after_expiry),
+                after_expiry,
+                Ingress::Relayed
+            )
             .unwrap()
     );
     assert_eq!(
@@ -225,12 +235,12 @@ fn reporting_unchanged_reporter_full_does_not_sweep_other_rooms() {
     let reporter = AccountId::from_bytes([2; 32]);
     for nonce in 1..=MAX_OPEN_REPORTS_PER_REPORTER as u8 {
         store
-            .admit_private_report_from(&signed(nonce, reporter, 1000), 1000, false)
+            .admit_private_report(&signed(nonce, reporter, 1000), 1000, Ingress::Relayed)
             .unwrap();
     }
     for nonce in 17..100 {
         assert!(matches!(
-            store.admit_private_report_from(&signed(nonce, reporter, 1000), 1000, false),
+            store.admit_private_report(&signed(nonce, reporter, 1000), 1000, Ingress::Relayed),
             Err(ReportStoreError::Full)
         ));
     }

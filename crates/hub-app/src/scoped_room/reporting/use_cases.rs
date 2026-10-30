@@ -44,7 +44,7 @@ impl ScopedRoomUseCases {
             let authority = self.resolve_authority(room, local)?;
             let report = device.sign_space_report(statement.clone())?;
             verified(&authority, &state, room, &report, &statement, now)?;
-            let admitted = store.admit_own_private_report(&report, now)?;
+            let admitted = store.admit_private_report(&report, now, Ingress::Submitted)?;
             let id = report.report_id;
             invalidate_reports(&self.app, room, admitted.then_some(id));
             Ok(id)

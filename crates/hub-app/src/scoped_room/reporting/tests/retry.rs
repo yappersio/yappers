@@ -26,7 +26,7 @@ fn turn(
     panic!("exchange did not settle");
 }
 fn due(queue: &WriterQueue, at: u64) -> Vec<ReportId> {
-    queue.reports().tick(at);
+    queue.reports().tick(at, tokio::time::Instant::now());
     queue.reports().take_changes().unwrap()
 }
 
@@ -42,7 +42,9 @@ fn reporting_body_and_status_refusals_retry_without_reconnect() {
         if !future_body {
             for n in 0..16 {
                 let report = signed_report(&member, room, n, at);
-                store.admit_private_report_from(&report, at, false).unwrap();
+                store
+                    .admit_private_report(&report, at, Ingress::Relayed)
+                    .unwrap();
                 held = Some(report.report_id);
             }
         }

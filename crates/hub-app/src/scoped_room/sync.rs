@@ -2350,9 +2350,10 @@ async fn run_scoped_sync_loop_body(
                 super::reporting::session_changed(app, room_id, peer_account_id, queue, false);
             }
             LoopStep::Tick => {
-                queue
-                    .reports()
-                    .tick(super::voice_presence::presence_now_ms().unwrap_or(0));
+                queue.reports().tick(
+                    super::voice_presence::presence_now_ms().unwrap_or(0),
+                    tokio::time::Instant::now(),
+                );
                 answered_digests.clear();
                 send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer)?;
                 // ADR 0055 plan slice S27a: piggybacks on the existing

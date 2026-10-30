@@ -12,6 +12,7 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_room::{AcceptedRoomAccountAuthority, GovernanceState, GovernanceView};
+use hub_store::reporting::{Ingress, MAX_ROOM_ENTRIES};
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -32,7 +33,7 @@ use incoming::Incoming;
 use lifecycle::invalidate_reports;
 pub(super) use lifecycle::permissions_changed;
 pub(super) use maintenance::Maintenance;
-pub use queries::REPORT_PAGE_SIZE;
+pub use queries::{REPORT_PAGE_SIZE, ReportCursor};
 pub(super) use session::{received, session_changed};
 
 #[derive(Debug, thiserror::Error)]
@@ -62,7 +63,7 @@ pub struct ScopedReport {
 }
 pub struct ScopedReportsPage {
     pub rows: Vec<ScopedReport>,
-    pub next: Option<ReportId>,
+    pub next: Option<ReportCursor>,
 }
 
 fn room_context(

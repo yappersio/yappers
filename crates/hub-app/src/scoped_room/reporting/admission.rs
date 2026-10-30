@@ -40,9 +40,17 @@ impl ScopedRoomUseCases {
             {
                 return Err(ReportError::Denied);
             }
-            // A moderator relaying its own account's report is catch-up, not new ingress.
-            let direct = peer == unverified.reporter && !is_report_moderator(&state, peer);
-            if direct && !store.private_report_rate_available(room, unverified.reporter, now)? {
+            // The local account's own report from a sibling was rate-limited there.
+            let ingress = if unverified.reporter == local {
+                Ingress::Own
+            } else if peer == unverified.reporter {
+                Ingress::Direct
+            } else {
+                Ingress::Relayed
+            };
+            if ingress == Ingress::Direct
+                && !store.private_report_rate_available(room, unverified.reporter, now)?
+            {
                 return Err(hub_store::reporting::ReportStoreError::RateLimited.into());
             }
             verified(
@@ -53,7 +61,7 @@ impl ScopedRoomUseCases {
                 &unverified,
                 now,
             )?;
-            store.admit_private_report_from(&report, now, direct)?;
+            store.admit_private_report(&report, now, ingress)?;
             invalidate_reports(&self.app, room, Some(report.report_id));
             Ok(report.report_id)
         })

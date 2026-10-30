@@ -48,12 +48,12 @@ export function usePersonName(): (id: string) => string {
   const ready =
     load.kind === "ready" && load.snapshot.account.state === "ready" ? load.snapshot.account : null;
   const names = useKnownMemberNames();
-  return (id) => {
+  const unknown = messages.reporting.unknownPerson;
+  return useCallback((id: string) => {
     if (id === ready?.accountId && ready.profile?.displayName) return ready.profile.displayName;
     const contact = ready?.contacts.find((c) => c.accountId === id);
-    return (contact ? contactKnownName(contact, names) : names.get(id))
-      || messages.reporting.unknownPerson;
-  };
+    return (contact ? contactKnownName(contact, names) : names.get(id)) || unknown;
+  }, [ready, names, unknown]);
 }
 
 function ReportPerson({ id, name, prefix, count }: {
@@ -86,13 +86,13 @@ export function ScopedReports({ spaceId, permissions }: {
   function targetName(id: string | null): string {
     if (id !== null) return personName(id);
     const list = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
-    return (list?.kind === "spaceList" ? list.spaces.find((s) => s.spaceId === spaceId)?.name : null)
-      || text.thisSpace;
+    const spaces = list?.kind === "spaceList" ? list.spaces : [];
+    return spaces.find((s) => s.spaceId === spaceId)?.name || text.thisSpace;
   }
   function channelName(id: string | null): string {
     const entry = scopedSpaceQueryStore.getState().entries[scopedChannelsKey(spaceId)];
-    return (entry?.kind === "channels" ? entry.channels.find((c) => c.channelId === id)?.name : null)
-      ?? text.unknownChannel;
+    const channels = entry?.kind === "channels" ? entry.channels : [];
+    return channels.find((c) => c.channelId === id)?.name ?? text.unknownChannel;
   }
   const [{ rows, next, binding, failed }, setPage] = useState({
     rows: [] as ReportRow[], next: null as string | null, binding: "", failed: false,
@@ -284,7 +284,9 @@ export function ScopedReports({ spaceId, permissions }: {
                         moderate({ kind: action.kind, accountId: row.targetAccount! },
                           targetName(row.targetAccount), () => toast.show({
                             tone: "info", title: action.notice,
-                            action: { label: text.resolve, onAction: () => terminal(row, "resolved") },
+                            action: {
+                              label: text.resolve, onAction: () => terminal(row, "resolved"),
+                            },
                           }))
                       }>{action.label}</HubButton>
                     ))}

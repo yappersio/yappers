@@ -9,7 +9,9 @@ use tokio_util::sync::CancellationToken;
 pub(super) const REPORT_WORK_BACKLOG: usize = 7;
 // Report store work of every session together takes at most eight blocking threads.
 static REPORT_BLOCKING_JOBS: Semaphore = Semaphore::const_new(8);
-const REFILL_MS: u64 = super::super::sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL.as_millis() as u64;
+// One refill per sync interval, on the monotonic clock; a second covers tick jitter.
+const REFILL: std::time::Duration = super::super::sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL
+    .saturating_sub(std::time::Duration::from_secs(1));
 pub(super) const RETRY_MIN_MS: u32 = 60_000;
 pub(super) const RETRY_MAX_MS: u32 = 3_600_000;
 type Job = Box<dyn FnOnce() + Send>;
@@ -70,7 +72,7 @@ struct PeerState {
     inbound: usize,
     inbound_frames: usize,
     outbound: usize,
-    refilled_at: u64,
+    refilled_at: Option<tokio::time::Instant>,
     access: Option<Access>,
     unsupported: bool,
 }
@@ -283,12 +285,15 @@ impl Session {
         v.retry_at = at.saturating_add(v.retry_ms.into());
         v.retry_ms
     }
-    /// Refills rates once per sync interval, however often the session wakes, and retries each
-    /// due row, doubling its backoff up to the maximum.
-    pub(crate) fn tick(&self, at: u64) {
+    /// Refills rates once per sync interval of `now`, however often the session wakes, and
+    /// retries each row due by the wall clock `at`, doubling its backoff up to the maximum.
+    pub(crate) fn tick(&self, at: u64, now: tokio::time::Instant) {
         let mut s = self.state();
-        if at >= s.refilled_at.saturating_add(REFILL_MS) {
-            (s.inbound, s.inbound_frames, s.outbound, s.refilled_at) = (0, 0, 0, at);
+        if s.refilled_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= REFILL)
+        {
+            (s.inbound, s.inbound_frames, s.outbound) = (0, 0, 0);
+            s.refilled_at = Some(now);
         }
         let mut due = Vec::new();
         for (id, v) in s.view.iter_mut() {

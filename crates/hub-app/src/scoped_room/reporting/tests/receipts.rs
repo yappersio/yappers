@@ -28,7 +28,7 @@ fn reporting_signed_status_receipts_are_canonical_on_success_and_refusal() {
             owner
                 .app
                 .store()
-                .admit_private_report_from(&report, at, false)
+                .admit_private_report(&report, at, Ingress::Relayed)
                 .unwrap();
             report.report_id
         })
@@ -115,7 +115,9 @@ fn reporting_receipt_resumes_after_actual_writer_saturation() {
             .0
     );
     receiver.drain_queued_for_test();
-    sender.reports().tick(at + 60_000);
+    sender
+        .reports()
+        .tick(at + 60_000, tokio::time::Instant::now());
     offer_changes(
         &member.app,
         room,

@@ -13,7 +13,7 @@ import { usableScopedPermissions } from "../scopedSpaces/scopedSpaceCapabilities
 import { mayReadReports } from "./reportPermissions";
 import { reportErrorMessage } from "./reportModel";
 import { watchReportDelivery } from "./watchReportDelivery";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore, canonicalStore } from "../../state/canonical/canonicalStore";
 import { submitReport } from "../../bridge/reportingBridge";
@@ -60,16 +60,17 @@ export function ReportOwner() {
     if (overlay.kind !== "closed" && overlay.account !== current) close();
   }, [overlay, close, current]);
   if (overlay.kind === "closed" || overlay.account !== current) return null;
-  if (overlay.kind === "queue" && !mayReadReports(permissions)) return null;
-  return overlay.kind === "queue" ? (
-    <HubSheet presentation="overlay" open width={480} onClose={close}
-      title={messages.reporting.reports} closeLabel={messages.common.close}>
-      <SheetPanel><ScopedReports spaceId={overlay.space} permissions={permissions} /></SheetPanel>
-    </HubSheet>
-  ) : (
-    <ReportSheet key={`${current}:${Object.values(overlay.target).join(":")}`}
-      target={overlay.target} account={current} />
-  );
+  if (overlay.kind === "queue") {
+    return mayReadReports(permissions) && (
+      <HubSheet presentation="overlay" open width={480} onClose={close}
+        title={messages.reporting.reports} closeLabel={messages.common.close}>
+        <SheetPanel><ScopedReports spaceId={overlay.space} permissions={permissions} /></SheetPanel>
+      </HubSheet>
+    );
+  }
+  const t = overlay.target;
+  return <ReportSheet key={[current, t.kind, t.accountId, t.messageId, t.spaceId].join(":")}
+    target={t} account={current} />;
 }
 export function ReportSheet({ target, account }: { target: ReportTarget; account: string }) {
   const { messages, localeTag } = useI18n(),
@@ -85,10 +86,10 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
     void fetchScopedSpaceMembers(scopedSpaceQueryStore, space).catch(() => {});
     void fetchScopedSpaceRoles(scopedSpaceQueryStore, space).catch(() => {});
   }, [space]);
-  const moderators = members?.kind === "members" && roles?.kind === "roles"
+  const moderators = useMemo(() => members?.kind === "members" && roles?.kind === "roles"
     ? reportModerators(members.members, roles.roles, [account, target.accountId])
       .map((m) => personName(m.accountId))
-    : [];
+    : [], [members, roles, account, target.accountId, personName]);
   const confirm = useConfirm();
   const [overlayAtOpen] = useState(() => reportStore.getState().overlay);
   const [draft, setDraft] = useState<ReportDraft>(() => ({

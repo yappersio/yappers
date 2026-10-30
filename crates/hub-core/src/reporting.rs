@@ -226,12 +226,13 @@ impl ReportStatement {
         if self.target_kind == 0 || self.reason == 0 {
             return Err(CanonicalShapeError::new("invalid report code"));
         }
-        if let Some(code) = [self.target_kind, self.reason]
-            .into_iter()
-            .zip([3, 7])
-            .find_map(|(code, last)| (code > last).then_some(code))
-        {
-            return Err(CanonicalShapeError::unknown(u16::from(code)));
+        let unknown = if self.target_kind > 3 {
+            self.target_kind
+        } else {
+            self.reason
+        };
+        if self.target_kind > 3 || self.reason > 7 {
+            return Err(CanonicalShapeError::unknown(u16::from(unknown)));
         }
         let ids = (
             self.target_account.is_some(),
@@ -299,6 +300,9 @@ impl SignedReport {
 }
 impl ReportStatusStatement {
     pub fn check(&self) -> Result<(), CanonicalShapeError> {
+        if self.decision.code() == 0 {
+            return Err(CanonicalShapeError::new("invalid report decision"));
+        }
         if self.decision.state().is_none() {
             return Err(CanonicalShapeError::unknown(u16::from(
                 self.decision.code(),

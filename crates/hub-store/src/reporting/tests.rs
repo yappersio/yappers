@@ -43,17 +43,25 @@ fn reporting_receipt_is_durable_and_retry_does_not_charge_rate_again() {
     let room = r.statement.decode().unwrap().room_id;
     {
         let store = Store::open(Some(dir.path())).unwrap();
-        assert!(store.admit_private_report_from(&r, epoch, true).unwrap());
+        assert!(
+            store
+                .admit_private_report(&r, epoch, Ingress::Direct)
+                .unwrap()
+        );
         for _ in 0..15 {
-            assert!(!store.admit_private_report_from(&r, epoch, true).unwrap());
+            assert!(
+                !store
+                    .admit_private_report(&r, epoch, Ingress::Direct)
+                    .unwrap()
+            );
         }
         for n in 2..=10 {
             store
-                .admit_private_report_from(&signed(n, reporter, epoch), epoch, true)
+                .admit_private_report(&signed(n, reporter, epoch), epoch, Ingress::Direct)
                 .unwrap();
         }
         assert!(matches!(
-            store.admit_private_report_from(&signed(11, reporter, epoch), epoch, true),
+            store.admit_private_report(&signed(11, reporter, epoch), epoch, Ingress::Direct),
             Err(ReportStoreError::RateLimited)
         ));
         assert!(
@@ -132,10 +140,12 @@ fn reporting_terminal_wins_converges_and_unknown_report_has_no_status() {
             )
             .is_err()
     );
-    store.admit_private_report_from(&r, 1000, true).unwrap();
+    store
+        .admit_private_report(&r, 1000, Ingress::Direct)
+        .unwrap();
     let late = signed(2, reporter, 1_000_000);
     store
-        .admit_private_report_from(&late, 1_000_000, true)
+        .admit_private_report(&late, 1_000_000, Ingress::Direct)
         .unwrap();
     let backdated = status(ReportDecision::RESOLVED, late.report_id, 1);
     assert!(
@@ -164,7 +174,11 @@ fn reporting_terminal_wins_converges_and_unknown_report_has_no_status() {
             )
             .unwrap()
     );
-    assert!(!store.admit_private_report_from(&r, 1001, true).unwrap());
+    assert!(
+        !store
+            .admit_private_report(&r, 1001, Ingress::Direct)
+            .unwrap()
+    );
     assert_eq!(
         store
             .private_report_status(room, r.report_id)
@@ -197,7 +211,7 @@ fn reporting_receipts_count_distinct_accounts_and_empty_purge_is_read_only() {
     let report = signed(1, reporter, 1000);
     let room = report.statement.decode().unwrap().room_id;
     store
-        .admit_private_report_from(&report, 1000, true)
+        .admit_private_report(&report, 1000, Ingress::Direct)
         .unwrap();
     let a = AccountId::from_bytes([8; 32]);
     let b = AccountId::from_bytes([9; 32]);
@@ -263,7 +277,7 @@ fn reporting_rate_housekeeping_does_not_invalidate_report_facts() {
     let report = signed(1, reporter, 1000);
     let room = report.statement.decode().unwrap().room_id;
     store
-        .admit_private_report_from(&report, 1000, true)
+        .admit_private_report(&report, 1000, Ingress::Direct)
         .unwrap();
     let before = store.persisted_rows_fingerprint().unwrap();
     let at = 1001 + REPORT_RATE_WINDOW_MS;

@@ -65,7 +65,7 @@ mod reporting_tests {
         let queue = WriterQueue::new();
         queue.set_report_access(local, peer, true, true, true);
         assert!(queue.send_report(TOPIC, report(local), 0));
-        queue.reports().tick(due);
+        queue.reports().tick(due, tokio::time::Instant::now());
         assert!(queue.send_report(TOPIC, report(local), due));
         assert_eq!(
             queue.drain_queued_for_test().len(),
@@ -334,6 +334,12 @@ fn reporting_rates_refill_on_tick_and_refusals_back_off_without_reconnect() {
     let peer = AccountId::from_bytes([2; 32]);
     let id = ReportId::from_bytes([3; 32]);
     let retry_at = || queue.reports().state().view.get(&id).unwrap().retry_at;
+    let base = tokio::time::Instant::now();
+    let tick = |at: u64| {
+        queue
+            .reports()
+            .tick(at, base + std::time::Duration::from_millis(at))
+    };
     queue.set_report_access(local, peer, true, true, false);
     let mut at = 1;
     for round in 0..70 {
@@ -355,10 +361,10 @@ fn reporting_rates_refill_on_tick_and_refusals_back_off_without_reconnect() {
                     .min(RETRY_MAX_MS)
             )
         );
-        queue.reports().tick(at + delay - 1);
+        tick(at + delay - 1);
         assert_eq!(retry_at(), at + delay);
         at += delay;
-        queue.reports().tick(at);
+        tick(at);
         assert!(retry_at() > at, "a due retry backs off further");
     }
     assert!(
@@ -370,9 +376,9 @@ fn reporting_rates_refill_on_tick_and_refusals_back_off_without_reconnect() {
     queue.reports().state().outbound = SESSION_BYTES;
     let report = reporting_tests::report(local);
     assert!(!queue.send_report(reporting_tests::TOPIC, report.clone(), at));
-    queue.reports().tick(at + 1);
+    tick(at + 1);
     assert!(!queue.send_report(reporting_tests::TOPIC, report.clone(), at + 1));
-    queue.reports().tick(at + 30_000);
+    tick(at + 30_000);
     assert!(
         queue.send_report(reporting_tests::TOPIC, report, at + 30_000),
         "outbound rate refills once per sync interval"

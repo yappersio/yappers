@@ -1,98 +1,127 @@
 use super::*;
+use std::cmp::Reverse;
 
 pub const REPORT_PAGE_SIZE: usize = 50;
+const REPORT_SCAN_SIZE: usize = 64;
+
+/// A queue position: open reports first, newest first, then id. A page continues after the key
+/// itself, so a row that changes state or expires between pages moves no other row past it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReportCursor(bool, Reverse<u64>, ReportId);
+impl ReportCursor {
+    fn of(id: ReportId, m: &ReportMeta) -> Self {
+        Self(m.state != ReportState::Open, Reverse(m.created_at_ms), id)
+    }
+    pub fn to_bytes(self) -> [u8; 41] {
+        let mut bytes = [0; 41];
+        bytes[0] = u8::from(self.0);
+        bytes[1..9].copy_from_slice(&self.1.0.to_be_bytes());
+        bytes[9..].copy_from_slice(self.2.as_bytes());
+        bytes
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (closed, rest) = bytes
+            .split_first()
+            .filter(|(c, rest)| **c < 2 && rest.len() == 40)?;
+        let (time, id) = rest.split_at(8);
+        Some(Self(
+            *closed == 1,
+            Reverse(u64::from_be_bytes(time.try_into().ok()?)),
+            ReportId::from_bytes(id.try_into().ok()?),
+        ))
+    }
+}
 
 impl ScopedRoomUseCases {
-    /// Open reports first, newest first; the id breaks ties, so a cursor keeps its place.
-    fn read_report_page<T>(
+    /// Runs `read` for a current report moderator, checked again once it has read.
+    fn moderated<T>(
         &self,
         room: RoomId,
-        after: Option<ReportId>,
-        now: u64,
-        mut project: impl FnMut(ReportId, ReportMeta, AccountId) -> Result<Option<T>, ReportError>,
-    ) -> Result<Vec<(ReportId, T)>, ReportError> {
+        read: impl FnOnce(AccountId) -> Result<T, ReportError>,
+    ) -> Result<T, ReportError> {
         let (local, state) = room_context(self, room)?;
         if !is_report_moderator(&state, local) {
             return Err(ReportError::Denied);
         }
-        let mut book = self.app.store().private_report_metadata_page(
-            room,
-            None,
-            now,
-            hub_store::reporting::MAX_ROOM_ENTRIES,
-        )?;
-        book.retain(|(_, m)| m.target_account != Some(local));
-        book.sort_unstable_by_key(|(id, m)| {
-            (
-                m.state != ReportState::Open,
-                std::cmp::Reverse(m.created_at_ms),
-                *id,
-            )
-        });
-        let start = after
-            .and_then(|cursor| book.iter().position(|(id, _)| *id == cursor))
-            .map_or(0, |at| at + 1);
-        let mut rows = Vec::new();
-        for (id, meta) in book.into_iter().skip(start) {
-            if let Some(row) = project(id, meta, local)? {
-                rows.push((id, row));
-            }
-            if rows.len() > REPORT_PAGE_SIZE {
-                break;
-            }
-        }
+        let result = read(local)?;
         if !is_report_moderator(governance::state(&self.app, room)?.as_ref(), local) {
             return Err(ReportError::Denied);
         }
-        Ok(rows)
+        Ok(result)
     }
     pub fn reports(
         &self,
         room: RoomId,
-        after: Option<ReportId>,
+        after: Option<ReportCursor>,
         now: u64,
     ) -> Result<ScopedReportsPage, ReportError> {
-        let mut rows = self.read_report_page(room, after, now, |id, meta, _| {
-            let statement = if meta.state == ReportState::Open {
-                let Some(row) = self.app.store().private_report(room, id)? else {
-                    return Ok(None);
+        self.moderated(room, |local| {
+            let store = self.app.store();
+            let book = store.private_report_metadata_page(room, None, now, MAX_ROOM_ENTRIES)?;
+            let mut book: Vec<_> = book
+                .into_iter()
+                .filter(|(_, m)| m.target_account != Some(local))
+                .map(|(id, m)| (ReportCursor::of(id, &m), m))
+                .filter(|(at, _)| after.is_none_or(|cursor| *at > cursor))
+                .collect();
+            book.sort_unstable_by_key(|(at, _)| *at);
+            let (mut rows, mut last) = (Vec::new(), None);
+            for (at, meta) in book {
+                if rows.len() == REPORT_PAGE_SIZE {
+                    return Ok(ScopedReportsPage { rows, next: last });
+                }
+                last = Some(at);
+                let statement = if meta.state == ReportState::Open {
+                    let Some(row) = store.private_report(room, at.2)? else {
+                        continue;
+                    };
+                    let Ok(statement) = row.decode().and_then(|r| r.statement.decode()) else {
+                        continue;
+                    };
+                    Some(statement)
+                } else {
+                    None
                 };
-                let Ok(statement) = row.decode().and_then(|r| r.statement.decode()) else {
-                    return Ok(None);
-                };
-                Some(statement)
-            } else {
-                None
-            };
-            Ok(Some(ScopedReport {
-                report_id: id,
-                meta,
-                statement,
-            }))
-        })?;
-        let next = if rows.len() > REPORT_PAGE_SIZE {
-            rows.pop();
-            rows.last().map(|(id, _)| *id)
-        } else {
-            None
-        };
-        Ok(ScopedReportsPage {
-            rows: rows.into_iter().map(|(_, row)| row).collect(),
-            next,
+                rows.push(ScopedReport {
+                    report_id: at.2,
+                    meta,
+                    statement,
+                });
+            }
+            Ok(ScopedReportsPage { rows, next: None })
         })
     }
     pub fn is_report_moderator(&self, room: RoomId) -> Result<bool, ReportError> {
         let (local, state) = room_context(self, room)?;
         Ok(is_report_moderator(&state, local))
     }
+    /// Another reporter's report facts in id order: notifications need no queue order.
     pub fn report_facts(
         &self,
         room: RoomId,
         after: Option<ReportId>,
         now: u64,
     ) -> Result<Vec<(ReportId, ReportMeta)>, ReportError> {
-        self.read_report_page(room, after, now, |_, meta, local| {
-            Ok((meta.reporter != local).then_some(meta))
+        self.moderated(room, |local| {
+            let (mut rows, mut cursor) = (Vec::new(), after);
+            loop {
+                let page = self.app.store().private_report_metadata_page(
+                    room,
+                    cursor,
+                    now,
+                    REPORT_SCAN_SIZE,
+                )?;
+                let complete = page.len() < REPORT_SCAN_SIZE;
+                cursor = page.last().map(|(id, _)| *id);
+                rows.extend(
+                    page.into_iter()
+                        .filter(|(_, m)| m.reporter != local && m.target_account != Some(local)),
+                );
+                if complete || rows.len() > REPORT_PAGE_SIZE {
+                    rows.truncate(REPORT_PAGE_SIZE + 1);
+                    return Ok(rows);
+                }
+            }
         })
     }
     pub fn report_delivery(&self, room: RoomId, id: ReportId) -> Result<(bool, bool), ReportError> {

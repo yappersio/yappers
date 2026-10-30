@@ -1,4 +1,5 @@
 use super::*;
+use hub_store::reporting::Ingress;
 #[test]
 fn reporting_evidence_distinguishes_matches_differences_and_unavailable_canonical_content() {
     let snapshot = ReportEvidence {
@@ -22,6 +23,18 @@ fn reporting_evidence_distinguishes_matches_differences_and_unavailable_canonica
             Some((snapshot.message_id, snapshot.author_id, 1000, "hello world"))
         ),
         "differs"
+    );
+    let long = "x".repeat(4001);
+    let truncated = ReportEvidence {
+        text: BoundedString::new("x".repeat(4000)).unwrap(),
+        ..snapshot.clone()
+    };
+    assert_eq!(
+        evidence_verdict(
+            &truncated,
+            Some((snapshot.message_id, snapshot.author_id, 1000, &long))
+        ),
+        "matches"
     );
     assert_eq!(
         evidence_verdict(
@@ -95,7 +108,7 @@ async fn reporting_forged_target_cannot_open_or_delete_another_authors_message()
     state
         .app
         .store()
-        .admit_private_report_from(&report, at + 3, false)
+        .admit_private_report(&report, at + 3, Ingress::Relayed)
         .unwrap();
     device.lock();
     let rows = state

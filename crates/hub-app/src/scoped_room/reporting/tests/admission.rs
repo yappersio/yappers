@@ -278,3 +278,34 @@ fn reporting_duplicate_short_circuits_signature_work_and_performs_no_write() {
         owner.app.store().persisted_rows_fingerprint().unwrap()
     );
 }
+
+#[test]
+fn reporting_moderator_reporters_pay_the_receiver_rate_limit() {
+    let (owner, member, room) = moderators();
+    let at = now().unwrap();
+    let uc = owner.app.scoped_rooms();
+    // A rogue moderator files and dismisses in a loop; the decisions free no rate slot.
+    for n in 0..=hub_store::reporting::MAX_OPEN_REPORTS_PER_REPORTER as u64 {
+        let report = ReportBytes::from_value(&signed_report(&member, room, n, at)).unwrap();
+        let received = uc.receive_report(room, member.id, topic(room).unwrap(), report, at);
+        if n == 10 {
+            assert!(matches!(
+                received,
+                Err(ReportError::Store(
+                    hub_store::reporting::ReportStoreError::RateLimited
+                ))
+            ));
+            return;
+        }
+        let status = signed_status(
+            &member,
+            room,
+            received.unwrap(),
+            ReportDecision::DISMISSED,
+            at,
+        );
+        uc.receive_report_status(room, member.id, topic(room).unwrap(), status, at)
+            .unwrap();
+    }
+    unreachable!("the eleventh report in an hour is refused");
+}

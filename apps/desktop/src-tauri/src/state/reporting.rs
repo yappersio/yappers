@@ -4,7 +4,7 @@ use super::scoped_spaces::{
     parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
 };
 use super::{DesktopState, DesktopStateError, ScopedErrorKind, encode_id, now_ms};
-use hub_app::REPORT_PAGE_SIZE;
+use hub_app::{REPORT_PAGE_SIZE, ReportCursor};
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
     ids::{AccountId, RoomOperationId},
@@ -116,7 +116,8 @@ fn evidence_verdict(
     if snapshot.message_id == message
         && snapshot.author_id == author
         && snapshot.created_at_ms == time
-        && snapshot.text.as_str() == text
+        // Evidence keeps the first 4,000 characters of a longer message.
+        && snapshot.text.as_str().chars().eq(text.chars().take(4000))
     {
         "matches"
     } else {
@@ -330,8 +331,11 @@ impl DesktopState {
     ) -> Result<ReportsResponse, DesktopStateError> {
         let room = parse_scoped_room_id(&space_id)?;
         let after = cursor
-            .as_deref()
-            .map(parse_scoped_operation_id)
+            .map(|c| {
+                let bytes = data_encoding::HEXLOWER.decode(c.as_bytes()).ok();
+                bytes.and_then(|b| ReportCursor::from_bytes(&b))
+            })
+            .map(|c| c.ok_or_else(scoped_invalid_input))
             .transpose()?;
         let app = self.app.clone();
         self.with_report_device(ReportOperation::Read, move |device, now| {
@@ -415,7 +419,9 @@ impl DesktopState {
                 account_id: encode_id(account.as_bytes()),
                 space_id: encode_id(room.as_bytes()),
                 rows,
-                next_cursor: page.next.map(|id| encode_id(id.as_bytes())),
+                next_cursor: page
+                    .next
+                    .map(|c| data_encoding::HEXLOWER.encode(&c.to_bytes())),
             })
         })
         .await

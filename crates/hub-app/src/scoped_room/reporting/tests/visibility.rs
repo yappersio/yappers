@@ -46,7 +46,7 @@ fn reporting_moderator_demotion_denies_reads_and_purges_other_reporters() {
 }
 
 #[test]
-fn reporting_ban_invalidates_after_compacting_reporter_evidence_and_facts() {
+fn reporting_ban_invalidates_after_removing_the_reporters_rows() {
     let owner = Account::new();
     let member = Account::new();
     let room = joined(&owner, &member);
@@ -72,20 +72,24 @@ fn reporting_ban_invalidates_after_compacting_reporter_evidence_and_facts() {
         .ban_member(owner.device(), room, member.id, None, at + 1)
         .unwrap();
     await_report_invalidation(&mut events, room);
-    let page = owner_rooms.reports(room, None, at + 2).unwrap();
-    assert_eq!(page.rows[0].meta.state, ReportState::Dismissed);
-    assert!(page.rows[0].statement.is_none());
+    assert!(
+        owner_rooms
+            .reports(room, None, at + 2)
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert!(
+        owner_rooms
+            .report_facts(room, None, at + 2)
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         owner_store
-            .private_report(room, report.report_id)
+            .private_report_meta(room, report.report_id)
             .unwrap()
             .is_none()
-    );
-    assert_eq!(
-        owner_rooms.report_facts(room, None, at + 2).unwrap()[0]
-            .1
-            .state,
-        ReportState::Dismissed
     );
 }
 
@@ -176,4 +180,48 @@ fn reporting_sibling_acknowledgement_is_not_independent_moderator_delivery() {
             .len(),
         1
     );
+}
+
+#[test]
+fn reporting_queue_pages_keep_their_place_when_a_row_changes_between_pages() {
+    let (owner, member, room) = moderators();
+    let at = now().unwrap();
+    let store = owner.app.store();
+    // Sixty open reports from distinct reporters, newest last; the store checks no signature.
+    let ids: Vec<_> = (0..60u64)
+        .map(|n| {
+            let mut report = signed_report(&member, room, n, at + n);
+            let mut s = report.statement.decode().unwrap();
+            let mut reporter = [5; 32];
+            reporter[..8].copy_from_slice(&n.to_be_bytes());
+            s.reporter = AccountId::from_bytes(reporter);
+            report.statement = hub_core::codec::CanonicalBytes::from_value(&s).unwrap();
+            report.report_id = report_id(report.statement.as_bytes());
+            store
+                .admit_private_report(&report, at + 60, Ingress::Relayed)
+                .unwrap();
+            report.report_id
+        })
+        .collect();
+    let uc = owner.app.scoped_rooms();
+    let first = uc.reports(room, None, at + 60).unwrap();
+    let page: Vec<_> = first.rows.iter().map(|r| r.report_id).collect();
+    assert_eq!(page, ids[10..].iter().rev().copied().collect::<Vec<_>>());
+    // The cursor row and an unread row are decided before the next page.
+    for id in [ids[10], ids[5]] {
+        let status = signed_status(&owner, room, id, ReportDecision::RESOLVED, at + 61);
+        store
+            .merge_private_report_status(&status.decode().unwrap(), at + 61)
+            .unwrap();
+    }
+    let second = uc.reports(room, first.next, at + 62).unwrap();
+    let open: Vec<_> = (0..10).rev().filter(|n| *n != 5).map(|n| ids[n]).collect();
+    let rows: Vec<_> = second.rows.iter().map(|r| r.report_id).collect();
+    assert_eq!(rows[..9], open[..], "no open row is skipped");
+    assert_eq!(
+        rows[9..],
+        [ids[10], ids[5]],
+        "decided rows move to the closed section"
+    );
+    assert!(second.next.is_none());
 }

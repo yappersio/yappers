@@ -16,33 +16,37 @@ fn meta(s: &ReportStatement, expires: u64) -> ReportMeta {
         ext: Default::default(),
     }
 }
+/// How a report reached this store.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ingress {
+    /// Filed on this device: rate-limited, outside the store-wide caps.
+    Submitted,
+    /// The local account's report from a sibling device, already rate-limited there.
+    Own,
+    /// Another account's report from its reporter: rate-limited.
+    Direct,
+    /// Another account's report through a moderator's catch-up.
+    Relayed,
+}
+impl Ingress {
+    /// The local account's own reports count only against their Space, so other Spaces'
+    /// books cannot stop them.
+    fn own(self) -> bool {
+        matches!(self, Self::Submitted | Self::Own)
+    }
+    fn charged(self) -> bool {
+        matches!(self, Self::Submitted | Self::Direct)
+    }
+}
 impl Store {
-    /// The local account's own report: rate-limited per Space, and outside the store-wide caps
-    /// that other Spaces' books share, so no Space can stop it.
-    pub fn admit_own_private_report(
+    pub fn admit_private_report(
         &self,
         report: &SignedReport,
         now: u64,
-    ) -> Result<bool, ReportStoreError> {
-        self.admit_private_report(report, now, true, true)
-    }
-    pub fn admit_private_report_from(
-        &self,
-        report: &SignedReport,
-        now: u64,
-        direct: bool,
-    ) -> Result<bool, ReportStoreError> {
-        self.admit_private_report(report, now, direct, false)
-    }
-    fn admit_private_report(
-        &self,
-        report: &SignedReport,
-        now: u64,
-        direct: bool,
-        own: bool,
+        ingress: Ingress,
     ) -> Result<bool, ReportStoreError> {
         let statement = report.statement.decode()?;
-        let attempt = || self.admit_private_report_attempt(report, &statement, now, direct, own);
+        let attempt = || self.admit_private_report_attempt(report, &statement, now, ingress);
         let result = attempt();
         if !matches!(result, Err(ReportStoreError::Full)) {
             return result;
@@ -52,7 +56,7 @@ impl Store {
             let read = self.database().begin_read()?;
             let global = read.open_table(REPORTS)?.len()? as usize >= MAX_REPORTS
                 || read.open_table(META)?.len()? as usize >= MAX_ENTRIES
-                || (direct
+                || (ingress.charged()
                     && read.open_table(RATES)?.len()? as usize >= MAX_RATES
                     && read
                         .open_table(RATES)?
@@ -71,8 +75,7 @@ impl Store {
         r: &SignedReport,
         s: &ReportStatement,
         now: u64,
-        direct: bool,
-        own: bool,
+        ingress: Ingress,
     ) -> Result<bool, ReportStoreError> {
         let write = self.begin_durable_write()?;
         let id = key(s.room_id, r.report_id.as_bytes());
@@ -87,9 +90,9 @@ impl Store {
             .saturating_add(REPORT_TTL_MS)
             .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
         let bytes = encode_canonical_body(r)?;
-        check_capacity(&write, s, own)?;
-        if direct {
-            charge_rate(&write, s, now, own)?;
+        check_capacity(&write, s, ingress.own())?;
+        if ingress.charged() {
+            charge_rate(&write, s, now, ingress.own())?;
         }
         write
             .open_table(REPORTS)?
@@ -102,8 +105,8 @@ impl Store {
         Ok(true)
     }
 }
-/// Other Spaces' reports each get a share of the store; the local account's own reports only
-/// count against their Space.
+/// Other accounts' reports each get a share of the store and leave room in their Space for the
+/// local account's own open reports.
 fn check_capacity(
     write: &redb::WriteTransaction,
     s: &ReportStatement,
@@ -125,12 +128,12 @@ fn check_capacity(
             }
         }
     }
-    let room_cap = if own {
-        MAX_ROOM_ENTRIES
+    let (open_cap, room_cap) = if own {
+        (MAX_REPORTS_PER_ROOM, MAX_ROOM_ENTRIES)
     } else {
-        MAX_RELAYED_ROOM_ENTRIES
+        (MAX_RELAYED_OPEN_PER_ROOM, MAX_RELAYED_ROOM_ENTRIES)
     };
-    if count >= MAX_REPORTS_PER_ROOM
+    if count >= open_cap
         || own_open >= MAX_OPEN_REPORTS_PER_REPORTER
         || room_records >= room_cap
         || (!own
@@ -149,8 +152,9 @@ fn charge_rate(
 ) -> Result<(), ReportStoreError> {
     let mut rates = write.open_table(RATES)?;
     let rk = key(s.room_id, s.reporter.as_bytes());
-    if rates.get(rk.as_slice())?.is_none()
-        && ((!own && rates.len()? as usize >= MAX_RATES)
+    if !own
+        && rates.get(rk.as_slice())?.is_none()
+        && (rates.len()? as usize >= MAX_RATES
             || rates
                 .range(key(s.room_id, &[0; 32]).as_slice()..=key(s.room_id, &[255; 32]).as_slice())?
                 .count()

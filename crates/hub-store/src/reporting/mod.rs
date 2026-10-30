@@ -3,6 +3,7 @@ use crate::{Store, StoreError};
 
 mod admission;
 mod maintenance;
+pub use admission::Ingress;
 use hub_core::{
     bounded::BoundedVec,
     codec::{decode_canonical_body, encode_canonical_body},
@@ -29,6 +30,8 @@ pub const MAX_ROOM_ENTRIES: usize = 4096;
 pub const MAX_ENTRIES: usize = 16384;
 /// One Space's share of the store for reports other accounts filed.
 pub const MAX_RELAYED_ROOM_ENTRIES: usize = MAX_ENTRIES / 8;
+/// Other accounts' open reports leave a Space room for the local account's own.
+pub const MAX_RELAYED_OPEN_PER_ROOM: usize = MAX_REPORTS_PER_ROOM - MAX_OPEN_REPORTS_PER_REPORTER;
 const MAX_ROOM_RATES: usize = 256;
 const MAX_RATES: usize = 4096;
 const fn book_bytes(reports: usize, entries: usize, rates: usize) -> usize {
@@ -170,28 +173,25 @@ impl Store {
         now: u64,
     ) -> Result<bool, ReportStoreError> {
         let s = status.statement.decode()?;
-        let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+        let held = self
+            .private_report_status(s.room_id, s.report_id)?
+            .map(|b| b.decode())
+            .transpose()?;
+        // Settled on a read first: a losing or repeated decision takes no writer.
+        let meta = self.private_report_meta(s.room_id, s.report_id)?;
+        if merged(meta, held, status, &s, now)?.is_none() {
+            return Ok(false);
+        }
         let id = key(s.room_id, s.report_id.as_bytes());
         let write = self.begin_durable_write()?;
-        let mut m = read_meta(&write, &id)?.ok_or(ReportStoreError::Invalid)?;
-        let state = s.decision.state().ok_or(ReportStoreError::Invalid)?;
-        // A decision cannot predate its report: a lost device could otherwise backdate one.
-        if s.created_at_ms > now.saturating_add(skew)
-            || s.created_at_ms.saturating_add(skew) < m.created_at_ms
-            || m.expires_at_ms < now
-        {
-            return Err(ReportStoreError::Invalid);
-        }
         let held = write
             .open_table(STATUSES)?
             .get(id.as_slice())?
             .map(|v| v.value().to_vec());
-        if let Some(held) = held
-            && !status.wins_over(&decode_canonical_body(&held)?)?
-        {
+        let held = held.map(|v| decode_canonical_body(&v)).transpose()?;
+        let Some(m) = merged(read_meta(&write, &id)?, held, status, &s, now)? else {
             return Ok(false);
-        }
-        m.state = state;
+        };
         write
             .open_table(STATUSES)?
             .insert(id.as_slice(), encode_canonical_body(status)?.as_slice())?;
@@ -212,21 +212,16 @@ impl Store {
         peer: Option<AccountId>,
         delivered: bool,
     ) -> Result<bool, ReportStoreError> {
-        let key = key(room, id.as_bytes());
-        let write = self.begin_durable_write()?;
-        let Some(mut m) = read_meta(&write, &key)? else {
-            return Ok(false);
-        };
-        let mut receipts = m.receipts.as_slice().to_vec();
-        let added = peer.filter(|p| !receipts.contains(p) && receipts.len() < 8);
-        let deliver = delivered && m.state == ReportState::Open;
-        if m.reporter != reporter || (added.is_none() && !deliver) {
+        let receipt = |m| receipted(m, reporter, peer, delivered);
+        if receipt(self.private_report_meta(room, id)?).is_none() {
             return Ok(false);
         }
-        receipts.extend(added);
-        m.receipts = BoundedVec::new(receipts).expect("at most eight receipts");
-        if deliver {
-            m.state = ReportState::Delivered;
+        let key = key(room, id.as_bytes());
+        let write = self.begin_durable_write()?;
+        let Some(m) = receipt(read_meta(&write, &key)?) else {
+            return Ok(false);
+        };
+        if m.state == ReportState::Delivered {
             write.open_table(REPORTS)?.remove(key.as_slice())?;
         }
         write
@@ -235,6 +230,52 @@ impl Store {
         self.commit_durable(write)?;
         Ok(true)
     }
+}
+/// The row a winning decision leaves; `None` when the held decision already wins.
+fn merged(
+    m: Option<ReportMeta>,
+    held: Option<SignedReportStatus>,
+    status: &SignedReportStatus,
+    s: &ReportStatusStatement,
+    now: u64,
+) -> Result<Option<ReportMeta>, ReportStoreError> {
+    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    let mut m = m.ok_or(ReportStoreError::Invalid)?;
+    // A decision cannot predate its report: a lost device could otherwise backdate one.
+    if s.created_at_ms > now.saturating_add(skew)
+        || s.created_at_ms.saturating_add(skew) < m.created_at_ms
+        || m.expires_at_ms < now
+    {
+        return Err(ReportStoreError::Invalid);
+    }
+    if let Some(held) = held
+        && !status.wins_over(&held)?
+    {
+        return Ok(None);
+    }
+    m.state = s.decision.state().ok_or(ReportStoreError::Invalid)?;
+    Ok(Some(m))
+}
+/// The row a receipt leaves; `None` when it changes nothing.
+fn receipted(
+    m: Option<ReportMeta>,
+    reporter: AccountId,
+    peer: Option<AccountId>,
+    delivered: bool,
+) -> Option<ReportMeta> {
+    let mut m = m?;
+    let mut receipts = m.receipts.as_slice().to_vec();
+    let added = peer.filter(|p| !receipts.contains(p) && receipts.len() < 8);
+    let deliver = delivered && m.state == ReportState::Open;
+    if m.reporter != reporter || (added.is_none() && !deliver) {
+        return None;
+    }
+    receipts.extend(added);
+    m.receipts = BoundedVec::new(receipts).expect("at most eight receipts");
+    if deliver {
+        m.state = ReportState::Delivered;
+    }
+    Some(m)
 }
 fn read_meta(
     write: &redb::WriteTransaction,

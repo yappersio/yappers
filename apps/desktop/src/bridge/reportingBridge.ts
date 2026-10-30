@@ -32,12 +32,13 @@ export interface ReportFactsPage {
 const fail = () => {
   throw new BridgeValidationError("Invalid private report");
 };
-/** The page fields both report reads share; `row` checks one row. */
+/** The page fields both report reads share; `row` checks one row, `cursor` the next page. */
 function parsePage<T extends { reportId: string }>(
   value: unknown,
   account: string,
   space: string,
   name: string,
+  cursor: RegExp,
   row: (value: Record<string, unknown>) => void,
 ): { accountId: string; spaceId: string; rows: T[]; nextCursor: string | null } {
   const page = record(value, name);
@@ -52,7 +53,7 @@ function parsePage<T extends { reportId: string }>(
     if (!REPORT_STATES.includes(r.state as ReportState)) fail();
     row(r);
   }
-  if (page.nextCursor !== null) assertScopedId(page.nextCursor, "Report cursor");
+  if (page.nextCursor !== null && !cursor.test(String(page.nextCursor))) fail();
   if (new Set(rows.map((r) => (r as T).reportId)).size !== rows.length) fail();
   return page as unknown as ReturnType<typeof parsePage<T>>;
 }
@@ -62,7 +63,8 @@ const REPORT_KEYS = [
 ];
 const EVIDENCE_KEYS = ["channelId", "messageId", "authorId", "createdAtMs", "text", "check"];
 export function parseReports(value: unknown, account: string, space: string): ReportsPage {
-  return parsePage<ReportRow>(value, account, space, "Reports", (row) => {
+  // The queue cursor is its sort key: closed flag, time and report id.
+  return parsePage<ReportRow>(value, account, space, "Reports", /^[0-9a-f]{82}$/, (row) => {
     exactKeys(row, REPORT_KEYS, "Report");
     assertScopedId(row.reporter, "Reporter");
     if (
@@ -101,7 +103,7 @@ export async function privateReports(
   return parseReports(await invoke("private_reports", { spaceId, cursor }), accountId, spaceId);
 }
 export function parseReportFacts(value: unknown, account: string, space: string): ReportFactsPage {
-  return parsePage<ReportFact>(value, account, space, "Report facts", (row) =>
+  return parsePage<ReportFact>(value, account, space, "Report facts", /^[0-9a-f]{64}$/, (row) =>
     exactKeys(row, ["reportId", "createdAtMs", "state"], "Report fact"));
 }
 export async function privateReportFacts(

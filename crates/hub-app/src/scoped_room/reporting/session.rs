@@ -92,24 +92,20 @@ pub(super) fn offer_changes(
         {
             continue;
         }
-        if !local_mod {
-            let needed = required(&state, moderators, local, m.target_account);
-            let counted = m.receipts.as_slice().iter();
-            if counted
-                .filter(|id| recipient(&state, **id, m.target_account))
-                .count()
-                >= needed
+        let needed = required(&state, moderators, local, m.target_account);
+        let receipts = m.receipts.as_slice().iter();
+        let counted = receipts.filter(|id| recipient(&state, **id, m.target_account));
+        if !local_mod && counted.count() >= needed {
+            // The threshold can fall after the last receipt: such an outbox row is delivered.
+            if needed > 0
+                && m.state == ReportState::Open
+                && app
+                    .store()
+                    .receipt_private_report_by(room, id, local, None, true)?
             {
-                // The threshold can fall after the last receipt: such an outbox row is delivered.
-                if needed > 0
-                    && app
-                        .store()
-                        .receipt_private_report_by(room, id, local, None, true)?
-                {
-                    invalidate_reports(app, room, None);
-                }
-                continue;
+                invalidate_reports(app, room, None);
             }
+            continue;
         }
         let status = app
             .store()

@@ -1,6 +1,9 @@
 import { canReportSpace, openReport, personReport } from "../reporting/reportStore";
 import { createElement } from "react";
-import { Ban, Crown, Eraser, Flag, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2, UserMinus, UserPlus } from "lucide-react";
+import {
+  Ban, Crown, Eraser, Flag, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2,
+  UserMinus, UserPlus,
+} from "lucide-react";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";

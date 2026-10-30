@@ -15,7 +15,7 @@ fn reporting_two_full_books_converge_with_four_entry_flushes() {
             account
                 .app
                 .store()
-                .admit_private_report_from(&report, at, false)
+                .admit_private_report(&report, at, Ingress::Relayed)
                 .unwrap();
             let status = signed_status(account, room, report.report_id, state, at);
             account

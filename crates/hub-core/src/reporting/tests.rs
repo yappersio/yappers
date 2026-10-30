@@ -312,6 +312,11 @@ fn reporting_decisions_resolve_beats_dismiss_then_the_smallest_hash_wins() {
         encode_canonical_body(&unknown),
         Err(CanonicalWireError::Unknown(_))
     ));
+    unknown.decision = ReportDecision(0);
+    assert!(matches!(
+        encode_canonical_body(&unknown),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
 }
 
 #[test]

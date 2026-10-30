@@ -268,7 +268,7 @@ fn reporting_matching_terminal_offer_receipts_stop_tick_retries() {
     assert_eq!(forward(&mut bf, &owner, &member, room, &a, at), 1);
     assert!(a.reports().has_report(id));
     let later = at + u64::from(transport::RETRY_MIN_MS);
-    a.reports().tick(later);
+    a.reports().tick(later, tokio::time::Instant::now());
     offer_changes(
         &owner.app,
         room,
