@@ -1,3 +1,8 @@
+import { parseConversationPage, parseConversationAround } from "./conversationDto";
+import {
+  parseAppSnapshot, parseAccountBackupResponse, parseApprovedPairing, parsePacketDelivery,
+  parseDeviceRevoke, parseDevicesRemove, ACCOUNT_RESTORE_REASONS,
+} from "./snapshotDto";
 import { suppressInboxChange } from "../state/inboxLocalChanges";
 import type { ContactSnapshot } from "./contactsBridge";
 export type {
@@ -23,13 +28,6 @@ import {
   parseContentResourceSettings,
   validateContentResourceInput,
 } from "./contentResourceBridge";
-import { assertNativeCounter, parseNativeSessionBinding } from "./sessionBinding";
-import {
-  assertBoolean,
-  assertClosedValue,
-  exactKeys as scopedExactKeys,
-  record as scopedRecord,
-} from "./scopedValidation";
 
 /** Subscribe before the initial read so a finishing compaction cannot leave a stale phase. */
 export function observeStartupPhase(onPhase: (optimizing: boolean) => void): () => void {
@@ -66,14 +64,7 @@ export function observeStartupPhase(onPhase: (optimizing: boolean) => void): () 
 /** Local restore progress; credentials and recovered history never cross this DTO. */
 export interface AccountRestoreStatus {
   phase: "pending" | "fetching_history" | "authorizing_device" | "activating" | "incomplete";
-  reason:
-    | "mailbox_unavailable"
-    | "history_not_found"
-    | "unsupported"
-    | "invalid_history"
-    | "discovery_unavailable"
-    | "activation_failed"
-    | null;
+  reason: (typeof ACCOUNT_RESTORE_REASONS)[number] | null;
   /** True only while the native retry owner for this exact attempt is alive. */
   retrying: boolean;
   binding: {
@@ -84,63 +75,6 @@ export interface AccountRestoreStatus {
     networkGeneration: string;
     attemptGeneration: string;
   };
-}
-
-function validateRestoreSnapshot(snapshot: AppSnapshot): AppSnapshot {
-  // Older native builds and existing preview fixtures omit this optional field.
-  if (snapshot.account.state === "ready" && snapshot.account.mailboxRecovery != null) {
-    const mailbox = scopedRecord(snapshot.account.mailboxRecovery, "Mailbox recovery");
-    scopedExactKeys(mailbox, ["retrying"], "Mailbox recovery");
-    assertBoolean(mailbox.retrying, "Mailbox recovery retry ownership");
-  }
-  if (snapshot.account.state !== "recovery_required" || snapshot.account.restoreStatus == null)
-    return snapshot;
-  const status = scopedRecord(snapshot.account.restoreStatus, "Account restore status");
-  scopedExactKeys(status, ["phase", "reason", "retrying", "binding"], "Account restore status");
-  assertClosedValue(
-    status.phase,
-    ["pending", "fetching_history", "authorizing_device", "activating", "incomplete"] as const,
-    "Restore phase",
-  );
-  if (status.reason !== null)
-    assertClosedValue(
-      status.reason,
-      [
-        "mailbox_unavailable",
-        "history_not_found",
-        "unsupported",
-        "invalid_history",
-        "discovery_unavailable",
-        "activation_failed",
-      ] as const,
-      "Restore reason",
-    );
-  assertBoolean(status.retrying, "Restore retry ownership");
-  const binding = scopedRecord(status.binding, "Restore binding");
-  scopedExactKeys(
-    binding,
-    [
-      "accountId",
-      "localDeviceId",
-      "localDeviceGeneration",
-      "sessionId",
-      "networkGeneration",
-      "attemptGeneration",
-    ],
-    "Restore binding",
-  );
-  const { attemptGeneration, ...native } = binding;
-  const parsed = parseNativeSessionBinding(native);
-  if (parsed.accountId === "0".repeat(64) || parsed.localDeviceId === "0".repeat(64))
-    throw new BridgeValidationError("Restore identity is zero");
-  assertNativeCounter(attemptGeneration, "Restore attempt generation", true);
-  if (
-    parsed.accountId !== snapshot.account.accountId ||
-    parsed.localDeviceId !== snapshot.account.deviceId ||
-    parsed.localDeviceGeneration !== snapshot.account.deviceGeneration
-  )
-    throw new BridgeValidationError("Restore account binding changed");
-  return snapshot;
 }
 
 export type AccountSnapshot =
@@ -173,7 +107,7 @@ export type JoinerPairingSnapshot = { session_id: string } & (
       state: "waiting";
       pairing_code: string;
       expires_at_ms: number;
-      replaced_previous_session?: boolean;
+      replaced_previous_session: boolean;
     }
   | { state: "catching_up" }
   | { state: "installing" }
@@ -228,9 +162,9 @@ export interface DeviceSnapshot {
   /** The last time the device was seen active: now, for this device; another's from its signed declarations. */
   lastActiveAtMs: number | null;
   /** #34: another device not seen for 14 days (or since this restore), unless "I still use it". */
-  unused?: boolean;
+  unused: boolean;
   /** #34: another device not seen for 30 days: this device stops dialing it until it returns. */
-  inactive?: boolean;
+  inactive: boolean;
 }
 
 export interface AppSnapshot {
@@ -504,7 +438,7 @@ export interface ConversationMessageSnapshot {
   replyTo: ConversationReplySnapshot | null;
   /** The files the DM carries (test round 1, T29h), empty for one that carries none. */
   attachments: DmAttachmentSnapshot[];
-  /** Present participant winners; optional for old fixtures and pending rows. */
+  /** Present participant winners; pending local rows omit these. */
   reactions?: readonly ConversationReactionSnapshot[];
 }
 
@@ -590,7 +524,7 @@ export interface RemoveSpaceAttachmentSelectionFileResponse {
 }
 
 export function getAppSnapshot(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("get_app_snapshot").then(validateRestoreSnapshot);
+  return invoke<unknown>("get_app_snapshot").then(parseAppSnapshot);
 }
 
 /**
@@ -614,52 +548,54 @@ export async function moveDataAsideAndRestart(): Promise<void> {
 /** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */
 export function createAccount(password?: string): Promise<AccountBackupResponse> {
   return password === undefined
-    ? invoke<AccountBackupResponse>("create_account")
-    : invoke<AccountBackupResponse>("create_account", { password });
+    ? invoke<unknown>("create_account").then(parseAccountBackupResponse)
+    : invoke<unknown>("create_account", { password }).then(parseAccountBackupResponse);
 }
 
 export function resumeAccountBackup(): Promise<AccountBackupResponse> {
-  return invoke<AccountBackupResponse>("resume_account_backup");
+  return invoke<unknown>("resume_account_backup").then(parseAccountBackupResponse);
 }
 
 export function confirmAccountBackup(verificationWords: string[]): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("confirm_account_backup", { verificationWords });
+  return invoke<unknown>("confirm_account_backup", { verificationWords }).then(parseAppSnapshot);
 }
 
 /** With `password`, the new device's keys are sealed with that app password (`appLockBridge.ts`). */
 export function importAccount(words: string, password?: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>(
+  return invoke<unknown>(
     "import_account",
     password === undefined ? { words } : { words, password },
-  ).then(validateRestoreSnapshot);
+  ).then(parseAppSnapshot);
 }
 
 /** Drops a staged restore that installed nothing; the device returns to onboarding. */
 export function abandonAccountRestore(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("abandon_account_restore").then(validateRestoreSnapshot);
+  return invoke<unknown>("abandon_account_restore").then(parseAppSnapshot);
 }
 
 export function startDevicePairing(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("start_device_pairing");
+  return invoke<unknown>("start_device_pairing").then(parseAppSnapshot);
 }
 
 export function resumeDevicePairing(sessionId: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("resume_device_pairing", { sessionId });
+  return invoke<unknown>("resume_device_pairing", { sessionId }).then(parseAppSnapshot);
 }
 
 export function cancelDevicePairing(sessionId: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("cancel_device_pairing", { sessionId });
+  return invoke<unknown>("cancel_device_pairing", { sessionId }).then(parseAppSnapshot);
 }
 
 export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("enable_device_admin", { words });
+  return invoke<unknown>("enable_device_admin", { words }).then(parseAppSnapshot);
 }
 
 export function approvePairing(pairingCode: string): Promise<ApprovedPairingResponse> {
-  return invoke<ApprovedPairingResponse>("approve_pairing", { pairingCode }).then((result) => {
-    suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`);
-    return result;
-  });
+  return invoke<unknown>("approve_pairing", { pairingCode })
+    .then(parseApprovedPairing)
+    .then((result) => {
+      suppressInboxChange(`deviceAdded:${result.pairedDeviceId}:${result.pairedDeviceGeneration}`);
+      return result;
+    });
 }
 
 export function revokeDevice(
@@ -667,10 +603,10 @@ export function revokeDevice(
   deviceGeneration: number,
 ): Promise<DeviceRevokeResponse> {
   suppressInboxChange(`deviceRemoved:${deviceId}:${deviceGeneration}`);
-  return invoke<DeviceRevokeResponse>("revoke_device", {
+  return invoke<unknown>("revoke_device", {
     deviceId,
     deviceGeneration,
-  });
+  }).then(parseDeviceRevoke);
 }
 
 /** #34: one of the account's other devices in the restore step. */
@@ -726,7 +662,7 @@ export function removeDevices(
 ): Promise<DevicesRemoveResponse> {
   for (const device of devices)
     suppressInboxChange(`deviceRemoved:${device.deviceId}:${device.deviceGeneration}`);
-  return invoke<DevicesRemoveResponse>("remove_devices", { devices });
+  return invoke<unknown>("remove_devices", { devices }).then(parseDevicesRemove);
 }
 
 export function keepUnusedDevice(deviceId: string, deviceGeneration: number): Promise<void> {
@@ -791,13 +727,13 @@ export function updateProfile(
   avatar: ProfileAvatarChange = { kind: "keep" },
   banner: ProfileBannerChange = { kind: "keep" },
 ): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("update_profile", {
+  return invoke<unknown>("update_profile", {
     displayName,
     about,
     status,
     avatar: profileAvatarInput(avatar),
     banner: banner.kind === "keep" ? null : banner,
-  });
+  }).then(parseAppSnapshot);
 }
 
 /** The `update_profile` command's `avatar` argument: `null` keeps the photo. */
@@ -871,11 +807,11 @@ export function sendPacket(
   contentType: string,
   payload: Uint8Array,
 ): Promise<PacketDeliveryResponse> {
-  return invoke<PacketDeliveryResponse>("send_packet", {
+  return invoke<unknown>("send_packet", {
     peerAccountId,
     contentType,
     payload: Array.from(payload),
-  });
+  }).then(parsePacketDelivery);
 }
 
 export function getRecentActivity(): Promise<RecentActivityResponse> {
@@ -925,10 +861,8 @@ export function getConversationPage(
   peerAccountId: string,
   beforeSeq: string | null,
 ): Promise<ConversationPageResponse> {
-  return invoke<ConversationPageResponse>("get_conversation_page", {
-    peerAccountId,
-    beforeSeq,
-  });
+  return invoke<unknown>("get_conversation_page", { peerAccountId, beforeSeq })
+    .then(parseConversationPage);
 }
 
 /**
@@ -941,10 +875,8 @@ export function getConversationPageAround(
   peerAccountId: string,
   deliveryId: string,
 ): Promise<ConversationAroundResponse> {
-  return invoke<ConversationAroundResponse>("get_conversation_page_around", {
-    peerAccountId,
-    deliveryId,
-  });
+  return invoke<unknown>("get_conversation_page_around", { peerAccountId, deliveryId })
+    .then(parseConversationAround);
 }
 
 /**
@@ -958,11 +890,11 @@ export function editDirectMessage(
   deliveryId: string,
   text: string,
 ): Promise<PacketDeliveryResponse> {
-  return invoke<PacketDeliveryResponse>("edit_direct_message", {
+  return invoke<unknown>("edit_direct_message", {
     peerAccountId,
     deliveryId,
     text,
-  });
+  }).then(parsePacketDelivery);
 }
 
 /** Adds or removes the local account's reaction using the normal encrypted send path. */
@@ -972,12 +904,12 @@ export function setDirectMessageReaction(
   emoji: string,
   present: boolean,
 ): Promise<PacketDeliveryResponse> {
-  return invoke<PacketDeliveryResponse>("react_to_direct_message", {
+  return invoke<unknown>("react_to_direct_message", {
     peerAccountId,
     deliveryId,
     emoji,
     present,
-  });
+  }).then(parsePacketDelivery);
 }
 
 /**
@@ -988,10 +920,10 @@ export function deleteDirectMessage(
   peerAccountId: string,
   deliveryId: string,
 ): Promise<PacketDeliveryResponse> {
-  return invoke<PacketDeliveryResponse>("delete_direct_message", {
+  return invoke<unknown>("delete_direct_message", {
     peerAccountId,
     deliveryId,
-  });
+  }).then(parsePacketDelivery);
 }
 
 /**
@@ -1045,13 +977,13 @@ export function sendDirectMessage(
   replyTo: string | null = null,
   requestId: string | null = null,
 ): Promise<PacketDeliveryResponse> {
-  return invoke<PacketDeliveryResponse>("send_direct_message", {
+  return invoke<unknown>("send_direct_message", {
     peerAccountId,
     text,
     replyTo,
     // FE-02: the kept send request this DM commits; a request sent already answers with it.
     ...(requestId === null ? {} : { requestId }),
-  });
+  }).then(parsePacketDelivery);
 }
 
 export function markConversationRead(

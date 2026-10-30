@@ -94,12 +94,13 @@ pub(crate) fn end_android_idle(session: u64) {
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn android_speech_activity(session: u64) -> Option<u64> {
+    use hub_core::limits::MAX_JS_SAFE_INTEGER;
     let sessions = ANDROID_IDLE_SESSIONS.get()?.lock().ok()?;
     let media = sessions.get(&session)?.media.upgrade()?;
     if media.is_stopped() {
         return None;
     }
-    Some(media.voice_activity_counter().min(9_007_199_254_740_991))
+    Some(media.voice_activity_counter().min(MAX_JS_SAFE_INTEGER))
 }
 
 /// Moves audio between the worker and a media handle, a voice channel's or a

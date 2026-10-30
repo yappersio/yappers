@@ -34,6 +34,12 @@ describe("EN/TR command error presentation", () => {
   });
 
   it("keeps important recovery actions precise", () => {
+    for (const locale of ["en", "tr"] as const) {
+      expect(commandErrorMessage(locale, "account_restore_device_limit", "recovery.restoreReason"))
+        .toBe(presentCommandError(locale, "account_restore_device_limit").message);
+    }
+    expect(presentCommandError("en", "account_restore_device_limit").message).toContain("Remove a device on another device");
+    expect(presentCommandError("tr", "account_restore_device_limit").message).toContain("tekrar dene");
     expect(commandErrorMessage("en", "app_locked")).toContain("Unlock");
     expect(commandErrorMessage("tr", "app_locked")).toContain("Kilidi açıp");
     expect(commandErrorMessage("en", "code_expired")).toContain("new one");

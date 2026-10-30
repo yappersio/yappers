@@ -1,3 +1,4 @@
+import { snapshotFixture } from "./boundaryValidation.fixtures";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,7 +95,9 @@ describe("the app lock commands", () => {
   });
 
   it("pass a password to account creation and import only when one is chosen", async () => {
-    vi.mocked(invoke).mockResolvedValue({ account: { state: "uninitialized", pairing: null } });
+    vi.mocked(invoke).mockImplementation(async (command) => command === "create_account"
+      ? { snapshot: snapshotFixture, verificationPositions: [0, 1, 2], backupWords: "test words" }
+      : snapshotFixture);
     await createAccount();
     expect(invoke).toHaveBeenLastCalledWith("create_account");
     await createAccount("chosen");

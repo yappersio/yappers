@@ -4,11 +4,11 @@ use hub_core::{
     domain::{OperationCausalParents, ProfileDisplayName, ProfileSet, ProfileSetExt},
     ids::{AccountId, DeviceId, ManifestId, ProfilePhotoHash},
     limits::{
-        ABOUT_STATUS_BYTES, DISPLAY_NAME_BYTES, PROFILE_CARD_BYTES, PROFILE_EXTENSION_BYTES,
-        PROFILE_SMALL_AVATAR_BYTES,
+        ABOUT_STATUS_BYTES, DISPLAY_NAME_BYTES, MAX_JS_SAFE_INTEGER, PROFILE_CARD_BYTES,
+        PROFILE_EXTENSION_BYTES, PROFILE_SMALL_AVATAR_BYTES,
     },
     profile_avatar::ProfileAvatarBlobRef,
-    profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
+    profile_card::{ProfileCard, ProfileCardExt, ProfileCardShapeError, ProfileCardUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
 fn profile() -> ProfileSet {
@@ -68,10 +68,8 @@ fn avatar_references_reject_zero_hash_empty_and_oversized_photos() {
     assert!(ProfileAvatarBlobRef::of(&vec![9; PROFILE_SMALL_AVATAR_BYTES + 1]).is_none());
 }
 
-#[test]
-fn card_photo_reference_roundtrips() {
-    let reference = ProfileAvatarBlobRef::of(&[9; 400]).unwrap();
-    let card = ProfileCardUnsigned {
+fn unsigned_card() -> ProfileCardUnsigned {
+    ProfileCardUnsigned {
         version: WireVersion::new(),
         account_id: AccountId::from_bytes([1; 32]),
         manifest_id: ManifestId::from_bytes([2; 32]),
@@ -84,16 +82,43 @@ fn card_photo_reference_roundtrips() {
         about: None,
         status: None,
         issued_at_ms: 1,
+        ext: ProfileCardExt::default(),
+    }
+}
+
+#[test]
+fn card_photo_reference_roundtrips() {
+    let reference = ProfileAvatarBlobRef::of(&[9; 400]).unwrap();
+    let card = ProfileCardUnsigned {
         ext: ProfileCardExt {
             small_avatar_ref: Some(reference),
             ..ProfileCardExt::default()
         },
+        ..unsigned_card()
     };
     let encoded = encode_canonical_body(&card).unwrap();
     assert_eq!(
         decode_canonical_body::<ProfileCardUnsigned>(&encoded).unwrap(),
         card
     );
+}
+
+/// A friend's card names a revision from 1 to `MAX_JS_SAFE_INTEGER`, so the app's webview reads
+/// every revision it keeps exactly.
+#[test]
+fn card_revision_is_nonzero_and_exact_in_the_webview() {
+    let card = |profile_revision| ProfileCardUnsigned {
+        profile_revision,
+        ..unsigned_card()
+    };
+    assert_eq!(card(MAX_JS_SAFE_INTEGER).validate_shape(), Ok(()));
+    for invalid in [0, MAX_JS_SAFE_INTEGER + 1, u64::MAX] {
+        assert_eq!(
+            card(invalid).validate_shape(),
+            Err(ProfileCardShapeError::InvalidProfileRevision)
+        );
+        assert!(encode_canonical_body(&card(invalid)).is_err());
+    }
 }
 
 /// A profile card carries no photo bytes, only its reference: a maximal card's core is exactly the
@@ -111,7 +136,7 @@ fn maximal_profile_card_core_is_the_exact_bound() {
             signer_device_id: DeviceId::from_bytes([3; 32]),
             signer_device_generation: u32::MAX,
             signer_public_key: Ed25519PublicKey::from_bytes([4; 32]),
-            profile_revision: u64::MAX,
+            profile_revision: MAX_JS_SAFE_INTEGER,
             display_name: ProfileDisplayName::new("d".repeat(DISPLAY_NAME_BYTES)).unwrap(),
             about: Some(BoundedString::new("a".repeat(ABOUT_STATUS_BYTES)).unwrap()),
             status: Some(BoundedString::new("s".repeat(ABOUT_STATUS_BYTES)).unwrap()),

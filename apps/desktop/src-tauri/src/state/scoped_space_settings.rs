@@ -525,6 +525,17 @@ fn map_scoped_join_link_error(error: ScopedJoinLinkError) -> DesktopStateError {
     DesktopStateError::Scoped(kind)
 }
 
+/// `scoped_invalid_input` unless the name and note a join-link request carries fit it, checked
+/// before any network work.
+pub(super) fn check_join_text(
+    display_name: Option<&str>,
+    note: Option<&str>,
+) -> Result<(), DesktopStateError> {
+    hub_core::room_scoped_session::typed_join_link_text(display_name, note)
+        .map(|_| ())
+        .map_err(|_| scoped_invalid_input())
+}
+
 /// `EndpointHint` -- this device's running endpoint reports no address a
 /// link could carry (ADR 0055 plan slice S17b) -- is `NetworkUnavailable`,
 /// the same bucket `scoped_spaces.rs` gives the invite link's own
@@ -1381,7 +1392,9 @@ impl DesktopState {
     /// Redeems a scoped-room approval join link over the network (ADR 0055
     /// plan slice S7b1b). Never holds `self.operations` across the network
     /// call, matching `scoped_redeem_invite_link`. `note` is the requester's
-    /// optional note to whoever decides; a blank one is sent as none.
+    /// optional note to whoever decides; a blank one is sent as none. A name
+    /// or note no request could carry is refused `scoped_invalid_input`
+    /// before the network is opened.
     pub async fn scoped_redeem_join_link(
         &self,
         link_text: String,
@@ -1389,6 +1402,7 @@ impl DesktopState {
         note: Option<String>,
     ) -> Result<ScopedRedeemJoinLinkResponse, DesktopStateError> {
         let link = ScopedJoinLink::parse(&link_text).map_err(map_scoped_join_link_error)?;
+        check_join_text(display_name.as_deref(), note.as_deref())?;
         {
             let _operation = self.operations.lock().await;
             self.ready_account()?;
@@ -1610,6 +1624,60 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         (directory, state)
+    }
+
+    /// A name or note no join request could carry is refused as input before
+    /// a code is looked up or the network is opened: with no network here,
+    /// only text that fits reaches each command's network error.
+    #[tokio::test]
+    async fn join_text_is_refused_as_input_before_any_network_work() {
+        let (_directory, state) = ready_state().await;
+        let endpoint = hub_net::IrohSecretKey::from_bytes(&[0x22; 32]).public();
+        let address = hub_net::IrohEndpointAddr::new(endpoint)
+            .with_ip_addr("127.0.0.1:49152".parse().unwrap());
+        let room_id = RoomId::from_bytes([0x11; 32]);
+        let link = ScopedJoinLink::new(
+            room_id,
+            RoomOperationId::from_bytes([0x33; 32]),
+            hub_crypto::RoomJoinLinkKey::from_seed(zeroize::Zeroizing::new([0x44; 32])),
+            hub_app::ScopedEndpointHint::from_endpoint_addr(&address).unwrap(),
+        )
+        .into_text()
+        .unwrap();
+        let space_id = encode_id(room_id.as_bytes());
+        let code = || "ABCD-EFGH".to_owned();
+        for (name, note) in [
+            (Some("x".repeat(1_000)), None),
+            (Some("bad\nname".to_owned()), None),
+            (None, Some("x".repeat(281))),
+            (None, Some("bad\tnote".to_owned())),
+        ] {
+            assert!(matches!(
+                state
+                    .scoped_redeem_join_link(link.clone(), name.clone(), note.clone())
+                    .await,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ));
+            assert!(matches!(
+                state
+                    .join_space_by_code(code(), name, note, space_id.clone())
+                    .await,
+                Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+            ));
+        }
+        let (name, note) = (Some(" Ada ".to_owned()), Some("See you\nthere".to_owned()));
+        assert!(matches!(
+            state
+                .scoped_redeem_join_link(link, name.clone(), note.clone())
+                .await,
+            Err(DesktopStateError::Scoped(
+                ScopedErrorKind::NetworkUnavailable
+            ))
+        ));
+        assert!(matches!(
+            state.join_space_by_code(code(), name, note, space_id).await,
+            Err(DesktopStateError::FriendNetworkUnavailable)
+        ));
     }
 
     /// The directories and the mailbox [`ready_networked_state`] keeps, and its state.

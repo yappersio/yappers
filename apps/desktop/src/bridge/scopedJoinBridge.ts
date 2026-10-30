@@ -135,7 +135,7 @@ function parseScopedJoinPolicyResponse(value: unknown): ScopedJoinPolicyResponse
   return { policy: response.policy };
 }
 
-function parseScopedJoinLinkResponse(value: unknown): ScopedJoinLinkResponse {
+export function parseScopedJoinLinkResponse(value: unknown): ScopedJoinLinkResponse {
   const response = record(value, "Scoped join link response");
   exactKeys(response, ["linkText", "linkOperationId"], "Scoped join link response");
   assertScopedJoinLinkText(response.linkText, "linkText");
