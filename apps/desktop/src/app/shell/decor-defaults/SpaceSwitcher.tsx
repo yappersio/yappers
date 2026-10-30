@@ -38,6 +38,7 @@ function formatCount(value: number): string {
 function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
+  const Mark = useDecor("SpaceMark");
   const item = props.items[index];
 
   switch (item.kind) {
@@ -50,6 +51,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
 })}>
           <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
             <span data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
+              <Mark spaceId={item.spaceId}>
               {item.avatar !== null ? (
                 <ScopedSpaceAvatar spaceId={item.spaceId} name={item.name} avatar={item.avatar} size="compact" />
               ) : (
@@ -63,6 +65,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
                   {item.code}
                 </span>
               )}
+              </Mark>
             </span>
             {item.unread !== null && item.unread > 0 && (
               <span data-scope="switcher" data-part="badge" data-kind="unread" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">

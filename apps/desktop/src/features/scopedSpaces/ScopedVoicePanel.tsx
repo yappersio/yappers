@@ -24,6 +24,7 @@ import {
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import {
@@ -206,7 +207,7 @@ function ConnectedVoicePanel({
   // so the channel list keeps its height in a call.
   const experience = useVoiceExperience();
   const shareAvailable = useShareScreenAvailable();
-  const shareKey = experience === "horizon" && shareAvailable;
+  const shareKey = getThemePack(experience).voiceSharePlacement === "controls" && shareAvailable;
   return (
     <ScopedVoicePanel
       voice={voice}

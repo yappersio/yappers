@@ -49,7 +49,8 @@ export interface PackPalette {
 
 /** Pure generators returning SVG strings (section 11). */
 export interface ArtKit {
-  renderAvatar(seed: string, initials: string, look: LookId, px: number): string;
+  renderAvatar(seed: string, initials: string, look: LookId, px: number,
+    colors?: { ink: string; paper: string }): string;
   renderEmpty(kind: EmptyArtKind, look: LookId, size: "inline" | "panel" | "page"): string;
 }
 
@@ -191,6 +192,8 @@ export interface ThemePack<L extends LookId = LookId> {
    * column (`"none"`). Read through `useVoiceContextMode`.
    */
   voiceContext?: VoiceContextMode;
+  /** Compact footers keep screen share among the existing call keys. */
+  voiceSharePlacement?: "section" | "controls";
 }
 
 /** See `ThemePack.voiceContext`. */

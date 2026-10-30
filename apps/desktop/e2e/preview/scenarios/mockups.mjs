@@ -24,7 +24,7 @@ export const MOCKUPS_SCENARIOS = MOCKUP_EXPERIENCE_KEYS.flatMap((expKey) => {
       id: `mockup-${expKey}-chat`,
       world,
       route: `/spaces/${spaceId(spaceKey)}/channels/${channelId(spaceKey, experience.chatChannelKey)}`,
-      voiceIdle: true,
+      voiceIdle: experience.voiceIdle ?? true,
     },
     {
       id: `mockup-${expKey}-voice`,

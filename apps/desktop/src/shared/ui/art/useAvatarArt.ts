@@ -48,13 +48,14 @@ export function useActiveArtKit() {
 export function useAvatarArt({ seed, name, size }: AvatarArtInput): string | null {
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const dpr = useStore(appliedAppearanceStore, (state) => state.effective.dpr);
+  const colors = useStore(appliedAppearanceStore, state => state.effective.terminalColors);
   const kit = useActiveArtKit();
   if (kit === null || seed === "") return null;
   // Initials follow the name's own language, like Space codes, so the cached
   // picture never depends on the UI locale; a name without words falls back
   // to the account id (design-system 11.3).
   const drawn = initials(name, userTextLocale(name)) || idInitials(seed);
-  return avatarUrls.get(avatarKey(look, seed, drawn, dpr), () =>
-    svgUrl(kit.renderAvatar(seed, drawn, look, Math.round(size * dpr))),
+  return avatarUrls.get(`${avatarKey(look, seed, drawn, dpr)}|${colors.ink}|${colors.paper}`, () =>
+    svgUrl(kit.renderAvatar(seed, drawn, look, Math.round(size * dpr), colors)),
   );
 }

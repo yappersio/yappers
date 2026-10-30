@@ -1,5 +1,5 @@
 import type { LookId } from "../../theme/experiences";
-import { logo } from "./BrandMark";
+import logo from "./art/logo-1bit.svg?url&no-inline";
 
 /** Eager shell miniatures; static geometry keeps the real art/effects out of the entry graph. */
 export function PreviewArt({ look }: { look: LookId }) {

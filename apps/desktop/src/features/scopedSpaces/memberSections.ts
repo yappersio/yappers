@@ -247,7 +247,8 @@ export const MEMBER_DIALECTS: Record<ExperienceId, MembersDialect> = {
   pixel: { kind: "members", grouping: "presence", collapsible: false, action: "close", foot: "shelf" },
   night: { kind: "peers", grouping: "path", collapsible: false, action: "close", foot: "service" },
   relay: { kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "none" },
-  terminal: { kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "none" },
+  terminal: { kind: "members", grouping: "presence",
+    collapsible: false, action: "close", foot: "none" },
 };
 
 /** Owner first, then Admins, then members holding a role, then the rest. */
@@ -399,7 +400,7 @@ export const MEMBER_METRICS: Record<ExperienceId, MemberMetrics> = {
   pixel: { row: 44, head: 36, gap: 0, avatar: 24 },
   night: { row: 40, head: 32, gap: 0, avatar: 32 },
   relay: { row: 42, head: 32, gap: 0, avatar: 32 },
-  terminal: { row: 38, head: 24, gap: 0, avatar: 24 },
+  terminal: { row: 60, head: 40, gap: 0, avatar: 32 },
 };
 
 /** A group's heading in the flat list; a `role` group's names the hoisted role. */

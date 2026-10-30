@@ -1,0 +1,65 @@
+@layer hub.mobile-skins {
+  :root.hub-exp-terminal[data-mobile-runtime] {
+    --mobile-radius-control: 0px;
+    --mobile-radius-panel: 0px;
+    --mobile-paper-opacity: 100%;
+    --mobile-tab-font: var(--hub-type-nav-item);
+    --mobile-tab-fill: var(--hub-text-primary);
+    --mobile-border-width: var(--hub-line-width);
+
+    .mobile-shell { background: var(--hub-bg-window); }
+    .mobile-shell .mobile-header {
+      border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
+    }
+    .mobile-header-detail { display: none; }
+    .mobile-channel-identity strong, .mobile-title-fallback {
+      font: var(--hub-type-channel-title);
+    }
+    .mobile-channel-identity small { font: var(--hub-type-micro); }
+    .mobile-dock-space {
+      padding: var(--hub-space-2);
+      border-radius: 0;
+    }
+    .mobile-dock-space:is(:hover, :focus-visible) {
+      background: var(--hub-bg-window) var(--terminal-checker) 0 0 / var(--hub-space-1) var(--hub-space-1);
+    }
+    .mobile-dock-space[aria-current] {
+      outline: var(--hub-line-width) solid var(--hub-text-primary);
+      outline-offset: var(--hub-focus-offset);
+    }
+    .mobile-dock-badge, .mobile-dock-state { border-radius: 0; }
+    .mobile-nav-body .hub-scope-space-header.hub-part-root {
+      padding-block: var(--hub-space-4);
+    }
+    .mobile-nav-body .hub-scope-space-nav.hub-part-actions {
+      inset-block-start: var(--hub-space-4);
+    }
+    .mobile-chat-group {
+      padding-block-start: var(--hub-space-4);
+      column-gap: var(--hub-space-1);
+    }
+    .mobile-drawer-left .hub-scope-space-header.hub-part-name { display: none; }
+    .mobile-shell .hub-scope-timeline.hub-part-item:first-child .hub-part-date-divider {
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .mobile-chat-time, .mobile-inline-message-time { font: var(--hub-type-micro); }
+    .mobile-shell .hub-scope-composer.hub-part-root {
+      margin: var(--hub-space-2) var(--hub-space-4) var(--hub-space-4);
+      border-radius: 0;
+    }
+    .mobile-shell .hub-scope-composer.hub-part-bar {
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .mobile-shell .hub-scope-composer.hub-part-control,
+    .mobile-shell .hub-scope-composer.hub-part-send { border-radius: 0; }
+    .mobile-context-drawer {
+      border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
+    }
+    .mobile-members-heading { font: var(--hub-type-micro); }
+  }
+}

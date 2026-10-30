@@ -17,7 +17,7 @@ const port = Number(process.argv[4] ?? 1430);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid local preview port");
 const previewUrl = `http://127.0.0.1:${port}/`;
 const root = `e2e/preview/out/${process.argv[2] ?? "desktop-shell-audit"}`;
-const supportedLooks = ["sky-light", "sky-dark", "night-dark", "lens-light", "lens-dark", "horizon-dark", "pixel-light", "pixel-dark", "relay-dark"];
+const supportedLooks = ["sky-light", "sky-dark", "night-dark", "lens-light", "lens-dark", "horizon-dark", "pixel-light", "pixel-dark", "relay-dark", "terminal-dark"];
 const looks = process.argv[3] && process.argv[3] !== "all" ? process.argv[3].split(",") : supportedLooks;
 for (const look of looks) if (!supportedLooks.includes(look)) throw new Error(`Unknown look: ${look}`);
 const configuration = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));

@@ -10,12 +10,12 @@
   --hub-radius-md: var(--hub-radius-panel);
   --hub-radius-lg: var(--hub-radius-panel);
   --hub-radius-xl: var(--hub-radius-panel);
-  --hub-radius-panel: 4px;
+  --hub-radius-panel: 0;
   --hub-radius-stage: var(--hub-radius-panel);
   --hub-radius-pill: var(--hub-radius-control);
-  --hub-radius-badge: 2px;
-  --hub-radius-control: 2px;
-  --hub-radius-row: 3px;
+  --hub-radius-badge: 0;
+  --hub-radius-control: 0;
+  --hub-radius-row: 0;
   --hub-radius-avatar: 0;
   --hub-cut-s: 0;
   --hub-cut-m: 0;

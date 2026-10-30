@@ -135,6 +135,7 @@ export function HubAvatar({
 "data-part": "root",
 "data-size": normalizedSize,
 "data-legacy-size": isLegacyAvatarSize(size) ? size : undefined,
+"data-source": picture !== null ? "photo" : artUrl !== null ? "generated" : "initials",
 "data-hub-art": true
 })}
     >

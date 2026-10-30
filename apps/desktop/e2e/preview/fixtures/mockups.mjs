@@ -33,6 +33,7 @@
 // rail shows their real names). See the package report for the schema-gap
 // and honesty-rule omissions each experience's own comments below name.
 
+import { TERMINAL_MOCKUP } from "./terminal.mjs";
 import { accountId } from "../ids.mjs";
 import { LOCAL_KEY } from "./people.mjs";
 
@@ -1276,6 +1277,7 @@ const RELAY_CONTACTS = [
  * construction order, which for `horizon` alone is not the same sequence.
  */
 export const MOCKUP_EXPERIENCES = {
+  terminal: TERMINAL_MOCKUP,
   // sky/index.html: PLACES (line ~1283) draws tokyo/istanbul from the two
   // owner photographs and owls/aurora/harbor from its own per-Space SVG
   // scene; ORDER (line ~1474) is this exact sequence.
