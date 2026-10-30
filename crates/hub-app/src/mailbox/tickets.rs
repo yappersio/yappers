@@ -124,6 +124,9 @@ pub fn compose_request(
     draft: RequestDraft<'_>,
     pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
 ) -> Result<RequestPlain, TicketIssueError> {
+    let anchor = store
+        .mailbox()
+        .canonical_request_anchor(account, certificate)?;
     let discovery = own_discovery(store, account, draft.name, pins)?;
     let stores = discovery
         .bootstrap
@@ -141,14 +144,6 @@ pub fn compose_request(
         certificate,
         &stores,
     )?;
-    let own = store
-        .mailbox()
-        .load_control_authority(account, account)?
-        .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
-    let anchor = own
-        .manifest()
-        .map_err(|_| hub_store::mailbox::MailboxError::PendingAuthority)?
-        .manifest_id;
     Ok(device.sign_mailbox_request(RequestPlain {
         request_id: draft.request_id,
         sender: account,

@@ -102,3 +102,6 @@ fn control_identity(kind: ClientControlKind, body: &[u8]) -> [u8; 32] {
     hash.update(body);
     *hash.finalize().as_bytes()
 }
+
+mod anchor;
+pub use anchor::RequestAnchorResolution;

@@ -22,7 +22,12 @@ pub(super) struct Requests {
 }
 
 /// Reuses complete governance/catalog evidence and persisted lane denials.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Binds document evidence, both current directions and the durable historical-anchor cache."
+)]
 pub(super) fn reduce(
+    store: &Store,
     requests: Vec<RequestPlain>,
     freeze_openings: std::sync::Arc<[RelationshipLaneFreezeOpening]>,
     evidence: &UntrustedAccountViewEvidence,
@@ -66,14 +71,56 @@ pub(super) fn reduce(
             })
             .transpose()?
             .unwrap_or_default();
-        let node = reduce_relationship_request(RelationshipRequestInput {
-            freeze_openings: std::sync::Arc::clone(&freeze_openings),
-            owner: descriptor.owner_account,
-            peer: descriptor.peer_account,
-            request: &request,
-            governance,
-            manifests,
-            quarantine,
+        let mut request_manifests = manifests.clone();
+        let operations = if local {
+            evidence.governance()
+        } else {
+            evidence
+                .peer_governance()
+                .iter()
+                .find(|peer| peer.peer_account == request.sender)
+                .map_or(&[][..], |peer| peer.operations.as_slice())
+        };
+        let verified =
+            hub_crypto::mailbox::verify_request_author(&request, request.recipient, &certificate)
+                .is_ok();
+        let resolution = governance.filter(|_| verified).map(|governance| {
+            store.mailbox().resolve_request_anchor(
+                &request,
+                operations,
+                governance,
+                &mut request_manifests,
+            )
+        });
+        let inert = match resolution {
+            None => None,
+            Some(Ok(hub_store::mailbox::requests::RequestAnchorResolution::Ready)) => None,
+            Some(Ok(
+                hub_store::mailbox::requests::RequestAnchorResolution::GovernanceUnavailable,
+            )) => Some(RelationshipRequestReduction::buffered(
+                hub_viewbase::RelationshipLaneBufferReason::GovernanceUnavailable,
+            )),
+            Some(Ok(hub_store::mailbox::requests::RequestAnchorResolution::Unauthorized)) => {
+                Some(RelationshipRequestReduction::unauthorized_author())
+            }
+            _ => request.ext.author_manifest_id.map(|anchor| {
+                RelationshipRequestReduction::buffered(
+                    hub_viewbase::RelationshipLaneBufferReason::MissingManifest {
+                        manifest_id: hub_core::ids::ManifestId::from_bytes(anchor),
+                    },
+                )
+            }),
+        };
+        let node = inert.unwrap_or_else(|| {
+            reduce_relationship_request(RelationshipRequestInput {
+                freeze_openings: std::sync::Arc::clone(&freeze_openings),
+                owner: descriptor.owner_account,
+                peer: descriptor.peer_account,
+                request: &request,
+                governance,
+                manifests: &request_manifests,
+                quarantine,
+            })
         });
         if local {
             output.local.push(node);

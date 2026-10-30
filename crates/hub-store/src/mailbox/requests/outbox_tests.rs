@@ -34,11 +34,10 @@ pub(super) fn outgoing() -> (Fixture, RequestPlain, FriendDiscovery) {
         .unwrap();
     request.sender = f.local.account();
     request.ext.author_manifest_id = Some(
-        f.local
-            .authority
-            .manifest()
+        f.store
+            .mailbox()
+            .canonical_request_anchor(f.local.account(), &f.local.certificate)
             .unwrap()
-            .manifest_id
             .into_bytes(),
     );
     request.recipient = f.peer.account();

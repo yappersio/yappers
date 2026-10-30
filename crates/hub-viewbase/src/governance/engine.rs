@@ -5,18 +5,27 @@ use super::*;
 pub(super) fn reduce_semantic_governance<F: Family>(
     _account_id: AccountId,
     nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
+    statuses: BTreeMap<GovernanceOpId, DagStatus>,
+) -> Result<SemanticReduction<F::Authorization>, GovernanceReduceError> {
+    reduce_semantic_governance_with_work::<F>(
+        _account_id,
+        nodes,
+        statuses,
+        MAX_ANCESTRY_STEPS,
+        &mut 0,
+    )
+}
+pub(super) fn reduce_semantic_governance_with_work<F: Family>(
+    _account_id: AccountId,
+    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
     mut statuses: BTreeMap<GovernanceOpId, DagStatus>,
+    max_steps: usize,
+    ancestry_steps: &mut usize,
 ) -> Result<SemanticReduction<F::Authorization>, GovernanceReduceError> {
     #[cfg(test)]
     record_reduction();
     reduce_dag::<F>(nodes, &mut statuses)?;
-    let mut ancestry_steps = 0;
-    validate_device_activations::<F>(
-        nodes,
-        &mut statuses,
-        MAX_ANCESTRY_STEPS,
-        &mut ancestry_steps,
-    )?;
+    validate_device_activations::<F>(nodes, &mut statuses, max_steps, ancestry_steps)?;
 
     let accepted_ids = ordered_ids::<F>(nodes)
         .into_iter()
@@ -34,13 +43,7 @@ pub(super) fn reduce_semantic_governance<F: Family>(
     let buffered = collect_buffered(&statuses);
     let rejected = collect_rejected(&statuses);
     let governance_heads = governance_heads::<F>(&accepted_ids, nodes)?;
-    let devices = reduce_devices::<F>(
-        &accepted_ids,
-        nodes,
-        MAX_ANCESTRY_STEPS,
-        &mut ancestry_steps,
-        None,
-    )?;
+    let devices = reduce_devices::<F>(&accepted_ids, nodes, max_steps, ancestry_steps, None)?;
 
     Ok(SemanticReduction {
         accepted,

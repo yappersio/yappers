@@ -314,7 +314,8 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
             "accepted on d2 with the old history, no sibling (online)",
             || {
                 d2.contact(friend_account) == Some(ContactState::ACCEPTED)
-                    && d2.document_records(friend_account) >= old_history + 2
+                    // R0 is not carried: its signed acceptance remains a validated lane predecessor (10a).
+                    && d2.document_records(friend_account) > old_history
             },
             || {
                 format!(
@@ -393,7 +394,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
             "accepted on d3 with the old history (both offline, mailbox, restarts)",
             || {
                 d3.contact(friend_account) == Some(ContactState::ACCEPTED)
-                    && d3.document_records(friend_account) >= old_history + 2
+                    && d3.document_records(friend_account) > old_history
             },
             || {
                 format!(

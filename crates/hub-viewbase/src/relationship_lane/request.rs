@@ -72,6 +72,25 @@ pub(crate) struct HistoricalRequest {
     pub(crate) openings: Arc<[RelationshipLaneFreezeOpening]>,
 }
 impl RelationshipRequestReduction {
+    /// Incomplete authority or anchors grant no requested-node capability.
+    pub fn buffered(reason: RelationshipLaneBufferReason) -> Self {
+        Self {
+            status: RelationshipRequestStatus::Buffered(reason),
+            accepted: None,
+            historical: None,
+        }
+    }
+    /// A certified key differing from its accepted authorization is inert.
+    pub fn unauthorized_author() -> Self {
+        Self {
+            status: RelationshipRequestStatus::Rejected(
+                RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
+            ),
+            accepted: None,
+            historical: None,
+        }
+    }
+
     /// Classifies acceptance, temporary missing authority, invalid or future input.
     pub fn status(&self) -> &RelationshipRequestStatus {
         &self.status

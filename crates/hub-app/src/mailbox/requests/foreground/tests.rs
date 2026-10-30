@@ -94,26 +94,54 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
             .published,
         0
     );
-    bob.set_mailbox_foreground(true);
-    service.pause().await;
-    let deferred = timeout_at(Instant::now() + std::time::Duration::from_secs(20), async {
+    // The exact R waits locally while its sender's complete governance advances.
+    let (_advance_directory, _new_sender_device, _) = crate::paired_account_test_support::join(
+        &alice,
+        &VaultPassword::new(crate::service_test_support::ACCOUNT_PASSWORD),
+    )
+    .await;
+    let mut last_publication = None;
+    let advanced = timeout_at(Instant::now() + std::time::Duration::from_secs(20), async {
         loop {
-            match bob
-                .complete_incoming_controls(runtime.endpoint(), bob_id, runtime.signing_device())
-                .await
-            {
-                Ok(report) => break report,
-                Err(ControlError::Busy) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await
-                }
-                Err(error) => panic!("foreground control failed: {error}"),
+            let now = hub_core::time::unix_now_ms_saturating();
+            let card = alice_node.prepare_local_hub_card(&alice, now).unwrap();
+            match alice_node.publish_local_hub_card(&alice, &card, now).await {
+                Ok(_) => break,
+                Err(error) => last_publication = Some(error),
             }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
+    .await;
+    assert!(
+        advanced.is_ok(),
+        "advanced publication: {last_publication:?}"
+    );
+    service.pause().await;
+    bob.set_mailbox_foreground(true);
+    match timeout_at(
+        Instant::now() + std::time::Duration::from_secs(20),
+        bob.complete_incoming_controls(runtime.endpoint(), bob_id, runtime.signing_device()),
+    )
     .await
-    .unwrap();
-    assert_eq!(deferred.published, 0);
-    assert!(deferred.pending);
+    .unwrap()
+    {
+        Ok(deferred) => {
+            assert_eq!(deferred.published, 0);
+            assert!(deferred.pending);
+        }
+        Err(ControlError::Busy) => {} // The runtime already owns the same account opportunity.
+        Err(error) => panic!("foreground control failed: {error}"),
+    }
+    assert!(
+        bob.store()
+            .mailbox()
+            .live_request_events(bob_id, None, 64)
+            .unwrap()
+            .events
+            .iter()
+            .any(|event| event.logical == *request.request_id.as_bytes() && !event.handled)
+    );
     assert_eq!(state(&bob, bob_id, alice_id), None);
     service.resume().await;
 
@@ -146,5 +174,58 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
     assert_eq!(state(&bob, bob_id, alice_id), Some(ContactState::PENDING));
     runtime.shutdown().await.unwrap();
     alice_node.shutdown().await;
+    for (owner, peer) in [(&bob, alice_id), (&alice, bob_id)] {
+        let (_directory, sibling, _) = crate::paired_account_test_support::join(
+            owner,
+            &VaultPassword::new(crate::service_test_support::ACCOUNT_PASSWORD),
+        )
+        .await;
+        let account = sibling
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        assert_eq!(state(&sibling, account, peer), Some(ContactState::PENDING));
+        let view = sibling
+            .store()
+            .account_views()
+            .load_current_checkpoint(account)
+            .unwrap()
+            .unwrap();
+        let provenance = view
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == peer)
+            .unwrap()
+            .requested
+            .as_ref()
+            .unwrap();
+        assert_eq!(provenance.event_id, request.node);
+        assert_eq!(
+            provenance.author_manifest_id.into_bytes(),
+            request
+                .request
+                .request
+                .decode()
+                .unwrap()
+                .ext
+                .author_manifest_id
+                .unwrap()
+        );
+        assert!(
+            sibling
+                .store()
+                .mailbox()
+                .control_events(account, None, 64)
+                .unwrap()
+                .events
+                .is_empty(),
+            "the sibling reduces the document without running request admission"
+        );
+    }
     service.shutdown().await;
 }

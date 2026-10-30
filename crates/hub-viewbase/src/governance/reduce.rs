@@ -50,6 +50,14 @@ pub fn validate_complete_governance(
     account_id: AccountId,
     operations: &[GovernanceEnvelope],
 ) -> Result<CompleteGovernance, CompleteGovernanceError> {
+    validate_complete_governance_with_work(account_id, operations, MAX_ANCESTRY_STEPS, &mut 0)
+}
+pub(crate) fn validate_complete_governance_with_work(
+    account_id: AccountId,
+    operations: &[GovernanceEnvelope],
+    max_steps: usize,
+    work: &mut usize,
+) -> Result<CompleteGovernance, CompleteGovernanceError> {
     enforce_governance_operation_limit(operations.len())?;
     let (nodes, statuses) = validate_and_dedupe::<Current>(
         account_id,
@@ -58,7 +66,9 @@ pub fn validate_complete_governance(
     );
     let reduction = project_reduction(
         account_id,
-        reduce_semantic_governance::<Current>(account_id, &nodes, statuses)?,
+        reduce_semantic_governance_with_work::<Current>(
+            account_id, &nodes, statuses, max_steps, work,
+        )?,
     )?;
     if !reduction.buffered.is_empty() {
         return Err(CompleteGovernanceError::Buffered);

@@ -1,8 +1,7 @@
 //! Request records consume the same document event count/byte budget as lane events.
 use super::*;
+use crate::mailbox_request_test_support as fixture;
 use hub_core::ids::{AccountId, ManifestId};
-#[path = "../../../hub-core/tests/support/mailbox_request.rs"]
-mod fixture;
 
 #[test]
 fn request_nodes_hit_event_count_and_byte_caps_without_charging_duplicates() {

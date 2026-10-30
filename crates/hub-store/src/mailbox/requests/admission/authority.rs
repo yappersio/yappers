@@ -1,7 +1,6 @@
 //! Node admission shares the lane authorizer and complete union with existing
 //! peer governance. Missing historical anchors remain pending, never guessed.
 use super::*;
-use hub_core::ids::ManifestId;
 use hub_viewbase::{
     RelationshipLaneQuarantine, RelationshipRequestInput, RelationshipRequestStatus,
     reduce_relationship_request,
@@ -12,26 +11,23 @@ pub(super) fn validate_node(
     request: &RequestPlain,
     governance: &ValidatedGovernanceClosure,
 ) -> MailboxResult<()> {
-    let anchor = ManifestId::from_bytes(
-        request
-            .ext
-            .author_manifest_id
-            .ok_or(MailboxError::InvalidInput("request has no author anchor"))?,
-    );
     let mut manifests = governance.manifest_catalog().clone();
-    if manifests.manifest(anchor).is_none() {
-        let historical = repo
-            .store
-            .manifests()
-            .get_trusted(request.sender, anchor)
-            .map_err(|_| MailboxError::PendingAuthority)?
-            .ok_or_else(|| {
-                tracing::debug!("request author anchor is absent from retained governance");
-                MailboxError::PendingAuthority
-            })?;
-        manifests
-            .validate_and_insert_from_trusted_anchor(&historical, governance.manifest().manifest_id)
-            .map_err(|_| MailboxError::PendingAuthority)?;
+    match repo.resolve_request_anchor(
+        request,
+        governance.operations(),
+        governance.complete_governance(),
+        &mut manifests,
+    )? {
+        crate::mailbox::requests::RequestAnchorResolution::Ready => {}
+        crate::mailbox::requests::RequestAnchorResolution::Buffered
+        | crate::mailbox::requests::RequestAnchorResolution::GovernanceUnavailable => {
+            return Err(MailboxError::PendingAuthority);
+        }
+        crate::mailbox::requests::RequestAnchorResolution::Unauthorized => {
+            return Err(MailboxError::InvalidInput(
+                "request authorization keys differ",
+            ));
+        }
     }
     let reduction = reduce_relationship_request(RelationshipRequestInput {
         freeze_openings: std::sync::Arc::from([]),

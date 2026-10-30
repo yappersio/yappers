@@ -219,7 +219,7 @@ impl HubApp {
             .account_views()
             .load_checkpoint_candidate(local_account)?
             .with_projected_peer_governance(projected_peer)?;
-        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
+        let prepared = prepare_account_view_from_evidence(self.store(), evidence, false, None)?;
         let PreparedAccountViewPublication {
             evidence,
             checkpoint,
@@ -630,7 +630,7 @@ pub(crate) fn prepare_account_view_publication(
     let evidence = store
         .account_views()
         .load_publication_candidate(account_id, packet_id)?;
-    prepare_account_view_from_evidence(evidence, true, None)
+    prepare_account_view_from_evidence(store, evidence, true, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view(
@@ -651,7 +651,7 @@ pub(crate) fn prepare_growth_account_view(
     let evidence = store
         .account_views()
         .load_growth_candidate(account_id, peer)?;
-    prepare_account_view_from_evidence(evidence, false, None)
+    prepare_account_view_from_evidence(store, evidence, false, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view_with_authority(
@@ -670,7 +670,7 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(evidence, false, authority)
+    prepare_account_view_from_evidence(store, evidence, false, authority)
 }
 
 /// SW-23: the account's current view for a read-only fold -- the Space
@@ -696,7 +696,7 @@ pub(crate) fn prepare_account_view_for_reading(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(evidence, false, authority)
+    prepare_account_view_from_evidence(store, evidence, false, authority)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
@@ -709,10 +709,11 @@ pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
     if evidence.peer_governance().is_empty() {
         return Ok(None);
     }
-    prepare_account_view_from_evidence(evidence, false, None).map(Some)
+    prepare_account_view_from_evidence(store, evidence, false, None).map(Some)
 }
 
 fn prepare_account_view_from_evidence(
+    store: &Store,
     evidence: UntrustedAccountViewEvidence,
     finalize_publication: bool,
     cached_authority: Option<&crate::CurrentManifestAuthority>,
@@ -803,6 +804,7 @@ fn prepare_account_view_from_evidence(
         .collect::<Vec<_>>();
     let peer_contexts = build_peer_contexts(evidence.peer_governance())?;
     let (relationships, unrelated_blocks, unrelated_intervals) = reduce_relationships(
+        store,
         account_id,
         &evidence,
         local_governance,
@@ -1216,6 +1218,7 @@ fn reduce_relationship_lanes(
     reason = "The pair projection returns contacts, retirement identities and block intervals together."
 )]
 fn reduce_relationships(
+    store: &Store,
     local_account: AccountId,
     evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
@@ -1251,6 +1254,7 @@ fn reduce_relationships(
         };
         let mut grouped = group_relationship_records(&reservation.descriptor, &records)?;
         let request_nodes = request_nodes::reduce(
+            store,
             std::mem::take(&mut grouped.requests),
             grouped
                 .openings

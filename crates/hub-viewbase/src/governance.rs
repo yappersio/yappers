@@ -66,3 +66,7 @@ pub use types::*;
 #[cfg(test)]
 #[path = "governance/limit_tests.rs"]
 mod limit_tests;
+
+#[cfg(test)]
+#[path = "governance/test_support.rs"]
+pub(crate) mod test_support;

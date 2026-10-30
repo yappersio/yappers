@@ -142,3 +142,9 @@ pub use validated_governance::{
 
 #[cfg(test)]
 mod relationship_test_support;
+
+pub mod request_anchor;
+
+#[cfg(test)]
+#[path = "../../hub-core/tests/support/mailbox_request.rs"]
+mod mailbox_request_test_support;

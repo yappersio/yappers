@@ -61,10 +61,14 @@ impl MailboxRepository<'_> {
             .ok_or(MailboxError::PendingAuthority)?;
         let manifest = own.manifest().map_err(|_| MailboxError::PendingAuthority)?;
         if self.request_intent(account, request.request_id)?.is_none()
-            && request.ext.author_manifest_id != Some(manifest.manifest_id.into_bytes())
+            && request.ext.author_manifest_id
+                != Some(
+                    self.canonical_request_anchor(account, &request.certificate.decode()?)?
+                        .into_bytes(),
+                )
         {
             return Err(MailboxError::InvalidInput(
-                "request author anchor is not current at creation",
+                "request author anchor is not canonical at creation",
             ));
         }
         verify_request_for_current_manifest(&request, request.recipient, manifest, &pins)?;
