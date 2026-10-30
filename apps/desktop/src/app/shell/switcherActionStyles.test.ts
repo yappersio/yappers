@@ -24,7 +24,7 @@ const PRIMITIVES = stylesheet("components/primitives.css");
 function rules(css: string, selector: string): string[] {
   const bare = css.replace(/\/\*[\s\S]*?\*\//gu, "");
   return [...bare.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
-    .filter((rule) => rule[1].includes(selector))
+    .filter((rule) => rule[1].replace(/\s+/gu, " ").includes(selector))
     .map((rule) => rule[2].replace(/\s+/gu, " ").trim());
 }
 

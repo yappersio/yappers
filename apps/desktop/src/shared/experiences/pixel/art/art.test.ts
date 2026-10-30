@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 
+import { PIXEL_BUILDINGS } from "./buildings";
 import { EMPTY_ART_KINDS } from "../../../ui/art/emptyArtKinds";
-import { LANDMARK_KINDS, placeLandmark } from "../../../ui/art/placeModel";
+import { placeLandmark } from "../../../ui/art/placeModel";
 import { SPRITE_SKIN, TILE_COLOURS } from "../palettes";
 import { barArtGrid, horizonY } from "../decor/skyline";
-import { spriteSize, type Sprite } from "./pixelArt";
+import { spriteSize } from "./pixelArt";
 import { renderEmpty } from "./renderEmpty";
 import { avatarSprite, renderAvatar } from "./renderAvatar";
 import { AVATAR_ROWS, CLOUD_ROWS, CRANE, DOOR, HOME_DOME, LANDMARK_SPRITES, SCAFFOLD, landmarkSprite } from "./sprites";
+import type { LandmarkSprite } from "./sprites";
 
 function elementCount(svg: string): number {
   return (svg.match(/<[a-zA-Z]/g) ?? []).length;
@@ -19,13 +21,21 @@ function rectangular(rows: readonly string[]): boolean {
 
 describe("Pixel City sprites", () => {
   it("draws every landmark kind, and every sprite is a rectangle whose cells all have colours", () => {
-    const sprites: Sprite[] = [...LANDMARK_KINDS.map((kind) => LANDMARK_SPRITES[kind]), HOME_DOME, CRANE, DOOR, SCAFFOLD];
+    const sprites: LandmarkSprite[] = [...Object.values(PIXEL_BUILDINGS), HOME_DOME, CRANE,
+      DOOR, SCAFFOLD];
     for (const sprite of sprites) {
       expect(rectangular(sprite.rows)).toBe(true);
       const size = spriteSize(sprite);
       expect(size.w).toBeLessThanOrEqual(26);
       expect(size.h).toBeLessThanOrEqual(26);
-      for (const row of sprite.rows) for (const char of row) if (char !== ".") expect(sprite.palette[char]).toBeDefined();
+      for (const row of sprite.rows) for (const char of row) if (char !== ".") {
+        const colour = sprite.palette[char];
+        expect(colour).toBeDefined();
+        expect(colour).toMatch(/^(#[0-9a-f]{6}|blink|twinkle)$/i);
+        if (colour === "blink" || colour === "twinkle") {
+          expect(sprite.lit?.[char]).toMatch(/^#[0-9a-f]{6}$/i);
+        }
+      }
     }
     for (const rows of [...Object.values(AVATAR_ROWS), ...Object.values(CLOUD_ROWS)]) expect(rectangular(rows)).toBe(true);
   });

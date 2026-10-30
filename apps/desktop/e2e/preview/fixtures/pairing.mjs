@@ -53,18 +53,20 @@ export function pairedAccount() {
       status: null,
       hasAvatar: false,
       photoHash: null,
+      banner: null,
       revision: 1,
     },
     friendInvite: null,
     contacts: [],
     devices: {
-      manifestId: "preview-paired-manifest",
+      manifestId: hexId("manifest:preview-paired"),
       items: [
         {
           deviceId,
           deviceGeneration: 1,
           status: "active",
           isLocal: true,
+          unused: false, inactive: false,
           irohEndpointId: hexId("endpoint:preview-paired"),
           name: "PREVIEW-MAC",
           platform: "macos",

@@ -1,14 +1,13 @@
 // Aperture's scenes (design-system 4.3, 11.6, 11.7; the mockup's `SCENES`,
 // `PLACES` and `frame()`).
 //
-//   - Person scenes: every avatar is a tiny portal onto a place of its own.
-//     The mockup's fourteen 64 x 64 scenes are carried over verbatim; a
-//     person's scene is `fnv1a32(accountId) % 14` (renderAvatar.ts), the
-//     same rule that picks their colours (palettes.ts).
+//   - Person scenes: the fourteen original windows keep their positions; new windows append.
 //   - Framings: how a Space's artwork is framed in the switcher's lens, the
 //     header window and the portal's full-window camera (`PlaceFramings`).
 //
 // Raw colours are allowed in this module (plan 6.6).
+
+import { EXTRA_PERSON_SCENES } from "./extraScenes";
 
 export interface PersonScene {
   key: string;
@@ -129,6 +128,7 @@ export const PERSON_SCENES: readonly PersonScene[] = [
       `<rect width="64" height="64" fill="url(#gel1)"/><rect y="46" width="64" height="18" fill="#6FAE6A"/><path d="M16 60V43M30 62V39M45 60V43" stroke="#3F7D3F" stroke-width="2"/>` +
       `<path d="M12.3 43c0-4.4 1.6-6.6 3.7-6.6s3.7 2.2 3.7 6.6q-3.7 2-7.4 0zM26.3 39c0-4.6 1.6-7 3.7-7s3.7 2.4 3.7 7q-3.7 2-7.4 0zM41.3 43c0-4.4 1.6-6.6 3.7-6.6s3.7 2.2 3.7 6.6q-3.7 2-7.4 0z" fill="#E2463A"/>`,
   },
+  ...EXTRA_PERSON_SCENES,
 ];
 
 // ---------------------------------------------------------------------------

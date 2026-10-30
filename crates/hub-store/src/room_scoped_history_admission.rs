@@ -83,6 +83,7 @@ impl Store {
                 work_limit,
             });
         }
+        let prepared = room_scoped_admission::prepare_admission_batch(batch)?;
         let write = self.begin_durable_write()?;
         let revision = room_scoped_admission::room_revision(
             &write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?,
@@ -230,7 +231,7 @@ impl Store {
             }
         }
         let outcome = room_scoped_admission::commit_room_scoped_admission_batch_in_transaction(
-            &write, batch,
+            &write, &prepared,
         )?;
         for id in &required {
             let scope = context.required_scopes[id];

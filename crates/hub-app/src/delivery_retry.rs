@@ -49,6 +49,7 @@ use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, OutboxState, OutboxStatus, OutboxStoreError,
 };
+use tokio::time::{Timeout, error::Elapsed};
 
 use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 
@@ -232,7 +233,7 @@ struct DirectFanOutOutcome {
 }
 
 /// One mailbox maintenance within [`FAILOVER_MAILBOX_TIMEOUT`].
-type MailboxAttempt = Result<Result<MailboxMaintenance, DeliveryRetryError>, ()>;
+type MailboxAttempt = Result<Result<MailboxMaintenance, DeliveryRetryError>, Elapsed>;
 
 /// The mailbox copy of an attempt that starts alongside its direct dials: once no receipt came
 /// within [`MAILBOX_HEDGE_DELAY`], or with the dials when no device of the peer has a live link.
@@ -305,7 +306,7 @@ fn count_mailbox_copy(report: &mut DeliveryRetryReport, copied: &MailboxAttempt)
             report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
         }
         Ok(Ok(MailboxMaintenance::NotDue)) => {}
-        Ok(Ok(MailboxMaintenance::Failed) | Err(_)) | Err(()) => {
+        Ok(Ok(MailboxMaintenance::Failed) | Err(_)) | Err(_) => {
             report.mailbox_failed = report.mailbox_failed.saturating_add(1);
         }
     }
@@ -1231,7 +1232,7 @@ impl<'app> DeliveryRetry<'app> {
                     };
                 let mailbox_result = match copied {
                     Ok(result) => result,
-                    Err(()) => Ok(MailboxMaintenance::Failed),
+                    Err(_) => Ok(MailboxMaintenance::Failed),
                 };
                 let mailbox_result = match mailbox_result {
                     Err(DeliveryRetryError::RelationshipClosed(_)) => {
@@ -1417,9 +1418,13 @@ impl<'app> DeliveryRetry<'app> {
         }
         Some(MailboxHedge {
             start: live_link.then(|| Box::pin(tokio::time::sleep(MAILBOX_HEDGE_DELAY))),
-            work: Box::pin(run_bounded_mailbox_work(
-                self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
-            )),
+            // Bounded from its first poll, after any hedge delay, not from now.
+            work: Box::pin(async move {
+                run_bounded_mailbox_work(
+                    self.maintain_mailbox_after_direct(endpoint, mailbox, delivery, now_ms),
+                )
+                .await
+            }),
         })
     }
 
@@ -2545,12 +2550,11 @@ fn contact_is_accepted(
         .is_some_and(|index| contacts[index].state == hub_core::wire::ContactState::ACCEPTED))
 }
 
-async fn run_bounded_mailbox_work<Output>(
-    work: impl Future<Output = Output>,
-) -> Result<Output, ()> {
+/// `work` within the mailbox's deadline, which starts at this call. The timeout itself, not an
+/// async fn awaiting it: one would hold `work` twice, its argument and the timeout, in every
+/// future around it.
+fn run_bounded_mailbox_work<F: Future>(work: F) -> Timeout<F> {
     tokio::time::timeout(FAILOVER_MAILBOX_TIMEOUT, work)
-        .await
-        .map_err(|_| ())
 }
 
 #[cfg(test)]
@@ -3010,7 +3014,7 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::advance(FAILOVER_MAILBOX_TIMEOUT).await;
 
-        assert_eq!(work.await.unwrap(), Err(()));
+        assert!(work.await.unwrap().is_err());
         assert!(
             release_tx.send(()).is_err(),
             "timed-out mailbox work must drop"

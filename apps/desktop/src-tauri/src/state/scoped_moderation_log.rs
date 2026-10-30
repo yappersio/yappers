@@ -4,7 +4,7 @@ use super::scoped_spaces::{
 };
 use super::{DesktopState, DesktopStateError, NetworkOperationContext, encode_id, now_ms};
 use hub_app::{ScopedModerationLogCursor, ScopedModerationLogRow};
-use hub_core::ids::RoomScopeId;
+use hub_core::{ids::RoomScopeId, limits::MAX_JS_SAFE_INTEGER};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
@@ -37,7 +37,7 @@ struct Row {
 fn row(value: ScopedModerationLogRow) -> Row {
     Row {
         operation_id: encode_id(value.operation_id.as_bytes()),
-        created_at_ms: value.created_at_ms.min(9_007_199_254_740_991),
+        created_at_ms: value.created_at_ms.min(MAX_JS_SAFE_INTEGER),
         actor_account_id: encode_id(value.actor_account_id.as_bytes()),
         actor_display_name: value.actor_display_name,
         action: value.action,
@@ -153,7 +153,7 @@ impl DesktopState {
             local_device_id: encode_id(context.identity.device_id().as_bytes()),
             local_device_generation: context.identity.device_generation(),
             space_id: space_id.clone(),
-            captured_at_ms: now_ms()?.min(9_007_199_254_740_991),
+            captured_at_ms: now_ms()?.min(MAX_JS_SAFE_INTEGER),
             rows: page.rows.into_iter().map(row).collect(),
             partial: page.partial,
             next_cursor: page

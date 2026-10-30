@@ -923,7 +923,8 @@ fn copied_peer_items_written_during_a_block_are_never_shown() {
                 account,
                 peer,
                 &edit_at(71, UNBLOCKED_AT + 1_000),
-                20_000,
+                // Copied once it was written: an edit dated past its admission is refused.
+                2_000_000,
                 &mut TestEntropy(3)
             )
             .unwrap(),

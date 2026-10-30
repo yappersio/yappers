@@ -1,4 +1,6 @@
-//! Product startup does not accept environment-driven browser debugging/runtime overrides.
+//! Windows product startup clears inherited `WEBVIEW2_*` environment overrides (debugging,
+//! browser arguments, runtime folder). WebView2 policy-registry settings still apply, and other
+//! platforms have no equivalent; see the threat model's local-compromise limit.
 #[cfg(any(all(windows, not(feature = "runtime-e2e")), test))]
 fn is_runtime_override(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy()

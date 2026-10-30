@@ -1,12 +1,14 @@
 //! Device-local RAM facts, never authority, presence sharing, or a stored carrier.
-use hub_core::ids::{AccountId, DeviceId};
+use hub_core::{
+    ids::{AccountId, DeviceId},
+    limits::MAX_JS_SAFE_INTEGER,
+};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError},
 };
 
 const MAX_OBSERVED_DEVICES: usize = 64;
-const MAX_JS_TIMESTAMP_MS: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ObservationOwner {
@@ -119,7 +121,7 @@ fn record(
 ) -> bool {
     if generation == 0
         || (device_id == owner.local_device_id && generation == owner.local_device_generation)
-        || observed_at_ms > MAX_JS_TIMESTAMP_MS
+        || observed_at_ms > MAX_JS_SAFE_INTEGER
     {
         return false;
     }

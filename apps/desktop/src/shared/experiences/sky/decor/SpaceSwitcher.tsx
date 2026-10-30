@@ -1,21 +1,6 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Open Sky's places row (design-system 4.1 "Places row", 9.5; the mockup's
-// `.places`): every Space is a round window onto its own place, in the sky
-// bar. A dotted flight line runs behind the windows. The window you are in
-// is 42 px with a halo and a white "you are here" pip; the others are 36 px
-// boxes whose 42 px window is drawn at scale(.857), so a change of place
-// morphs the window instead of resizing its picture, and the windows it
-// moves glide to their new places on the spring (FLIP). A Space with mentions
-// carries a terra count, one with unread messages a white dot, one that is
-// refreshing a dashed ring turning around it; live voice is a green dot.
-// Groups are round windows too; `+` creates and the link window joins.
-//
-// Behaviour is the host's: every item spreads `useSwitcherItem` on its one
-// focusable element (roving focus, keys, activation, prepare on hover, the
-// context menu). More windows than the bar holds scroll (owner 2026-09-29,
-// useSwitcherScroller): the wheel scrolls the row sideways, its edges fade
-// into the sky where there is more, the current window scrolls into view,
-// and `+` and the link window stay pinned after the row.
+// Real 36/42 px windows keep rings and glyphs crisp. The host owns focus,
+// activation and scrolling; pinned actions stay outside the scrolling row.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -165,14 +150,22 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               <SpaceImageLayer spaceId={item.spaceId} />
             </span>
             {item.refreshing && <SyncRing turning={shown} />}
-            {!current && mentions !== null && (
-              <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                {formatCount(mentions)}
-              </span>
-            )}
-            {!current && unread && <span data-scope="switcher" data-part="badge" data-kind="dot" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />}
-            {!current && item.voiceLive === true && <span data-scope="switcher" data-part="voice" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
           </span>
+          {!current && mentions !== null && (
+            <span data-scope="switcher" data-part="badge"
+              aria-hidden="true" data-kind="count" data-type="badge"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+              {formatCount(mentions)}
+            </span>
+          )}
+          {!current && unread && (
+            <span data-scope="switcher" data-part="badge" aria-hidden="true" data-kind="dot"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge" />
+          )}
+          {!current && item.voiceLive === true && (
+            <span data-scope="switcher" data-part="voice"
+              className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />
+          )}
         </button>
       );
       return (
@@ -195,12 +188,14 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
               <span data-scope="switcher" data-part="thumb" data-glyph="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
                 <FolderArtGlyph accountId={props.accountId} folderId={item.folderId} size={18} spaces={item.children} />
               </span>
-              {item.unread !== null && item.unread > 0 && (
-                <span data-scope="switcher" data-part="badge" data-kind="count" data-type="badge" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                  {formatCount(item.unread)}
-                </span>
-              )}
             </span>
+            {item.unread !== null && item.unread > 0 && (
+              <span data-scope="switcher" data-part="badge"
+                aria-hidden="true" data-kind="count" data-type="badge"
+                className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
+                {formatCount(item.unread)}
+              </span>
+            )}
           </button>
         </HubTooltip>
       );

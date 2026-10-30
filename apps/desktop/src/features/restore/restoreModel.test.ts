@@ -8,7 +8,7 @@ import {
 
 function device(id: string, extra: Partial<DeviceSnapshot> = {}): DeviceSnapshot {
   return { deviceId: id, deviceGeneration: 1, status: "active", isLocal: false, irohEndpointId: null, name: null, platform: null,
-    addedAtMs: null, lastActiveAtMs: null, ...extra };
+    addedAtMs: null, lastActiveAtMs: null, unused: false, inactive: false, ...extra };
 }
 
 describe("the restore step (#32/#34)", () => {

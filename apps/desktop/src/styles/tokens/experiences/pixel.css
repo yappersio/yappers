@@ -35,8 +35,6 @@
   --hub-radius-technical: var(--hub-radius-control);
   --hub-radius-floating: var(--hub-radius-panel);
   --hub-radius-capsule: var(--hub-radius-control);
-  --pixel-dock-start: 94px;
-  --pixel-dock-target: 36px;
   /* layout (3.5) */
   --hub-layout-chrome-h: 84px;
   --hub-layout-switcher-extent: 84px;

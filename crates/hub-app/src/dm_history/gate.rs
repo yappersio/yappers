@@ -45,10 +45,11 @@ impl SessionAdmission {
     /// all it recorded. A session's peer can finish before this side's session returns.
     #[cfg(test)]
     pub(super) async fn wait_idle(&self) {
+        let idle = self.permits.acquire_many(SESSION_PERMITS);
         drop(
-            self.permits
-                .acquire_many(SESSION_PERMITS)
+            tokio::time::timeout(Duration::from_secs(30), idle)
                 .await
+                .expect("every session returned")
                 .expect("session permits are never closed"),
         );
     }

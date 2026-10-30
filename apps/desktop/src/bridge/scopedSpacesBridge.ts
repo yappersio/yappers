@@ -463,7 +463,7 @@ export const SCOPED_MEMBER_PAGE_MAX = 500;
 /** The most accounts one `scopedRequestMemberCards` asks for (`ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED`). */
 export const SCOPED_MEMBER_CARDS_PER_REQUEST = 64;
 
-function parseScopedSpaceMembersPage(value: unknown): ScopedSpaceMembersPage {
+export function parseScopedSpaceMembersPage(value: unknown): ScopedSpaceMembersPage {
   const page = record(value, "Scoped space members page");
   exactKeys(page, ["members", "next", "total"], "Scoped space members page");
   const members = array(page.members, "Scoped space members page members").map(

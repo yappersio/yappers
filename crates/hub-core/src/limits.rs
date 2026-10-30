@@ -139,10 +139,10 @@ pub const PROFILE_SMALL_AVATAR_BYTES: usize = 55_138;
 pub const PROFILE_SMALL_AVATAR_MAX_DIMENSION: u32 = 512;
 /// Exact maximum canonical `ProfileCard`: version (1), signature (64), then its unsigned body:
 /// version (1), account and manifest ids (32 each), manifest generation (u32 varint, 5),
-/// signer device id (32), its generation (5) and public key (32), profile revision (u64 varint,
-/// 10), display name (2 + 128), about and status (1 + 2 + 4,096 each), issue time (10) and its
-/// extension region (`PROFILE_EXTENSION_BYTES`) = 8,552 + 512 = 9,064. The unsigned body alone
-/// is 65 bytes less.
+/// signer device id (32), its generation (5) and public key (32), profile revision (a u64 varint
+/// of at most `MAX_JS_SAFE_INTEGER`, 8), display name (2 + 128), about and status
+/// (1 + 2 + 4,096 each), issue time (10) and its extension region (`PROFILE_EXTENSION_BYTES`) =
+/// 8,550 + 512 = 9,062. The unsigned body alone is 65 bytes less.
 pub const PROFILE_CARD_BYTES: usize = 1
     + 64
     + 1
@@ -152,7 +152,7 @@ pub const PROFILE_CARD_BYTES: usize = 1
     + 32
     + 5
     + 32
-    + 10
+    + 8
     + (2 + DISPLAY_NAME_BYTES)
     + 2 * (1 + 2 + ABOUT_STATUS_BYTES)
     + 10
@@ -1205,22 +1205,22 @@ pub const ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTE
 /// Exact maximum canonical `RoomMemberProfileCardUnsigned`: V1 byte + 32-byte
 /// room, account and manifest ids + five-byte manifest generation + 32-byte
 /// signer device id + five-byte signer generation + 32-byte signer key +
-/// ten-byte profile revision + display name (two-byte length prefix and 128
-/// bytes) + ten-byte issue time = 321, then its extension region =
-/// 321 + 256 = 577.
+/// eight-byte profile revision (at most `MAX_JS_SAFE_INTEGER`) + display name
+/// (two-byte length prefix and 128 bytes) + ten-byte issue time = 319, then
+/// its extension region = 319 + 256 = 575.
 pub const ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES: usize = 1
     + 3 * 32
     + 5
     + 32
     + 5
     + 32
-    + 10
+    + 8
     + 2
     + DISPLAY_NAME_BYTES
     + 10
     + ROOM_MEMBER_PROFILE_CARD_EXTENSION_BYTES;
 /// Exact maximum canonical `RoomMemberProfileCard`: V1 byte + unsigned +
-/// 64-byte device signature = 642.
+/// 64-byte device signature = 640.
 pub const ROOM_MEMBER_PROFILE_CARD_BYTES: usize = 1 + ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES + 64;
 /// `MemberProfiles` carries at most this many cards per frame.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS: usize = 8;
@@ -1230,7 +1230,7 @@ const _: () = assert!(
 );
 /// Exact maximum canonical `MemberProfiles` frame: V1 byte + tag byte +
 /// 32-byte topic + one-byte length prefix + eight maximal cards =
-/// 1 + 1 + 32 + 1 + 8 * 642 = 5,171.
+/// 1 + 1 + 32 + 1 + 8 * 640 = 5,155.
 pub const ROOM_SCOPED_SESSION_MEMBER_PROFILES_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS * ROOM_MEMBER_PROFILE_CARD_BYTES;
 /// P-PRESENCE-SCALE section 3: a `MemberCardsRequest` names at most this
@@ -1600,6 +1600,9 @@ pub const PAIRING_QR_ZBASE32_CHARS: usize = (PAIRING_QR_PAYLOAD_BYTES * 8).div_c
 pub const PAIRING_QR_VISIBLE_CHARS: usize = 8 + PAIRING_QR_ZBASE32_CHARS;
 
 pub const ALLOWED_CLOCK_SKEW_MS: u64 = 300_000;
+/// The largest integer the app's webview reads exactly (2^53 - 1, `Number.MAX_SAFE_INTEGER`).
+/// A peer-signed counter above it is malformed, so it can never break a page the UI decodes.
+pub const MAX_JS_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// P-MODERATION-SCALE section 4: a message create is over the per-author
 /// rate limit when its account's previous `SPACE_MESSAGE_RATE_LIMIT_CREATES`
 /// creates in the same channel lie within `SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`

@@ -14,6 +14,8 @@ public static class HubRuntimeJob
 {
     private const uint CREATE_SUSPENDED = 0x00000004;
     private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const uint STARTF_USESHOWWINDOW = 0x00000001;
+    private const ushort SW_SHOWNOACTIVATE = 4;
     private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
     private const uint INFINITE = 0xffffffff;
 
@@ -90,6 +92,10 @@ public static class HubRuntimeJob
 
             var startup = new STARTUPINFO();
             startup.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
+            // The client's first default show leaves the owner's foreground alone. Not minimised:
+            // WebView2 can stop producing frames for a minimised window.
+            startup.dwFlags = STARTF_USESHOWWINDOW;
+            startup.wShowWindow = SW_SHOWNOACTIVATE;
             var command = new StringBuilder(Quote(executable));
             foreach (string argument in arguments) command.Append(' ').Append(Quote(argument));
             Check(CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false,

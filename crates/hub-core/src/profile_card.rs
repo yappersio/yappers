@@ -6,7 +6,7 @@ use crate::{
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, extensions, private},
     domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
     ids::{AccountId, DeviceId, ManifestId},
-    limits::{PROFILE_CARD_BYTES, PROFILE_EXTENSION_BYTES},
+    limits::{MAX_JS_SAFE_INTEGER, PROFILE_CARD_BYTES, PROFILE_EXTENSION_BYTES},
     profile_avatar::ProfileAvatarBlobRef,
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
@@ -56,7 +56,7 @@ impl ProfileCardUnsigned {
         if self.manifest_generation == 0 || self.signer_device_generation == 0 {
             return Err(ProfileCardShapeError::InvalidGeneration);
         }
-        if self.profile_revision == 0 {
+        if self.profile_revision == 0 || self.profile_revision > MAX_JS_SAFE_INTEGER {
             return Err(ProfileCardShapeError::InvalidProfileRevision);
         }
         if self.issued_at_ms == 0 {
@@ -86,7 +86,7 @@ impl ProfileCard {
 pub enum ProfileCardShapeError {
     #[error("profile card generation must be nonzero")]
     InvalidGeneration,
-    #[error("profile revision must be nonzero")]
+    #[error("profile revision must be 1 to 2^53 - 1")]
     InvalidProfileRevision,
     #[error("profile card issue time must be nonzero")]
     InvalidIssueTime,
