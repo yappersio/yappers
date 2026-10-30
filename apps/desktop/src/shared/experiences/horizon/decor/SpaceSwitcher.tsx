@@ -224,6 +224,8 @@ function BeaconEntry({ pose, ...beacon }: BeaconProps & { pose: BeaconPose }) {
     // A pose it was given while seen is the one it shows; only a kept, unseen one is stale.
     if (element === null || kept === null || last === null || still || kept.opacity > 0 ||
       samePose(kept, last)) return;
+    // Still fading out from a quick step: snapping now would cut that fade.
+    if (parseFloat(getComputedStyle(element).opacity) > 0) return;
     // Stand at the pose it was given last for one style pass, then take the pose React wrote.
     const style = element.getAttribute("style") ?? "";
     for (const [name, value] of Object.entries(poseProperties(last))) {
