@@ -53,7 +53,8 @@ impl RoomPermissions {
         .union(Self::JOIN_VOICE)
         .union(Self::SPEAK)
         .union(Self::ADD_REACTIONS)
-        .union(Self::ATTACH_FILES);
+        .union(Self::ATTACH_FILES)
+        .union(Self::STREAM);
     pub const GROUP_MEMBER_DEFAULT: Self = Self::GROUP_MEMBER_BASE.union(Self::INVITE);
     pub const fn is_group_member_mask(self) -> bool {
         self.difference(Self::INVITE.union(Self::EDIT_INFO)).bits()

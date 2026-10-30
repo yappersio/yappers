@@ -18,14 +18,14 @@ export function groupHandlers(context, spaces, voice) {
       memberCount:group.members.length, avatarOperationId:group.avatar?.operationId ?? null,
       lastActivityMs:newest?.createdAtMs ?? group.createdAtMs ?? BASE_TIME_MS, previewOperationId:newest?.createOperationId ?? null,
       unreadCount:text.unreadCount, unreadPartial:false, ongoingCall:call.participants.length > 0, revision:group.revision ?? 1,
-      isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true, canStream:owner || admin,
+      isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true, canStream:true,
       everyoneInvites:group.everyoneInvites !== false, everyoneEdits:group.everyoneEdits === true, requiresApproval:group.joinPolicy === "approval",
       history:group.historyPolicy === "from_grant" ? "from_join" : "full", syncing:group.syncing === true, archived:group.archived, updateRequired:false };
   }
   function create(name) {
     const made = spaces.scoped_create_space({name}), group = context.space(made.spaceId); groupKeys.add(group.spaceId);
     group.productKind = "group"; group.presence = null; group.createdAtMs = Date.now(); group.everyoneInvites = true; group.everyoneEdits = false;
-    group.defaultPermissions = ["view_channel","send_message","join_voice","speak","add_reactions","attach_files","invite"].sort();
+    group.defaultPermissions = ["view_channel","send_message","join_voice","speak","add_reactions","attach_files","stream","invite"].sort();
     group.channels[0].name = "group-chat"; group.channels[1].name = "group-call"; group.revision = 1;
     return {made,group};
   }
